@@ -1,0 +1,144 @@
+{#
+ # Dashboard widget body. Variables: rows ({test, stats} list, most urgent
+ # first), more (tests not listed), showSite, canManage
+ #
+ # Each test shows the variant's difference from the original (coloured only
+ # once it's a real result), a one-line verdict, and how far the test is
+ # toward its planned sample. Tests waiting for someone to act stand out.
+ #}
+{% if rows is empty %}
+    <div class="abtc-w-empty">
+        <p>No tests are running.</p>
+        {% if canManage %}<a class="btn small" href="{{ url('abtestcraft/tests/new') }}">Create a test</a>{% endif %}
+    </div>
+{% else %}
+    <div class="abtc-w-head" aria-hidden="true"><span>Variant vs. original</span></div>
+    <ul class="abtc-w">
+        {% for row in rows %}
+            {% set test = row.test %}
+            {% set stats = row.stats %}
+            {% set lift = (stats.improvement ?? 0)|round(1) %}
+            {% set visitors = stats.totalVisitors ?? 0 %}
+            {% set ready = stats.verdictReady ?? false %}
+            {% set significant = stats.isSignificant ?? false %}
+            {% set progress = ready ? 100 : (stats.progressPercent ?? 0) %}
+
+            {# tone: win (a winner, act on it), alert (stopped by the guardrail), paused, live #}
+            {% if test.status == 'paused' %}
+                {% set tone = test.guardrailTriggeredAt ? 'alert' : 'paused' %}
+            {% elseif significant %}
+                {% set tone = 'win' %}
+            {% else %}
+                {% set tone = 'live' %}
+            {% endif %}
+
+            <li class="abtc-w-item" data-tone="{{ tone }}">
+                <div class="abtc-w-top">
+                    <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}" class="abtc-w-name">{{ test.name }}</a>
+                    {% if visitors %}
+                        <span class="abtc-w-lift{{ significant ? (lift >= 0 ? ' is-up' : ' is-down') : (tone == 'alert' ? ' is-down') }}" title="Variant vs. original">
+                            <span class="visually-hidden">Variant vs. original:</span>
+                            {{- lift > 0 ? '+' }}{{ lift }}%
+                        </span>
+                    {% endif %}
+                </div>
+
+                <div class="abtc-w-verdict">
+                        {%- if tone == 'alert' -%}
+                            <strong>Paused by the safety guardrail</strong>
+                        {%- elseif tone == 'paused' -%}
+                            Paused
+                        {%- elseif visitors == 0 -%}
+                            Waiting for visitors
+                        {%- elseif significant -%}
+                            <strong>Winner found:</strong> {{ stats.winner == 'variant' ? 'the variant' : 'the original' }}
+                        {%- elseif ready -%}
+                            No clear difference
+                        {%- else -%}
+                            Too early to call
+                        {%- endif -%}
+                </div>
+
+                {% if visitors %}
+                    <div class="abtc-w-meter" role="img" aria-label="{{ ready ? 'Planned sample reached' : progress ~ '% of the planned sample' }}">
+                        <span style="width: {{ max(progress, 2) }}%"></span>
+                    </div>
+                {% endif %}
+
+                <div class="abtc-w-meta">
+                    {%- if test.startedAt %}Day {{ max(1, stats.daysRunning ?? 1) }}{% endif %}
+                    {%- if visitors %}, {{ visitors|number }} visitor{{ visitors != 1 ? 's' }}
+                        {{- ready ? ', planned sample reached' : ', ' ~ progress ~ '% of planned sample' }}
+                    {%- endif %}
+                    {%- if showSite %}, {{ craft.app.sites.getSiteById(test.siteId).name ?? '' }}{% endif %}
+                </div>
+
+                {# Quick actions. A test paused by the guardrail isn't resumed from here: review the results first. #}
+                <div class="abtc-w-actions">
+                    <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}">Results</a>
+                    {% if canManage %}
+                        <a href="{{ url('abtestcraft/tests/' ~ test.id) }}">Settings</a>
+                        {% if test.isRunning or tone == 'paused' %}
+                            <form method="post">
+                                {{ csrfInput() }}
+                                {{ actionInput(test.isRunning ? 'abtestcraft/tests/pause' : 'abtestcraft/tests/start') }}
+                                {{ redirectInput('dashboard') }}
+                                {{ hiddenInput('testId', test.id) }}
+                                <button type="submit" aria-label="{{ (test.isRunning ? 'Pause' : 'Resume') ~ ' ' ~ test.name }}"
+                                    {%- if not test.isRunning %} title="Start assigning and counting visitors again"{% endif %}>
+                                    {{- test.isRunning ? 'Pause' : 'Resume' -}}
+                                </button>
+                            </form>
+                        {% endif %}
+                    {% endif %}
+                </div>
+            </li>
+        {% endfor %}
+    </ul>
+    <p class="abtc-w-all">
+        <a href="{{ url('abtestcraft/tests') }}">{{ more ? 'See all tests (' ~ more ~ ' more)' : 'See all tests' }}</a>
+    </p>
+{% endif %}
+
+{% css %}
+    .abtc-w {
+        --abtc-w-ink: #1e293b; --abtc-w-muted: #64748b; --abtc-w-line: #e2e8f0;
+        --abtc-w-fill: #4f46e5; --abtc-w-track: #eef2ff;
+        margin: 0 -8px; padding: 0; list-style: none; font-variant-numeric: tabular-nums;
+    }
+    .abtc-w-item { padding: 12px 8px; border-top: 1px solid var(--abtc-w-line); border-radius: 0; }
+    .abtc-w-item:first-child { border-top: 0; padding-top: 4px; }
+    /* Tests waiting for someone: a tinted card instead of a plain row */
+    .abtc-w-item[data-tone=win], .abtc-w-item[data-tone=alert] { border-top-color: transparent; border-radius: 8px; margin: 2px 0; padding-top: 12px; }
+    .abtc-w-item[data-tone=win] { background: #f0fdf4; --abtc-w-fill: #16a34a; --abtc-w-track: #dcfce7; }
+    .abtc-w-item[data-tone=alert] { background: #fef2f2; --abtc-w-fill: #dc2626; --abtc-w-track: #fee2e2; }
+    .abtc-w-item[data-tone=paused] { --abtc-w-fill: #94a3b8; --abtc-w-track: #f1f5f9; }
+    .abtc-w-item[data-tone=win] + .abtc-w-item, .abtc-w-item[data-tone=alert] + .abtc-w-item { border-top-color: transparent; }
+
+    .abtc-w-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .abtc-w-name { font-weight: 600; line-height: 1.35; }
+    .abtc-w-lift { flex: none; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; color: var(--abtc-w-ink); }
+    .abtc-w-lift.is-up { color: #15803d; }
+    .abtc-w-lift.is-down { color: #b91c1c; }
+
+    .abtc-w-head { margin: -6px 0 2px; text-align: right; font-size: 11px; color: #64748b; }
+    .abtc-w-verdict { margin-top: 2px; color: var(--abtc-w-ink); font-size: 13px; }
+    .abtc-w-item[data-tone=win] .abtc-w-verdict strong { color: #15803d; }
+    .abtc-w-item[data-tone=alert] .abtc-w-verdict strong { color: #b91c1c; }
+    .abtc-w-item[data-tone=paused] .abtc-w-verdict { color: var(--abtc-w-muted); }
+
+    .abtc-w-meter { height: 4px; margin-top: 8px; border-radius: 2px; background: var(--abtc-w-track); overflow: hidden; }
+    .abtc-w-meter span { display: block; height: 100%; border-radius: 2px; background: var(--abtc-w-fill); }
+    .abtc-w-meta { margin-top: 5px; font-size: 12px; color: var(--abtc-w-muted); }
+
+    .abtc-w-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 6px; font-size: 12px; }
+    .abtc-w-actions form { display: contents; }
+    .abtc-w-actions button {
+        appearance: none; padding: 0; border: 0; background: none; font: inherit; color: var(--link-color, #2563eb); cursor: pointer;
+    }
+    .abtc-w-actions button:hover { text-decoration: underline; }
+    .abtc-w-actions button:focus-visible { outline: 2px solid var(--link-color, #2563eb); outline-offset: 2px; border-radius: 2px; }
+    .abtc-w-all { margin: 10px 0 0; }
+    .abtc-w-empty { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+    .abtc-w-empty p { margin: 0; color: var(--abtc-w-muted, #64748b); }
+{% endcss %}

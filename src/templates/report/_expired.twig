@@ -1,0 +1,11 @@
+{# Shown for a results link that's expired, revoked, or wrong #}
+{% extends 'abtestcraft/report/_layout' %}
+
+{% block title %}Link no longer available{% endblock %}
+
+{% block body %}
+    <main class="abtc-report" style="max-width: 560px; padding-top: 15vh;">
+        <h1 style="margin: 0 0 8px; font-size: 24px;">This link is no longer available</h1>
+        <p style="margin: 0; color: #475569;">It has expired or was revoked. Ask the person who shared it for a new link.</p>
+    </main>
+{% endblock %}

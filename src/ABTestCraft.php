@@ -13,6 +13,8 @@ use craft\events\RegisterUserPermissionsEvent;
 use craft\events\TemplateEvent;
 use craft\events\ElementEvent;
 use craft\events\MoveElementEvent;
+use craft\events\ModelEvent;
+use craft\base\Element;
 use craft\services\Elements;
 use craft\services\Structures;
 use craft\services\UserPermissions;
@@ -22,6 +24,7 @@ use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsCont
 use livehand\abtestcraft\models\Settings;
 use craft\elements\Entry;
 use craft\web\twig\variables\CraftVariable;
+use livehand\abtestcraft\services\ActivityService;
 use livehand\abtestcraft\services\AssignmentService;
 use livehand\abtestcraft\services\AuditService;
 use livehand\abtestcraft\services\CascadeService;
@@ -37,11 +40,15 @@ use livehand\abtestcraft\services\TestRulesService;
 use livehand\abtestcraft\services\StateService;
 use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\SeoService;
+use livehand\abtestcraft\services\ShareLinksService;
 use livehand\abtestcraft\services\StatsService;
 use livehand\abtestcraft\services\TestsService;
 use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\services\LicenseService;
 use livehand\abtestcraft\variables\ABTestCraftVariable;
+use livehand\abtestcraft\widgets\TestsWidget;
+use craft\events\RegisterComponentTypesEvent;
+use craft\services\Dashboard;
 use craft\helpers\Cp;
 use craft\helpers\UrlHelper;
 use craft\events\RegisterCpAlertsEvent;
@@ -72,10 +79,12 @@ use yii\base\Event;
  * @property ConsentService $consent
  * @property TestRulesService $rules
  * @property StateService $state
+ * @property ShareLinksService $shareLinks
+ * @property ActivityService $activity
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.6.0';
+    public string $schemaVersion = '1.8.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
@@ -102,6 +111,8 @@ class ABTestCraft extends BasePlugin
                 'consent' => ConsentService::class,
                 'rules' => TestRulesService::class,
                 'state' => StateService::class,
+                'shareLinks' => ShareLinksService::class,
+                'activity' => ActivityService::class,
             ],
         ];
     }
@@ -121,6 +132,11 @@ class ABTestCraft extends BasePlugin
             if (is_string($route) && str_starts_with($route, 'abtestcraft/a-b-test-craft')) {
                 $this->controllerMap['a-b-test-craft'] = ConsoleTestsController::class;
             }
+        }
+
+        // Before Blitz serves a cached page (it decides as the app starts)
+        if (Craft::$app->getRequest()->getIsSiteRequest()) {
+            PageCacheService::registerBlitzRequestHandler();
         }
 
         // Defer most setup tasks until Craft is fully initialized
@@ -191,9 +207,25 @@ class ABTestCraft extends BasePlugin
                         ],
                         'abtestcraft:viewResults' => [
                             'label' => 'View test results',
+                            'nested' => [
+                                'abtestcraft:shareTests' => [
+                                    'label' => 'Share tests with clients',
+                                    'info' => 'Create and revoke links that let people without control panel access '
+                                        . 'preview a test or read its results',
+                                ],
+                            ],
                         ],
                     ],
                 ];
+            }
+        );
+
+        // Dashboard widget: running tests and new winners
+        Event::on(
+            Dashboard::class,
+            Dashboard::EVENT_REGISTER_WIDGET_TYPES,
+            function (RegisterComponentTypesEvent $event) {
+                $event->types[] = TestsWidget::class;
             }
         );
 
@@ -260,6 +292,11 @@ class ABTestCraft extends BasePlugin
 
         // Register structure change handlers for cascade synchronization
         $this->registerCascadeEventHandlers();
+
+        // Edits to a running or paused test's pages go in its history
+        Event::on(Entry::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
+            $this->activity->handleEntrySaved($event);
+        });
     }
 
     /**
@@ -316,10 +353,14 @@ class ABTestCraft extends BasePlugin
         // page-visit beacon: both identical for every visitor, so cache-safe
         $script = $this->consent->getConsentScript() . $this->pageVisits->getBeaconScript() . "\n";
 
-        // An editor previewing a variant (?abtestcraft=variant) isn't tracked
+        // An editor previewing a variant (?abtestcraft=variant) or someone
+        // using a preview link isn't tracked
         if ($this->routing->hasActiveTest() && !$this->routing->isEditorPreview()) {
             $script .= $this->getTrackingScript() ?? '';
         }
+
+        // Preview links show a small bar to switch versions
+        $script .= $this->routing->getClientPreviewBar();
 
         // Inject before </body> - use strrpos to only replace the last occurrence
         $pos = strrpos($event->output, '</body>');

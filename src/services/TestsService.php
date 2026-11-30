@@ -11,6 +11,7 @@ use craft\elements\Entry;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
 use craft\helpers\Json;
+use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\ABTestCraft;
@@ -278,7 +279,10 @@ class TestsService extends Component
         $record->guardrailMessage = $test->guardrailMessage;
         $record->startedAt = $test->startedAt;
         $record->endedAt = $test->endedAt;
+        $record->pausedAt = $test->pausedAt;
+        $record->pausedSeconds = $test->pausedSeconds;
         $record->winnerVariant = $test->winnerVariant;
+        $isNew = $record->getIsNewRecord();
 
         if (!$record->save()) {
             $test->addErrors($record->getErrors());
@@ -289,6 +293,10 @@ class TestsService extends Component
         $test->dateCreated = self::dbDate($record->dateCreated);
         $test->dateUpdated = self::dbDate($record->dateUpdated);
         $test->uid = $record->uid;
+
+        if ($isNew) {
+            ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_CREATED);
+        }
 
         // A running test's pages must not be served from a full-page cache
         // (e.g. Blitz), or visitors keep getting one cached variant. Covers
@@ -439,6 +447,11 @@ class TestsService extends Component
 
         // Soft delete by setting dateDeleted
         $record->dateDeleted = Db::prepareDateForDb(new DateTime());
+        // A running test stops running in the trash (and comes back paused):
+        // that time counts as paused
+        if ($record->status === Test::STATUS_RUNNING && $record->pausedAt === null) {
+            $record->pausedAt = $record->dateDeleted;
+        }
 
         if (!$record->save()) {
             return false;
@@ -446,6 +459,7 @@ class TestsService extends Component
 
         $wasServing = $test->isServingWinner();
         $test->dateDeleted = self::dbDate($record->dateDeleted);
+        $test->pausedAt = self::dbDate($record->pausedAt);
 
         // Cached pages showing its winner go back to the original
         if ($wasServing) {
@@ -456,6 +470,7 @@ class TestsService extends Component
 
         // Audit log
         ABTestCraft::getInstance()->audit->logTestTrashed($test);
+        ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_TRASHED);
 
         return true;
     }
@@ -501,6 +516,7 @@ class TestsService extends Component
 
         // Audit log
         ABTestCraft::getInstance()->audit->logTestRestored($test);
+        ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_RESTORED);
 
         return true;
     }
@@ -551,8 +567,16 @@ class TestsService extends Component
             return $this->overlapMessage($overlapping);
         }
 
+        $now = new DateTime();
+        $isResume = $test->startedAt !== null;
         $test->status = Test::STATUS_RUNNING;
-        $test->startedAt = new DateTime();
+        // Resuming keeps the first start, and the pause is added to the time
+        // paused, so the day count, the minimum duration and the time estimate
+        // count only time the test was running
+        $test->startedAt ??= $now;
+        $pausedFor = $test->pausedAt !== null ? max(0, $now->getTimestamp() - $test->pausedAt->getTimestamp()) : null;
+        $test->pausedSeconds += $pausedFor ?? 0;
+        $test->pausedAt = null;
         // Starting clears a pending scheduled start, and a guardrail that
         // paused the test watches again from here
         $test->scheduledStartAt = null;
@@ -564,6 +588,12 @@ class TestsService extends Component
         }
 
         Craft::info("Split test '{$test->handle}' started", 'abtestcraft');
+
+        ABTestCraft::getInstance()->activity->record(
+            $test,
+            $isResume ? Activity::TYPE_RESUMED : Activity::TYPE_STARTED,
+            $pausedFor !== null ? ['pausedSeconds' => $pausedFor] : [],
+        );
 
         // Audit log
         ABTestCraft::getInstance()->audit->logTestStarted($test);
@@ -581,6 +611,7 @@ class TestsService extends Component
         }
 
         $test->status = Test::STATUS_PAUSED;
+        $test->pausedAt ??= new DateTime();
 
         // A start time that has already passed would restart the test at the
         // next scheduled check; a future one is a planned resume and stays
@@ -593,6 +624,10 @@ class TestsService extends Component
         }
 
         Craft::info("Split test '{$test->handle}' paused", 'abtestcraft');
+
+        ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_PAUSED, array_filter([
+            'message' => $test->guardrailTriggeredAt !== null ? $test->guardrailMessage : null,
+        ]));
 
         // Audit log
         ABTestCraft::getInstance()->audit->logTestPaused($test);
@@ -607,6 +642,11 @@ class TestsService extends Component
     {
         $test->status = Test::STATUS_COMPLETED;
         $test->endedAt = new DateTime();
+        // Ended while paused: the pause counts as paused up to the end
+        if ($test->pausedAt !== null) {
+            $test->pausedSeconds += max(0, $test->endedAt->getTimestamp() - $test->pausedAt->getTimestamp());
+            $test->pausedAt = null;
+        }
         $test->winnerVariant = $winner;
         // Only a winning variant can be served: a winning control already is the page
         $test->serveWinner = $serveWinner && $winner === Test::VARIANT_VARIANT;
@@ -620,6 +660,14 @@ class TestsService extends Component
         }
 
         Craft::info("Split test '{$test->handle}' completed. Winner: " . ($winner ?? 'none'), 'abtestcraft');
+
+        ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_COMPLETED, array_filter([
+            'winner' => $winner,
+            'served' => $test->serveWinner,
+            'message' => $test->guardrailTriggeredAt !== null && $winner === Test::VARIANT_CONTROL
+                ? $test->guardrailMessage
+                : null,
+        ]));
 
         // Audit log
         ABTestCraft::getInstance()->audit->logTestCompleted($test);
@@ -670,6 +718,8 @@ class TestsService extends Component
 
         // Cached copies show the previous version
         ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+
+        ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_WINNER_SHOWN, ['serve' => $serve]);
 
         Craft::info(
             "Split test '{$test->handle}': "
@@ -735,6 +785,8 @@ class TestsService extends Component
         $test->guardrailMessage = $record->guardrailMessage;
         $test->startedAt = self::dbDate($record->startedAt);
         $test->endedAt = self::dbDate($record->endedAt);
+        $test->pausedAt = self::dbDate($record->pausedAt);
+        $test->pausedSeconds = (int) $record->pausedSeconds;
         $test->winnerVariant = $record->winnerVariant;
         // Needed by NotificationService's cooldown; without it every conversion
         // on a significant test sent another significance email

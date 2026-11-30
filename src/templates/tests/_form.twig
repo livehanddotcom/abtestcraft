@@ -444,7 +444,7 @@
                     on: pageGoal ? pageGoal.isEnabled : false,
                     small: true,
                 }) }}
-                <span style="margin-left: 8px; font-weight: 600;">Page Visit</span>
+                <span style="margin-left: 8px; font-weight: 600;">Page Visits</span>
             </label>
         </div>
         <div class="instructions"><p>Track when visitors in the test reach a specific page (e.g., thank you page, pricing page). Counted on any page of the site, including after a redirect, for visitors who have seen the test.</p></div>
@@ -607,7 +607,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
             { label: 'Phone Clicks', value: 'phone' },
             { label: 'Email Clicks', value: 'email' },
             { label: 'File Downloads', value: 'download' },
-            { label: 'Page Visit', value: 'page' },
+            { label: 'Page Visits', value: 'page' },
             { label: 'Custom Event', value: 'custom' },
         ],
         value: test.primaryGoalType ?? '',
@@ -697,7 +697,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
                 { label: 'Phone Clicks', value: 'phone' },
                 { label: 'Email Clicks', value: 'email' },
                 { label: 'File Downloads', value: 'download' },
-                { label: 'Page Visit', value: 'page' },
+                { label: 'Page Visits', value: 'page' },
                 { label: 'Custom Event', value: 'custom' },
             ],
             value: guardrail.goalType ?? '',

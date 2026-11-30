@@ -87,7 +87,7 @@ class Goal extends Model
                 'hasConfig' => true,
             ],
             self::TYPE_PAGE => [
-                'label' => 'Page Visit',
+                'label' => 'Page Visits',
                 'description' => 'Track visits to a specific URL',
                 'hasConfig' => true,
             ],

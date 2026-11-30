@@ -1,0 +1,404 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\services;
+
+use Craft;
+use craft\base\Component;
+use craft\elements\Entry;
+use craft\events\ModelEvent;
+use craft\helpers\DateTimeHelper;
+use craft\helpers\Db;
+use craft\helpers\Json;
+use DateTime;
+use livehand\abtestcraft\models\Activity;
+use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\ActivityRecord;
+use livehand\abtestcraft\records\TestRecord;
+
+/**
+ * Each test's history (table abtestcraft_activity): what happened to it and
+ * when, who did it, and notes people add.
+ *
+ * Recorded automatically: created, started, paused, resumed, ended, the
+ * winner shown to everyone or not, trashed, restored, settings changed (with
+ * before and after), and edits to its original or variant page while it runs
+ * or is paused.
+ */
+class ActivityService extends Component
+{
+    /**
+     * What's making things happen when no person is (Activity::BY_*): set
+     * around scheduled starts, the guardrail and the winner rule, which can
+     * run during anyone's request
+     */
+    private ?string $by = null;
+
+    /** Page edits already recorded in this request (one save can fire several events) */
+    private array $recordedEdits = [];
+
+    /**
+     * Run $fn with history attributed to a rule rather than the current user
+     *
+     * @template T
+     * @param callable(): T $fn
+     * @return T
+     */
+    public function by(string $by, callable $fn): mixed
+    {
+        $previous = $this->by;
+        $this->by = $by;
+        try {
+            return $fn();
+        } finally {
+            $this->by = $previous;
+        }
+    }
+
+    /**
+     * Add an item to a test's history
+     */
+    public function record(Test $test, string $type, array $data = []): ?Activity
+    {
+        if (!$test->id) {
+            return null;
+        }
+
+        $record = new ActivityRecord();
+        $record->testId = (int) $test->id;
+        $record->type = $type;
+        if ($this->by !== null) {
+            $data['by'] ??= $this->by;
+        }
+        // A rule acting during someone's request didn't act for them
+        $record->userId = isset($data['by']) ? null : $this->currentUserId();
+        $record->data = $data ?: null;
+        $record->eventAt = Db::prepareDateForDb(new DateTime());
+        $record->save(false);
+
+        return $this->createModel($record);
+    }
+
+    /**
+     * A test's history, newest first
+     *
+     * @return Activity[]
+     */
+    public function getForTest(int $testId): array
+    {
+        /** @var ActivityRecord[] $records */
+        $records = ActivityRecord::find()
+            ->where(['testId' => $testId])
+            ->orderBy(['eventAt' => SORT_DESC, 'id' => SORT_DESC])
+            ->all();
+
+        return array_map(fn(ActivityRecord $record) => $this->createModel($record), $records);
+    }
+
+    public function getById(int $id): ?Activity
+    {
+        $record = ActivityRecord::findOne($id);
+
+        return $record ? $this->createModel($record) : null;
+    }
+
+    // ========================================
+    // Notes
+    // ========================================
+
+    /**
+     * Add a note of its own to a test's history, now or on an earlier date
+     */
+    public function addNote(Test $test, string $text, ?DateTime $at = null): ?Activity
+    {
+        $text = trim($text);
+        if ($text === '' || !$test->id) {
+            return null;
+        }
+
+        $now = new DateTime();
+        $record = new ActivityRecord();
+        $record->testId = (int) $test->id;
+        $record->type = Activity::TYPE_NOTE;
+        $record->userId = $this->currentUserId();
+        $record->note = $text;
+        $record->noteUserId = $record->userId;
+        $record->noteUpdatedAt = Db::prepareDateForDb($now);
+        // A day picked for it (not in the future: a note says what happened)
+        $dated = $at !== null && $at < $now;
+        $record->eventAt = Db::prepareDateForDb($dated ? $at : $now);
+        $record->data = $dated ? ['dateOnly' => true] : null;
+        $record->save(false);
+
+        return $this->createModel($record);
+    }
+
+    /**
+     * Set, change or clear the note on a history item. Clearing a note that
+     * is an item of its own removes it.
+     */
+    public function saveNote(Activity $activity, ?string $text): bool
+    {
+        $record = ActivityRecord::findOne($activity->id);
+        if (!$record) {
+            return false;
+        }
+
+        $text = trim((string) $text);
+        if ($text === '' && $record->type === Activity::TYPE_NOTE) {
+            return (bool) $record->delete();
+        }
+
+        $record->note = $text !== '' ? $text : null;
+        $record->noteUserId = $text !== '' ? $this->currentUserId() : null;
+        $record->noteUpdatedAt = $text !== '' ? Db::prepareDateForDb(new DateTime()) : null;
+
+        return $record->save(false);
+    }
+
+    // ========================================
+    // Settings changes
+    // ========================================
+
+    /**
+     * A test's settings as people read them, to compare before and after a save
+     *
+     * @return array<string, array{label: string, value: string, detail?: bool}>
+     */
+    public function describeSettings(Test $test): array
+    {
+        // In a fixed order: saving the form can store the same goals in another order
+        $order = array_flip(array_keys(Goal::getGoalTypeOptions()));
+        $goals = array_values(array_filter($test->getGoals(), fn(Goal $goal) => $goal->isEnabled));
+        usort($goals, fn(Goal $a, Goal $b) => ($order[$a->goalType] ?? 99) <=> ($order[$b->goalType] ?? 99));
+        $guardrail = $test->getGuardrail();
+
+        $settings = [
+            'name' => ['label' => 'Name', 'value' => $test->name],
+            'hypothesis' => ['label' => 'Hypothesis', 'value' => (string) $test->hypothesis],
+            'variantDescription' => [
+                'label' => 'What the variant changes',
+                'value' => (string) $test->variantDescription,
+            ],
+            'controlEntryId' => [
+                'label' => 'Original page',
+                'value' => $this->entryName($test->controlEntryId, $test->siteId),
+            ],
+            'variantEntryId' => [
+                'label' => 'Variant page',
+                'value' => $this->entryName($test->variantEntryId, $test->siteId),
+            ],
+            'trafficSplit' => [
+                'label' => 'Traffic split',
+                'value' => (100 - $test->trafficSplit) . '% original, ' . $test->trafficSplit . '% variant',
+            ],
+            'goals' => [
+                'label' => 'Goals',
+                'value' => implode(', ', array_map(fn(Goal $goal) => self::goalLabel($goal->goalType), $goals))
+                    ?: 'None',
+            ],
+            // Goal details (forms, URLs, file types...) are said to have changed, without listing them
+            'goalSettings' => [
+                'label' => 'Goal settings',
+                'value' => Json::encode(array_map(
+                    fn(Goal $goal) => [$goal->goalType, self::normalizeConfig($goal->config ?? [])],
+                    $goals,
+                )),
+                'detail' => false,
+            ],
+            'primaryGoalType' => [
+                'label' => 'Primary goal',
+                'value' => $test->primaryGoalType ? self::goalLabel($test->primaryGoalType) : 'Any goal',
+            ],
+            'scheduledStartAt' => ['label' => 'Scheduled start', 'value' => self::formatDate($test->scheduledStartAt)],
+            'scheduledEndAt' => ['label' => 'Scheduled end', 'value' => self::formatDate($test->scheduledEndAt)],
+            'whenWinnerFound' => [
+                'label' => 'When a winner is found',
+                'value' => match ($test->whenWinnerFound) {
+                    Test::WINNER_END => 'End the test',
+                    Test::WINNER_SERVE => 'End the test, and show the winning variant to everyone',
+                    default => 'Email, and keep the test running',
+                },
+            ],
+            'guardrail' => [
+                'label' => 'Safety guardrail',
+                'value' => !$guardrail['enabled'] ? 'Off' : sprintf(
+                    '%s if the variant converts %d%% worse on %s (%s%% sure), '
+                        . 'after %d visitors and %d conversions per version',
+                    $guardrail['action'] === Test::GUARDRAIL_END ? 'End the test' : 'Pause',
+                    $guardrail['drop'],
+                    strtolower(self::goalLabel($test->getGuardrailGoalType() ?? '')),
+                    rtrim(rtrim(number_format($guardrail['confidence'] * 100, 1), '0'), '.'),
+                    $guardrail['minVisitors'],
+                    $guardrail['minConversions'],
+                ),
+            ],
+        ];
+
+        return $settings;
+    }
+
+    /**
+     * Record what a save of the test's settings changed, if anything
+     *
+     * @param array<string, array{label: string, value: string, detail?: bool}> $before From describeSettings()
+     */
+    public function recordSettingsChanges(Test $test, array $before): ?Activity
+    {
+        $changes = [];
+        foreach ($this->describeSettings($test) as $key => $after) {
+            $old = $before[$key]['value'] ?? '';
+            if ($old === $after['value']) {
+                continue;
+            }
+            $changes[] = ($after['detail'] ?? true)
+                ? ['label' => $after['label'], 'from' => $old, 'to' => $after['value']]
+                : ['label' => $after['label'], 'from' => '', 'to' => ''];
+        }
+
+        return $changes ? $this->record($test, Activity::TYPE_SETTINGS, ['changes' => $changes]) : null;
+    }
+
+    // ========================================
+    // Page edits
+    // ========================================
+
+    /**
+     * An entry was saved: if it's the original or variant page of a running or
+     * paused test (or content inside one), record the edit in that test's history
+     */
+    public function handleEntrySaved(ModelEvent $event): void
+    {
+        $entry = $event->sender;
+        if (
+            !$entry instanceof Entry
+            || $event->isNew
+            || $entry->getIsDraft()
+            || $entry->getIsRevision()
+            || $entry->propagating
+            || $entry->resaving
+        ) {
+            return;
+        }
+
+        // Content inside a page (e.g. a Matrix entry) counts as editing the page
+        $ids = array_values(array_unique(array_filter([(int) $entry->id, (int) $entry->getPrimaryOwnerId()])));
+
+        /** @var TestRecord[] $tests */
+        $tests = TestRecord::find()
+            ->where(['status' => [Test::STATUS_RUNNING, Test::STATUS_PAUSED], 'dateDeleted' => null])
+            ->andWhere(['siteId' => $entry->siteId])
+            ->andWhere(['or', ['controlEntryId' => $ids], ['variantEntryId' => $ids]])
+            ->all();
+
+        foreach ($tests as $testRecord) {
+            $isControl = in_array((int) $testRecord->controlEntryId, $ids, true);
+            $role = $isControl ? Test::VARIANT_CONTROL : Test::VARIANT_VARIANT;
+            $pageId = $isControl ? (int) $testRecord->controlEntryId : (int) $testRecord->variantEntryId;
+            // One save can fire several events (the page and content inside it)
+            $key = $testRecord->id . ':' . $pageId . ':' . ($entry->dateUpdated?->getTimestamp() ?? '');
+            if (isset($this->recordedEdits[$key])) {
+                continue;
+            }
+            $this->recordedEdits[$key] = true;
+
+            $test = new Test(['id' => (int) $testRecord->id]);
+            $this->record($test, Activity::TYPE_PAGE_EDITED, [
+                'role' => $role,
+                'entryId' => $pageId,
+                'title' => $this->entryName($pageId, (int) $testRecord->siteId),
+            ]);
+        }
+    }
+
+    // ========================================
+    // Helpers
+    // ========================================
+
+    private function currentUserId(): ?int
+    {
+        if (Craft::$app->getRequest()->getIsConsoleRequest()) {
+            return null;
+        }
+
+        $id = Craft::$app->getUser()->getId();
+
+        return $id !== null ? (int) $id : null;
+    }
+
+    private function entryName(?int $id, ?int $siteId): string
+    {
+        if (!$id) {
+            return 'None';
+        }
+        $entry = Entry::find()->id($id)->siteId($siteId)->status(null)->one();
+
+        return $entry ? (string) $entry->title : "Entry #{$id} (deleted)";
+    }
+
+    private static function goalLabel(string $type): string
+    {
+        return Goal::getGoalTypeOptions()[$type]['label'] ?? ($type !== '' ? ucfirst($type) : 'Any goal');
+    }
+
+    /**
+     * A goal's config in a comparable form: keys sorted, empty values left
+     * out, and values as strings ('1' and 1 are the same setting)
+     */
+    private static function normalizeConfig(array $config): array
+    {
+        $normalized = [];
+        foreach ($config as $key => $value) {
+            if (is_array($value)) {
+                $value = self::normalizeConfig($value);
+                if ($value === []) {
+                    continue;
+                }
+            } elseif ($value === null || $value === '') {
+                continue;
+            } else {
+                $value = is_bool($value) ? ($value ? '1' : '0') : (string) $value;
+            }
+            $normalized[$key] = $value;
+        }
+        if (!array_is_list($normalized)) {
+            ksort($normalized);
+        }
+
+        return $normalized;
+    }
+
+    private static function formatDate(?DateTime $date): string
+    {
+        return $date ? (string) Craft::$app->getFormatter()->asDatetime($date, 'short') : 'None';
+    }
+
+    private function createModel(ActivityRecord $record): Activity
+    {
+        $data = is_string($record->data) ? Json::decodeIfJson($record->data) : $record->data;
+
+        return new Activity([
+            'id' => (int) $record->id,
+            'testId' => (int) $record->testId,
+            'type' => $record->type,
+            'userId' => $record->userId !== null ? (int) $record->userId : null,
+            'data' => is_array($data) ? $data : [],
+            'note' => $record->note,
+            'noteUserId' => $record->noteUserId !== null ? (int) $record->noteUserId : null,
+            'noteUpdatedAt' => self::toDate($record->noteUpdatedAt),
+            'eventAt' => self::toDate($record->eventAt),
+            'dateCreated' => self::toDate($record->dateCreated),
+        ]);
+    }
+
+    private static function toDate(mixed $value): ?DateTime
+    {
+        if ($value instanceof DateTime) {
+            return $value;
+        }
+
+        return $value ? (DateTimeHelper::toDateTime($value) ?: null) : null;
+    }
+}

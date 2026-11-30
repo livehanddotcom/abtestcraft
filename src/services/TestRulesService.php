@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\helpers\Db;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
 
@@ -111,7 +112,11 @@ class TestRulesService extends Component
             }
 
             $serve = $test->whenWinnerFound === Test::WINNER_SERVE;
-            if (!ABTestCraft::getInstance()->tests->completeTest($test, $stats['winner'], $serve)) {
+            $ended = ABTestCraft::getInstance()->activity->by(
+                Activity::BY_WINNER_RULE,
+                fn() => ABTestCraft::getInstance()->tests->completeTest($test, $stats['winner'], $serve),
+            );
+            if (!$ended) {
                 return null;
             }
 
@@ -134,6 +139,7 @@ class TestRulesService extends Component
         $log = [];
         $tests = ABTestCraft::getInstance()->tests;
         $notifications = ABTestCraft::getInstance()->notifications;
+        $activity = ABTestCraft::getInstance()->activity;
         $now = Db::prepareDateForDb(new DateTime());
 
         $dueStarts = TestRecord::find()
@@ -148,7 +154,7 @@ class TestRulesService extends Component
                 continue;
             }
 
-            $result = $tests->startTest($test);
+            $result = $activity->by(Activity::BY_SCHEDULE, fn() => $tests->startTest($test));
             if ($result === true) {
                 $notifications->sendScheduledStart($test);
                 $log[] = "'{$test->name}' started on schedule.";
@@ -180,7 +186,7 @@ class TestRulesService extends Component
             $winner = $stats['isSignificant'] ? $stats['winner'] : null;
             $serve = $test->whenWinnerFound === Test::WINNER_SERVE;
 
-            if ($tests->completeTest($test, $winner, $serve)) {
+            if ($activity->by(Activity::BY_SCHEDULE, fn() => $tests->completeTest($test, $winner, $serve))) {
                 $notifications->sendScheduledEnd($test, $stats);
                 $log[] = "'{$test->name}' ended on schedule" . ($winner ? ': ' . ucfirst($winner) . ' won.' : '.');
             }
@@ -213,9 +219,12 @@ class TestRulesService extends Component
         );
 
         $tests = ABTestCraft::getInstance()->tests;
-        $done = $guardrail['action'] === Test::GUARDRAIL_END
-            ? $tests->completeTest($test, Test::VARIANT_CONTROL)
-            : $tests->pauseTest($test);
+        $done = ABTestCraft::getInstance()->activity->by(
+            Activity::BY_GUARDRAIL,
+            fn() => $guardrail['action'] === Test::GUARDRAIL_END
+                ? $tests->completeTest($test, Test::VARIANT_CONTROL)
+                : $tests->pauseTest($test),
+        );
 
         if (!$done) {
             Craft::error("The safety guardrail couldn't stop test '{$test->handle}'", __METHOD__);

@@ -14,13 +14,16 @@ use craft\helpers\StringHelper;
 use craft\web\View;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\controllers\ReportController;
 use livehand\abtestcraft\controllers\TestsController;
 use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
+use livehand\abtestcraft\widgets\TestsWidget;
 use yii\web\Response;
 
 /**
@@ -290,9 +293,191 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('ABTestCraft', $html);
     }
 
+    public function testPausedTestsCanBeResumedFromTheResults(): void
+    {
+        $paused = $this->createTest(['status' => Test::STATUS_PAUSED, 'startedAt' => '-5 days']);
+        $html = $this->results($paused);
+        $this->assertStringContainsString('>Resume</button>', $html);
+        $this->assertStringContainsString('value="abtestcraft/tests/start"', $html, 'Resume starts the test again');
+
+        $running = $this->createTest(['startedAt' => '-5 days']);
+        $html = $this->results($running);
+        $this->assertStringContainsString('>Pause</button>', $html);
+        $this->assertStringNotContainsString('>Resume</button>', $html);
+    }
+
+    public function testSharePanelListsTheTestsLinks(): void
+    {
+        $shareLinks = ABTestCraft::getInstance()->shareLinks;
+        $test = $this->createTest();
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('Share with clients', $html);
+        $this->assertStringContainsString('value="abtestcraft/tests/create-share-link"', $html);
+        $this->assertStringNotContainsString('class="data fullwidth abtc-share-links"', $html, 'No list before any link exists');
+
+        $preview = $shareLinks->create($test, ShareLink::TYPE_PREVIEW, 7, 'Acme marketing');
+        $report = $shareLinks->create($test, ShareLink::TYPE_REPORT, null);
+        $expired = $shareLinks->create($test, ShareLink::TYPE_REPORT, 1);
+        Db::update('{{%abtestcraft_share_links}}', ['expiresAt' => Db::prepareDateForDb(new DateTime('-1 hour'))], ['id' => $expired->id]);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString(htmlspecialchars((string) $shareLinks->getUrl($preview, $test)), $html, 'Preview link to copy');
+        $this->assertStringContainsString(htmlspecialchars((string) $shareLinks->getUrl($report, $test)), $html, 'Results link to copy');
+        $this->assertStringNotContainsString($expired->token, $html, "An expired link isn't offered to copy");
+        $this->assertStringContainsString('Acme marketing', $html);
+        $this->assertStringContainsString('Expired', $html);
+        $this->assertSame(3, substr_count($html, 'value="abtestcraft/tests/revoke-share-link"'), 'Each link can be revoked or removed');
+        $this->assertMatchesRegularExpression('/>\s*Remove\s*<\/button>/', $html, 'The expired one is removed, not revoked');
+    }
+
+    public function testResultsPageSharedWithClients(): void
+    {
+        $shareLinks = ABTestCraft::getInstance()->shareLinks;
+        $states = [
+            'too early' => [['startedAt' => '-2 days'], [120, 12, 118, 13]],
+            'variant winning' => [['startedAt' => '-20 days'], [16000, 1600, 16000, 1920]],
+            'paused' => [['status' => Test::STATUS_PAUSED, 'startedAt' => '-5 days'], [300, 30, 290, 31]],
+            'served winner' => [[
+                'status' => Test::STATUS_COMPLETED,
+                'startedAt' => '-30 days',
+                'endedAt' => '-2 days',
+                'winnerVariant' => Test::VARIANT_VARIANT,
+                'serveWinner' => true,
+                'learnings' => 'Large images won.',
+            ], [16000, 1600, 16000, 1920]],
+            'draft' => [['status' => Test::STATUS_DRAFT, 'startedAt' => null], null],
+        ];
+        foreach ($states as $state => [$attributes, $stats]) {
+            $test = $this->createTest($attributes);
+            if ($stats) {
+                $this->addStats($test, ...$stats);
+            }
+            $cpHeadline = $this->headline($this->results($test));
+            $link = $shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
+
+            $report = $this->report($link->token);
+            $this->assertSame(200, $report['status'], $state);
+            $this->assertSame($cpHeadline, $this->headline($report['html']), "{$state}: same verdict as the control panel");
+            $this->assertStringContainsString('<h1>' . htmlspecialchars($test->name) . '</h1>', $report['html'], $state);
+            $this->assertStringContainsString('Save as PDF', $report['html'], $state);
+            $this->assertStringContainsString('noindex', (string) $report['headers']->get('X-Robots-Tag'), $state);
+            $this->assertStringContainsString('no-store', (string) $report['headers']->get('Cache-Control'), $state);
+            if ($attributes['learnings'] ?? null) {
+                $this->assertStringContainsString($attributes['learnings'], $report['html'], "{$state}: learnings, read-only");
+            }
+            foreach (['End test', 'Edit test', '>Pause<', '>Resume<', 'Save learnings', 'Share with clients', 'CRAFT_CSRF_TOKEN', 'abtestcraft/tests/', 'copy the variant'] as $admin) {
+                $this->assertStringNotContainsString($admin, $report['html'], "{$state}: no admin controls ({$admin})");
+            }
+        }
+    }
+
+    public function testResultsLinksThatDontWork(): void
+    {
+        $shareLinks = ABTestCraft::getInstance()->shareLinks;
+        $test = $this->createTest(['name' => 'Secret test name']);
+        $revoked = $shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
+        $shareLinks->revoke($revoked);
+        $preview = $shareLinks->create($test, ShareLink::TYPE_PREVIEW, 7);
+
+        foreach (['revoked' => $revoked->token, 'a preview link' => $preview->token, 'junk' => 'nope'] as $case => $token) {
+            $report = $this->report($token);
+            $this->assertSame(404, $report['status'], $case);
+            $this->assertStringContainsString('no longer available', $report['html'], $case);
+            $this->assertStringNotContainsString('Secret test name', $report['html'], $case);
+        }
+    }
+
+    public function testResultsPageShowsTheHistoryButTheSharedPageDoesNot(): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        $activity = ABTestCraft::getInstance()->activity;
+        $before = $activity->describeSettings($test);
+        $test->trafficSplit = 70;
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+        $activity->recordSettingsChanges($test, $before);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->pauseTest($test));
+        $activity->addNote($test, 'Newsletter went out today', new DateTime('-2 days'));
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('id="abtc-history"', $html);
+        $this->assertStringContainsString('Settings changed', $html);
+        $this->assertStringContainsString('50% original, 50% variant', $html);
+        $this->assertStringContainsString('30% original, 70% variant', $html);
+        $this->assertStringContainsString('Newsletter went out today', $html);
+        $this->assertStringContainsString('abtestcraft/tests/add-note', $html, 'Managers can add notes');
+        $this->assertStringContainsString('Delete note', $html);
+
+        $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
+        $report = $this->report($link->token)['html'];
+        $this->assertStringNotContainsString('abtc-history', $report, 'History stays in the control panel');
+        $this->assertStringNotContainsString('Newsletter went out today', $report);
+    }
+
+    public function testDashboardWidget(): void
+    {
+        $this->assertTrue(TestsWidget::isSelectable(), 'Admins can add it');
+
+        $tooEarly = $this->createTest(['name' => '000 Widget too early', 'startedAt' => '-2 days']);
+        $this->addStats($tooEarly, 120, 12, 118, 13);
+        $winner = $this->createTest(['name' => '000 Widget winner', 'startedAt' => '-20 days']);
+        $this->addStats($winner, 16000, 1600, 16000, 1920);
+        $guardrail = $this->createTest([
+            'name' => '000 Widget guardrail',
+            'status' => Test::STATUS_PAUSED,
+            'guardrailTriggeredAt' => '-1 hour',
+        ]);
+        $draft = $this->createTest(['name' => '000 Widget draft', 'status' => Test::STATUS_DRAFT]);
+
+        Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+        $html = (string) (new TestsWidget())->getBodyHtml();
+
+        $this->assertStringContainsString('Winner found:</strong> the variant', $html);
+        $this->assertMatchesRegularExpression('/abtc-w-lift is-up"[^>]*>\s*<span class="visually-hidden">[^<]*<\/span>\s*\+20%/', $html, 'Lift shown in green once it is a real result');
+        $this->assertStringContainsString('planned sample reached', $html);
+        $this->assertStringContainsString('data-tone="win"', $html, 'Winners stand out');
+        $this->assertStringContainsString('Too early to call', $html);
+        $this->assertStringContainsString('% of planned sample', $html);
+        $this->assertStringContainsString('Paused by the safety guardrail', $html);
+        $this->assertStringContainsString('data-tone="alert"', $html);
+        $this->assertStringNotContainsString('000 Widget draft', $html, 'Drafts left out');
+        $this->assertLessThan(strpos($html, '000 Widget too early'), strpos($html, '000 Widget winner'), 'Winners first');
+        $this->assertStringContainsString('abtestcraft/tests/' . $winner->id . '/results', $html, 'Links to the results');
+        $this->assertNotNull($guardrail->id);
+        $this->assertNotNull($draft->id);
+    }
+
     // ========================================
     // Helpers
     // ========================================
+
+    /**
+     * Opens a results link as someone who isn't logged in
+     *
+     * @return array{status: int, html: string, headers: \yii\web\HeaderCollection}
+     */
+    private function report(string $token): array
+    {
+        $user = Craft::$app->getUser();
+        $identity = $user->getIdentity();
+        $user->setIdentity(null);
+        $response = Craft::$app->getResponse();
+        $response->setStatusCode(200);
+        $response->getHeaders()->removeAll();
+
+        try {
+            Craft::$app->getRequest()->setQueryParams(['link' => $token]);
+            $controller = new ReportController('report', ABTestCraft::getInstance());
+            Craft::$app->controller = $controller;
+            $result = $controller->runAction('index');
+            $this->assertInstanceOf(Response::class, $result);
+            (fn() => $this->prepare())->call($result);
+
+            return ['status' => $result->getStatusCode(), 'html' => (string) $result->content, 'headers' => $result->getHeaders()];
+        } finally {
+            $user->setIdentity($identity);
+        }
+    }
 
     private function results(Test $test): string
     {

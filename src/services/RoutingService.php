@@ -9,6 +9,12 @@ use craft\base\Component;
 use craft\elements\Entry;
 use craft\elements\db\EagerLoadPlan;
 use craft\events\TemplateEvent;
+use craft\helpers\Html;
+use craft\helpers\UrlHelper;
+use craft\web\Request;
+use craft\web\Response;
+use yii\base\Event;
+use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
 
@@ -26,6 +32,15 @@ class RoutingService extends Component
     private bool $isEditorPreview = false;
 
     /**
+     * Set when the page was opened with a preview link: state 'ok' (with the
+     * test, the version shown and whether the variant entry is missing) or
+     * 'invalid' (expired, revoked, or not for this page)
+     *
+     * @var array{state: string, test?: Test, version?: string, variantMissing?: bool}|null
+     */
+    private ?array $clientPreview = null;
+
+    /**
      * Handle the before render event to swap content if needed
      */
     public function handleBeforeRender(TemplateEvent $event): void
@@ -39,6 +54,13 @@ class RoutingService extends Component
         $element = Craft::$app->getUrlManager()->getMatchedElement();
 
         if (!$element instanceof Entry) {
+            return;
+        }
+
+        // A preview link (any test status) decides the page on its own
+        $request = Craft::$app->getRequest();
+        if ($request instanceof Request && $request->getQueryParam(ShareLinksService::PREVIEW_PARAM) !== null) {
+            $this->handleClientPreview($event, $element, $request);
             return;
         }
 
@@ -146,6 +168,141 @@ class RoutingService extends Component
             ABTestCraft::getInstance()->tracking->recordImpression($test, $variant);
         }
     }
+
+    /**
+     * A page opened with a preview link: show the version the link asks for,
+     * without assigning, tracking or counting the visitor, whatever the
+     * test's status (so a client can approve a variant before it starts).
+     * A link that's expired, revoked or for another page shows the page
+     * everyone sees, also uncounted, with a note saying so.
+     */
+    private function handleClientPreview(TemplateEvent $event, Entry $element, Request $request): void
+    {
+        $plugin = ABTestCraft::getInstance();
+
+        // Never cache it, keep it out of search engines, and don't send the
+        // token to other sites in the Referer header. The headers are set again
+        // once the response is final: SEO plugins replace X-Robots-Tag.
+        $plugin->pageCache->excludeCurrentRequest();
+        $robots = ['name' => 'robots', 'content' => 'noindex, nofollow'];
+        Craft::$app->getView()->registerMetaTag($robots, 'abtestcraft-robots');
+        Event::on(Response::class, Response::EVENT_AFTER_PREPARE, function (Event $event) {
+            if ($event->sender instanceof Response) {
+                $event->sender->getHeaders()
+                    ->set('X-Robots-Tag', 'noindex, nofollow')
+                    ->set('Referrer-Policy', 'no-referrer');
+            }
+        });
+
+        $token = $request->getQueryParam(ShareLinksService::PREVIEW_PARAM);
+        [$link, $test] = $plugin->shareLinks->findValid($token, ShareLink::TYPE_PREVIEW) ?? [null, null];
+        $isThisPage = $test
+            && (int) $test->controlEntryId === (int) $element->id
+            && (int) $test->siteId === (int) $element->siteId;
+        if (!$isThisPage) {
+            $this->clientPreview = ['state' => 'invalid'];
+            $this->showServedWinner($event, $element);
+            return;
+        }
+
+        $version = $request->getQueryParam(ShareLinksService::VERSION_PARAM) === Test::VARIANT_CONTROL
+            ? Test::VARIANT_CONTROL
+            : Test::VARIANT_VARIANT;
+        $variantMissing = $version === Test::VARIANT_VARIANT && !$test->getVariantEntry();
+        if ($variantMissing) {
+            $version = Test::VARIANT_CONTROL;
+        }
+
+        if ($version === Test::VARIANT_VARIANT) {
+            $this->controlEntry = $element;
+            $this->swapToVariant($event, $test);
+        }
+
+        // Like an editor preview: Twig helpers know the version, nothing is tracked
+        $this->activeTest = $test;
+        $this->activeVariant = $version;
+        $this->isEditorPreview = true;
+        $this->clientPreview = [
+            'state' => 'ok',
+            'test' => $test,
+            'version' => $version,
+            'variantMissing' => $variantMissing,
+        ];
+
+        $plugin->shareLinks->markUsed($link);
+    }
+
+    /**
+     * Whether the page was opened with a valid preview link
+     */
+    public function isClientPreview(): bool
+    {
+        return ($this->clientPreview['state'] ?? null) === 'ok';
+    }
+
+    /**
+     * The bar shown on pages opened with a preview link: which version this
+     * is, a switch between the two, and a note that the view isn't counted.
+     * Rendered in a shadow root so the site's CSS can't restyle it (and it
+     * can't restyle the site). Empty for every other page.
+     */
+    public function getClientPreviewBar(): string
+    {
+        if ($this->clientPreview === null) {
+            return '';
+        }
+
+        if ($this->clientPreview['state'] === 'ok') {
+            $request = Craft::$app->getRequest();
+            $url = $request instanceof Request ? $request->getAbsoluteUrl() : '';
+            $version = $this->clientPreview['version'];
+            $switch = '';
+            foreach ([Test::VARIANT_CONTROL => 'Original', Test::VARIANT_VARIANT => 'Variant'] as $value => $label) {
+                $href = UrlHelper::urlWithParams($url, [ShareLinksService::VERSION_PARAM => $value]);
+                $switch .= Html::a($label, $href, ['aria-current' => $value === $version ? 'page' : false]);
+            }
+            $message = '<strong>' . Html::encode($this->clientPreview['test']->name) . '</strong>'
+                . '<span class="note">' . ($this->clientPreview['variantMissing']
+                    ? 'The variant entry is missing, so this is the original.'
+                    : 'Preview only, not counted in the results.') . '</span>';
+            $body = '<span class="text">' . $message . '</span><nav aria-label="Version">' . $switch . '</nav>';
+        } else {
+            $body = '<span class="text"><strong>This preview link has expired or was revoked.</strong>'
+                . '<span class="note">You\'re seeing the live page. Ask for a new link.</span></span>';
+        }
+
+        $html = '<style>' . self::PREVIEW_BAR_CSS . '</style>'
+            . '<div class="bar" role="region" aria-label="Preview">' . $body
+            . '<button type="button" aria-label="Hide this bar">&times;</button></div>';
+        $json = json_encode($html, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+
+        return '<div id="abtestcraft-preview-bar"></div><script>(function(){'
+            . 'var host=document.getElementById("abtestcraft-preview-bar");if(!host||!host.attachShadow)return;'
+            . 'var root=host.attachShadow({mode:"open"});root.innerHTML=' . $json . ';'
+            . 'root.querySelector("button").addEventListener("click",function(){host.remove();});'
+            . '})();</script>' . "\n";
+    }
+
+    private const PREVIEW_BAR_CSS = ':host{all:initial}'
+        . '.bar{position:fixed;z-index:2147483647;left:50%;bottom:16px;transform:translateX(-50%);'
+        . 'box-sizing:border-box;'
+        . 'display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;max-width:calc(100% - 24px);'
+        . 'padding:10px 46px 10px 18px;'
+        . 'border-radius:12px;background:#1e293b;color:#e2e8f0;box-shadow:0 8px 24px rgba(15,23,42,.25);'
+        . 'font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}'
+        . '.text{display:flex;flex-direction:column;min-width:0}'
+        . 'strong{color:#fff;font-weight:600}'
+        . '.note{font-size:12px;color:#94a3b8}'
+        . 'nav{display:flex;padding:3px;border-radius:8px;background:#0f172a}'
+        . 'nav a{padding:6px 14px;border-radius:6px;color:#cbd5e1;text-decoration:none;font-weight:500}'
+        . 'nav a:hover{color:#fff}'
+        . 'nav a[aria-current]{background:#4f46e5;color:#fff}'
+        . 'a:focus-visible,button:focus-visible{outline:2px solid #a5b4fc;outline-offset:2px}'
+        . 'button{all:unset;position:absolute;top:8px;right:8px;cursor:pointer;width:28px;height:28px;'
+        . 'border-radius:6px;text-align:center;'
+        . 'font-size:20px;line-height:28px;color:#94a3b8}'
+        . 'button:hover{color:#fff;background:#334155}'
+        . '@media print{.bar{display:none}}';
 
     /**
      * Show a completed test's winning variant to everyone, on the original

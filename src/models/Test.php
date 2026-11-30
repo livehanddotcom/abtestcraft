@@ -34,6 +34,12 @@ class Test extends Model
     public ?string $primaryGoalType = null;
     public ?DateTime $startedAt = null;
     public ?DateTime $endedAt = null;
+
+    /** @var DateTime|null When the current pause began (null while not paused) */
+    public ?DateTime $pausedAt = null;
+
+    /** @var int Time spent in earlier pauses, which doesn't count as running */
+    public int $pausedSeconds = 0;
     public ?string $winnerVariant = null;
     public ?DateTime $significanceNotifiedAt = null;
 
@@ -257,20 +263,51 @@ class Test extends Model
     }
 
     /**
-     * Get the duration of the test in days
-     * Returns null if test hasn't started or is still running
+     * How long the test has been running, in seconds, leaving out time paused
+     * (or in the trash). Null if it hasn't started.
      */
-    public function getDurationDays(): ?int
+    public function getActiveSeconds(?DateTime $now = null): ?int
     {
         if (!$this->startedAt) {
             return null;
         }
 
-        $endDate = $this->endedAt ?? new DateTime();
-        $diff = $this->startedAt->diff($endDate);
+        $end = $this->pausedAt ?? $this->endedAt ?? $now ?? new DateTime();
 
-        // Return at least 1 day if test ran for any amount of time
-        return max(1, $diff->days);
+        return max(0, $end->getTimestamp() - $this->startedAt->getTimestamp() - $this->pausedSeconds);
+    }
+
+    /**
+     * Time spent paused so far, including a pause still going on
+     */
+    public function getPausedSecondsTotal(?DateTime $now = null): int
+    {
+        $current = $this->pausedAt !== null
+            ? max(0, ($now ?? new DateTime())->getTimestamp() - $this->pausedAt->getTimestamp())
+            : 0;
+
+        return $this->pausedSeconds + $current;
+    }
+
+    /**
+     * "3 days", for "(3 days paused)", or null when it was paused for less than an hour
+     */
+    public function getPausedLabel(): ?string
+    {
+        $seconds = $this->getPausedSecondsTotal();
+
+        return $seconds >= 3600 ? Activity::formatDuration($seconds) : null;
+    }
+
+    /**
+     * How many days the test ran (not counting time paused), at least 1 once
+     * it has started; null if it hasn't
+     */
+    public function getDurationDays(): ?int
+    {
+        $seconds = $this->getActiveSeconds();
+
+        return $seconds === null ? null : max(1, intdiv($seconds, 86400));
     }
 
     /**

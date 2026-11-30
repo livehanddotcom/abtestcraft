@@ -35,6 +35,8 @@ use yii\db\ActiveQueryInterface;
  * @property string|null $guardrailMessage
  * @property \DateTime|null $startedAt
  * @property \DateTime|null $endedAt
+ * @property \DateTime|string|null $pausedAt
+ * @property int $pausedSeconds
  * @property string|null $winnerVariant
  * @property \DateTime|null $significanceNotifiedAt
  * @property \DateTime $dateCreated

@@ -1,0 +1,127 @@
+{#
+ # Share panel on the results page: create and revoke links for people
+ # without control panel access. Variables: test, shareLinks
+ # ({link, url} list), expiryOptions.
+ #}
+{% import '_includes/forms' as forms %}
+
+<section class="abtc-panel abtc-share" aria-labelledby="abtc-share-title">
+    <div class="abtc-panel-body">
+        <h3 id="abtc-share-title">Share with clients</h3>
+        <p class="light" style="margin: 0; font-size: 13px; max-width: 72ch;">
+            Links for people without a control panel account. A <strong>preview link</strong> opens the original page,
+            where they can switch between the original and the variant. A <strong>results link</strong> opens a read-only copy of this page
+            (including the hypothesis and learnings) that they can save as a PDF. Nothing they do is counted in the results.
+        </p>
+
+        <form method="post" class="abtc-share-form">
+            {{ csrfInput() }}
+            {{ actionInput('abtestcraft/tests/create-share-link') }}
+            {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results#abtc-share-title') }}
+            {{ hiddenInput('testId', test.id) }}
+
+            {{ forms.selectField({
+                label: 'Link to'|t('abtestcraft'),
+                id: 'share-type',
+                name: 'type',
+                options: [
+                    { label: 'Preview the original and variant'|t('abtestcraft'), value: 'preview' },
+                    { label: 'Results page'|t('abtestcraft'), value: 'report' },
+                ],
+            }) }}
+
+            {{ forms.selectField({
+                label: 'Expires'|t('abtestcraft'),
+                id: 'share-expiry',
+                name: 'expiry',
+                value: 7,
+                options: expiryOptions|map(days => {
+                    label: days is null ? 'Never'|t('abtestcraft') : (days == 1 ? 'In 1 day'|t('abtestcraft') : 'In {num} days'|t('abtestcraft', { num: days })),
+                    value: days ?? 'never',
+                }),
+            }) }}
+
+            {{ forms.textField({
+                label: 'For'|t('abtestcraft'),
+                id: 'share-label',
+                name: 'label',
+                placeholder: 'Optional, e.g. Acme marketing team'|t('abtestcraft'),
+                maxlength: 255,
+            }) }}
+
+            <div class="field">
+                <button type="submit" class="btn submit">Create link</button>
+            </div>
+        </form>
+
+        {% if shareLinks|length %}
+            <table class="data fullwidth abtc-share-links">
+                <thead>
+                    <tr>
+                        <th scope="col">Link</th>
+                        <th scope="col">For</th>
+                        <th scope="col">Expires</th>
+                        <th scope="col">Last opened</th>
+                        <th scope="col"><span class="visually-hidden">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in shareLinks %}
+                        {% set link = item.link %}
+                        <tr>
+                            <td>
+                                <div class="abtc-share-type" id="share-link-{{ link.id }}-type">{{ link.isPreview ? 'Preview' : 'Results' }}</div>
+                                {% if link.isExpired %}
+                                    <span class="light">Expired</span>
+                                {% elseif item.url %}
+                                    {{ forms.copytext({
+                                        id: 'share-link-' ~ link.id,
+                                        value: item.url,
+                                        class: ['code', 'fullwidth'],
+                                        describedBy: 'share-link-' ~ link.id ~ '-type',
+                                    }) }}
+                                {% else %}
+                                    <span class="light">The original page has no URL</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ link.label ?: '—' }}</td>
+                            <td>
+                                {% if link.expiresAt %}
+                                    <span class="{{ link.isExpired ? 'error' }}">{{ link.expiresAt|datetime('short') }}</span>
+                                {% else %}
+                                    Never
+                                {% endif %}
+                            </td>
+                            <td>{{ link.lastUsedAt ? link.lastUsedAt|timestamp('short') : 'Not yet'|t('abtestcraft') }}</td>
+                            <td class="thin">
+                                <form method="post" style="margin: 0;">
+                                    {{ csrfInput() }}
+                                    {{ actionInput('abtestcraft/tests/revoke-share-link') }}
+                                    {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results#abtc-share-title') }}
+                                    {{ hiddenInput('testId', test.id) }}
+                                    {{ hiddenInput('linkId', link.id) }}
+                                    <button type="submit" class="btn small"
+                                        {% if not link.isExpired %}onclick="return confirm('{{ 'Revoke this link? Anyone using it will no longer be able to open it.'|t('abtestcraft')|e('js') }}');"{% endif %}>
+                                        {{ link.isExpired ? 'Remove' : 'Revoke' }}
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        {% endif %}
+    </div>
+</section>
+
+{% css %}
+    .abtc-share-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; margin: 16px 0 4px; }
+    .abtc-share-form .field { margin: 0 !important; }
+    .abtc-share-form #share-label-field { flex: 1 1 220px; }
+    .abtc-share-links { margin-top: 16px; }
+    .abtc-share-links td { vertical-align: top; }
+    .abtc-share-links td:first-child { width: 48%; }
+    .abtc-share-type { font-weight: 600; color: var(--abtc-ink); margin-bottom: 4px; }
+    .abtc-share-links .copytext { display: flex; }
+    .abtc-share-links .copytext input { flex: 1; min-width: 0; font-size: 12px; }
+{% endcss %}

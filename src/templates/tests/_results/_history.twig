@@ -1,0 +1,244 @@
+{#
+ # History panel on the results page: what happened to the test and when,
+ # with notes. Variables: test, history (Activity list, newest first),
+ # canManage (can add and edit notes)
+ #}
+{% import '_includes/forms' as forms %}
+{% set shown = 15 %}
+{% set redirect = 'abtestcraft/tests/' ~ test.id ~ '/results#abtc-history' %}
+
+{% macro noteForm(test, redirect, item, value, label) %}
+    <form method="post" class="abtc-tl-form">
+        {{ csrfInput() }}
+        {{ actionInput(item ? 'abtestcraft/tests/save-note' : 'abtestcraft/tests/add-note') }}
+        {{ redirectInput(redirect) }}
+        {{ hiddenInput('testId', test.id) }}
+        {% if item %}{{ hiddenInput('activityId', item.id) }}{% endif %}
+        <label class="visually-hidden" for="abtc-note-{{ item.id ?? 'new' }}">{{ label }}</label>
+        <textarea id="abtc-note-{{ item.id ?? 'new' }}" name="note" rows="3" class="text fullwidth" required>{{ value }}</textarea>
+        <div class="abtc-tl-form-actions">
+            <button type="submit" class="btn submit small">Save note</button>
+        </div>
+    </form>
+{% endmacro %}
+
+{% macro removeForm(test, redirect, item, label, confirmText) %}
+    <form method="post" class="abtc-tl-remove">
+        {{ csrfInput() }}
+        {{ actionInput('abtestcraft/tests/save-note') }}
+        {{ redirectInput(redirect) }}
+        {{ hiddenInput('testId', test.id) }}
+        {{ hiddenInput('activityId', item.id) }}
+        {{ hiddenInput('note', '') }}
+        <button type="submit" class="abtc-tl-link" onclick="return confirm('{{ confirmText|e('js') }}');">{{ label }}</button>
+    </form>
+{% endmacro %}
+
+{% macro item(test, item, canManage, redirect) %}
+    {% import _self as m %}
+    {% set by = item.actorName %}
+    {% set rule = item.data.by ?? null %}
+    {% set kind = {
+        created: 'neutral', started: 'go', resumed: 'go', paused: rule == 'guardrail' ? 'alert' : 'pause',
+        completed: 'end', settingsChanged: 'change', pageEdited: 'edit', winnerShown: 'end',
+        trashed: 'neutral', restored: 'neutral', note: 'note',
+    }[item.type] ?? 'neutral' %}
+    <li class="abtc-tl-item" data-kind="{{ kind }}">
+        <div class="abtc-tl-head">
+            <span class="abtc-tl-title">{{ item.summary }}</span>
+            {% if by %}<span class="abtc-tl-by">by {{ by }}</span>{% endif %}
+            <time class="abtc-tl-time" datetime="{{ item.eventAt|atom }}">
+                {{- item.data.dateOnly ?? false ? item.eventAt|date('short') : item.eventAt|datetime('short') -}}
+            </time>
+        </div>
+
+        {% if item.data.message ?? false %}
+            <p class="abtc-tl-detail">{{ item.data.message }}</p>
+        {% endif %}
+
+        {% if item.changes is not empty %}
+            <ul class="abtc-tl-changes">
+                {% for change in item.changes %}
+                    <li>
+                        <strong>{{ change.label }}</strong>
+                        {%- if change.from == '' and change.to == '' %} changed
+                        {%- else %}:
+                            <span class="abtc-tl-from">{{ change.from|length > 140 ? change.from|slice(0, 140) ~ '…' : change.from }}</span>
+                            <span aria-label="changed to">→</span>
+                            <span class="abtc-tl-to">{{ change.to|length > 140 ? change.to|slice(0, 140) ~ '…' : change.to }}</span>
+                        {%- endif %}
+                    </li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+
+        {% if item.type == 'pageEdited' %}
+            {% set entry = craft.entries.id(item.data.entryId ?? 0).siteId(test.siteId).status(null).one() %}
+            <p class="abtc-tl-detail">
+                {% if entry %}
+                    <a href="{{ entry.cpEditUrl }}">{{ entry.title }}</a><span class="light">: its revisions show what changed</span>
+                {% else %}
+                    {{ item.data.title ?? 'The page' }} <span class="light">(since deleted)</span>
+                {% endif %}
+            </p>
+        {% endif %}
+
+        {% if item.recordedBefore %}
+            <p class="abtc-tl-detail light">From the test's dates when history began; who did it wasn't recorded.</p>
+        {% endif %}
+
+        {% if item.note %}
+            <div class="abtc-tl-note">
+                <p>{{ item.note|nl2br }}</p>
+                {% if not item.isNote and item.noteUser %}
+                    <div class="abtc-tl-note-by">Note by {{ item.noteUser.name }}{% if item.noteUpdatedAt %}, {{ item.noteUpdatedAt|datetime('short') }}{% endif %}</div>
+                {% endif %}
+            </div>
+        {% endif %}
+
+        {% if canManage %}
+            <div class="abtc-tl-tools{{ not item.note ? ' is-empty' }}">
+                <details class="abtc-tl-edit">
+                    <summary class="abtc-tl-link">{{ item.note ? 'Edit note' : 'Add a note' }}</summary>
+                    {{ m.noteForm(test, redirect, item, item.note, item.note ? 'Edit note' : 'Add a note') }}
+                </details>
+                {% if item.note %}
+                    {{ m.removeForm(test, redirect, item, item.isNote ? 'Delete note' : 'Remove note', item.isNote ? 'Delete this note?' : 'Remove this note?') }}
+                {% endif %}
+            </div>
+        {% endif %}
+    </li>
+{% endmacro %}
+
+{% import _self as m %}
+
+<section class="abtc-panel abtc-history" id="abtc-history" aria-labelledby="abtc-history-title">
+    <div class="abtc-panel-body">
+        <div class="abtc-history-head">
+            <div>
+                <h3 id="abtc-history-title">History</h3>
+                <p class="light">
+                    What happened to this test and when: starts, pauses, settings changes and edits to its pages.
+                    {% if canManage %}Add a note to any of them, or a note of your own, to explain what was going on.{% endif %}
+                    Only people with control panel access see this.
+                </p>
+            </div>
+        </div>
+
+        {% if canManage %}
+            <details class="abtc-history-add">
+                <summary class="btn small">Add a note</summary>
+                <form method="post" class="abtc-history-add-form">
+                    {{ csrfInput() }}
+                    {{ actionInput('abtestcraft/tests/add-note') }}
+                    {{ redirectInput(redirect) }}
+                    {{ hiddenInput('testId', test.id) }}
+                    {{ forms.textareaField({
+                        label: 'Note'|t('abtestcraft'),
+                        id: 'abtc-history-note',
+                        name: 'note',
+                        rows: 3,
+                        required: true,
+                        placeholder: 'e.g. Ran a newsletter promoting the exhibition today'|t('abtestcraft'),
+                    }) }}
+                    {{ forms.dateField({
+                        label: 'Date'|t('abtestcraft'),
+                        instructions: 'Leave empty for now, or pick the day it happened.'|t('abtestcraft'),
+                        id: 'abtc-history-date',
+                        name: 'date',
+                    }) }}
+                    <button type="submit" class="btn submit">Save note</button>
+                </form>
+            </details>
+        {% endif %}
+
+        {% if history is empty %}
+            <p class="light" style="margin: 16px 0 0;">Nothing has happened to this test yet.</p>
+        {% else %}
+            <ol class="abtc-timeline">
+                {% for item in history|slice(0, shown) %}
+                    {{ m.item(test, item, canManage, redirect) }}
+                {% endfor %}
+            </ol>
+            {% if history|length > shown %}
+                <details class="abtc-history-more">
+                    <summary class="abtc-tl-link">Show {{ history|length - shown }} earlier</summary>
+                    <ol class="abtc-timeline">
+                        {% for item in history|slice(shown) %}
+                            {{ m.item(test, item, canManage, redirect) }}
+                        {% endfor %}
+                    </ol>
+                </details>
+            {% endif %}
+        {% endif %}
+    </div>
+</section>
+
+{% css %}
+    .abtc-history .abtc-history-head p { margin: 0; font-size: 13px; max-width: 72ch; }
+    .abtc-history-add { margin: 14px 0 4px; }
+    .abtc-history-add > summary { list-style: none; }
+    .abtc-history-add > summary::-webkit-details-marker { display: none; }
+    .abtc-history-add-form { margin-top: 12px; padding: 16px; border: 1px solid var(--abtc-line); border-radius: 8px; background: #f8fafc; max-width: 640px; }
+    .abtc-history-add-form .field { margin-bottom: 14px; }
+
+    .abtc-timeline { list-style: none; margin: 18px 0 0; padding: 0; }
+    .abtc-tl-item {
+        --abtc-tl-dot: #94a3b8;
+        position: relative; padding: 0 0 18px 26px;
+    }
+    /* The line joining the dots */
+    .abtc-tl-item::before { content: ''; position: absolute; left: 5px; top: 14px; bottom: -2px; width: 2px; background: var(--abtc-line); }
+    .abtc-timeline > .abtc-tl-item:last-child::before { display: none; }
+    .abtc-tl-item::after {
+        content: ''; position: absolute; left: 0; top: 4px; width: 12px; height: 12px; border-radius: 50%;
+        background: #fff; border: 3px solid var(--abtc-tl-dot); box-sizing: border-box;
+    }
+    .abtc-tl-item[data-kind=go] { --abtc-tl-dot: #16a34a; }
+    .abtc-tl-item[data-kind=pause] { --abtc-tl-dot: #d97706; }
+    .abtc-tl-item[data-kind=alert] { --abtc-tl-dot: #dc2626; }
+    .abtc-tl-item[data-kind=end] { --abtc-tl-dot: #2563eb; }
+    .abtc-tl-item[data-kind=change] { --abtc-tl-dot: #64748b; }
+    .abtc-tl-item[data-kind=edit] { --abtc-tl-dot: #7c3aed; }
+    .abtc-tl-item[data-kind=note] { --abtc-tl-dot: #ca8a04; }
+
+    .abtc-tl-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+    .abtc-tl-title { font-weight: 600; color: var(--abtc-ink); }
+    .abtc-tl-by { color: #475569; font-size: 13px; }
+    .abtc-tl-time { color: var(--abtc-muted); font-size: 12px; margin-left: auto; white-space: nowrap; }
+    .abtc-tl-detail { margin: 4px 0 0; font-size: 13px; color: #334155; max-width: 80ch; }
+    .abtc-tl-changes { margin: 6px 0 0; padding: 0; list-style: none; font-size: 13px; color: #334155; }
+    .abtc-tl-changes li { margin-top: 3px; }
+    .abtc-tl-from { color: var(--abtc-muted); text-decoration: line-through; text-decoration-color: #cbd5e1; }
+    .abtc-tl-to { color: var(--abtc-ink); }
+
+    .abtc-tl-note { margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: #fefce8; border: 1px solid #fef08a; max-width: 80ch; }
+    .abtc-tl-item[data-kind=note] .abtc-tl-note { margin-top: 6px; }
+    .abtc-tl-note p { margin: 0; color: #422006; white-space: normal; line-height: 1.55; }
+    .abtc-tl-note-by { margin-top: 4px; font-size: 12px; color: #854d0e; }
+
+    .abtc-tl-tools { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 16px; margin-top: 6px; font-size: 12px; }
+    /* "Add a note" on every item is noise: with a mouse, show it on the item being pointed at
+       (it stays visible to the keyboard, as it shows on focus) */
+    @media (hover: hover) {
+        /* No height while hidden: it shows in the space below the item */
+        .abtc-tl-tools.is-empty { opacity: 0; height: 0; margin-top: 2px; transition: opacity .12s; }
+        .abtc-tl-item:hover > .abtc-tl-tools, .abtc-tl-tools:focus-within { opacity: 1; }
+        .abtc-tl-tools.is-empty:has(details[open]) { opacity: 1; height: auto; margin-top: 6px; }
+    }
+    .abtc-tl-edit > summary { list-style: none; display: inline; }
+    .abtc-tl-edit > summary::-webkit-details-marker { display: none; }
+    .abtc-tl-edit[open] { flex-basis: 100%; }
+    .abtc-tl-link {
+        appearance: none; padding: 0; border: 0; background: none; font: inherit; font-size: 12px;
+        color: var(--link-color, #2563eb); cursor: pointer;
+    }
+    .abtc-tl-link:hover { text-decoration: underline; }
+    .abtc-tl-link:focus-visible { outline: 2px solid var(--link-color, #2563eb); outline-offset: 2px; border-radius: 2px; }
+    .abtc-tl-remove { display: inline; margin: 0; }
+    .abtc-tl-form { margin-top: 8px; max-width: 640px; }
+    .abtc-tl-form-actions { margin-top: 6px; }
+    .abtc-history-more { margin-top: 2px; }
+    .abtc-history-more > summary { list-style: none; margin-bottom: 4px; }
+    .abtc-history-more > summary::-webkit-details-marker { display: none; }
+{% endcss %}
