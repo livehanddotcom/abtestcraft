@@ -11,6 +11,8 @@ use craft\helpers\DateTimeHelper;
 use craft\helpers\UrlHelper;
 use craft\models\Site;
 use craft\web\Controller;
+use livehand\abtestcraft\models\Activity;
+use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
 use yii\web\BadRequestHttpException;
@@ -174,10 +176,22 @@ class TestsController extends Controller
         $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
         $timeEstimate = $stats['timeEstimate'];
 
+        // Links shared with people without control panel access, with their URLs
+        $shareLinks = [];
+        if (Craft::$app->getUser()->checkPermission('abtestcraft:shareTests')) {
+            $service = ABTestCraft::getInstance()->shareLinks;
+            foreach ($service->getLinksForTest((int) $test->id) as $link) {
+                $shareLinks[] = ['link' => $link, 'url' => $service->getUrl($link, $test)];
+            }
+        }
+
         return $this->renderTemplate('abtestcraft/tests/_results', [
             'test' => $test,
             'stats' => $stats,
             'timeEstimate' => $timeEstimate,
+            'shareLinks' => $shareLinks,
+            'expiryOptions' => ShareLink::EXPIRY_OPTIONS,
+            'history' => ABTestCraft::getInstance()->activity->getForTest((int) $test->id),
         ]);
     }
 
@@ -192,8 +206,11 @@ class TestsController extends Controller
         $request = Craft::$app->getRequest();
         $testId = $this->getTestIdParam(false);
 
+        // The settings as they were, to record what this save changes
+        $settingsBefore = null;
         if ($testId) {
             $test = $this->getPostedTest();
+            $settingsBefore = ABTestCraft::getInstance()->activity->describeSettings($test);
         } else {
             // Same license gate as the New Test page; a direct POST mustn't bypass it
             if (!ABTestCraft::getInstance()->license->canCreateTests()) {
@@ -297,6 +314,10 @@ class TestsController extends Controller
         // Save goals (new multi-goal system)
         $this->saveGoalsFromRequest($test, $goalsData);
 
+        if ($settingsBefore !== null) {
+            ABTestCraft::getInstance()->activity->recordSettingsChanges($test, $settingsBefore);
+        }
+
         $this->clearTestCounts($test);
         Craft::$app->getSession()->setNotice('Test saved.');
 
@@ -322,6 +343,129 @@ class TestsController extends Controller
         Craft::$app->getSession()->setNotice('Learnings saved.');
 
         return $this->redirectToPostedUrl($test);
+    }
+
+    /**
+     * Create a link for people without control panel access: a preview of
+     * the test's versions, or its read-only results
+     */
+    public function actionCreateShareLink(): Response
+    {
+        $this->requirePostRequest();
+        $this->requirePermission('abtestcraft:shareTests');
+
+        $test = $this->getPostedTest();
+        $request = Craft::$app->getRequest();
+
+        $type = $request->getBodyParam('type');
+        if (!in_array($type, [ShareLink::TYPE_PREVIEW, ShareLink::TYPE_REPORT], true)) {
+            throw new BadRequestHttpException('Unknown link type');
+        }
+        // "never" or a number of days from the offered choices
+        $expiry = $request->getBodyParam('expiry');
+        $days = $expiry === 'never' ? null : (int) $expiry;
+        if ($days !== null && !in_array($days, ShareLink::EXPIRY_OPTIONS, true)) {
+            throw new BadRequestHttpException('Unsupported expiry');
+        }
+        if ($type === ShareLink::TYPE_PREVIEW && !$test->getControlEntry()?->getUrl()) {
+            return $this->asFailure(
+                Craft::t('abtestcraft', 'The original page has no URL, so it can\'t be previewed.')
+            );
+        }
+
+        $label = $request->getBodyParam('label');
+        $link = ABTestCraft::getInstance()->shareLinks->create($test, $type, $days, is_string($label) ? $label : null);
+
+        return $this->asSuccess(
+            $type === ShareLink::TYPE_PREVIEW
+                ? Craft::t('abtestcraft', 'Preview link created.')
+                : Craft::t('abtestcraft', 'Results link created.'),
+            ['url' => ABTestCraft::getInstance()->shareLinks->getUrl($link, $test)],
+        );
+    }
+
+    /**
+     * Revoke a share link: it stops working at once
+     */
+    public function actionRevokeShareLink(): Response
+    {
+        $this->requirePostRequest();
+        $this->requirePermission('abtestcraft:shareTests');
+
+        $id = Craft::$app->getRequest()->getRequiredBodyParam('linkId');
+        $shareLinks = ABTestCraft::getInstance()->shareLinks;
+        $link = is_numeric($id) ? $shareLinks->getLinkById((int) $id) : null;
+        if (!$link) {
+            throw new NotFoundHttpException('Link not found');
+        }
+
+        $shareLinks->revoke($link);
+
+        return $this->asSuccess(Craft::t('abtestcraft', 'Link revoked.'));
+    }
+
+    /**
+     * Add a note to a test's history: on its own (now or on an earlier date),
+     * or on an item in it
+     */
+    public function actionAddNote(): Response
+    {
+        $this->requirePostRequest();
+        $this->requirePermission('abtestcraft:manageTests');
+
+        $test = $this->getPostedTest();
+        $request = Craft::$app->getRequest();
+        $text = $request->getBodyParam('note');
+        if (!is_string($text) || trim($text) === '') {
+            return $this->asFailure(Craft::t('abtestcraft', 'Write a note first.'));
+        }
+
+        $activityId = $request->getBodyParam('activityId');
+        if ($activityId !== null && $activityId !== '') {
+            $activity = $this->getPostedActivity($test);
+            ABTestCraft::getInstance()->activity->saveNote($activity, $text);
+        } else {
+            $date = DateTimeHelper::toDateTime($request->getBodyParam('date')) ?: null;
+            ABTestCraft::getInstance()->activity->addNote($test, $text, $date);
+        }
+
+        return $this->asSuccess(Craft::t('abtestcraft', 'Note saved.'));
+    }
+
+    /**
+     * Change or remove a note in a test's history
+     */
+    public function actionSaveNote(): Response
+    {
+        $this->requirePostRequest();
+        $this->requirePermission('abtestcraft:manageTests');
+
+        $test = $this->getPostedTest();
+        $activity = $this->getPostedActivity($test);
+        $text = Craft::$app->getRequest()->getBodyParam('note');
+        ABTestCraft::getInstance()->activity->saveNote($activity, is_string($text) ? $text : null);
+
+        return $this->asSuccess(is_string($text) && trim($text) !== ''
+            ? Craft::t('abtestcraft', 'Note saved.')
+            : Craft::t('abtestcraft', 'Note removed.'));
+    }
+
+    /**
+     * The posted history item, which must belong to the posted test
+     *
+     * @throws NotFoundHttpException
+     */
+    private function getPostedActivity(Test $test): Activity
+    {
+        $id = Craft::$app->getRequest()->getBodyParam('activityId');
+        $activity = is_string($id) && ctype_digit($id)
+            ? ABTestCraft::getInstance()->activity->getById((int) $id)
+            : null;
+        if (!$activity || $activity->testId !== $test->id) {
+            throw new NotFoundHttpException('History item not found');
+        }
+
+        return $activity;
     }
 
     /**

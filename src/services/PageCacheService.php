@@ -8,6 +8,8 @@ use Craft;
 use craft\base\Component;
 use craft\db\Query;
 use craft\elements\Entry;
+use craft\events\CancelableEvent;
+use craft\web\Request as WebRequest;
 use craft\web\Response;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
@@ -33,6 +35,32 @@ class PageCacheService extends Component
     private const BLITZ_CLASS = 'putyourlightson\\blitz\\Blitz';
     private const BLITZ_SITE_URI_CLASS = 'putyourlightson\\blitz\\models\\SiteUriModel';
     private const BLITZ_CACHES_TABLE = '{{%blitz_caches}}';
+    private const BLITZ_CACHE_REQUEST_CLASS = 'putyourlightson\\blitz\\services\\CacheRequestService';
+
+    /**
+     * Stop Blitz serving a cached page to a preview link, whatever its query
+     * string setting (with "cache URLs with query strings as the same page" it
+     * would ignore the link's token). Blitz decides as the app starts, so this
+     * is registered from the plugin's init(). Does nothing without Blitz.
+     */
+    public static function registerBlitzRequestHandler(): void
+    {
+        Event::on(self::BLITZ_CACHE_REQUEST_CLASS, 'isCacheableRequest', function (CancelableEvent $event) {
+            if (self::isPreviewLinkRequest()) {
+                $event->isValid = false;
+            }
+        });
+    }
+
+    /**
+     * Whether the current request was made with a preview link
+     */
+    public static function isPreviewLinkRequest(): bool
+    {
+        $request = Craft::$app->getRequest();
+
+        return $request instanceof WebRequest && $request->getQueryParam(ShareLinksService::PREVIEW_PARAM) !== null;
+    }
 
     private bool $enforcingPrivateResponse = false;
 

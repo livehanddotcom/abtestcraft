@@ -410,8 +410,8 @@ class StatsService extends Component
             return null;
         }
 
-        $end = $test->endedAt ?? new DateTime();
-        $elapsedDays = max(1.0, ($end->getTimestamp() - $test->startedAt->getTimestamp()) / 86400);
+        // Traffic per day while running: days paused had no visitors
+        $elapsedDays = max(1.0, ($test->getActiveSeconds() ?? 0) / 86400);
 
         $daysForSample = 0;
         foreach ($stats['visitors'] as $count) {
@@ -439,13 +439,8 @@ class StatsService extends Component
      */
     private function getDaysRunning(Test $test): int
     {
-        if ($test->startedAt === null) {
-            return 0;
-        }
-
-        $end = $test->endedAt ?? new DateTime();
-
-        return max(0, intdiv($end->getTimestamp() - $test->startedAt->getTimestamp(), 86400));
+        // Days actually running: time paused doesn't count toward the minimum duration
+        return intdiv($test->getActiveSeconds() ?? 0, 86400);
     }
 
     /**

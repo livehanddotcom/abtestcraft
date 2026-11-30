@@ -457,10 +457,17 @@ class TestsServiceIntegrationTest extends Unit
         $this->createEnabledGoal($record->id);
 
         $test = $this->service->getTestById($record->id);
+        $firstStart = $test->startedAt?->getTimestamp();
+        $this->assertNotNull($firstStart);
         $result = $this->service->startTest($test);
 
         $this->assertTrue($result, 'Should be able to start from paused');
         $this->assertEquals(Test::STATUS_RUNNING, $test->status);
+        $this->assertSame(
+            $firstStart,
+            $this->service->getTestById($record->id)?->startedAt?->getTimestamp(),
+            'Resuming keeps the first start, so the day count and minimum duration carry on',
+        );
     }
 
     // ========================================

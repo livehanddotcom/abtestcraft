@@ -91,7 +91,8 @@ function before(string $expectedFile): void
         'trafficSplit' => 50,
         'goalType' => 'phone',
         'startedAt' => Db::prepareDateForDb(new DateTime('-2 days')),
-        'dateCreated' => $now,
+        // Created before it started, as a real test is (the history is ordered by date)
+        'dateCreated' => Db::prepareDateForDb(new DateTime('-3 days')),
         'dateUpdated' => $now,
         'uid' => StringHelper::UUID(),
     ])->execute();
@@ -160,6 +161,12 @@ function after(string $expectedFile, callable $check): void
     $testId = (int) $test['id'];
     $check((bool) $test['serveWinner'] === false && $test['whenWinnerFound'] === 'notify', 'New settings have their defaults');
     $check((int) (new Query())->from('{{%abtestcraft_goals}}')->where(['testId' => $testId])->count() === 1, 'Its goal is still there');
+
+    // History (1.4.0): the test's start, from its dates; nothing paused
+    $history = (new Query())->select(['type'])->from('{{%abtestcraft_activity}}')
+        ->where(['testId' => $testId])->orderBy(['eventAt' => SORT_ASC, 'id' => SORT_ASC])->column();
+    $check($history === ['created', 'started'], 'History from its dates: ' . json_encode($history));
+    $check((int) $test['pausedSeconds'] === 0 && $test['pausedAt'] === null, 'Nothing counted as paused');
 
     $visitors = (new Query())->select(['variant', 'n' => 'COUNT(*)'])->from('{{%abtestcraft_visitors}}')
         ->where(['testId' => $testId])->groupBy(['variant'])->pairs();

@@ -20,9 +20,11 @@ require $siteDir . '/bootstrap.php';
 $app = require CRAFT_VENDOR_PATH . '/craftcms/cms/bootstrap/console.php';
 
 $expected = [
+    'abtestcraft_activity',
     'abtestcraft_daily_stats',
     'abtestcraft_goals',
     'abtestcraft_rate_limits',
+    'abtestcraft_share_links',
     'abtestcraft_state',
     'abtestcraft_test_descendants',
     'abtestcraft_tests',

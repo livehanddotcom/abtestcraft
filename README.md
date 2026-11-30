@@ -20,6 +20,9 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 - **Apply the Winner**: Show a winning variant to everyone on the original page, by hand or automatically when a winner is found
 - **Safety Guardrail**: Optionally pause a test whose variant is clearly doing much worse, built to avoid false alarms
 - **Microsoft Clarity**: Sessions are tagged with each visitor's version, for recordings and heatmaps per version
+- **Share with Clients**: Preview links that show the original or the variant without logging in, and read-only results pages that can be saved as a PDF
+- **Dashboard Widget**: Running tests and new winners on Craft's dashboard, with Pause and Resume
+- **History and Notes**: Every start, pause, settings change and edit to a test's pages, with who did it and when, and notes your team adds
 
 ## Requirements
 
@@ -140,6 +143,7 @@ Each test also has, on its settings page:
 - **No significant difference** once the sample is reached means the change didn't make a measurable difference: either version is a reasonable choice.
 - **Split check.** If visitors split noticeably differently from the traffic split (for example 60/40 on a 50/50 test), the results page warns you: a page cache, redirect or bot traffic is usually affecting one version, which makes the comparison unreliable.
 - **Conversion Counting** (in the settings) only changes the raw conversion totals, not the result.
+- **Paused time doesn't count.** A paused test shows everyone the original and counts nothing. Its day count, the Minimum Test Duration and the time estimate count only the time it was running, so a pause doesn't let a test reach a verdict on fewer days of data. Resuming keeps the original start date. Time in the trash counts as paused.
 
 ## Who's Counted
 
@@ -170,6 +174,34 @@ When a test's variant wins, ABTestCraft can **show the variant to everyone** on 
 The original entry still supplies anything that SEO plugins build from the page's own entry, such as its title and meta description. To make the change permanent, copy the variant's content into the original entry, then stop showing the variant. Another test can't run on a page while a winner is being shown there.
 
 **When a Winner Is Found** can also just end the test, or (the default) only email you. Like the results page, it only acts once a winner can be called: the test has reached its planned sample size and minimum duration, and the result is significant.
+
+## Sharing with Clients
+
+People without a control panel account, such as a client or a manager, can see a test through a link. Create links in the **Share with clients** panel at the bottom of a test's results page:
+
+- **Preview links** open the original page, with a small bar to switch between the original and the variant. They work for a test in any status, so a client can approve a variant before the test starts. Views through a preview link are never assigned, tracked or counted. The link shows the version on the original page itself; child pages don't follow it.
+- **Results links** open a read-only copy of the results page: the verdict, conversion rates, confidence, charts, results by goal, the hypothesis, what the variant changes, and the learnings. It has no admin actions, and **Save as PDF** prints a clean copy.
+
+Each link expires after 1, 7, 30 or 90 days, or never, and can be revoked at any time, which stops it working at once. The panel shows when each link was last opened. Links are long random tokens, sent with `noindex` and `Referrer-Policy: no-referrer` and never cached. Creating and revoking links needs the **Share tests with clients** permission.
+
+Preview links work with Blitz whatever its query string setting: ABTestCraft tells Blitz not to serve a cached page for them. The one exception is a server rewrite that serves Blitz's cached files for URLs with any query string (only possible with **Query String Caching** set to cache them as the same page). Exclude URLs containing `abtestcraft-preview=` from that rule. A CDN that caches pages regardless of query strings needs the same exception.
+
+## Dashboard Widget
+
+Add **A/B Tests** from the dashboard's **New widget** menu to see running and paused tests: tests that have found a winner come first, then running tests, then paused ones. Each shows how much better or worse the variant is doing than the original (in color only once it's a real result), a one-line verdict, and how far the test is toward its planned sample, and links to its results. People who can manage tests also get a link to its settings and a **Pause** or **Resume** button (a test paused by the safety guardrail isn't resumed from here: check its results first). It's available to users who can view test results.
+
+## History and Notes
+
+Each test's results page has a **History** panel listing what happened to it and when, newest first:
+
+- Created, started, paused, resumed and ended, with who did it, or that the schedule, the safety guardrail or the "When a winner is found" setting did
+- Settings changes, with each value before and after (the pages, traffic split, goals, primary goal, schedule, winner rule, guardrail, name, hypothesis and description)
+- Edits to the test's original or variant page while it's running or paused, linking to the page, whose revisions show what changed
+- The winner shown to everyone or not, and moves to and from the trash
+
+People who can manage tests can add a note to any item ("Paused while the booking system was down"), or add a note of their own, now or on an earlier date ("Newsletter promoting the exhibition went out"), and edit or delete notes later. History and notes stay in the control panel: they're not on results links shared with clients.
+
+Tests created before 1.4.0 get the history their dates show (created, started, ended), marked as recorded before history was kept.
 
 ## Safety Guardrail
 
@@ -243,10 +275,11 @@ Access split test information in your templates via `craft.abtestcraft`:
 
 ## Permissions
 
-The plugin registers two permissions:
+The plugin registers three permissions:
 
-- **Manage split tests** (`abtestcraft:manageTests`): Create, edit, start, pause, complete, and delete tests
-- **View test results** (`abtestcraft:viewResults`): View test statistics and results
+- **Manage split tests** (`abtestcraft:manageTests`): Create, edit, start, pause, resume, complete, and delete tests, and save learnings
+- **View test results** (`abtestcraft:viewResults`): View test statistics and results, and the dashboard widget
+  - **Share tests with clients** (`abtestcraft:shareTests`): Create and revoke preview and results links
 
 ## GA4/GTM Integration
 
@@ -366,6 +399,8 @@ The plugin creates the following tables that should be included in your backup s
 | `abtestcraft_test_descendants` | Child pages of each tested page (cascade support) | Low (rebuilt automatically) |
 | `abtestcraft_rate_limits` | Rate limiting cache | Self-cleaning (auto-purges old entries) |
 | `abtestcraft_state` | Plugin state, such as when the weekly summary was last sent | Tiny |
+| `abtestcraft_share_links` | Preview and results links shared with clients | Low (created by hand) |
+| `abtestcraft_activity` | Each test's history and notes | Low (a few rows per test) |
 
 ### Data Retention
 
@@ -392,6 +427,8 @@ abtestcraft_visitor_goals
 abtestcraft_daily_stats
 abtestcraft_test_descendants
 abtestcraft_state
+abtestcraft_share_links
+abtestcraft_activity
 ```
 
 The `abtestcraft_rate_limits` table is transient and doesn't need to be backed up.

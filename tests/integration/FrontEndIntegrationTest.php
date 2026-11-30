@@ -12,7 +12,9 @@ use craft\helpers\App;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
+use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
@@ -271,6 +273,112 @@ class FrontEndIntegrationTest extends Unit
     /**
      * @param array<string, mixed> $attributes
      */
+    public function testPreviewLinksShowEitherVersionWithoutCounting(): void
+    {
+        $test = $this->createTest();
+        $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_PREVIEW, 7);
+        $path = '/pages/original-page?abtestcraft-preview=' . $link->token;
+
+        $variant = $this->get($path);
+        $this->assertSame(200, $variant['status']);
+        $this->assertSame('Variant page', $this->title($variant), 'The variant by default');
+        $this->assertStringContainsString('abtestcraft-preview-bar', $variant['body'], 'Preview bar');
+        $this->assertStringContainsString('Preview only, not counted', $variant['body']);
+        $this->assertSame([], $this->abtestcraftCookies($variant), 'No cookies');
+        $this->assertStringNotContainsString('"testHandle"', $variant['body'], 'No tracking script');
+        $this->assertStringContainsString('noindex', $variant['headers']['x-robots-tag'] ?? '', 'Kept out of search engines');
+        $this->assertStringContainsString('<meta name="robots" content="noindex, nofollow">', $variant['body'], 'Also in the page');
+        $this->assertSame('no-referrer', $variant['headers']['referrer-policy'] ?? null, "The token isn't sent to other sites");
+        $this->assertPrivate($variant);
+
+        $original = $this->get($path . '&abtestcraft-version=control');
+        $this->assertSame('Original page', $this->title($original), 'Switched to the original');
+        $this->assertSame([], $this->abtestcraftCookies($original));
+
+        $this->assertSame(0, $this->visitorCount($test), 'Nobody assigned');
+        $this->assertSame(['control' => 0, 'variant' => 0], $this->dailyVisitors($test), 'Nothing counted');
+        $this->assertNotNull(ABTestCraft::getInstance()->shareLinks->getLinkById((int) $link->id)?->lastUsedAt, 'Last opened recorded');
+
+        // Real visitors are still assigned and counted as usual
+        $visitor = $this->get('/pages/original-page');
+        $this->assertNotEmpty($this->abtestcraftCookies($visitor));
+        $this->assertSame(1, $this->visitorCount($test));
+    }
+
+    public function testPreviewLinksWorkBeforeTheTestStarts(): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_DRAFT]);
+        $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_PREVIEW, null);
+
+        $response = $this->get('/pages/original-page?abtestcraft-preview=' . $link->token);
+        $this->assertSame('Variant page', $this->title($response));
+        $this->assertSame([], $this->abtestcraftCookies($response));
+        $this->assertSame('Original page', $this->title($this->get('/pages/original-page')), 'Everyone else: the original');
+    }
+
+    public function testExpiredRevokedAndMisusedPreviewLinksShowTheLivePage(): void
+    {
+        $shareLinks = ABTestCraft::getInstance()->shareLinks;
+        $test = $this->createTest(['trafficSplit' => 100]);
+
+        $expired = $shareLinks->create($test, ShareLink::TYPE_PREVIEW, 1);
+        Db::update('{{%abtestcraft_share_links}}', ['expiresAt' => Db::prepareDateForDb(new DateTime('-1 minute'))], ['id' => $expired->id]);
+        $revoked = $shareLinks->create($test, ShareLink::TYPE_PREVIEW, 7);
+        $shareLinks->revoke($revoked);
+        $report = $shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
+        $cases = [
+            'expired' => $expired->token,
+            'revoked' => $revoked->token,
+            'a results link' => $report->token,
+            'tampered' => substr($expired->token, 0, -2) . 'xx',
+            'junk' => '<script>',
+        ];
+        foreach ($cases as $case => $token) {
+            $response = $this->get('/pages/original-page?abtestcraft-preview=' . rawurlencode($token));
+            $this->assertSame('Original page', $this->title($response), "{$case}: the live page");
+            $this->assertStringContainsString('has expired or was revoked', $response['body'], "{$case}: says so");
+            $this->assertSame([], $this->abtestcraftCookies($response), "{$case}: not assigned");
+        }
+
+        // A valid link used on another page doesn't show the variant there
+        $valid = $shareLinks->create($test, ShareLink::TYPE_PREVIEW, 7);
+        $response = $this->get('/pages/contact?abtestcraft-preview=' . $valid->token);
+        $this->assertSame('Contact', $this->title($response));
+        $this->assertStringContainsString('has expired or was revoked', $response['body']);
+
+        $this->assertSame(0, $this->visitorCount($test), 'Nobody assigned');
+    }
+
+    public function testResultsLinks(): void
+    {
+        $shareLinks = ABTestCraft::getInstance()->shareLinks;
+        $test = $this->createTest();
+        Db::update('{{%abtestcraft_tests}}', ['learnings' => 'Shorter forms won.'], ['id' => $test->id]);
+        $link = $shareLinks->create($test, ShareLink::TYPE_REPORT, 30);
+
+        $response = $this->get('/actions/abtestcraft/report?link=' . $link->token);
+        $this->assertSame(200, $response['status'], substr(strip_tags($response['body']), 0, 500));
+        $this->assertStringContainsString('<h1>Front-end test</h1>', $response['body']);
+        $this->assertStringContainsString('id="abtc-verdict-title"', $response['body'], 'The verdict');
+        $this->assertStringContainsString('Shorter forms won.', $response['body'], 'Learnings, read-only');
+        $this->assertStringContainsString('Save as PDF', $response['body']);
+        foreach (['End test', 'Edit test', 'Save learnings', 'Share with clients', 'abtestcraft/tests/'] as $admin) {
+            $this->assertStringNotContainsString($admin, $response['body'], "No admin controls: {$admin}");
+        }
+        $this->assertStringContainsString('no-store', $response['headers']['cache-control'] ?? '');
+        $this->assertStringContainsString('noindex', $response['headers']['x-robots-tag'] ?? '');
+        $this->assertSame([], $this->abtestcraftCookies($response));
+
+        $preview = $shareLinks->create($test, ShareLink::TYPE_PREVIEW, 7);
+        $shareLinks->revoke($link);
+        foreach (['revoked' => $link->token, 'a preview link' => $preview->token, 'missing' => ''] as $case => $token) {
+            $response = $this->get('/actions/abtestcraft/report?link=' . $token);
+            $this->assertSame(404, $response['status'], $case);
+            $this->assertStringContainsString('no longer available', $response['body'], $case);
+            $this->assertStringNotContainsString('Front-end test', $response['body'], "{$case}: nothing about the test");
+        }
+    }
+
     private function createTest(array $attributes = []): Test
     {
         $record = new TestRecord();

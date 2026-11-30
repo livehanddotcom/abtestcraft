@@ -84,7 +84,7 @@
 
 {{ forms.lightswitchField({
     label: "Exclude Control Panel Users"|t('abtestcraft'),
-    instructions: "People logged in with control panel access see the control and aren't counted, so editors checking their own pages don't skew results. To see a variant on the real page, add `?abtestcraft=variant` (or `?abtestcraft=control`) to its URL while logged in; those views are never counted."|t('abtestcraft'),
+    instructions: "People logged in with control panel access see the control and aren't counted, so editors checking their own pages don't skew results. To see a variant on the real page, add `?abtestcraft=variant` (or `?abtestcraft=control`) to its URL while logged in; those views are never counted. To show someone without a login, create a preview link in the Share with clients panel on the test's results page."|t('abtestcraft'),
     id: 'excludeControlPanelUsers',
     name: 'excludeControlPanelUsers',
     on: settings.excludeControlPanelUsers,

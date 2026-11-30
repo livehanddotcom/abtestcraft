@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- Preview links: share a link that opens a test's original page for anyone, without logging in, with a small bar to switch between the original and the variant. Works before a test starts, so clients can approve a variant. Preview views are never assigned, tracked or counted.
+- Results links: a read-only copy of a test's results page for people without control panel access, with a **Save as PDF** button that prints a clean copy. It shows the verdict, rates, confidence, charts, results by goal, hypothesis and learnings, and no admin actions.
+- Links are created and revoked in a new **Share with clients** panel on the results page. Each expires after 1, 7, 30 or 90 days, or never, and shows when it was last opened. A new permission, **Share tests with clients**, controls who can create them.
+- **A/B Tests** dashboard widget: running and paused tests, with new winners first. Each shows how the variant compares, a short verdict and progress toward the planned sample, with links to the results and settings and a Pause or Resume button.
+- A **Resume** button on a paused test's results page.
+- A **History** panel on each test's results page: created, started, paused, resumed and ended (by whom, or by the schedule, guardrail or winner rule), settings changes with before and after, edits to the test's pages while it runs, and the winner shown or not. Managers can add notes to any item, or notes of their own on any date. Existing tests get the history their dates show.
+
+### Changed
+- The results page shows Pause, Resume, End test and the learnings editor only to people who can manage tests (others saw them, but couldn't use them).
+- The "Page Visit" goal is now labeled "Page Visits", like the other goals.
+- Time a test spends paused (or in the trash) no longer counts toward its day count, the minimum test duration or the time estimate, and the daily charts show a pause as a gap.
+
+### Fixed
+- Resuming a paused test no longer resets its start date, which restarted the day count and the minimum duration and threw off the time estimate.
+
 ## [1.3.2] - 2026-11-27
 
 ### Fixed

@@ -1,0 +1,12 @@
+{# Label for a goal type #}
+{% macro goalLabel(type) %}
+    {%- switch type -%}
+        {%- case 'form' -%}Form submissions
+        {%- case 'phone' -%}Phone clicks
+        {%- case 'email' -%}Email clicks
+        {%- case 'download' -%}File downloads
+        {%- case 'page' -%}Page visits
+        {%- case 'custom' -%}Custom event
+        {%- default -%}{{ type|capitalize }}
+    {%- endswitch -%}
+{% endmacro %}

@@ -58,6 +58,9 @@ class Install extends Migration
             'primaryGoalType' => $this->string(50)->null(),
             'startedAt' => $this->dateTime()->null(),
             'endedAt' => $this->dateTime()->null(),
+            // From m261127_000002: when the current pause began, and the total of earlier pauses
+            'pausedAt' => $this->dateTime()->null(),
+            'pausedSeconds' => $this->integer()->notNull()->defaultValue(0),
             'winnerVariant' => $this->string(20)->null(), // control, variant, or null
             'significanceNotifiedAt' => $this->dateTime()->null(), // From m250110_000002
             // From m261126_000002 (scheduling, serving the winner, auto-stop, guardrail)
@@ -168,6 +171,38 @@ class Install extends Migration
             'dateUpdated' => $this->dateTime()->notNull(),
             'uid' => $this->uid(),
         ]);
+
+        // Links that let people without control panel access preview a test's
+        // versions or read its results (from m261127_000001_share_links)
+        $this->createTable('{{%abtestcraft_share_links}}', [
+            'id' => $this->primaryKey(),
+            'testId' => $this->integer()->notNull(),
+            'type' => $this->string(20)->notNull(), // preview, report
+            'token' => $this->string(64)->notNull(),
+            'label' => $this->string(255)->null(),
+            'expiresAt' => $this->dateTime()->null(),
+            'lastUsedAt' => $this->dateTime()->null(),
+            'createdById' => $this->integer()->null(),
+            'dateCreated' => $this->dateTime()->notNull(),
+            'dateUpdated' => $this->dateTime()->notNull(),
+            'uid' => $this->uid(),
+        ]);
+
+        // Each test's history, with notes (from m261127_000002_test_history)
+        $this->createTable('{{%abtestcraft_activity}}', [
+            'id' => $this->primaryKey(),
+            'testId' => $this->integer()->notNull(),
+            'type' => $this->string(30)->notNull(), // see models\Activity
+            'userId' => $this->integer()->null(),
+            'data' => $this->json()->null(),
+            'note' => $this->text()->null(),
+            'noteUserId' => $this->integer()->null(),
+            'noteUpdatedAt' => $this->dateTime()->null(),
+            'eventAt' => $this->dateTime()->notNull(),
+            'dateCreated' => $this->dateTime()->notNull(),
+            'dateUpdated' => $this->dateTime()->notNull(),
+            'uid' => $this->uid(),
+        ]);
     }
 
     protected function createIndexes(): void
@@ -205,6 +240,11 @@ class Install extends Migration
 
         // Plugin state
         $this->createIndex(null, '{{%abtestcraft_state}}', ['key'], true);
+
+        // Share links
+        $this->createIndex(null, '{{%abtestcraft_share_links}}', ['token'], true);
+        $this->createIndex(null, '{{%abtestcraft_share_links}}', ['testId']);
+        $this->createIndex(null, '{{%abtestcraft_activity}}', ['testId', 'eventAt']);
 
         // Test descendants indexes (from m250110_000001_add_cascade_descendants_table)
         $this->createIndex(null, '{{%abtestcraft_test_descendants}}', ['testId']);
@@ -341,11 +381,28 @@ class Install extends Migration
             'CASCADE',
             'CASCADE'
         );
+
+        // Share links: removed with their test; kept (without a creator) when the user is deleted
+        $links = '{{%abtestcraft_share_links}}';
+        $this->addForeignKey(null, $links, ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
+        $this->addForeignKey(null, $links, ['createdById'], '{{%users}}', ['id'], 'SET NULL', 'CASCADE');
+
+        // History: removed with its test; kept (without a name) when the user is deleted
+        $activity = '{{%abtestcraft_activity}}';
+        $this->addForeignKey(null, $activity, ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
+        $this->addForeignKey(null, $activity, ['userId'], '{{%users}}', ['id'], 'SET NULL', 'CASCADE');
+        $this->addForeignKey(null, $activity, ['noteUserId'], '{{%users}}', ['id'], 'SET NULL', 'CASCADE');
     }
 
     protected function dropForeignKeys(): void
     {
         // Drop in reverse order of creation
+        if ($this->db->tableExists('{{%abtestcraft_activity}}')) {
+            $this->dropAllForeignKeysToTable('{{%abtestcraft_activity}}');
+        }
+        if ($this->db->tableExists('{{%abtestcraft_share_links}}')) {
+            $this->dropAllForeignKeysToTable('{{%abtestcraft_share_links}}');
+        }
         if ($this->db->tableExists('{{%abtestcraft_visitor_goals}}')) {
             $this->dropAllForeignKeysToTable('{{%abtestcraft_visitor_goals}}');
         }
@@ -368,6 +425,8 @@ class Install extends Migration
 
     protected function dropTables(): void
     {
+        $this->dropTableIfExists('{{%abtestcraft_activity}}');
+        $this->dropTableIfExists('{{%abtestcraft_share_links}}');
         $this->dropTableIfExists('{{%abtestcraft_state}}');
         $this->dropTableIfExists('{{%abtestcraft_visitor_goals}}');
         $this->dropTableIfExists('{{%abtestcraft_test_descendants}}');
