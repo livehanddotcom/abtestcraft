@@ -12,11 +12,7 @@
 {% endblock %}
 
 {% block actionButton %}
-    {% if canCreateTests %}
-        <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">New Test</a>
-    {% else %}
-        <span class="btn submit disabled" title="{{ 'License required to create new tests'|t('abtestcraft') }}" style="opacity: 0.5; cursor: not-allowed;">New Test</span>
-    {% endif %}
+    <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">New Test</a>
 {% endblock %}
 
 {% block content %}
@@ -46,7 +42,63 @@
         .abtc-index .abtc-progress div { height: 100%; border-radius: 3px; background: #4f46e5; }
         .abtc-index .abtc-progress.is-done div { background: #15803d; }
         .abtc-index .abtc-state { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: #1e293b; }
+        .abtc-renewal {
+            display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px;
+            margin: -4px 0 20px; padding: 12px 16px; border-radius: 6px; background: #eef2ff; color: #312e81;
+        }
+        .abtc-renewal p { margin: 0; max-width: 70ch; line-height: 1.45; }
+        .abtc-renewal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+        .abtc-renewal-actions form { display: contents; }
+        .abtc-renewal-actions a:not(.btn), .abtc-renewal-actions button:not(.btn) {
+            appearance: none; padding: 0; border: 0; background: none; font: inherit; color: #3730a3; text-decoration: underline; cursor: pointer;
+        }
+        .abtc-renewal-actions button:focus-visible { outline: 2px solid #4f46e5; outline-offset: 2px; border-radius: 2px; }
     </style>
+
+    {#
+     # Update note (admins, until hidden for that version): a newer version is out.
+     # kind "update": the license covers it; "renew": its year of updates has ended.
+     #}
+    {% set notice = updateNotice ?? null %}
+    {% if notice %}
+        {% set them = notice.count > 1 ? 'them' : 'it' %}
+        <div class="abtc-renewal" role="status">
+            <p>
+                <strong>ABTestCraft {{ notice.version }} is out.</strong>
+                {% if notice.count > 1 %}That's {{ notice.count }} updates since your version.{% endif %}
+                {% if notice.critical %}<strong>It includes a critical fix.</strong>{% endif %}
+                {% if notice.kind == 'renew' %}
+                    Your year of updates has ended, so renew{{ notice.price ? ' for ' ~ notice.price }} to get {{ them }}.
+                {% elseif not notice.canUpdate %}
+                    Updates are installed by your developer on this site.
+                {% endif %}
+            </p>
+            <div class="abtc-renewal-actions">
+                {% if notice.kind == 'renew' %}
+                    <a class="btn submit small" href="{{ notice.renewUrl }}">Renew{{ notice.price ? ' for ' ~ notice.price }}</a>
+                    <a href="{{ notice.notesUrl }}">See what's new</a>
+                {% elseif notice.canUpdate %}
+                    {# The same form Craft's Update button posts on its Updates screen: Craft's updater backs up, updates and migrates #}
+                    <form method="post">
+                        {{ csrfInput() }}
+                        {{ actionInput('updater') }}
+                        {{ hiddenInput('return', 'abtestcraft/tests') }}
+                        {{ hiddenInput('install[abtestcraft]', '^' ~ notice.version) }}
+                        {{ hiddenInput('packageNames[abtestcraft]', notice.packageName) }}
+                        <button type="submit" class="btn submit small abtc-update-btn">Update to {{ notice.version }}</button>
+                    </form>
+                    <a href="{{ notice.notesUrl }}">See what's new</a>
+                {% else %}
+                    <a href="{{ notice.notesUrl }}">See what's new</a>
+                {% endif %}
+                <form method="post">
+                    {{ csrfInput() }}
+                    {{ actionInput('abtestcraft/update-note/hide') }}
+                    <button type="submit" title="Shows again when the next version is out">Hide until the next version</button>
+                </form>
+            </div>
+        </div>
+    {% endif %}
 
     {# Status tabs #}
     {% set tabItems = [
@@ -238,25 +290,13 @@
             {% if statusFilter == 'active' %}
                 <p>No active tests.</p>
                 {% if counts.all == 0 %}
-                    {% if canCreateTests %}
-                        <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">Create your first test</a>
-                    {% else %}
-                        <p style="margin-top: 12px; color: #856404;">
-                            <a href="{{ url('plugin-store/abtestcraft') }}" class="go">{{ 'Purchase a license'|t('abtestcraft') }}</a> {{ 'to create tests.'|t('abtestcraft') }}
-                        </p>
-                    {% endif %}
+                    <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">Create your first test</a>
                 {% endif %}
             {% elseif statusFilter == 'completed' %}
                 <p>No completed tests yet.</p>
             {% else %}
                 <p>No split tests yet.</p>
-                {% if canCreateTests %}
-                    <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">Create your first test</a>
-                {% else %}
-                    <p style="margin-top: 12px; color: #856404;">
-                        <a href="{{ url('plugin-store/abtestcraft') }}" class="go">{{ 'Purchase a license'|t('abtestcraft') }}</a> {{ 'to create tests.'|t('abtestcraft') }}
-                    </p>
-                {% endif %}
+                <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">Create your first test</a>
             {% endif %}
         </div>
     {% endif %}

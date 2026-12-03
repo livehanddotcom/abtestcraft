@@ -16,7 +16,6 @@ use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
 use yii\web\BadRequestHttpException;
-use yii\web\ForbiddenHttpException;
 use yii\web\NotFoundHttpException;
 use yii\web\Response;
 
@@ -71,8 +70,9 @@ class TestsController extends Controller
             'statusFilter' => $statusFilter,
             'counts' => $counts,
             'licenseInfo' => ABTestCraft::getInstance()->license->getStatusInfo(),
-            'canCreateTests' => ABTestCraft::getInstance()->license->canCreateTests(),
             'canManageTests' => Craft::$app->getUser()->checkPermission('abtestcraft:manageTests'),
+            // A newer version is out: update, or renew first (admins only)
+            'updateNotice' => ABTestCraft::getInstance()->license->getUpdateNoticeForCurrentUser(),
         ]);
     }
 
@@ -85,14 +85,6 @@ class TestsController extends Controller
     public function actionNew(): Response
     {
         $this->requirePermission('abtestcraft:manageTests');
-
-        // Check license allows creating tests
-        if (!ABTestCraft::getInstance()->license->canCreateTests()) {
-            Craft::$app->getSession()->setError(
-                Craft::t('abtestcraft', 'A valid license is required to create new tests.')
-            );
-            return $this->redirect('abtestcraft/tests');
-        }
 
         [$test, $controlEntry, $variantEntry] = $this->getFailedSaveParams();
 
@@ -212,13 +204,6 @@ class TestsController extends Controller
             $test = $this->getPostedTest();
             $settingsBefore = ABTestCraft::getInstance()->activity->describeSettings($test);
         } else {
-            // Same license gate as the New Test page; a direct POST mustn't bypass it
-            if (!ABTestCraft::getInstance()->license->canCreateTests()) {
-                throw new ForbiddenHttpException(
-                    Craft::t('abtestcraft', 'A valid license is required to create new tests.')
-                );
-            }
-
             $test = new Test();
             // Only new tests take a site: the one the form was opened for (or
             // the site selected in the control panel). Re-saving an existing
