@@ -278,6 +278,30 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('name="name"', $html);
     }
 
+    /**
+     * Licensing is left to Craft's own notices: whatever the license status,
+     * tests can be created (Pixel & Tonic asked plugins not to restrict features)
+     */
+    public function testLicenseProblemsDontStopCreatingTests(): void
+    {
+        $cache = Craft::$app->getCache();
+        try {
+            foreach (['trial', 'invalid', 'mismatched', 'astray'] as $status) {
+                $cache->set('licenseInfo', ['plugin-abtestcraft' => [
+                    'id' => 1, 'edition' => 'standard', 'status' => $status, 'timestamp' => time(),
+                ]]);
+                $this->assertSame($status, ABTestCraft::getInstance()->license->getStatus()->value);
+
+                $index = $this->page('tests/index');
+                $this->assertStringContainsString('abtestcraft/tests/new', $index, "{$status}: New Test button");
+                $this->assertStringNotContainsString('to create tests', $index, $status);
+                $this->assertStringContainsString('name="name"', $this->page('tests/new'), "{$status}: New Test form");
+            }
+        } finally {
+            $cache->delete('licenseInfo');
+        }
+    }
+
     public function testEditFormForEachStatus(): void
     {
         foreach ([Test::STATUS_DRAFT, Test::STATUS_RUNNING, Test::STATUS_PAUSED, Test::STATUS_COMPLETED] as $status) {
@@ -445,6 +469,72 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('abtestcraft/tests/' . $winner->id . '/results', $html, 'Links to the results');
         $this->assertNotNull($guardrail->id);
         $this->assertNotNull($draft->id);
+    }
+
+    public function testTestsListUpdateNote(): void
+    {
+        $cache = Craft::$app->getCache();
+        $updates = Craft::$app->getUpdates();
+        $craftUpdateInfo = fn(string $status) => $updates->cacheUpdates([
+            'cms' => ['packageName' => 'craftcms/cms'],
+            'plugins' => ['abtestcraft' => [
+                'packageName' => 'livehand/abtestcraft',
+                'status' => $status,
+                'renewalPrice' => 99.0,
+                'renewalCurrency' => 'USD',
+                'renewalUrl' => 'https://console.craftcms.com/renew/abtestcraft',
+                'releases' => [['version' => '9.2.0'], ['version' => '9.1.0', 'critical' => true]],
+            ]],
+        ]);
+        try {
+            $cache->set('licenseInfo', ['plugin-abtestcraft' => ['id' => 1, 'edition' => 'standard', 'status' => 'valid', 'timestamp' => time()]]);
+
+            // Covered by the license: update
+            $craftUpdateInfo('eligible');
+            $html = $this->page('tests/index');
+            $this->assertStringContainsString('ABTestCraft 9.2.0 is out.', $html);
+            $this->assertStringContainsString('2 updates since your version', $html);
+            $this->assertStringContainsString('It includes a critical fix.', $html);
+            $this->assertStringNotContainsString('Your year of updates has ended', $html);
+            $config = Craft::$app->getConfig()->getGeneral();
+            if ($config->allowUpdates && $config->allowAdminChanges) {
+                // Posts Craft's own update form
+                $this->assertStringContainsString('Update to 9.2.0', $html);
+                $this->assertStringContainsString('value="updater"', $html);
+                $this->assertStringContainsString('name="install[abtestcraft]" value="^9.2.0"', $html);
+                $this->assertStringContainsString('name="packageNames[abtestcraft]" value="livehand/abtestcraft"', $html);
+            } else {
+                $this->assertStringContainsString('installed by your developer', $html);
+                $this->assertStringNotContainsString('Update to 9.2.0', $html);
+            }
+            $this->assertStringContainsString("See what's new", $html);
+
+            // A site where updates are deployed by a developer: no button that would fail
+            $allowUpdates = $config->allowUpdates;
+            $config->allowUpdates = false;
+            try {
+                $html = $this->page('tests/index');
+                $this->assertStringContainsString('installed by your developer', $html);
+                $this->assertStringNotContainsString('Update to 9.2.0', $html);
+                $this->assertStringContainsString("See what's new", $html);
+            } finally {
+                $config->allowUpdates = $allowUpdates;
+            }
+            $this->assertStringContainsString('abtestcraft/update-note/hide', $html);
+
+            // The year of updates has ended: renew
+            $craftUpdateInfo('expired');
+            $html = $this->page('tests/index');
+            $this->assertStringContainsString('Your year of updates has ended', $html);
+            $this->assertMatchesRegularExpression('/Renew for \$99/', $html);
+            $this->assertStringContainsString('https://console.craftcms.com/renew/abtestcraft', $html);
+        } finally {
+            $cache->delete('licenseInfo');
+            $updates->cacheUpdates([]);
+            $cache->delete($updates->cacheKey);
+        }
+
+        $this->assertStringNotContainsString('abtc-renewal"', $this->page('tests/index'), 'Not without a newer version');
     }
 
     // ========================================

@@ -7,13 +7,27 @@ namespace livehand\abtestcraft\services;
 use Craft;
 use craft\base\Component;
 use craft\enums\LicenseKeyStatus;
+use craft\helpers\Update as UpdateHelper;
+use craft\helpers\UrlHelper;
+use craft\models\Update;
 
 /**
- * License service - checks plugin license status
+ * License service - checks plugin license status, and the update note
+ *
+ * Don't add checks for whether the site is live, or pause or block tests over
+ * a missing license: Pixel & Tonic said no (2026-12), as it runs counter to
+ * how the Plugin Store works. Craft's own trial notices handle that.
  */
 class LicenseService extends Component
 {
     private const PLUGIN_HANDLE = 'abtestcraft';
+
+    /** User preference: the version whose update note the user hid */
+    private const UPDATE_NOTICE_HIDDEN_PREFERENCE = 'abtestcraftUpdateNoteHiddenFor';
+
+    /** Kinds of update note (getUpdateNotice()) */
+    public const UPDATE_NOTICE_UPDATE = 'update';
+    public const UPDATE_NOTICE_RENEW = 'renew';
 
     /**
      * Memoized for web requests only (getPluginInfo() does a fair amount of
@@ -81,24 +95,6 @@ class LicenseService extends Component
     }
 
     /**
-     * Check if creating new tests is allowed
-     *
-     * Trial installs are fully functional so people can evaluate the plugin
-     * (e.g. on staging); Craft's own trial alerts plus ours prompt purchase.
-     * Unknown is allowed during development (not yet connected to Plugin Store).
-     * Invalid, Mismatched and Astray licenses are blocked.
-     */
-    public function canCreateTests(): bool
-    {
-        $status = $this->getStatus();
-        return in_array($status, [
-            LicenseKeyStatus::Valid,
-            LicenseKeyStatus::Trial,
-            LicenseKeyStatus::Unknown, // Allow during development
-        ], true);
-    }
-
-    /**
      * Get human-readable status label
      */
     public function getStatusLabel(): string
@@ -152,5 +148,125 @@ class LicenseService extends Component
             'color' => $this->getStatusColor(),
             'message' => $message,
         ];
+    }
+
+    /**
+     * A newer version of ABTestCraft than this site runs, for the note on the
+     * Tests page (null when there's none). Two kinds:
+     * - "update": the license covers it, so the site just needs updating
+     * - "renew": the license's year of updates has ended, so it needs renewing first
+     *
+     * Only reads the update info Craft already saved (from its daily update
+     * check), so it never contacts Craft's servers itself. Craft lists the same
+     * on its Updates screen, which people rarely open.
+     *
+     * @return array{
+     *     kind: string, version: string, count: int, critical: bool, price: string,
+     *     renewUrl: string|null, notesUrl: string, packageName: string, phpConstraint: string|null
+     * }|null
+     */
+    public function getUpdateNotice(): ?array
+    {
+        if (!$this->isValid()) {
+            return null;
+        }
+
+        try {
+            $updatesService = Craft::$app->getUpdates();
+            if (!$updatesService->getIsUpdateInfoCached()) {
+                return null;
+            }
+
+            $update = $updatesService->getUpdates()->plugins[self::PLUGIN_HANDLE] ?? null;
+            $latest = $update?->getLatest();
+            if (!$update || !$latest) {
+                return null;
+            }
+
+            $installed = (string) Craft::$app->getPlugins()->getPlugin(self::PLUGIN_HANDLE)?->getVersion();
+            if ($installed !== '' && version_compare($latest->version, $installed, '<=')) {
+                return null;
+            }
+
+            $renew = $update->status === Update::STATUS_EXPIRED;
+            if ($renew && !$update->renewalUrl) {
+                return null;
+            }
+
+            $critical = false;
+            foreach ($update->releases as $release) {
+                $critical = $critical || $release->critical;
+            }
+
+            return [
+                'kind' => $renew ? self::UPDATE_NOTICE_RENEW : self::UPDATE_NOTICE_UPDATE,
+                'version' => $latest->version,
+                'count' => count($update->releases),
+                'critical' => $critical,
+                'price' => $renew && $update->renewalPrice !== null
+                    ? Craft::$app->getFormatter()->asCurrency($update->renewalPrice, $update->renewalCurrency)
+                    : '',
+                'renewUrl' => $renew ? UrlHelper::url((string) $update->renewalUrl) : null,
+                'notesUrl' => UrlHelper::cpUrl('utilities/updates'),
+                // For the Update button, which posts the same form as Craft's own on its Updates screen
+                'packageName' => $update->packageName,
+                'phpConstraint' => $update->phpConstraint,
+            ];
+        } catch (\Throwable $e) {
+            Craft::warning('ABTestCraft: Could not read update info: ' . $e->getMessage(), __METHOD__);
+            return null;
+        }
+    }
+
+    /**
+     * The update note for the current user: admins only (they can update or
+     * pay), not after they've hidden it for this version, and saying whether
+     * they can update from the control panel here (Craft only allows it where
+     * allowUpdates and allowAdminChanges are on, usually not in production)
+     *
+     * @return array{
+     *     kind: string, version: string, count: int, critical: bool, price: string,
+     *     renewUrl: string|null, notesUrl: string, packageName: string, phpConstraint: string|null,
+     *     canUpdate: bool
+     * }|null
+     */
+    public function getUpdateNoticeForCurrentUser(): ?array
+    {
+        $user = Craft::$app->getUser()->getIdentity();
+        if (!$user || !$user->admin) {
+            return null;
+        }
+
+        $notice = $this->getUpdateNotice();
+        if ($notice === null || $user->getPreference(self::UPDATE_NOTICE_HIDDEN_PREFERENCE) === $notice['version']) {
+            return null;
+        }
+
+        // As on Craft's Updates screen: updating from the control panel is allowed here, the user
+        // may install updates, and the new version's PHP requirement is met
+        $config = Craft::$app->getConfig()->getGeneral();
+        $phpOk = $notice['phpConstraint'] === null
+            || $notice['phpConstraint'] === ''
+            || UpdateHelper::checkPhpConstraint($notice['phpConstraint']);
+        $notice['canUpdate'] = $config->allowUpdates
+            && $config->allowAdminChanges
+            && Craft::$app->getUser()->checkPermission('performUpdates')
+            && $phpOk;
+
+        return $notice;
+    }
+
+    /**
+     * Hide the update note until a newer version than the current one is out
+     */
+    public function hideUpdateNotice(): void
+    {
+        $user = Craft::$app->getUser()->getIdentity();
+        $notice = $this->getUpdateNotice();
+        if ($user && $notice !== null) {
+            Craft::$app->getUsers()->saveUserPreferences($user, [
+                self::UPDATE_NOTICE_HIDDEN_PREFERENCE => $notice['version'],
+            ]);
+        }
     }
 }

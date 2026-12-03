@@ -364,9 +364,13 @@ When a visitor is assigned to a test, they also get a `_abtestcraft_on=1` cookie
 5. **Statistics**: per-visitor conversion rates on the primary goal, with a chi-squared test once the planned sample and minimum duration are reached (see [How Results Are Calculated](#how-results-are-calculated))
 6. **Notification**: Email sent when a test has a winner
 
-## Trial
+## Trial and Licensing
 
 You can install ABTestCraft from the Plugin Store as a free trial and use every feature, including creating and running tests, so you can evaluate it on staging before buying. Craft shows a reminder in the control panel until you purchase a license.
+
+A license is $99 per site, including a year of updates. Renewals are $99 a year.
+
+When a newer version of ABTestCraft is out, the Tests page shows admins a note with a link to what's new and an **Update** button where the site allows updating from the control panel (or a renewal link, when your year of updates has ended). It can be hidden until the next version.
 
 ## Static & Full-Page Caching (Blitz, CDNs)
 

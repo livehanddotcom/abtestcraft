@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- When a newer version of ABTestCraft is out, the Tests page shows admins a note: how many updates there are, whether one is a critical fix, a link to what's new, and an **Update** button that starts Craft's updater where the site allows updating from the control panel (or a renewal link, when the license's year of updates has ended). It can be hidden until the next version, and it only reads the update info Craft already has.
+
+### Changed
+- New tests can be created whatever Craft says about the license. Before, an invalid license, one tied to another install, or one that didn't cover the installed version blocked creating tests. Craft's own license notices still say what needs fixing.
+
 ## [1.4.0] - 2026-11-30
 
 ### Added

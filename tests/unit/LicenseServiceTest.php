@@ -11,42 +11,11 @@ use livehand\abtestcraft\services\LicenseService;
 /**
  * Unit tests for LicenseService
  *
- * getStatus() is stubbed so license gating can be tested without Craft's
+ * getStatus() is stubbed so license states can be tested without Craft's
  * plugin service or a Plugin Store connection.
  */
 class LicenseServiceTest extends Unit
 {
-    /**
-     * Trial installs must be able to create tests so the plugin can be evaluated (#6)
-     */
-    public function testTrialCanCreateTests(): void
-    {
-        $this->assertTrue($this->serviceWithStatus(LicenseKeyStatus::Trial)->canCreateTests());
-    }
-
-    public function testValidCanCreateTests(): void
-    {
-        $this->assertTrue($this->serviceWithStatus(LicenseKeyStatus::Valid)->canCreateTests());
-    }
-
-    public function testUnknownCanCreateTests(): void
-    {
-        $this->assertTrue($this->serviceWithStatus(LicenseKeyStatus::Unknown)->canCreateTests());
-    }
-
-    /**
-     * License problems still block creating tests
-     */
-    public function testLicenseIssuesCannotCreateTests(): void
-    {
-        foreach ([LicenseKeyStatus::Invalid, LicenseKeyStatus::Mismatched, LicenseKeyStatus::Astray] as $status) {
-            $this->assertFalse(
-                $this->serviceWithStatus($status)->canCreateTests(),
-                "Status {$status->value} should not be able to create tests"
-            );
-        }
-    }
-
     public function testIsTrialAndHasIssues(): void
     {
         $trial = $this->serviceWithStatus(LicenseKeyStatus::Trial);
