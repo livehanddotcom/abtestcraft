@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [1.6.0] - 2026-12-03
 
 ### Added
 - Same-page tests: a test's variant can now be a draft of the original page (**Change this page**, the default for new tests) instead of another entry. Saving the test creates the draft, **A/B test variant: *test name***, which variant visitors see in place of the page. Edit it in Craft's own entry editor, with Live Preview; changes reach variant visitors right away.
