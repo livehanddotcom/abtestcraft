@@ -435,6 +435,15 @@ class RoutingService extends Component
             $this->overrideEntryChildren($variantEntry, $controlEntry);
         }
 
+        // A variant draft isn't in the page's structure itself: give it the page's place, so templates
+        // using entry.level (or root, lft, rgt) see the same as for the page
+        if ($variantEntry->getIsDraft() && $controlEntry) {
+            $variantEntry->root = $controlEntry->root;
+            $variantEntry->lft = $controlEntry->lft;
+            $variantEntry->rgt = $controlEntry->rgt;
+            $variantEntry->level = $controlEntry->level;
+        }
+
         // Swap the entry variable
         if (isset($event->variables['entry'])) {
             $event->variables['entry'] = $variantEntry;

@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- Same-page tests: a test's variant can now be a draft of the original page (**Change this page**, the default for new tests) instead of another entry. Saving the test creates the draft, **A/B test variant: *test name***, which variant visitors see in place of the page. Edit it in Craft's own entry editor, with Live Preview; changes reach variant visitors right away.
+- Saving the original page during a test merges its changes into the variant draft, except in the parts the variant changed.
+- While its test is on, the variant draft can't be applied or deleted in the entry editor, and its name and notes are kept. The entry editor shows a notice on the variant draft, on the tested page and on the page's other drafts.
+- **Variant wins, publish it** in the **End test** menu applies the variant draft to the page, with a revision note. A test that ends another way leaves a regular draft, which the results page can publish or delete.
+- **Create A/B test** in the entry editor's action menu starts a test on that page.
+- A test can use an existing saved draft of the page as its variant.
+- The History panel records variant draft edits, publishing and deleting.
+
+### Changed
+- The test form starts with the choice between **Change this page** and **Use a different entry** (the variant entry, as before).
+
 ## [1.5.0] - 2026-12-03
 
 ### Added

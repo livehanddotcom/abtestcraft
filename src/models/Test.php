@@ -25,7 +25,21 @@ class Test extends Model
     public ?string $learnings = null;
     public string $status = 'draft';
     public ?int $controlEntryId = null;
+
+    /** @var string Where the variant comes from (VARIANT_TYPE_* constants) */
+    public string $variantType = self::VARIANT_TYPE_ENTRY;
+
+    /** @var int|null The variant entry, for an "entry" test */
     public ?int $variantEntryId = null;
+
+    /** @var int|null The variant draft (Craft's draft ID), for a "draft" test; null once it's gone */
+    public ?int $variantDraftId = null;
+
+    /**
+     * @var bool Create the variant draft when this test is saved (set when someone chooses to; not
+     * stored). Without it, saving a test whose draft is gone (published or deleted) leaves it gone.
+     */
+    public bool $createVariantDraft = false;
     public int $trafficSplit = 50;
     public string $goalType = 'form';
     public ?string $goalValue = null;
@@ -107,6 +121,10 @@ class Test extends Model
     public const VARIANT_CONTROL = 'control';
     public const VARIANT_VARIANT = 'variant';
 
+    // Where the variant comes from: another entry, or a draft of the original page
+    public const VARIANT_TYPE_ENTRY = 'entry';
+    public const VARIANT_TYPE_DRAFT = 'draft';
+
     // Goal type constants
     public const GOAL_PHONE = 'phone';
     public const GOAL_FORM = 'form';
@@ -117,7 +135,11 @@ class Test extends Model
     public function defineRules(): array
     {
         return [
-            [['name', 'handle', 'controlEntryId', 'variantEntryId', 'goalType'], 'required'],
+            [['name', 'handle', 'controlEntryId', 'goalType'], 'required'],
+            [['variantType'], 'in', 'range' => [self::VARIANT_TYPE_ENTRY, self::VARIANT_TYPE_DRAFT]],
+            // A draft test's draft is created when it's first saved (VariantDraftsService)
+            [['variantEntryId'], 'required', 'when' => fn(self $test) => !$test->isDraftVariant()],
+            [['variantDraftId'], 'validateVariantDraft'],
             [['name', 'handle'], 'string', 'max' => 255],
             [['trafficSplit'], 'integer', 'min' => 0, 'max' => 100],
             [
@@ -151,9 +173,14 @@ class Test extends Model
                 'compareAttribute' => 'controlEntryId',
                 'operator' => '!=',
                 'message' => 'Control and variant entries must be different',
+                'when' => fn(self $test) => !$test->isDraftVariant(),
             ],
             // Prevent circular reference - variant cannot be a descendant of control
-            [['variantEntryId'], 'validateNotDescendantOfControl'],
+            [
+                ['variantEntryId'],
+                'validateNotDescendantOfControl',
+                'when' => fn(self $test) => !$test->isDraftVariant(),
+            ],
         ];
     }
 
@@ -181,6 +208,32 @@ class Test extends Model
                 'The variant entry cannot be a child/descendant of the control entry. '
                 . 'This would create a circular reference.'
             );
+        }
+    }
+
+    /**
+     * A chosen variant draft must be a draft of this test's original page, and
+     * not the variant of another test
+     */
+    public function validateVariantDraft(string $attribute): void
+    {
+        if (!$this->isDraftVariant() || !$this->variantDraftId || !$this->controlEntryId) {
+            return;
+        }
+
+        // Not found: it's in the trash with its page, or gone (the test shows its variant as missing)
+        $draft = $this->getVariantEntry();
+        if (!$draft) {
+            return;
+        }
+        if ((int) $draft->getCanonicalId() !== (int) $this->controlEntryId) {
+            $this->addError($attribute, 'Choose a draft of this test\'s original page.');
+            return;
+        }
+
+        $other = ABTestCraft::getInstance()->variantDrafts->getTestUsingDraft($this->variantDraftId, $this->id);
+        if ($other && $other->locksVariantDraft()) {
+            $this->addError($attribute, "That draft is already the variant of the test \"{$other->name}\".");
         }
     }
 
@@ -224,16 +277,62 @@ class Test extends Model
     }
 
     /**
-     * Get the variant entry
+     * Get the variant entry: the variant draft for a draft test
      */
     public function getVariantEntry(): ?Entry
     {
+        if ($this->isDraftVariant()) {
+            if (!$this->variantDraftId) {
+                return null;
+            }
+
+            // The draft in the test's site (drafts exist in every site of their page)
+            return Entry::find()->draftId($this->variantDraftId)->siteId($this->siteId)->status(null)->one();
+        }
+
         if (!$this->variantEntryId) {
             return null;
         }
         // Any status: a variant is usually kept disabled so it isn't public at
         // its own URL; it's only ever shown through the test
         return Entry::find()->id($this->variantEntryId)->siteId($this->siteId)->status(null)->one();
+    }
+
+    /**
+     * Another test that holds this test's (ended) variant draft now, having reused it
+     */
+    public function getOtherTestHoldingDraft(): ?Test
+    {
+        if (!$this->isDraftVariant() || !$this->variantDraftId) {
+            return null;
+        }
+        $other = ABTestCraft::getInstance()->variantDrafts->getTestUsingDraft($this->variantDraftId, $this->id);
+
+        return $other?->locksVariantDraft() ? $other : null;
+    }
+
+    /**
+     * The variant is a draft of the original page ("Change this page")
+     */
+    public function isDraftVariant(): bool
+    {
+        return $this->variantType === self::VARIANT_TYPE_DRAFT;
+    }
+
+    /**
+     * Whether the test still holds its variant draft, so it can't be applied
+     * or deleted in the entry editor: until the test ends, and while an ended
+     * test shows the variant to everyone. Trashed tests hold it too, as they
+     * can be restored.
+     */
+    public function locksVariantDraft(): bool
+    {
+        return $this->isDraftVariant()
+            && $this->variantDraftId !== null
+            && (
+                $this->status !== self::STATUS_COMPLETED
+                || ($this->serveWinner && $this->winnerVariant === self::VARIANT_VARIANT)
+            );
     }
 
     /**

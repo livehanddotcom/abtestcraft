@@ -438,6 +438,94 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringNotContainsString('Newsletter went out today', $report);
     }
 
+    public function testSamePageTestPages(): void
+    {
+        // A page of its own: a draft copies the page's relations, which some sites' entries have plenty of
+        $sample = null;
+        foreach (\craft\elements\Entry::find()->uri(':notempty:')->status(null)->limit(50)->all() as $entry) {
+            if ($entry->getSection()?->type !== \craft\models\Section::TYPE_SINGLE && $entry->getType()->hasTitleField) {
+                $sample = $entry;
+                break;
+            }
+        }
+        if (!$sample) {
+            $this->markTestSkipped('Needs a channel or structure entry type with a title field and URLs');
+        }
+        $control = new \craft\elements\Entry([
+            'sectionId' => $sample->sectionId,
+            'typeId' => $sample->typeId,
+            'siteId' => $sample->siteId,
+            'title' => 'Same page test page',
+            'slug' => 'same-page-' . strtolower(StringHelper::randomString(8)),
+        ]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($control));
+        $controlId = (int) $control->id;
+        $draft = Craft::$app->getDrafts()->createDraft($control, null, 'A/B test variant: Same page', 'Notes');
+        try {
+            $test = $this->createTest([
+                'name' => 'Same page',
+                'controlEntryId' => $controlId,
+                'variantType' => Test::VARIANT_TYPE_DRAFT,
+                'variantEntryId' => null,
+                'variantDraftId' => (int) $draft->draftId,
+            ]);
+
+            // Running: the End test menu can publish the variant
+            $html = $this->results($test);
+            $this->assertStringContainsString('Variant wins, publish it', $html);
+            $this->assertStringContainsString('A draft of the original page', $html);
+            $this->assertStringContainsString('A/B test variant: Same page', $html);
+            $this->assertStringNotContainsString('variant draft is missing', $html);
+
+            // The tests list, the dashboard widget and a client's results link work for it too
+            $this->assertStringContainsString('Same page', $this->page('tests/index'));
+            Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+            $this->assertStringContainsString('Same page', (string) (new TestsWidget())->getBodyHtml());
+            $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_REPORT, null);
+            $report = $this->report($link->token);
+            $this->assertSame(200, $report['status']);
+            $this->assertStringContainsString('Same page', $report['html']);
+            $this->assertStringNotContainsString('publish-variant', $report['html'], 'No admin actions for clients');
+            $this->assertStringNotContainsString('cpEditUrl', $report['html']);
+
+            // Settings: the draft, with a link to edit it
+            $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+            $this->assertMatchesRegularExpression('/name="variantType" value="draft"\s+checked/', $html);
+            $this->assertStringContainsString('Edit the variant draft', $html);
+            $this->assertStringContainsString('Keep this draft', $html);
+
+            // New test from the entry editor's "Create A/B test": this page, changed in a draft
+            $html = $this->page('tests/new', ['controlEntryId' => $controlId]);
+            $this->assertMatchesRegularExpression('/name="variantType" value="draft"\s+checked/', $html);
+            $this->assertStringContainsString('Create a new draft of the original page when saving', $html);
+            $this->assertDoesNotMatchRegularExpression(
+                '/<option value="' . $draft->draftId . '">Use an existing draft/',
+                $html,
+                'Not another test\'s draft'
+            );
+
+            // Ended: publish or delete the draft that's left
+            $record = TestRecord::findOne($test->id);
+            $record->status = Test::STATUS_COMPLETED;
+            $record->winnerVariant = Test::VARIANT_VARIANT;
+            $record->endedAt = Db::prepareDateForDb(new DateTime());
+            $record->save(false);
+            $html = $this->results(ABTestCraft::getInstance()->tests->getTestById((int) $test->id));
+            $this->assertStringContainsString('The variant is kept as a regular draft', $html);
+            $this->assertStringContainsString('abtestcraft/tests/publish-variant', $html);
+            $this->assertStringContainsString('Delete the variant draft', $html);
+
+            // Gone: said plainly
+            TestRecord::updateAll(['variantDraftId' => null, 'status' => Test::STATUS_RUNNING], ['id' => $test->id]);
+            $html = $this->results(ABTestCraft::getInstance()->tests->getTestById((int) $test->id));
+            $this->assertStringContainsString('variant draft is missing', $html);
+        } finally {
+            TestRecord::deleteAll(['id' => $this->testIds]);
+            Craft::$app->getElements()->deleteElement($draft, true);
+            Craft::$app->getElements()->deleteElement($control, true);
+        }
+    }
+
     public function testDashboardWidget(): void
     {
         $this->assertTrue(TestsWidget::isSelectable(), 'Admins can add it');
@@ -636,7 +724,9 @@ class ControlPanelPagesIntegrationTest extends Unit
         $record->learnings = $attributes['learnings'] ?? null;
         $record->status = $attributes['status'] ?? Test::STATUS_RUNNING;
         $record->controlEntryId = $attributes['controlEntryId'] ?? $controlId;
-        $record->variantEntryId = $attributes['variantEntryId'] ?? $variantId;
+        $record->variantType = $attributes['variantType'] ?? Test::VARIANT_TYPE_ENTRY;
+        $record->variantEntryId = array_key_exists('variantEntryId', $attributes) ? $attributes['variantEntryId'] : $variantId;
+        $record->variantDraftId = $attributes['variantDraftId'] ?? null;
         $record->trafficSplit = 50;
         $goals = $attributes['goals'] ?? [Goal::TYPE_FORM];
         $record->goalType = $goals[0];

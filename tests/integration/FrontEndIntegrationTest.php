@@ -79,6 +79,12 @@ class FrontEndIntegrationTest extends Unit
         if ($this->configFile !== null) {
             @unlink($this->configFile);
         }
+        // Variant drafts made by the same-page tests
+        if (isset($this->pages['original-page'])) {
+            foreach (Entry::find()->draftOf($this->pages['original-page']->id)->status(null)->all() as $draft) {
+                Craft::$app->getElements()->deleteElement($draft, true);
+            }
+        }
     }
 
     // ========================================
@@ -259,6 +265,35 @@ class FrontEndIntegrationTest extends Unit
         }
     }
 
+    public function testAVariantDraftIsShownAtTheOriginalsAddress(): void
+    {
+        $draft = $this->variantDraft('Changed in a draft');
+        $test = $this->createTest(['trafficSplit' => 100, 'variantDraftId' => (int) $draft->draftId]);
+
+        $response = $this->get('/pages/original-page');
+        $this->assertSame(200, $response['status']);
+        $this->assertSame('Changed in a draft', $this->title($response), 'The draft replaces the page');
+        $this->assertSame('variant', $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
+        $this->assertPrivate($response);
+        $this->assertSame(['control' => 0, 'variant' => 1], $this->dailyVisitors($test));
+    }
+
+    public function testAVariantDraftCanBeShownToEveryone(): void
+    {
+        $draft = $this->variantDraft('Winning draft');
+        $this->createTest([
+            'status' => Test::STATUS_COMPLETED,
+            'winnerVariant' => Test::VARIANT_VARIANT,
+            'serveWinner' => true,
+            'endedAt' => '-1 day',
+            'variantDraftId' => (int) $draft->draftId,
+        ]);
+
+        $response = $this->get('/pages/original-page', [], 'curl/8.5.0');
+        $this->assertSame('Winning draft', $this->title($response));
+        $this->assertSame([], $this->abtestcraftCookies($response));
+    }
+
     public function testAWinnerThatIsntServedLeavesTheOriginal(): void
     {
         $this->createTest(['status' => Test::STATUS_COMPLETED, 'winnerVariant' => Test::VARIANT_VARIANT, 'endedAt' => '-1 day']);
@@ -387,7 +422,9 @@ class FrontEndIntegrationTest extends Unit
         $record->handle = 'frontEnd' . StringHelper::randomString(8);
         $record->status = $attributes['status'] ?? Test::STATUS_RUNNING;
         $record->controlEntryId = $this->pages['original-page']->id;
-        $record->variantEntryId = $this->pages['variant-page']->id;
+        $record->variantType = isset($attributes['variantDraftId']) ? Test::VARIANT_TYPE_DRAFT : Test::VARIANT_TYPE_ENTRY;
+        $record->variantEntryId = isset($attributes['variantDraftId']) ? null : $this->pages['variant-page']->id;
+        $record->variantDraftId = $attributes['variantDraftId'] ?? null;
         $record->trafficSplit = $attributes['trafficSplit'] ?? 50;
         $record->goalType = Goal::TYPE_PHONE;
         $record->whenWinnerFound = Test::WINNER_NOTIFY;
@@ -417,6 +454,18 @@ class FrontEndIntegrationTest extends Unit
         $this->assertNotNull($test);
 
         return $test;
+    }
+
+    /**
+     * A draft of the original page with another title
+     */
+    private function variantDraft(string $title): Entry
+    {
+        $draft = Craft::$app->getDrafts()->createDraft($this->pages['original-page'], null, 'A/B test variant');
+        $draft->title = $title;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+
+        return $draft;
     }
 
     /**

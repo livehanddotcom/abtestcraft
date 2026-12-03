@@ -21,7 +21,9 @@ use yii\db\ActiveQueryInterface;
  * @property string|null $learnings
  * @property string $status
  * @property int $controlEntryId
- * @property int $variantEntryId
+ * @property string $variantType
+ * @property int|null $variantEntryId
+ * @property int|null $variantDraftId
  * @property int $trafficSplit
  * @property string $goalType
  * @property string|null $goalValue

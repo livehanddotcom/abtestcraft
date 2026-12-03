@@ -7,7 +7,8 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 ## Features
 
 - **Server-Side Testing**: No page flicker. Visitors are assigned variants before the page renders
-- **Entry-Based Variants**: Use Craft's native entry system - test entire pages, not just CSS tweaks
+- **Change This Page**: Test changes to a page without copying it: the variant is a draft of the page, edited in Craft's own entry editor, and the winner is published with one click
+- **Entry-Based Variants**: Or show visitors an entirely different entry, for a different template or a page built separately
 - **Multi-Goal Tracking**: Track multiple conversion types per test (forms, phone clicks, emails, downloads, page visits)
 - **Trustworthy Results**: Per-visitor conversion rates on a primary goal, a chi-squared test with a configurable confidence threshold (80-99%), and no winner called until the test has reached its planned sample size and minimum duration
 - **Clean Data**: Bots, crawlers, logged-in editors and previews are left out automatically, and a warning shows when visitors aren't split as configured
@@ -45,22 +46,25 @@ composer require livehand/abtestcraft
 
 ## Quick Start
 
-### 1. Create Your Test Pages
+### 1. Create a Test
 
-Create two entries in Craft CMS:
-- **Control**: Your original page
-- **Variant**: The variation you want to test
-
-### 2. Create a Test
-
-1. Go to **ABTestCraft** in the control panel sidebar
-2. Click **New Test**
-3. Enter a name and select your control/variant entries
+1. Open the page you want to test in the entry editor and choose **Create A/B test** from its action menu (**…**), or go to **ABTestCraft** in the control panel sidebar and click **New Test**
+2. Enter a name and choose the original page
+3. Choose where the variant comes from (see [Two Kinds of Test](#two-kinds-of-test)):
+   - **Change this page** (the default): saving the test creates a draft of the page, the variant draft
+   - **Use a different entry**: choose another entry
 4. Configure your goals (what counts as a conversion)
 5. Set your traffic split (default 50/50)
-6. Click **Start Test** when ready
 
-### 3. View Results
+### 2. Make the Variant
+
+For **Change this page**, click **Edit the variant draft** on the test's settings page and change what you want to test, such as a heading, an image or a block, with Live Preview as usual.
+
+### 3. Start the Test
+
+Click **Start Test** when ready.
+
+### 4. View Results
 
 Results update in real-time as visitors convert. The plugin calculates:
 - Conversion rates per variant: the share of visitors who completed the test's primary goal
@@ -70,6 +74,32 @@ Results update in real-time as visitors convert. The plugin calculates:
 - A breakdown for every goal
 
 See [How Results Are Calculated](#how-results-are-calculated).
+
+## Two Kinds of Test
+
+Visitors stay on the original page's address in both. Everything else (goals, traffic split, schedule, guardrail, results, sharing) works the same way.
+
+### Change this page
+
+The variant is a draft of the page: **A/B test variant: *test name*** in the page's drafts menu. Visitors in the variant group see the draft in place of the page.
+
+- **Edit it like any draft.** Changes save automatically, and variant visitors see them right away (each editing session is noted in the test's History). For bigger changes, pause the test first.
+- **It stays in step with the page.** When someone saves the original page during the test, those changes also reach the variant, except in the parts the variant changed. A fixed typo or new opening hours on the original appear in the variant too.
+- **It's protected while the test is on.** The variant draft can't be applied or deleted in the entry editor (Craft says why), and its name and notes are kept. The entry editor shows a notice on the variant draft, on the original page, and on the page's other drafts.
+- **Publish the winner with one click.** Choose **Variant wins, publish it** from the **End test** menu: the draft is applied to the page, with a revision note saying where it came from, so the page's revisions can undo it. Ending the test any other way leaves the variant as a regular draft, **Variant from A/B test “…” (ended)**, which the results page can still publish or delete.
+- **Your own drafts work too.** The test's settings can use an existing saved draft of the page instead of creating one.
+
+Only the page itself is tested: its child pages are shown as usual to both groups.
+
+A draft is its own element, so in templates `entry.id` is the draft's ID for variant visitors, as in Craft's own previews of drafts. Use `entry.canonicalId` where a template looks things up by the page's ID (for example, entries related to this page), and both groups see the same.
+
+Drafts exist in every site of their page, and fields that aren't translatable are shared between sites, as with any Craft draft. Publishing the variant applies it to every site that shares that content.
+
+Uninstalling ABTestCraft leaves variant drafts as regular drafts.
+
+### Use a different entry
+
+The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs, and child pages of the original follow the visitor's version.
 
 ## Goal Types
 
@@ -171,7 +201,7 @@ If a scheduled test can't start (for example, its page is already in another run
 
 When a test's variant wins, ABTestCraft can **show the variant to everyone** on the original page's URL, with no cookies or tracking. Child pages follow, the variant's own URL keeps pointing search engines at the original (canonical), and the pages can be cached normally. Choose **Variant wins, show it to everyone** from the results page's **End test** menu (or **Show the variant to everyone** once the variant has won), use **Show the variant to everyone** on a completed test's results page, or set the test's **When a Winner Is Found** to do it automatically. **Stop showing the variant** puts the original back at any time. Blitz's cache for the page is cleared (and purged, with a Blitz purger) whenever this changes. Any other CDN needs purging yourself, see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns).
 
-The original entry still supplies anything that SEO plugins build from the page's own entry, such as its title and meta description. To make the change permanent, copy the variant's content into the original entry, then stop showing the variant. Another test can't run on a page while a winner is being shown there.
+The original entry still supplies anything that SEO plugins build from the page's own entry, such as its title and meta description. To make the change permanent, publish the variant (for **Change this page** tests, **Publish the variant** on the results page applies the draft to the page), or copy a variant entry's content into the original entry, then stop showing the variant. Another test can't run on a page while a winner is being shown there.
 
 **When a Winner Is Found** can also just end the test, or (the default) only email you. Like the results page, it only acts once a winner can be called: the test has reached its planned sample size and minimum duration, and the result is significant.
 
@@ -355,7 +385,7 @@ Test IDs are shown by `abtestcraft/tests/list`. Before 1.0.2 the commands were `
 
 1. **Visitor arrives**: Plugin checks if there's an active test for the requested URL
 2. **Assignment**: Visitor is assigned to control or variant (persisted in cookie)
-3. **Template swap**: If assigned to variant, the variant entry's template is rendered instead
+3. **Template swap**: If assigned to variant, the variant draft (or the variant entry, with its template) is rendered instead
 4. **Tracking**: JavaScript on the tested page tracks click goals (phone, email, downloads, custom events); Easy-mode form goals are counted on the server when the form plugin accepts a submission, and page-visit goals by a small beacon on every page, so conversions count wherever on the site the visitor completes them
 
 ### How page-visit goals are counted

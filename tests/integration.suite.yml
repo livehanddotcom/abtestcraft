@@ -11,3 +11,5 @@ modules:
   enabled:
     - Asserts
     - \craft\test\Craft
+    # After Craft: gives the test database connection Craft's schema classes
+    - \livehand\abtestcraft\tests\Support\Helper\Integration
