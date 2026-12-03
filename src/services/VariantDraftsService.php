@@ -1,0 +1,688 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\services;
+
+use Craft;
+use craft\base\Component;
+use craft\base\Element;
+use craft\behaviors\DraftBehavior;
+use craft\db\Table;
+use craft\elements\Entry;
+use craft\elements\User;
+use craft\errors\InvalidElementException;
+use craft\events\AuthorizationCheckEvent;
+use craft\events\DraftEvent;
+use craft\events\ElementEvent;
+use craft\events\ModelEvent;
+use craft\events\RevisionEvent;
+use craft\helpers\Db;
+use craft\services\Drafts;
+use craft\services\Elements;
+use craft\services\Revisions;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\models\Activity;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\TestRecord;
+use yii\base\Event;
+
+/**
+ * Variant drafts: tests whose variant is a draft of the original page
+ * ("Change this page"), instead of another entry.
+ *
+ * - The draft is created with the test, named "A/B test variant: <test>", and
+ *   shown to variant visitors in place of the page (RoutingService, via
+ *   Test::getVariantEntry()).
+ * - While the test holds it (Test::locksVariantDraft()), it can't be applied or
+ *   deleted in the entry editor, and its name and notes are kept.
+ * - Saving the original page merges its changes into the draft, so variant
+ *   visitors see them too (Craft only merges when a draft is opened).
+ * - Ending the test publishes the draft (applies it to the page), or leaves it
+ *   as a regular draft ("Variant from A/B test … (ended)").
+ */
+class VariantDraftsService extends Component
+{
+    public const LOCKED_NOTES = 'Used by an A/B test. Don’t apply or delete this draft: end the test to publish it.';
+
+    /** Set while the plugin itself applies or deletes a variant draft */
+    private bool $pluginChange = false;
+
+    /** Whether any test has a variant draft (memoized; most saves on most sites then cost nothing) */
+    private ?bool $hasDraftTests = null;
+
+    public function hasDraftTests(): bool
+    {
+        if ($this->hasDraftTests !== null) {
+            return $this->hasDraftTests;
+        }
+        $exists = TestRecord::find()->where(['not', ['variantDraftId' => null]])->exists();
+        // Remembered for one web request only: console commands and queue workers run for long enough
+        // that a test created meanwhile (in the control panel) must be noticed
+        if (!Craft::$app->getRequest()->getIsConsoleRequest()) {
+            $this->hasDraftTests = $exists;
+        }
+
+        return $exists;
+    }
+
+    /**
+     * After a test changes which draft it holds
+     */
+    public function forgetDraftTests(): void
+    {
+        $this->hasDraftTests = null;
+    }
+
+    public function lockedName(Test $test): string
+    {
+        return mb_substr('A/B test variant: ' . $test->name, 0, 255);
+    }
+
+    public function endedName(string $testName): string
+    {
+        return mb_substr('Variant from A/B test “' . $testName . '” (ended)', 0, 255);
+    }
+
+    // ========================================
+    // Creating and choosing drafts
+    // ========================================
+
+    /**
+     * Create the variant draft for a test, from its original page
+     */
+    public function createForTest(Test $test): ?Entry
+    {
+        $original = $test->controlEntryId
+            ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()
+            : null;
+        if (!$original) {
+            return null;
+        }
+
+        // createDraft() only copies the authors if they were loaded first (the entry editor always loads them).
+        // A draft without them breaks templates that use entry.author.
+        $original->getAuthorIds();
+
+        try {
+            /** @var Entry $draft */
+            $draft = Craft::$app->getDrafts()->createDraft(
+                $original,
+                $this->currentUserId(),
+                $this->lockedName($test),
+                self::LOCKED_NOTES,
+            );
+        } catch (\Throwable $e) {
+            Craft::error(
+                "ABTestCraft: Couldn't create a variant draft for '{$test->handle}': " . $e->getMessage(),
+                __METHOD__
+            );
+            return null;
+        }
+
+        return $draft;
+    }
+
+    /**
+     * Saved drafts of a page that can be a test's variant: not another test's
+     *
+     * @return array<int, array{
+     *     draftId: int, name: string, creator: string, updated: \DateTime|null, cpEditUrl: string|null
+     * }>
+     */
+    public function getDraftOptions(int $entryId, int $siteId, ?int $testId = null, ?User $user = null): array
+    {
+        $elements = Craft::$app->getElements();
+        if ($user) {
+            $page = Entry::find()->id($entryId)->siteId($siteId)->status(null)->one();
+            if (!$page || !$elements->canView($page, $user)) {
+                return [];
+            }
+        }
+
+        $taken = array_filter(array_map(
+            fn(Test $test) => $test->locksVariantDraft() && $test->id !== $testId ? $test->variantDraftId : null,
+            $this->testsUsingDraftsOf($entryId)
+        ));
+
+        $options = [];
+        /** @var Entry[] $drafts */
+        $drafts = Entry::find()
+            ->draftOf($entryId)
+            ->siteId($siteId)
+            ->status(null)
+            ->savedDraftsOnly()
+            ->orderBy(['elements.dateUpdated' => SORT_DESC])
+            ->all();
+        foreach ($drafts as $draft) {
+            // Not another test's, and (for a user) only drafts they could edit
+            $isTaken = in_array($draft->draftId, array_map('intval', $taken), true);
+            if ($isTaken || ($user && !$elements->canSave($draft, $user))) {
+                continue;
+            }
+            $behavior = self::draftBehavior($draft);
+            $options[] = [
+                'draftId' => (int) $draft->draftId,
+                'name' => (string) $behavior?->draftName,
+                'creator' => (string) $behavior?->getCreator()?->getName(),
+                'updated' => $draft->dateUpdated,
+                'cpEditUrl' => $draft->getCpEditUrl(),
+            ];
+        }
+
+        return $options;
+    }
+
+    /**
+     * The test (any status, trashed included) whose variant is this draft: the
+     * one holding it, if any (an ended test's draft can be reused by another)
+     */
+    public function getTestUsingDraft(int $draftId, ?int $exceptTestId = null): ?Test
+    {
+        if (!$this->hasDraftTests()) {
+            return null;
+        }
+        $ids = TestRecord::find()->select(['id'])->where(['variantDraftId' => $draftId])
+            ->andFilterWhere(['not', ['id' => $exceptTestId]])
+            ->orderBy(['id' => SORT_DESC])->column();
+        $tests = array_filter(array_map(fn($id) => ABTestCraft::getInstance()->tests->getTestById((int) $id), $ids));
+        foreach ($tests as $test) {
+            if ($test->locksVariantDraft()) {
+                return $test;
+            }
+        }
+
+        return $tests[0] ?? null;
+    }
+
+    /**
+     * Tests whose variant is a draft of this page
+     *
+     * @return Test[]
+     */
+    private function testsUsingDraftsOf(int $entryId): array
+    {
+        if (!$this->hasDraftTests()) {
+            return [];
+        }
+        $ids = TestRecord::find()->select(['id'])
+            ->where(['controlEntryId' => $entryId, 'variantType' => Test::VARIANT_TYPE_DRAFT])
+            ->andWhere(['not', ['variantDraftId' => null]])
+            ->column();
+
+        return array_values(array_filter(array_map(
+            fn($id) => ABTestCraft::getInstance()->tests->getTestById((int) $id),
+            $ids
+        )));
+    }
+
+    /**
+     * The test holding a draft (so it can't be applied or deleted), or null
+     */
+    public function getLockingTest(Entry $draft): ?Test
+    {
+        if (!$draft->getIsDraft() || !$draft->draftId) {
+            return null;
+        }
+        $test = $this->getTestUsingDraft((int) $draft->draftId);
+
+        return $test?->locksVariantDraft() ? $test : null;
+    }
+
+    /**
+     * Whether a user may set up a test's variant draft: create a draft of the
+     * page (Craft's "create drafts" permission), or use an existing draft they
+     * may edit. Returns null, or why not.
+     */
+    public function draftChoiceProblem(Test $test, ?int $currentDraftId, ?User $user): ?string
+    {
+        if (!$user || !$test->isDraftVariant() || !($page = $test->getControlEntry())) {
+            return null;
+        }
+
+        $elements = Craft::$app->getElements();
+        if (!$test->variantDraftId) {
+            // Nothing will be created (e.g. an ended test whose draft is gone)
+            if (!$test->createVariantDraft) {
+                return null;
+            }
+            // As in the entry editor: anyone who can view an entry can create drafts of it
+            $canCreate = $elements->canView($page, $user) && (method_exists($elements, 'canCreateDrafts')
+                ? $elements->canCreateDrafts($page, $user)
+                : $elements->canSave($page, $user));
+
+            return $canCreate ? null : 'You don’t have permission to create drafts of this page.';
+        }
+
+        if ($test->variantDraftId !== $currentDraftId) {
+            $draft = $test->getVariantEntry();
+            if ($draft && !$elements->canSave($draft, $user)) {
+                return 'You don’t have permission to edit that draft, so it can’t be the variant.';
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Craft's checks for applying a draft: saving the draft, and the page
+     * (canSaveCanonical() where Craft has it)
+     */
+    private function canApply(Entry $draft, User $user): bool
+    {
+        $elements = Craft::$app->getElements();
+        if (!$elements->canSave($draft, $user)) {
+            return false;
+        }
+
+        return method_exists($elements, 'canSaveCanonical')
+            ? $elements->canSaveCanonical($draft, $user)
+            : $elements->canSave($draft->getCanonical(), $user);
+    }
+
+    // ========================================
+    // Keeping the draft in step with its test
+    // ========================================
+
+    /**
+     * After a test is saved: release a draft it no longer uses, and give its
+     * draft the name and notes that fit (locked while the test holds it,
+     * "(ended)" after)
+     */
+    public function syncAfterSave(Test $test, ?int $previousDraftId, bool $wasHolding = false): void
+    {
+        $this->forgetDraftTests();
+
+        if ($previousDraftId && $previousDraftId !== $test->variantDraftId) {
+            $this->release($previousDraftId, $test->name, $test->id);
+        }
+
+        if (!$test->isDraftVariant() || !$test->variantDraftId) {
+            return;
+        }
+
+        if ($test->locksVariantDraft()) {
+            $this->setDraftNameAndNotes($test->variantDraftId, $this->lockedName($test), self::LOCKED_NOTES);
+        } elseif ($wasHolding && $previousDraftId === $test->variantDraftId) {
+            // Only when the test lets go of it: later saves leave a rename or notes alone
+            $this->release($test->variantDraftId, $test->name, $test->id);
+        }
+    }
+
+    /**
+     * Leave a draft as a regular draft that says where it came from (unless
+     * another test holds it now)
+     */
+    public function release(int $draftId, string $testName, ?int $testId = null): void
+    {
+        if ($this->getTestUsingDraft($draftId, $testId)?->locksVariantDraft()) {
+            return;
+        }
+        $this->setDraftNameAndNotes($draftId, $this->endedName($testName), null);
+    }
+
+    /**
+     * Straight to the drafts table: saving the draft element would count as
+     * an edit (and merge, and propagate) just to rename it
+     */
+    private function setDraftNameAndNotes(int $draftId, string $name, ?string $notes): void
+    {
+        Db::update(Table::DRAFTS, ['name' => $name, 'notes' => $notes], ['id' => $draftId], [], false);
+    }
+
+    // ========================================
+    // Publishing and deleting
+    // ========================================
+
+    /**
+     * Whether a test's variant draft can be published: it exists, and passes
+     * the validation Craft's own "Apply draft" runs (applying it from code
+     * skips that). Returns null, or why not.
+     */
+    public function publishProblem(Test $test, ?User $user = null): ?string
+    {
+        $draft = $test->isDraftVariant() ? $test->getVariantEntry() : null;
+        if (!$draft) {
+            return 'The variant draft no longer exists.';
+        }
+
+        if ($other = $test->getOtherTestHoldingDraft()) {
+            return "The test \"{$other->name}\" uses this draft as its variant now.";
+        }
+
+        // The same permissions as Craft's own "Apply draft": to save the draft, and the page
+        if ($user && !$this->canApply($draft, $user)) {
+            return 'You don’t have permission to publish to this page.';
+        }
+
+        if ($draft->enabled && $draft->getEnabledForSite()) {
+            $draft->setScenario(Element::SCENARIO_LIVE);
+        }
+        if (!$draft->validate()) {
+            // (Craft marks field names in its messages as *Name*)
+            $errors = array_slice(array_values(array_unique(array_map(
+                fn($error) => str_replace('*', '', (string) $error),
+                $draft->getFirstErrors()
+            ))), 0, 3);
+
+            return 'The variant draft has errors, so it can’t be published: ' . implode(' ', $errors)
+                . ' Fix them in the draft, then publish it.';
+        }
+
+        return null;
+    }
+
+    /**
+     * Apply a test's variant draft to its page. Returns true, or a message.
+     * With a user, they need Craft's permissions to apply the draft.
+     */
+    public function publish(Test $test, ?User $user = null): bool|string
+    {
+        if (($problem = $this->publishProblem($test, $user)) !== null) {
+            return $problem;
+        }
+        $draft = $test->getVariantEntry();
+
+        // Becomes the revision note on the page
+        $behavior = self::draftBehavior($draft);
+        if ($behavior) {
+            $behavior->draftNotes = 'Published the winning variant of A/B test “' . $test->name . '”.';
+        }
+
+        $this->pluginChange = true;
+        try {
+            Craft::$app->getDrafts()->applyDraft($draft);
+        } catch (\Throwable $e) {
+            Craft::error(
+                "ABTestCraft: Couldn't publish the variant of '{$test->handle}': " . $e->getMessage(),
+                __METHOD__
+            );
+            return 'Couldn’t publish the variant: ' . $e->getMessage();
+        } finally {
+            $this->pluginChange = false;
+        }
+
+        $this->afterDraftGone($test, Activity::TYPE_VARIANT_PUBLISHED);
+
+        return true;
+    }
+
+    /**
+     * Delete a test's variant draft. Returns true, or a message. With a user,
+     * they need Craft's permission to delete the draft.
+     */
+    public function delete(Test $test, ?User $user = null): bool|string
+    {
+        $draft = $test->isDraftVariant() ? $test->getVariantEntry() : null;
+        if (!$draft) {
+            return 'The variant draft no longer exists.';
+        }
+        if ($other = $test->getOtherTestHoldingDraft()) {
+            return "The test \"{$other->name}\" uses this draft as its variant now.";
+        }
+
+        $this->pluginChange = true;
+        try {
+            if ($user && !Craft::$app->getElements()->canDelete($draft, $user)) {
+                return 'You don’t have permission to delete this draft.';
+            }
+            $deleted = Craft::$app->getElements()->deleteElement($draft, true);
+        } finally {
+            $this->pluginChange = false;
+        }
+        if (!$deleted) {
+            return 'Couldn’t delete the variant draft.';
+        }
+
+        $this->afterDraftGone($test, Activity::TYPE_VARIANT_DELETED);
+
+        return true;
+    }
+
+    /**
+     * The drafts row is gone, so the database set variantDraftId to null. A
+     * winner shown to everyone has nothing left to show (once published, the
+     * page itself has the variant's content).
+     */
+    private function afterDraftGone(Test $test, string $activityType): void
+    {
+        $title = (string) $test->getControlEntry()?->title;
+        $wasServing = $test->isServingWinner();
+        $test->variantDraftId = null;
+        $test->serveWinner = false;
+        Db::update(TestRecord::tableName(), ['variantDraftId' => null, 'serveWinner' => false], ['id' => $test->id]);
+        $this->forgetDraftTests();
+
+        ABTestCraft::getInstance()->activity->record($test, $activityType, [
+            'entryId' => $test->controlEntryId,
+            'title' => $title,
+        ]);
+
+        if ($wasServing || $activityType === Activity::TYPE_VARIANT_PUBLISHED) {
+            ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+        }
+    }
+
+    // ========================================
+    // Events
+    // ========================================
+
+    public function registerEvents(): void
+    {
+        // Saving an original page: merge its changes into its variant drafts. Merging relies on
+        // Craft's record of what changed. A plain save writes it before this event. When a draft or
+        // revision updates the page (as the entry editor's Save does, through a provisional draft),
+        // Craft writes it at the end of the request, so the merge waits until then too (it runs
+        // after Craft's, which was registered first).
+        Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, function (ElementEvent $event) {
+            if (!$event->element->updatingFromDerivative) {
+                $this->handleEntrySaved($event->element, $event->isNew);
+            }
+        });
+        Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function (DraftEvent $event) {
+            $canonical = $event->canonical;
+            Craft::$app->onAfterRequest(fn() => $this->handleEntrySaved($canonical, false));
+        });
+        Event::on(Revisions::class, Revisions::EVENT_AFTER_REVERT_TO_REVISION, function (RevisionEvent $event) {
+            $canonical = $event->canonical;
+            Craft::$app->onAfterRequest(fn() => $this->handleEntrySaved($canonical, false));
+        });
+
+        // Saving a variant draft: keep its name and notes
+        Event::on(Entry::class, Element::EVENT_BEFORE_SAVE, function (ModelEvent $event) {
+            $draft = $event->sender;
+            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->getLockingTest($draft))) {
+                $behavior = self::draftBehavior($draft);
+                if ($behavior) {
+                    $behavior->draftName = $this->lockedName($test);
+                    $behavior->draftNotes = self::LOCKED_NOTES;
+                }
+            }
+        });
+
+        // Safeguards: a variant draft can't be deleted or applied while its test holds it
+        Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE, function (AuthorizationCheckEvent $event) {
+            if (!$this->pluginChange && $event->element instanceof Entry && $this->getLockingTest($event->element)) {
+                $event->authorized = false;
+                $event->handled = true;
+            }
+        });
+        $refuse = function (AuthorizationCheckEvent $event) {
+            if (!$this->pluginChange && $event->element instanceof Entry && $this->getLockingTest($event->element)) {
+                $event->authorized = false;
+                $event->handled = true;
+            }
+        };
+        // ("Delete for site": refused here, which hides it. Not also thrown from beforeDeleteForSite, which
+        // would turn Craft's bulk actions and console commands into errors.)
+        Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE_FOR_SITE, $refuse);
+        Event::on(Entry::class, Element::EVENT_BEFORE_DELETE, function (ModelEvent $event) {
+            $draft = $event->sender;
+            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->getLockingTest($draft))) {
+                Craft::warning("ABTestCraft: Refused to delete the variant draft of '{$test->handle}'", __METHOD__);
+                $event->isValid = false;
+            }
+        });
+        Event::on(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, function (DraftEvent $event) {
+            // Can't be cancelled, but this fires before Craft changes anything, so an exception stops it.
+            // The entry editor catches this one and shows "Couldn't apply draft." with the error below.
+            $draft = $event->draft;
+            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->getLockingTest($draft))) {
+                $message = $this->applyRefusedMessage($test);
+                $draft->addError('draftId', $message);
+                throw new InvalidElementException($draft, $message);
+            }
+        });
+    }
+
+    public function applyRefusedMessage(Test $test): string
+    {
+        return "This draft is the variant in the A/B test \"{$test->name}\", so it can't be applied while the test "
+            . 'is on. To publish it, end the test and choose "Variant wins, publish it".';
+    }
+
+    /**
+     * An entry was saved. The original page of a test with a variant draft:
+     * merge its changes into the draft. A variant draft: note it in the test's
+     * history (variant visitors see it at once), and refresh a page showing it
+     * to everyone.
+     */
+    private function handleEntrySaved(mixed $entry, bool $isNew): void
+    {
+        // Not Craft merging the original into a draft (that's this class's doing, not an edit), nor
+        // resaves: Craft records no changes during them (ElementHelper::shouldTrackChanges()), so there's
+        // nothing to merge, and a resaved draft isn't someone editing the variant. (So, as for any
+        // Craft draft, `resave/entries --set` on the original doesn't reach the variant.)
+        if (
+            !$entry instanceof Entry
+            || $entry->propagating
+            || $entry->resaving
+            || $entry->mergingCanonicalChanges
+            || $entry->getIsRevision()
+        ) {
+            return;
+        }
+
+        try {
+            if ($entry->getIsDraft()) {
+                $this->handleVariantDraftSaved($entry);
+            } elseif (!$isNew) {
+                $this->mergeIntoVariantDrafts($entry);
+            }
+        } catch (\Throwable $e) {
+            // Never break saving an entry
+            Craft::error('ABTestCraft: Variant draft upkeep failed: ' . $e->getMessage(), __METHOD__);
+        }
+    }
+
+    /**
+     * Merge an original page's changes into the drafts of the tests it's in,
+     * so variant visitors see them too (except in the parts the draft changed)
+     */
+    public function mergeIntoVariantDrafts(Entry $original): void
+    {
+        // (Merging again is harmless: Craft only merges what changed since the last merge)
+        foreach ($this->testsUsingDraftsOf((int) $original->id) as $test) {
+            if (!$test->locksVariantDraft() || !($draft = $test->getVariantEntry())) {
+                continue;
+            }
+
+            // Covers every site; Craft only does this itself when someone opens the draft
+            Craft::$app->getElements()->mergeCanonicalChanges($draft);
+
+            if ($test->isServingWinner()) {
+                ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+            }
+        }
+    }
+
+    private function handleVariantDraftSaved(Entry $draft): void
+    {
+        $test = $this->getLockingTest($draft);
+        if (!$test) {
+            return;
+        }
+
+        if (in_array($test->status, [Test::STATUS_RUNNING, Test::STATUS_PAUSED], true) && !$test->isTrashed()) {
+            ABTestCraft::getInstance()->activity->recordVariantDraftEdit($test, $draft);
+        }
+
+        // Blitz doesn't refresh pages when a draft is saved
+        if ($test->isServingWinner()) {
+            ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+        }
+    }
+
+    // ========================================
+    // Entry editor
+    // ========================================
+
+    /**
+     * What the entry editor says about tests: on a variant draft, on the
+     * original page of a running or paused test, and on other drafts of it
+     *
+     * @return array{kind: string, test: Test}|null
+     */
+    public function getEditorContext(Entry $entry): ?array
+    {
+        // Not revisions, nor entries nested in a page (e.g. Matrix entries)
+        if ($entry->getIsRevision() || $entry->fieldId !== null) {
+            return null;
+        }
+
+        if ($entry->getIsDraft() && !$entry->isProvisionalDraft) {
+            $test = $entry->draftId ? $this->getTestUsingDraft((int) $entry->draftId) : null;
+            if ($test && $test->locksVariantDraft()) {
+                return ['kind' => 'variantDraft', 'test' => $test];
+            }
+        }
+
+        $test = $this->getActiveTestForPage((int) $entry->getCanonicalId(), (int) $entry->siteId);
+        if (!$test) {
+            return null;
+        }
+
+        $isOtherDraft = $entry->getIsDraft() && !$entry->isProvisionalDraft;
+
+        return ['kind' => $isOtherDraft ? 'otherDraft' : 'original', 'test' => $test];
+    }
+
+    /**
+     * A running or paused test on this page
+     */
+    public function getActiveTestForPage(int $entryId, int $siteId): ?Test
+    {
+        $id = TestRecord::find()
+            ->select(['id'])
+            ->where([
+                'controlEntryId' => $entryId,
+                'siteId' => $siteId,
+                'status' => [Test::STATUS_RUNNING, Test::STATUS_PAUSED],
+                'dateDeleted' => null,
+            ])
+            ->orderBy(['status' => SORT_DESC])
+            ->scalar();
+
+        return $id ? ABTestCraft::getInstance()->tests->getTestById((int) $id) : null;
+    }
+
+    /**
+     * Craft adds a draft's name, notes and creator through this behavior
+     */
+    public static function draftBehavior(Entry $draft): ?DraftBehavior
+    {
+        $behavior = $draft->getBehavior('draft');
+
+        return $behavior instanceof DraftBehavior ? $behavior : null;
+    }
+
+    private function currentUserId(): ?int
+    {
+        if (Craft::$app->getRequest()->getIsConsoleRequest()) {
+            return null;
+        }
+        $id = Craft::$app->getUser()->getId();
+
+        return $id !== null ? (int) $id : null;
+    }
+}

@@ -27,6 +27,8 @@ class Activity extends Model
     public const TYPE_TRASHED = 'trashed';
     public const TYPE_RESTORED = 'restored';
     public const TYPE_NOTE = 'note';
+    public const TYPE_VARIANT_PUBLISHED = 'variantPublished';
+    public const TYPE_VARIANT_DELETED = 'variantDeleted';
 
     /** What made something happen when no person did */
     public const BY_SCHEDULE = 'schedule';
@@ -104,8 +106,13 @@ class Activity extends Model
                 default => ' with no winner',
             },
             self::TYPE_SETTINGS => 'Settings changed',
-            self::TYPE_PAGE_EDITED => (($this->data['role'] ?? '') === Test::VARIANT_VARIANT ? 'Variant' : 'Original')
-                . ' page edited',
+            self::TYPE_PAGE_EDITED => match (true) {
+                isset($this->data['draftId']) => 'Variant draft edited',
+                ($this->data['role'] ?? '') === Test::VARIANT_VARIANT => 'Variant page edited',
+                default => 'Original page edited',
+            },
+            self::TYPE_VARIANT_PUBLISHED => 'Variant published to the page',
+            self::TYPE_VARIANT_DELETED => 'Variant draft deleted',
             self::TYPE_WINNER_SHOWN => !empty($this->data['serve'])
                 ? 'Started showing the variant to everyone'
                 : 'Stopped showing the variant to everyone',

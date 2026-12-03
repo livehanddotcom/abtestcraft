@@ -31,10 +31,35 @@ class Install extends Migration
 
     public function safeDown(): bool
     {
+        $this->releaseVariantDrafts();
         $this->dropForeignKeys();
         $this->dropTables();
 
         return true;
+    }
+
+    /**
+     * Leave variant drafts as ordinary drafts, with a name that says where they
+     * came from (they'd otherwise keep "A/B test variant: …" and the notes
+     * saying not to apply or delete them)
+     */
+    protected function releaseVariantDrafts(): void
+    {
+        if (!$this->db->columnExists('{{%abtestcraft_tests}}', 'variantDraftId')) {
+            return;
+        }
+
+        $rows = (new \craft\db\Query())
+            ->select(['name', 'variantDraftId'])
+            ->from('{{%abtestcraft_tests}}')
+            ->where(['not', ['variantDraftId' => null]])
+            ->all($this->db);
+        foreach ($rows as $row) {
+            $this->update('{{%drafts}}', [
+                'name' => mb_substr('Variant from A/B test “' . $row['name'] . '” (ended)', 0, 255),
+                'notes' => null,
+            ], ['id' => (int) $row['variantDraftId']], [], false);
+        }
     }
 
     protected function createTables(): void
@@ -50,7 +75,11 @@ class Install extends Migration
             'learnings' => $this->text()->null(), // From m250107_000003
             'status' => $this->string(20)->notNull()->defaultValue('draft'), // draft, running, paused, completed
             'controlEntryId' => $this->integer()->notNull(),
-            'variantEntryId' => $this->integer()->notNull(),
+            // From m261203_000001: the variant is another entry ("entry") or a draft of the original ("draft")
+            'variantType' => $this->string(20)->notNull()->defaultValue('entry'),
+            'variantEntryId' => $this->integer()->null(),
+            // From m261203_000001: the variant draft (null once it's published or deleted)
+            'variantDraftId' => $this->integer()->null(),
             'trafficSplit' => $this->integer()->notNull()->defaultValue(50), // 0-100 percentage to variant
             'goalType' => $this->string(50)->notNull(), // phone, form, page, email, download
             'goalValue' => $this->string(500)->null(), // URL for page visit goal, or file extension patterns
@@ -213,6 +242,7 @@ class Install extends Migration
         $this->createIndex(null, '{{%abtestcraft_tests}}', ['status']);
         $this->createIndex(null, '{{%abtestcraft_tests}}', ['controlEntryId']);
         $this->createIndex(null, '{{%abtestcraft_tests}}', ['variantEntryId']);
+        $this->createIndex(null, '{{%abtestcraft_tests}}', ['variantDraftId']);
         $this->createIndex('idx_abtestcraft_tests_dateDeleted', '{{%abtestcraft_tests}}', ['dateDeleted']);
 
         // Goals indexes (from m250107_000001)
@@ -284,6 +314,18 @@ class Install extends Migration
             '{{%elements}}',
             ['id'],
             'CASCADE',
+            'CASCADE'
+        );
+
+        // Not the variant draft's element: Craft hard-deletes it when the draft is
+        // applied, which would delete the test. The drafts row, set to null.
+        $this->addForeignKey(
+            null,
+            '{{%abtestcraft_tests}}',
+            ['variantDraftId'],
+            '{{%drafts}}',
+            ['id'],
+            'SET NULL',
             'CASCADE'
         );
 

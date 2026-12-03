@@ -75,7 +75,7 @@
     {% endif %}
 
     {{ forms.elementSelectField({
-        label: "Control Entry (Original)"|t('abtestcraft'),
+        label: "Original Page"|t('abtestcraft'),
         instructions: "The page where visitors will land. The test runs on this page's URL."|t('abtestcraft'),
         id: 'controlEntryId',
         name: 'controlEntryId',
@@ -104,9 +104,71 @@
     </div>
     {% endif %}
 
+    {# Where the variant comes from #}
+    {% set isDraftTest = test.variantType == 'draft' %}
+    <fieldset class="field abtc-variant-type" id="abtc-variant-type">
+        <legend class="abtc-legend">Variant</legend>
+        <div class="input">
+            <label class="abtc-choice">
+                <input type="radio" name="variantType" value="draft" {{ isDraftTest ? 'checked' }}>
+                <span>
+                    <strong>Change this page</strong>
+                    <span class="abtc-choice-help">Edit a copy of this page's content, such as headings, images or blocks, and show it to some visitors. Best for changes within the same page design. Publish the winner with one click.</span>
+                </span>
+            </label>
+            <label class="abtc-choice">
+                <input type="radio" name="variantType" value="entry" {{ not isDraftTest ? 'checked' }}>
+                <span>
+                    <strong>Use a different entry</strong>
+                    <span class="abtc-choice-help">Show some visitors an entirely different entry at this page's address. Best when the variant needs a different template or was built as its own page.</span>
+                </span>
+            </label>
+        </div>
+    </fieldset>
+
+    <div id="abtc-variant-draft" {{ not isDraftTest ? 'hidden' }}>
+        <div class="field" id="variantDraftId-field">
+            <div class="heading">
+                <label for="variantDraftId">Variant draft</label>
+            </div>
+            <div class="instructions"><p>Visitors in the variant group see this draft at the original page's address. Edit it like any other draft: changes save automatically, and variant visitors see them right away.</p></div>
+            <div class="input">
+                {% if variantDraft %}
+                    <p class="abtc-draft-current">
+                        <span class="status orange" aria-hidden="true"></span>
+                        <a href="{{ variantDraft.cpEditUrl }}"><strong>{{ variantDraft.draftName }}</strong></a>
+                        <a href="{{ variantDraft.cpEditUrl }}" class="btn small" style="margin-left: 8px;">Edit the variant draft</a>
+                    </p>
+                {% endif %}
+                {% if test.isCompleted and not variantDraft %}
+                    {# Ended, and the draft was published or deleted: nothing to choose #}
+                    <p class="light">The variant draft was published or deleted when the test ended.</p>
+                {% else %}
+                <div class="select">
+                    <select id="variantDraftId" name="variantDraftId" data-test-id="{{ test.id }}" data-site-id="{{ test.siteId }}" data-control-id="{{ test.controlEntryId }}">
+                        {% if variantDraft %}
+                            <option value="{{ variantDraft.draftId }}" selected>Keep this draft</option>
+                        {% endif %}
+                        <option value="" {{ not variantDraft ? 'selected' }}>Create a new draft of the original page when saving</option>
+                        {% for option in draftOptions %}
+                            {% if not variantDraft or option.value != variantDraft.draftId %}
+                                <option value="{{ option.value }}">Use an existing draft: {{ option.label }}</option>
+                            {% endif %}
+                        {% endfor %}
+                    </select>
+                </div>
+                {% endif %}
+            </div>
+            {% if test.getErrors('variantDraftId') %}
+                <ul class="errors">{% for error in test.getErrors('variantDraftId') %}<li>{{ error }}</li>{% endfor %}</ul>
+            {% endif %}
+        </div>
+    </div>
+
+    <div id="abtc-variant-entry" {{ isDraftTest ? 'hidden' }}>
     {{ forms.elementSelectField({
-        label: "Variant Entry (Test Version)"|t('abtestcraft'),
-        instructions: "The alternative page to test against the control. Visitors assigned to the variant will see this page's content."|t('abtestcraft'),
+        label: "Variant Entry"|t('abtestcraft'),
+        instructions: "The entry visitors in the variant group see instead, at the original page's address."|t('abtestcraft'),
         id: 'variantEntryId',
         name: 'variantEntryId',
         elementType: 'craft\\elements\\Entry',
@@ -133,6 +195,17 @@
         <div class="instructions"><p>Visitors won't be redirected here - content will be swapped server-side on the control URL.</p></div>
     </div>
     {% endif %}
+    </div>
+
+    <style>
+        .abtc-legend { margin-bottom: 6px; font-weight: bold; color: var(--medium-dark-text-color, #3f4d5a); }
+        .abtc-variant-type .input { display: grid; gap: 10px; }
+        .abtc-choice { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--hairline-color, #e3e5e8); border-radius: 6px; cursor: pointer; max-width: 640px; }
+        .abtc-choice:has(input:checked) { border-color: var(--link-color, #2563eb); background: #f5f8ff; }
+        .abtc-choice input { margin-top: 3px; }
+        .abtc-choice-help { display: block; margin-top: 2px; color: var(--light-text-color, #606d7b); line-height: 1.45; }
+        .abtc-draft-current { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+    </style>
 
     {{ forms.textField({
         label: "Traffic to Variant (%)"|t('abtestcraft'),
@@ -834,6 +907,61 @@ ABTestCraft.trackConversion('your-event-name');</code>
 {% js %}
     // Auto-generate handle from name
     new Craft.HandleGenerator('#name', '#handle');
+
+    // Variant: a draft of the original page, or another entry
+    (function () {
+        var draftSection = document.getElementById('abtc-variant-draft');
+        var entrySection = document.getElementById('abtc-variant-entry');
+        document.querySelectorAll('input[name="variantType"]').forEach(function (radio) {
+            radio.addEventListener('change', function () {
+                var isDraft = radio.value === 'draft' && radio.checked;
+                draftSection.hidden = !isDraft;
+                entrySection.hidden = isDraft;
+            });
+        });
+
+        // Choosing another original page: offer its drafts. Picking the saved page again puts
+        // everything back as it was (so the test keeps its draft).
+        var select = document.getElementById('variantDraftId');
+        var $control = $('#controlEntryId');
+        var savedOptions = select ? select.innerHTML : '';
+        var current = document.querySelector('.abtc-draft-current');
+        function refreshDrafts() {
+            if (!select) { return; }
+            var elementSelect = $control.data('elementSelect');
+            var ids = elementSelect ? elementSelect.getSelectedElementIds() : [];
+            if (ids.length && String(ids[0]) === select.dataset.controlId) {
+                select.innerHTML = savedOptions;
+                if (current) { current.hidden = false; }
+                return;
+            }
+            if (current) { current.hidden = true; }
+            var keep = select.querySelector('option[value=""]') || document.createElement('option');
+            keep.value = '';
+            keep.textContent = 'Create a new draft of the original page when saving';
+            select.innerHTML = '';
+            select.appendChild(keep);
+            keep.selected = true;
+            if (!ids.length) { return; }
+            Craft.sendActionRequest('GET', 'abtestcraft/tests/variant-draft-options', {
+                params: { entryId: ids[0], siteId: select.dataset.siteId, testId: select.dataset.testId || '' }
+            }).then(function (response) {
+                response.data.options.forEach(function (option) {
+                    var el = document.createElement('option');
+                    el.value = option.value;
+                    el.textContent = 'Use an existing draft: ' + option.label;
+                    select.appendChild(el);
+                });
+            }).catch(function () {});
+        }
+        // The element select is set up after this runs
+        setTimeout(function () {
+            var elementSelect = $control.data('elementSelect');
+            if (elementSelect) {
+                elementSelect.on('selectElements removeElements', refreshDrafts);
+            }
+        }, 0);
+    })();
 
     // Toggle goal config panels based on lightswitch state
     function setupGoalToggles() {

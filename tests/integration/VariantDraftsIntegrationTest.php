@@ -1,0 +1,818 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\integration;
+
+use Codeception\Test\Unit;
+use Craft;
+use craft\elements\Entry;
+use craft\elements\User;
+use craft\helpers\Db;
+use craft\helpers\StringHelper;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\migrations\Install;
+use livehand\abtestcraft\models\Activity;
+use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\TestRecord;
+use livehand\abtestcraft\services\VariantDraftsService;
+
+/**
+ * Same-page tests: the variant is a draft of the original page
+ */
+class VariantDraftsIntegrationTest extends Unit
+{
+    /** @var int[] */
+    private array $testIds = [];
+
+    /** @var int[] Pages made for these tests (their drafts go with them) */
+    private array $pageIds = [];
+
+    private ?User $admin = null;
+
+    protected function _before(): void
+    {
+        $this->admin = User::find()->admin()->status(null)->one();
+        if (!$this->admin) {
+            $this->markTestSkipped('Needs an admin user');
+        }
+    }
+
+    protected function _after(): void
+    {
+        foreach ($this->testIds as $id) {
+            TestRecord::deleteAll(['id' => $id]);
+        }
+        foreach ($this->pageIds as $id) {
+            foreach (Entry::find()->draftOf($id)->site('*')->status(null)->unique()->all() as $draft) {
+                Craft::$app->getElements()->deleteElement($draft, true);
+            }
+            $page = Entry::find()->id($id)->site('*')->status(null)->one();
+            if ($page) {
+                Craft::$app->getElements()->deleteElement($page, true);
+            }
+        }
+    }
+
+    public function testANewDraftTestGetsANamedDraftOfThePage(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page);
+
+        $this->assertNotNull($test->variantDraftId);
+        $this->assertNull($test->variantEntryId);
+        $draft = $test->getVariantEntry();
+        $this->assertNotNull($draft);
+        $this->assertTrue($draft->getIsDraft());
+        $this->assertSame((int) $page->id, (int) $draft->getCanonicalId());
+        $this->assertSame($page->uri, $draft->uri, 'Shown at the same address');
+        $this->assertSame('A/B test variant: ' . $test->name, $this->behavior($draft)->draftName);
+        $this->assertSame(VariantDraftsService::LOCKED_NOTES, $this->behavior($draft)->draftNotes);
+        $this->assertSame($page->getAuthorIds(), $draft->getAuthorIds(), 'Authors copied (templates use entry.author)');
+
+        // Stored and read back
+        $reloaded = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertSame(Test::VARIANT_TYPE_DRAFT, $reloaded->variantType);
+        $this->assertSame($test->variantDraftId, $reloaded->variantDraftId);
+        $this->assertTrue($reloaded->locksVariantDraft());
+    }
+
+    public function testTheDraftCantBeAppliedOrDeletedWhileTheTestHoldsIt(): void
+    {
+        $test = $this->createTest($this->makePage());
+        $draft = $test->getVariantEntry();
+
+        $this->assertFalse(Craft::$app->getElements()->canDelete($draft, $this->admin), 'Delete is hidden and refused');
+        $this->assertFalse(Craft::$app->getElements()->deleteElement($draft, true));
+        $this->assertNotNull($test->getVariantEntry(), 'Still there');
+
+        try {
+            Craft::$app->getDrafts()->applyDraft($draft);
+            $this->fail('Applying should be refused');
+        } catch (\craft\errors\InvalidElementException $e) {
+            $this->assertStringContainsString('can\'t be applied while the test is on', $e->getMessage());
+        }
+        $this->assertNotNull($test->getVariantEntry(), 'Not applied');
+
+        // Its name and notes are kept when it's saved
+        $draft = $test->getVariantEntry();
+        $this->behavior($draft)->draftName = 'My own name';
+        $this->behavior($draft)->draftNotes = null;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        $draft = $test->getVariantEntry();
+        $this->assertSame('A/B test variant: ' . $test->name, $this->behavior($draft)->draftName);
+        $this->assertSame(VariantDraftsService::LOCKED_NOTES, $this->behavior($draft)->draftNotes);
+
+        // Renaming the test renames the draft
+        $test->name = 'Renamed test';
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+        $this->assertSame('A/B test variant: Renamed test', $this->behavior($test->getVariantEntry())->draftName);
+    }
+
+    public function testEndingTheTestLeavesARegularDraft(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+
+        // The original won: the draft is released
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $this->assertTrue($tests->completeTest($test, Test::VARIANT_CONTROL));
+        $draft = $test->getVariantEntry();
+        $this->assertSame('Variant from A/B test “' . $test->name . '” (ended)', $this->behavior($draft)->draftName);
+        $this->assertNull($this->behavior($draft)->draftNotes);
+        $this->assertFalse($test->locksVariantDraft());
+        $this->assertTrue(Craft::$app->getElements()->canDelete($draft, $this->admin));
+
+        // Shown to everyone: still held until it stops being shown
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $this->assertTrue($tests->completeTest($test, Test::VARIANT_VARIANT, true));
+        $this->assertTrue($test->locksVariantDraft());
+        $this->assertSame('A/B test variant: ' . $test->name, $this->behavior($test->getVariantEntry())->draftName);
+        $this->assertTrue($tests->setServeWinner($test, false));
+        $this->assertFalse($test->locksVariantDraft());
+        $this->assertStringEndsWith('(ended)', (string) $this->behavior($test->getVariantEntry())->draftName);
+    }
+
+    public function testPublishingAppliesTheDraftAndKeepsTheTest(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $draft->title = 'The winning headline';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        // Craft reuses the page's last revision if it was made in the same second (the page was only just created)
+        sleep(1);
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+
+        $published = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $this->assertSame('The winning headline', $published->title, 'The page has the variant');
+        $this->assertNull($test->variantDraftId);
+
+        $reloaded = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertNotNull($reloaded, 'The test and its results stay');
+        $this->assertNull($reloaded->variantDraftId);
+        $this->assertNull($reloaded->getVariantEntry());
+        $this->assertSame(Activity::TYPE_VARIANT_PUBLISHED, ABTestCraft::getInstance()->activity->getForTest((int) $test->id)[0]->type);
+
+        if ($page->getSection()?->enableVersioning) {
+            $notes = (new \craft\db\Query())->select(['notes'])->from(\craft\db\Table::REVISIONS)
+                ->where(['canonicalId' => $page->id])->column();
+            $this->assertNotEmpty(
+                array_filter($notes, fn($note) => str_contains((string) $note, 'Published the winning variant')),
+                'The page\'s revision says where the change came from'
+            );
+        }
+    }
+
+    public function testDeletingTheDraftKeepsTheTest(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, null));
+
+        $this->assertTrue($drafts->delete($test));
+        $reloaded = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertNotNull($reloaded);
+        $this->assertNull($reloaded->variantDraftId);
+        $this->assertSame(Activity::TYPE_VARIANT_DELETED, ABTestCraft::getInstance()->activity->getForTest((int) $test->id)[0]->type);
+    }
+
+    public function testSavingThePageMergesItIntoTheDraft(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+        // A change to the page reaches the draft (Craft alone only merges when the draft is opened)
+        $page->title = 'Updated opening hours';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+        $this->assertSame('Updated opening hours', $test->getVariantEntry()->title);
+
+        // What the draft changed itself stays the draft's
+        $draft = $test->getVariantEntry();
+        $draft->title = 'Variant headline';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $page->title = 'Another page edit';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+        $this->assertSame('Variant headline', $test->getVariantEntry()->title);
+    }
+
+    public function testTwoQuickSavesOfThePageBothReachTheVariant(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+        // e.g. an import saving the same page twice in one request
+        $page->title = 'First quick save';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+        $page->slug = $page->slug . '-2';
+        $page->title = 'Second quick save';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+
+        $this->assertSame('Second quick save', $test->getVariantEntry()->title);
+    }
+
+    public function testSavingThePageInTheEntryEditorMergesItToo(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+        // The entry editor saves through a provisional draft, applied to the page
+        $provisional = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id, null, null, [], true);
+        $provisional->title = 'Edited in the entry editor';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($provisional));
+        Craft::$app->getDrafts()->applyDraft($provisional);
+
+        // Craft records what changed at the end of the request, and the merge follows it
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+        $this->assertSame('Edited in the entry editor', $test->getVariantEntry()->title);
+    }
+
+    public function testVariantDraftEditsAreInTheHistoryOnce(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+
+        // Craft autosaves drafts as people type: one history item for a run of saves
+        foreach (['First try', 'Second try', 'Third try'] as $title) {
+            $draft->title = $title;
+            $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        }
+
+        $edits = array_values(array_filter(
+            ABTestCraft::getInstance()->activity->getForTest((int) $test->id),
+            fn(Activity $item) => $item->type === Activity::TYPE_PAGE_EDITED
+        ));
+        $this->assertCount(1, $edits);
+        $this->assertSame('Variant draft edited', $edits[0]->getSummary());
+        $this->assertSame((int) $test->variantDraftId, $edits[0]->data['draftId'] ?? null);
+
+        // Merging the page into the draft isn't an edit
+        $page = Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one();
+        $page->slug = $page->slug . '-x';
+        Craft::$app->getElements()->saveElement($page);
+        $variantEdits = array_filter(
+            ABTestCraft::getInstance()->activity->getForTest((int) $test->id),
+            fn(Activity $item) => $item->type === Activity::TYPE_PAGE_EDITED && isset($item->data['draftId'])
+        );
+        $this->assertCount(1, $variantEdits);
+    }
+
+    public function testDeletingTheTestLeavesTheDraft(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $draftId = (int) $test->variantDraftId;
+
+        $this->assertTrue(ABTestCraft::getInstance()->tests->hardDeleteTest($test));
+        $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
+        $this->assertNotNull($draft, 'Kept as a regular draft');
+        $this->assertStringEndsWith('(ended)', (string) $this->behavior($draft)->draftName);
+        $this->assertTrue(Craft::$app->getElements()->canDelete($draft, $this->admin));
+    }
+
+    public function testOnlyAnUnusedDraftOfThePageCanBeTheVariant(): void
+    {
+        $page = $this->makePage();
+        $other = $this->makePage();
+        $test = $this->createTest($page);
+
+        // Another page's draft
+        $otherDraft = Craft::$app->getDrafts()->createDraft($other, $this->admin->id, 'Other');
+        $second = $this->newTest($page);
+        $second->variantDraftId = (int) $otherDraft->draftId;
+        $this->assertFalse($second->validate(['variantDraftId']));
+
+        // A draft another test already uses
+        $second->variantDraftId = $test->variantDraftId;
+        $this->assertFalse($second->validate(['variantDraftId']));
+
+        // The page's own unused draft, which the form offers
+        $mine = Craft::$app->getDrafts()->createDraft($page, $this->admin->id, 'Mine');
+        $offered = array_column(ABTestCraft::getInstance()->variantDrafts->getDraftOptions((int) $page->id, (int) $page->siteId), 'draftId');
+        $this->assertContains((int) $mine->draftId, $offered);
+        $this->assertNotContains((int) $test->variantDraftId, $offered, 'Not another test\'s draft');
+        $second->variantDraftId = (int) $mine->draftId;
+        $this->assertTrue($second->validate(['variantDraftId']));
+    }
+
+    public function testSwitchingToAnotherEntryReleasesTheDraft(): void
+    {
+        $test = $this->createTest($this->makePage());
+        $draftId = (int) $test->variantDraftId;
+
+        $test->variantType = Test::VARIANT_TYPE_ENTRY;
+        $test->variantDraftId = null;
+        $test->variantEntryId = (int) $this->makePage()->id;
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+
+        $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
+        $this->assertStringEndsWith('(ended)', (string) $this->behavior($draft)->draftName);
+        $this->assertTrue(Craft::$app->getElements()->canDelete($draft, $this->admin));
+    }
+
+    public function testSwitchingFromAnotherEntryDropsItsChildPageMappings(): void
+    {
+        $test = $this->createTest($this->makePage());
+        $test->variantType = Test::VARIANT_TYPE_ENTRY;
+        $test->variantDraftId = null;
+        $test->variantEntryId = (int) $this->makePage()->id;
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+        Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_test_descendants}}', [
+            'testId' => $test->id,
+            'siteId' => $test->siteId,
+            'controlEntryId' => $test->controlEntryId,
+            'descendantEntryId' => $test->variantEntryId,
+            'variantAncestorId' => $test->variantEntryId,
+            'dateCreated' => \craft\helpers\Db::prepareDateForDb(new \DateTime()),
+            'dateUpdated' => \craft\helpers\Db::prepareDateForDb(new \DateTime()),
+            'uid' => StringHelper::UUID(),
+        ])->execute();
+
+        $test->variantType = Test::VARIANT_TYPE_DRAFT;
+        $test->variantEntryId = null;
+        $test->createVariantDraft = true;
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+        $this->assertNotNull($test->variantDraftId, 'A new variant draft');
+        $left = (new \craft\db\Query())->from('{{%abtestcraft_test_descendants}}')->where(['testId' => $test->id])->count();
+        $this->assertSame(0, (int) $left);
+    }
+
+    public function testUninstallingLeavesVariantDraftsAsRegularDrafts(): void
+    {
+        $test = $this->createTest($this->makePage());
+
+        $install = new Install();
+        (fn() => $this->releaseVariantDrafts())->call($install);
+
+        $draft = Entry::find()->draftId($test->variantDraftId)->siteId($test->siteId)->status(null)->one();
+        $this->assertSame('Variant from A/B test “' . $test->name . '” (ended)', $this->behavior($draft)->draftName);
+        $this->assertNull($this->behavior($draft)->draftNotes);
+    }
+
+    public function testTheEntryEditorSaysWhatADraftIsFor(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+
+        $this->assertSame('variantDraft', $drafts->getEditorContext($test->getVariantEntry())['kind'] ?? null);
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $this->assertSame('original', $drafts->getEditorContext($page)['kind'] ?? null);
+        $regular = Craft::$app->getDrafts()->createDraft($page, $this->admin->id, 'Regular');
+        $this->assertSame('otherDraft', $drafts->getEditorContext($regular)['kind'] ?? null);
+
+        $html = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
+            'kind' => 'variantDraft',
+            'test' => $test,
+        ], \craft\web\View::TEMPLATE_MODE_CP);
+        $this->assertStringContainsString('This draft is the variant in the A/B test', $html);
+        $this->assertStringContainsString('Visitors in the variant group are seeing this draft now', $html);
+    }
+
+    // ========================================
+    // Edge cases
+    // ========================================
+
+    public function testATrashedTestStillHoldsItsDraftAndComesBackWithIt(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+
+        $this->assertTrue($tests->deleteTest($test));
+        $trashed = $tests->getTestById((int) $test->id);
+        $this->assertTrue($trashed->locksVariantDraft(), 'It can be restored, so the draft stays put');
+        $this->assertFalse(Craft::$app->getElements()->canDelete($draft, $this->admin));
+
+        $this->assertTrue($tests->restoreTest($trashed));
+        $restored = $tests->getTestById((int) $test->id);
+        $this->assertSame(Test::STATUS_PAUSED, $restored->status);
+        $this->assertSame((int) $draft->draftId, $restored->getVariantEntry()?->draftId);
+    }
+
+    public function testTheOriginalPageDeletedAndRestored(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+        // Craft trashes the page's drafts with it: the test has no variant (nobody is assigned)
+        $this->assertTrue(Craft::$app->getElements()->deleteElement($page));
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertNotNull($test, 'The test and its results stay');
+        $this->assertNull($test->getControlEntry());
+        $this->assertNull($test->getVariantEntry());
+
+        // Restoring the page brings the draft back, still the test's
+        $this->assertTrue(Craft::$app->getElements()->restoreElement($page));
+        $draft = $test->getVariantEntry();
+        $this->assertNotNull($draft);
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->getLockingTest($draft) !== null);
+    }
+
+    public function testApplyingAnotherDraftOfThePageReachesTheVariant(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+        // Someone's own draft of the page, published while the test runs: allowed, and it reaches the variant
+        $other = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id, 'Spring update');
+        $other->title = 'Spring opening hours';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($other));
+        Craft::$app->getDrafts()->applyDraft($other);
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+
+        $this->assertSame('Spring opening hours', Entry::find()->id($page->id)->siteId($page->siteId)->one()->title);
+        $this->assertSame('Spring opening hours', $test->getVariantEntry()->title);
+    }
+
+    /**
+     * Needs a site with two sites and a section that keeps revisions (like a typical
+     * multi-site install). CI's fresh site has neither, so it leaves this group out.
+     *
+     * @group needs-sites-and-revisions
+     */
+    public function testRevertingThePageToARevisionReachesTheVariant(): void
+    {
+        $page = $this->makePage();
+        if (!$page->getSection()?->enableVersioning) {
+            $this->markTestSkipped('The section keeps no revisions');
+        }
+        $firstTitle = $page->title;
+        sleep(1);
+        $page->title = 'A later title';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $this->assertSame('A later title', $test->getVariantEntry()->title);
+
+        $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)
+            ->orderBy(['elements.id' => SORT_ASC])->all()[0] ?? null;
+        $this->assertNotNull($revision);
+        sleep(1);
+        Craft::$app->getRevisions()->revertToRevision($revision, (int) $this->admin->id);
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+
+        $this->assertSame($firstTitle, $test->getVariantEntry()->title);
+    }
+
+    public function testAVariantShownToEveryoneCanThenBePublished(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $draft->title = 'Shown to everyone';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+
+        $this->assertTrue($tests->completeTest($test, Test::VARIANT_VARIANT, true));
+        $this->assertTrue($test->isServingWinner());
+        $this->assertSame('Shown to everyone', $tests->getTestById((int) $test->id)->getVariantEntry()->title);
+
+        sleep(1);
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        $reloaded = $tests->getTestById((int) $test->id);
+        $this->assertFalse($reloaded->isServingWinner(), 'Nothing left to show: the page has it now');
+        $this->assertSame('Shown to everyone', Entry::find()->id($page->id)->siteId($page->siteId)->one()->title);
+        $this->assertSame(Test::VARIANT_VARIANT, $reloaded->winnerVariant);
+    }
+
+    public function testTheScheduleEndingTheTestReleasesTheDraft(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        TestRecord::updateAll(
+            ['scheduledEndAt' => \craft\helpers\Db::prepareDateForDb(new \DateTime('-1 minute'))],
+            ['id' => $test->id]
+        );
+
+        ABTestCraft::getInstance()->rules->runSchedules();
+
+        $ended = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertSame(Test::STATUS_COMPLETED, $ended->status);
+        $this->assertFalse($ended->locksVariantDraft());
+        $this->assertStringEndsWith('(ended)', (string) $this->behavior($ended->getVariantEntry())->draftName);
+    }
+
+    public function testPublishingAnEndedTestsDraftTwiceSaysItsGone(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+
+        $this->assertTrue($drafts->publish($test));
+        $this->assertSame('The variant draft no longer exists.', $drafts->publish($test));
+        $this->assertSame('The variant draft no longer exists.', $drafts->delete($test));
+    }
+
+    /**
+     * Needs a site with two sites and a section that keeps revisions (like a typical
+     * multi-site install). CI's fresh site has neither, so it leaves this group out.
+     *
+     * @group needs-sites-and-revisions
+     */
+    public function testATestOnAnotherSite(): void
+    {
+        $sites = Craft::$app->getSites()->getAllSites();
+        if (count($sites) < 2) {
+            $this->markTestSkipped('Needs two sites');
+        }
+        $page = $this->makePage((int) $sites[1]->id);
+        $other = Entry::find()->id($page->id)->siteId($sites[1]->id)->status(null)->one();
+        if (!$other) {
+            $this->markTestSkipped('The page isn\'t on the second site');
+        }
+
+        $test = $this->createTest($other, Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $this->assertSame((int) $sites[1]->id, (int) $draft->siteId, 'The draft in the test\'s site');
+        $this->assertSame((int) $other->id, (int) $draft->getCanonicalId());
+
+        // A change on that site's page reaches that site's draft
+        if ($other->getType()->hasTitleField && $other->getIsTitleTranslatable()) {
+            $other->title = 'Titre modifié';
+            $this->assertTrue(Craft::$app->getElements()->saveElement($other));
+            $this->assertSame('Titre modifié', $test->getVariantEntry()->title);
+        }
+    }
+
+    public function testADraftWithErrorsIsntPublished(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $draft->title = '';
+        $draft->setScenario(\craft\base\Element::SCENARIO_ESSENTIALS);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft, false));
+
+        // Craft's own "Apply draft" validates; applying from code doesn't, so the plugin does
+        $problem = ABTestCraft::getInstance()->variantDrafts->publishProblem($test);
+        $this->assertNotNull($problem);
+        $this->assertStringContainsString('has errors', $problem);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $this->assertSame($problem, ABTestCraft::getInstance()->variantDrafts->publish($test));
+        $this->assertSame($page->title, Entry::find()->id($page->id)->siteId($page->siteId)->one()->title, 'Page unchanged');
+        $this->assertNotNull($test->getVariantEntry(), 'The draft stays, to be fixed');
+    }
+
+    public function testDraftsFollowCraftsPermissions(): void
+    {
+        $page = $this->makePage();
+        $section = $page->getSection();
+        $user = new User([
+            'username' => 'variant-editor-' . strtolower(StringHelper::randomString(6)),
+            'email' => strtolower(StringHelper::randomString(8)) . '@example.com',
+            'active' => true,
+        ]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($user, false));
+        $permissions = Craft::$app->getUserPermissions();
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        try {
+            $permissions->saveUserPermissions($user->id, ['abtestcraft:managetests']);
+            $user = User::find()->id($user->id)->status(null)->one();
+
+            // ABTestCraft's permission alone isn't enough to create, publish or delete page drafts
+            $new = $this->newTest($page);
+            $this->assertNotNull($drafts->draftChoiceProblem($new, null, $user), 'Can\'t create drafts of the page');
+            $test = $this->createTest($page, Test::STATUS_RUNNING);
+            $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+            $this->assertSame('You don’t have permission to publish to this page.', $drafts->publishProblem($test, $user));
+            $this->assertSame('You don’t have permission to delete this draft.', $drafts->delete($test, $user));
+            $this->assertNotNull($test->getVariantEntry());
+
+            // Someone else's draft can't be taken as the variant without permission to edit it
+            $theirs = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id, 'Admin draft');
+            $new->variantDraftId = (int) $theirs->draftId;
+            $this->assertNotNull($drafts->draftChoiceProblem($new, null, $user));
+
+            // With the section's permissions, as in the entry editor
+            $uid = $section->uid;
+            $permissions->saveUserPermissions($user->id, [
+                'abtestcraft:managetests', "viewentries:$uid", "createentries:$uid", "saveentries:$uid",
+                "deleteentries:$uid", "viewpeerentrydrafts:$uid", "savepeerentrydrafts:$uid", "deletepeerentrydrafts:$uid",
+                "viewpeerentries:$uid", "savepeerentries:$uid", "deletepeerentries:$uid",
+                // Multi-site: editing the page's site
+                'editsite:' . $page->getSite()->uid,
+            ]);
+            // Craft remembers permissions per user (reset() isn't in Craft 5.0)
+            (function () {
+                foreach (['_permissionsByUserId', '_permissionMapsByUserId'] as $property) {
+                    if (property_exists($this, $property)) {
+                        $this->$property = [];
+                    }
+                }
+            })->call($permissions);
+            $user = User::find()->id($user->id)->status(null)->one();
+            $new->variantDraftId = null;
+            $this->assertNull($drafts->draftChoiceProblem($new, null, $user));
+            $new->variantDraftId = (int) $theirs->draftId;
+            $this->assertNull($drafts->draftChoiceProblem($new, null, $user));
+            $this->assertNull($drafts->publishProblem($test, $user));
+
+            // Saving an ended test whose draft is gone creates nothing, so needs no draft permission
+            $permissions->saveUserPermissions($user->id, ['abtestcraft:managetests']);
+            $ended = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+            $ended->variantDraftId = null;
+            $ended->createVariantDraft = false;
+            $this->assertNull($drafts->draftChoiceProblem($ended, null, $user));
+        } finally {
+            Craft::$app->getElements()->deleteElement($user, true);
+        }
+    }
+
+    public function testATestWhoseDraftIsGoneDoesntGetANewOne(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $this->assertTrue($tests->completeTest($test, Test::VARIANT_VARIANT));
+        sleep(1);
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        $draftsBefore = Entry::find()->draftOf($page->id)->siteId($page->siteId)->status(null)->count();
+
+        // Saving learnings (or anything else) on the ended test
+        $test = $tests->getTestById((int) $test->id);
+        $test->learnings = 'Shorter headlines win.';
+        $this->assertTrue($tests->saveTest($test));
+        $this->assertNull($test->variantDraftId);
+        $this->assertSame($draftsBefore, Entry::find()->draftOf($page->id)->siteId($page->siteId)->status(null)->count(), 'No new draft');
+
+        // Nothing to show to everyone
+        $this->assertIsString($tests->setServeWinner($test, true));
+
+        // A paused test whose draft was deleted outside the test can't start without one
+        $paused = $this->createTest($this->makePage(), Test::STATUS_PAUSED);
+        \livehand\abtestcraft\records\GoalRecord::deleteAll(['testId' => $paused->id]);
+        (new \livehand\abtestcraft\records\GoalRecord(['testId' => $paused->id, 'goalType' => 'phone', 'isEnabled' => true, 'config' => [], 'sortOrder' => 0]))->save(false);
+        Db::update(TestRecord::tableName(), ['variantDraftId' => null], ['id' => $paused->id]);
+        $paused = $tests->getTestById((int) $paused->id);
+        $this->assertStringContainsString('no variant draft', (string) $tests->startTest($paused));
+    }
+
+    public function testEndingRenamesOnceAndLeavesLaterEditsAlone(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $this->assertTrue($tests->completeTest($test, Test::VARIANT_CONTROL));
+        $draft = $test->getVariantEntry();
+        $this->assertStringEndsWith('(ended)', (string) $this->behavior($draft)->draftName);
+
+        // Someone renames the regular draft it became; saving the ended test later keeps that
+        $this->behavior($draft)->draftName = 'Headline idea for later';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        $test->learnings = 'Noted.';
+        $this->assertTrue($tests->saveTest($test));
+        $this->assertSame('Headline idea for later', (string) $this->behavior($test->getVariantEntry())->draftName);
+    }
+
+    public function testRestoringATestThatShowedTheWinnerLetsGoOfTheDraft(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $this->assertTrue($tests->completeTest($test, Test::VARIANT_VARIANT, true));
+        $this->assertTrue($tests->deleteTest($test));
+        $this->assertTrue($tests->restoreTest($tests->getTestById((int) $test->id)));
+
+        $restored = $tests->getTestById((int) $test->id);
+        $this->assertFalse($restored->locksVariantDraft(), 'Comes back not showing the winner');
+        $this->assertStringEndsWith('(ended)', (string) $this->behavior($restored->getVariantEntry())->draftName);
+    }
+
+    public function testAnEndedTestsDraftCanBeUsedAgain(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $page = $this->makePage();
+        $first = $this->createTest($page, Test::STATUS_RUNNING);
+        $this->assertTrue($tests->completeTest($first, Test::VARIANT_CONTROL));
+        $draftId = (int) $first->variantDraftId;
+
+        $offered = array_column(ABTestCraft::getInstance()->variantDrafts->getDraftOptions((int) $page->id, (int) $page->siteId), 'draftId');
+        $this->assertContains($draftId, $offered, 'Offered again');
+
+        $second = $this->newTest($page);
+        $second->createVariantDraft = false;
+        $second->variantDraftId = $draftId;
+        $second->status = Test::STATUS_RUNNING;
+        $this->assertTrue($tests->saveTest($second), json_encode($second->getErrors()));
+        $this->testIds[] = (int) $second->id;
+        $this->assertSame('A/B test variant: ' . $second->name, (string) $this->behavior($second->getVariantEntry())->draftName);
+        $this->assertFalse(Craft::$app->getElements()->canDelete($second->getVariantEntry(), $this->admin), 'Held again');
+
+        // The ended test can't publish, delete or show the draft the new test holds
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        $first = $tests->getTestById((int) $first->id);
+        $this->assertSame((int) $second->id, $first->getOtherTestHoldingDraft()?->id);
+        $this->assertStringContainsString('uses this draft', (string) $drafts->publishProblem($first));
+        $this->assertStringContainsString('uses this draft', (string) $drafts->publish($first));
+        $this->assertStringContainsString('uses this draft', (string) $drafts->delete($first));
+        $first->winnerVariant = Test::VARIANT_VARIANT;
+        $this->assertIsString($tests->setServeWinner($first, true));
+        $this->assertNotNull($second->getVariantEntry(), 'Still the new test\'s');
+
+        // The first test letting go (or being deleted) doesn't unlock it
+        $this->assertTrue($tests->hardDeleteTest($first));
+        $this->assertSame('A/B test variant: ' . $second->name, (string) $this->behavior($second->getVariantEntry())->draftName);
+    }
+
+    /**
+     * Needs a site with two sites and a section that keeps revisions (like a typical
+     * multi-site install). CI's fresh site has neither, so it leaves this group out.
+     *
+     * @group needs-sites-and-revisions
+     */
+    public function testTheDraftCantBeDeletedForOneSite(): void
+    {
+        $sites = Craft::$app->getSites()->getAllSites();
+        if (count($sites) < 2) {
+            $this->markTestSkipped('Needs two sites');
+        }
+        $page = $this->makePage((int) $sites[1]->id);
+        if (!Entry::find()->id($page->id)->siteId($sites[0]->id)->status(null)->exists()) {
+            $this->markTestSkipped('The page isn\'t on both sites');
+        }
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+
+        // Refused (so the entry editor doesn't offer it), as for deleting it altogether
+        $this->assertFalse(Craft::$app->getElements()->canDeleteForSite($draft, $this->admin));
+        $this->assertNotNull($test->getVariantEntry());
+    }
+
+    // ========================================
+    // Helpers
+    // ========================================
+
+    /**
+     * A page of its own (title field, URL, an author), so these tests control what's in it
+     */
+    private function makePage(?int $alsoOnSiteId = null): Entry
+    {
+        $sample = null;
+        $query = Entry::find()->uri(':notempty:')->status(null)->limit(50);
+        if ($alsoOnSiteId) {
+            $query->siteId($alsoOnSiteId);
+        }
+        foreach ($query->all() as $entry) {
+            $section = $entry->getSection();
+            if ($section && $section->type !== \craft\models\Section::TYPE_SINGLE && $entry->getType()->hasTitleField) {
+                $sample = $entry;
+                break;
+            }
+        }
+        if (!$sample) {
+            $this->markTestSkipped('Needs a channel or structure entry type with a title field and URLs');
+        }
+
+        $page = new Entry();
+        $page->sectionId = $sample->sectionId;
+        $page->typeId = $sample->typeId;
+        $page->siteId = $sample->siteId;
+        $page->title = 'Variant drafts page ' . StringHelper::randomString(6);
+        $page->slug = 'variant-drafts-' . strtolower(StringHelper::randomString(8));
+        $page->setAuthorIds([(int) $this->admin->id]);
+        $page->enabled = true;
+        if (!Craft::$app->getElements()->saveElement($page)) {
+            $this->fail('Couldn\'t save a page: ' . json_encode($page->getErrors()));
+        }
+        $this->pageIds[] = (int) $page->id;
+
+        return Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+    }
+
+    private function newTest(Entry $page): Test
+    {
+        $test = new Test();
+        $test->siteId = (int) $page->siteId;
+        $test->name = 'Same-page test ' . StringHelper::randomString(6);
+        $test->handle = 'samePage' . StringHelper::randomString(8);
+        $test->controlEntryId = (int) $page->id;
+        $test->variantType = Test::VARIANT_TYPE_DRAFT;
+        $test->createVariantDraft = true;
+        $test->goalType = Goal::TYPE_PHONE;
+
+        return $test;
+    }
+
+    private function createTest(Entry $page, string $status = Test::STATUS_DRAFT): Test
+    {
+        $test = $this->newTest($page);
+        $test->status = $status;
+        if ($status === Test::STATUS_RUNNING) {
+            $test->startedAt = new \DateTime('-1 day');
+        }
+        if (!ABTestCraft::getInstance()->tests->saveTest($test)) {
+            $this->fail('Couldn\'t save the test: ' . json_encode($test->getErrors()));
+        }
+        $this->testIds[] = (int) $test->id;
+
+        return $test;
+    }
+
+    private function behavior(?Entry $draft): \craft\behaviors\DraftBehavior
+    {
+        $this->assertNotNull($draft);
+        $behavior = VariantDraftsService::draftBehavior($draft);
+        $this->assertNotNull($behavior);
+
+        return $behavior;
+    }
+}

@@ -40,6 +40,7 @@ use livehand\abtestcraft\services\TestRulesService;
 use livehand\abtestcraft\services\StateService;
 use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\SeoService;
+use livehand\abtestcraft\services\VariantDraftsService;
 use livehand\abtestcraft\services\ShareLinksService;
 use livehand\abtestcraft\services\StatsService;
 use livehand\abtestcraft\services\TestsService;
@@ -52,6 +53,8 @@ use craft\services\Dashboard;
 use craft\helpers\Cp;
 use craft\helpers\UrlHelper;
 use craft\events\RegisterCpAlertsEvent;
+use craft\events\DefineHtmlEvent;
+use craft\events\DefineMenuItemsEvent;
 use yii\base\Event;
 
 /**
@@ -81,10 +84,11 @@ use yii\base\Event;
  * @property StateService $state
  * @property ShareLinksService $shareLinks
  * @property ActivityService $activity
+ * @property VariantDraftsService $variantDrafts
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.8.0';
+    public string $schemaVersion = '1.9.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
@@ -113,6 +117,7 @@ class ABTestCraft extends BasePlugin
                 'state' => StateService::class,
                 'shareLinks' => ShareLinksService::class,
                 'activity' => ActivityService::class,
+                'variantDrafts' => VariantDraftsService::class,
             ],
         ];
     }
@@ -296,6 +301,63 @@ class ABTestCraft extends BasePlugin
         // Edits to a running or paused test's pages go in its history
         Event::on(Entry::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
             $this->activity->handleEntrySaved($event);
+        });
+
+        // Variant drafts: merging, safeguards, and what the entry editor says about tests
+        $this->variantDrafts->registerEvents();
+        if (Craft::$app->getRequest()->getIsCpRequest()) {
+            $this->registerEntryEditorUi();
+        }
+    }
+
+    /**
+     * The entry editor: a notice on a test's variant draft and on a tested
+     * page (and its other drafts), and "Create A/B test" in the action menu
+     */
+    private function registerEntryEditorUi(): void
+    {
+        Event::on(Entry::class, Element::EVENT_DEFINE_SIDEBAR_HTML, function (DefineHtmlEvent $event) {
+            /** @var Entry $entry */
+            $entry = $event->sender;
+            try {
+                $context = $this->variantDrafts->getEditorContext($entry);
+                if ($context === null) {
+                    return;
+                }
+                $notice = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
+                    'kind' => $context['kind'],
+                    'test' => $context['test'],
+                ], View::TEMPLATE_MODE_CP);
+                $event->html = $notice . $event->html;
+            } catch (\Throwable $e) {
+                Craft::error('ABTestCraft: Could not add the entry editor notice: ' . $e->getMessage(), __METHOD__);
+            }
+        });
+
+        Event::on(Entry::class, Element::EVENT_DEFINE_ACTION_MENU_ITEMS, function (DefineMenuItemsEvent $event) {
+            /** @var Entry $entry */
+            $entry = $event->sender;
+            $user = Craft::$app->getUser();
+            // Pages only (entries with a URL), in the editor of the page itself
+            if (
+                $entry->getIsRevision()
+                || ($entry->getIsDraft() && !$entry->isProvisionalDraft)
+                || !$entry->id
+                || $entry->getUrl() === null
+                || !$user->checkPermission('abtestcraft:manageTests')
+            ) {
+                return;
+            }
+
+            $site = Craft::$app->getSites()->getSiteById((int) $entry->siteId);
+            $event->items[] = [
+                'icon' => 'flask',
+                'label' => Craft::t('abtestcraft', 'Create A/B test'),
+                'url' => UrlHelper::cpUrl('abtestcraft/tests/new', array_filter([
+                    'site' => Craft::$app->getIsMultiSite() ? $site?->handle : null,
+                    'controlEntryId' => $entry->getCanonicalId(),
+                ])),
+            ];
         });
     }
 

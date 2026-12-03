@@ -187,8 +187,10 @@ class ActivityService extends Component
                 'value' => $this->entryName($test->controlEntryId, $test->siteId),
             ],
             'variantEntryId' => [
-                'label' => 'Variant page',
-                'value' => $this->entryName($test->variantEntryId, $test->siteId),
+                'label' => 'Variant',
+                'value' => $test->isDraftVariant()
+                    ? 'A draft of the original page'
+                    : $this->entryName($test->variantEntryId, $test->siteId),
             ],
             'trafficSplit' => [
                 'label' => 'Traffic split',
@@ -311,6 +313,34 @@ class ActivityService extends Component
                 'title' => $this->entryName($pageId, (int) $testRecord->siteId),
             ]);
         }
+    }
+
+    /**
+     * A test's variant draft was saved: variant visitors see the change at
+     * once. Craft autosaves drafts as people type, so saves by the same
+     * person within half an hour count as one edit.
+     */
+    public function recordVariantDraftEdit(Test $test, Entry $draft): void
+    {
+        $userId = $this->currentUserId();
+        /** @var ActivityRecord|null $last */
+        $last = ActivityRecord::find()
+            ->where(['testId' => $test->id])
+            ->orderBy(['eventAt' => SORT_DESC, 'id' => SORT_DESC])
+            ->one();
+        if ($last && $last->type === Activity::TYPE_PAGE_EDITED && (int) $last->userId === (int) $userId) {
+            $lastData = is_string($last->data) ? (Json::decodeIfJson($last->data) ?: []) : ($last->data ?? []);
+            $lastAt = DateTimeHelper::toDateTime($last->eventAt);
+            if (isset($lastData['draftId']) && $lastAt && $lastAt->getTimestamp() > time() - 1800) {
+                return;
+            }
+        }
+
+        $this->record($test, Activity::TYPE_PAGE_EDITED, [
+            'role' => Test::VARIANT_VARIANT,
+            'draftId' => (int) $draft->draftId,
+            'title' => (string) VariantDraftsService::draftBehavior($draft)?->draftName,
+        ]);
     }
 
     // ========================================

@@ -221,6 +221,15 @@
                         {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
                         <input type="hidden" name="testId" value="{{ test.id }}">
                     </form>
+                    {% if test.isDraftVariant() and test.variantEntry %}
+                        <form method="post" id="abtc-publish-form">
+                            {{ csrfInput() }}
+                            {{ actionInput('abtestcraft/tests/complete') }}
+                            {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
+                            <input type="hidden" name="testId" value="{{ test.id }}">
+                            <input type="hidden" name="publishVariant" value="1">
+                        </form>
+                    {% endif %}
                     <form method="post" id="abtc-serve-form">
                         {{ csrfInput() }}
                         {{ actionInput('abtestcraft/tests/complete') }}
@@ -251,6 +260,14 @@
                     <button type="button" class="btn menubtn" aria-controls="abtc-end-menu" data-disclosure-trigger>End test</button>
                     <div id="abtc-end-menu" class="menu menu--disclosure abtc-menu" data-disclosure-menu>
                         <ul>
+                            {% if test.isDraftVariant() and test.variantEntry %}
+                                <li>
+                                    <button type="submit" form="abtc-publish-form" class="menu-item" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.');">
+                                        Variant wins, publish it
+                                        <span class="menu-item-description">Apply the variant draft to the page</span>
+                                    </button>
+                                </li>
+                            {% endif %}
                             <li>
                                 <button type="submit" form="abtc-serve-form" class="menu-item">
                                     Variant wins, show it to everyone
@@ -260,7 +277,7 @@
                             <li>
                                 <button type="submit" form="abtc-complete-form" name="winner" value="variant" class="menu-item">
                                     Variant wins
-                                    <span class="menu-item-description">Record the winner and keep showing the original</span>
+                                    <span class="menu-item-description">Record the winner and keep showing the original{{ test.isDraftVariant() ? '; the variant stays a regular draft' }}</span>
                                 </button>
                             </li>
                             <li>
@@ -280,7 +297,9 @@
                     </div>
 
                     {# The recommended next step, once a winner can be called #}
-                    {% if stats.isSignificant and stats.winner == 'variant' %}
+                    {% if stats.isSignificant and stats.winner == 'variant' and test.isDraftVariant() and test.variantEntry %}
+                        <button type="submit" form="abtc-publish-form" class="btn submit" title="End the test and apply the variant draft to the page" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.');">Publish the variant</button>
+                    {% elseif stats.isSignificant and stats.winner == 'variant' %}
                         <button type="submit" form="abtc-serve-form" class="btn submit" title="End the test and show the variant to everyone on the original page">Show the variant to everyone</button>
                     {% elseif stats.isSignificant and stats.winner == 'control' %}
                         <button type="submit" form="abtc-complete-form" name="winner" value="control" class="btn submit">End test, original wins</button>
@@ -447,7 +466,7 @@
                         <strong>The variant is shown to everyone</strong> on
                         {% set controlUrl = test.controlEntry ? test.controlEntry.url : null %}
                         {% if controlUrl %}<a href="{{ controlUrl }}" target="_blank">the original page</a>{% else %}the original page{% endif %},
-                        with no cookies or tracking.{% if not isReport %} To make it permanent, copy the variant's content into the original entry, then stop showing it.{% endif %}
+                        with no cookies or tracking.{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry, then stop showing it.{% endif %}{% endif %}
                         {% else %}
                             Everyone sees the original page.{% if not isReport %} You can show the winning variant to everyone instead.{% endif %}
                         {% endif %}
@@ -466,15 +485,62 @@
         {% endif %}
     </section>
 
+    {# An ended test's variant draft: publish it, or delete it #}
+    {% if not isReport and test.isCompleted and test.isDraftVariant() and test.variantEntry %}
+        {% set draft = test.variantEntry %}
+        {% set heldBy = test.getOtherTestHoldingDraft() %}
+        <div class="abtc-note" style="margin: 0 0 22px;">
+            <span class="status orange" aria-hidden="true"></span>
+            <div style="flex: 1;">
+                {% if test.isServingWinner() %}
+                    <strong>The variant draft is shown to everyone</strong> until it's published to the page.
+                    Publishing applies it to the page (its revisions can undo it) and stops showing the draft.
+                {% elseif heldBy %}
+                    <strong>The variant draft is used by another test now</strong>:
+                    <a href="{{ url('abtestcraft/tests/' ~ heldBy.id ~ '/results') }}">{{ heldBy.name }}</a>.
+                {% else %}
+                    <strong>The variant is kept as a regular draft</strong> of the page:
+                    <a href="{{ draft.cpEditUrl }}">{{ draft.draftName }}</a>.
+                {% endif %}
+            </div>
+            {% if canManage and not heldBy %}
+                <div style="display: flex; gap: 8px; flex: none;">
+                    <form method="post" style="margin: 0;">
+                        {{ csrfInput() }}
+                        {{ actionInput('abtestcraft/tests/publish-variant') }}
+                        {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
+                        <input type="hidden" name="testId" value="{{ test.id }}">
+                        <button type="submit" class="btn small submit" onclick="return confirm('Apply the variant draft to the page? The page\'s revisions can undo it.');">Publish the variant</button>
+                    </form>
+                    {% if not test.isServingWinner() %}
+                        <form method="post" style="margin: 0;">
+                            {{ csrfInput() }}
+                            {{ actionInput('abtestcraft/tests/delete-variant-draft') }}
+                            {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
+                            <input type="hidden" name="testId" value="{{ test.id }}">
+                            <button type="submit" class="btn small" onclick="return confirm('Delete the variant draft? This can\'t be undone.');">Delete the variant draft</button>
+                        </form>
+                    {% endif %}
+                </div>
+            {% endif %}
+        </div>
+    {% endif %}
+
     {# A test can't run properly without both of its entries #}
     {% if not isReport and not test.isCompleted and (not test.controlEntry or not test.variantEntry) %}
         <div class="abtc-note is-alert" role="alert">
             <span class="status red" aria-hidden="true"></span>
             <div>
+                {% if test.controlEntry and test.isDraftVariant() %}
+                    <strong>This test's variant draft is missing</strong>
+                    (it may have been applied or deleted outside the test). Nobody is being assigned to the test while it's missing.
+                    Choose or create another variant draft on the test's settings page.
+                {% else %}
                 <strong>This test's {{ not test.controlEntry ? 'original' : 'variant' }} entry is missing</strong>
                 (it may have been deleted). {{ not test.variantEntry ? 'Nobody is being assigned to the test while it\'s missing.' : 'Its page can\'t be shown.' }}
                 Restore the entry from the trash, or choose another entry on the test's settings page.
                 Permanently deleting a test's entry also deletes the test and its results.
+                {% endif %}
             </div>
         </div>
     {% endif %}
@@ -704,10 +770,17 @@
                         </td>
                     </tr>
                     <tr>
-                        <th>Variant entry</th>
+                        <th>{{ test.isDraftVariant() ? 'Variant' : 'Variant entry' }}</th>
                         <td>
                             {% set variantEntry = test.variantEntry %}
-                            {% if variantEntry %}
+                            {% if test.isDraftVariant() %}
+                                {% if variantEntry %}
+                                    A draft of the original page:
+                                    <a href="{{ variantEntry.cpEditUrl }}">{{ variantEntry.draftName }}</a>
+                                {% else %}
+                                    <em class="light">A draft of the original page, since published or deleted</em>
+                                {% endif %}
+                            {% elseif variantEntry %}
                                 <a href="{{ variantEntry.cpEditUrl }}">{{ variantEntry.title }}</a>
                                 {% if variantEntry.url %}<span class="light">&nbsp;&middot;&nbsp;</span><a href="{{ variantEntry.url }}" target="_blank">View</a>{% endif %}
                             {% else %}

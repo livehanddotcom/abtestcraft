@@ -41,6 +41,7 @@
     {% set kind = {
         created: 'neutral', started: 'go', resumed: 'go', paused: rule == 'guardrail' ? 'alert' : 'pause',
         completed: 'end', settingsChanged: 'change', pageEdited: 'edit', winnerShown: 'end',
+        variantPublished: 'end', variantDeleted: 'neutral',
         trashed: 'neutral', restored: 'neutral', note: 'note',
     }[item.type] ?? 'neutral' %}
     <li class="abtc-tl-item" data-kind="{{ kind }}">
@@ -72,7 +73,23 @@
             </ul>
         {% endif %}
 
-        {% if item.type == 'pageEdited' %}
+        {% if item.type == 'pageEdited' and (item.data.draftId ?? false) %}
+            {% set draft = craft.entries.draftId(item.data.draftId).siteId(test.siteId).status(null).one() %}
+            <p class="abtc-tl-detail">
+                {% if draft %}
+                    <a href="{{ draft.cpEditUrl }}">{{ draft.draftName }}</a><span class="light">: variant visitors saw the change right away</span>
+                {% else %}
+                    The variant draft <span class="light">(since published or deleted)</span>
+                {% endif %}
+            </p>
+        {% elseif item.type in ['variantPublished', 'variantDeleted'] %}
+            {% set entry = craft.entries.id(item.data.entryId ?? 0).siteId(test.siteId).status(null).one() %}
+            {% if entry %}
+                <p class="abtc-tl-detail">
+                    <a href="{{ entry.cpEditUrl }}">{{ entry.title }}</a>{% if item.type == 'variantPublished' %}<span class="light">: its revisions can undo it</span>{% endif %}
+                </p>
+            {% endif %}
+        {% elseif item.type == 'pageEdited' %}
             {% set entry = craft.entries.id(item.data.entryId ?? 0).siteId(test.siteId).status(null).one() %}
             <p class="abtc-tl-detail">
                 {% if entry %}

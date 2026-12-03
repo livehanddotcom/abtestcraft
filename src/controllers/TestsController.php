@@ -91,14 +91,25 @@ class TestsController extends Controller
         if ($test === null) {
             $test = new Test();
             $test->siteId = $this->getSelectedSite()->id;
+            // New tests change the page itself unless "Use a different entry" is chosen
+            $test->variantType = Test::VARIANT_TYPE_DRAFT;
+
+            // From "Create A/B test" in the entry editor
+            $request = Craft::$app->getRequest();
+            $controlId = (int) $request->getQueryParam('controlEntryId');
+            if ($controlId) {
+                $controlEntry = Entry::find()->id($controlId)->siteId($test->siteId)->status(null)->one();
+                $test->controlEntryId = $controlEntry ? (int) $controlEntry->id : null;
+            }
+            if ($request->getQueryParam('variantType') === Test::VARIANT_TYPE_ENTRY) {
+                $test->variantType = Test::VARIANT_TYPE_ENTRY;
+            }
         }
 
-        return $this->renderTemplate('abtestcraft/tests/_form', [
-            'test' => $test,
-            'isNew' => true,
-            'controlEntry' => $controlEntry,
-            'variantEntry' => $variantEntry,
-        ]);
+        return $this->renderTemplate(
+            'abtestcraft/tests/_form',
+            $this->formVariables($test, true, $controlEntry, $variantEntry)
+        );
     }
 
     /**
@@ -114,12 +125,10 @@ class TestsController extends Controller
         [$test, $controlEntry, $variantEntry] = $this->getFailedSaveParams();
 
         if ($test !== null) {
-            return $this->renderTemplate('abtestcraft/tests/_form', [
-                'test' => $test,
-                'isNew' => false,
-                'controlEntry' => $controlEntry,
-                'variantEntry' => $variantEntry,
-            ]);
+            return $this->renderTemplate(
+                'abtestcraft/tests/_form',
+                $this->formVariables($test, false, $controlEntry, $variantEntry)
+            );
         }
 
         $test = ABTestCraft::getInstance()->tests->getTestById($testId);
@@ -140,12 +149,10 @@ class TestsController extends Controller
             ? Entry::find()->id($test->variantEntryId)->siteId($test->siteId)->status(null)->one()
             : null;
 
-        return $this->renderTemplate('abtestcraft/tests/_form', [
-            'test' => $test,
-            'isNew' => false,
-            'controlEntry' => $controlEntry,
-            'variantEntry' => $variantEntry,
-        ]);
+        return $this->renderTemplate(
+            'abtestcraft/tests/_form',
+            $this->formVariables($test, false, $controlEntry, $variantEntry)
+        );
     }
 
     /**
@@ -228,8 +235,33 @@ class TestsController extends Controller
         $variantEntryIds = $request->getBodyParam('variantEntryId');
         $controlId = is_array($controlEntryIds) ? ($controlEntryIds[0] ?? null) : $controlEntryIds;
         $variantId = is_array($variantEntryIds) ? ($variantEntryIds[0] ?? null) : $variantEntryIds;
+        $previousControlId = $test->controlEntryId;
+        $previousDraftId = $test->variantDraftId;
         $test->controlEntryId = $controlId ? (int) $controlId : null;
-        $test->variantEntryId = $variantId ? (int) $variantId : null;
+
+        // Where the variant comes from: a draft of the original page, or another entry
+        $variantType = $request->getBodyParam('variantType');
+        if (in_array($variantType, [Test::VARIANT_TYPE_DRAFT, Test::VARIANT_TYPE_ENTRY], true)) {
+            $test->variantType = $variantType;
+        }
+        if ($test->isDraftVariant()) {
+            $test->variantEntryId = null;
+            // An existing draft of the page, or empty to create one on save (not for an ended test)
+            $draftId = (int) $request->getBodyParam('variantDraftId');
+            $test->variantDraftId = $draftId ?: null;
+            $test->createVariantDraft = !$draftId && !$test->isCompleted();
+            // A different original page needs its own draft (the old one is left as a regular draft)
+            if ($previousControlId && $previousControlId !== $test->controlEntryId && $test->variantDraftId) {
+                $draft = $test->getVariantEntry();
+                if (!$draft || (int) $draft->getCanonicalId() !== $test->controlEntryId) {
+                    $test->variantDraftId = null;
+                    $test->createVariantDraft = !$test->isCompleted();
+                }
+            }
+        } else {
+            $test->variantEntryId = $variantId ? (int) $variantId : null;
+            $test->variantDraftId = null;
+        }
 
         $test->trafficSplit = (int) $request->getBodyParam('trafficSplit', 50);
 
@@ -267,10 +299,22 @@ class TestsController extends Controller
             'action' => (string) ($guardrail['action'] ?? Test::GUARDRAIL_DEFAULTS['action']),
         ];
 
-        if ($primaryGoalDisabled || !ABTestCraft::getInstance()->tests->saveTest($test)) {
-            if ($primaryGoalDisabled) {
+        // Creating or choosing the variant draft follows Craft's draft permissions
+        $draftProblem = ABTestCraft::getInstance()->variantDrafts->draftChoiceProblem(
+            $test,
+            $previousDraftId,
+            static::currentUser()
+        );
+
+        if ($primaryGoalDisabled || $draftProblem !== null || !ABTestCraft::getInstance()->tests->saveTest($test)) {
+            if ($primaryGoalDisabled || $draftProblem !== null) {
                 $test->validate();
+            }
+            if ($primaryGoalDisabled) {
                 $test->addError('primaryGoalType', 'The primary goal must be one of the enabled goals.');
+            }
+            if ($draftProblem !== null) {
+                $test->addError('variantDraftId', $draftProblem);
             }
             $errors = $test->getErrors();
             $errorMessages = [];
@@ -290,7 +334,7 @@ class TestsController extends Controller
             Craft::$app->getUrlManager()->setRouteParams([
                 'test' => $test,
                 'controlEntry' => $controlEntry,
-                'variantEntry' => $variantEntry,
+                'variantEntry' => $test->isDraftVariant() ? null : $variantEntry,
             ]);
 
             return null;
@@ -304,7 +348,11 @@ class TestsController extends Controller
         }
 
         $this->clearTestCounts($test);
-        Craft::$app->getSession()->setNotice('Test saved.');
+        Craft::$app->getSession()->setNotice(
+            $test->isDraftVariant() && !$testId
+                ? 'Test saved. Make your changes in the variant draft, then start the test.'
+                : 'Test saved.'
+        );
 
         return $this->redirectToPostedUrl($test);
     }
@@ -797,12 +845,34 @@ class TestsController extends Controller
             throw new BadRequestHttpException('Invalid winner.');
         }
 
+        // "Variant wins, publish it": end the test, then apply its variant draft to the page
+        $publish = (bool) Craft::$app->getRequest()->getBodyParam('publishVariant') && $test->isDraftVariant();
+        if ($publish) {
+            // Check first, so a draft that can't be published doesn't end the test either
+            $problem = ABTestCraft::getInstance()->variantDrafts->publishProblem($test, static::currentUser());
+            if ($problem !== null) {
+                Craft::$app->getSession()->setError($problem);
+                return $this->redirectToPostedUrl($test);
+            }
+            $winner = Test::VARIANT_VARIANT;
+            $serveWinner = false;
+        }
+
         if (!ABTestCraft::getInstance()->tests->completeTest($test, $winner, $serveWinner)) {
             Craft::$app->getSession()->setError('Could not complete test.');
             return $this->redirectToPostedUrl($test);
         }
 
         $this->clearTestCounts($test);
+
+        if ($publish) {
+            $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser());
+            $result === true
+                ? Craft::$app->getSession()->setNotice('Test completed. The variant is now published to the page.')
+                : Craft::$app->getSession()->setError('Test completed, but the variant wasn’t published. ' . $result);
+            return $this->redirectToPostedUrl($test);
+        }
+
         Craft::$app->getSession()->setNotice(
             $test->isServingWinner() ? 'Test completed. The variant is now shown to everyone.' : 'Test completed.'
         );
@@ -830,5 +900,118 @@ class TestsController extends Controller
             $serve ? 'The variant is now shown to everyone.' : 'Everyone now sees the original page again.'
         );
         return $this->redirectToPostedUrl($test);
+    }
+
+    /**
+     * Apply an ended test's variant draft to its page
+     */
+    public function actionPublishVariant(): Response
+    {
+        $this->requirePostRequest();
+        $this->requirePermission('abtestcraft:manageTests');
+
+        $test = $this->getPostedTest();
+        if (!$test->isCompleted()) {
+            Craft::$app->getSession()->setError('End the test before publishing its variant.');
+            return $this->redirectToPostedUrl($test);
+        }
+
+        $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser());
+        $result === true
+            ? Craft::$app->getSession()->setNotice('The variant is now published to the page.')
+            : Craft::$app->getSession()->setError($result);
+
+        return $this->redirectToPostedUrl($test);
+    }
+
+    /**
+     * Delete an ended test's variant draft
+     */
+    public function actionDeleteVariantDraft(): Response
+    {
+        $this->requirePostRequest();
+        $this->requirePermission('abtestcraft:manageTests');
+
+        $test = $this->getPostedTest();
+        if ($test->locksVariantDraft()) {
+            Craft::$app->getSession()->setError(
+                'End the test (or stop showing the variant) before deleting its draft.'
+            );
+            return $this->redirectToPostedUrl($test);
+        }
+
+        $result = ABTestCraft::getInstance()->variantDrafts->delete($test, static::currentUser());
+        $result === true
+            ? Craft::$app->getSession()->setNotice('The variant draft was deleted.')
+            : Craft::$app->getSession()->setError($result);
+
+        return $this->redirectToPostedUrl($test);
+    }
+
+    /**
+     * The drafts of a page that can be a test's variant, for the form's
+     * "Variant draft" menu when the original page is chosen
+     */
+    public function actionVariantDraftOptions(): Response
+    {
+        $this->requireAcceptsJson();
+        $this->requirePermission('abtestcraft:manageTests');
+
+        $request = Craft::$app->getRequest();
+        $entryId = (int) $request->getRequiredQueryParam('entryId');
+        $siteId = (int) $request->getRequiredQueryParam('siteId');
+        $testId = (int) $request->getQueryParam('testId') ?: null;
+
+        $options = array_map(fn(array $option) => [
+            'value' => $option['draftId'],
+            'label' => $this->draftOptionLabel($option),
+        ], ABTestCraft::getInstance()->variantDrafts->getDraftOptions(
+            $entryId,
+            $siteId,
+            $testId,
+            static::currentUser()
+        ));
+
+        return $this->asJson(['options' => $options]);
+    }
+
+    /**
+     * The form's variables, including the variant draft and the page's other drafts
+     */
+    private function formVariables(Test $test, bool $isNew, ?Entry $controlEntry, ?Entry $variantEntry): array
+    {
+        $draftOptions = [];
+        if ($test->controlEntryId && $test->siteId) {
+            $draftOptions = ABTestCraft::getInstance()->variantDrafts->getDraftOptions(
+                $test->controlEntryId,
+                $test->siteId,
+                $test->id,
+                static::currentUser()
+            );
+        }
+
+        return [
+            'test' => $test,
+            'isNew' => $isNew,
+            'controlEntry' => $controlEntry,
+            'variantEntry' => $test->isDraftVariant() ? null : $variantEntry,
+            'variantDraft' => $test->isDraftVariant() ? $test->getVariantEntry() : null,
+            'draftOptions' => array_map(fn(array $option) => [
+                'value' => $option['draftId'],
+                'label' => $this->draftOptionLabel($option),
+            ], $draftOptions),
+        ];
+    }
+
+    private function draftOptionLabel(array $option): string
+    {
+        $parts = array_filter([
+            $option['creator'] ? 'by ' . $option['creator'] : null,
+            $option['updated'] ? 'updated ' . Craft::$app->getFormatter()->asDate($option['updated'], 'short') : null,
+        ]);
+
+        $name = $option['name'] !== '' ? $option['name'] : 'Untitled draft';
+
+        return $name . ($parts ? ' (' . implode(', ', $parts) . ')' : '');
     }
 }
