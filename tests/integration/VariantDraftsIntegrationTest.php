@@ -343,8 +343,24 @@ class VariantDraftsIntegrationTest extends Unit
     {
         $test = $this->createTest($this->makePage());
 
-        $install = new Install();
-        (fn() => $this->releaseVariantDrafts())->call($install);
+        // Uninstalling renames every test's draft. Locally the suite runs against
+        // the development database, so put back any drafts of tests it didn't create
+        $others = (new \craft\db\Query())
+            ->select(['d.id', 'd.name', 'd.notes'])
+            ->from(['d' => '{{%drafts}}'])
+            ->innerJoin(['t' => '{{%abtestcraft_tests}}'], '[[t.variantDraftId]] = [[d.id]]')
+            ->where(['not', ['t.id' => $test->id]])
+            ->all();
+
+        try {
+            $install = new Install();
+            (fn() => $this->releaseVariantDrafts())->call($install);
+        } finally {
+            foreach ($others as $other) {
+                $values = ['name' => $other['name'], 'notes' => $other['notes']];
+                Db::update('{{%drafts}}', $values, ['id' => $other['id']], [], false);
+            }
+        }
 
         $draft = Entry::find()->draftId($test->variantDraftId)->siteId($test->siteId)->status(null)->one();
         $this->assertSame('Variant from A/B test “' . $test->name . '” (ended)', $this->behavior($draft)->draftName);

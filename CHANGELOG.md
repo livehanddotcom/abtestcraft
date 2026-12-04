@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+- The help text under **Variant Page URL** in the test form now says “Visitors aren’t sent to this URL: they see this entry at the original page’s address.” instead of using the word “control”.
+
 ## [1.6.0] - 2026-12-03
 
 ### Added
