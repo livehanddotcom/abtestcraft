@@ -118,20 +118,27 @@ class PageCacheIntegrationTest extends Unit
      */
     private function makeParentAndChild(): array
     {
-        $sample = null;
-        foreach (Entry::find()->uri(':notempty:')->status(null)->limit(100)->all() as $entry) {
-            $section = $entry->getSection();
-            if ($section && $section->type === Section::TYPE_STRUCTURE && $entry->getType()->hasTitleField) {
-                $sample = $entry;
-                break;
+        $site = Craft::$app->getSites()->getPrimarySite();
+        $found = null;
+        foreach (Craft::$app->getEntries()->getAllSections() as $section) {
+            $siteSettings = $section->getSiteSettings()[$site->id] ?? null;
+            if ($section->type !== Section::TYPE_STRUCTURE || !$siteSettings?->hasUrls) {
+                continue;
+            }
+            foreach ($section->getEntryTypes() as $type) {
+                if ($type->hasTitleField) {
+                    $found = [$section, $type];
+                    break 2;
+                }
             }
         }
-        if (!$sample) {
-            $this->markTestSkipped('Needs a structure section with a title field and URLs');
+        if (!$found) {
+            $this->markTestSkipped('Needs a structure section with URLs and an entry type with a title field');
         }
+        [$section, $type] = $found;
 
-        $parent = $this->makePage($sample->sectionId, $sample->typeId, $sample->siteId);
-        $child = $this->makePage($sample->sectionId, $sample->typeId, $sample->siteId, $parent->id);
+        $parent = $this->makePage((int) $section->id, (int) $type->id, (int) $site->id);
+        $child = $this->makePage((int) $section->id, (int) $type->id, (int) $site->id, (int) $parent->id);
 
         return [$parent, $child];
     }

@@ -3,7 +3,8 @@
 /**
  * Adds the content the integration tests need to a fresh Craft install: a
  * "Pages" section with URLs and a few entries (tests use the first ones as the
- * original, variant and child pages).
+ * original, variant and child pages), and an empty "Guides" structure for tests
+ * that create their own parent and child pages.
  *
  *   php seed.php <site-dir>
  */
@@ -92,4 +93,25 @@ foreach ($titles as $title) {
     }
 }
 
-echo "Seeded the Pages section with " . count($titles) . " entries\n";
+// Empty, so the entries table still holds just the entries above
+$structure = new Section([
+    'name' => 'Guides',
+    'handle' => 'guides',
+    'type' => Section::TYPE_STRUCTURE,
+    'enableVersioning' => false,
+    'siteSettings' => [
+        new Section_SiteSettings([
+            'siteId' => $site->id,
+            'enabledByDefault' => true,
+            'hasUrls' => true,
+            'uriFormat' => 'guides/{slug}',
+            'template' => '_page',
+        ]),
+    ],
+]);
+$structure->setEntryTypes([$entryType]);
+if (!$entriesService->saveSection($structure)) {
+    $fail('the Guides section', $structure->getErrors());
+}
+
+echo "Seeded the Pages section with " . count($titles) . " entries, and an empty Guides structure\n";
