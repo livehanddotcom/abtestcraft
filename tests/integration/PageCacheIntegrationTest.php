@@ -1,0 +1,183 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\integration;
+
+use Codeception\Test\Unit;
+use Craft;
+use craft\elements\Entry;
+use craft\elements\User;
+use craft\events\InvalidateElementCachesEvent;
+use craft\helpers\StringHelper;
+use craft\models\Section;
+use craft\services\Elements;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\GoalRecord;
+use livehand\abtestcraft\records\TestRecord;
+use yii\base\Event;
+use yii\caching\TagDependency;
+
+/**
+ * Starting a test, or showing its winner to everyone, clears cached copies of
+ * its pages, Blitz or not.
+ *
+ * Craft Cloud's static cache keeps serving a page cached before a test started,
+ * so ABTestCraft never runs and nobody is assigned. The plugin invalidates
+ * Craft's caches for the test's entries, which Cloud (and Craft's own
+ * `{% cache %}` blocks) act on.
+ */
+class PageCacheIntegrationTest extends Unit
+{
+    /** @var int[] */
+    private array $testIds = [];
+
+    /** @var int[] */
+    private array $pageIds = [];
+
+    /** @var string[] tags seen by Elements::EVENT_INVALIDATE_CACHES handlers */
+    private array $invalidatedTags = [];
+
+    private ?User $admin = null;
+
+    protected function _before(): void
+    {
+        $this->admin = User::find()->admin()->status(null)->one();
+        if (!$this->admin) {
+            $this->markTestSkipped('Needs an admin user');
+        }
+
+        Event::on(Elements::class, Elements::EVENT_INVALIDATE_CACHES, [$this, 'recordInvalidatedTags']);
+    }
+
+    protected function _after(): void
+    {
+        Event::off(Elements::class, Elements::EVENT_INVALIDATE_CACHES, [$this, 'recordInvalidatedTags']);
+
+        foreach ($this->testIds as $id) {
+            GoalRecord::deleteAll(['testId' => $id]);
+            TestRecord::deleteAll(['id' => $id]);
+        }
+        // Children first, so deleting a parent doesn't leave them to the structure
+        foreach (array_reverse($this->pageIds) as $id) {
+            $page = Entry::find()->id($id)->site('*')->status(null)->one();
+            if ($page) {
+                Craft::$app->getElements()->deleteElement($page, true);
+            }
+        }
+    }
+
+    public function recordInvalidatedTags(InvalidateElementCachesEvent $event): void
+    {
+        array_push($this->invalidatedTags, ...$event->tags);
+    }
+
+    public function testStartingATestInvalidatesItsPagesChildPagesAndVariant(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+
+        // A {% cache %} block (or any data cached against the child page) from before the test
+        $cache = Craft::$app->getCache();
+        $cacheKey = 'abtestcraft-page-cache-test-' . StringHelper::randomString(8);
+        $cache->set($cacheKey, 'before the test', 0, new TagDependency(['tags' => ["element::{$child->id}"]]));
+
+        $test = $this->createTest($parent, $variant);
+        $this->invalidatedTags = [];
+
+        $result = ABTestCraft::getInstance()->tests->startTest($test);
+
+        $this->assertTrue($result, is_string($result) ? $result : 'startTest failed');
+        $this->assertContains("element::{$parent->id}", $this->invalidatedTags);
+        $this->assertContains("element::{$child->id}", $this->invalidatedTags);
+        $this->assertContains("element::{$variant->id}", $this->invalidatedTags);
+        $this->assertFalse($cache->get($cacheKey), 'Data cached against a child page should be invalidated');
+    }
+
+    public function testShowingTheWinnerToEveryoneInvalidatesItsPage(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        $this->invalidatedTags = [];
+
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT, true));
+
+        $this->assertContains("element::{$parent->id}", $this->invalidatedTags);
+    }
+
+    // ========================================
+    // Helpers
+    // ========================================
+
+    /**
+     * @return array{Entry, Entry}
+     */
+    private function makeParentAndChild(): array
+    {
+        $sample = null;
+        foreach (Entry::find()->uri(':notempty:')->status(null)->limit(100)->all() as $entry) {
+            $section = $entry->getSection();
+            if ($section && $section->type === Section::TYPE_STRUCTURE && $entry->getType()->hasTitleField) {
+                $sample = $entry;
+                break;
+            }
+        }
+        if (!$sample) {
+            $this->markTestSkipped('Needs a structure section with a title field and URLs');
+        }
+
+        $parent = $this->makePage($sample->sectionId, $sample->typeId, $sample->siteId);
+        $child = $this->makePage($sample->sectionId, $sample->typeId, $sample->siteId, $parent->id);
+
+        return [$parent, $child];
+    }
+
+    private function makePage(int $sectionId, int $typeId, int $siteId, ?int $parentId = null): Entry
+    {
+        $page = new Entry();
+        $page->sectionId = $sectionId;
+        $page->typeId = $typeId;
+        $page->siteId = $siteId;
+        $page->title = 'Page cache page ' . StringHelper::randomString(6);
+        $page->slug = 'page-cache-' . strtolower(StringHelper::randomString(8));
+        $page->setAuthorIds([(int) $this->admin->id]);
+        $page->enabled = true;
+        if ($parentId) {
+            $page->setParentId($parentId);
+        }
+        if (!Craft::$app->getElements()->saveElement($page)) {
+            $this->fail('Couldn\'t save a page: ' . json_encode($page->getErrors()));
+        }
+        $this->pageIds[] = (int) $page->id;
+
+        return Entry::find()->id($page->id)->siteId($siteId)->status(null)->one();
+    }
+
+    private function createTest(Entry $page, Entry $variant): Test
+    {
+        $test = new Test();
+        $test->siteId = (int) $page->siteId;
+        $test->name = 'Page cache test ' . StringHelper::randomString(6);
+        $test->handle = 'pageCache' . StringHelper::randomString(8);
+        $test->controlEntryId = (int) $page->id;
+        $test->variantType = Test::VARIANT_TYPE_ENTRY;
+        $test->variantEntryId = (int) $variant->id;
+        $test->goalType = Goal::TYPE_PHONE;
+        if (!ABTestCraft::getInstance()->tests->saveTest($test)) {
+            $this->fail('Couldn\'t save the test: ' . json_encode($test->getErrors()));
+        }
+        $this->testIds[] = (int) $test->id;
+
+        $goal = new GoalRecord();
+        $goal->testId = $test->id;
+        $goal->goalType = Goal::TYPE_PHONE;
+        $goal->isEnabled = true;
+        $goal->save(false);
+
+        return $test;
+    }
+}

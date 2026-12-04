@@ -187,7 +187,7 @@ To see a variant on the real page while logged in, add `?abtestcraft=variant` (o
 
 ## Scheduling
 
-Give a test a start time, an end time, or both, on its settings page. A scheduled test starts by itself (clearing its pages from the Blitz cache, as starting does) and ends by itself. At the end, a winner is recorded if one can be called by then, and shown to everyone if the test is set to.
+Give a test a start time, an end time, or both, on its settings page. A scheduled test starts by itself (clearing cached copies of its pages, as starting does) and ends by itself. At the end, a winner is recorded if one can be called by then, and shown to everyone if the test is set to.
 
 Schedules are checked during normal site traffic, at most once a minute. On quiet sites, run the check from cron every few minutes so tests start and end on time:
 
@@ -199,7 +199,7 @@ If a scheduled test can't start (for example, its page is already in another run
 
 ## Applying the Winner
 
-When a test's variant wins, ABTestCraft can **show the variant to everyone** on the original page's URL, with no cookies or tracking. Child pages follow, the variant's own URL keeps pointing search engines at the original (canonical), and the pages can be cached normally. Choose **Variant wins, show it to everyone** from the results page's **End test** menu (or **Show the variant to everyone** once the variant has won), use **Show the variant to everyone** on a completed test's results page, or set the test's **When a Winner Is Found** to do it automatically. **Stop showing the variant** puts the original back at any time. Blitz's cache for the page is cleared (and purged, with a Blitz purger) whenever this changes. Any other CDN needs purging yourself, see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns).
+When a test's variant wins, ABTestCraft can **show the variant to everyone** on the original page's URL, with no cookies or tracking. Child pages follow, the variant's own URL keeps pointing search engines at the original (canonical), and the pages can be cached normally. Choose **Variant wins, show it to everyone** from the results page's **End test** menu (or **Show the variant to everyone** once the variant has won), use **Show the variant to everyone** on a completed test's results page, or set the test's **When a Winner Is Found** to do it automatically. **Stop showing the variant** puts the original back at any time. Blitz's and Craft Cloud's caches for the page are cleared (and purged, with a Blitz purger) whenever this changes. Any other CDN needs purging yourself, see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns).
 
 The original entry still supplies anything that SEO plugins build from the page's own entry, such as its title and meta description. To make the change permanent, publish the variant (for **Change this page** tests, **Publish the variant** on the results page applies the draft to the page), or copy a variant entry's content into the original entry, then stop showing the variant. Another test can't run on a page while a winner is being shown there.
 
@@ -408,12 +408,13 @@ Variant assignment happens on the server when a page renders, so a page must not
 
 - **All setups**: pages with a running test (the control entry and its descendants) are sent with `Cache-Control: private, no-cache`, so CDNs and reverse proxies won't share one visitor's variant with everyone.
 - **Blitz**: detected automatically, no configuration needed. ABTestCraft tells Blitz not to cache tested pages (the control entry, its child pages, and the variant entry's own URL while it carries the test's `noindex`/canonical tags). Whenever a running test is started or saved, it clears their existing Blitz cache, including query-string and paginated versions, and purges them through any configured purger such as Cloudflare. Blitz's cache generator is never assigned a variant or counted as an impression.
+- **Craft Cloud**: no configuration needed. Cloud's static cache keeps serving a page it cached before a test started, without the test ever running. So whenever a test is started, its pages change while it runs, or you start or stop showing a winner, ABTestCraft invalidates Craft's caches for the tested page, its child pages and the variant entry, the same way saving those entries does, and Cloud drops its copies. This also clears Craft's `{% cache %}` blocks for them, and works for any other page cache that follows Craft's cache invalidation.
 
 Only the pages under test skip the cache, and only while the test is running. Every other page stays cached as usual. When the test is paused or completed, its pages are cached again on the next visit.
 
 If your CDN ignores origin `Cache-Control` headers (for example, a Cloudflare "Cache Everything" rule), add a bypass rule for the tested URLs while the test runs.
 
-If a CDN or reverse proxy caches your pages and Blitz doesn't purge it (no Blitz purger is set up for it, or you don't use Blitz), purge the page's URL from the CDN yourself when you start a test on it, and when you start or stop showing a winner. Until then, the CDN keeps serving its cached copy: a page cached before the test started gets no visitors assigned, and the original page doesn't come back after you stop showing the variant. With a Blitz purger (such as Cloudflare), ABTestCraft purges these pages automatically.
+If a CDN or reverse proxy caches your pages and neither Blitz nor Craft Cloud purges it (no Blitz purger is set up for it, or you don't use Blitz), purge the page's URL from the CDN yourself when you start a test on it, and when you start or stop showing a winner. Until then, the CDN keeps serving its cached copy: a page cached before the test started gets no visitors assigned, and the original page doesn't come back after you stop showing the variant. With a Blitz purger (such as Cloudflare), ABTestCraft purges these pages automatically.
 
 Pages that were cached before you updated to 1.1.0 don't include the page-visit beacon yet. Refresh your Blitz cache (or purge your CDN) once after updating, so page-visit goals are counted on cached pages too.
 

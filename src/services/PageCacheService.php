@@ -9,11 +9,14 @@ use craft\base\Component;
 use craft\db\Query;
 use craft\elements\Entry;
 use craft\events\CancelableEvent;
+use craft\events\InvalidateElementCachesEvent;
+use craft\services\Elements;
 use craft\web\Request as WebRequest;
 use craft\web\Response;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
 use yii\base\Event;
+use yii\caching\TagDependency;
 
 /**
  * Page cache service - keeps full-page caches from breaking split tests
@@ -24,6 +27,11 @@ use yii\base\Event;
  *
  * - Marks responses for pages with a running test as private, so CDNs and
  *   reverse proxies don't share one visitor's variant with everyone.
+ * - When a test starts or its pages change, invalidates Craft's caches for the
+ *   entries it shows, as saving them would. That clears `{% cache %}` blocks
+ *   and any host page cache that listens to Craft's cache invalidation, such
+ *   as Craft Cloud's static cache, which would otherwise keep serving a copy
+ *   cached before the test started, without the test running.
  * - When Blitz is installed, tells Blitz not to cache those pages and clears
  *   any existing Blitz cache for them when a test is saved while running.
  *
@@ -134,14 +142,23 @@ class PageCacheService extends Component
     }
 
     /**
-     * Clear Blitz's cache for a test's control page and its descendants
-     * (cascaded pages), so visitors stop getting a stale cached copy and the
-     * test can assign variants. Safe to call when Blitz isn't installed.
+     * Clear cached copies of a test's pages (the control page, its descendants,
+     * which are cascaded pages, and the variant entry), so visitors stop getting
+     * a stale copy and the test can assign variants. Called when a test starts
+     * or resumes, when its pages change while it runs, when showing its winner
+     * to everyone starts or stops, and when it's deleted. (While a test runs its pages are sent
+     * as private, so there's nothing stale to clear when it ends or pauses.)
      */
     public function clearTestPages(Test $test): void
     {
+        if (!$test->controlEntryId) {
+            return;
+        }
+
+        $this->invalidateTestPageCaches($test);
+
         $blitz = $this->getBlitz();
-        if ($blitz === null || !$test->controlEntryId) {
+        if ($blitz === null) {
             return;
         }
 
@@ -162,6 +179,63 @@ class PageCacheService extends Component
         } catch (\Throwable $e) {
             Craft::warning(
                 "ABTestCraft: Could not clear Blitz cache for test '{$test->handle}': " . $e->getMessage(),
+                __METHOD__
+            );
+        }
+    }
+
+    /**
+     * Invalidate Craft's caches for the entries a test shows, the same way
+     * saving them would: the control page and the variant entry in full, and,
+     * for a variant entry (whose child pages follow it), the control's
+     * descendants by their own tags. Craft Cloud's static cache
+     * (and any other page cache that listens to Elements::EVENT_INVALIDATE_CACHES)
+     * then drops its copies, which it otherwise keeps serving without
+     * ABTestCraft ever running. A draft variant is skipped by Craft and Cloud
+     * as drafts aren't cached; the control page covers it.
+     *
+     * Protected so unit tests can check it's called without touching Craft.
+     */
+    protected function invalidateTestPageCaches(Test $test): void
+    {
+        try {
+            $siteId = (int) $test->siteId;
+            $elements = Craft::$app->getElements();
+
+            $control = Entry::find()->id($test->controlEntryId)->siteId($siteId)->status(null)->one();
+            if (!$control) {
+                return;
+            }
+
+            $elements->invalidateCachesForElement($control);
+
+            if ($test->variantEntryId) {
+                $variant = Entry::find()->id($test->variantEntryId)->siteId($siteId)->status(null)->one();
+                if ($variant) {
+                    $elements->invalidateCachesForElement($variant);
+                }
+            }
+
+            // Child pages aren't part of a "Change this page" test
+            if ($test->isDraftVariant()) {
+                return;
+            }
+
+            // One invalidation for the whole tree rather than one per entry
+            $descendantIds = Entry::find()->descendantOf($control)->siteId($siteId)->status(null)->ids();
+            if ($descendantIds) {
+                $tags = array_map(fn($id) => "element::{$id}", $descendantIds);
+                TagDependency::invalidate(Craft::$app->getCache(), $tags);
+                if ($elements->hasEventHandlers(Elements::EVENT_INVALIDATE_CACHES)) {
+                    $elements->trigger(
+                        Elements::EVENT_INVALIDATE_CACHES,
+                        new InvalidateElementCachesEvent(['tags' => $tags])
+                    );
+                }
+            }
+        } catch (\Throwable $e) {
+            Craft::warning(
+                "ABTestCraft: Could not invalidate cached pages for test '{$test->handle}': " . $e->getMessage(),
                 __METHOD__
             );
         }

@@ -13,7 +13,8 @@ use livehand\abtestcraft\services\PageCacheService;
  *
  * getBlitz() is overridden so these don't depend on whether Blitz happens to
  * be installed: one variant simulates Blitz being absent, another supplies a
- * minimal fake of the Blitz services the plugin touches.
+ * minimal fake of the Blitz services the plugin touches. Craft cache
+ * invalidation is recorded instead of run (it's covered by integration tests).
  */
 class PageCacheServiceTest extends Unit
 {
@@ -44,26 +45,40 @@ class PageCacheServiceTest extends Unit
         $this->assertFalse($this->serviceWithBlitz($blitz)->isCacheGeneratorRequest());
     }
 
-    public function testClearTestPagesIsNoOpWithoutBlitz(): void
+    /**
+     * Craft Cloud's static cache isn't Blitz: without Blitz, Craft's caches for
+     * the test's pages are still invalidated
+     */
+    public function testClearTestPagesInvalidatesCraftCachesWithoutBlitz(): void
     {
-        // Would query entries if it didn't bail out before touching Craft
-        $this->serviceWithBlitz(null)->clearTestPages($this->runningTest(controlEntryId: 123));
-        $this->assertTrue(true);
+        $service = $this->serviceWithBlitz(null);
+
+        $service->clearTestPages($this->runningTest(controlEntryId: 123));
+
+        $this->assertSame([123], $service->invalidated);
     }
 
     public function testClearTestPagesSkipsTestsWithoutControlEntry(): void
     {
         $blitz = $this->fakeBlitz(isGenerator: false);
+        $service = $this->serviceWithBlitz($blitz);
 
-        $this->serviceWithBlitz($blitz)->clearTestPages($this->runningTest(controlEntryId: null));
+        $service->clearTestPages($this->runningTest(controlEntryId: null));
 
+        $this->assertSame([], $service->invalidated);
         $this->assertSame([], $blitz->clearCache->calls);
         $this->assertSame([], $blitz->cachePurger->calls);
     }
 
+    /**
+     * @return PageCacheService&object{invalidated: int[]}
+     */
     private function serviceWithBlitz(?object $blitz): PageCacheService
     {
         return new class ($blitz) extends PageCacheService {
+            /** @var int[] control entry IDs of the tests whose caches were invalidated */
+            public array $invalidated = [];
+
             public function __construct(private ?object $fakeBlitz)
             {
                 parent::__construct();
@@ -72,6 +87,11 @@ class PageCacheServiceTest extends Unit
             protected function getBlitz(): ?object
             {
                 return $this->fakeBlitz;
+            }
+
+            protected function invalidateTestPageCaches(Test $test): void
+            {
+                $this->invalidated[] = (int) $test->controlEntryId;
             }
         };
     }
