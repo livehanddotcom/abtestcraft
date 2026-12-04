@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [1.6.2] - 2026-12-04
 
 ### Fixed
 - On Craft Cloud, a page that Cloud had cached before its test started kept being served from the cache, so the test ran without anyone being assigned (for up to a day, or until the entry was saved). Starting a test, changing its pages while it runs, and starting or stopping showing a winner now invalidate Craft's caches for the tested page, its child pages and the variant entry, the same way saving those entries does, so Cloud drops its copies. This also clears Craft's own `{% cache %}` blocks for those pages. On 1.6.1 and earlier, save the tested entry after starting the test.
