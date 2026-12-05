@@ -57,7 +57,9 @@ class StatsService extends Component
             return [];
         }
 
-        $totals = $this->loadTotals(array_map(fn(Test $test) => (int) $test->id, $tests));
+        $ids = array_map(fn(Test $test) => (int) $test->id, $tests);
+        ABTestCraft::getInstance()->variants->preload($ids);
+        $totals = $this->loadTotals($ids);
 
         $result = [];
         foreach ($tests as $test) {
@@ -223,6 +225,10 @@ class StatsService extends Component
             fn(array $comparison) => $comparison['pValue'],
             array_intersect_key($comparisons, array_flip($activeVariants))
         ));
+        // A switched-off variant's confidence, for display: corrected across every variant (it can't win)
+        $adjustedAll = Statistics::holmAdjusted(
+            array_map(fn(array $comparison) => $comparison['pValue'], $comparisons)
+        );
 
         // The planned sample, at the level corrected for the number of comparisons
         $comparisonsCount = max(1, count($activeVariants));
@@ -240,7 +246,7 @@ class StatsService extends Component
         $alpha = 1 - $settings->significanceThreshold;
         foreach ($comparisons as $key => $comparison) {
             $comparisons[$key]['adjustedPValue'] = $adjusted[$key] ?? 1.0;
-            $comparisons[$key]['confidence'] = round(1 - ($adjusted[$key] ?? 1.0), 4);
+            $comparisons[$key]['confidence'] = round(1 - ($adjusted[$key] ?? $adjustedAll[$key] ?? 1.0), 4);
             $comparisons[$key]['significant'] = $verdictReady && isset($adjusted[$key]) && $adjusted[$key] <= $alpha;
             $comparisons[$key]['better'] = $conversionRates[$key] > $conversionRates[Test::VARIANT_CONTROL];
         }
@@ -290,8 +296,16 @@ class StatsService extends Component
             }
         }
 
-        // The headline numbers: the winner's comparison, or the best variant's
+        // The headline numbers: the winner's comparison, or the best variant's (of them all, once every one
+        // has been switched off)
         $headline = $winner !== null && $winner !== Test::VARIANT_CONTROL ? $winner : $bestVariant;
+        if ($headline === null) {
+            foreach ($test->getVariantKeys() as $key) {
+                if ($headline === null || $conversionRates[$key] > $conversionRates[$headline]) {
+                    $headline = $key;
+                }
+            }
+        }
         $headlineComparison = $headline !== null ? $comparisons[$headline] : null;
         $totalVisitors = array_sum($visitors);
 
@@ -313,6 +327,8 @@ class StatsService extends Component
             'conversions' => $conversions,
             'comparisons' => $comparisons,
             'bestVariant' => $bestVariant,
+            // The variant the headline numbers (improvement, confidence) are about
+            'headlineVariant' => $headline,
             'confidence' => $headlineComparison['confidence'] ?? 0.0,
             'threshold' => $settings->significanceThreshold,
             'pValue' => $headlineComparison['adjustedPValue'] ?? 1.0,
@@ -334,11 +350,53 @@ class StatsService extends Component
             'goalStats' => $this->getGoalStats($totals, $visitors, $versions),
         ];
 
+        $stats['missingGoals'] = $this->findMissingGoals($stats['goalStats'], $activeVisitors);
+
         $stats['guardrail'] = $this->evaluateGuardrail($test, $totals, $visitors);
 
         $stats['timeEstimate'] = $this->estimateTime($test, $stats, $activeVisitors);
 
         return $stats;
+    }
+
+    /**
+     * Goals a version never reaches while the others do, often enough that it
+     * can't be chance: usually a variant without the tracked form, phone
+     * number or custom event (a different form that isn't selected, say).
+     * Flagged when at least 10 conversions were expected from the other
+     * versions' rate; the chance of none by luck is then under 1 in 20,000.
+     *
+     * @param array<string, int> $activeVisitors Visitors of the versions still in the test
+     * @return array<int, array{goal: string, version: string, expected: int}>
+     */
+    private function findMissingGoals(array $goalStats, array $activeVisitors): array
+    {
+        $missing = [];
+        foreach ($goalStats as $goalKey => $byVersion) {
+            foreach ($activeVisitors as $version => $visitors) {
+                if (($byVersion[$version]['convertedVisitors'] ?? 0) > 0 || $visitors <= 0) {
+                    continue;
+                }
+                $otherVisitors = 0;
+                $otherConverted = 0;
+                foreach ($activeVisitors as $other => $count) {
+                    if ($other !== $version) {
+                        $otherVisitors += $count;
+                        $otherConverted += $byVersion[$other]['convertedVisitors'] ?? 0;
+                    }
+                }
+                $expected = $otherVisitors > 0 ? $visitors * $otherConverted / $otherVisitors : 0;
+                if ($expected >= 10) {
+                    $missing[] = [
+                        'goal' => (string) $goalKey,
+                        'version' => (string) $version,
+                        'expected' => (int) round($expected),
+                    ];
+                }
+            }
+        }
+
+        return $missing;
     }
 
     /**

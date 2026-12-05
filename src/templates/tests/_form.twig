@@ -59,7 +59,7 @@
 
     {{ forms.textareaField({
         label: "Variant Changes"|t('abtestcraft'),
-        instructions: "What's different between the control and variant? List the key changes."|t('abtestcraft'),
+        instructions: "What's different between the original and the variant (or variants)? List the key changes."|t('abtestcraft'),
         id: 'variantDescription',
         name: 'variantDescription',
         value: test.variantDescription,
@@ -71,7 +71,7 @@
 
     <h2>Test Pages</h2>
     {% if craft.app.isMultiSite and test.siteId %}
-        <p class="light" style="margin-top: -8px;">On the {{ craft.app.sites.getSiteById(test.siteId).name|t('site') }} site. Both entries are chosen from that site.</p>
+        <p class="light" style="margin-top: -8px;">On the {{ craft.app.sites.getSiteById(test.siteId).name|t('site') }} site. Every entry in the test is chosen from that site.</p>
     {% endif %}
 
     {{ forms.elementSelectField({
@@ -129,15 +129,15 @@
     <div id="abtc-variant-draft" {{ not isDraftTest ? 'hidden' }}>
         <div class="field" id="variantDraftId-field">
             <div class="heading">
-                <label for="variantDraftId">Variant draft</label>
+                <label for="variantDraftId"><span class="abtc-first-variant-name" data-one="Variant draft" data-several="Variant A: draft">{{ test.isMultiVariant() ? 'Variant A: draft' : 'Variant draft' }}</span></label>
             </div>
-            <div class="instructions"><p>Visitors in the variant group see this draft at the original page's address. Edit it like any other draft: changes save automatically, and variant visitors see them right away.</p></div>
+            <div class="instructions"><p>Visitors who get this variant see this draft at the original page's address. Edit it like any other draft: changes save automatically, and those visitors see them right away.</p></div>
             <div class="input">
                 {% if variantDraft %}
                     <p class="abtc-draft-current">
                         <span class="status orange" aria-hidden="true"></span>
                         <a href="{{ variantDraft.cpEditUrl }}"><strong>{{ variantDraft.draftName }}</strong></a>
-                        <a href="{{ variantDraft.cpEditUrl }}" class="btn small" style="margin-left: 8px;">Edit the variant draft</a>
+                        <a href="{{ variantDraft.cpEditUrl }}" class="btn small" style="margin-left: 8px;">Edit the draft</a>
                     </p>
                 {% endif %}
                 {% if test.isCompleted and not variantDraft %}
@@ -167,8 +167,8 @@
 
     <div id="abtc-variant-entry" {{ isDraftTest ? 'hidden' }}>
     {{ forms.elementSelectField({
-        label: "Variant Entry"|t('abtestcraft'),
-        instructions: "The entry visitors in the variant group see instead, at the original page's address."|t('abtestcraft'),
+        label: (test.isMultiVariant() ? 'Variant A: entry' : 'Variant Entry')|t('abtestcraft'),
+        instructions: "The entry visitors who get this variant see instead, at the original page's address."|t('abtestcraft'),
         id: 'variantEntryId',
         name: 'variantEntryId',
         elementType: 'craft\\elements\\Entry',
@@ -226,7 +226,7 @@
             <div class="select">
                 <select id="variantCount" name="variantCount" {{ variantsFixed ? 'disabled' }}>
                     {% for n in 1..3 %}
-                        <option value="{{ n }}" {{ n == variantCount ? 'selected' }}>{{ n == 1 ? '1 variant (A/B)' : n ~ ' variants (A/B/' ~ ('CD'|slice(0, n - 1)|split('')|join('/')) ~ ')' }}</option>
+                        <option value="{{ n }}" {{ n == variantCount ? 'selected' }}>{{ n == 1 ? '1 variant (an A/B test)' : n ~ ' variants' }}</option>
                     {% endfor %}
                 </select>
             </div>
@@ -267,6 +267,9 @@
                     selectionLabel: 'Choose an entry'|t('abtestcraft'),
                 }) }}
             </div>
+            {% if test.getErrors('variantEntries_' ~ key) %}
+                <ul class="errors">{% for error in test.getErrors('variantEntries_' ~ key) %}<li>{{ error }}</li>{% endfor %}</ul>
+            {% endif %}
         </div>
     {% endfor %}
 
@@ -276,6 +279,12 @@
     {% set isEqual = shares|filter((v, k) => k != 'control' and v != equalShare)|length == 0 %}
     <fieldset class="field" id="abtc-traffic-field">
         <legend class="abtc-legend">{{ "Traffic split"|t('abtestcraft') }}</legend>
+        {% if test.status in ['running', 'paused'] %}
+            {# Changing the split mid-test mixes visitors from two different splits #}
+            <div class="abtc-split-started" role="note">
+                {{ "This test has started. Changing the split now only affects new visitors, and it can skew the results: visitors who joined before and after the change may behave differently (a weekday or a campaign, say). Keep the split, or end this test and start a new one."|t('abtestcraft') }}
+            </div>
+        {% endif %}
         <div class="input">
             <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="equal" {{ isEqual ? 'checked' }}> <span id="abtc-equal-label">{{ "Equal"|t('abtestcraft') }}</span></label>
             <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="custom" {{ not isEqual ? 'checked' }}> {{ "Custom"|t('abtestcraft') }}</label>
@@ -284,10 +293,12 @@
             <div class="abtc-share"><label>{{ "Original"|t('abtestcraft') }}</label><output id="abtc-control-share">{{ shares.control }}</output>%</div>
             {% for n, key in {1: 'variant', 2: 'variant2', 3: 'variant3'} %}
                 <div class="abtc-share" data-variant-number="{{ n }}" {{ n > variantCount ? 'hidden' }}>
-                    <label for="trafficShares-{{ key }}">{{ variantCount == 1 and n == 1 ? 'Variant' : 'Variant ' ~ ('ABC'|slice(n - 1, 1)) }}</label>
+                    <label for="trafficShares-{{ key }}" class="abtc-share-label" data-letter="{{ 'ABC'|slice(n - 1, 1) }}">{{ variantCount == 1 and n == 1 ? 'Variant' : 'Variant ' ~ ('ABC'|slice(n - 1, 1)) }}</label>
                     <input type="number" class="text" min="0" max="100" id="trafficShares-{{ key }}" name="trafficShares[{{ key }}]" value="{{ shares[key] ?? equalShare }}">%
                 </div>
             {% endfor %}
+            {# Shown while typing: the save would be refused #}
+            <p id="abtc-share-over" class="abtc-share-over" role="status" hidden></p>
             {% if test.getErrors('trafficSplit') %}
                 <ul class="errors">{% for error in test.getErrors('trafficSplit') %}<li>{{ error }}</li>{% endfor %}</ul>
             {% endif %}
@@ -295,12 +306,62 @@
         <input type="hidden" name="trafficSplit" value="{{ test.trafficSplit }}">
     </fieldset>
 
+    {# A rough run time before the test starts, from the page's traffic (nothing here is saved) #}
+    {% set est = craft.abtestcraft.getEstimatorSettings() %}
+    {% set mdePct = (est.mde * 100)|round(1) %}
+    <div class="field abtc-estimate" id="abtc-estimate"
+         data-mde="{{ est.mde }}" data-min-days="{{ est.minimumDays }}" data-z-beta="{{ est.zBeta }}"
+         data-z-alpha="{{ est.zAlpha|json_encode }}">
+        <div class="heading"><label for="abtc-est-visitors">{{ "How long will this take?"|t('abtestcraft') }}</label></div>
+        <div class="instructions"><p>{{ "A rough guide before you start. Enter how many visitors the page gets a day and how many of them convert now (your analytics will tell you). Nothing here is saved; once the test runs, its results page estimates from real traffic."|t('abtestcraft') }}</p></div>
+        <div class="abtc-estimate-inputs">
+            <label class="abtc-estimate-input">
+                <span>{{ "Visitors a day"|t('abtestcraft') }}</span>
+                <input type="number" class="text" id="abtc-est-visitors" min="1" step="1" placeholder="1000" inputmode="numeric">
+            </label>
+            <label class="abtc-estimate-input">
+                <span>{{ "Converting now"|t('abtestcraft') }}</span>
+                <span><input type="number" class="text" id="abtc-est-rate" min="0.1" max="90" step="0.1" placeholder="5" inputmode="decimal"> %</span>
+            </label>
+        </div>
+        <div id="abtc-est-result" aria-live="polite" hidden>
+            <table class="data abtc-estimate-table">
+                <thead>
+                    <tr>
+                        <th scope="col">{{ "Variants"|t('abtestcraft') }}</th>
+                        <th scope="col">{{ "Visitors per version"|t('abtestcraft') }}</th>
+                        <th scope="col">{{ "Visitors in all"|t('abtestcraft') }}</th>
+                        <th scope="col">{{ "About"|t('abtestcraft') }}</th>
+                    </tr>
+                </thead>
+                <tbody id="abtc-est-rows"></tbody>
+            </table>
+        </div>
+        <p class="abtc-estimate-note">
+            {{ "These figures use the plugin's settings: a smallest change worth detecting of {mde}%, at {confidence}% confidence."|t('abtestcraft', { mde: mdePct, confidence: (est.confidence * 100)|round(1) }) }}
+            {% if currentUser.admin %}<a href="{{ url('settings/plugins/abtestcraft') }}">{{ "Change it"|t('abtestcraft') }}</a>.{% endif %}
+            {{ "Detecting a smaller change takes longer: half the change needs about four times the visitors. A test runs until its planned sample even when one version pulls ahead early, so an early lucky streak can't pick the winner. Each extra variant adds a version to fill, and each comparison has to clear a slightly higher bar: three variants take about two and a half to three times as long as one. Plan in whole weeks: weekday and weekend visitors behave differently."|t('abtestcraft') }}
+            {% if test.isTargeted() %}{{ "With “Only some visitors” on, count only the visitors who match."|t('abtestcraft') }}{% endif %}
+        </p>
+    </div>
+
     <style>
         .abtc-inline-choice { margin-right: 18px; }
         .abtc-shares { display: flex; flex-wrap: wrap; gap: 10px 24px; margin-top: 10px; padding: 12px 14px; background: #f8fafc; border-radius: 6px; max-width: 640px; }
         .abtc-share { display: flex; align-items: center; gap: 6px; }
         .abtc-share label { font-weight: 600; margin-right: 4px; }
         .abtc-share input { width: 64px; }
+        .abtc-share-over { flex-basis: 100%; margin: 0; color: var(--error-color, #cf1124); }
+        .abtc-split-started { padding: 10px 12px; margin: 6px 0 10px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; color: #92400e; font-size: 13px; line-height: 1.5; max-width: 640px; }
+        .abtc-estimate { max-width: 640px; }
+        .abtc-estimate-inputs { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-top: 6px; }
+        .abtc-estimate-input { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+        .abtc-estimate-input input { width: 110px; font-weight: normal; }
+        .abtc-estimate-table { margin-top: 12px; font-variant-numeric: tabular-nums; }
+        .abtc-estimate-table tr.is-current td { font-weight: 600; background: #f1f5f9; }
+        .abtc-estimate-note { margin: 10px 0 0; color: var(--light-text-color, #606d7b); font-size: 13px; line-height: 1.5; }
+        .abtc-estimate-note a { text-decoration: underline; }
+        .abtc-shares[hidden], .abtc-share[hidden], .abtc-extra-variant[hidden], .abtc-share-over[hidden] { display: none; }
     </style>
 
     {% js %}
@@ -322,17 +383,84 @@
             document.querySelectorAll('[data-variant-number]').forEach(function (el) {
                 el.hidden = parseInt(el.getAttribute('data-variant-number'), 10) > variants;
             });
+            // The first variant's heading says "Variant A" once there are several
+            document.querySelectorAll('.abtc-first-variant-name').forEach(function (el) {
+                el.textContent = el.getAttribute(variants > 1 ? 'data-several' : 'data-one');
+            });
+            var entryLabel = document.querySelector('#variantEntryId-field .heading label, label[for=variantEntryId]');
+            if (entryLabel && entryLabel.firstChild && entryLabel.firstChild.nodeType === 3) {
+                entryLabel.firstChild.textContent = variants > 1 ? 'Variant A: entry' : 'Variant Entry';
+            }
             var share = Math.floor(100 / (variants + 1));
+            document.querySelectorAll('.abtc-share-label').forEach(function (label) {
+                label.textContent = variants > 1 ? 'Variant ' + label.getAttribute('data-letter') : 'Variant';
+            });
             equalLabel.textContent = 'Equal (' + [100 - share * variants].concat(Array(variants).fill(share)).join(' / ') + ')';
             var total = 0;
             document.querySelectorAll('.abtc-share input').forEach(function (input) {
                 if (!input.closest('.abtc-share').hidden) { total += parseInt(input.value, 10) || 0; }
             });
             control.textContent = Math.max(0, 100 - total);
+            var over = document.getElementById('abtc-share-over');
+            over.hidden = total <= 100;
+            over.textContent = total > 100 ? 'The variants add up to ' + total + '%. Lower them so they total 100% or less (the original gets the rest).' : '';
+            estimate();
         }
-        count.addEventListener('change', update);
+
+        // "How long will this take?": the planned sample per version (the same formula the results use), and the
+        // days until the version with the smallest share gets it
+        var est = document.getElementById('abtc-estimate');
+        var estVisitors = document.getElementById('abtc-est-visitors');
+        var estRate = document.getElementById('abtc-est-rate');
+        var zAlpha = JSON.parse(est.getAttribute('data-z-alpha'));
+        var zBeta = parseFloat(est.getAttribute('data-z-beta'));
+        var mde = parseFloat(est.getAttribute('data-mde'));
+        var minDays = parseInt(est.getAttribute('data-min-days'), 10) || 0;
+        function perVersion(rate, variants) {
+            var p1 = rate, p2 = Math.min(0.9999, rate * (1 + mde)), delta = p2 - p1, pooled = (p1 + p2) / 2;
+            var num = zAlpha[variants] * Math.sqrt(2 * pooled * (1 - pooled)) + zBeta * Math.sqrt(p1 * (1 - p1) + p2 * (1 - p2));
+            return Math.ceil(Math.pow(num / delta, 2));
+        }
+        function smallestShare(variants) {
+            var custom = document.querySelector('input[name=trafficMode]:checked').value === 'custom';
+            if (!custom || variants !== n()) { return 1 / (variants + 1); }
+            var shares = [], total = 0;
+            document.querySelectorAll('.abtc-share input').forEach(function (input) {
+                if (!input.closest('.abtc-share').hidden) { var v = parseInt(input.value, 10) || 0; shares.push(v); total += v; }
+            });
+            shares.push(Math.max(0, 100 - total));
+            return Math.min.apply(null, shares) / 100;
+        }
+        function duration(days) {
+            if (days > 365) { return 'over a year'; }
+            if (days >= 14) { return Math.ceil(days / 7) + ' weeks'; }
+            return days + (days === 1 ? ' day' : ' days');
+        }
+        function estimate() {
+            var daily = parseInt(estVisitors.value, 10), rate = parseFloat(estRate.value) / 100;
+            var result = document.getElementById('abtc-est-result');
+            if (!(daily > 0) || !(rate > 0 && rate < 0.9)) { result.hidden = true; return; }
+            var rows = '';
+            for (var v = 1; v <= 3; v++) {
+                var need = perVersion(rate, v), share = smallestShare(v);
+                var days = share > 0 ? Math.max(minDays, Math.ceil(need / (daily * share))) : Infinity;
+                var all = Math.ceil(need / (share || 1));
+                rows += '<tr' + (v === n() ? ' class="is-current"' : '') + '><td>' + (v === 1 ? '1 (A/B)' : v) + (v === n() ? ' (chosen)' : '')
+                    + '</td><td>' + need.toLocaleString() + '</td><td>' + all.toLocaleString() + '</td><td>'
+                    + (isFinite(days) ? duration(days) : 'never (a version gets 0%)') + '</td></tr>';
+            }
+            document.getElementById('abtc-est-rows').innerHTML = rows;
+            result.hidden = false;
+        }
+        [estVisitors, estRate].forEach(function (input) { input.addEventListener('input', estimate); });
+        count.addEventListener('change', function () {
+            // A new number of variants starts the custom shares from an equal split
+            var share = Math.floor(100 / (n() + 1));
+            document.querySelectorAll('.abtc-share input').forEach(function (input) { input.value = share; });
+            update();
+        });
         document.querySelectorAll('input[name=trafficMode]').forEach(function (radio) {
-            radio.addEventListener('change', function () { custom.hidden = radio.value !== 'custom' || !radio.checked; });
+            radio.addEventListener('change', function () { custom.hidden = radio.value !== 'custom' || !radio.checked; estimate(); });
         });
         document.querySelectorAll('.abtc-share input').forEach(function (input) { input.addEventListener('input', update); });
         // Draft or entry fields for the extra variants follow the variant type
@@ -514,6 +642,7 @@
                     </div>
                     <div class="instructions">
                         <p>Choose which form(s) should count as conversions. A selected form counts wherever a visitor in the test submits it, on any page of the site. Leave all unchecked to count any Freeform or Formie form, but only when it's submitted on the tested page.</p>
+                        <p><strong>If the original and the variants use different forms, tick every one of them</strong> (or leave all unchecked). A version whose form isn't ticked has its submissions ignored, and looks like it never converts.</p>
                     </div>
                     <div class="input" style="padding: 12px; background: #fff; border: 1px solid #e3e5e8; border-radius: 6px;">
                         {% if availableForms|length > 0 %}
@@ -549,7 +678,7 @@
                         </button>
                     </div>
                     <div class="instructions">
-                        <p>CSS selector(s) for the forms to track. Separate multiple selectors with commas.</p>
+                        <p>CSS selector(s) for the forms to track. Separate multiple selectors with commas. If the original and the variants use different forms, include a selector for each.</p>
                     </div>
                     <div class="input ltr">
                         <input type="text"
@@ -955,7 +1084,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
     {{ forms.lightswitchField({
         label: "Pause the test if the variant is clearly doing much worse"|t('abtestcraft'),
-        instructions: "Protects your conversions while a test runs. It only acts on large drops that are very unlikely to be chance, so it doesn't raise false alarms."|t('abtestcraft'),
+        instructions: "Protects your conversions while a test runs. It only acts on large drops that are very unlikely to be chance, so it doesn't raise false alarms. With several variants, it switches off just the losing variant, and the test carries on with the rest; it pauses or ends the test once no variant is left."|t('abtestcraft'),
         id: 'guardrail-enabled',
         name: 'guardrail[enabled]',
         on: guardrail.enabled,
@@ -1033,6 +1162,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
         {{ forms.selectField({
             label: "When it triggers"|t('abtestcraft'),
+            instructions: "With several variants: once every variant has been switched off."|t('abtestcraft'),
             id: 'guardrail-action',
             name: 'guardrail[action]',
             options: [
@@ -1146,7 +1276,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
         var select = document.getElementById('variantDraftId');
         var $control = $('#controlEntryId');
         var savedOptions = select ? select.innerHTML : '';
-        var current = document.querySelector('.abtc-draft-current');
+        var current = document.querySelector('#abtc-variant-draft .abtc-draft-current');
         function refreshDrafts() {
             if (!select) { return; }
             var elementSelect = $control.data('elementSelect');

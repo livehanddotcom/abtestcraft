@@ -169,7 +169,13 @@ class Test extends Model
             [['name', 'handle', 'controlEntryId', 'goalType'], 'required'],
             [['variantType'], 'in', 'range' => [self::VARIANT_TYPE_ENTRY, self::VARIANT_TYPE_DRAFT]],
             // A draft test's draft is created when it's first saved (VariantDraftsService)
-            [['variantEntryId'], 'required', 'when' => fn(self $test) => !$test->isDraftVariant()],
+            // Before the test starts: once started, a variant entry deleted for good (the column is set to null)
+            // mustn't stop the test being paused, ended or its learnings saved
+            [
+                ['variantEntryId'],
+                'required',
+                'when' => fn(self $test) => !$test->isDraftVariant() && $test->status === self::STATUS_DRAFT,
+            ],
             [['variantDraftId'], 'validateVariantDraft'],
             [['name', 'handle'], 'string', 'max' => 255],
             [['trafficSplit'], 'integer', 'min' => 0, 'max' => 100],
@@ -250,18 +256,18 @@ class Test extends Model
      */
     public function validateVariantDraft(string $attribute): void
     {
-        if (!$this->isDraftVariant() || !$this->variantDraftId || !$this->controlEntryId) {
+        if (!$this->isDraftVariant() || !$this->controlEntryId) {
             return;
         }
 
-        // Not found: it's in the trash with its page, or gone (the test shows its variant as missing)
-        $draft = $this->getVariantEntry();
-        if (!$draft) {
-            return;
-        }
-        if ((int) $draft->getCanonicalId() !== (int) $this->controlEntryId) {
-            $this->addError($attribute, 'Choose a draft of this test\'s original page.');
-            return;
+        // Every variant's draft must be a draft of this page. Not found: it's in the trash with its page,
+        // or gone (the test shows that variant as missing)
+        foreach ($this->getVariants() as $variant) {
+            $draft = $variant->draftId ? $this->getVariantEntry($variant->key) : null;
+            if ($draft && (int) $draft->getCanonicalId() !== (int) $this->controlEntryId) {
+                $this->addError($attribute, 'Choose a draft of this test\'s original page.');
+                return;
+            }
         }
 
         $drafts = ABTestCraft::getInstance()->variantDrafts;
@@ -348,14 +354,34 @@ class Test extends Model
         if (!$this->isDraftVariant()) {
             $seen = [];
             foreach (array_slice($variants, 1) as $variant) {
+                // Shown under that variant's own field in the form
+                $field = 'variantEntries_' . $variant->key;
+                $label = $this->getVersionLabel($variant->key);
                 if (!$variant->entryId) {
-                    $label = $this->getVersionLabel($variant->key);
-                    $this->addError('variantEntryId', "Choose an entry for {$label}.");
+                    // Required before the test starts (afterwards it may have been deleted for good)
+                    if ($this->status === self::STATUS_DRAFT) {
+                        $this->addError($field, "Choose an entry for {$label}.");
+                    }
+                    continue;
+                }
+                $onSite = Entry::find()->id($variant->entryId)->siteId($this->siteId)->status(null)->exists();
+                if (!$onSite) {
+                    $this->addError($field, "Choose an entry for {$label} from this test's site.");
+                    continue;
+                }
+                $isDescendant = $this->controlEntryId && Entry::find()
+                    ->descendantOf($this->controlEntryId)
+                    ->id($variant->entryId)
+                    ->siteId($this->siteId)
+                    ->status(null)
+                    ->exists();
+                if ($isDescendant) {
+                    $this->addError($field, "{$label} can't be a child page of the original.");
                     continue;
                 }
                 $taken = [$this->controlEntryId, $this->variantEntryId, ...$seen];
                 if (in_array($variant->entryId, $taken, true)) {
-                    $this->addError('variantEntryId', 'Each variant needs a different entry, other than the original.');
+                    $this->addError($field, 'Each variant needs a different entry, other than the original.');
                 }
                 $seen[] = $variant->entryId;
             }
@@ -592,6 +618,17 @@ class Test extends Model
     }
 
     /**
+     * Whether a variant's draft was published to the page after the test
+     * ended (the page itself now has its content)
+     */
+    public function wasVariantPublished(): bool
+    {
+        return $this->id !== null && \livehand\abtestcraft\records\ActivityRecord::find()
+            ->where(['testId' => $this->id, 'type' => Activity::TYPE_VARIANT_PUBLISHED])
+            ->exists();
+    }
+
+    /**
      * Another test that holds this test's (ended) variant draft now, having reused it
      */
     public function getOtherTestHoldingDraft(?string $key = null): ?Test
@@ -664,6 +701,24 @@ class Test extends Model
         }
 
         return array_values(array_filter(array_map(fn(Variant $variant) => $variant->draftId, $this->getVariants())));
+    }
+
+    /**
+     * Each variant draft's variant name ("Variant B"), by draft ID: null with
+     * only one variant
+     *
+     * @return array<int, string|null>
+     */
+    public function getVariantDraftLabels(): array
+    {
+        $labels = [];
+        foreach ($this->isDraftVariant() ? $this->getVariants() : [] as $variant) {
+            if ($variant->draftId) {
+                $labels[$variant->draftId] = $this->isMultiVariant() ? $this->getVersionLabel($variant->key) : null;
+            }
+        }
+
+        return $labels;
     }
 
     /**

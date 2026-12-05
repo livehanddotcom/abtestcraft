@@ -208,7 +208,7 @@
 
 <div class="field">
     <div class="instructions" style="margin-top: -16px;">
-        <p style="color: #8f98a3; font-size: 12px;">
+        <p style="color: #606d7b; font-size: 12px;">
             <strong>One per goal type:</strong> A visitor can convert once per goal type (e.g., once for form, once for phone). Most accurate for multi-goal tests.<br>
             <strong>First conversion only:</strong> Only the first conversion counts, regardless of goal type. Useful when any goal is equally valuable.<br>
             <strong>All conversions:</strong> Every conversion is counted. May inflate conversion numbers but shows all user actions.
@@ -273,14 +273,14 @@
 <div class="field">
     <div class="heading">
         <label for="minimumDetectableEffect">
-            {{ "Minimum Detectable Effect"|t('abtestcraft') }}
+            {{ "Smallest change worth detecting (minimum detectable effect)"|t('abtestcraft') }}
         </label>
         <button type="button" class="btn small" id="mde-help-btn" style="margin-left: 8px; padding: 2px 8px; font-size: 12px;">
             Help
         </button>
     </div>
     <div class="instructions">
-        <p>{{ "The smallest relative improvement you want to reliably detect. Lower values require more traffic."|t('abtestcraft') }}</p>
+        <p>{{ "The smallest change in conversion rate, relative to the original, that tests are planned to catch: at 10%, a page converting 5% can show a winner at 5.5%. Catching smaller changes takes many more visitors. This sets every test's planned sample, and so how long tests run."|t('abtestcraft') }}</p>
     </div>
     <div class="input">
         {{ forms.select({
@@ -298,13 +298,36 @@
     </div>
 </div>
 
+{# What each choice means in visitors and time, for a typical page #}
+{% set examples = craft.abtestcraft.getSampleSizeExamples(0.05, 1000) %}
 <div class="field">
     <div class="instructions" style="margin-top: -16px;">
-        <p style="color: #8f98a3; font-size: 12px;">
-            <strong>5%:</strong> High-traffic sites optimizing mature pages. Catches small wins but requires 16x more traffic.<br>
-            <strong>10%:</strong> Most websites. Good balance of sensitivity and test duration.<br>
-            <strong>20-25%:</strong> Low-traffic sites or quick directional tests. Only detects large improvements.
-        </p>
+        <p style="font-size: 13px; margin-bottom: 6px;">{{ "For example, a page with 1,000 visitors a day converting at 5%, at your confidence setting:"|t('abtestcraft') }}</p>
+    </div>
+    <table class="data" style="font-size: 13px; font-variant-numeric: tabular-nums; max-width: 640px;">
+        <thead>
+            <tr>
+                <th scope="col">{{ "Smallest change"|t('abtestcraft') }}</th>
+                <th scope="col">{{ "1 variant: visitors per version"|t('abtestcraft') }}</th>
+                <th scope="col">{{ "Time"|t('abtestcraft') }}</th>
+                <th scope="col">{{ "3 variants: per version"|t('abtestcraft') }}</th>
+                <th scope="col">{{ "Time"|t('abtestcraft') }}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in examples %}
+                <tr{% if (row.mde - settings.minimumDetectableEffect)|abs < 0.001 %} style="font-weight: 600;"{% endif %}>
+                    <td>{{ (row.mde * 100)|round }}% (5% → {{ (5 * (1 + row.mde))|round(2) }}%)</td>
+                    <td>{{ row.perVersion[1]|number }}</td>
+                    <td>{{ row.time[1] }}</td>
+                    <td>{{ row.perVersion[3]|number }}</td>
+                    <td>{{ row.time[3] }}</td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    <div class="instructions">
+        <p style="font-size: 12px; color: #606d7b; margin-top: 6px;">{{ "Halving the change roughly quadruples the visitors. A test doesn't end sooner when a version pulls ahead early: it runs to its planned sample, so an early lucky streak can't pick the winner. Each new test page's form estimates its own run time from its traffic."|t('abtestcraft') }}</p>
     </div>
 </div>
 
@@ -333,63 +356,61 @@
     </div>
 </div>
 
+<hr>
+
+<h2>Support</h2>
+<div class="field">
+    <div class="instructions">
+        <p>Questions, or something not working as expected? Get help shows where to ask, with diagnostics to paste into your message (versions, related plugins and these settings, plus the plugin's recent errors). Each test's results page has the same button with that test's details too. The plugin also keeps its own log in <code>storage/logs/abtestcraft-*.log</code>.</p>
+    </div>
+    <div class="input">{% include 'abtestcraft/_support/help' %}</div>
+</div>
+
 {# Help Modal for Minimum Detectable Effect #}
 <div id="mde-help-modal" class="modal" style="display: none; width: 650px;">
     <div class="body" style="padding: 24px; max-height: 60vh; overflow-y: auto;">
-        <h2 style="margin-top: 0;">Minimum Detectable Effect (MDE)</h2>
-        <p>MDE is the smallest improvement you want to reliably detect. A 10% MDE means if your control converts at 5%, you can detect a variant converting at 5.5% or higher.</p>
+        <h2 style="margin-top: 0;">Smallest change worth detecting</h2>
+        <p>Also called the minimum detectable effect. It's the smallest change in conversion rate, relative to the original, that a test is planned to catch reliably. At 10%, a page converting at 5% can show a winner at 5.5% or better. A smaller real change may still win, but the test isn't sized to catch it.</p>
 
-        <h3 style="margin-top: 20px;">Choosing the Right MDE</h3>
-        <table class="data fullwidth" style="margin-bottom: 20px;">
+        <h3 style="margin-top: 20px;">What it costs in visitors and time</h3>
+        <p>For a page with 1,000 visitors a day converting at 5%, at your confidence setting:</p>
+        <table class="data fullwidth" style="margin-bottom: 12px; font-variant-numeric: tabular-nums;">
             <thead>
                 <tr>
-                    <th>MDE</th>
-                    <th>Best For</th>
-                    <th>Sample Size</th>
+                    <th>Smallest change</th>
+                    <th>1 variant</th>
+                    <th>3 variants</th>
+                    <th>Good for</th>
                 </tr>
             </thead>
             <tbody>
-                <tr>
-                    <td><strong>5%</strong></td>
-                    <td>High-traffic sites, checkout optimization, mature pages</td>
-                    <td>16x baseline</td>
-                </tr>
-                <tr>
-                    <td><strong>10%</strong></td>
-                    <td>Most websites, general A/B testing</td>
-                    <td>4x baseline</td>
-                </tr>
-                <tr>
-                    <td><strong>15%</strong></td>
-                    <td>Medium traffic, faster results needed</td>
-                    <td>~2x baseline</td>
-                </tr>
-                <tr>
-                    <td><strong>20%</strong></td>
-                    <td>Low traffic, major redesigns</td>
-                    <td>1x baseline</td>
-                </tr>
-                <tr>
-                    <td><strong>25%</strong></td>
-                    <td>Very low traffic, quick directional validation</td>
-                    <td>~0.6x baseline</td>
-                </tr>
+                {% set goodFor = {
+                    5: 'Busy pages where small gains matter (checkout, sign-up)',
+                    10: 'Most sites and tests',
+                    15: 'Medium traffic',
+                    20: 'Low traffic, or a bold redesign',
+                    25: 'Very low traffic: big differences only',
+                } %}
+                {% for row in craft.abtestcraft.getSampleSizeExamples(0.05, 1000) %}
+                    {% set pct = (row.mde * 100)|round %}
+                    <tr>
+                        <td>{{ pct }}%</td>
+                        <td>{{ row.time[1] }} <span class="light">({{ row.perVersion[1]|number }} per version)</span></td>
+                        <td>{{ row.time[3] }} <span class="light">({{ row.perVersion[3]|number }} per version)</span></td>
+                        <td>{{ goodFor[pct] ?? '' }}</td>
+                    </tr>
+                {% endfor %}
             </tbody>
         </table>
-
-        <h3>What happens if I change this setting?</h3>
-        <p style="margin-bottom: 12px;">This is a global setting that affects all tests. Changing it:</p>
         <ul style="margin-bottom: 20px;">
-            <li><strong>Does NOT invalidate running tests</strong> &mdash; your collected data remains valid</li>
-            <li><strong>Updates progress indicators</strong> &mdash; the "% complete" and "days remaining" will recalculate</li>
-            <li><strong>Affects sample size requirements</strong> &mdash; lower MDE means tests need more data</li>
+            <li>Halving the change roughly quadruples the visitors needed.</li>
+            <li>Each extra variant adds a version to fill, and each comparison has to clear a slightly higher bar so a lucky result isn't mistaken for a winner. Three variants take about two and a half to three times as long as one.</li>
+            <li>A test doesn't end sooner when one version pulls ahead early. It runs to its planned sample and minimum days, because early leads often disappear. Only the safety guardrail acts early, and only on big drops.</li>
+            <li>A page that converts less needs more visitors: at 2% instead of 5%, about two and a half times as many.</li>
         </ul>
 
-        <p style="margin-bottom: 12px;">If you lower MDE mid-test (e.g., 20% &rarr; 10%), tests that looked nearly complete may now show they need more data. If you raise it (e.g., 10% &rarr; 20%), tests may reach their sample size requirement sooner.</p>
-
-        <div style="padding: 12px; background: #e8f4fd; border-radius: 4px; color: #0c5460;">
-            <strong>Best practice:</strong> Set your MDE before starting tests and avoid changing it mid-experiment. If you do change it, understand that you're changing the sensitivity of detection, not the validity of the data.
-        </div>
+        <h3>Changing it</h3>
+        <p>It applies to every test, including running ones. Their collected data stays valid, but their planned sample, progress and time left are recalculated. Lowering it mid-test can make a nearly finished test need much more data. Best practice: choose it before starting tests and leave it.</p>
     </div>
     <div class="footer" style="padding: 12px 24px; border-top: 1px solid #e3e5e8;">
         <button type="button" class="btn submit" id="mde-help-close">Close</button>
@@ -400,66 +421,67 @@
 <div id="datalayer-help-modal" class="modal" style="display: none; width: 650px;">
     <div class="body" style="padding: 24px; max-height: 60vh; overflow-y: auto;">
         <h2 style="margin-top: 0;">GA4 / Google Tag Manager Integration</h2>
-        <p>When enabled, ABTestCraft pushes events to <code>window.dataLayer</code> which can be used by Google Analytics 4 (GA4) via Google Tag Manager (GTM).</p>
+        <p>When this is on, ABTestCraft pushes events to <code>window.dataLayer</code> (creating it if your tag manager hasn't yet), for Google Analytics 4 through Google Tag Manager, or any other tool that reads the dataLayer.</p>
 
-        <h3 style="margin-top: 20px;">Events Pushed</h3>
-        <table class="data fullwidth" style="margin-bottom: 20px;">
+        <h3 style="margin-top: 20px;">Events</h3>
+        <table class="data fullwidth" style="margin-bottom: 12px;">
             <thead>
                 <tr>
-                    <th>Event Name</th>
-                    <th>When Fired</th>
+                    <th>Event</th>
+                    <th>When</th>
                     <th>Parameters</th>
                 </tr>
             </thead>
             <tbody>
                 <tr>
-                    <td><code>split_test_impression</code></td>
-                    <td>When a visitor sees a test variant</td>
-                    <td>
-                        <code>split_test_name</code><br>
-                        <code>split_test_variant</code>
-                    </td>
+                    <td><code>abtestcraft_impression</code></td>
+                    <td>A visitor in the test sees the tested page</td>
+                    <td><code>abtestcraft_name</code>, <code>abtestcraft_variant</code>, <code>abtestcraft_variant_label</code>, <code>abtestcraft_test_name</code></td>
                 </tr>
                 <tr>
-                    <td><code>split_test_conversion</code></td>
-                    <td>When a conversion is recorded</td>
-                    <td>
-                        <code>split_test_name</code><br>
-                        <code>split_test_variant</code><br>
-                        <code>conversion_type</code>
-                    </td>
+                    <td><code>abtestcraft_conversion</code></td>
+                    <td>A goal is reached</td>
+                    <td>The same, plus <code>conversion_type</code></td>
+                </tr>
+                <tr>
+                    <td><code>experience_impression</code></td>
+                    <td>With every impression: GA4's own event for A/B tests</td>
+                    <td><code>exp_variant_string</code></td>
                 </tr>
             </tbody>
         </table>
+        <table class="data fullwidth" style="margin-bottom: 20px;">
+            <thead>
+                <tr>
+                    <th>Parameter</th>
+                    <th>Example</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td><code>abtestcraft_name</code></td><td>The test's handle: <code>homeHero</code></td></tr>
+                <tr><td><code>abtestcraft_variant</code></td><td>The version's key: <code>control</code>, <code>variant</code>, <code>variant2</code>, <code>variant3</code></td></tr>
+                <tr><td><code>abtestcraft_variant_label</code></td><td>The version's name, as on the results page: <code>Original</code>, <code>Variant</code>, or <code>Variant A</code>, <code>Variant B</code>, <code>Variant C</code> with several. Use this one in reports: <code>variant2</code> is Variant B.</td></tr>
+                <tr><td><code>abtestcraft_test_name</code></td><td>The test's name: <code>Homepage hero</code>. It appears in the page's source, so keep names you wouldn't want visitors to see out of tests.</td></tr>
+                <tr><td><code>conversion_type</code></td><td><code>phone</code>, <code>email</code>, <code>form</code>, <code>download</code>, <code>page</code> or <code>custom</code></td></tr>
+                <tr><td><code>exp_variant_string</code></td><td><code>ABTestCraft-homeHero-VariantB</code></td></tr>
+            </tbody>
+        </table>
 
-        <h3>Setting Up in Google Tag Manager</h3>
+        <h3>Setting up in Google Tag Manager</h3>
         <ol style="margin-bottom: 20px;">
-            <li><strong>Create a Trigger:</strong> Go to Triggers → New → Custom Event → Event name: <code>split_test_conversion</code></li>
-            <li><strong>Create Variables:</strong> Go to Variables → New → Data Layer Variable for each parameter:
-                <ul style="margin-top: 8px;">
-                    <li>Variable Name: <code>split_test_name</code></li>
-                    <li>Variable Name: <code>split_test_variant</code></li>
-                    <li>Variable Name: <code>conversion_type</code></li>
-                </ul>
-            </li>
-            <li><strong>Create a GA4 Event Tag:</strong> Go to Tags → New → GA4 Event
-                <ul style="margin-top: 8px;">
-                    <li>Event Name: <code>split_test_conversion</code></li>
-                    <li>Add event parameters using your Data Layer variables</li>
-                    <li>Trigger: Your custom event trigger</li>
-                </ul>
-            </li>
+            <li><strong>Variables:</strong> Variables → New → Data Layer Variable, one each for <code>abtestcraft_name</code>, <code>abtestcraft_variant_label</code>, <code>conversion_type</code> and <code>exp_variant_string</code>.</li>
+            <li><strong>Triggers:</strong> Triggers → New → Custom Event, one for <code>abtestcraft_conversion</code> and one for <code>experience_impression</code>.</li>
+            <li><strong>Tags:</strong> Tags → New → Google Analytics: GA4 Event, one per trigger, with the same event name and the variables above as event parameters.</li>
         </ol>
 
-        <h3>Using in GA4 Reports</h3>
-        <p style="margin-bottom: 12px;">To analyze your A/B test results in GA4:</p>
+        <h3>Using it in GA4</h3>
         <ol style="margin-bottom: 20px;">
-            <li><strong>Create Custom Dimensions:</strong> In GA4 Admin → Custom definitions → Create custom dimensions for <code>split_test_name</code>, <code>split_test_variant</code>, and <code>conversion_type</code></li>
-            <li><strong>Build Reports:</strong> Use Explore to create funnels or compare conversion rates between control and variant</li>
+            <li><strong>Custom dimensions:</strong> Admin → Custom definitions → create event-scoped dimensions for <code>abtestcraft_name</code>, <code>abtestcraft_variant_label</code> and <code>exp_variant_string</code>.</li>
+            <li><strong>Reports:</strong> in Explore, break conversions down by <code>abtestcraft_variant_label</code>, filtered to one test with <code>abtestcraft_name</code>.</li>
         </ol>
 
         <div style="padding: 12px; background: #e8f4fd; border-radius: 4px; color: #0c5460;">
-            <strong>Tip:</strong> The <code>split_test_name</code> parameter contains your test's handle, making it easy to filter reports by specific tests.
+            <strong>Tip:</strong> GA4 counts sessions and events its own way, and may not see visitors who decline cookies, so its numbers won't match ABTestCraft's exactly. Use ABTestCraft's results to decide a test, and GA4 to see what else each version's visitors did.
         </div>
     </div>
     <div class="footer" style="padding: 12px 24px; border-top: 1px solid #e3e5e8;">

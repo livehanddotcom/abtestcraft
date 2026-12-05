@@ -251,6 +251,7 @@ class TestsService extends Component
         $previous = $record->getIsNewRecord() ? null : $this->createModelFromRecord($record);
         $previousDraftIds = $previous?->getVariantDraftIds() ?? [];
         $previouslyHeld = $previous?->getHeldDraftIds() ?? [];
+        $previousLabels = $previous?->getVariantDraftLabels() ?? [];
         $previousPages = $previous ? self::variantPages($previous) : [];
 
         // "Change this page": a variant's draft is created when someone chooses to (a new test or
@@ -324,7 +325,29 @@ class TestsService extends Component
         $record->winnerVariant = $test->winnerVariant;
         $isNew = $record->getIsNewRecord();
 
-        if (!$record->save()) {
+        // The test and its variants are saved together, or not at all
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        try {
+            $saved = $record->save();
+            if ($saved) {
+                $test->id = (int) $record->id;
+                ABTestCraft::getInstance()->variants->saveForTest($test);
+            }
+        } catch (\Throwable $e) {
+            Craft::error("Couldn't save test '{$test->handle}': " . $e->getMessage(), __METHOD__);
+            $test->addError(
+                'variantEntryId',
+                'Couldn’t save the test’s variants. Check that each variant’s entry still exists.'
+            );
+            $saved = false;
+        }
+
+        if (!$saved) {
+            $transaction->rollBack();
+            ABTestCraft::getInstance()->variants->forget($test->id);
+            if ($isNew) {
+                $test->id = null;
+            }
             $test->addErrors($record->getErrors());
             // Don't leave drafts behind for a test that wasn't saved
             $createdIds = array_map(fn(Entry $draft) => (int) $draft->draftId, $createdDrafts);
@@ -339,10 +362,13 @@ class TestsService extends Component
             $test->variantDraftId = $test->getVariants()[0]->draftId;
             return false;
         }
-
-        $test->id = (int) $record->id;
-        ABTestCraft::getInstance()->variants->saveForTest($test);
-        ABTestCraft::getInstance()->variantDrafts->syncAfterSave($test, $previousDraftIds, $previouslyHeld);
+        $transaction->commit();
+        ABTestCraft::getInstance()->variantDrafts->syncAfterSave(
+            $test,
+            $previousDraftIds,
+            $previouslyHeld,
+            $previousLabels
+        );
         $test->dateCreated = self::dbDate($record->dateCreated);
         $test->dateUpdated = self::dbDate($record->dateUpdated);
         $test->uid = $record->uid;
@@ -443,12 +469,16 @@ class TestsService extends Component
 
     private function overlapMessage(Test $overlapping): string
     {
+        // The overlap can be this page, or a page above or below it (child pages follow their parent's test)
         if ($overlapping->isServingWinner()) {
-            return "This page is showing the winner of the test \"{$overlapping->name}\" to everyone. "
+            $who = $overlapping->isServingWinnerToGroup()
+                ? lcfirst((string) $overlapping->getTargetingDescription())
+                : 'everyone';
+            return "This page or a page above it is showing the winner of the test \"{$overlapping->name}\" to {$who}. "
                 . 'Stop showing that winner first.';
         }
 
-        return "This page is already part of the running test \"{$overlapping->name}\". "
+        return "This page or a page above or below it is already part of the running test \"{$overlapping->name}\". "
             . 'Pause or complete that test first: a page can only be in one running test at a time.';
     }
 
@@ -548,6 +578,7 @@ class TestsService extends Component
 
         $previousDraftIds = $test->getVariantDraftIds();
         $previouslyHeld = $test->getHeldDraftIds();
+        $previousLabels = $test->getVariantDraftLabels();
         $record->dateDeleted = null;
 
         // A test that was running comes back paused, so restoring never
@@ -571,7 +602,12 @@ class TestsService extends Component
         $test->serveWinner = false;
 
         // A winner that was shown comes back not shown: its variant draft is let go
-        ABTestCraft::getInstance()->variantDrafts->syncAfterSave($test, $previousDraftIds, $previouslyHeld);
+        ABTestCraft::getInstance()->variantDrafts->syncAfterSave(
+            $test,
+            $previousDraftIds,
+            $previouslyHeld,
+            $previousLabels
+        );
 
         Craft::info("Test '{$test->handle}' (ID: {$test->id}) restored from trash", 'abtestcraft');
 
@@ -597,12 +633,15 @@ class TestsService extends Component
             return false;
         }
 
-        // Its variant draft stays, as a regular draft
-        if ($record->variantDraftId) {
+        // Its variant drafts stay, as regular drafts
+        $draftIds = array_unique(array_filter([(int) $record->variantDraftId, ...$test->getVariantDraftIds()]));
+        foreach ($draftIds as $draftId) {
+            $variant = $test->getVariantByDraftId($draftId);
             ABTestCraft::getInstance()->variantDrafts->release(
-                (int) $record->variantDraftId,
+                $draftId,
                 (string) $record->name,
-                (int) $record->id
+                (int) $record->id,
+                $variant && $test->isMultiVariant() ? $test->getVersionLabel($variant->key) : null
             );
         }
 
@@ -633,8 +672,27 @@ class TestsService extends Component
             return 'At least one conversion goal must be enabled before starting the test.';
         }
 
-        if ($test->isDraftVariant() && !$test->getVariantEntry()) {
-            return 'This test has no variant draft. Choose or create one on the test\'s settings page.';
+        // A guardrail that switched off every variant (and paused the test): starting again tries them all again
+        $variants = $test->getVariants();
+        $switchedOff = array_filter($variants, fn($variant) => $variant->isDisabled());
+        if ($variants !== [] && count($switchedOff) === count($variants)) {
+            foreach ($variants as $variant) {
+                $variant->disabledAt = null;
+                $variant->disabledReason = null;
+            }
+            $test->setVariants($variants);
+        }
+
+        foreach ($test->getActiveVersionKeys() as $key) {
+            if ($key === Test::VARIANT_CONTROL || $test->getVariantEntry($key)) {
+                continue;
+            }
+            $who = $test->isMultiVariant() ? $test->getVersionLabel($key) . '\'s' : 'This test\'s variant';
+            return $test->isDraftVariant()
+                ? ($test->isMultiVariant()
+                    ? "{$who} draft is missing. Choose or create one on the test's settings page."
+                    : 'This test has no variant draft. Choose or create one on the test\'s settings page.')
+                : "{$who} entry is missing. Choose one on the test's settings page.";
         }
 
         if ($overlapping = $this->getOverlappingRunningTest($test)) {
@@ -743,6 +801,10 @@ class TestsService extends Component
 
         ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_COMPLETED, array_filter([
             'winner' => $winner,
+            // With several variants, which one ("Variant B")
+            'label' => $winner !== null && Variant::isVariantKey($winner) && $test->isMultiVariant()
+                ? $test->getVersionLabel($winner)
+                : null,
             'served' => $test->serveWinner,
             'toGroup' => $test->serveWinnerToGroup ? $test->getTargetingDescription() : null,
             'message' => $test->guardrailTriggeredAt !== null && $winner === Test::VARIANT_CONTROL
@@ -786,10 +848,11 @@ class TestsService extends Component
             if (!$test->isCompleted() || !Variant::isVariantKey($test->winnerVariant)) {
                 return 'Only a completed test whose variant won can show the variant to everyone.';
             }
-            if ($test->isDraftVariant() && !$test->getVariantEntry()) {
+            $winner = (string) $test->winnerVariant;
+            if ($test->isDraftVariant() && !$test->getVariantEntry($winner)) {
                 return 'The variant draft no longer exists (it may have been published), so there\'s nothing to show.';
             }
-            if ($other = $test->getOtherTestHoldingDraft()) {
+            if ($other = $test->getOtherTestHoldingDraft($winner)) {
                 return "The test \"{$other->name}\" uses this variant draft now.";
             }
             if ($overlapping = $this->getOverlappingRunningTest($test)) {
@@ -812,6 +875,9 @@ class TestsService extends Component
 
         ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_WINNER_SHOWN, array_filter([
             'serve' => $serve,
+            'label' => $test->isMultiVariant() && Variant::isVariantKey((string) $test->winnerVariant)
+                ? $test->getVersionLabel((string) $test->winnerVariant)
+                : null,
             'toGroup' => $toGroup ? $test->getTargetingDescription() : null,
         ], fn($value) => $value !== null));
 

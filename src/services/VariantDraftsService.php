@@ -313,15 +313,20 @@ class VariantDraftsService extends Component
     /**
      * @param int[] $previousDraftIds The variant drafts the test had before the save
      * @param int[] $previouslyHeld The ones it held then (see Test::getHeldDraftIds())
+     * @param array<int, string|null> $previousLabels Their variant names then (see Test::getVariantDraftLabels())
      */
-    public function syncAfterSave(Test $test, array $previousDraftIds = [], array $previouslyHeld = []): void
-    {
+    public function syncAfterSave(
+        Test $test,
+        array $previousDraftIds = [],
+        array $previouslyHeld = [],
+        array $previousLabels = [],
+    ): void {
         $this->forgetDraftTests();
         $current = $test->getVariantDraftIds();
 
         foreach ($previousDraftIds as $draftId) {
             if (!in_array($draftId, $current, true)) {
-                $this->release($draftId, $test->name, $test->id);
+                $this->release($draftId, $test->name, $test->id, $previousLabels[$draftId] ?? null);
             }
         }
 
@@ -515,10 +520,12 @@ class VariantDraftsService extends Component
         ABTestCraft::getInstance()->variants->forget((int) $test->id);
         $this->forgetDraftTests();
 
-        ABTestCraft::getInstance()->activity->record($test, $activityType, [
+        ABTestCraft::getInstance()->activity->record($test, $activityType, array_filter([
             'entryId' => $test->controlEntryId,
             'title' => $title,
-        ]);
+            // With several variants, which one ("Variant B")
+            'label' => $test->isMultiVariant() ? $test->getVersionLabel($key) : null,
+        ], fn($value) => $value !== null));
 
         if ($wasServing || $activityType === Activity::TYPE_VARIANT_PUBLISHED) {
             ABTestCraft::getInstance()->pageCache->clearTestPages($test);
@@ -710,6 +717,13 @@ class VariantDraftsService extends Component
 
         $test = $this->getActiveTestForPage((int) $entry->getCanonicalId(), (int) $entry->siteId);
         if (!$test) {
+            // Another entry used as a variant ("Use a different entry"), while visitors can see it
+            if (!$entry->getIsDraft() || $entry->isProvisionalDraft) {
+                $found = $this->getActiveTestForVariantEntry((int) $entry->getCanonicalId(), (int) $entry->siteId);
+                if ($found !== null) {
+                    return ['kind' => 'variantEntry', 'test' => $found[0], 'variantLabel' => $found[1]];
+                }
+            }
             return null;
         }
 
@@ -735,6 +749,38 @@ class VariantDraftsService extends Component
             ->scalar();
 
         return $id ? ABTestCraft::getInstance()->tests->getTestById((int) $id) : null;
+    }
+
+    /**
+     * A running or paused test (or an ended one showing it to everyone) that
+     * uses this entry as one of its variants, and that variant's name
+     *
+     * @return array{0: Test, 1: string}|null
+     */
+    public function getActiveTestForVariantEntry(int $entryId, int $siteId): ?array
+    {
+        $ids = array_unique(array_merge(
+            ABTestCraft::getInstance()->variants->getTestIdsByEntryId($entryId),
+            array_map('intval', TestRecord::find()->select(['id'])->where(['variantEntryId' => $entryId])->column())
+        ));
+        foreach ($ids as $id) {
+            $test = ABTestCraft::getInstance()->tests->getTestById((int) $id);
+            if (!$test || $test->isDraftVariant() || (int) $test->siteId !== $siteId) {
+                continue;
+            }
+            foreach ($test->getVariants() as $variant) {
+                if ((int) $variant->entryId !== $entryId) {
+                    continue;
+                }
+                $visible = in_array($test->status, [Test::STATUS_RUNNING, Test::STATUS_PAUSED], true)
+                    || ($test->isServingWinner() && $test->winnerVariant === $variant->key);
+                if ($visible) {
+                    return [$test, $test->getVersionLabel($variant->key)];
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

@@ -10,7 +10,7 @@
         <h3 id="abtc-share-title">Share with clients</h3>
         <p class="light" style="margin: 0; font-size: 13px; max-width: 72ch;">
             Links for people without a control panel account. A <strong>preview link</strong> opens the original page,
-            where they can switch between the original and the variant. A <strong>results link</strong> opens a read-only copy of this page
+            where they can switch between the original and {{ test.isMultiVariant() ? 'each variant' : 'the variant' }}. A <strong>results link</strong> opens a read-only copy of this page
             (including the hypothesis and learnings) that they can save as a PDF. Nothing they do is counted in the results.
         </p>
 
@@ -25,7 +25,7 @@
                 id: 'share-type',
                 name: 'type',
                 options: [
-                    { label: 'Preview the original and variant'|t('abtestcraft'), value: 'preview' },
+                    { label: (test.isMultiVariant() ? 'Preview the original and variants' : 'Preview the original and variant')|t('abtestcraft'), value: 'preview' },
                     { label: 'Results page'|t('abtestcraft'), value: 'report' },
                 ],
             }) }}

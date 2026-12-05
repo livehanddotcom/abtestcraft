@@ -7,7 +7,9 @@
 ] %}
 
 {% block actionButton %}
-    <a href="{{ url('abtestcraft/tests/' ~ test.id) }}" class="btn">Edit test</a>
+    {% if currentUser.can('abtestcraft:manageTests') %}
+        <a href="{{ url('abtestcraft/tests/' ~ test.id) }}" class="btn">Edit test</a>
+    {% endif %}
 {% endblock %}
 
 {% block content %}

@@ -122,7 +122,7 @@ class TestsController extends Controller
         }
 
         $this->stdout("Statistical Significance:\n", Console::BOLD);
-        $confidence = number_format($stats['confidence'] * 100, 1);
+        $confidence = number_format(min($stats['confidence'] * 100, 99.9), 1);
         $significanceColor = $stats['isSignificant'] ? Console::FG_GREEN : Console::FG_YELLOW;
         $provisional = $stats['verdictReady'] ? '' : ' (provisional)';
         $this->stdout("  Confidence: {$confidence}%{$provisional}\n", $significanceColor);
@@ -189,11 +189,11 @@ class TestsController extends Controller
         $rates = $stats['conversionRates'];
         $labels = $stats['versionLabels'];
         $this->stdout('  Visitors: ' . implode(' / ', array_map(
-            fn($v) => "{$visitors[$v]} (" . strtolower($labels[$v]) . ')',
+            fn($v) => "{$visitors[$v]} (" . lcfirst($labels[$v]) . ')',
             $stats['versions']
         )) . "\n");
         $this->stdout('  Conversion rate: ' . implode(' / ', array_map(
-            fn($v) => "{$rates[$v]}% (" . strtolower($labels[$v]) . ')',
+            fn($v) => "{$rates[$v]}% (" . lcfirst($labels[$v]) . ')',
             $stats['versions']
         )) . "\n");
 

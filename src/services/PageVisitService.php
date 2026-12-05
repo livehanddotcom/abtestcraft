@@ -174,7 +174,8 @@ var d=new FormData();d.append('url',location.href);
 fetch({$endpointJson},{method:'POST',body:d,credentials:'same-origin',keepalive:true})
 .then(function(r){return r.json();})
 .then(function(j){if(!j){return;}
-if(j.events&&window.dataLayer){j.events.forEach(function(e){window.dataLayer.push(e);});}
+if(j.events&&j.events.length){window.dataLayer=window.dataLayer||[];
+j.events.forEach(function(e){window.dataLayer.push(e);});}
 var c=window.ABTestCraftConfig,t=(j.tests||[]).filter(function(x){return !c||x.testHandle!==c.testHandle;});
 if(!t.length){return;}
 A._pending=(A._pending||[]).concat(t);

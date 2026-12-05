@@ -1,0 +1,33 @@
+name: Report a problem
+description: Something in ABTestCraft isn't working as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. Issues here are public, so leave out anything private (or email info@abtestcraft.com instead).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it ourselves?
+      description: The steps that lead to the problem, if you know them.
+      placeholder: |
+        1. Create a test with two variants as drafts of the page
+        2. Start it and visit the page in a private window
+        3. ...
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        In the control panel, open the test's results page (or ABTestCraft's settings) and click **Get help**, keep **Hide test names, site names, addresses and URLs** ticked, then **Copy diagnostics** and paste here.
+      render: markdown
+    validations:
+      required: true

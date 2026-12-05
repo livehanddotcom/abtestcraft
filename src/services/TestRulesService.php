@@ -137,7 +137,7 @@ class TestRulesService extends Component
 
             ABTestCraft::getInstance()->notifications->sendWinnerApplied($test, $stats);
 
-            return "'{$test->name}' ended automatically: " . ucfirst($stats['winner']) . ' won'
+            return "'{$test->name}' ended automatically: " . $test->getVersionLabel((string) $stats['winner']) . ' won'
                 . ($test->isServingWinner() ? ', variant shown to everyone.' : '.');
         } finally {
             $mutex->release($lock);
@@ -203,7 +203,8 @@ class TestRulesService extends Component
 
             if ($activity->by(Activity::BY_SCHEDULE, fn() => $tests->completeTest($test, $winner, $serve))) {
                 $notifications->sendScheduledEnd($test, $stats);
-                $log[] = "'{$test->name}' ended on schedule" . ($winner ? ': ' . ucfirst($winner) . ' won.' : '.');
+                $log[] = "'{$test->name}' ended on schedule"
+                    . ($winner ? ': ' . $test->getVersionLabel((string) $winner) . ' won.' : '.');
             }
         }
 
@@ -233,10 +234,21 @@ class TestRulesService extends Component
         }
 
         $test->setVariants($test->getVariants());
-        ABTestCraft::getInstance()->activity->by(
+        $saved = ABTestCraft::getInstance()->activity->by(
             Activity::BY_GUARDRAIL,
             fn() => ABTestCraft::getInstance()->tests->saveTest($test),
         );
+        if (!$saved) {
+            // Nothing changed: no history, emails or cache clearing (it's tried again next check)
+            Craft::error(
+                "The safety guardrail couldn't switch off variants in test '{$test->handle}': "
+                    . json_encode($test->getErrors()),
+                __METHOD__
+            );
+            return "'{$test->name}': the guardrail triggered but couldn't switch off " . implode(' and ', $names) . '.';
+        }
+        // When no variant is left, the test pauses or ends next and that email covers every variant
+        $carriesOn = $test->getActiveVersionKeys() !== [Test::VARIANT_CONTROL];
         foreach ($stats['guardrail']['triggered'] as $key) {
             $variant = $test->getVariant($key);
             if ($variant && $variant->isDisabled()) {
@@ -247,7 +259,9 @@ class TestRulesService extends Component
                         'message' => $variant->disabledReason,
                     ]),
                 );
-                ABTestCraft::getInstance()->notifications->sendVariantSwitchedOff($test, $key);
+                if ($carriesOn) {
+                    ABTestCraft::getInstance()->notifications->sendVariantSwitchedOff($test, $key);
+                }
             }
         }
         // Its pages change for that variant's visitors

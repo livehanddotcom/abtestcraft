@@ -1,0 +1,73 @@
+{#
+ # "Get help": where to ask, and diagnostics to paste into a support request.
+ # Variables: test (optional: the test the help is about)
+ #}
+{% set test = test ?? null %}
+{% set fullText = craft.abtestcraft.getDiagnostics(test, false) %}
+{% set hiddenText = craft.abtestcraft.getDiagnostics(test, true) %}
+{% set issueUrl = 'https://github.com/livehanddotcom/abtestcraft/issues/new?template=bug_report.yml' %}
+
+{# Parts are found relative to each other, not by ID: Craft prefixes IDs on plugin settings pages #}
+<button type="button" class="btn small" onclick="this.nextElementSibling.showModal()">Get help</button>
+<dialog id="abtc-help" class="abtc-help" aria-labelledby="abtc-help-title">
+    <h2 id="abtc-help-title" tabindex="-1" autofocus>Get help</h2>
+    <p>For how things work, see the <a href="https://abtestcraft.com/docs" target="_blank" rel="noopener">documentation</a>. To ask a question or report a problem:</p>
+    <ul>
+        <li><strong>GitHub</strong> (public): <a href="{{ issueUrl }}" target="_blank" rel="noopener">open an issue</a></li>
+        <li><strong>Email</strong> (private): <span class="abtc-help-address">info@abtestcraft.com</span></li>
+    </ul>
+    <p>With a problem, paste the diagnostics below into your issue or email. They describe your setup{{ test ? ' and this test' }}, its recent history and the plugin's recent errors, so we can set up the same test and see the problem ourselves. They never include visitor data, email addresses, license keys or passwords.</p>
+
+    <label class="abtc-help-hide">
+        <input type="checkbox" class="abtc-help-hide-input" checked>
+        Hide test names, site names, addresses and URLs (keep this on for GitHub, which anyone can read)
+    </label>
+    <label for="abtc-help-text" class="visually-hidden">Diagnostics</label>
+    <textarea id="abtc-help-text" class="text fullwidth abtc-help-text" rows="14" readonly
+              data-full="{{ fullText|e('html_attr') }}" data-hidden="{{ hiddenText|e('html_attr') }}">{{ hiddenText }}</textarea>
+
+    <div class="abtc-help-buttons">
+        <span class="abtc-help-copied" role="status"></span>
+        <button type="button" class="btn abtc-help-copy">Copy diagnostics</button>
+        <button type="button" class="btn submit" onclick="this.closest('dialog').close()">Close</button>
+    </div>
+</dialog>
+<script>
+(function () {
+    var dialog = document.currentScript.previousElementSibling;
+    var text = dialog.querySelector('.abtc-help-text');
+    var hide = dialog.querySelector('.abtc-help-hide-input');
+    var status = dialog.querySelector('.abtc-help-copied');
+    hide.addEventListener('change', function () {
+        text.value = text.getAttribute(hide.checked ? 'data-hidden' : 'data-full');
+        status.textContent = '';
+    });
+    dialog.querySelector('.abtc-help-copy').addEventListener('click', function () {
+        var done = function () { status.textContent = 'Copied. Paste it into your issue or email.'; };
+        var fallback = function () {
+            text.focus();
+            text.select();
+            try { document.execCommand('copy'); done(); } catch (e) { status.textContent = 'Select the text and copy it (Ctrl or ⌘ + C).'; }
+        };
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(text.value).then(done, fallback);
+        } else {
+            fallback();
+        }
+    });
+})();
+</script>
+<style>
+    .abtc-help { border: 0; border-radius: 10px; padding: 24px 28px; max-width: 720px; width: calc(100% - 32px); max-height: 88vh; overflow-y: auto; box-shadow: 0 20px 50px rgba(15, 23, 42, .25); color: #1f2937; line-height: 1.5; }
+    .abtc-help::backdrop { background: rgba(15, 23, 42, .35); }
+    .abtc-help h2 { margin: 0 0 10px; font-size: 18px; }
+    .abtc-help h2:focus, .abtc-help h2:focus-visible { outline: none; box-shadow: none; }
+    .abtc-help p { margin: 0 0 10px; font-size: 14px; }
+    .abtc-help ul { margin: 0 0 12px; padding-left: 18px; list-style: disc; font-size: 14px; }
+    .abtc-help a { text-decoration: underline; }
+    .abtc-help-address { user-select: all; font-family: var(--code-font, monospace); }
+    .abtc-help-hide { display: flex; gap: 8px; align-items: flex-start; margin: 4px 0 8px; font-size: 13px; }
+    .abtc-help textarea { font-family: var(--code-font, monospace); font-size: 12px; line-height: 1.45; white-space: pre; }
+    .abtc-help-buttons { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 12px; }
+    .abtc-help-copied { margin-right: auto; font-size: 13px; color: #166534; }
+</style>

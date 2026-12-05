@@ -38,10 +38,12 @@ class AssignmentServiceTest extends Unit
 
     /**
      * Over many random rolls, each version gets close to its share
-     * (chi-squared goodness of fit, far beyond chance at p < 0.001)
+     * (chi-squared goodness of fit, far beyond chance at p < 0.001). Seeded,
+     * so it can't fail by chance (about 1 run in 250 would, unseeded)
      */
     public function testSplitsAreFollowed(): void
     {
+        mt_srand(20261205);
         foreach ([
             ['control' => 50, 'variant' => 50],
             ['control' => 30, 'variant' => 70],
@@ -51,7 +53,7 @@ class AssignmentServiceTest extends Unit
             $counts = array_fill_keys(array_keys($shares), 0);
             $trials = 20000;
             for ($i = 0; $i < $trials; $i++) {
-                $counts[AssignmentService::pickWeighted($shares, random_int(1, array_sum($shares)))]++;
+                $counts[AssignmentService::pickWeighted($shares, mt_rand(1, array_sum($shares)))]++;
             }
 
             $chiSquared = 0.0;

@@ -180,7 +180,7 @@ class ActivityService extends Component
             'name' => ['label' => 'Name', 'value' => $test->name],
             'hypothesis' => ['label' => 'Hypothesis', 'value' => (string) $test->hypothesis],
             'variantDescription' => [
-                'label' => 'What the variant changes',
+                'label' => $test->isMultiVariant() ? 'What the variants change' : 'What the variant changes',
                 'value' => (string) $test->variantDescription,
             ],
             'controlEntryId' => [
@@ -201,7 +201,7 @@ class ActivityService extends Component
             'trafficSplit' => [
                 'label' => 'Traffic split',
                 'value' => implode(', ', array_map(
-                    fn(string $key, int $share) => $share . '% ' . strtolower($test->getVersionLabel($key)),
+                    fn(string $key, int $share) => $share . '% ' . lcfirst($test->getVersionLabel($key)),
                     array_keys($test->getTrafficShares()),
                     $test->getTrafficShares()
                 )),

@@ -1,0 +1,62 @@
+{#
+ # "How to read these results": a dialog under the results' version rows, on
+ # the results page and a client's results link. Uses this test's numbers.
+ # Variables from _body.twig: test, stats, versions, labels, isMulti, goalName, thresholdPct, isReport
+ #}
+{% set est = craft.abtestcraft.getEstimatorSettings() %}
+{% set mdePct = (est.mde * 100)|round(1) %}
+{% set baseRate = stats.conversionRates.control ?? 0 %}
+{% set falseOneIn = (1 / (1 - stats.threshold))|round %}
+{% set compared = (stats.activeVersions ?? versions)|length - 1 %}
+
+<button type="button" class="abtc-explain-btn" onclick="document.getElementById('abtc-explain').showModal()">How to read these results</button>
+<dialog id="abtc-explain" class="abtc-explain" aria-labelledby="abtc-explain-title">
+    {# Focus starts at the top (Safari otherwise focuses Close and opens scrolled to the bottom) #}
+    <h2 id="abtc-explain-title" tabindex="-1" autofocus>How to read these results</h2>
+
+    <h3>Conversion rate</h3>
+    <p>The share of each version's visitors who completed {{ goalName }}. Each visitor counts once, however many times they convert, and keeps the same version on every visit.</p>
+
+    <h3>The line on each bar</h3>
+    <p>The 95% range: where that version's true rate probably lies, given the visitors so far. It narrows as more visitors arrive. When two versions' ranges overlap a lot, the difference between them may still be chance.</p>
+
+    <h3>Confidence</h3>
+    <p>How unlikely it is that a difference this big is just luck. A winner needs {{ thresholdPct }}%: if the versions were really the same, about 1 test in {{ falseOneIn }} would still show a winner. Until the test reaches its planned sample and minimum days it says "provisional": checked every day, an early lucky streak can pass {{ thresholdPct }}% for a while and then fade.</p>
+
+    <h3>Why it needs so many visitors</h3>
+    <p>
+        A small difference between small rates is hard to tell from noise: 10 conversions against 12 means nothing, while 1,000 against 1,200 is clear.
+        {% if stats.sampleSizeNeeded ?? false %}
+            This test plans for {{ stats.sampleSizeNeeded|number }} visitors per version: enough to reliably catch a change of {{ mdePct }}% or more{% if baseRate > 0 %} from the original's {{ baseRate }}%{% endif %}.
+        {% endif %}
+        Catching half that change would take about four times the visitors, and a page that converts less needs more.
+        {% if not isReport and currentUser and currentUser.admin %}The {{ mdePct }}% (the smallest change worth detecting) and the {{ thresholdPct }}% are in the <a href="{{ url('settings/plugins/abtestcraft') }}">plugin settings</a>.{% endif %}
+    </p>
+
+    <h3>Why it doesn't stop early</h3>
+    <p>Early leads often shrink or disappear as more visitors arrive. Running to the planned sample, and for at least {{ stats.minimumDays }} day{{ stats.minimumDays != 1 ? 's' }}{{ stats.minimumDays >= 7 ? ' so every day of the week is included' }}, keeps false winners rare. The only early stop is the safety guardrail, and only for big drops.</p>
+
+    {% if isMulti %}
+        <h3>With several variants</h3>
+        <p>Each variant is compared with the original. Making {{ compared }} comparison{{ compared != 1 ? 's' }} gives luck {{ compared }} chance{{ compared != 1 ? 's' }} to produce a winner, so each one has to clear a higher bar (a correction called Holm–Bonferroni). That keeps the chance of any false winner near 1 in {{ falseOneIn }}, and it's why each version needs more visitors than in a test with one variant. The winner is the best variant that clearly beats the original; when another variant also beats it by a similar margin, the results say so.</p>
+    {% endif %}
+
+    <h3>Breakdown by group</h3>
+    <p>Groups (phones, new visitors, a campaign) have fewer visitors each, so they need their own planned sample before they say anything. Use them to spot where a change works best, and decide on the whole test's result.</p>
+
+    <div class="abtc-explain-buttons">
+        <button type="button" class="btn submit" onclick="this.closest('dialog').close()">Close</button>
+    </div>
+</dialog>
+<style>
+    .abtc-explain-btn { margin-top: 8px; padding: 0; border: 0; background: none; color: var(--link-color, #2563eb); font-size: 12px; text-decoration: underline; cursor: pointer; }
+    .abtc-explain { border: 0; border-radius: 10px; padding: 24px 28px; max-width: 620px; width: calc(100% - 32px); max-height: 85vh; overflow-y: auto; box-shadow: 0 20px 50px rgba(15, 23, 42, .25); color: #1f2937; line-height: 1.5; }
+    .abtc-explain::backdrop { background: rgba(15, 23, 42, .35); }
+    .abtc-explain h2 { margin: 0 0 12px; font-size: 18px; }
+    .abtc-explain h2:focus, .abtc-explain h2:focus-visible { outline: none; box-shadow: none; }
+    .abtc-explain h3 { margin: 16px 0 4px; font-size: 14px; }
+    .abtc-explain p { margin: 0; font-size: 14px; }
+    .abtc-explain a { text-decoration: underline; }
+    .abtc-explain-buttons { display: flex; justify-content: flex-end; margin-top: 18px; }
+    @media print { .abtc-explain-btn, .abtc-explain { display: none !important; } }
+</style>

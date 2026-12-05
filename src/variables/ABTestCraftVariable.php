@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\variables;
 
 use craft\elements\Entry;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\Statistics;
 
 /**
  * ABTestCraft Twig variable class
@@ -105,6 +106,82 @@ class ABTestCraftVariable
     public function getActiveVariantLabel(): ?string
     {
         return ABTestCraft::getInstance()->routing->getActiveVariantLabel();
+    }
+
+    /**
+     * What the new-test form's "How long will this take?" estimate needs: the
+     * settings, and the z-values for 1-3 variants at the confidence the
+     * results use (corrected for the number of comparisons), so the form's
+     * figures match the planned sample the results page will show
+     *
+     * @return array{mde: float, confidence: float, minimumDays: int, zBeta: float, zAlpha: array<int, float>}
+     */
+    public function getEstimatorSettings(): array
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $zAlpha = [];
+        foreach ([1, 2, 3] as $variants) {
+            $confidence = 1 - (1 - $settings->significanceThreshold) / $variants;
+            $zAlpha[$variants] = Statistics::normalQuantile(1 - (1 - $confidence) / 2);
+        }
+
+        return [
+            'mde' => $settings->minimumDetectableEffect,
+            'confidence' => $settings->significanceThreshold,
+            'minimumDays' => $settings->minimumTestDays,
+            'zBeta' => Statistics::normalQuantile(0.80),
+            'zAlpha' => $zAlpha,
+        ];
+    }
+
+    /**
+     * Worked examples for the settings page: for each "smallest change worth
+     * detecting", the visitors each version needs and the time it takes, with
+     * one and three variants, for a page with this conversion rate and daily
+     * traffic (at the current confidence and minimum days)
+     *
+     * @return array<int, array{
+     *     mde: float,
+     *     perVersion: array<int, int>,
+     *     days: array<int, int>,
+     *     time: array<int, string>,
+     * }>
+     */
+    public function getSampleSizeExamples(float $conversionRate = 0.05, int $dailyVisitors = 1000): array
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $rows = [];
+        foreach ([0.05, 0.10, 0.15, 0.20, 0.25] as $mde) {
+            $row = ['mde' => $mde, 'perVersion' => [], 'days' => [], 'time' => []];
+            foreach ([1, 3] as $variants) {
+                $confidence = 1 - (1 - $settings->significanceThreshold) / $variants;
+                $need = Statistics::sampleSizePerGroup($conversionRate, $mde, $confidence);
+                $row['perVersion'][$variants] = $need;
+                $days = max($settings->minimumTestDays, (int) ceil($need * ($variants + 1) / $dailyVisitors));
+                $row['days'][$variants] = $days;
+                $row['time'][$variants] = match (true) {
+                    $days > 365 => 'over a year',
+                    $days >= 14 => (int) ceil($days / 7) . ' weeks',
+                    default => $days . ($days === 1 ? ' day' : ' days'),
+                };
+            }
+            $rows[] = $row;
+        }
+
+        return $rows;
+    }
+
+    /**
+     * "Copy diagnostics" text for a support request (control panel only)
+     */
+    public function getDiagnostics(?\livehand\abtestcraft\models\Test $test = null, bool $hideNames = false): string
+    {
+        $user = \Craft::$app->getUser()->getIdentity();
+        if (!$user || !($user->can('abtestcraft:viewResults') || $user->can('abtestcraft:manageTests'))) {
+            return '';
+        }
+
+        return ABTestCraft::getInstance()->diagnostics->build($test, $hideNames);
     }
 
     /**

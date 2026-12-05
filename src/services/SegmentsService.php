@@ -203,11 +203,11 @@ class SegmentsService extends Component
     }
 
     /**
-     * The breakdown shown on the results page: for each group, both versions'
+     * The breakdown shown on the results page: for each group, every version's
      * visitors and conversion rates on the primary goal, and what it means.
      *
-     * A row says "Too few visitors to tell" until both versions in that group
-     * reach the planned sample size for the group's own rate (the same
+     * A row says "Too few visitors to tell" until every version in that group
+     * reaches the planned sample size for the group's own rate (the same
      * calculation the whole test uses). Rows with enough visitors are
      * compared, and a difference only counts when it holds after correcting
      * for the number of rows compared (Holm–Bonferroni), so with many groups

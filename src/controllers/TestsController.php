@@ -331,12 +331,9 @@ class TestsController extends Controller
             if ($draftProblem !== null) {
                 $test->addError('variantDraftId', $draftProblem);
             }
-            $errors = $test->getErrors();
-            $errorMessages = [];
-            foreach ($errors as $attribute => $messages) {
-                $errorMessages[] = $attribute . ': ' . implode(', ', $messages);
-            }
-            Craft::$app->getSession()->setError('Could not save test. ' . implode(' | ', $errorMessages));
+            // The messages themselves (each field shows its own under it), without field names
+            $errorMessages = array_values(array_unique(array_merge(...array_values($test->getErrors()))));
+            Craft::$app->getSession()->setError('Could not save test. ' . implode(' ', $errorMessages));
 
             // Get entry objects for re-displaying the form
             $controlEntry = $test->controlEntryId
@@ -404,6 +401,13 @@ class TestsController extends Controller
             $variant = $test->getVariant($key) ?? new Variant(['key' => $key]);
             if ($test->isDraftVariant()) {
                 $variant->entryId = null;
+                // A draft of another page (the original page was changed): this variant gets a new one
+                if ($variant->draftId) {
+                    $draft = $test->getVariantEntry($key);
+                    if (!$draft || (int) $draft->getCanonicalId() !== (int) $test->controlEntryId) {
+                        $variant->draftId = null;
+                    }
+                }
                 $variant->createDraft = !$variant->draftId && !$test->isCompleted();
             } else {
                 $variant->draftId = null;
@@ -933,10 +937,17 @@ class TestsController extends Controller
             throw new BadRequestHttpException('Invalid winner.');
         }
 
-        // "Variant wins, publish it": end the test, then apply that variant's draft to the page
+        // "Variant wins, publish it": end the test, then apply that variant's draft to the page. The one-variant
+        // menu doesn't send a winner with it; the dialog must name a variant
         $publish = $publish && $test->isDraftVariant();
+        if ($publish && $winner === null && !$test->isMultiVariant()) {
+            $winner = $test->getVariantKeys()[0] ?? Variant::KEY_FIRST;
+        }
+        if ($publish && !Variant::isVariantKey($winner)) {
+            Craft::$app->getSession()->setError('Choose the winning variant to publish.');
+            return $this->redirectToPostedUrl($test);
+        }
         if ($publish) {
-            $winner = Variant::isVariantKey($winner) ? $winner : ($test->getVariantKeys()[0] ?? Variant::KEY_FIRST);
             // Check first, so a draft that can't be published doesn't end the test either
             $problem = ABTestCraft::getInstance()->variantDrafts->publishProblem($test, static::currentUser(), $winner);
             if ($problem !== null) {
@@ -963,7 +974,8 @@ class TestsController extends Controller
         }
 
         Craft::$app->getSession()->setNotice(match (true) {
-            $test->isServingWinnerToGroup() => 'Test completed. The variant is now shown to '
+            $test->isServingWinnerToGroup() => 'Test completed. '
+                . self::variantName($test, (string) $test->winnerVariant) . ' is now shown to '
                 . lcfirst((string) $test->getTargetingDescription()) . '.',
             $test->isServingWinner() => 'Test completed. ' . self::variantName($test, (string) $test->winnerVariant)
                 . ' is now shown to everyone.',
@@ -991,9 +1003,9 @@ class TestsController extends Controller
         }
 
         Craft::$app->getSession()->setNotice(match (true) {
-            $test->isServingWinnerToGroup() => 'The variant is now shown to '
-                . lcfirst((string) $test->getTargetingDescription()) . '.',
-            $serve => 'The variant is now shown to everyone.',
+            $test->isServingWinnerToGroup() => self::variantName($test, (string) $test->winnerVariant)
+                . ' is now shown to ' . lcfirst((string) $test->getTargetingDescription()) . '.',
+            $serve => self::variantName($test, (string) $test->winnerVariant) . ' is now shown to everyone.',
             default => 'Everyone now sees the original page again.',
         });
         return $this->redirectToPostedUrl($test);
@@ -1013,9 +1025,14 @@ class TestsController extends Controller
             return $this->redirectToPostedUrl($test);
         }
 
-        $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser());
+        // The variant asked for, else the winner (or the only variant)
+        $key = Craft::$app->getRequest()->getBodyParam('variant') ?: null;
+        $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser(), $key);
+        $key ??= Variant::isVariantKey((string) $test->winnerVariant)
+            ? (string) $test->winnerVariant
+            : ($test->getVariantKeys()[0] ?? Variant::KEY_FIRST);
         $result === true
-            ? Craft::$app->getSession()->setNotice('The variant is now published to the page.')
+            ? Craft::$app->getSession()->setNotice(self::variantName($test, $key) . ' is now published to the page.')
             : Craft::$app->getSession()->setError($result);
 
         return $this->redirectToPostedUrl($test);
@@ -1037,9 +1054,17 @@ class TestsController extends Controller
             return $this->redirectToPostedUrl($test);
         }
 
-        $result = ABTestCraft::getInstance()->variantDrafts->delete($test, static::currentUser());
+        // The variant asked for, else the winner (or the only variant)
+        $key = Craft::$app->getRequest()->getBodyParam('variant') ?: null;
+        $result = ABTestCraft::getInstance()->variantDrafts->delete($test, static::currentUser(), $key);
+        $key ??= Variant::isVariantKey((string) $test->winnerVariant)
+            ? (string) $test->winnerVariant
+            : ($test->getVariantKeys()[0] ?? Variant::KEY_FIRST);
         $result === true
-            ? Craft::$app->getSession()->setNotice('The variant draft was deleted.')
+            ? Craft::$app->getSession()->setNotice(
+                ($test->isMultiVariant() ? $test->getVersionLabel($key) . '’s draft' : 'The variant draft')
+                    . ' was deleted.'
+            )
             : Craft::$app->getSession()->setError($result);
 
         return $this->redirectToPostedUrl($test);

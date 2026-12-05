@@ -356,7 +356,10 @@ class CascadeService extends Component
             ])
             ->andWhere(['or',
                 ['variantEntryId' => $entryId],
-                ['id' => ABTestCraft::getInstance()->variants->getTestIdsByEntryId($entryId)],
+                ['id' => (new Query())
+                    ->select(['testId'])
+                    ->from(VariantsService::TABLE)
+                    ->where(['entryId' => $entryId])],
             ])
             ->one();
 

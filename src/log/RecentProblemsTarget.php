@@ -1,0 +1,88 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\log;
+
+use livehand\abtestcraft\ABTestCraft;
+use yii\helpers\Json;
+use yii\log\Logger;
+use yii\log\Target;
+
+/**
+ * Keeps the plugin's last warnings and errors in its state table, so "Copy
+ * diagnostics" can include them on any host (Craft Cloud and other container
+ * hosts send logs to stdout, where the plugin can't read them back).
+ */
+class RecentProblemsTarget extends Target
+{
+    public const STATE_KEY = 'recentProblems';
+
+    /** How many to keep */
+    public const LIMIT = 50;
+
+    /** Longest message kept */
+    private const MAX_LENGTH = 600;
+
+    /** Set while saving, so a problem saving them isn't logged into itself */
+    private static bool $saving = false;
+
+    public function init(): void
+    {
+        parent::init();
+        $this->setLevels(['error', 'warning']);
+        $this->categories = ['abtestcraft', 'abtestcraft*', 'livehand\\abtestcraft\\*'];
+        $this->logVars = [];
+        // Save at the end of the request, not for every message
+        $this->exportInterval = 1000;
+    }
+
+    public function export(): void
+    {
+        if (self::$saving || $this->messages === []) {
+            return;
+        }
+
+        self::$saving = true;
+        try {
+            $state = ABTestCraft::getInstance()?->state;
+            if ($state === null) {
+                return;
+            }
+            $kept = self::read();
+            foreach ($this->messages as [$text, $level, $category, $timestamp]) {
+                if (!is_string($text)) {
+                    $text = $text instanceof \Throwable ? $text->getMessage() : Json::encode($text);
+                }
+                $kept[] = [
+                    'time' => gmdate('Y-m-d H:i:s', (int) $timestamp) . ' UTC',
+                    'level' => Logger::getLevelName($level),
+                    'category' => (string) $category,
+                    'message' => mb_substr(trim($text), 0, self::MAX_LENGTH),
+                ];
+            }
+            $state->set(self::STATE_KEY, Json::encode(array_slice($kept, -self::LIMIT)));
+        } catch (\Throwable) {
+            // Logging must never break the request (the database may be the problem)
+        } finally {
+            self::$saving = false;
+        }
+    }
+
+    /**
+     * The kept problems, oldest first
+     *
+     * @return array<int, array{time: string, level: string, category: string, message: string}>
+     */
+    public static function read(): array
+    {
+        try {
+            $json = ABTestCraft::getInstance()?->state->get(self::STATE_KEY);
+            $kept = $json ? Json::decode($json) : [];
+        } catch (\Throwable) {
+            return [];
+        }
+
+        return is_array($kept) ? array_values($kept) : [];
+    }
+}

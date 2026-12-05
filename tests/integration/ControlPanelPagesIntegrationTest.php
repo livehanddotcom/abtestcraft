@@ -107,6 +107,15 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertSame('Too early to call', $this->headline($html));
         $this->assertStringContainsString('abtc-end-menu', $html, 'End test menu');
         $this->assertStringContainsString('End with no winner', $html);
+        // Ending now: said where the test is ended
+        $this->assertStringContainsString('<p class="abtc-menu-warning"', $html);
+        $this->assertStringContainsString('a winner chosen now may not hold', $html);
+        // How to read these results, with this test's planned sample
+        $this->assertStringContainsString('How to read these results', $html);
+        $this->assertStringContainsString('Why it needs so many visitors', $html);
+        // Get help, with this test's diagnostics
+        $this->assertStringContainsString('Something not working as expected?', $html);
+        $this->assertStringContainsString('Copy diagnostics', $html);
     }
 
     public function testResultsWhenTheVariantIsWinning(): void
@@ -117,6 +126,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $html = $this->results($test);
         $this->assertStringStartsWith('The variant converts 20', $this->headline($html));
         $this->assertStringContainsString('Show the variant to everyone', $html);
+        $this->assertStringNotContainsString('<p class="abtc-menu-warning"', $html, 'Ready: no early-end warning');
     }
 
     public function testResultsWhenTheOriginalIsWinning(): void
@@ -276,6 +286,9 @@ class ControlPanelPagesIntegrationTest extends Unit
     {
         $html = $this->page('tests/new');
         $this->assertStringContainsString('name="name"', $html);
+        $this->assertStringContainsString('How long will this take?', $html);
+        $this->assertStringContainsString('data-z-alpha=', $html);
+        $this->assertStringNotContainsString('<div class="abtc-split-started"', $html, 'No mid-test warning on a new test');
     }
 
     /**
@@ -308,6 +321,9 @@ class ControlPanelPagesIntegrationTest extends Unit
             $test = $this->createTest(['name' => "Smoke {$status} form", 'status' => $status]);
             $html = $this->page('tests/edit', [], ['testId' => $test->id]);
             $this->assertStringContainsString("Smoke {$status} form", $html, $status);
+            // Changing the split once started: warned
+            $started = in_array($status, [Test::STATUS_RUNNING, Test::STATUS_PAUSED], true);
+            $this->assertSame($started, str_contains($html, '<div class="abtc-split-started"'), $status);
         }
     }
 
@@ -315,6 +331,10 @@ class ControlPanelPagesIntegrationTest extends Unit
     {
         $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
         $this->assertStringContainsString('ABTestCraft', $html);
+        $this->assertStringContainsString('Smallest change worth detecting', $html);
+        $this->assertStringContainsString('abtestcraft_variant_label', $html, 'The GA4 help names the real events');
+        $this->assertStringContainsString('Copy diagnostics', $html, 'Get help in the settings');
+        $this->assertStringNotContainsString('split_test_', $html);
     }
 
     public function testPausedTestsCanBeResumedFromTheResults(): void
@@ -486,12 +506,13 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertSame(200, $report['status']);
             $this->assertStringContainsString('Same page', $report['html']);
             $this->assertStringNotContainsString('publish-variant', $report['html'], 'No admin actions for clients');
+            $this->assertStringNotContainsString('Copy diagnostics', $report['html'], 'No diagnostics for clients');
             $this->assertStringNotContainsString('cpEditUrl', $report['html']);
 
             // Settings: the draft, with a link to edit it
             $html = $this->page('tests/edit', [], ['testId' => $test->id]);
             $this->assertMatchesRegularExpression('/name="variantType" value="draft"\s+checked/', $html);
-            $this->assertStringContainsString('Edit the variant draft', $html);
+            $this->assertStringContainsString('Edit the draft', $html);
             $this->assertStringContainsString('Keep this draft', $html);
 
             // New test from the entry editor's "Create A/B test": this page, changed in a draft
@@ -514,6 +535,17 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringContainsString('The variant is kept as a regular draft', $html);
             $this->assertStringContainsString('abtestcraft/tests/publish-variant', $html);
             $this->assertStringContainsString('Delete the variant draft', $html);
+
+            // Published: the page has it now, so it isn't offered to everyone as a draft any more
+            sleep(1);
+            $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish(
+                ABTestCraft::getInstance()->tests->getTestById((int) $test->id),
+                null
+            ));
+            $html = $this->results(ABTestCraft::getInstance()->tests->getTestById((int) $test->id));
+            $this->assertStringContainsString('The variant was published to the page', $html);
+            $this->assertStringNotContainsString('Show the variant to everyone', $html);
+            $this->assertStringNotContainsString('Everyone sees the original page', $html);
 
             // Gone: said plainly
             TestRecord::updateAll(['variantDraftId' => null, 'status' => Test::STATUS_RUNNING], ['id' => $test->id]);

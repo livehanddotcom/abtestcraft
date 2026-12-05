@@ -58,6 +58,8 @@
                         borderColor: lineColors[version],
                         backgroundColor: lineColors[version],
                         borderWidth: version === 'control' ? 2 : 2.5,
+                        // Not colour alone: each variant also has its own line style (for print and colour blindness)
+                        borderDash: { control: [], variant: [], variant2: [6, 4], variant3: [2, 3] }[version] || [],
                         tension: 0.3,
                         pointRadius: 0,
                         pointHoverRadius: 4

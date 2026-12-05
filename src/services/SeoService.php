@@ -111,7 +111,10 @@ class SeoService extends Component
     {
         return ['or',
             ['variantEntryId' => $entryId],
-            ['id' => ABTestCraft::getInstance()->variants->getTestIdsByEntryId($entryId)],
+            ['id' => (new \craft\db\Query())
+                ->select(['testId'])
+                ->from(VariantsService::TABLE)
+                ->where(['entryId' => $entryId])],
         ];
     }
 

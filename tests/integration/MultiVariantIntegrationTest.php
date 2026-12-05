@@ -99,6 +99,37 @@ class MultiVariantIntegrationTest extends Unit
         $this->assertSame($test->getVariantDraftIds(), $loaded->getVariantDraftIds());
     }
 
+    public function testChangingTheOriginalPageGivesEachVariantANewDraft(): void
+    {
+        $test = $this->createDraftTest($this->makePage(), 2);
+        $oldDraftIds = $test->getVariantDraftIds();
+        $newPage = $this->makePage();
+
+        // What the settings form does when the original page changes
+        $test->controlEntryId = (int) $newPage->id;
+        foreach ($test->getVariants() as $variant) {
+            $variant->draftId = null;
+            $variant->createDraft = true;
+        }
+        $test->setVariants($test->getVariants());
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+
+        ABTestCraft::getInstance()->variants->forget();
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertCount(2, $test->getVariantDraftIds());
+        foreach (['variant', 'variant2'] as $key) {
+            $this->assertSame((int) $newPage->id, (int) $test->getVariantEntry($key)?->getCanonicalId(), "{$key} is a draft of the new page");
+        }
+        foreach ($oldDraftIds as $i => $draftId) {
+            $draft = Entry::find()->draftId($draftId)->status(null)->one();
+            $this->assertSame(
+                'Variant ' . ['A', 'B'][$i] . ' from A/B test “' . $test->name . '” (ended)',
+                VariantDraftsService::draftBehavior($draft)->draftName,
+                'The old drafts stay, as regular drafts of the old page'
+            );
+        }
+    }
+
     public function testTheSplitIsFollowed(): void
     {
         $test = $this->createDraftTest($this->makePage(), 2, [40, 20, 40]);
@@ -118,6 +149,55 @@ class MultiVariantIntegrationTest extends Unit
         for ($i = 0; $i < 500; $i++) {
             $this->assertNotSame('variant2', ABTestCraft::getInstance()->assignment->pickVersion($test));
         }
+    }
+
+    public function testEachEntryVariantIsCheckedOnItsOwn(): void
+    {
+        $page = $this->makePage();
+        $variantA = $this->makePage();
+        $test = $this->newEntryTest($page, [$variantA, null, $variantA]);
+
+        $this->assertFalse($test->validate());
+        $this->assertSame(['Choose an entry for Variant B.'], $test->getErrors('variantEntries_variant2'));
+        $this->assertSame(['Each variant needs a different entry, other than the original.'], $test->getErrors('variantEntries_variant3'));
+        $this->assertSame([], $test->getErrors('variantEntryId'), 'Variant A is fine');
+
+        // The original page itself, and (in a structure) a child page of it
+        $isStructure = $page->getSection()?->type === \craft\models\Section::TYPE_STRUCTURE;
+        $test = $this->newEntryTest($page, [$variantA, $page, $isStructure ? $this->makePage($page) : $this->makePage()]);
+        $this->assertFalse($test->validate());
+        $this->assertSame(['Each variant needs a different entry, other than the original.'], $test->getErrors('variantEntries_variant2'));
+        if ($isStructure) {
+            $this->assertSame(["Variant C can't be a child page of the original."], $test->getErrors('variantEntries_variant3'));
+        }
+
+        // Shares over 100%
+        $test = $this->newEntryTest($page, [$variantA, $this->makePage(), $this->makePage()], [10, 40, 30, 40]);
+        $this->assertFalse($test->validate());
+        $this->assertContains('The versions\' shares of the traffic add up to more than 100%.', $test->getErrors('trafficSplit'));
+
+        $test = $this->newEntryTest($page, [$variantA, $this->makePage(), $this->makePage()]);
+        $this->assertTrue($test->validate(), json_encode($test->getErrors()));
+    }
+
+    public function testATestWithAMissingVariantEntryCantStart(): void
+    {
+        $page = $this->makePage();
+        $variantB = $this->makePage();
+        $test = $this->newEntryTest($page, [$this->makePage(), $variantB]);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+        (new GoalRecord(['testId' => $test->id, 'goalType' => Goal::TYPE_PHONE, 'isEnabled' => true, 'config' => [], 'sortOrder' => 0]))->save(false);
+
+        Craft::$app->getElements()->deleteElement($variantB, true);
+        ABTestCraft::getInstance()->variants->forget();
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+
+        $this->assertNull($test->getVariant('variant2')->entryId, 'Set to null, the test stays');
+        $this->assertSame("Variant B's entry is missing. Choose one on the test's settings page.", ABTestCraft::getInstance()->tests->startTest($test));
+        // It can still be saved (to choose another entry) while it isn't a draft
+        $test->status = Test::STATUS_PAUSED;
+        $this->assertTrue($test->validate(['trafficSplit', 'variantEntryId']), json_encode($test->getErrors()));
     }
 
     // ========================================
@@ -167,6 +247,34 @@ class MultiVariantIntegrationTest extends Unit
         $this->assertNull($stats['winner']);
     }
 
+    /**
+     * A version that never reaches a goal the others reach often (a variant
+     * without the tracked form, say) is flagged; a quiet goal isn't
+     */
+    public function testAVersionThatNeverReachesAGoalIsFlagged(): void
+    {
+        $test = $this->createDraftTest($this->makePage(), 2, null, Test::STATUS_RUNNING);
+        $build = new \ReflectionMethod(StatsService::class, 'buildStats');
+        $totals = function(array $formConverted) {
+            $totals = [];
+            foreach ($formConverted as $version => $converted) {
+                $totals[$version] = [
+                    '*' => ['impressions' => 0, 'conversions' => $converted, 'visitors' => 2000, 'convertedVisitors' => $converted],
+                    'form' => ['impressions' => 0, 'conversions' => $converted, 'visitors' => 0, 'convertedVisitors' => $converted],
+                ];
+            }
+            return $totals;
+        };
+
+        $stats = $build->invoke(ABTestCraft::getInstance()->stats, $test, $totals(['control' => 60, 'variant' => 55, 'variant2' => 0]));
+        $this->assertSame([['goal' => 'form', 'version' => 'variant2', 'expected' => 58]], $stats['missingGoals']);
+
+        // Too few expected to tell: about 3
+        $stats = $build->invoke(ABTestCraft::getInstance()->stats, $test, $totals(['control' => 3, 'variant' => 3, 'variant2' => 0]));
+        $this->assertSame([], $stats['missingGoals']);
+
+    }
+
     public function testACloseRunnerUpIsNoted(): void
     {
         $test = $this->createDraftTest($this->makePage(), 2, null, Test::STATUS_RUNNING);
@@ -205,6 +313,98 @@ class MultiVariantIntegrationTest extends Unit
         $this->assertLessThan(0.085, $falseWinners / $runs, "{$falseWinners} false winners in {$runs} runs");
     }
 
+    /**
+     * The new-test form's estimate (and the settings page's examples) give the
+     * planned sample the results page will use
+     */
+    public function testTheRunTimeEstimateMatchesThePlannedSample(): void
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $variable = new \livehand\abtestcraft\variables\ABTestCraftVariable();
+        $test = $this->createDraftTest($this->makePage(), 3, null, Test::STATUS_RUNNING);
+        $planned = $this->stats($test, [
+            'control' => [20000, 1000], 'variant' => [20000, 1000], 'variant2' => [20000, 1000], 'variant3' => [20000, 1000],
+        ])['sampleSizeNeeded'];
+
+        // The form's formula, with the z-values it's given
+        $est = $variable->getEstimatorSettings();
+        $p1 = 0.05;
+        $p2 = $p1 * (1 + $est['mde']);
+        $pooled = ($p1 + $p2) / 2;
+        $num = $est['zAlpha'][3] * sqrt(2 * $pooled * (1 - $pooled)) + $est['zBeta'] * sqrt($p1 * (1 - $p1) + $p2 * (1 - $p2));
+        $this->assertSame($planned, (int) ceil(($num / ($p2 - $p1)) ** 2));
+
+        // The settings page's examples
+        foreach ($variable->getSampleSizeExamples(0.05, 1000) as $row) {
+            if (abs($row['mde'] - $settings->minimumDetectableEffect) < 0.0001) {
+                $this->assertSame($planned, $row['perVersion'][3]);
+                $this->assertSame(max($settings->minimumTestDays, (int) ceil($planned * 4 / 1000)), $row['days'][3]);
+            }
+        }
+    }
+
+    public function testAVariantEntryShowsANoticeInTheEntryEditor(): void
+    {
+        $page = $this->makePage();
+        $variantB = $this->makePage();
+        $test = $this->newEntryTest($page, [$this->makePage(), $variantB]);
+        $test->status = Test::STATUS_RUNNING;
+        $test->startedAt = new DateTime();
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+
+        $context = ABTestCraft::getInstance()->variantDrafts->getEditorContext($variantB);
+        $this->assertSame('variantEntry', $context['kind'] ?? null);
+        $this->assertSame('Variant B', $context['variantLabel']);
+        $html = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
+            'kind' => $context['kind'],
+            'test' => $context['test'],
+            'variantLabel' => $context['variantLabel'],
+        ], \craft\web\View::TEMPLATE_MODE_CP);
+        $this->assertStringContainsString('This entry is Variant B in the A/B test', $html);
+        $this->assertStringContainsString('pause the test first', $html);
+
+        // Not once the test has ended (and isn't showing it)
+        $test->status = Test::STATUS_COMPLETED;
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+        $this->assertNull(ABTestCraft::getInstance()->variantDrafts->getEditorContext($variantB));
+    }
+
+    /**
+     * A real improvement of the "smallest change worth detecting" is caught
+     * about 80% of the time at the planned sample, with several variants too
+     * (the planned sample is sized for that power)
+     */
+    public function testARealImprovementIsUsuallyCaught(): void
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $test = $this->createDraftTest($this->makePage(), 3, null, Test::STATUS_RUNNING);
+        $build = new \ReflectionMethod(StatsService::class, 'buildStats');
+        mt_srand(11);
+
+        // A little over the planned sample: it's recalculated from the original's observed rate, which varies
+        $n = (int) ceil(1.10 * \livehand\abtestcraft\helpers\Statistics::sampleSizePerGroup(
+            0.10,
+            $settings->minimumDetectableEffect,
+            1 - (1 - $settings->significanceThreshold) / 3
+        ));
+        $runs = 300;
+        $caught = 0;
+        for ($run = 0; $run < $runs; $run++) {
+            $totals = [];
+            foreach ($test->getVersionKeys() as $version) {
+                $rate = $version === 'variant2' ? 0.10 * (1 + $settings->minimumDetectableEffect) : 0.10;
+                $converted = self::binomial($n, $rate);
+                $totals[$version] = ['*' => ['impressions' => 0, 'conversions' => $converted, 'visitors' => $n, 'convertedVisitors' => $converted]];
+            }
+            if ($build->invoke(ABTestCraft::getInstance()->stats, $test, $totals)['winner'] === 'variant2') {
+                $caught++;
+            }
+        }
+
+        $this->assertGreaterThan(0.72, $caught / $runs, "Caught {$caught} of {$runs}");
+    }
+
     // ========================================
     // The guardrail
     // ========================================
@@ -236,6 +436,78 @@ class MultiVariantIntegrationTest extends Unit
         $this->assertContains('Variant B switched off', array_map(fn($item) => $item->getSummary(), $history));
     }
 
+    public function testTheLastVariantGoingPausesTheTestWithOneEmail(): void
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $emails = $settings->notificationEmails;
+        $settings->notificationEmails = 'qa@example.com';
+        $subjects = [];
+        $capture = function(\yii\mail\MailEvent $event) use (&$subjects) {
+            $subjects[] = $event->message->getSubject();
+            $event->isValid = false;
+        };
+        \yii\base\Event::on(\yii\mail\BaseMailer::class, \yii\mail\BaseMailer::EVENT_BEFORE_SEND, $capture);
+
+        try {
+            $test = $this->createDraftTest($this->makePage(), 2, null, Test::STATUS_RUNNING);
+            $test->guardrail = ['enabled' => true, 'drop' => 25, 'confidence' => 0.99, 'minVisitors' => 100, 'minConversions' => 10, 'action' => Test::GUARDRAIL_PAUSE];
+            $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+            // Variant B already switched off; now Variant A drops too
+            $test->getVariant('variant2')->disabledAt = new DateTime('-1 day');
+            $test->setVariants($test->getVariants());
+            $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+            $this->addDailyStats($test, ['control' => [3000, 300], 'variant' => [3000, 120], 'variant2' => [1000, 40]]);
+
+            ABTestCraft::getInstance()->rules->checkTest($test);
+
+            $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+            $this->assertSame(Test::STATUS_PAUSED, $test->status);
+            $this->assertSame(['control'], $test->getActiveVersionKeys());
+            $this->assertSame(["A/B test '{$test->name}' was paused by its safety guardrail"], $subjects, 'Just the pause email');
+            $history = array_map(fn($item) => $item->getSummary(), ABTestCraft::getInstance()->activity->getForTest((int) $test->id));
+            $this->assertContains('Variant A switched off', $history);
+        } finally {
+            \yii\base\Event::off(\yii\mail\BaseMailer::class, \yii\mail\BaseMailer::EVENT_BEFORE_SEND, $capture);
+            $settings->notificationEmails = $emails;
+        }
+    }
+
+    public function testResumingAfterEveryVariantWasSwitchedOffTriesThemAgain(): void
+    {
+        $test = $this->createDraftTest($this->makePage(), 2, null, Test::STATUS_RUNNING);
+        foreach ($test->getVariants() as $variant) {
+            $variant->disabledAt = new DateTime();
+            $variant->disabledReason = 'Converted worse';
+        }
+        $test->setVariants($test->getVariants());
+        $test->status = Test::STATUS_PAUSED;
+        $test->pausedAt = new DateTime();
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+        $this->assertSame(['control'], $test->getActiveVersionKeys());
+
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+
+        ABTestCraft::getInstance()->variants->forget();
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertSame(Test::STATUS_RUNNING, $test->status);
+        $this->assertSame(['control', 'variant', 'variant2'], $test->getActiveVersionKeys());
+        $this->assertNull($test->getVariant('variant2')->disabledReason);
+    }
+
+    public function testResumingWithOneVariantSwitchedOffKeepsItOff(): void
+    {
+        $test = $this->createDraftTest($this->makePage(), 2, null, Test::STATUS_RUNNING);
+        $test->getVariant('variant')->disabledAt = new DateTime();
+        $test->setVariants($test->getVariants());
+        $test->status = Test::STATUS_PAUSED;
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        ABTestCraft::getInstance()->variants->forget();
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertSame(['control', 'variant2'], $test->getActiveVersionKeys());
+    }
+
     // ========================================
     // Ending
     // ========================================
@@ -247,8 +519,12 @@ class MultiVariantIntegrationTest extends Unit
         $draftIds = $test->getVariantDraftIds();
 
         $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, 'variant2'));
+        $history = array_map(fn($item) => $item->getSummary(), ABTestCraft::getInstance()->activity->getForTest((int) $test->id));
+        $this->assertContains('Ended: Variant B won', $history);
         sleep(1);
         $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test, null, 'variant2'));
+        $history = array_map(fn($item) => $item->getSummary(), ABTestCraft::getInstance()->activity->getForTest((int) $test->id));
+        $this->assertContains('Variant B published to the page', $history);
 
         $remaining = Entry::find()->draftOf($page->id)->siteId($page->siteId)->status(null)->savedDraftsOnly()->all();
         $remainingIds = array_map(fn(Entry $draft) => (int) $draft->draftId, $remaining);
@@ -286,6 +562,27 @@ class MultiVariantIntegrationTest extends Unit
         $this->assertNull($record->variantEntryId);
         ABTestCraft::getInstance()->variants->forget();
         $this->assertNull(ABTestCraft::getInstance()->tests->getTestById((int) $test->id)->getVariantEntry());
+    }
+
+    public function testDeletingATestForGoodReleasesEveryDraft(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createDraftTest($page, 3);
+        $draftIds = $test->getVariantDraftIds();
+        $this->assertCount(3, $draftIds);
+
+        $this->assertTrue(ABTestCraft::getInstance()->tests->hardDeleteTest($test));
+
+        foreach ($draftIds as $i => $draftId) {
+            $draft = Entry::find()->draftId($draftId)->status(null)->one();
+            $this->assertNotNull($draft, 'The draft stays');
+            $this->assertNull(ABTestCraft::getInstance()->variantDrafts->getTestUsingDraft($draftId));
+            $this->assertTrue(Craft::$app->getElements()->canDelete($draft, $this->admin), 'No longer locked');
+            $this->assertSame(
+                'Variant ' . ['A', 'B', 'C'][$i] . ' from A/B test “' . $test->name . '” (ended)',
+                VariantDraftsService::draftBehavior($draft)->draftName
+            );
+        }
     }
 
     // ========================================
@@ -374,7 +671,34 @@ class MultiVariantIntegrationTest extends Unit
         return (int) round($n * $p + $z * sqrt($n * $p * (1 - $p)));
     }
 
-    private function makePage(): Entry
+    /**
+     * An unsaved "Use another entry" test with these variant entries (null for none)
+     *
+     * @param array<Entry|null> $entries
+     * @param int[]|null $shares Original first, then each variant
+     */
+    private function newEntryTest(Entry $page, array $entries, ?array $shares = null): Test
+    {
+        $shares ??= array_merge([100 - 25 * count($entries)], array_fill(0, count($entries), 25));
+        $test = new Test([
+            'siteId' => (int) $page->siteId,
+            'name' => 'Entry variants ' . StringHelper::randomString(6),
+            'handle' => 'entryVariants' . StringHelper::randomString(8),
+            'controlEntryId' => (int) $page->id,
+            'variantType' => Test::VARIANT_TYPE_ENTRY,
+            'variantEntryId' => $entries[0]?->id,
+            'goalType' => Goal::TYPE_PHONE,
+        ]);
+        $variants = [];
+        foreach (array_values($entries) as $i => $entry) {
+            $variants[] = new Variant(['key' => Variant::KEYS[$i], 'entryId' => $entry?->id, 'trafficShare' => $shares[$i + 1]]);
+        }
+        $test->setVariants($variants);
+
+        return $test;
+    }
+
+    private function makePage(?Entry $parent = null): Entry
     {
         $sample = null;
         foreach (Entry::find()->uri(':notempty:')->status(null)->limit(50)->all() as $entry) {
@@ -395,6 +719,9 @@ class MultiVariantIntegrationTest extends Unit
         $page->title = 'Several variants page ' . StringHelper::randomString(6);
         $page->slug = 'several-variants-' . strtolower(StringHelper::randomString(8));
         $page->setAuthorIds([(int) $this->admin->id]);
+        if ($parent !== null) {
+            $page->setParentId((int) $parent->id);
+        }
         if (!Craft::$app->getElements()->saveElement($page)) {
             $this->fail('Couldn\'t save a page: ' . json_encode($page->getErrors()));
         }

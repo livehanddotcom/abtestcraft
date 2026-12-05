@@ -295,8 +295,8 @@ class NotificationService extends Component
             $body .= "\nENDED THIS WEEK\n";
             foreach ($recentlyCompleted as $test) {
                 $body .= "\n- {$test->name}: "
-                    . ($test->winnerVariant ? ucfirst($test->winnerVariant) . ' won' : 'no winner')
-                    . ($test->isServingWinner() ? ' (variant shown to everyone)' : '') . "\n";
+                    . ($test->winnerVariant ? $test->getVersionLabel($test->winnerVariant) . ' won' : 'no winner')
+                    . ($test->isServingWinner() ? ' (shown to everyone)' : '') . "\n";
             }
         }
 
@@ -331,7 +331,7 @@ class NotificationService extends Component
         $body = "Your A/B test '{$test->name}' has a result you can act on.\n\n";
 
         $body .= "WINNER: {$winner}\n";
-        $body .= 'Confidence: ' . number_format($stats['confidence'] * 100, 1) . "%\n";
+        $body .= 'Confidence: ' . number_format(min($stats['confidence'] * 100, 99.9), 1) . "%\n";
         $body .= "Primary goal: {$stats['primaryGoalLabel']}\n\n";
 
         $against = count($stats['versions'] ?? []) > 2
@@ -386,7 +386,9 @@ class NotificationService extends Component
         }
         $line .= "\n  " . implode(', ', $parts) . ', on ' . strtolower($stats['primaryGoalLabel']);
 
-        if ($stats['guardrail']['status'] === 'triggered') {
+        // With several variants the guardrail's own status is about the variants left, so the test says it too
+        $guardrailPaused = $test->status === Test::STATUS_PAUSED && $test->guardrailTriggeredAt !== null;
+        if ($stats['guardrail']['status'] === 'triggered' || $guardrailPaused) {
             $line .= "\n  The safety guardrail paused this test.";
         }
         if ($stats['srm']['detected'] ?? false) {

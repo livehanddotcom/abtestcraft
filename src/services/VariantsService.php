@@ -45,7 +45,43 @@ class VariantsService extends Component
             ->orderBy(['sortOrder' => SORT_ASC, 'id' => SORT_ASC])
             ->all();
 
-        $this->cache[$testId] = array_map(fn(array $row) => new Variant([
+        $variants = array_map(fn(array $row) => self::fromRow($row), $rows);
+        // Remembered for one web request only: console commands and queue workers run long enough for a
+        // test to change meanwhile
+        if (!Craft::$app->getRequest()->getIsConsoleRequest()) {
+            $this->cache[$testId] = $variants;
+        }
+
+        return array_map(fn(Variant $variant) => clone $variant, $variants);
+    }
+
+    /**
+     * Load several tests' variants in one query (the Tests index, the dashboard widget)
+     *
+     * @param int[] $testIds
+     */
+    public function preload(array $testIds): void
+    {
+        $testIds = array_values(array_diff(array_map('intval', $testIds), array_keys($this->cache)));
+        if ($testIds === [] || Craft::$app->getRequest()->getIsConsoleRequest()) {
+            return;
+        }
+        $rows = (new Query())
+            ->from(self::TABLE)
+            ->where(['testId' => $testIds])
+            ->orderBy(['testId' => SORT_ASC, 'sortOrder' => SORT_ASC, 'id' => SORT_ASC])
+            ->all();
+        foreach ($testIds as $testId) {
+            $this->cache[$testId] = [];
+        }
+        foreach ($rows as $row) {
+            $this->cache[(int) $row['testId']][] = self::fromRow($row);
+        }
+    }
+
+    private static function fromRow(array $row): Variant
+    {
+        return new Variant([
             'id' => (int) $row['id'],
             'testId' => (int) $row['testId'],
             'key' => (string) $row['key'],
@@ -55,9 +91,7 @@ class VariantsService extends Component
             'trafficShare' => (int) $row['trafficShare'],
             'disabledAt' => $row['disabledAt'] ? new DateTime($row['disabledAt'] . ' UTC') : null,
             'disabledReason' => $row['disabledReason'],
-        ]), $rows);
-
-        return array_map(fn(Variant $variant) => clone $variant, $this->cache[$testId]);
+        ]);
     }
 
     /**
