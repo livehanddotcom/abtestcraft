@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [1.7.0] - 2026-12-04
 
 ### Added
 - **Results by group.** A Breakdown panel on the results page shows each version's conversion rate by device (mobile or desktop), new vs returning visitors, campaign (`utm_campaign`) and source (`utm_source`). Groups are recorded when a visitor is first assigned, and later conversions are credited to them. Rows say "Too few visitors to tell" until a group has enough visitors, and only say a version is likely better or worse when the difference holds after correcting for the number of groups (Holm–Bonferroni); the test itself is still decided on its overall result. Also on the shared results link, its PDF, and the CSV export.
