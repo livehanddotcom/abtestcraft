@@ -1,6 +1,6 @@
 {% extends "_layouts/cp" %}
 
-{% set title = "Split Tests" %}
+{% set title = "A/B Tests" %}
 {% set selectedSubnavItem = "tests" %}
 
 {# Site switcher on multi-site installs (tests belong to one site) #}
@@ -295,7 +295,7 @@
             {% elseif statusFilter == 'completed' %}
                 <p>No completed tests yet.</p>
             {% else %}
-                <p>No split tests yet.</p>
+                <p>No A/B tests yet.</p>
                 <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">Create your first test</a>
             {% endif %}
         </div>

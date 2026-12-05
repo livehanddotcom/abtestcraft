@@ -22,7 +22,7 @@ class PluginIntegrationTest extends Unit
     {
         $plugin = ABTestCraft::getInstance();
 
-        $this->assertNotNull($plugin, 'Split Test plugin should be installed');
+        $this->assertNotNull($plugin, 'ABTestCraft should be installed');
         $this->assertInstanceOf(ABTestCraft::class, $plugin);
     }
 

@@ -322,7 +322,7 @@
         </button>
     </div>
     <div class="instructions">
-        <p>{{ "Push split test events to window.dataLayer for GA4/GTM."|t('abtestcraft') }}</p>
+        <p>{{ "Push A/B test events to window.dataLayer for GA4/GTM."|t('abtestcraft') }}</p>
     </div>
     <div class="input">
         {{ forms.lightswitch({
@@ -400,7 +400,7 @@
 <div id="datalayer-help-modal" class="modal" style="display: none; width: 650px;">
     <div class="body" style="padding: 24px; max-height: 60vh; overflow-y: auto;">
         <h2 style="margin-top: 0;">GA4 / Google Tag Manager Integration</h2>
-        <p>When enabled, the Split Test plugin pushes events to <code>window.dataLayer</code> which can be used by Google Analytics 4 (GA4) via Google Tag Manager (GTM).</p>
+        <p>When enabled, ABTestCraft pushes events to <code>window.dataLayer</code> which can be used by Google Analytics 4 (GA4) via Google Tag Manager (GTM).</p>
 
         <h3 style="margin-top: 20px;">Events Pushed</h3>
         <table class="data fullwidth" style="margin-bottom: 20px;">
@@ -452,7 +452,7 @@
         </ol>
 
         <h3>Using in GA4 Reports</h3>
-        <p style="margin-bottom: 12px;">To analyze your split test results in GA4:</p>
+        <p style="margin-bottom: 12px;">To analyze your A/B test results in GA4:</p>
         <ol style="margin-bottom: 20px;">
             <li><strong>Create Custom Dimensions:</strong> In GA4 Admin → Custom definitions → Create custom dimensions for <code>split_test_name</code>, <code>split_test_variant</code>, and <code>conversion_type</code></li>
             <li><strong>Build Reports:</strong> Use Explore to create funnels or compare conversion rates between control and variant</li>

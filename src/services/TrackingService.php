@@ -83,7 +83,7 @@ class TrackingService extends Component
 
         if (!$visitorRecord) {
             Craft::warning(
-                "Split Test: Cannot record conversion - visitor not found for test '{$test->handle}'",
+                "ABTestCraft: Cannot record conversion - visitor not found for test '{$test->handle}'",
                 __METHOD__
             );
             return false;

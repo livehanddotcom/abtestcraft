@@ -277,7 +277,7 @@ If Microsoft Clarity is on the page, each visitor's session is tagged with their
 
 ## Twig Variables
 
-Access split test information in your templates via `craft.abtestcraft`:
+Access A/B test information in your templates via `craft.abtestcraft`:
 
 ```twig
 {# Check if there's an active test on this page #}
@@ -307,7 +307,7 @@ Access split test information in your templates via `craft.abtestcraft`:
 
 The plugin registers three permissions:
 
-- **Manage split tests** (`abtestcraft:manageTests`): Create, edit, start, pause, resume, complete, and delete tests, and save learnings
+- **Manage A/B tests** (`abtestcraft:manageTests`): Create, edit, start, pause, resume, complete, and delete tests, and save learnings
 - **View test results** (`abtestcraft:viewResults`): View test statistics and results, and the dashboard widget
   - **Share tests with clients** (`abtestcraft:shareTests`): Create and revoke preview and results links
 

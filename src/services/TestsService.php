@@ -499,7 +499,7 @@ class TestsService extends Component
             ABTestCraft::getInstance()->pageCache->clearTestPages($test);
         }
 
-        Craft::info("Split test '{$test->handle}' (ID: {$test->id}) moved to trash", 'abtestcraft');
+        Craft::info("Test '{$test->handle}' (ID: {$test->id}) moved to trash", 'abtestcraft');
 
         // Audit log
         ABTestCraft::getInstance()->audit->logTestTrashed($test);
@@ -549,7 +549,7 @@ class TestsService extends Component
         // A winner that was shown comes back not shown: its variant draft is let go
         ABTestCraft::getInstance()->variantDrafts->syncAfterSave($test, $test->variantDraftId, $wasHolding);
 
-        Craft::info("Split test '{$test->handle}' (ID: {$test->id}) restored from trash", 'abtestcraft');
+        Craft::info("Test '{$test->handle}' (ID: {$test->id}) restored from trash", 'abtestcraft');
 
         // Audit log
         ABTestCraft::getInstance()->audit->logTestRestored($test);
@@ -585,7 +585,7 @@ class TestsService extends Component
         $result = (bool) $record->delete();
 
         if ($result) {
-            Craft::info("Split test '{$test->handle}' (ID: {$test->id}) permanently deleted", 'abtestcraft');
+            Craft::info("Test '{$test->handle}' (ID: {$test->id}) permanently deleted", 'abtestcraft');
 
             // Audit log
             ABTestCraft::getInstance()->audit->logTestDeleted($test);
@@ -637,7 +637,7 @@ class TestsService extends Component
             return 'Failed to save test.';
         }
 
-        Craft::info("Split test '{$test->handle}' started", 'abtestcraft');
+        Craft::info("Test '{$test->handle}' started", 'abtestcraft');
 
         ABTestCraft::getInstance()->activity->record(
             $test,
@@ -673,7 +673,7 @@ class TestsService extends Component
             return false;
         }
 
-        Craft::info("Split test '{$test->handle}' paused", 'abtestcraft');
+        Craft::info("Test '{$test->handle}' paused", 'abtestcraft');
 
         ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_PAUSED, array_filter([
             'message' => $test->guardrailTriggeredAt !== null ? $test->guardrailMessage : null,
@@ -709,7 +709,7 @@ class TestsService extends Component
             ABTestCraft::getInstance()->pageCache->clearTestPages($test);
         }
 
-        Craft::info("Split test '{$test->handle}' completed. Winner: " . ($winner ?? 'none'), 'abtestcraft');
+        Craft::info("Test '{$test->handle}' completed. Winner: " . ($winner ?? 'none'), 'abtestcraft');
 
         ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_COMPLETED, array_filter([
             'winner' => $winner,
@@ -778,7 +778,7 @@ class TestsService extends Component
         ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_WINNER_SHOWN, ['serve' => $serve]);
 
         Craft::info(
-            "Split test '{$test->handle}': "
+            "Test '{$test->handle}': "
                 . ($serve ? 'showing the variant to everyone' : 'stopped showing the variant'),
             'abtestcraft'
         );

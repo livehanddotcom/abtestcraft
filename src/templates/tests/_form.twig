@@ -3,7 +3,7 @@
 {% set title = isNew ? "New Test" : test.name %}
 {% set selectedSubnavItem = "tests" %}
 {% set crumbs = [
-    { label: 'Split Tests'|t('abtestcraft'), url: url('abtestcraft/tests') },
+    { label: 'A/B Tests'|t('abtestcraft'), url: url('abtestcraft/tests') },
 ] %}
 
 {% set fullPageForm = true %}
@@ -100,7 +100,7 @@
                 <a href="{{ controlEntry.url }}" target="_blank" class="btn small" style="margin-left: 8px;">Preview</a>
             </div>
         </div>
-        <div class="instructions"><p>This is the URL where the split test will run.</p></div>
+        <div class="instructions"><p>This is the URL where the A/B test will run.</p></div>
     </div>
     {% endif %}
 
