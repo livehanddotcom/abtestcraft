@@ -17,6 +17,7 @@ use yii\base\Event;
 use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\ABTestCraft;
 
 /**
@@ -146,19 +147,23 @@ class RoutingService extends Component
             }
         }
 
+        // A variant the safety guardrail switched off: its visitors see the
+        // original from then on, and aren't counted any more (its results stay
+        // as they were when it was switched off)
+        if (!$this->isEditorPreview && !$test->isVersionActive($variant)) {
+            return;
+        }
+
         // Store for later use (tracking, SEO, Twig helpers)
         $this->activeTest = $test;
         $this->activeVariant = $variant;
 
         // Handle based on whether this is a direct test or cascaded
-        if ($variant === Test::VARIANT_VARIANT) {
+        if (Variant::isVariantKey($variant)) {
             if ($this->isCascaded) {
-                // Cascaded page - visitor is on a child page of a tested parent
-                $this->variantParent = Entry::find()
-                    ->id($this->cascadeInfo['variantAncestorId'])
-                    ->siteId($element->siteId)
-                    ->status(null)
-                    ->one();
+                // Cascaded page - visitor is on a child page of a tested parent: its parent is
+                // the visitor's own variant entry
+                $this->variantParent = $test->getVariantEntry($variant);
 
                 // Automatically override entry.parent to return variant parent
                 // This makes {{ entry.parent }} work without template changes
@@ -168,7 +173,7 @@ class RoutingService extends Component
             } else {
                 // Direct test - swap to variant entry
                 $this->controlEntry = $element;
-                $this->swapToVariant($event, $test);
+                $this->swapToVariant($event, $test, $variant);
             }
         }
 
@@ -213,17 +218,19 @@ class RoutingService extends Component
             return;
         }
 
-        $version = $request->getQueryParam(ShareLinksService::VERSION_PARAM) === Test::VARIANT_CONTROL
-            ? Test::VARIANT_CONTROL
-            : Test::VARIANT_VARIANT;
-        $variantMissing = $version === Test::VARIANT_VARIANT && !$test->getVariantEntry();
+        // Any of the test's versions (the first variant when none or an unknown one is asked for)
+        $asked = $request->getQueryParam(ShareLinksService::VERSION_PARAM);
+        $version = is_string($asked) && in_array($asked, $test->getVersionKeys(), true)
+            ? $asked
+            : ($test->getVariantKeys()[0] ?? Test::VARIANT_CONTROL);
+        $variantMissing = Variant::isVariantKey($version) && !$test->getVariantEntry($version);
         if ($variantMissing) {
             $version = Test::VARIANT_CONTROL;
         }
 
-        if ($version === Test::VARIANT_VARIANT) {
+        if (Variant::isVariantKey($version)) {
             $this->controlEntry = $element;
-            $this->swapToVariant($event, $test);
+            $this->swapToVariant($event, $test, $version);
         }
 
         // Like an editor preview: Twig helpers know the version, nothing is tracked
@@ -265,7 +272,7 @@ class RoutingService extends Component
             $url = $request instanceof Request ? $request->getAbsoluteUrl() : '';
             $version = $this->clientPreview['version'];
             $switch = '';
-            foreach ([Test::VARIANT_CONTROL => 'Original', Test::VARIANT_VARIANT => 'Variant'] as $value => $label) {
+            foreach ($this->clientPreview['test']->getVersionLabels() as $value => $label) {
                 $href = UrlHelper::urlWithParams($url, [ShareLinksService::VERSION_PARAM => $value]);
                 $switch .= Html::a($label, $href, ['aria-current' => $value === $version ? 'page' : false]);
             }
@@ -351,11 +358,8 @@ class RoutingService extends Component
             return;
         }
 
-        $variantParent = Entry::find()
-            ->id($cascadeInfo['variantAncestorId'])
-            ->siteId($element->siteId)
-            ->status(null)
-            ->one();
+        // The winning variant's entry is the child page's parent
+        $variantParent = $test->getVariantEntry((string) $test->winnerVariant);
         if ($variantParent) {
             $this->overrideEntryParent($element, $variantParent);
         }
@@ -437,11 +441,13 @@ class RoutingService extends Component
     }
 
     /**
-     * Swap the template/content to the variant entry
+     * Swap the template/content to a variant's entry (without a key, the
+     * winning variant shown to everyone, or else the first)
      */
-    private function swapToVariant(TemplateEvent $event, Test $test): void
+    private function swapToVariant(TemplateEvent $event, Test $test, ?string $key = null): void
     {
-        $variantEntry = $test->getVariantEntry();
+        $key ??= Variant::isVariantKey($test->winnerVariant) ? $test->winnerVariant : null;
+        $variantEntry = $test->getVariantEntry($key);
         $controlEntry = $this->controlEntry;
 
         if (!$variantEntry) {
@@ -527,7 +533,17 @@ class RoutingService extends Component
      */
     public function isShowingVariant(): bool
     {
-        return $this->activeVariant === Test::VARIANT_VARIANT;
+        return Variant::isVariantKey($this->activeVariant);
+    }
+
+    /**
+     * The name of the version the visitor sees ("Original", "Variant B"), or null
+     */
+    public function getActiveVariantLabel(): ?string
+    {
+        return $this->activeTest && $this->activeVariant !== null
+            ? $this->activeTest->getVersionLabel($this->activeVariant)
+            : null;
     }
 
     /**

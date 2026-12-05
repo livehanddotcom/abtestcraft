@@ -144,6 +144,23 @@ class Install extends Migration
             'uid' => $this->uid(),
         ]);
 
+        // Variants (from m261205_000001): one row per variant; the first is also in the tests table's
+        // variantEntryId / variantDraftId / trafficSplit columns
+        $this->createTable('{{%abtestcraft_variants}}', [
+            'id' => $this->primaryKey(),
+            'testId' => $this->integer()->notNull(),
+            'key' => $this->string(20)->notNull(),
+            'sortOrder' => $this->smallInteger()->notNull()->defaultValue(0),
+            'entryId' => $this->integer()->null(),
+            'draftId' => $this->integer()->null(),
+            'trafficShare' => $this->integer()->notNull()->defaultValue(50),
+            'disabledAt' => $this->dateTime()->null(),
+            'disabledReason' => $this->text()->null(),
+            'dateCreated' => $this->dateTime()->notNull(),
+            'dateUpdated' => $this->dateTime()->notNull(),
+            'uid' => $this->uid(),
+        ]);
+
         // Results by group (from m261204_000001): one row per day, version, group value and
         // goal ('*' for any goal)
         $this->createTable('{{%abtestcraft_segment_stats}}', [
@@ -286,6 +303,9 @@ class Install extends Migration
         // Daily stats indexes
         $this->createIndex(null, '{{%abtestcraft_daily_stats}}', ['testId']);
         $this->createIndex(null, '{{%abtestcraft_segment_stats}}', ['testId']);
+        $this->createIndex(null, '{{%abtestcraft_variants}}', ['testId', 'key'], true);
+        $this->createIndex(null, '{{%abtestcraft_variants}}', ['entryId']);
+        $this->createIndex(null, '{{%abtestcraft_variants}}', ['draftId']);
         $this->createIndex(
             null,
             '{{%abtestcraft_segment_stats}}',
@@ -341,15 +361,19 @@ class Install extends Migration
             'CASCADE'
         );
 
+        // Set null (from m261205_000001): deleting a variant entry for good used to delete the test
         $this->addForeignKey(
             null,
             '{{%abtestcraft_tests}}',
             ['variantEntryId'],
             '{{%elements}}',
             ['id'],
-            'CASCADE',
+            'SET NULL',
             'CASCADE'
         );
+        $this->addForeignKey(null, '{{%abtestcraft_variants}}', ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
+        $this->addForeignKey(null, '{{%abtestcraft_variants}}', ['entryId'], '{{%elements}}', ['id'], 'SET NULL', 'CASCADE');
+        $this->addForeignKey(null, '{{%abtestcraft_variants}}', ['draftId'], '{{%drafts}}', ['id'], 'SET NULL', 'CASCADE');
 
         // Not the variant draft's element: Craft hard-deletes it when the draft is
         // applied, which would delete the test. The drafts row, set to null.
@@ -495,6 +519,9 @@ class Install extends Migration
         if ($this->db->tableExists('{{%abtestcraft_test_descendants}}')) {
             $this->dropAllForeignKeysToTable('{{%abtestcraft_test_descendants}}');
         }
+        if ($this->db->tableExists('{{%abtestcraft_variants}}')) {
+            $this->dropAllForeignKeysToTable('{{%abtestcraft_variants}}');
+        }
         if ($this->db->tableExists('{{%abtestcraft_segment_stats}}')) {
             $this->dropAllForeignKeysToTable('{{%abtestcraft_segment_stats}}');
         }
@@ -520,6 +547,7 @@ class Install extends Migration
         $this->dropTableIfExists('{{%abtestcraft_visitor_goals}}');
         $this->dropTableIfExists('{{%abtestcraft_test_descendants}}');
         $this->dropTableIfExists('{{%abtestcraft_rate_limits}}');
+        $this->dropTableIfExists('{{%abtestcraft_variants}}');
         $this->dropTableIfExists('{{%abtestcraft_segment_stats}}');
         $this->dropTableIfExists('{{%abtestcraft_daily_stats}}');
         $this->dropTableIfExists('{{%abtestcraft_visitors}}');

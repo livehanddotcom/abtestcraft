@@ -36,6 +36,7 @@ use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\services\PageVisitService;
 use livehand\abtestcraft\services\SegmentsService;
+use livehand\abtestcraft\services\VariantsService;
 use livehand\abtestcraft\services\VisitorFilterService;
 use livehand\abtestcraft\services\ConsentService;
 use livehand\abtestcraft\services\TestRulesService;
@@ -81,6 +82,7 @@ use yii\base\Event;
  * @property PageCacheService $pageCache
  * @property PageVisitService $pageVisits
  * @property SegmentsService $segments
+ * @property VariantsService $variants
  * @property VisitorFilterService $visitorFilter
  * @property ConsentService $consent
  * @property TestRulesService $rules
@@ -91,7 +93,7 @@ use yii\base\Event;
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.10.0';
+    public string $schemaVersion = '1.11.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
@@ -115,6 +117,7 @@ class ABTestCraft extends BasePlugin
                 'pageCache' => PageCacheService::class,
                 'pageVisits' => PageVisitService::class,
                 'segments' => SegmentsService::class,
+                'variants' => VariantsService::class,
                 'visitorFilter' => VisitorFilterService::class,
                 'consent' => ConsentService::class,
                 'rules' => TestRulesService::class,

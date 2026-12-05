@@ -26,7 +26,7 @@ class DailyStats extends Model
     {
         return [
             [['testId', 'date', 'variant'], 'required'],
-            [['variant'], 'in', 'range' => [Test::VARIANT_CONTROL, Test::VARIANT_VARIANT]],
+            [['variant'], 'in', 'range' => [Test::VARIANT_CONTROL, ...Variant::KEYS]],
             [['impressions', 'conversions'], 'integer', 'min' => 0],
         ];
     }

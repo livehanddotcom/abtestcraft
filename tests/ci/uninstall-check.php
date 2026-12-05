@@ -29,6 +29,7 @@ $expected = [
     'abtestcraft_state',
     'abtestcraft_test_descendants',
     'abtestcraft_tests',
+    'abtestcraft_variants',
     'abtestcraft_visitor_goals',
     'abtestcraft_visitors',
 ];

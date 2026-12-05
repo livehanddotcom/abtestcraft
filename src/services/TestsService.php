@@ -13,6 +13,7 @@ use craft\helpers\Db;
 use craft\helpers\Json;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\VisitorGroups;
@@ -246,26 +247,38 @@ class TestsService extends Component
         } else {
             $record = new TestRecord();
         }
-        $previousDraftId = $record->variantDraftId !== null ? (int) $record->variantDraftId : null;
-        // Whether it held its draft before this save (see Test::locksVariantDraft())
-        $wasHolding = $previousDraftId !== null
-            && $record->variantType === Test::VARIANT_TYPE_DRAFT
-            && (
-                $record->status !== Test::STATUS_COMPLETED
-                || ($record->serveWinner && $record->winnerVariant === Test::VARIANT_VARIANT)
-            );
+        // The drafts it had and held before this save (see Test::getHeldDraftIds())
+        $previous = $record->getIsNewRecord() ? null : $this->createModelFromRecord($record);
+        $previousDraftIds = $previous?->getVariantDraftIds() ?? [];
+        $previouslyHeld = $previous?->getHeldDraftIds() ?? [];
+        $previousPages = $previous ? self::variantPages($previous) : [];
 
-        // "Change this page": the variant draft is created when someone chooses to (a new test, or a
-        // new draft for one that hasn't ended), never as a side effect of saving a test whose draft is gone
-        $createdDraft = null;
-        if ($test->isDraftVariant() && !$test->variantDraftId && $test->createVariantDraft && !$test->isCompleted()) {
-            $createdDraft = ABTestCraft::getInstance()->variantDrafts->createForTest($test);
-            if (!$createdDraft) {
-                $test->addError('variantDraftId', 'Couldn’t create the variant draft of the original page.');
-                return false;
+        // "Change this page": a variant's draft is created when someone chooses to (a new test or
+        // variant, or a new draft for one that hasn't ended), never as a side effect of saving a test
+        // whose draft is gone
+        $createdDrafts = [];
+        if ($test->isDraftVariant() && !$test->isCompleted()) {
+            foreach ($test->getVariants() as $i => $variant) {
+                $wanted = $variant->createDraft || ($i === 0 && $test->createVariantDraft);
+                if ($variant->draftId || !$wanted) {
+                    continue;
+                }
+                $draft = ABTestCraft::getInstance()->variantDrafts->createForTest($test, $variant);
+                if (!$draft) {
+                    foreach ($createdDrafts as $created) {
+                        Craft::$app->getElements()->deleteElement($created, true);
+                    }
+                    $test->addError('variantDraftId', 'Couldn’t create the variant draft of the original page.');
+                    return false;
+                }
+                $createdDrafts[] = $draft;
+                $variant->draftId = (int) $draft->draftId;
+                $variant->createDraft = false;
+                if ($i === 0) {
+                    $test->variantDraftId = $variant->draftId;
+                    $test->createVariantDraft = false;
+                }
             }
-            $test->variantDraftId = (int) $createdDraft->draftId;
-            $test->createVariantDraft = false;
         }
 
         // Compare with what's stored, to clear the page cache only when this
@@ -276,8 +289,7 @@ class TestsService extends Component
             && $record->dateDeleted === null;
         $pagesChanged = $record->getIsNewRecord()
             || (int) $record->controlEntryId !== (int) $test->controlEntryId
-            || (int) $record->variantEntryId !== (int) $test->variantEntryId
-            || (int) $record->variantDraftId !== (int) $test->variantDraftId
+            || $previousPages !== self::variantPages($test)
             || (int) $record->siteId !== (int) ($test->siteId ?? $record->siteId);
 
         $record->siteId = $test->siteId ?? Craft::$app->getSites()->getCurrentSite()->id;
@@ -314,16 +326,23 @@ class TestsService extends Component
 
         if (!$record->save()) {
             $test->addErrors($record->getErrors());
-            if ($createdDraft) {
-                // Don't leave a draft behind for a test that wasn't saved
-                Craft::$app->getElements()->deleteElement($createdDraft, true);
-                $test->variantDraftId = null;
+            // Don't leave drafts behind for a test that wasn't saved
+            $createdIds = array_map(fn(Entry $draft) => (int) $draft->draftId, $createdDrafts);
+            foreach ($createdDrafts as $created) {
+                Craft::$app->getElements()->deleteElement($created, true);
             }
+            foreach ($test->getVariants() as $variant) {
+                if (in_array($variant->draftId, $createdIds, true)) {
+                    $variant->draftId = null;
+                }
+            }
+            $test->variantDraftId = $test->getVariants()[0]->draftId;
             return false;
         }
 
         $test->id = (int) $record->id;
-        ABTestCraft::getInstance()->variantDrafts->syncAfterSave($test, $previousDraftId, $wasHolding);
+        ABTestCraft::getInstance()->variants->saveForTest($test);
+        ABTestCraft::getInstance()->variantDrafts->syncAfterSave($test, $previousDraftIds, $previouslyHeld);
         $test->dateCreated = self::dbDate($record->dateCreated);
         $test->dateUpdated = self::dbDate($record->dateUpdated);
         $test->uid = $record->uid;
@@ -370,7 +389,7 @@ class TestsService extends Component
             ->where(['dateDeleted' => null])
             ->andWhere(['or',
                 ['status' => Test::STATUS_RUNNING],
-                ['status' => Test::STATUS_COMPLETED, 'serveWinner' => true, 'winnerVariant' => Test::VARIANT_VARIANT],
+                ['status' => Test::STATUS_COMPLETED, 'serveWinner' => true, 'winnerVariant' => Variant::KEYS],
             ])
             ->andWhere(['siteId' => $test->siteId ?? Craft::$app->getSites()->getCurrentSite()->id]);
         if ($test->id) {
@@ -527,7 +546,8 @@ class TestsService extends Component
             return false;
         }
 
-        $wasHolding = $test->locksVariantDraft();
+        $previousDraftIds = $test->getVariantDraftIds();
+        $previouslyHeld = $test->getHeldDraftIds();
         $record->dateDeleted = null;
 
         // A test that was running comes back paused, so restoring never
@@ -551,7 +571,7 @@ class TestsService extends Component
         $test->serveWinner = false;
 
         // A winner that was shown comes back not shown: its variant draft is let go
-        ABTestCraft::getInstance()->variantDrafts->syncAfterSave($test, $test->variantDraftId, $wasHolding);
+        ABTestCraft::getInstance()->variantDrafts->syncAfterSave($test, $previousDraftIds, $previouslyHeld);
 
         Craft::info("Test '{$test->handle}' (ID: {$test->id}) restored from trash", 'abtestcraft');
 
@@ -708,7 +728,7 @@ class TestsService extends Component
         }
         $test->winnerVariant = $winner;
         // Only a winning variant can be served: a winning control already is the page
-        $test->serveWinner = $serveWinner && $winner === Test::VARIANT_VARIANT;
+        $test->serveWinner = $serveWinner && Variant::isVariantKey($winner);
         $test->serveWinnerToGroup = $test->serveWinner && $toGroup && $test->isTargeted();
 
         if (!$this->saveTest($test)) {
@@ -763,7 +783,7 @@ class TestsService extends Component
         $toGroup = $serve && $toGroup && $test->isTargeted();
 
         if ($serve) {
-            if (!$test->isCompleted() || $test->winnerVariant !== Test::VARIANT_VARIANT) {
+            if (!$test->isCompleted() || !Variant::isVariantKey($test->winnerVariant)) {
                 return 'Only a completed test whose variant won can show the variant to everyone.';
             }
             if ($test->isDraftVariant() && !$test->getVariantEntry()) {
@@ -818,7 +838,7 @@ class TestsService extends Component
                 'controlEntryId' => (int) $entryId,
                 'status' => Test::STATUS_COMPLETED,
                 'serveWinner' => true,
-                'winnerVariant' => Test::VARIANT_VARIANT,
+                'winnerVariant' => Variant::KEYS,
                 'dateDeleted' => null,
             ]);
         if ($siteId) {
@@ -834,6 +854,21 @@ class TestsService extends Component
     /**
      * Create model from record
      */
+    /**
+     * Which pages a test's variants show, to tell whether a save changed them
+     *
+     * @return array<string, string>
+     */
+    private static function variantPages(Test $test): array
+    {
+        $pages = [];
+        foreach ($test->getVariants() as $variant) {
+            $pages[$variant->key] = $variant->entryId . '/' . $variant->draftId;
+        }
+
+        return $pages;
+    }
+
     private function createModelFromRecord(TestRecord $record): Test
     {
         $test = new Test();

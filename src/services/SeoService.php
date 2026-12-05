@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\elements\Entry;
 use craft\web\View;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\ABTestCraft;
 
@@ -76,7 +77,7 @@ class SeoService extends Component
             ])
             ->andWhere(['or',
                 ['status' => Test::STATUS_RUNNING],
-                ['status' => Test::STATUS_COMPLETED, 'serveWinner' => true, 'winnerVariant' => Test::VARIANT_VARIANT],
+                ['status' => Test::STATUS_COMPLETED, 'serveWinner' => true, 'winnerVariant' => Variant::KEYS],
             ])
             ->one();
 

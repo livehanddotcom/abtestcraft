@@ -6,156 +6,62 @@ namespace livehand\abtestcraft\tests\unit;
 
 use Codeception\Test\Unit;
 use livehand\abtestcraft\services\AssignmentService;
-use livehand\abtestcraft\models\Test;
 
 /**
- * Unit tests for AssignmentService
- *
- * Tests variant assignment logic and cookie validation.
+ * Picking a version by the traffic split (AssignmentService::pickWeighted()).
+ * Cookie validation needs Craft and is covered by the integration tests.
  */
 class AssignmentServiceTest extends Unit
 {
-    private AssignmentService $service;
-
-    protected function _before(): void
+    public function testEachRollMapsToItsVersion(): void
     {
-        $this->service = new AssignmentService();
+        $shares = ['control' => 50, 'variant' => 50];
+        $this->assertSame('control', AssignmentService::pickWeighted($shares, 1));
+        $this->assertSame('control', AssignmentService::pickWeighted($shares, 50));
+        $this->assertSame('variant', AssignmentService::pickWeighted($shares, 51));
+        $this->assertSame('variant', AssignmentService::pickWeighted($shares, 100));
+
+        $three = ['control' => 34, 'variant' => 33, 'variant2' => 33];
+        $this->assertSame('control', AssignmentService::pickWeighted($three, 34));
+        $this->assertSame('variant', AssignmentService::pickWeighted($three, 35));
+        $this->assertSame('variant', AssignmentService::pickWeighted($three, 67));
+        $this->assertSame('variant2', AssignmentService::pickWeighted($three, 68));
     }
 
-    /**
-     * Test determineVariant returns valid variants based on traffic split
-     */
-    public function testDetermineVariantReturnsValidVariant(): void
+    public function testZeroAndFullShares(): void
     {
-        $method = new \ReflectionMethod(AssignmentService::class, 'determineVariant');
-        $method->setAccessible(true);
-
-        // Run many times to ensure both variants are possible
-        $results = [];
-        for ($i = 0; $i < 100; $i++) {
-            $result = $method->invoke($this->service, 50);
-            $results[$result] = true;
-        }
-
-        // Both variants should be possible with 50/50 split
-        $this->assertArrayHasKey(Test::VARIANT_CONTROL, $results);
-        $this->assertArrayHasKey(Test::VARIANT_VARIANT, $results);
-    }
-
-    /**
-     * Test determineVariant with 0% traffic split always returns control
-     */
-    public function testDetermineVariantWithZeroSplit(): void
-    {
-        $method = new \ReflectionMethod(AssignmentService::class, 'determineVariant');
-        $method->setAccessible(true);
-
-        for ($i = 0; $i < 10; $i++) {
-            $result = $method->invoke($this->service, 0);
-            $this->assertEquals(Test::VARIANT_CONTROL, $result);
+        for ($roll = 1; $roll <= 100; $roll++) {
+            $this->assertSame('control', AssignmentService::pickWeighted(['control' => 100, 'variant' => 0], $roll));
+            $this->assertSame('variant', AssignmentService::pickWeighted(['control' => 0, 'variant' => 100], $roll));
         }
     }
 
     /**
-     * Test determineVariant with 100% traffic split always returns variant
+     * Over many random rolls, each version gets close to its share
+     * (chi-squared goodness of fit, far beyond chance at p < 0.001)
      */
-    public function testDetermineVariantWithFullSplit(): void
+    public function testSplitsAreFollowed(): void
     {
-        $method = new \ReflectionMethod(AssignmentService::class, 'determineVariant');
-        $method->setAccessible(true);
-
-        for ($i = 0; $i < 10; $i++) {
-            $result = $method->invoke($this->service, 100);
-            $this->assertEquals(Test::VARIANT_VARIANT, $result);
-        }
-    }
-
-    /**
-     * Test cookie value validation for visitor ID
-     *
-     * Note: This test is skipped in unit tests because validateCookieValue
-     * uses Craft::warning() which requires full Craft context.
-     * This test should be run as an integration test instead.
-     */
-    public function testValidateCookieValueForVisitorId(): void
-    {
-        $this->markTestSkipped(
-            'validateCookieValue uses Craft::warning() which requires full Craft context. ' .
-            'Run this test as an integration test.'
-        );
-    }
-
-    /**
-     * Test cookie value validation for variant cookies
-     *
-     * Note: This test is skipped in unit tests because validateCookieValue
-     * uses Craft::warning() which requires full Craft context.
-     * This test should be run as an integration test instead.
-     */
-    public function testValidateCookieValueForVariant(): void
-    {
-        $this->markTestSkipped(
-            'validateCookieValue uses Craft::warning() which requires full Craft context. ' .
-            'Run this test as an integration test.'
-        );
-    }
-
-    /**
-     * Test that traffic split distribution is roughly correct
-     *
-     * With 50% split, we expect roughly equal distribution over many trials.
-     * Using chi-squared test to verify statistical correctness.
-     */
-    public function testTrafficSplitDistribution(): void
-    {
-        $method = new \ReflectionMethod(AssignmentService::class, 'determineVariant');
-        $method->setAccessible(true);
-
-        $trials = 1000;
-        $split = 50;
-        $variantCount = 0;
-
-        for ($i = 0; $i < $trials; $i++) {
-            if ($method->invoke($this->service, $split) === Test::VARIANT_VARIANT) {
-                $variantCount++;
+        foreach ([
+            ['control' => 50, 'variant' => 50],
+            ['control' => 30, 'variant' => 70],
+            ['control' => 25, 'variant' => 25, 'variant2' => 25, 'variant3' => 25],
+            ['control' => 40, 'variant' => 20, 'variant2' => 40],
+        ] as $shares) {
+            $counts = array_fill_keys(array_keys($shares), 0);
+            $trials = 20000;
+            for ($i = 0; $i < $trials; $i++) {
+                $counts[AssignmentService::pickWeighted($shares, random_int(1, array_sum($shares)))]++;
             }
-        }
 
-        $controlCount = $trials - $variantCount;
-        $expectedEach = $trials / 2;
-
-        // Chi-squared test: should be less than 3.84 for 95% confidence
-        $chiSquared = (pow($variantCount - $expectedEach, 2) + pow($controlCount - $expectedEach, 2)) / $expectedEach;
-
-        $this->assertLessThan(10.83, $chiSquared, "Distribution should be statistically reasonable (chi-squared < 10.83 for 99.9% CI)");
-
-        // Also check rough percentage (within 10%)
-        $actualPercentage = ($variantCount / $trials) * 100;
-        $this->assertGreaterThan(40, $actualPercentage);
-        $this->assertLessThan(60, $actualPercentage);
-    }
-
-    /**
-     * Test traffic split with 70/30 distribution
-     */
-    public function testTrafficSplit70Distribution(): void
-    {
-        $method = new \ReflectionMethod(AssignmentService::class, 'determineVariant');
-        $method->setAccessible(true);
-
-        $trials = 1000;
-        $split = 70; // 70% to variant
-        $variantCount = 0;
-
-        for ($i = 0; $i < $trials; $i++) {
-            if ($method->invoke($this->service, $split) === Test::VARIANT_VARIANT) {
-                $variantCount++;
+            $chiSquared = 0.0;
+            foreach ($shares as $key => $share) {
+                $expected = $trials * $share / array_sum($shares);
+                $chiSquared += ($counts[$key] - $expected) ** 2 / $expected;
             }
+            // Critical values at p = 0.001 for 1, 2 and 3 degrees of freedom
+            $critical = [1 => 10.83, 2 => 13.82, 3 => 16.27][count($shares) - 1];
+            $this->assertLessThan($critical, $chiSquared, json_encode([$shares, $counts]));
         }
-
-        // Should be roughly 70% variant
-        $actualPercentage = ($variantCount / $trials) * 100;
-        $this->assertGreaterThan(60, $actualPercentage, "Variant percentage should be > 60% for 70% split");
-        $this->assertLessThan(80, $actualPercentage, "Variant percentage should be < 80% for 70% split");
     }
 }

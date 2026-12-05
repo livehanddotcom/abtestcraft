@@ -92,6 +92,15 @@ class Test extends Model
     /** @var bool A targeted test's winner is shown only to the visitors it was tested on */
     public bool $serveWinnerToGroup = false;
 
+    /** Most variants a test can have (1.8.0) */
+    public const MAX_VARIANTS = 3;
+
+    /** @var Variant[]|null Loaded on demand (see getVariants()) */
+    private ?array $variants = null;
+
+    /** Whether setVariants() replaced the variants since loading */
+    private bool $variantsChanged = false;
+
     public ?DateTime $dateCreated = null;
     public ?DateTime $dateUpdated = null;
     public ?DateTime $dateDeleted = null;
@@ -176,7 +185,7 @@ class Test extends Model
             ],
             [['goalValue'], 'string', 'max' => 500],
             [['primaryGoalType'], 'in', 'range' => array_keys(Goal::getGoalTypeOptions()), 'skipOnEmpty' => true],
-            [['winnerVariant'], 'in', 'range' => [self::VARIANT_CONTROL, self::VARIANT_VARIANT, null]],
+            [['winnerVariant'], 'in', 'range' => [self::VARIANT_CONTROL, ...Variant::KEYS, null]],
             [['whenWinnerFound'], 'in', 'range' => [self::WINNER_NOTIFY, self::WINNER_END, self::WINNER_SERVE]],
             [['serveWinner', 'serveWinnerToGroup'], 'boolean'],
             [['goalScope'], 'in', 'range' => [self::GOAL_SCOPE_ANY, self::GOAL_SCOPE_TESTED], 'skipOnEmpty' => true],
@@ -254,9 +263,22 @@ class Test extends Model
             return;
         }
 
-        $other = ABTestCraft::getInstance()->variantDrafts->getTestUsingDraft($this->variantDraftId, $this->id);
-        if ($other && $other->locksVariantDraft()) {
-            $this->addError($attribute, "That draft is already the variant of the test \"{$other->name}\".");
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        $seen = [];
+        foreach ($this->getVariants() as $variant) {
+            if (!$variant->draftId) {
+                continue;
+            }
+            if (in_array($variant->draftId, $seen, true)) {
+                $this->addError($attribute, 'Each variant needs its own draft.');
+                return;
+            }
+            $seen[] = $variant->draftId;
+            $other = $drafts->getTestUsingDraft($variant->draftId, $this->id);
+            if ($other && $other->locksDraft($variant->draftId)) {
+                $this->addError($attribute, "That draft is already the variant of the test \"{$other->name}\".");
+                return;
+            }
         }
     }
 
@@ -300,38 +322,246 @@ class Test extends Model
     }
 
     /**
-     * Get the variant entry: the variant draft for a draft test
+     * A variant's entry: its draft for a draft test, or the other entry.
+     * Without a key, the first variant's.
      */
-    public function getVariantEntry(): ?Entry
+    public function getVariantEntry(?string $key = null): ?Entry
     {
+        $variant = $key === null ? ($this->getVariants()[0] ?? null) : $this->getVariant($key);
+        if ($variant === null) {
+            return null;
+        }
+
         if ($this->isDraftVariant()) {
-            if (!$this->variantDraftId) {
+            if (!$variant->draftId) {
                 return null;
             }
 
             // The draft in the test's site (drafts exist in every site of their page)
-            return Entry::find()->draftId($this->variantDraftId)->siteId($this->siteId)->status(null)->one();
+            return Entry::find()->draftId($variant->draftId)->siteId($this->siteId)->status(null)->one();
         }
 
-        if (!$this->variantEntryId) {
+        if (!$variant->entryId) {
             return null;
         }
         // Any status: a variant is usually kept disabled so it isn't public at
         // its own URL; it's only ever shown through the test
-        return Entry::find()->id($this->variantEntryId)->siteId($this->siteId)->status(null)->one();
+        return Entry::find()->id($variant->entryId)->siteId($this->siteId)->status(null)->one();
+    }
+
+    // ========================================
+    // Variants (1.8.0)
+    // ========================================
+
+    /**
+     * The test's variants, in order. Tests saved before 1.8.0's migration (or
+     * written straight to the database) have one, from the variant columns.
+     *
+     * @return Variant[]
+     */
+    public function getVariants(): array
+    {
+        if ($this->variants === null) {
+            $stored = $this->id ? ABTestCraft::getInstance()->variants->getStoredVariants((int) $this->id) : [];
+            $this->variants = $stored ?: [$this->firstVariantFromColumns()];
+        }
+
+        // Code that sets the variant columns (from before 1.8.0, or a one-variant form) decides
+        // the first variant, unless the variants were replaced as a whole
+        if (!$this->variantsChanged) {
+            $first = $this->variants[0];
+            $first->entryId = $this->isDraftVariant() ? null : $this->variantEntryId;
+            $first->draftId = $this->isDraftVariant() ? $this->variantDraftId : null;
+            if (count($this->variants) === 1) {
+                $first->trafficShare = $this->trafficSplit;
+            }
+        }
+
+        return $this->variants;
+    }
+
+    /**
+     * Replace the test's variants (saved with the test). The first one is
+     * copied to the variant columns.
+     *
+     * @param Variant[] $variants
+     */
+    public function setVariants(array $variants): void
+    {
+        $this->variants = array_values($variants);
+        $this->variantsChanged = true;
+        $this->syncColumnsFromFirstVariant();
+    }
+
+    public function haveVariantsChanged(): bool
+    {
+        return $this->variantsChanged;
+    }
+
+    /**
+     * Before saving: when only the variant columns were set (code from
+     * before 1.8.0, or a one-variant form), carry them into the first
+     * variant; otherwise copy the first variant into the columns
+     */
+    public function prepareVariantsForSave(): void
+    {
+        // Only one kind of variant is stored, as in the tests table: an entry test keeps no draft
+        // (one it had has been let go), a draft test no entry
+        if ($this->isDraftVariant()) {
+            $this->variantEntryId = null;
+        } else {
+            $this->variantDraftId = null;
+        }
+
+        if ($this->variantsChanged) {
+            $this->syncColumnsFromFirstVariant();
+            return;
+        }
+
+        // (getVariants() carries the columns into the first variant)
+        $this->getVariants();
+    }
+
+    public function getVariant(string $key): ?Variant
+    {
+        foreach ($this->getVariants() as $variant) {
+            if ($variant->key === $key) {
+                return $variant;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return string[] The variants' keys, in order
+     */
+    public function getVariantKeys(): array
+    {
+        return array_map(fn(Variant $variant) => $variant->key, $this->getVariants());
+    }
+
+    /**
+     * @return string[] "control", then the variants' keys
+     */
+    public function getVersionKeys(): array
+    {
+        return [self::VARIANT_CONTROL, ...$this->getVariantKeys()];
+    }
+
+    /**
+     * @return string[] Versions new visitors can be given: the original and
+     *     every variant the guardrail hasn't switched off
+     */
+    public function getActiveVersionKeys(): array
+    {
+        $keys = [self::VARIANT_CONTROL];
+        foreach ($this->getVariants() as $variant) {
+            if (!$variant->isDisabled()) {
+                $keys[] = $variant->key;
+            }
+        }
+
+        return $keys;
+    }
+
+    public function isMultiVariant(): bool
+    {
+        return count($this->getVariants()) > 1;
+    }
+
+    /**
+     * Whether a version can still be shown and counted: the original, or a
+     * variant the guardrail hasn't switched off
+     */
+    public function isVersionActive(string $key): bool
+    {
+        return in_array($key, $this->getActiveVersionKeys(), true);
+    }
+
+    /**
+     * Each version's share of the traffic, in percent; the original gets
+     * what the variants don't
+     *
+     * @return array<string, int>
+     */
+    public function getTrafficShares(): array
+    {
+        $shares = [];
+        foreach ($this->getVariants() as $variant) {
+            $shares[$variant->key] = $variant->trafficShare;
+        }
+
+        return [self::VARIANT_CONTROL => max(0, 100 - array_sum($shares))] + $shares;
+    }
+
+    /**
+     * A version's name: "Original", "Variant" (the only variant), or
+     * "Variant A", "Variant B"...
+     */
+    public function getVersionLabel(string $key): string
+    {
+        if ($key === self::VARIANT_CONTROL) {
+            return 'Original';
+        }
+
+        $keys = $this->getVariantKeys();
+        if (count($keys) <= 1) {
+            return 'Variant';
+        }
+        $index = array_search($key, $keys, true);
+
+        return 'Variant ' . chr(65 + ($index === false ? (int) array_search($key, Variant::KEYS, true) : $index));
+    }
+
+    /**
+     * @return array<string, string> Every version's name, by key
+     */
+    public function getVersionLabels(): array
+    {
+        $labels = [];
+        foreach ($this->getVersionKeys() as $key) {
+            $labels[$key] = $this->getVersionLabel($key);
+        }
+
+        return $labels;
+    }
+
+    private function firstVariantFromColumns(): Variant
+    {
+        return new Variant([
+            'testId' => $this->id,
+            'key' => Variant::KEY_FIRST,
+            'entryId' => $this->isDraftVariant() ? null : $this->variantEntryId,
+            'draftId' => $this->isDraftVariant() ? $this->variantDraftId : null,
+            'trafficShare' => $this->trafficSplit,
+            'createDraft' => $this->createVariantDraft,
+        ]);
+    }
+
+    private function syncColumnsFromFirstVariant(): void
+    {
+        $first = $this->variants[0] ?? null;
+        if ($first === null) {
+            return;
+        }
+        $this->variantEntryId = $this->isDraftVariant() ? null : $first->entryId;
+        $this->variantDraftId = $this->isDraftVariant() ? $first->draftId : null;
+        $this->trafficSplit = $first->trafficShare;
     }
 
     /**
      * Another test that holds this test's (ended) variant draft now, having reused it
      */
-    public function getOtherTestHoldingDraft(): ?Test
+    public function getOtherTestHoldingDraft(?string $key = null): ?Test
     {
-        if (!$this->isDraftVariant() || !$this->variantDraftId) {
+        $variant = $key === null ? ($this->getVariants()[0] ?? null) : $this->getVariant($key);
+        if (!$this->isDraftVariant() || !$variant?->draftId) {
             return null;
         }
-        $other = ABTestCraft::getInstance()->variantDrafts->getTestUsingDraft($this->variantDraftId, $this->id);
+        $other = ABTestCraft::getInstance()->variantDrafts->getTestUsingDraft($variant->draftId, $this->id);
 
-        return $other?->locksVariantDraft() ? $other : null;
+        return $other?->locksDraft($variant->draftId) ? $other : null;
     }
 
     /**
@@ -350,12 +580,63 @@ class Test extends Model
      */
     public function locksVariantDraft(): bool
     {
-        return $this->isDraftVariant()
-            && $this->variantDraftId !== null
-            && (
-                $this->status !== self::STATUS_COMPLETED
-                || ($this->serveWinner && $this->winnerVariant === self::VARIANT_VARIANT)
-            );
+        return $this->getHeldDraftIds() !== [];
+    }
+
+    /**
+     * The variant drafts the test holds: all of them until it ends; after
+     * that, only the winning variant's draft while it's shown
+     *
+     * @return int[]
+     */
+    public function getHeldDraftIds(): array
+    {
+        if (!$this->isDraftVariant()) {
+            return [];
+        }
+        if ($this->status === self::STATUS_COMPLETED) {
+            $winner = $this->serveWinner && Variant::isVariantKey($this->winnerVariant)
+                ? $this->getVariant((string) $this->winnerVariant)
+                : null;
+
+            return $winner?->draftId ? [$winner->draftId] : [];
+        }
+
+        return $this->getVariantDraftIds();
+    }
+
+    /**
+     * Whether the test holds this draft (see getHeldDraftIds())
+     */
+    public function locksDraft(int $draftId): bool
+    {
+        return in_array($draftId, $this->getHeldDraftIds(), true);
+    }
+
+    /**
+     * @return int[] Every variant's draft (draft tests)
+     */
+    public function getVariantDraftIds(): array
+    {
+        if (!$this->isDraftVariant()) {
+            return [];
+        }
+
+        return array_values(array_filter(array_map(fn(Variant $variant) => $variant->draftId, $this->getVariants())));
+    }
+
+    /**
+     * The variant whose draft this is
+     */
+    public function getVariantByDraftId(int $draftId): ?Variant
+    {
+        foreach ($this->getVariants() as $variant) {
+            if ($variant->draftId === $draftId) {
+                return $variant;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -527,7 +808,7 @@ class Test extends Model
     {
         return $this->status === self::STATUS_COMPLETED
             && $this->serveWinner
-            && $this->winnerVariant === self::VARIANT_VARIANT
+            && Variant::isVariantKey($this->winnerVariant)
             && $this->dateDeleted === null;
     }
 

@@ -101,7 +101,7 @@ class PageVisitService extends Component
         $configs = [];
         foreach ($rows as $row) {
             $test = ABTestCraft::getInstance()->tests->getTestById((int) $row['testId']);
-            if (!$test || !$test->isRunning() || !$test->countsGoalsAnywhere()) {
+            if (!$test || !$test->isRunning() || !$test->countsGoalsAnywhere() || !$test->isVersionActive((string) $row['variant'])) {
                 continue;
             }
 
