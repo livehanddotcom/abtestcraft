@@ -98,6 +98,16 @@ class ABTestCraftVariable
     }
 
     /**
+     * The name of the version the visitor sees: "Original", "Variant", or
+     * with several variants "Variant A", "Variant B"... (null when there's no
+     * test on the page)
+     */
+    public function getActiveVariantLabel(): ?string
+    {
+        return ABTestCraft::getInstance()->routing->getActiveVariantLabel();
+    }
+
+    /**
      * Check if there's an active test on the current page
      *
      * Usage: {% if craft.abtestcraft.hasActiveTest() %}...{% endif %}

@@ -371,9 +371,10 @@ class Install extends Migration
             'SET NULL',
             'CASCADE'
         );
-        $this->addForeignKey(null, '{{%abtestcraft_variants}}', ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
-        $this->addForeignKey(null, '{{%abtestcraft_variants}}', ['entryId'], '{{%elements}}', ['id'], 'SET NULL', 'CASCADE');
-        $this->addForeignKey(null, '{{%abtestcraft_variants}}', ['draftId'], '{{%drafts}}', ['id'], 'SET NULL', 'CASCADE');
+        $variants = '{{%abtestcraft_variants}}';
+        $this->addForeignKey(null, $variants, ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
+        $this->addForeignKey(null, $variants, ['entryId'], '{{%elements}}', ['id'], 'SET NULL', 'CASCADE');
+        $this->addForeignKey(null, $variants, ['draftId'], '{{%drafts}}', ['id'], 'SET NULL', 'CASCADE');
 
         // Not the variant draft's element: Craft hard-deletes it when the draft is
         // applied, which would delete the test. The drafts row, set to null.

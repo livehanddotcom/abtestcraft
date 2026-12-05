@@ -212,7 +212,10 @@ class StatsService extends Component
                 $converted[$key]
             );
             $comparisons[$key] = $significance + [
-                'improvement' => $this->calculateImprovement($conversionRates[Test::VARIANT_CONTROL], $conversionRates[$key]),
+                'improvement' => $this->calculateImprovement(
+                    $conversionRates[Test::VARIANT_CONTROL],
+                    $conversionRates[$key]
+                ),
                 'active' => in_array($key, $activeVariants, true),
             ];
         }
@@ -252,7 +255,8 @@ class StatsService extends Component
         $winner = null;
         foreach ($activeVariants as $key) {
             $c = $comparisons[$key];
-            if ($c['significant'] && $c['better'] && ($winner === null || $conversionRates[$key] > $conversionRates[$winner])) {
+            $beatsWinner = $winner === null || $conversionRates[$key] > $conversionRates[$winner];
+            if ($c['significant'] && $c['better'] && $beatsWinner) {
                 $winner = $key;
             }
         }
@@ -279,7 +283,8 @@ class StatsService extends Component
                     $visitors[$winner],
                     $converted[$winner]
                 );
-                if ($between['pValue'] > $alpha && ($runnerUp === null || $conversionRates[$key] > $conversionRates[$runnerUp])) {
+                $beatsRunnerUp = $runnerUp === null || $conversionRates[$key] > $conversionRates[$runnerUp];
+                if ($between['pValue'] > $alpha && $beatsRunnerUp) {
                     $runnerUp = $key;
                 }
             }
@@ -402,7 +407,13 @@ class StatsService extends Component
         }
         $result = $pick !== null
             ? $byVariant[$pick]
-            : $this->evaluateGuardrailFor($test, $totals, $visitors, $test->getVariantKeys()[0] ?? Variant::KEY_FIRST, 1);
+            : $this->evaluateGuardrailFor(
+                $test,
+                $totals,
+                $visitors,
+                $test->getVariantKeys()[0] ?? Variant::KEY_FIRST,
+                1
+            );
         $result['variant'] = $pick;
         $result['variants'] = $byVariant;
         $result['triggered'] = $triggered;

@@ -10,7 +10,16 @@
 {% set canManage = canManage ?? false %}
 {% set canShare = canShare ?? false %}
 {% set goalName = test.primaryGoalType ? macros.goalLabel(test.primaryGoalType)|trim|lower : 'any goal' %}
-{% set lift = stats.improvement ?? 0 %}
+{# Versions (1.8.0: up to three variants), their names, and which variant the headline is about #}
+{% set versions = stats.versions ?? ['control', 'variant'] %}
+{% set labels = stats.versionLabels ?? { control: 'Original', variant: 'Variant' } %}
+{% set isMulti = versions|length > 2 %}
+{% set statsVariantWins = stats.winner and stats.winner != 'control' %}
+{% set variantWon = test.winnerVariant and test.winnerVariant != 'control' %}
+{% set headline = statsVariantWins ? stats.winner : (stats.bestVariant ?? 'variant') %}
+{% set headlineName = isMulti ? labels[headline] : 'The variant' %}
+{% set winnerName = variantWon ? (isMulti ? labels[test.winnerVariant] : 'The variant') : null %}
+{% set lift = variantWon ? (stats.comparisons[test.winnerVariant].improvement ?? 0) : (stats.improvement ?? 0) %}
 {% set liftDecided = stats.isSignificant or (test.isCompleted and test.winnerVariant) %}
 {% set daysRunning = test.startedAt ? max(1, stats.daysRunning) : 0 %}
 {% set ci = stats.confidenceIntervals %}
@@ -27,7 +36,7 @@
 {% elseif stats.totalVisitors == 0 %}
     {% set tone = 'idle' %}
 {% elseif stats.isSignificant %}
-    {% set tone = stats.winner == 'variant' ? 'win' : 'loss' %}
+    {% set tone = statsVariantWins ? 'win' : 'loss' %}
 {% elseif stats.verdictReady %}
     {% set tone = 'neutral' %}
 {% else %}
@@ -250,6 +259,7 @@
                             {{ actionInput('abtestcraft/tests/complete') }}
                             {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
                             <input type="hidden" name="testId" value="{{ test.id }}">
+                            <input type="hidden" name="winner" value="{{ headline }}">
                             <input type="hidden" name="publishVariant" value="1">
                         </form>
                     {% endif %}
@@ -258,7 +268,7 @@
                         {{ actionInput('abtestcraft/tests/complete') }}
                         {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
                         <input type="hidden" name="testId" value="{{ test.id }}">
-                        <input type="hidden" name="winner" value="variant">
+                        <input type="hidden" name="winner" value="{{ headline }}">
                         <input type="hidden" name="serveWinner" value="1">
                     </form>
                     {% if groupPhrase %}
@@ -267,7 +277,7 @@
                             {{ actionInput('abtestcraft/tests/complete') }}
                             {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
                             <input type="hidden" name="testId" value="{{ test.id }}">
-                            <input type="hidden" name="winner" value="variant">
+                            <input type="hidden" name="winner" value="{{ headline }}">
                             <input type="hidden" name="serveWinner" value="1">
                             <input type="hidden" name="serveToGroup" value="1">
                         </form>
@@ -291,58 +301,128 @@
                         </form>
                     {% endif %}
 
+                    {% if isMulti %}
+                        {# Several variants: pick the winner, then what to do #}
+                        <button type="button" class="btn" onclick="document.getElementById('abtc-end-dialog').showModal()">End test</button>
+                        <dialog id="abtc-end-dialog" class="abtc-dialog" aria-labelledby="abtc-end-title">
+                            <form method="post">
+                                {{ csrfInput() }}
+                                {{ actionInput('abtestcraft/tests/complete') }}
+                                {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
+                                <input type="hidden" name="testId" value="{{ test.id }}">
+                                <h2 id="abtc-end-title">End the test</h2>
+                                <fieldset>
+                                    <legend>Winner</legend>
+                                    {% for version in versions %}
+                                        <label class="abtc-dialog-choice">
+                                            <input type="radio" name="winner" value="{{ version }}" {{ version == (stats.winner ?? '') ? 'checked' }} data-is-variant="{{ version != 'control' ? 1 : 0 }}">
+                                            {{ labels[version] }} <span class="light">{{ stats.conversionRates[version] }}%</span>
+                                            {% if version == stats.winner %}<span class="token">Called by the results</span>{% endif %}
+                                        </label>
+                                    {% endfor %}
+                                    <label class="abtc-dialog-choice">
+                                        <input type="radio" name="winner" value="" {{ not stats.winner ? 'checked' }} data-is-variant="0"> No winner
+                                    </label>
+                                </fieldset>
+                                <fieldset id="abtc-end-actions">
+                                    <legend>Then</legend>
+                                    {% if test.isDraftVariant() %}
+                                        <label class="abtc-dialog-choice" data-needs-variant><input type="radio" name="endAction" value="publish"> Publish it <span class="light">(apply its draft to the page, for everyone; the other drafts are kept as regular drafts)</span></label>
+                                    {% endif %}
+                                    <label class="abtc-dialog-choice" data-needs-variant><input type="radio" name="endAction" value="serve"> Show it to everyone <span class="light">on the original page's URL</span></label>
+                                    {% if groupPhrase %}
+                                        <label class="abtc-dialog-choice" data-needs-variant><input type="radio" name="endAction" value="serveGroup"> Show it only to {{ groupPhrase }} <span class="light">(the page can't be cached while this is on)</span></label>
+                                    {% endif %}
+                                    <label class="abtc-dialog-choice"><input type="radio" name="endAction" value="record" checked> Just record the result <span class="light">(everyone sees the original)</span></label>
+                                </fieldset>
+                                <div class="abtc-dialog-buttons">
+                                    <button type="button" class="btn" onclick="this.closest('dialog').close()">Cancel</button>
+                                    <button type="submit" class="btn submit">End test</button>
+                                </div>
+                            </form>
+                        </dialog>
+                        <script>
+                        (function () {
+                            var dialog = document.getElementById('abtc-end-dialog');
+                            function update() {
+                                var winner = dialog.querySelector('input[name=winner]:checked');
+                                var isVariant = winner && winner.getAttribute('data-is-variant') === '1';
+                                dialog.querySelectorAll('[data-needs-variant]').forEach(function (label) {
+                                    label.hidden = !isVariant;
+                                    if (!isVariant) { label.querySelector('input').checked = false; }
+                                });
+                                if (!dialog.querySelector('input[name=endAction]:checked')) {
+                                    dialog.querySelector('input[name=endAction][value=record]').checked = true;
+                                }
+                            }
+                            dialog.querySelectorAll('input[name=winner]').forEach(function (r) { r.addEventListener('change', update); });
+                            update();
+                        })();
+                        </script>
+                        <style>
+                            .abtc-dialog { border: 0; border-radius: 10px; padding: 24px 28px; max-width: 560px; box-shadow: 0 20px 50px rgba(15, 23, 42, .25); }
+                            .abtc-dialog::backdrop { background: rgba(15, 23, 42, .35); }
+                            .abtc-dialog h2 { margin: 0 0 14px; }
+                            .abtc-dialog fieldset { border: 0; padding: 0; margin: 0 0 16px; }
+                            .abtc-dialog legend { font-weight: 600; margin-bottom: 6px; }
+                            .abtc-dialog-choice { display: block; padding: 6px 0; }
+                            .abtc-dialog-choice[hidden] { display: none; }
+                            .abtc-dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+                        </style>
+                    {% else %}
                     <button type="button" class="btn menubtn" aria-controls="abtc-end-menu" data-disclosure-trigger>End test</button>
-                    <div id="abtc-end-menu" class="menu menu--disclosure abtc-menu" data-disclosure-menu>
-                        <ul>
-                            {% if test.isDraftVariant() and test.variantEntry %}
+                        <div id="abtc-end-menu" class="menu menu--disclosure abtc-menu" data-disclosure-menu>
+                            <ul>
+                                {% if test.isDraftVariant() and test.variantEntry %}
+                                    <li>
+                                        <button type="submit" form="abtc-publish-form" class="menu-item" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.');">
+                                            Variant wins, publish it
+                                            <span class="menu-item-description">Apply the variant draft to the page{{ groupPhrase ? ', for everyone' }}</span>
+                                        </button>
+                                    </li>
+                                {% endif %}
                                 <li>
-                                    <button type="submit" form="abtc-publish-form" class="menu-item" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.');">
-                                        Variant wins, publish it
-                                        <span class="menu-item-description">Apply the variant draft to the page{{ groupPhrase ? ', for everyone' }}</span>
+                                    <button type="submit" form="abtc-serve-form" class="menu-item">
+                                        Variant wins, show it to everyone
+                                        <span class="menu-item-description">Everyone sees the variant on the original page's URL</span>
                                     </button>
                                 </li>
-                            {% endif %}
-                            <li>
-                                <button type="submit" form="abtc-serve-form" class="menu-item">
-                                    Variant wins, show it to everyone
-                                    <span class="menu-item-description">Everyone sees the variant on the original page's URL</span>
-                                </button>
-                            </li>
-                            {% if groupPhrase %}
+                                {% if groupPhrase %}
+                                    <li>
+                                        <button type="submit" form="abtc-serve-group-form" class="menu-item">
+                                            Variant wins, show it only to {{ groupPhrase }}
+                                            <span class="menu-item-description">Everyone else sees the original. The page can't be cached while this is on.</span>
+                                        </button>
+                                    </li>
+                                {% endif %}
                                 <li>
-                                    <button type="submit" form="abtc-serve-group-form" class="menu-item">
-                                        Variant wins, show it only to {{ groupPhrase }}
-                                        <span class="menu-item-description">Everyone else sees the original. The page can't be cached while this is on.</span>
+                                    <button type="submit" form="abtc-complete-form" name="winner" value="variant" class="menu-item">
+                                        Variant wins
+                                        <span class="menu-item-description">Record the winner and keep showing the original{{ test.isDraftVariant() ? '; the variant stays a regular draft' }}</span>
                                     </button>
                                 </li>
-                            {% endif %}
-                            <li>
-                                <button type="submit" form="abtc-complete-form" name="winner" value="variant" class="menu-item">
-                                    Variant wins
-                                    <span class="menu-item-description">Record the winner and keep showing the original{{ test.isDraftVariant() ? '; the variant stays a regular draft' }}</span>
-                                </button>
-                            </li>
-                            <li>
-                                <button type="submit" form="abtc-complete-form" name="winner" value="control" class="menu-item">
-                                    Original wins
-                                </button>
-                            </li>
-                        </ul>
-                        <hr>
-                        <ul>
-                            <li>
-                                <button type="submit" form="abtc-complete-form" name="winner" value="" class="menu-item">
-                                    End with no winner
-                                </button>
-                            </li>
-                        </ul>
-                    </div>
+                                <li>
+                                    <button type="submit" form="abtc-complete-form" name="winner" value="control" class="menu-item">
+                                        Original wins
+                                    </button>
+                                </li>
+                            </ul>
+                            <hr>
+                            <ul>
+                                <li>
+                                    <button type="submit" form="abtc-complete-form" name="winner" value="" class="menu-item">
+                                        End with no winner
+                                    </button>
+                                </li>
+                            </ul>
+                        </div>
+                    {% endif %}
 
                     {# The recommended next step, once a winner can be called #}
-                    {% if stats.isSignificant and stats.winner == 'variant' and test.isDraftVariant() and test.variantEntry %}
-                        <button type="submit" form="abtc-publish-form" class="btn submit" title="End the test and apply the variant draft to the page" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.');">Publish the variant</button>
-                    {% elseif stats.isSignificant and stats.winner == 'variant' %}
-                        <button type="submit" form="abtc-serve-form" class="btn submit" title="End the test and show the variant to everyone on the original page">Show the variant to everyone</button>
+                    {% if statsVariantWins and test.isDraftVariant() and test.getVariantEntry(stats.winner) %}
+                        <button type="submit" form="abtc-publish-form" class="btn submit" title="End the test and apply the winning draft to the page" onclick="return confirm('End the test and apply the winning draft to the page? The page\'s revisions can undo it.');">Publish {{ isMulti ? labels[stats.winner] : 'the variant' }}</button>
+                    {% elseif statsVariantWins %}
+                        <button type="submit" form="abtc-serve-form" class="btn submit" title="End the test and show the winner to everyone on the original page">Show {{ isMulti ? labels[stats.winner] : 'the variant' }} to everyone</button>
                     {% elseif stats.isSignificant and stats.winner == 'control' %}
                         <button type="submit" form="abtc-complete-form" name="winner" value="control" class="btn submit">End test, original wins</button>
                     {% endif %}
@@ -353,10 +433,10 @@
         <div class="abtc-verdict" data-tone="{{ tone }}">
             <div>
                 {% if test.isCompleted %}
-                    {% if test.winnerVariant == 'variant' %}
-                        <h2 id="abtc-verdict-title">The variant won{% if lift > 0 %}, converting {{ lift }}% better{% endif %}</h2>
+                    {% if variantWon %}
+                        <h2 id="abtc-verdict-title">{{ winnerName }} won{% if lift > 0 %}, converting {{ lift }}% better{% endif %}</h2>
                     {% elseif test.winnerVariant == 'control' %}
-                        <h2 id="abtc-verdict-title">The original won{% if lift < 0 %}: the variant converted {{ lift|abs }}% worse{% endif %}</h2>
+                        <h2 id="abtc-verdict-title">The original won{% if isMulti %}{% if stats.winner == 'control' %}: every variant converted worse{% endif %}{% elseif lift < 0 %}: the variant converted {{ lift|abs }}% worse{% endif %}</h2>
                     {% else %}
                         <h2 id="abtc-verdict-title">Ended with no winner</h2>
                     {% endif %}
@@ -371,7 +451,7 @@
                 {% elseif tone == 'loss' and not stats.isSignificant %}
                     <h2 id="abtc-verdict-title">Paused by the safety guardrail</h2>
                     <p>
-                        The variant converted {{ lift|abs }}% worse on {{ stats.guardrail.goalLabel|lower }}, a drop that's very unlikely to be chance.
+                        {% if isMulti %}Every variant was switched off for converting much worse on {{ stats.guardrail.goalLabel|lower }}.{% else %}The variant converted {{ lift|abs }}% worse on {{ stats.guardrail.goalLabel|lower }}, a drop that's very unlikely to be chance.{% endif %}
                         Every visitor sees the original page while the test is paused, and its data is kept.
                     </p>
                 {% elseif stats.totalVisitors == 0 %}
@@ -386,8 +466,10 @@
                         {% endif %}
                     </p>
                 {% elseif stats.isSignificant %}
-                    {% if stats.winner == 'variant' %}
-                        <h2 id="abtc-verdict-title">The variant converts {{ lift }}% better</h2>
+                    {% if statsVariantWins %}
+                        <h2 id="abtc-verdict-title">{{ headlineName }} converts {{ lift }}% better{{ isMulti ? ' than the original' }}</h2>
+                    {% elseif isMulti %}
+                        <h2 id="abtc-verdict-title">The original converts better than every variant</h2>
                     {% else %}
                         <h2 id="abtc-verdict-title">The original converts better, by {{ lift|abs }}%</h2>
                     {% endif %}
@@ -395,8 +477,11 @@
                         On {{ goalName }}, at {{ confidencePct }}% confidence after {{ daysRunning }} day{{ daysRunning != 1 ? 's' }}
                         and {{ stats.totalVisitors|number }} visitors. The test has reached its planned sample, so this result is safe to act on.
                     </p>
+                    {% if stats.runnerUp ?? null %}
+                        <p>{{ labels[stats.runnerUp] }} also beat the original; the difference between the two isn't clear.</p>
+                    {% endif %}
                 {% elseif stats.verdictReady %}
-                    <h2 id="abtc-verdict-title">No significant difference</h2>
+                    <h2 id="abtc-verdict-title">{{ isMulti ? 'No variant beat the original' : 'No significant difference' }}</h2>
                     <p>
                         After {{ daysRunning }} day{{ daysRunning != 1 ? 's' }} and {{ stats.totalVisitors|number }} visitors, the test has reached
                         its planned sample. Either version is a reasonable choice: the change didn't make a measurable difference to {{ goalName }}.
@@ -405,7 +490,7 @@
                     <h2 id="abtc-verdict-title">Too early to call</h2>
                     <p>
                         {% if lift > 0 %}
-                            The variant is {{ lift }}% ahead on {{ goalName }} so far.
+                            {{ headlineName }} is {{ lift }}% ahead on {{ goalName }} so far.
                         {% elseif lift < 0 %}
                             The original is ahead on {{ goalName }} so far, by {{ lift|abs }}%.
                         {% else %}
@@ -425,7 +510,7 @@
             {% if stats.totalVisitors > 0 %}
                 <div>
                     <div class="abtc-meter-label">
-                        <span>Confidence{% if not stats.verdictReady %} (provisional){% endif %}</span>
+                        <span>Confidence{% if isMulti %} ({{ labels[headline] }}){% endif %}{% if not stats.verdictReady %} (provisional){% endif %}</span>
                         <strong>{{ confidencePct }}%</strong>
                     </div>
                     <div class="abtc-meter" role="img" aria-label="{{ confidencePct }}% confidence, threshold {{ thresholdPct }}%">
@@ -443,7 +528,7 @@
                             <div class="abtc-meter-fill" style="width: {{ stats.progressPercent }}%; background: var(--abtc-variant);"></div>
                         </div>
                         <div class="abtc-meter-note">
-                            {{ min(stats.visitors.control, stats.visitors.variant)|number }} of {{ stats.sampleSizeNeeded|number }} visitors per version
+                            {{ min((stats.activeVersions ?? versions)|map(v => stats.visitors[v]))|number }} of {{ stats.sampleSizeNeeded|number }} visitors per version
                         </div>
                     {% endif %}
                 </div>
@@ -452,18 +537,22 @@
 
         {% if stats.totalVisitors > 0 %}
             {# Shared scale for both versions, a little past the highest range #}
-            {% set top = max(ci.control.upper, ci.variant.upper, stats.conversionRates.control, stats.conversionRates.variant, 1) %}
+            {% set top = max(versions|map(v => ci[v].upper)|merge(versions|map(v => stats.conversionRates[v]))|merge([1])) %}
             {% set step = [20, 10, 5, 2, 1, 0.5, 0.2]|filter(c => (top * 1.1 / c)|round(0, 'ceil') <= 5)|last ?: 20 %}
             {% set ticks = (top * 1.1 / step)|round(0, 'ceil') %}
             {% set axisMax = ticks * step %}
             <div class="abtc-compare" role="table" aria-label="Conversion rate on {{ goalName }}, with 95% ranges">
-                {% for version in ['control', 'variant'] %}
+                {% set shares = test.getTrafficShares() %}
+                {% for version in versions %}
                     {% set rate = stats.conversionRates[version] %}
                     {% set range = ci[version] %}
-                    <div class="abtc-row" data-version="{{ version }}" role="row">
+                    {% set comparison = stats.comparisons[version] ?? null %}
+                    {% set switchedOff = version != 'control' and version not in (stats.activeVersions ?? versions) %}
+                    {% set rowColor = { variant2: '#0d9488', variant3: '#d97706' }[version] ?? null %}
+                    <div class="abtc-row" data-version="{{ version == 'control' ? 'control' : 'variant' }}" role="row" style="{{ switchedOff ? 'opacity: .55;' }}{{ rowColor ? '--abtc-variant: ' ~ rowColor ~ ';' }}">
                         <div class="abtc-row-name" role="rowheader">
-                            {{ version == 'control' ? 'Original' : 'Variant' }}
-                            <small>{{ version == 'control' ? 100 - test.trafficSplit : test.trafficSplit }}% of traffic</small>
+                            {{ labels[version] }}
+                            <small>{% if switchedOff %}Switched off by the guardrail{% else %}{{ shares[version] ?? 0 }}% of traffic{% endif %}</small>
                         </div>
                         <div class="abtc-row-rate" role="cell">{{ rate }}%</div>
                         <div class="abtc-track" role="cell" aria-label="95% range {{ range.lower }}% to {{ range.upper }}%">
@@ -476,8 +565,13 @@
                         <div class="abtc-row-meta" role="cell">
                             <strong>{{ stats.convertedVisitors[version]|number }}</strong> of {{ stats.visitors[version]|number }} visitors
                             <br>
-                            {% if version == 'variant' and lift != 0 %}
-                                <span class="{{ liftDecided ? (lift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}">{{ lift > 0 ? '+' }}{{ lift }}%</span> vs. original
+                            {% set rowLift = comparison.improvement ?? 0 %}
+                            {% set rowDecided = isMulti ? (comparison.significant ?? false) : liftDecided %}
+                            {% if version != 'control' and rowLift != 0 %}
+                                <span class="{{ rowDecided ? (rowLift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}">{{ rowLift > 0 ? '+' }}{{ rowLift }}%</span> vs. original
+                                {% if isMulti and stats.verdictReady and not switchedOff %}
+                                    <br><span class="light">{{ comparison.significant ? (comparison.better ? 'Better than the original' : 'Worse than the original') : 'No clear difference' }}</span>
+                                {% endif %}
                             {% else %}
                                 {{ stats.pagesPerVisitor[version] }} pages per visitor
                             {% endif %}
@@ -500,12 +594,12 @@
         {% endif %}
 
         {# A completed variant win can be shown to everyone #}
-        {% if test.isCompleted and test.winnerVariant == 'variant' %}
+        {% if test.isCompleted and variantWon %}
             <div class="abtc-note" style="margin: 0 24px 22px; {{ test.isServingWinner() ? 'background: #f0fdf4; border-color: #bbf7d0; color: #14532d;' }}">
                 <span class="status {{ test.isServingWinner() ? 'green' : 'disabled' }}" aria-hidden="true"></span>
                 <div style="flex: 1;">
                     {% if test.isServingWinner() %}
-                        <strong>The variant is shown to {{ test.isServingWinnerToGroup() ? groupPhrase : 'everyone' }}</strong> on
+                        <strong>{{ winnerName }} is shown to {{ test.isServingWinnerToGroup() ? groupPhrase : 'everyone' }}</strong> on
                         {% set controlUrl = test.controlEntry ? test.controlEntry.url : null %}
                         {% if controlUrl %}<a href="{{ controlUrl }}" target="_blank">the original page</a>{% else %}the original page{% endif %},
                         with no cookies or tracking.{% if test.isServingWinnerToGroup() %} Everyone else sees the original, and the page can't be cached while this is on.{% endif %}{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry, then stop showing it.{% endif %}{% endif %}
@@ -660,9 +754,9 @@
                 <div class="abtc-panel-body">
                     <div class="abtc-chart-head">
                         <h3>Conversion rate over time</h3>
+                        {% set lineColors = { control: 'var(--abtc-control)', variant: 'var(--abtc-variant)', variant2: '#0d9488', variant3: '#d97706' } %}
                         <div class="abtc-legend" aria-hidden="true">
-                            <span style="--abtc-key: var(--abtc-control);">Original</span>
-                            <span style="--abtc-key: var(--abtc-variant);">Variant</span>
+                            {% for version in versions %}<span style="--abtc-key: {{ lineColors[version] }};">{{ labels[version] }}</span>{% endfor %}
                         </div>
                     </div>
                     <div class="light" style="font-size: 12px;">Cumulative, on {{ goalName }}</div>
@@ -675,12 +769,12 @@
                 <div class="abtc-panel-body">
                     <div class="abtc-chart-head">
                         <h3>New visitors per day</h3>
+                        {% set barColors = { control: '#cbd5e1', variant: '#a5b4fc', variant2: '#99f6e4', variant3: '#fcd34d' } %}
                         <div class="abtc-legend" aria-hidden="true">
-                            <span style="--abtc-key: #cbd5e1;">Original</span>
-                            <span style="--abtc-key: #a5b4fc;">Variant</span>
+                            {% for version in versions %}<span style="--abtc-key: {{ barColors[version] }};">{{ labels[version] }}</span>{% endfor %}
                         </div>
                     </div>
-                    <div class="light" style="font-size: 12px;">{{ 100 - test.trafficSplit }}/{{ test.trafficSplit }} split</div>
+                    <div class="light" style="font-size: 12px;">{{ test.getTrafficShares()|join('/') }} split</div>
                     <div class="abtc-chart">
                         <canvas id="trafficChart" role="img" aria-label="New visitors per day for the original and the variant"></canvas>
                     </div>
@@ -702,9 +796,10 @@
                     <thead>
                         <tr>
                             <th scope="col">Goal</th>
-                            <th scope="col">Original</th>
-                            <th scope="col">Variant</th>
-                            <th scope="col">Difference</th>
+                            {% for version in versions %}
+                                <th scope="col">{{ labels[version] }}</th>
+                            {% endfor %}
+                            {% if not isMulti %}<th scope="col">Difference</th>{% endif %}
                         </tr>
                     </thead>
                     <tbody>
@@ -720,11 +815,19 @@
                                         <span class="token">Primary</span>
                                     {% endif %}
                                 </td>
-                                <td>{{ controlRate }}% <span class="light">({{ (goalStats.control.convertedVisitors ?? 0)|number }})</span></td>
-                                <td>{{ variantRate }}% <span class="light">({{ (goalStats.variant.convertedVisitors ?? 0)|number }})</span></td>
-                                <td class="{% if goalLift is not null and goalLift > 0 %}abtc-lift-up{% elseif goalLift is not null and goalLift < 0 %}abtc-lift-down{% endif %}">
-                                    {% if goalLift is null %}&mdash;{% else %}{% if goalLift > 0 %}+{% endif %}{{ goalLift }}%{% endif %}
-                                </td>
+                                {% for version in versions %}
+                                    {% set versionRate = goalStats[version].rate ?? 0 %}
+                                    {% set versionLift = version != 'control' and controlRate > 0 ? ((versionRate - controlRate) / controlRate * 100)|round(1) : null %}
+                                    <td>
+                                        {{ versionRate }}% <span class="light">({{ (goalStats[version].convertedVisitors ?? 0)|number }})</span>
+                                        {% if isMulti and versionLift is not null %}<br><span class="{{ versionLift > 0 ? 'abtc-lift-up' : (versionLift < 0 ? 'abtc-lift-down') }}" style="font-weight: 400;">{{ versionLift > 0 ? '+' }}{{ versionLift }}%</span>{% endif %}
+                                    </td>
+                                {% endfor %}
+                                {% if not isMulti %}
+                                    <td class="{% if goalLift is not null and goalLift > 0 %}abtc-lift-up{% elseif goalLift is not null and goalLift < 0 %}abtc-lift-down{% endif %}">
+                                        {% if goalLift is null %}&mdash;{% else %}{% if goalLift > 0 %}+{% endif %}{{ goalLift }}%{% endif %}
+                                    </td>
+                                {% endif %}
                             </tr>
                         {% endfor %}
                     </tbody>
@@ -770,9 +873,10 @@
                             <thead>
                                 <tr>
                                     <th scope="col">{{ tabLabels[key] }}</th>
-                                    <th scope="col">Visitors <span class="light">(original / variant)</span></th>
-                                    <th scope="col">Original</th>
-                                    <th scope="col">Variant</th>
+                                    <th scope="col">Visitors <span class="light">({{ versions|map(v => labels[v]|lower)|join(' / ') }})</span></th>
+                                    {% for version in versions %}
+                                        <th scope="col">{{ labels[version] }}</th>
+                                    {% endfor %}
                                     <th scope="col">Difference</th>
                                     <th scope="col">What it means</th>
                                 </tr>
@@ -782,15 +886,27 @@
                                     {% set isTotal = row.verdict == 'total' %}
                                     <tr{% if isTotal %} class="abtc-total"{% endif %}>
                                         <td{% if row.value == '' and not isTotal %} class="light"{% endif %}>{{ row.label }}</td>
-                                        <td>{{ row.visitors.control|number }} / {{ row.visitors.variant|number }}</td>
-                                        <td>{{ row.rates.control }}%</td>
-                                        <td>{{ row.rates.variant }}%</td>
-                                        <td class="{% if row.verdict == 'better' %}abtc-lift-up{% elseif row.verdict == 'worse' %}abtc-lift-down{% endif %}">
-                                            {% if row.difference is null %}&mdash;{% else %}{% if row.difference > 0 %}+{% endif %}{{ row.difference }}%{% endif %}
-                                        </td>
+                                        <td>{{ versions|map(v => row.visitors[v]|number)|join(' / ') }}</td>
+                                        {% for version in versions %}
+                                            <td>{{ row.rates[version] }}%</td>
+                                        {% endfor %}
+                                        {% if isMulti %}
+                                            <td>
+                                                {% for version in versions|filter(v => v != 'control') %}
+                                                    {% set d = row.differences[version] ?? null %}
+                                                    <span class="{{ row.verdictVariant == version ? (row.verdict == 'better' ? 'abtc-lift-up' : 'abtc-lift-down') }}" style="white-space: nowrap;">{{ labels[version]|replace({'Variant ': ''}) }}: {% if d is null %}&mdash;{% else %}{{ d > 0 ? '+' }}{{ d }}%{% endif %}</span>{% if not loop.last %}<br>{% endif %}
+                                                {% endfor %}
+                                            </td>
+                                        {% else %}
+                                            <td class="{% if row.verdict == 'better' %}abtc-lift-up{% elseif row.verdict == 'worse' %}abtc-lift-down{% endif %}">
+                                                {% if row.difference is null %}&mdash;{% else %}{% if row.difference > 0 %}+{% endif %}{{ row.difference }}%{% endif %}
+                                            </td>
+                                        {% endif %}
                                         <td class="abtc-verdict-cell" data-verdict="{{ row.verdict }}">
                                             {% if row.verdict == 'tooFew' %}
                                                 <span title="Needs {{ row.sampleNeeded|number }} visitors per version in this group">{{ verdicts.tooFew }}</span>
+                                            {% elseif isMulti and row.verdict in ['better', 'worse'] %}
+                                                {{ row.verdictLabel }} likely {{ row.verdict }}
                                             {% else %}
                                                 {{ verdicts[row.verdict] ?? '' }}
                                             {% endif %}
@@ -969,7 +1085,7 @@
                     </tr>
                     <tr>
                         <th>Page views</th>
-                        <td>{{ stats.pageViews.control|number }} original, {{ stats.pageViews.variant|number }} variant</td>
+                        <td>{{ versions|map(v => stats.pageViews[v]|number ~ ' ' ~ labels[v]|lower)|join(', ') }}</td>
                     </tr>
                     {% if test.startedAt %}
                         <tr>
@@ -997,24 +1113,22 @@
                     <thead>
                         <tr>
                             <th scope="col">Date</th>
-                            <th scope="col">Original visitors</th>
-                            <th scope="col">Original converted</th>
-                            <th scope="col">Original rate (cumulative)</th>
-                            <th scope="col">Variant visitors</th>
-                            <th scope="col">Variant converted</th>
-                            <th scope="col">Variant rate (cumulative)</th>
+                            {% for version in versions %}
+                                <th scope="col">{{ labels[version] }} visitors</th>
+                                <th scope="col">{{ labels[version] }} converted</th>
+                                <th scope="col">{{ labels[version] }} rate (cumulative)</th>
+                            {% endfor %}
                         </tr>
                     </thead>
                     <tbody>
                         {% for day in stats.dailyStats %}
                             <tr>
                                 <td>{{ day.date }}</td>
-                                <td>{{ day.control.visitors|number }}</td>
-                                <td>{{ day.control.converted|number }}</td>
-                                <td>{{ day.control.rate }}%</td>
-                                <td>{{ day.variant.visitors|number }}</td>
-                                <td>{{ day.variant.converted|number }}</td>
-                                <td>{{ day.variant.rate }}%</td>
+                                {% for version in versions %}
+                                    <td>{{ day[version].visitors|number }}</td>
+                                    <td>{{ day[version].converted|number }}</td>
+                                    <td>{{ day[version].rate }}%</td>
+                                {% endfor %}
                             </tr>
                         {% endfor %}
                     </tbody>

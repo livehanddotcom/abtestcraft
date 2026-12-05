@@ -224,7 +224,8 @@ class TestRulesService extends Component
                 continue;
             }
             $variant->disabledAt = new DateTime();
-            $variant->disabledReason = $this->describeDrop($test->getVersionLabel($key), $stats['guardrail']['variants'][$key]);
+            $label = $test->getVersionLabel($key);
+            $variant->disabledReason = $this->describeDrop($label, $stats['guardrail']['variants'][$key]);
             $names[] = $test->getVersionLabel($key);
         }
         if ($names === []) {
@@ -252,7 +253,10 @@ class TestRulesService extends Component
         // Its pages change for that variant's visitors
         ABTestCraft::getInstance()->pageCache->clearTestPages($test);
 
-        Craft::warning("Safety guardrail switched off " . implode(', ', $names) . " in test '{$test->handle}'", __METHOD__);
+        Craft::warning(
+            'Safety guardrail switched off ' . implode(', ', $names) . " in test '{$test->handle}'",
+            __METHOD__
+        );
 
         return "'{$test->name}': the safety guardrail switched off " . implode(' and ', $names) . '.';
     }

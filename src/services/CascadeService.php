@@ -350,10 +350,13 @@ class CascadeService extends Component
             ->select(['*'])
             ->from('{{%abtestcraft_tests}}')
             ->where([
-                'variantEntryId' => $entryId,
                 'siteId' => $siteId,
                 'status' => Test::STATUS_RUNNING,
                 'dateDeleted' => null,
+            ])
+            ->andWhere(['or',
+                ['variantEntryId' => $entryId],
+                ['id' => ABTestCraft::getInstance()->variants->getTestIdsByEntryId($entryId)],
             ])
             ->one();
 

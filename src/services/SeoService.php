@@ -71,10 +71,10 @@ class SeoService extends Component
         // original URL, the variant's own URL is a duplicate of that page
         $record = TestRecord::find()
             ->where([
-                'variantEntryId' => $entry->id,
                 'siteId' => $entry->siteId,
                 'dateDeleted' => null,
             ])
+            ->andWhere(self::isAVariantCondition((int) $entry->id))
             ->andWhere(['or',
                 ['status' => Test::STATUS_RUNNING],
                 ['status' => Test::STATUS_COMPLETED, 'serveWinner' => true, 'winnerVariant' => Variant::KEYS],
@@ -96,12 +96,23 @@ class SeoService extends Component
         // Direct query for existence check
         return TestRecord::find()
             ->where([
-                'variantEntryId' => $entry->id,
                 'siteId' => $entry->siteId,
                 'status' => Test::STATUS_RUNNING,
                 'dateDeleted' => null,
             ])
+            ->andWhere(self::isAVariantCondition((int) $entry->id))
             ->exists();
+    }
+
+    /**
+     * Tests where an entry is one of the variants (the first is also in the tests table)
+     */
+    private static function isAVariantCondition(int $entryId): array
+    {
+        return ['or',
+            ['variantEntryId' => $entryId],
+            ['id' => ABTestCraft::getInstance()->variants->getTestIdsByEntryId($entryId)],
+        ];
     }
 
     /**

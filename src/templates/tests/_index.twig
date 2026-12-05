@@ -229,11 +229,14 @@
                                 <div class="abtc-sub">Ends {{ test.scheduledEndAt|datetime('short') }}</div>
                             {% endif %}
                         </td>
-                        {% for version in ['control', 'variant'] %}
+                        {# Several variants: the Variant column shows the winner, or the best so far #}
+                        {% set shownVariant = test.winnerVariant and test.winnerVariant != 'control' ? test.winnerVariant : (stats.winner and stats.winner != 'control' ? stats.winner : (stats.bestVariant ?? 'variant')) %}
+                        {% set isMulti = (stats.versions ?? [])|length > 2 %}
+                        {% for version in ['control', shownVariant] %}
                             <td>
                                 {% if hasData %}
-                                    <span class="abtc-rate">{{ stats.conversionRates[version] }}%</span>
-                                    <div class="abtc-sub">{{ stats.convertedVisitors[version]|number }} of {{ stats.visitors[version]|number }}</div>
+                                    <span class="abtc-rate">{% if isMulti and version != 'control' %}{{ stats.versionLabels[version]|replace({'Variant ': ''}) }}: {% endif %}{{ stats.conversionRates[version] }}%</span>
+                                    <div class="abtc-sub">{{ stats.convertedVisitors[version]|number }} of {{ stats.visitors[version]|number }}{% if isMulti and version != 'control' %} · best of {{ stats.versions|length - 1 }}{% endif %}</div>
                                 {% else %}
                                     <span class="abtc-muted">&mdash;</span>
                                 {% endif %}

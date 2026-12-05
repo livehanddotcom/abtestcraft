@@ -207,18 +207,145 @@
         .abtc-draft-current { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
     </style>
 
-    {{ forms.textField({
-        label: "Traffic to Variant (%)"|t('abtestcraft'),
-        instructions: "Percentage of traffic to send to the variant (0-100). 50% means equal split."|t('abtestcraft'),
-        id: 'trafficSplit',
-        name: 'trafficSplit',
-        type: 'number',
-        min: 0,
-        max: 100,
-        value: test.trafficSplit,
-        required: true,
-        errors: test.getErrors('trafficSplit'),
-    }) }}
+    {# More variants (1.8.0): up to three, fixed once the test has started #}
+    {% set variants = test.getVariants() %}
+    {% set variantCount = variants|length %}
+    {% set variantsFixed = test.startedAt or test.status != 'draft' %}
+    <div class="field" id="abtc-variants-field">
+        <div class="heading">
+            <label for="variantCount">{{ "Number of variants"|t('abtestcraft') }}</label>
+        </div>
+        <div class="instructions"><p>
+            {%- if variantsFixed -%}
+                {{ "The variants can’t be added or removed once the test has started: they’d be compared on different days and visitors. To try another idea, end this test and start a new one."|t('abtestcraft') }}
+            {%- else -%}
+                {{ "Test up to three variants against the original. Each extra variant needs more visitors before a winner can be called."|t('abtestcraft') }}
+            {%- endif -%}
+        </p></div>
+        <div class="input">
+            <div class="select">
+                <select id="variantCount" name="variantCount" {{ variantsFixed ? 'disabled' }}>
+                    {% for n in 1..3 %}
+                        <option value="{{ n }}" {{ n == variantCount ? 'selected' }}>{{ n == 1 ? '1 variant (A/B)' : n ~ ' variants (A/B/' ~ ('CD'|slice(0, n - 1)|split('')|join('/')) ~ ')' }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <p class="light abtc-variant-cost" id="abtc-variant-cost" style="margin: 8px 0 0;"></p>
+        </div>
+    </div>
+
+    {% for n in 2..3 %}
+        {% set key = n == 2 ? 'variant2' : 'variant3' %}
+        {% set extra = test.getVariant(key) %}
+        {% set letter = n == 2 ? 'B' : 'C' %}
+        <div class="abtc-extra-variant field" data-variant-number="{{ n }}" {{ n > variantCount ? 'hidden' }}>
+            <div class="heading"><label>{{ ('Variant ' ~ letter)|t('abtestcraft') }}</label></div>
+            <div class="abtc-extra-draft" {{ not isDraftTest ? 'hidden' }}>
+                {% set extraDraft = extra and extra.draftId ? test.getVariantEntry(key) : null %}
+                {% if extraDraft %}
+                    <p class="abtc-draft-current">
+                        <span class="status orange" aria-hidden="true"></span>
+                        <a href="{{ extraDraft.cpEditUrl }}"><strong>{{ extraDraft.draftName }}</strong></a>
+                        <a href="{{ extraDraft.cpEditUrl }}" class="btn small" style="margin-left: 8px;">Edit the draft</a>
+                    </p>
+                {% elseif extra and test.isCompleted %}
+                    <p class="light">This variant’s draft was published or deleted when the test ended.</p>
+                {% else %}
+                    <p class="light">{{ "A new draft of the original page is created for this variant when you save."|t('abtestcraft') }}</p>
+                {% endif %}
+            </div>
+            <div class="abtc-extra-entry" {{ isDraftTest ? 'hidden' }}>
+                {% set extraEntry = extra and extra.entryId and not isDraftTest ? test.getVariantEntry(key) : null %}
+                {{ forms.elementSelect({
+                    id: 'variantEntries-' ~ key,
+                    name: 'variantEntries[' ~ key ~ ']',
+                    elementType: 'craft\\elements\\Entry',
+                    single: true,
+                    criteria: { siteId: test.siteId },
+                    showSiteMenu: false,
+                    elements: extraEntry ? [extraEntry] : [],
+                    selectionLabel: 'Choose an entry'|t('abtestcraft'),
+                }) }}
+            </div>
+        </div>
+    {% endfor %}
+
+    {# The traffic split: equal, or a share per version #}
+    {% set shares = test.getTrafficShares() %}
+    {% set equalShare = (100 / (variantCount + 1))|round(0, 'floor') %}
+    {% set isEqual = shares|filter((v, k) => k != 'control' and v != equalShare)|length == 0 %}
+    <fieldset class="field" id="abtc-traffic-field">
+        <legend class="abtc-legend">{{ "Traffic split"|t('abtestcraft') }}</legend>
+        <div class="input">
+            <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="equal" {{ isEqual ? 'checked' }}> <span id="abtc-equal-label">{{ "Equal"|t('abtestcraft') }}</span></label>
+            <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="custom" {{ not isEqual ? 'checked' }}> {{ "Custom"|t('abtestcraft') }}</label>
+        </div>
+        <div id="abtc-custom-split" class="abtc-shares" {{ isEqual ? 'hidden' }}>
+            <div class="abtc-share"><label>{{ "Original"|t('abtestcraft') }}</label><output id="abtc-control-share">{{ shares.control }}</output>%</div>
+            {% for n, key in {1: 'variant', 2: 'variant2', 3: 'variant3'} %}
+                <div class="abtc-share" data-variant-number="{{ n }}" {{ n > variantCount ? 'hidden' }}>
+                    <label for="trafficShares-{{ key }}">{{ variantCount == 1 and n == 1 ? 'Variant' : 'Variant ' ~ ('ABC'|slice(n - 1, 1)) }}</label>
+                    <input type="number" class="text" min="0" max="100" id="trafficShares-{{ key }}" name="trafficShares[{{ key }}]" value="{{ shares[key] ?? equalShare }}">%
+                </div>
+            {% endfor %}
+            {% if test.getErrors('trafficSplit') %}
+                <ul class="errors">{% for error in test.getErrors('trafficSplit') %}<li>{{ error }}</li>{% endfor %}</ul>
+            {% endif %}
+        </div>
+        <input type="hidden" name="trafficSplit" value="{{ test.trafficSplit }}">
+    </fieldset>
+
+    <style>
+        .abtc-inline-choice { margin-right: 18px; }
+        .abtc-shares { display: flex; flex-wrap: wrap; gap: 10px 24px; margin-top: 10px; padding: 12px 14px; background: #f8fafc; border-radius: 6px; max-width: 640px; }
+        .abtc-share { display: flex; align-items: center; gap: 6px; }
+        .abtc-share label { font-weight: 600; margin-right: 4px; }
+        .abtc-share input { width: 64px; }
+    </style>
+
+    {% js %}
+    (function () {
+        var count = document.getElementById('variantCount');
+        var cost = document.getElementById('abtc-variant-cost');
+        var custom = document.getElementById('abtc-custom-split');
+        var control = document.getElementById('abtc-control-share');
+        var equalLabel = document.getElementById('abtc-equal-label');
+        var costs = {
+            1: '',
+            2: 'With 2 variants, each version needs about 1.2 times as many visitors as with one, and there are three versions to fill.',
+            3: 'With 3 variants, each version needs about 1.3 times as many visitors as with one, and there are four versions to fill.'
+        };
+        function n() { return parseInt(count.value, 10) || 1; }
+        function update() {
+            var variants = n();
+            cost.textContent = costs[variants] || '';
+            document.querySelectorAll('[data-variant-number]').forEach(function (el) {
+                el.hidden = parseInt(el.getAttribute('data-variant-number'), 10) > variants;
+            });
+            var share = Math.floor(100 / (variants + 1));
+            equalLabel.textContent = 'Equal (' + [100 - share * variants].concat(Array(variants).fill(share)).join(' / ') + ')';
+            var total = 0;
+            document.querySelectorAll('.abtc-share input').forEach(function (input) {
+                if (!input.closest('.abtc-share').hidden) { total += parseInt(input.value, 10) || 0; }
+            });
+            control.textContent = Math.max(0, 100 - total);
+        }
+        count.addEventListener('change', update);
+        document.querySelectorAll('input[name=trafficMode]').forEach(function (radio) {
+            radio.addEventListener('change', function () { custom.hidden = radio.value !== 'custom' || !radio.checked; });
+        });
+        document.querySelectorAll('.abtc-share input').forEach(function (input) { input.addEventListener('input', update); });
+        // Draft or entry fields for the extra variants follow the variant type
+        document.querySelectorAll('input[name=variantType]').forEach(function (radio) {
+            radio.addEventListener('change', function () {
+                var isDraft = document.querySelector('input[name=variantType]:checked').value === 'draft';
+                document.querySelectorAll('.abtc-extra-draft').forEach(function (el) { el.hidden = !isDraft; });
+                document.querySelectorAll('.abtc-extra-entry').forEach(function (el) { el.hidden = isDraft; });
+            });
+        });
+        update();
+    })();
+    {% endjs %}
 
     <hr>
 

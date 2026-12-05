@@ -15,6 +15,7 @@ use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\ABTestCraft;
 use yii\web\BadRequestHttpException;
 use yii\web\NotFoundHttpException;
@@ -266,6 +267,9 @@ class TestsController extends Controller
 
         $test->trafficSplit = (int) $request->getBodyParam('trafficSplit', 50);
 
+        // Several variants (1.8.0): how many, each one's entry or draft, and the split
+        $this->applyVariantsFromRequest($test);
+
         // Keep legacy fields for backward compatibility
         $test->goalType = $request->getBodyParam('goalType');
         $test->goalValue = $request->getBodyParam('goalValue');
@@ -361,11 +365,74 @@ class TestsController extends Controller
         $this->clearTestCounts($test);
         Craft::$app->getSession()->setNotice(
             $test->isDraftVariant() && !$testId
-                ? 'Test saved. Make your changes in the variant draft, then start the test.'
+                ? 'Test saved. Make your changes in the variant ' . ($test->isMultiVariant() ? 'drafts' : 'draft')
+                    . ', then start the test.'
                 : 'Test saved.'
         );
 
         return $this->redirectToPostedUrl($test);
+    }
+
+    /**
+     * "The variant", or with several variants its name ("Variant B")
+     */
+    private static function variantName(Test $test, string $key): string
+    {
+        return $test->isMultiVariant() ? $test->getVersionLabel($key) : 'The variant';
+    }
+
+    /**
+     * The variants from the form: the number of variants (fixed once the test
+     * has started), each extra variant's entry (entry tests) or a new draft
+     * (draft tests), and the traffic split (equal, or a share per version)
+     */
+    private function applyVariantsFromRequest(Test $test): void
+    {
+        $request = Craft::$app->getRequest();
+        $existing = $test->getVariants();
+        $started = $test->startedAt !== null || $test->status !== Test::STATUS_DRAFT;
+
+        $count = (int) $request->getBodyParam('variantCount', count($existing));
+        $count = $started ? count($existing) : max(1, min(Test::MAX_VARIANTS, $count));
+
+        $first = $existing[0];
+        $first->createDraft = $test->createVariantDraft;
+        $variants = [$first];
+        $entries = (array) $request->getBodyParam('variantEntries', []);
+        for ($i = 1; $i < $count; $i++) {
+            $key = Variant::KEYS[$i];
+            $variant = $test->getVariant($key) ?? new Variant(['key' => $key]);
+            if ($test->isDraftVariant()) {
+                $variant->entryId = null;
+                $variant->createDraft = !$variant->draftId && !$test->isCompleted();
+            } else {
+                $variant->draftId = null;
+                $chosen = $entries[$key] ?? null;
+                $chosen = is_array($chosen) ? ($chosen[0] ?? null) : $chosen;
+                if ($chosen !== null || !$started) {
+                    $variant->entryId = $chosen ? (int) $chosen : null;
+                }
+            }
+            $variants[] = $variant;
+        }
+
+        // The split: equal (the original gets any remainder), or a share per version
+        $versions = $count + 1;
+        if ($request->getBodyParam('trafficMode', 'equal') === 'custom') {
+            $shares = (array) $request->getBodyParam('trafficShares', []);
+            foreach ($variants as $variant) {
+                $variant->trafficShare = max(0, min(100, (int) ($shares[$variant->key] ?? $variant->trafficShare)));
+            }
+        } elseif ($request->getBodyParam('trafficMode') === 'equal' || $count > 1) {
+            foreach ($variants as $variant) {
+                $variant->trafficShare = intdiv(100, $versions);
+            }
+        } else {
+            // A one-variant test from a form without the split choice
+            $first->trafficShare = $test->trafficSplit;
+        }
+
+        $test->setVariants($variants);
     }
 
     /**
@@ -852,21 +919,30 @@ class TestsController extends Controller
         $winner = Craft::$app->getRequest()->getBodyParam('winner') ?: null;
         $serveWinner = (bool) Craft::$app->getRequest()->getBodyParam('serveWinner');
         $serveToGroup = (bool) Craft::$app->getRequest()->getBodyParam('serveToGroup');
+        $publish = (bool) Craft::$app->getRequest()->getBodyParam('publishVariant');
 
-        if (!in_array($winner, [null, Test::VARIANT_CONTROL, Test::VARIANT_VARIANT], true)) {
+        // The End test dialog (several variants): the winner, then what to do with it
+        $endAction = Craft::$app->getRequest()->getBodyParam('endAction');
+        if (is_string($endAction) && $endAction !== '') {
+            $publish = $endAction === 'publish';
+            $serveWinner = in_array($endAction, ['serve', 'serveGroup'], true);
+            $serveToGroup = $endAction === 'serveGroup';
+        }
+
+        if ($winner !== null && !in_array($winner, $test->getVersionKeys(), true)) {
             throw new BadRequestHttpException('Invalid winner.');
         }
 
-        // "Variant wins, publish it": end the test, then apply its variant draft to the page
-        $publish = (bool) Craft::$app->getRequest()->getBodyParam('publishVariant') && $test->isDraftVariant();
+        // "Variant wins, publish it": end the test, then apply that variant's draft to the page
+        $publish = $publish && $test->isDraftVariant();
         if ($publish) {
+            $winner = Variant::isVariantKey($winner) ? $winner : ($test->getVariantKeys()[0] ?? Variant::KEY_FIRST);
             // Check first, so a draft that can't be published doesn't end the test either
-            $problem = ABTestCraft::getInstance()->variantDrafts->publishProblem($test, static::currentUser());
+            $problem = ABTestCraft::getInstance()->variantDrafts->publishProblem($test, static::currentUser(), $winner);
             if ($problem !== null) {
                 Craft::$app->getSession()->setError($problem);
                 return $this->redirectToPostedUrl($test);
             }
-            $winner = Test::VARIANT_VARIANT;
             $serveWinner = false;
         }
 
@@ -878,9 +954,10 @@ class TestsController extends Controller
         $this->clearTestCounts($test);
 
         if ($publish) {
-            $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser());
+            $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser(), $winner);
             $result === true
-                ? Craft::$app->getSession()->setNotice('Test completed. The variant is now published to the page.')
+                ? Craft::$app->getSession()->setNotice('Test completed. ' . self::variantName($test, (string) $winner)
+                    . ' is now published to the page.')
                 : Craft::$app->getSession()->setError('Test completed, but the variant wasn’t published. ' . $result);
             return $this->redirectToPostedUrl($test);
         }
@@ -888,7 +965,8 @@ class TestsController extends Controller
         Craft::$app->getSession()->setNotice(match (true) {
             $test->isServingWinnerToGroup() => 'Test completed. The variant is now shown to '
                 . lcfirst((string) $test->getTargetingDescription()) . '.',
-            $test->isServingWinner() => 'Test completed. The variant is now shown to everyone.',
+            $test->isServingWinner() => 'Test completed. ' . self::variantName($test, (string) $test->winnerVariant)
+                . ' is now shown to everyone.',
             default => 'Test completed.',
         });
         return $this->redirectToPostedUrl($test);

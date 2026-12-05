@@ -191,6 +191,7 @@ class Test extends Model
             [['goalScope'], 'in', 'range' => [self::GOAL_SCOPE_ANY, self::GOAL_SCOPE_TESTED], 'skipOnEmpty' => true],
             [['scheduledEndAt'], 'validateSchedule'],
             [['guardrail'], 'validateGuardrail'],
+            [['trafficSplit'], 'validateVariants'],
             [
                 ['handle'],
                 'match',
@@ -319,6 +320,46 @@ class Test extends Model
         }
         // Any status: tested entries are often disabled or scheduled
         return Entry::find()->id($this->controlEntryId)->siteId($this->siteId)->status(null)->one();
+    }
+
+    /**
+     * The variants: at most three, each with its own page, and shares that
+     * leave the original something (or nothing) without going over 100%
+     */
+    public function validateVariants(string $attribute): void
+    {
+        $variants = $this->getVariants();
+        if (count($variants) > self::MAX_VARIANTS) {
+            $this->addError($attribute, 'A test can have at most ' . self::MAX_VARIANTS . ' variants.');
+        }
+
+        $total = 0;
+        foreach ($variants as $variant) {
+            if ($variant->trafficShare < 0 || $variant->trafficShare > 100) {
+                $this->addError($attribute, 'Each version\'s share of the traffic must be between 0% and 100%.');
+                return;
+            }
+            $total += $variant->trafficShare;
+        }
+        if ($total > 100) {
+            $this->addError($attribute, 'The versions\' shares of the traffic add up to more than 100%.');
+        }
+
+        if (!$this->isDraftVariant()) {
+            $seen = [];
+            foreach (array_slice($variants, 1) as $variant) {
+                if (!$variant->entryId) {
+                    $label = $this->getVersionLabel($variant->key);
+                    $this->addError('variantEntryId', "Choose an entry for {$label}.");
+                    continue;
+                }
+                $taken = [$this->controlEntryId, $this->variantEntryId, ...$seen];
+                if (in_array($variant->entryId, $taken, true)) {
+                    $this->addError('variantEntryId', 'Each variant needs a different entry, other than the original.');
+                }
+                $seen[] = $variant->entryId;
+            }
+        }
     }
 
     /**

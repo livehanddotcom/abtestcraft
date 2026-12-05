@@ -28,7 +28,12 @@
     var labels = dailyStats.map(function(d) {
         return toDate(d.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
     });
-    var control = '#64748b', variant = '#4f46e5', grid = '#f1f5f9';
+    var grid = '#f1f5f9';
+    // One line and bar per version: the original, then up to three variants
+    var versions = {{ (stats.versions ?? ['control', 'variant'])|json_encode|raw }};
+    var versionLabels = {{ (stats.versionLabels ?? { control: 'Original', variant: 'Variant' })|json_encode|raw }};
+    var lineColors = { control: '#64748b', variant: '#4f46e5', variant2: '#0d9488', variant3: '#d97706' };
+    var barColors = { control: '#cbd5e1', variant: '#a5b4fc', variant2: '#99f6e4', variant3: '#fcd34d' };
 
     Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
     Chart.defaults.font.size = 11;
@@ -46,25 +51,18 @@
             type: 'line',
             data: {
                 labels: labels,
-                datasets: [{
-                    label: 'Original',
-                    data: dailyStats.map(function(d) { return rateOf(d, 'control'); }),
-                    borderColor: control,
-                    backgroundColor: control,
-                    borderWidth: 2,
-                    tension: 0.3,
-                    pointRadius: 0,
-                    pointHoverRadius: 4
-                }, {
-                    label: 'Variant',
-                    data: dailyStats.map(function(d) { return rateOf(d, 'variant'); }),
-                    borderColor: variant,
-                    backgroundColor: variant,
-                    borderWidth: 2.5,
-                    tension: 0.3,
-                    pointRadius: 0,
-                    pointHoverRadius: 4
-                }]
+                datasets: versions.map(function(version) {
+                    return {
+                        label: versionLabels[version],
+                        data: dailyStats.map(function(d) { return rateOf(d, version); }),
+                        borderColor: lineColors[version],
+                        backgroundColor: lineColors[version],
+                        borderWidth: version === 'control' ? 2 : 2.5,
+                        tension: 0.3,
+                        pointRadius: 0,
+                        pointHoverRadius: 4
+                    };
+                })
             },
             options: {
                 responsive: true,
@@ -94,19 +92,15 @@
             type: 'bar',
             data: {
                 labels: labels,
-                datasets: [{
-                    label: 'Original',
-                    data: dailyStats.map(function(d) { return visitorsOf(d, 'control'); }),
-                    backgroundColor: '#cbd5e1',
-                    hoverBackgroundColor: control,
-                    borderRadius: 3
-                }, {
-                    label: 'Variant',
-                    data: dailyStats.map(function(d) { return visitorsOf(d, 'variant'); }),
-                    backgroundColor: '#a5b4fc',
-                    hoverBackgroundColor: variant,
-                    borderRadius: 3
-                }]
+                datasets: versions.map(function(version) {
+                    return {
+                        label: versionLabels[version],
+                        data: dailyStats.map(function(d) { return visitorsOf(d, version); }),
+                        backgroundColor: barColors[version],
+                        hoverBackgroundColor: lineColors[version],
+                        borderRadius: 3
+                    };
+                })
             },
             options: {
                 responsive: true,

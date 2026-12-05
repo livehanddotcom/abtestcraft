@@ -84,7 +84,9 @@ class VariantsService extends Component
             ];
             $exists = (new Query())->from(self::TABLE)->where(['testId' => $testId, 'key' => $variant->key])->exists();
             if ($exists) {
-                $db->createCommand()->update(self::TABLE, $columns, ['testId' => $testId, 'key' => $variant->key])->execute();
+                $db->createCommand()
+                    ->update(self::TABLE, $columns, ['testId' => $testId, 'key' => $variant->key])
+                    ->execute();
             } else {
                 $db->createCommand()->insert(self::TABLE, $columns + [
                     'testId' => $testId,

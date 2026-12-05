@@ -12,6 +12,7 @@ use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
 use craft\helpers\Json;
 use DateTime;
+use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -187,14 +188,23 @@ class ActivityService extends Component
                 'value' => $this->entryName($test->controlEntryId, $test->siteId),
             ],
             'variantEntryId' => [
-                'label' => 'Variant',
+                'label' => $test->isMultiVariant() ? 'Variants' : 'Variant',
                 'value' => $test->isDraftVariant()
-                    ? 'A draft of the original page'
-                    : $this->entryName($test->variantEntryId, $test->siteId),
+                    ? ($test->isMultiVariant()
+                        ? count($test->getVariants()) . ' drafts of the original page'
+                        : 'A draft of the original page')
+                    : implode(', ', array_map(
+                        fn($variant) => $this->entryName($variant->entryId, $test->siteId),
+                        $test->getVariants()
+                    )),
             ],
             'trafficSplit' => [
                 'label' => 'Traffic split',
-                'value' => (100 - $test->trafficSplit) . '% original, ' . $test->trafficSplit . '% variant',
+                'value' => implode(', ', array_map(
+                    fn(string $key, int $share) => $share . '% ' . strtolower($test->getVersionLabel($key)),
+                    array_keys($test->getTrafficShares()),
+                    $test->getTrafficShares()
+                )),
             ],
             'goals' => [
                 'label' => 'Goals',
@@ -300,17 +310,33 @@ class ActivityService extends Component
         // Content inside a page (e.g. a Matrix entry) counts as editing the page
         $ids = array_values(array_unique(array_filter([(int) $entry->id, (int) $entry->getPrimaryOwnerId()])));
 
+        // Tests where the entry is the original or one of the variants
+        $variantTestIds = [];
+        foreach ($ids as $id) {
+            array_push($variantTestIds, ...ABTestCraft::getInstance()->variants->getTestIdsByEntryId($id));
+        }
+
         /** @var TestRecord[] $tests */
         $tests = TestRecord::find()
             ->where(['status' => [Test::STATUS_RUNNING, Test::STATUS_PAUSED], 'dateDeleted' => null])
             ->andWhere(['siteId' => $entry->siteId])
-            ->andWhere(['or', ['controlEntryId' => $ids], ['variantEntryId' => $ids]])
+            ->andWhere(['or', ['controlEntryId' => $ids], ['variantEntryId' => $ids], ['id' => $variantTestIds]])
             ->all();
 
         foreach ($tests as $testRecord) {
             $isControl = in_array((int) $testRecord->controlEntryId, $ids, true);
             $role = $isControl ? Test::VARIANT_CONTROL : Test::VARIANT_VARIANT;
-            $pageId = $isControl ? (int) $testRecord->controlEntryId : (int) $testRecord->variantEntryId;
+            $pageId = (int) $testRecord->controlEntryId;
+            if (!$isControl) {
+                // Whichever of the test's variant entries this is (the entry, or the page it's inside)
+                $variantEntryIds = array_map(
+                    fn($variant) => (int) $variant->entryId,
+                    (new Test(['id' => (int) $testRecord->id, 'variantType' => (string) $testRecord->variantType]))
+                        ->getVariants()
+                );
+                $variantEntryIds[] = (int) $testRecord->variantEntryId;
+                $pageId = (int) (array_values(array_intersect($ids, $variantEntryIds))[0] ?? $entry->id);
+            }
             // One save can fire several events (the page and content inside it)
             $key = $testRecord->id . ':' . $pageId . ':' . ($entry->dateUpdated?->getTimestamp() ?? '');
             if (isset($this->recordedEdits[$key])) {

@@ -202,7 +202,10 @@ class NotificationService extends Component
         if ($test->winnerVariant) {
             $body .= 'Winner: ' . $test->getVersionLabel($test->winnerVariant) . "\n";
             if ($test->isServingWinner()) {
-                $body .= 'It is now shown to ' . ($test->isServingWinnerToGroup() ? lcfirst((string) $test->getTargetingDescription()) : 'everyone')
+                $who = $test->isServingWinnerToGroup()
+                    ? lcfirst((string) $test->getTargetingDescription())
+                    : 'everyone';
+                $body .= 'It is now shown to ' . $who
                     . " on the original page.\n";
             }
         } elseif ($stats['verdictReady']) {
@@ -331,7 +334,10 @@ class NotificationService extends Component
         $body .= 'Confidence: ' . number_format($stats['confidence'] * 100, 1) . "%\n";
         $body .= "Primary goal: {$stats['primaryGoalLabel']}\n\n";
 
-        $body .= 'PERFORMANCE' . (count($stats['versions'] ?? []) > 2 ? ' (' . self::label($stats, $compared) . ' against the original)' : '') . "\n";
+        $against = count($stats['versions'] ?? []) > 2
+            ? ' (' . self::label($stats, $compared) . ' against the original)'
+            : '';
+        $body .= 'PERFORMANCE' . $against . "\n";
         $body .= "Relative lift: {$relativeLiftFormatted}\n";
         $body .= "Absolute lift: {$absoluteDiffFormatted}\n";
         if (!empty($stats['runnerUp'])) {
@@ -406,7 +412,8 @@ class NotificationService extends Component
      */
     private static function label(array $stats, string $version): string
     {
-        return $stats['versionLabels'][$version] ?? ($version === Test::VARIANT_CONTROL ? 'Original' : ucfirst($version));
+        return $stats['versionLabels'][$version]
+            ?? ($version === Test::VARIANT_CONTROL ? 'Original' : ucfirst($version));
     }
 
     /**

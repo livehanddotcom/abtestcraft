@@ -334,6 +334,7 @@ class ABTestCraft extends BasePlugin
                 $notice = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
                     'kind' => $context['kind'],
                     'test' => $context['test'],
+                    'variantLabel' => $context['variantLabel'] ?? null,
                 ], View::TEMPLATE_MODE_CP);
                 $event->html = $notice . $event->html;
             } catch (\Throwable $e) {

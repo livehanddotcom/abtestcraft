@@ -51,7 +51,7 @@
                         {%- elseif visitors == 0 -%}
                             Waiting for visitors
                         {%- elseif significant -%}
-                            <strong>Winner found:</strong> {{ stats.winner == 'variant' ? 'the variant' : 'the original' }}
+                            <strong>Winner found:</strong> {{ stats.winner == 'control' ? 'the original' : ((stats.versions ?? [])|length > 2 ? stats.versionLabels[stats.winner] : 'the variant') }}
                         {%- elseif ready -%}
                             No clear difference
                         {%- else -%}

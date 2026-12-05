@@ -12,7 +12,8 @@
 
 <div class="abtc-editor-notice" role="note" style="margin: 0 0 14px; padding: 14px 16px; border-radius: var(--large-border-radius, 6px); background: {{ kind == 'variantDraft' ? '#fff7ed' : '#eef2ff' }}; border: 1px solid {{ kind == 'variantDraft' ? '#fed7aa' : '#c7d2fe' }}; color: {{ kind == 'variantDraft' ? '#7c2d12' : '#312e81' }}; line-height: 1.45;">
     {% if kind == 'variantDraft' %}
-        <p style="margin: 0 0 6px;"><strong>This draft is the variant in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>
+        {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
+        <p style="margin: 0 0 6px;"><strong>This draft is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>
         <p style="margin: 0 0 6px;">
             {% if test.isServingWinner() %}
                 Everyone sees this draft on the page until it's published, so anything you save here changes what they see.
