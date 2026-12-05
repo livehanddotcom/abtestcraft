@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [1.8.0] - 2026-12-05
 
 ### Added
 - **Several variants in one test (A/B/n).** Compare the original with up to three variants. Each extra variant gets its own draft of the page ("Change this page") or its own entry ("Use a different entry"), with an equal or custom traffic split. Every variant is compared with the original, corrected for making several comparisons (Holm–Bonferroni), and the planned sample grows to match; the best variant that beats the original wins, with a note when the runner-up is close. The results page, charts, Breakdown, shared link, PDF, CSV, emails, dashboard widget and console show every version. Variants are fixed once a test starts.
