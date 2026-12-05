@@ -27,7 +27,8 @@ use livehand\abtestcraft\services\SegmentsService;
  *   to the visitors it was tested on.
  *
  * Remembers the upgrade date, so the results of tests that were already
- * running can say their breakdown starts then.
+ * running can say their breakdown starts then, and clears Blitz's cache once
+ * so cached pages get the new page script.
  *
  * Self-contained on purpose (Install creates the same for new installs).
  */
@@ -81,10 +82,14 @@ class m261204_000001_segments_and_targeting extends Migration
             $this->addForeignKey(null, self::SEGMENT_STATS, ['testId'], self::TESTS, ['id'], 'CASCADE', 'CASCADE');
         }
 
-        $state = ABTestCraft::getInstance()?->state;
-        if ($state !== null && $state->get(SegmentsService::SINCE_STATE_KEY) === null) {
-            $state->set(SegmentsService::SINCE_STATE_KEY, (new DateTime())->format('Y-m-d'));
+        $plugin = ABTestCraft::getInstance();
+        if ($plugin !== null && $plugin->state->get(SegmentsService::SINCE_STATE_KEY) === null) {
+            $plugin->state->set(SegmentsService::SINCE_STATE_KEY, (new DateTime())->format('Y-m-d'));
         }
+
+        // The script on every page changed (first-visit cookie, goals on any page): pages Blitz cached
+        // before the update don't have it, so clear and purge Blitz's cache once. A no-op without Blitz.
+        $plugin?->pageCache->clearAllIfPageScriptChanged(true);
 
         return true;
     }

@@ -67,6 +67,12 @@ class TestRulesService extends Component
             $log[] = 'Sent the weekly summary.';
         }
 
+        // The script on every page changed (consent settings in config/abtestcraft.php,
+        // or an update): refresh Blitz's cached pages
+        if (ABTestCraft::getInstance()->pageCache->clearAllIfPageScriptChanged()) {
+            $log[] = 'The script on every page changed, so Blitz\'s cache was cleared.';
+        }
+
         return $log;
     }
 

@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Count goals on any page.** A new "Count goals on" setting: any page of the site (the default for new tests) or only the tested page. With any page, phone and email clicks, file downloads, form entries and custom events count wherever a visitor in the test completes them, including on cached pages. Tests created before this version keep counting exactly as before until you choose.
 
 ### Changed
-- The script on every page now also sets a first-visit cookie (`_abtestcraft_first`, the time of the first visit, no ID) for "new vs returning", following consent mode like the plugin's other cookies. Refresh your Blitz cache (or purge your CDN) once after updating so cached pages get the new script.
+- Changing consent settings in `config/abtestcraft.php` now refreshes Blitz's cache within a minute, as saving them in the control panel already did, so cached pages never keep a script with the old consent settings.
+- The script on every page now also sets a first-visit cookie (`_abtestcraft_first`, the time of the first visit, no ID) for "new vs returning", following consent mode like the plugin's other cookies. Updating clears (and purges) Blitz's cache once so cached pages get the new script; Craft Cloud clears its cache on every deploy. With another CDN, purge it once after updating.
 
 ## [1.6.3] - 2026-12-04
 

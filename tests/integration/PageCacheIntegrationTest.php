@@ -109,6 +109,74 @@ class PageCacheIntegrationTest extends Unit
         $this->assertContains("element::{$parent->id}", $this->invalidatedTags);
     }
 
+    /**
+     * The script on every page changing (an update, or consent settings in
+     * config/abtestcraft.php) clears Blitz's whole cache once, so cached pages
+     * get the new script; the once-a-minute check notices it
+     */
+    public function testBlitzIsClearedWhenThePageScriptChanges(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $saved = $state->get('pageScriptFingerprint');
+        $blitz = new class {
+            public int $cleared = 0;
+            public int $purged = 0;
+            public object $clearCache;
+            public object $cachePurger;
+
+            public function __construct()
+            {
+                $owner = $this;
+                $this->clearCache = new class ($owner) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function clearAll(): void
+                    {
+                        $this->owner->cleared++;
+                    }
+                };
+                $this->cachePurger = new class ($owner) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function purgeAll(): void
+                    {
+                        $this->owner->purged++;
+                    }
+                };
+            }
+        };
+        $service = new class ($blitz) extends \livehand\abtestcraft\services\PageCacheService {
+            public function __construct(private object $fakeBlitz)
+            {
+                parent::__construct();
+            }
+
+            protected function getBlitz(): ?object
+            {
+                return $this->fakeBlitz;
+            }
+        };
+
+        try {
+            // Records the current script (clearing if this database's last one differed)
+            $service->clearAllIfPageScriptChanged();
+            $this->assertFalse($service->clearAllIfPageScriptChanged(), 'Unchanged: left alone');
+
+            $before = $blitz->cleared;
+            $state->set('pageScriptFingerprint', 'an older script');
+            $this->assertTrue($service->clearAllIfPageScriptChanged(), 'Changed: cleared');
+            $this->assertTrue($service->clearAllIfPageScriptChanged(true), 'Forced by an update: cleared');
+            $this->assertSame($before + 2, $blitz->cleared);
+            $this->assertSame($blitz->cleared, $blitz->purged, 'Purged too');
+        } finally {
+            $state->set('pageScriptFingerprint', $saved ?? '');
+        }
+    }
+
     // ========================================
     // Helpers
     // ========================================
