@@ -156,12 +156,13 @@ class TrackController extends Controller
         // Tests whose goals count on any page: their tracking, for this page
         $tests = ABTestCraft::getInstance()->pageVisits->getAnyPageTrackingConfigs();
 
-        return $this->asJson(array_filter([
-            'success' => true,
-            'events' => $events,
-            'tests' => $tests,
-            'script' => $tests ? ABTestCraft::getInstance()->pageVisits->getTrackingScriptUrl() : null,
-        ], fn($value) => $value !== null));
+        $response = ['success' => true, 'events' => $events];
+        if ($tests) {
+            $response['tests'] = $tests;
+            $response['script'] = ABTestCraft::getInstance()->pageVisits->getTrackingScriptUrl();
+        }
+
+        return $this->asJson($response);
     }
 
     /**
