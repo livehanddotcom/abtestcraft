@@ -17,6 +17,10 @@ use yii\db\ActiveQueryInterface;
  * @property bool $converted
  * @property string|null $conversionType
  * @property \DateTime|null $dateConverted
+ * @property string|null $device
+ * @property string|null $visitorType
+ * @property string|null $utmCampaign
+ * @property string|null $utmSource
  * @property \DateTime $dateCreated
  * @property \DateTime $dateUpdated
  * @property string $uid

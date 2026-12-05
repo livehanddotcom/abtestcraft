@@ -41,7 +41,7 @@ class StatsService extends Component
     /** Planned visitors per version when there's no baseline rate yet */
     private const DEFAULT_SAMPLE_SIZE = 1000;
 
-    private const CACHE_PREFIX = 'abtestcraft_stats_v2_';
+    private const CACHE_PREFIX = 'abtestcraft_stats_v3_';
 
     private const VARIANTS = [Test::VARIANT_CONTROL, Test::VARIANT_VARIANT];
 
@@ -86,6 +86,9 @@ class StatsService extends Component
         $totals = $this->loadTotals([(int) $test->id]);
         $stats = $this->buildStats($test, $totals[$test->id] ?? []);
         $stats['dailyStats'] = $this->getDailyStats($test);
+        // Results by group (see SegmentsService)
+        $stats['breakdown'] = ABTestCraft::getInstance()->segments->getBreakdown($test);
+        $stats['breakdownSince'] = ABTestCraft::getInstance()->segments->getBreakdownSince($test);
 
         if ($test->isCompleted() && $test->id !== null) {
             Craft::$app->getCache()->set($cacheKey, ['fingerprint' => $fingerprint, 'stats' => $stats], 0);

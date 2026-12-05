@@ -272,4 +272,38 @@ final class Statistics
             'margin' => $margin,
         ];
     }
+
+    /**
+     * Holm–Bonferroni: which of several p-values are still significant after
+     * correcting for testing them all at once. Uniformly more powerful than
+     * plain Bonferroni, with the same guarantee: the chance of any false
+     * positive among them stays at most alpha.
+     *
+     * Sorted ascending, the k-th smallest p-value (from 0) must be at most
+     * alpha / (m - k); the first one that isn't stops the run, and it and all
+     * larger p-values are not significant.
+     *
+     * @param array<array-key, float> $pValues
+     * @return array<array-key, bool> Same keys: whether each is significant
+     */
+    public static function holmBonferroni(array $pValues, float $alpha): array
+    {
+        $result = array_fill_keys(array_keys($pValues), false);
+        $m = count($pValues);
+        if ($m === 0) {
+            return $result;
+        }
+
+        asort($pValues);
+        $rank = 0;
+        foreach ($pValues as $key => $pValue) {
+            if ($pValue > $alpha / ($m - $rank)) {
+                break;
+            }
+            $result[$key] = true;
+            $rank++;
+        }
+
+        return $result;
+    }
 }

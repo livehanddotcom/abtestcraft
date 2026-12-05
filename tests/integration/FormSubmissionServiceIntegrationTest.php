@@ -216,8 +216,38 @@ class FormSubmissionServiceIntegrationTest extends Unit
     /**
      * @param string[]|null $forms Selected forms (smart mode), or null for advanced mode
      */
-    private function createRunningTest(?array $forms, string $status = Test::STATUS_RUNNING, bool $goalEnabled = true): int
+    /**
+     * "Count goals on: Only the tested page" applies to selected forms too
+     */
+    public function testOnlyTheTestedPageAppliesToSelectedForms(): void
     {
+        $testId = $this->createRunningTest(['freeform:contact'], goalScope: Test::GOAL_SCOPE_TESTED);
+        $this->assignVisitor($testId);
+        [$control, , $other] = $this->entries;
+
+        $this->assertSame(0, $this->service->recordFormSubmission('freeform', 'contact', [$this->url($other['uri'])]));
+        $this->assertSame(1, $this->service->recordFormSubmission('freeform', 'contact', [$this->url($control['uri'])]));
+    }
+
+    /**
+     * "Count goals on: Any page" counts any form anywhere when none are selected
+     */
+    public function testAnyPageCountsAnyFormAnywhere(): void
+    {
+        $testId = $this->createRunningTest([], goalScope: Test::GOAL_SCOPE_ANY);
+        $this->assignVisitor($testId);
+        [, , $other] = $this->entries;
+
+        $this->assertSame(1, $this->service->recordFormSubmission('formie', 'newsletter', [$this->url($other['uri'])]));
+        $this->assertSame(1, $this->conversions($testId));
+    }
+
+    private function createRunningTest(
+        ?array $forms,
+        string $status = Test::STATUS_RUNNING,
+        bool $goalEnabled = true,
+        ?string $goalScope = null,
+    ): int {
         [$control, $variant] = $this->entries;
 
         $record = new TestRecord();
@@ -229,6 +259,8 @@ class FormSubmissionServiceIntegrationTest extends Unit
         $record->variantEntryId = $variant['id'];
         $record->trafficSplit = 50;
         $record->goalType = Goal::TYPE_FORM;
+        // Null: a test from before 1.7.0's "Count goals on" setting
+        $record->goalScope = $goalScope;
         $record->save(false);
         $this->testIds[] = (int) $record->id;
 

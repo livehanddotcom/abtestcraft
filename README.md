@@ -9,7 +9,9 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 - **Server-Side Testing**: No page flicker. Visitors are assigned variants before the page renders
 - **Change This Page**: Test changes to a page without copying it: the variant is a draft of the page, edited in Craft's own entry editor, and the winner is published with one click
 - **Entry-Based Variants**: Or show visitors an entirely different entry, for a different template or a page built separately
-- **Multi-Goal Tracking**: Track multiple conversion types per test (forms, phone clicks, emails, downloads, page visits)
+- **Multi-Goal Tracking**: Track multiple conversion types per test (forms, phone clicks, emails, downloads, page visits), counted on any page of the site or only on the tested page
+- **Results by Group**: See each test broken down by device, new vs returning visitors, campaign and source, with safeguards against reading too much into small groups
+- **Who's in the Test**: Optionally limit a test to some visitors, such as mobile visitors, new visitors, or people from a campaign
 - **Trustworthy Results**: Per-visitor conversion rates on a primary goal, a chi-squared test with a configurable confidence threshold (80-99%), and no winner called until the test has reached its planned sample size and minimum duration
 - **Clean Data**: Bots, crawlers, logged-in editors and previews are left out automatically, and a warning shows when visitors aren't split as configured
 - **Smart Form Tracking**: Native integration with Freeform and Formie plugins
@@ -103,6 +105,13 @@ The variant is another entry, usually a disabled copy of the page, rendered with
 
 ## Goal Types
 
+**Count goals on** (in the test's goals) decides where phone and email clicks, file downloads, form entries and custom events count for visitors in the test:
+
+- **Any page of the site** (the default): a visitor who sees the tested page, browses on and taps the phone number in another page's footer is counted. This works on cached pages too: the small script on every page loads the click tracking for visitors in such a test.
+- **Only the tested page**: only conversions on the tested page itself (and, for **Use a different entry** tests, its child pages and the variant entry's own page) count. Use this when the test is about something on that page, such as a bigger "Call now" button, and calls from elsewhere would blur the result.
+
+Page-visit goals always count on the page you choose. Tests created before 1.7.0 keep counting as they always did (clicks, downloads and custom events on the tested page; Easy-mode form entries as described below) until you choose an option; changing it on a running test only affects conversions from then on.
+
 ### Phone Click
 Tracks clicks on `tel:` links.
 
@@ -112,9 +121,9 @@ Tracks clicks on `mailto:` links.
 ### Form Submission
 Tracks form submissions with smart detection:
 - **Easy (Smart) Mode**: Counts successful submissions of the Freeform or Formie forms you select (Freeform 5; Formie 3 and 4). Submissions are counted on the server when the form plugin accepts them, so AJAX and page-reload forms both work, and a redirect to a thank-you page doesn't matter. Failed validation, intermediate pages of multi-page forms, submissions the form plugin flags as spam, and unselected forms don't count.
-  - A **selected form** counts wherever a visitor in the test submits it, on any page of the site (for example, a contact form on another page they browse to).
-  - With **no forms selected**, any Freeform or Formie form counts, but only when it's submitted on the tested page.
-- **Advanced Mode**: Configure CSS selectors for custom forms. Detected in the browser on the tested page, as before.
+  - Selected forms count where **Count goals on** says: on any page of the site, or only on the tested page. With **no forms selected**, any Freeform or Formie form counts, in the same places.
+  - Tests from before 1.7.0 that haven't chosen an option: a selected form counts wherever it's submitted, and with no forms selected, any form counts only when it's submitted on the tested page.
+- **Advanced Mode**: Configure CSS selectors for custom forms. Detected in the browser, where **Count goals on** says.
 
 Spam checks that Freeform runs later in the queue (such as AI-based spam checks) can't be taken into account, because the conversion is recorded when the form is submitted.
 
@@ -175,6 +184,36 @@ Each test also has, on its settings page:
 - **Conversion Counting** (in the settings) only changes the raw conversion totals, not the result.
 - **Paused time doesn't count.** A paused test shows everyone the original and counts nothing. Its day count, the Minimum Test Duration and the time estimate count only the time it was running, so a pause doesn't let a test reach a verdict on fewer days of data. Resuming keeps the original start date. Time in the trash counts as paused.
 
+## Results by Group
+
+Below the main results, the **Breakdown** shows each version's conversion rate on the primary goal for groups of visitors:
+
+- **Device**: Mobile (phones) or Desktop (computers and tablets). Tablets count as desktop: most iPads identify themselves as a Mac, so they can't be told apart reliably on the server.
+- **New vs returning**: new on their first visit to the site (for 30 minutes after their first page view), returning after that. A small first-party cookie (`_abtestcraft_first`, the time of the first visit, no ID) is set on every page, following consent mode like the plugin's other cookies. Safari keeps cookies set by scripts for 7 days, so there "returning" means "visited in the last 7 days".
+- **Campaign** and **Source**: the `utm_campaign` and `utm_source` tags on the link the visitor arrived by, lower-cased. Only visitors who land on the tested page from a tagged link have one. These tabs only appear when some visitors had the tag, and list the 10 groups with most visitors, then "Everything else".
+
+A visitor's groups are recorded once, when they're first assigned, and their later conversions are credited to those groups: a visitor who lands from a campaign on a phone and converts a week later on a laptop counts as "mobile, that campaign". Each table ends with an **All visitors** row.
+
+With several groups, one will often look like a winner by chance, so:
+
+- A row says **Too few visitors to tell** until both versions in that group reach the planned sample size for the group's own conversion rate (the same calculation the whole test uses).
+- Otherwise it says **Variant likely better** or **Variant likely worse** only when the difference holds after correcting for the number of groups compared (Holm–Bonferroni), and **No clear difference** when it doesn't.
+- Groups never call a winner. Decide on the whole test's result, or run a new test aimed at the group.
+
+The breakdown is also on the shared results link, in its PDF, and in the CSV export. Tests that were already running when a site updated to 1.7.0 have groups from the update onwards, and say so.
+
+## Who's in the Test
+
+By default, everyone who visits the tested page is in the test. Switch on **Only some visitors** (in the test's settings) to limit it to visitors who match all of:
+
+- **Devices**: mobile only or desktop only
+- **Visitors**: new or returning only
+- **Campaigns** and **Sources**: one or more `utm_campaign` or `utm_source` values
+
+Visitors who don't match see the original page, get no cookies and aren't counted. Conditions are checked when a visitor would be assigned; once in, a visitor keeps their version on later visits even if those don't match (for example, they came from the campaign, then came back directly), so nobody sees both versions and their later conversions still count. Changing who's in a running test only affects who joins from then on, and is recorded in the test's history.
+
+The results page, the shared results link and the Tests list say who a targeted test was for, because a result for one group doesn't automatically hold for everyone. When the variant wins, **End test** offers **Variant wins, show it to everyone** and **Variant wins, show it only to** the test's visitors. Showing it only to the group means the page depends on the visitor, so it can't be cached while that's on. Publishing a draft always changes the page for everyone.
+
 ## Who's Counted
 
 Only real visitors take part in tests. These see the control, get no cookies and aren't counted:
@@ -199,7 +238,7 @@ If a scheduled test can't start (for example, its page is already in another run
 
 ## Applying the Winner
 
-When a test's variant wins, ABTestCraft can **show the variant to everyone** on the original page's URL, with no cookies or tracking. Child pages follow, the variant's own URL keeps pointing search engines at the original (canonical), and the pages can be cached normally. Choose **Variant wins, show it to everyone** from the results page's **End test** menu (or **Show the variant to everyone** once the variant has won), use **Show the variant to everyone** on a completed test's results page, or set the test's **When a Winner Is Found** to do it automatically. **Stop showing the variant** puts the original back at any time. Blitz's and Craft Cloud's caches for the page are cleared (and purged, with a Blitz purger) whenever this changes. Any other CDN needs purging yourself, see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns).
+When a test's variant wins, ABTestCraft can **show the variant to everyone** (or, for a test limited to some visitors, only to them: see [Who's in the Test](#whos-in-the-test)) on the original page's URL, with no cookies or tracking. Child pages follow, the variant's own URL keeps pointing search engines at the original (canonical), and the pages can be cached normally. Choose **Variant wins, show it to everyone** from the results page's **End test** menu (or **Show the variant to everyone** once the variant has won), use **Show the variant to everyone** on a completed test's results page, or set the test's **When a Winner Is Found** to do it automatically. **Stop showing the variant** puts the original back at any time. Blitz's and Craft Cloud's caches for the page are cleared (and purged, with a Blitz purger) whenever this changes. Any other CDN needs purging yourself, see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns).
 
 The original entry still supplies anything that SEO plugins build from the page's own entry, such as its title and meta description. To make the change permanent, publish the variant (for **Change this page** tests, **Publish the variant** on the results page applies the draft to the page), or copy a variant entry's content into the original entry, then stop showing the variant. Another test can't run on a page while a winner is being shown there.
 
@@ -353,7 +392,7 @@ POST /actions/abtestcraft/track/page
 Parameters:
 - `url` (string, required): The page URL
 
-Sent by the page-visit beacon. Records page-visit goals for the requesting visitor's running tests and returns `{"success": true, "events": [...]}`, where `events` holds the dataLayer events to push when the dataLayer is enabled. Same CSRF, cookie and rate-limit rules as above.
+Sent by the page-visit beacon. Records page-visit goals for the requesting visitor's running tests and returns `{"success": true, "events": [...]}`, where `events` holds the dataLayer events to push when the dataLayer is enabled. For running tests whose goals count on any page, it also returns `tests` (their tracking settings) and `script` (the tracking script's URL). Same CSRF, cookie and rate-limit rules as above.
 
 ## Console Commands
 
@@ -386,11 +425,11 @@ Test IDs are shown by `abtestcraft/tests/list`. Before 1.0.2 the commands were `
 1. **Visitor arrives**: Plugin checks if there's an active test for the requested URL
 2. **Assignment**: Visitor is assigned to control or variant (persisted in cookie)
 3. **Template swap**: If assigned to variant, the variant draft (or the variant entry, with its template) is rendered instead
-4. **Tracking**: JavaScript on the tested page tracks click goals (phone, email, downloads, custom events); Easy-mode form goals are counted on the server when the form plugin accepts a submission, and page-visit goals by a small beacon on every page, so conversions count wherever on the site the visitor completes them
+4. **Tracking**: JavaScript tracks click goals (phone, email, downloads, custom events) on the tested page, and on other pages for tests whose goals count on any page; Easy-mode form goals are counted on the server when the form plugin accepts a submission, and page-visit goals by a small beacon on every page
 
 ### How page-visit goals are counted
 
-When a visitor is assigned to a test, they also get a `_abtestcraft_on=1` cookie. It holds no data and is readable by JavaScript. Every front-end page includes a small beacon script that's identical for every visitor, so it's safe on cached pages. For visitors with that cookie, the beacon sends the page URL to `/actions/abtestcraft/track/page`, and the server records any page-visit goal it matches for the tests that visitor is in. That's one extra small request per page view, only for visitors who've been in a test. Pages are matched on their path; the query string is ignored.
+When a visitor is assigned to a test, they also get a `_abtestcraft_on=1` cookie. It holds no data and is readable by JavaScript. Every front-end page includes a small beacon script that's identical for every visitor, so it's safe on cached pages. For visitors with that cookie, the beacon sends the page URL to `/actions/abtestcraft/track/page`, and the server records any page-visit goal it matches for the tests that visitor is in. That's one extra small request per page view, only for visitors who've been in a test. Pages are matched on their path; the query string is ignored. For the visitor's tests whose goals count on any page, the response also includes their tracking settings, and the beacon loads the tracking script (`/actions/abtestcraft/track/script`, versioned and cacheable) to count click goals on that page. The same script sets the first-visit cookie used for "new or returning".
 5. **Statistics**: per-visitor conversion rates on the primary goal, with a chi-squared test once the planned sample and minimum duration are reached (see [How Results Are Calculated](#how-results-are-calculated))
 6. **Notification**: Email sent when a test has a winner
 
@@ -409,6 +448,8 @@ Variant assignment happens on the server when a page renders, so a page must not
 - **All setups**: pages with a running test (the control entry and its descendants) are sent with `Cache-Control: private, no-cache`, so CDNs and reverse proxies won't share one visitor's variant with everyone.
 - **Blitz**: detected automatically, no configuration needed. ABTestCraft tells Blitz not to cache tested pages (the control entry, its child pages, and the variant entry's own URL while it carries the test's `noindex`/canonical tags). Whenever a running test is started or saved, it clears their existing Blitz cache, including query-string and paginated versions, and purges them through any configured purger such as Cloudflare. Blitz's cache generator is never assigned a variant or counted as an impression.
 - **Craft Cloud**: no configuration needed. Cloud's static cache keeps serving a page it cached before a test started, without the test ever running. So whenever a test is started, its pages change while it runs, or you start or stop showing a winner, ABTestCraft invalidates Craft's caches for the tested page, its child pages and the variant entry, the same way saving those entries does, and Cloud drops its copies. This also clears Craft's `{% cache %}` blocks for them, and works for any other page cache that follows Craft's cache invalidation.
+
+When the small script ABTestCraft adds to every page changes (after an update that changes it, or when consent settings change, including in `config/abtestcraft.php`), Blitz's whole cache is cleared and purged once, within a minute, so cached pages get the new script.
 
 Only the pages under test skip the cache, and only while the test is running. Every other page stays cached as usual. When the test is paused or completed, its pages are cached again on the next visit.
 
@@ -431,6 +472,7 @@ The plugin creates the following tables that should be included in your backup s
 | `abtestcraft_visitors` | Visitor assignments | Medium (one per unique visitor per test) |
 | `abtestcraft_visitor_goals` | Which goal types each visitor has converted on (prevents double counting) | Medium (at most one per visitor per goal type per test) |
 | `abtestcraft_daily_stats` | Aggregated statistics | Low (one row per day/variant/goal) |
+| `abtestcraft_segment_stats` | Results by group (device, new or returning, campaign, source) | Low to medium (one row per day/variant/group/goal) |
 | `abtestcraft_test_descendants` | Child pages of each tested page (cascade support) | Low (rebuilt automatically) |
 | `abtestcraft_rate_limits` | Rate limiting cache | Self-cleaning (auto-purges old entries) |
 | `abtestcraft_state` | Plugin state, such as when the weekly summary was last sent | Tiny |

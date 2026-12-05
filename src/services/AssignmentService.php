@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\services;
 use Craft;
 use craft\base\Component;
 use craft\helpers\StringHelper;
+use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Visitor;
 use livehand\abtestcraft\records\VisitorRecord;
@@ -28,17 +29,51 @@ class AssignmentService extends Component
     public const MARKER_COOKIE = '_abtestcraft_on';
 
     /**
-     * Get or assign a variant for a visitor
+     * The visitor's version of a test, assigning one if they're new to it.
+     *
+     * Null when the test is limited to some visitors and this one doesn't
+     * match: they see the original, and get no cookie and no count. Targeting
+     * is only checked for visitors who aren't in the test yet; once in, a
+     * visitor keeps their version even if a later visit doesn't match (they
+     * came from the campaign, then came back directly), so the same person
+     * never sees both versions and their later conversions still count.
      */
-    public function getOrAssignVariant(Test $test): string
+    public function getOrAssignVariant(Test $test): ?string
     {
-        // Check if visitor already has an assignment for this test
-        $variant = $this->getVisitorVariant($test) ?? $this->assignVariant($test);
+        $variant = $this->getVisitorVariant($test) ?? $this->getStoredVariant($test);
+
+        if ($variant === null) {
+            if (!VisitorGroups::matches($test->targeting, ABTestCraft::getInstance()->segments->getCurrentGroups())) {
+                return null;
+            }
+            $variant = $this->assignVariant($test);
+        }
 
         // Also covers visitors assigned before the marker existed
         $this->ensureMarkerCookie();
 
         return $variant;
+    }
+
+    /**
+     * The visitor's version from the database, when they have a visitor ID but
+     * lost the test's own cookie (restoring the cookie)
+     */
+    private function getStoredVariant(Test $test): ?string
+    {
+        $visitorId = $this->getVisitorId();
+        if ($visitorId === null) {
+            return null;
+        }
+
+        $record = VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $visitorId]);
+        if (!$record) {
+            return null;
+        }
+
+        $this->setVariantCookie($test, $record->variant);
+
+        return $record->variant;
     }
 
     /**
@@ -90,8 +125,14 @@ class AssignmentService extends Component
         $record->variant = $visitor->variant;
         $record->converted = false;
 
+        // The visitor's groups now, for results by group
+        $segments = ABTestCraft::getInstance()->segments;
+        $groups = $segments->getCurrentGroups();
+        $segments->applyToRecord($record, $groups);
+
         if ($record->save()) {
             ABTestCraft::getInstance()->tracking->recordNewVisitor($test, $variant);
+            $segments->recordNewVisitor($test, $variant, $groups);
         } else {
             $errorMsg = "Failed to save visitor assignment for test {$test->id}: " .
                 json_encode($record->getErrors());

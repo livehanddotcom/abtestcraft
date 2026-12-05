@@ -15,6 +15,7 @@ use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\VisitorGroups;
 use DateTime;
 
 /**
@@ -301,6 +302,9 @@ class TestsService extends Component
         $record->guardrail = $test->guardrail;
         $record->guardrailTriggeredAt = $test->guardrailTriggeredAt;
         $record->guardrailMessage = $test->guardrailMessage;
+        $record->targeting = $test->isTargeted() ? $test->targeting : null;
+        $record->goalScope = $test->goalScope;
+        $record->serveWinnerToGroup = $test->serveWinnerToGroup;
         $record->startedAt = $test->startedAt;
         $record->endedAt = $test->endedAt;
         $record->pausedAt = $test->pausedAt;
@@ -686,10 +690,15 @@ class TestsService extends Component
     }
 
     /**
-     * Complete a test with a winner
+     * Complete a test with a winner. A winning variant can be shown to
+     * everyone, or (for a targeted test) only to the visitors it was tested on.
      */
-    public function completeTest(Test $test, ?string $winner = null, bool $serveWinner = false): bool
-    {
+    public function completeTest(
+        Test $test,
+        ?string $winner = null,
+        bool $serveWinner = false,
+        bool $toGroup = false,
+    ): bool {
         $test->status = Test::STATUS_COMPLETED;
         $test->endedAt = new DateTime();
         // Ended while paused: the pause counts as paused up to the end
@@ -700,6 +709,7 @@ class TestsService extends Component
         $test->winnerVariant = $winner;
         // Only a winning variant can be served: a winning control already is the page
         $test->serveWinner = $serveWinner && $winner === Test::VARIANT_VARIANT;
+        $test->serveWinnerToGroup = $test->serveWinner && $toGroup && $test->isTargeted();
 
         if (!$this->saveTest($test)) {
             return false;
@@ -714,6 +724,7 @@ class TestsService extends Component
         ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_COMPLETED, array_filter([
             'winner' => $winner,
             'served' => $test->serveWinner,
+            'toGroup' => $test->serveWinnerToGroup ? $test->getTargetingDescription() : null,
             'message' => $test->guardrailTriggeredAt !== null && $winner === Test::VARIANT_CONTROL
                 ? $test->guardrailMessage
                 : null,
@@ -743,11 +754,14 @@ class TestsService extends Component
     }
 
     /**
-     * Show a completed test's winning variant to everyone (or stop). Returns
-     * true, or an error message.
+     * Show a completed test's winning variant to everyone, or for a targeted
+     * test only to the visitors it was tested on (or stop). Returns true, or
+     * an error message.
      */
-    public function setServeWinner(Test $test, bool $serve): bool|string
+    public function setServeWinner(Test $test, bool $serve, bool $toGroup = false): bool|string
     {
+        $toGroup = $serve && $toGroup && $test->isTargeted();
+
         if ($serve) {
             if (!$test->isCompleted() || $test->winnerVariant !== Test::VARIANT_VARIANT) {
                 return 'Only a completed test whose variant won can show the variant to everyone.';
@@ -763,11 +777,12 @@ class TestsService extends Component
             }
         }
 
-        if ($test->serveWinner === $serve) {
+        if ($test->serveWinner === $serve && $test->serveWinnerToGroup === $toGroup) {
             return true;
         }
 
         $test->serveWinner = $serve;
+        $test->serveWinnerToGroup = $toGroup;
         if (!$this->saveTest($test)) {
             return 'Failed to save test.';
         }
@@ -775,11 +790,18 @@ class TestsService extends Component
         // Cached copies show the previous version
         ABTestCraft::getInstance()->pageCache->clearTestPages($test);
 
-        ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_WINNER_SHOWN, ['serve' => $serve]);
+        ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_WINNER_SHOWN, array_filter([
+            'serve' => $serve,
+            'toGroup' => $toGroup ? $test->getTargetingDescription() : null,
+        ], fn($value) => $value !== null));
 
         Craft::info(
             "Test '{$test->handle}': "
-                . ($serve ? 'showing the variant to everyone' : 'stopped showing the variant'),
+                . match (true) {
+                    $serve && $toGroup => 'showing the variant to its group',
+                    $serve => 'showing the variant to everyone',
+                    default => 'stopped showing the variant',
+                },
             'abtestcraft'
         );
 
@@ -841,6 +863,10 @@ class TestsService extends Component
         $test->guardrail = is_array($guardrail) ? $guardrail : null;
         $test->guardrailTriggeredAt = self::dbDate($record->guardrailTriggeredAt);
         $test->guardrailMessage = $record->guardrailMessage;
+        $targeting = is_string($record->targeting) ? Json::decodeIfJson($record->targeting) : $record->targeting;
+        $test->targeting = is_array($targeting) ? VisitorGroups::normalizeTargeting($targeting) : null;
+        $test->goalScope = $record->goalScope ?: null;
+        $test->serveWinnerToGroup = (bool) $record->serveWinnerToGroup;
         $test->startedAt = self::dbDate($record->startedAt);
         $test->endedAt = self::dbDate($record->endedAt);
         $test->pausedAt = self::dbDate($record->pausedAt);

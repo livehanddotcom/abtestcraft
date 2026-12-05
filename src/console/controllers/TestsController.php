@@ -308,6 +308,47 @@ class TestsController extends Controller
         $rows[] = ['Significant', $stats['isSignificant'] ? 'Yes' : 'No'];
         $rows[] = ['Winner', $stats['winner'] ?? 'None'];
         $rows[] = ['Improvement (%)', $stats['improvement'] ?? 'N/A'];
+        $rows[] = ['Who\'s in the test', $model->getTargetingDescription() ?? 'Everyone'];
+
+        // Results by group: each group's numbers on the primary goal
+        $verdicts = [
+            'better' => 'Variant likely better',
+            'worse' => 'Variant likely worse',
+            'noDifference' => 'No clear difference',
+            'tooFew' => 'Too few visitors to tell',
+        ];
+        $rows[] = [];
+        $rows[] = [
+            'Group',
+            'Value',
+            'Visitors (control)',
+            'Visitors (variant)',
+            'Converted (control)',
+            'Converted (variant)',
+            'Conversion rate (control, %)',
+            'Conversion rate (variant, %)',
+            'Difference (%)',
+            'What it means',
+        ];
+        if ($stats['breakdownSince'] instanceof \DateTime) {
+            $rows[] = ['Groups counted from', $stats['breakdownSince']->format('Y-m-d')];
+        }
+        foreach ($stats['breakdown'] as $dimension => $breakdown) {
+            foreach ([...$breakdown['rows'], $breakdown['total']] as $row) {
+                $rows[] = [
+                    $dimension,
+                    $row['label'],
+                    $row['visitors']['control'],
+                    $row['visitors']['variant'],
+                    $row['converted']['control'],
+                    $row['converted']['variant'],
+                    $row['rates']['control'],
+                    $row['rates']['variant'],
+                    $row['difference'] ?? '',
+                    $verdicts[$row['verdict']] ?? '',
+                ];
+            }
+        }
 
         $stream = fopen('php://output', 'w');
         foreach ($rows as $row) {

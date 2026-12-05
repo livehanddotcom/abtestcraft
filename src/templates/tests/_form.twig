@@ -222,8 +222,102 @@
 
     <hr>
 
+    {# Who's in the test (targeting) #}
+    {% set targeting = test.targeting ?? {} %}
+    {% set hasStarted = test.status in ['running', 'paused'] %}
+    <h2>{{ "Who’s in the test"|t('abtestcraft') }}</h2>
+
+    {{ forms.lightswitchField({
+        label: "Only some visitors"|t('abtestcraft'),
+        instructions: "Off: everyone who visits the page is in the test. On: only visitors who match all the conditions below. Everyone else sees the original page and isn’t counted."|t('abtestcraft'),
+        id: 'targeting-enabled',
+        name: 'targeting[enabled]',
+        on: test.isTargeted(),
+        toggle: 'targeting-settings',
+        errors: test.getErrors('targeting'),
+    }) }}
+
+    <div id="targeting-settings" class="{{ test.isTargeted() ? '' : 'hidden' }}" style="padding: 16px; background: #f8fafc; border-radius: 6px; margin-bottom: 24px;">
+        {% if hasStarted %}
+            <div style="padding: 12px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; color: #92400e; margin-bottom: 16px; font-size: 13px; line-height: 1.5;">
+                {{ "This test has started. A change here only affects who joins from now on: visitors already in the test keep their version."|t('abtestcraft') }}
+            </div>
+        {% endif %}
+
+        {{ forms.selectField({
+            label: "Devices"|t('abtestcraft'),
+            instructions: "Tablets count as desktop: most iPads identify themselves as a Mac, so they can’t be told apart reliably."|t('abtestcraft'),
+            id: 'targeting-device',
+            name: 'targeting[device]',
+            options: [
+                { label: "All devices"|t('abtestcraft'), value: 'all' },
+                { label: "Mobile only (phones)"|t('abtestcraft'), value: 'mobile' },
+                { label: "Desktop only (computers and tablets)"|t('abtestcraft'), value: 'desktop' },
+            ],
+            value: targeting.device ?? 'all',
+        }) }}
+
+        {{ forms.selectField({
+            label: "Visitors"|t('abtestcraft'),
+            instructions: "A visitor is new on their first visit to the site (for 30 minutes after their first page), and returning after that."|t('abtestcraft'),
+            id: 'targeting-visitorType',
+            name: 'targeting[visitorType]',
+            options: [
+                { label: "New and returning"|t('abtestcraft'), value: 'all' },
+                { label: "New visitors only"|t('abtestcraft'), value: 'new' },
+                { label: "Returning visitors only"|t('abtestcraft'), value: 'returning' },
+            ],
+            value: targeting.visitorType ?? 'all',
+        }) }}
+
+        {{ forms.textareaField({
+            label: "Campaigns"|t('abtestcraft'),
+            instructions: "Only visitors who arrive with one of these `utm_campaign` values, one per line. Leave empty for any campaign, or none."|t('abtestcraft'),
+            id: 'targeting-campaigns',
+            name: 'targeting[campaigns]',
+            value: (targeting.campaigns ?? [])|join("\n"),
+            rows: 3,
+            placeholder: 'spring-sale',
+        }) }}
+
+        {{ forms.textareaField({
+            label: "Sources"|t('abtestcraft'),
+            instructions: "Only visitors who arrive with one of these `utm_source` values, one per line, such as newsletter or facebook. Leave empty for any source, or none."|t('abtestcraft'),
+            id: 'targeting-sources',
+            name: 'targeting[sources]',
+            value: (targeting.sources ?? [])|join("\n"),
+            rows: 3,
+            placeholder: 'newsletter',
+        }) }}
+
+        <p class="light" style="margin: 0; font-size: 13px; line-height: 1.5;">
+            {{ "Checked when a visitor first sees the page. Once in the test, they keep their version on later visits, even if those don’t match (for example, they came from the campaign, then came back directly). Campaign and source tags are read from the page’s own address, so only visitors who land on it from a tagged link match."|t('abtestcraft') }}
+        </p>
+    </div>
+
+    <hr>
+
     <h2>Conversion Goals</h2>
     <p class="light" style="margin-bottom: 24px;">Select one or more conversion goals to track. Each goal type can only be enabled once per test.</p>
+
+    {% if test.hasLegacyGoalScope() %}
+        <div style="padding: 12px; background: #f1f5f9; border-radius: 6px; margin-bottom: 16px; font-size: 13px; line-height: 1.5;">
+            {{ "This test was created before ABTestCraft 1.7.0, so it counts as it always has: phone, email, download and custom goals on the tested page, and Easy-mode form entries on any page. Choose an option below to change it."|t('abtestcraft') }}
+        </div>
+    {% endif %}
+
+    {{ forms.radioGroupField({
+        label: "Count goals on"|t('abtestcraft'),
+        instructions: "Where phone and email clicks, file downloads, form entries and custom events count, for visitors in the test. Page-visit goals always count on the page you choose."|t('abtestcraft') ~ (hasStarted ? ' ' ~ "Changing this on a test that has started only affects conversions from now on."|t('abtestcraft') : ''),
+        id: 'goalScope',
+        name: 'goalScope',
+        options: [
+            { label: "Any page of the site"|t('abtestcraft'), value: 'any' },
+            { label: "Only the tested page"|t('abtestcraft'), value: 'tested' },
+        ],
+        value: test.goalScope,
+        errors: test.getErrors('goalScope'),
+    }) }}
 
     {# Prepare goals data from existing test #}
     {% set existingGoals = {} %}

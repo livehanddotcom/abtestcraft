@@ -15,6 +15,7 @@ use craft\web\Request;
 use craft\web\Response;
 use yii\base\Event;
 use livehand\abtestcraft\models\ShareLink;
+use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
 
@@ -136,6 +137,13 @@ class RoutingService extends Component
             return;
         } else {
             $variant = ABTestCraft::getInstance()->assignment->getOrAssignVariant($test);
+            if ($variant === null) {
+                // The test is limited to some visitors and this one isn't one
+                // of them: the original page, with no cookie or count (the
+                // page stays out of shared caches, as matching visitors get
+                // another version at the same address)
+                return;
+            }
         }
 
         // Store for later use (tracking, SEO, Twig helpers)
@@ -310,6 +318,10 @@ class RoutingService extends Component
      * cookies or tracking, and the page can be cached. Previews show the
      * entry being previewed; editors can see the original with
      * ?abtestcraft=control.
+     *
+     * A targeted test's winner can instead be shown only to the visitors it
+     * was tested on (checked on each request, with no cookies). The page then
+     * depends on the visitor, so it's kept out of shared caches.
      */
     private function showServedWinner(TemplateEvent $event, Entry $element): void
     {
@@ -322,8 +334,10 @@ class RoutingService extends Component
 
         $test = $tests->getServingTestByControlEntryId($element->id, $element->siteId);
         if ($test) {
-            $this->controlEntry = $element;
-            $this->swapToVariant($event, $test);
+            if ($this->servedWinnerApplies($test)) {
+                $this->controlEntry = $element;
+                $this->swapToVariant($event, $test);
+            }
             return;
         }
 
@@ -333,7 +347,7 @@ class RoutingService extends Component
         }
 
         $test = $tests->getTestById($cascadeInfo['testId']);
-        if (!$test || !$test->isServingWinner()) {
+        if (!$test || !$test->isServingWinner() || !$this->servedWinnerApplies($test)) {
             return;
         }
 
@@ -345,6 +359,26 @@ class RoutingService extends Component
         if ($variantParent) {
             $this->overrideEntryParent($element, $variantParent);
         }
+    }
+
+    /**
+     * Whether a served winner is shown to the current visitor: always when
+     * it's shown to everyone; when it's shown only to the test's group, if the
+     * visitor is in that group (and the page is kept out of shared caches)
+     */
+    private function servedWinnerApplies(Test $test): bool
+    {
+        if (!$test->isServingWinnerToGroup()) {
+            return true;
+        }
+
+        $pageCache = ABTestCraft::getInstance()->pageCache;
+        $pageCache->excludeCurrentRequest();
+        if ($pageCache->isCacheGeneratorRequest()) {
+            return false;
+        }
+
+        return VisitorGroups::matches($test->targeting, ABTestCraft::getInstance()->segments->getCurrentGroups());
     }
 
     /**

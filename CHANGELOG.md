@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **Results by group.** A Breakdown panel on the results page shows each version's conversion rate by device (mobile or desktop), new vs returning visitors, campaign (`utm_campaign`) and source (`utm_source`). Groups are recorded when a visitor is first assigned, and later conversions are credited to them. Rows say "Too few visitors to tell" until a group has enough visitors, and only say a version is likely better or worse when the difference holds after correcting for the number of groups (Holm–Bonferroni); the test itself is still decided on its overall result. Also on the shared results link, its PDF, and the CSV export.
+- **Who's in the test.** A test can be limited to some visitors: mobile or desktop, new or returning, and lists of campaigns or sources. Everyone else sees the original page and isn't counted; visitors already in a test keep their version. The results page, shared link and Tests list say who a test was for, and changes are recorded in the test's history.
+- **Show a winner only to its group.** When a targeted test's variant wins, End test also offers "Variant wins, show it only to" the test's visitors (the page then isn't cached while it's shown).
+- **Count goals on any page.** A new "Count goals on" setting: any page of the site (the default for new tests) or only the tested page. With any page, phone and email clicks, file downloads, form entries and custom events count wherever a visitor in the test completes them, including on cached pages. Tests created before this version keep counting exactly as before until you choose.
+
+### Changed
+- Changing consent settings in `config/abtestcraft.php` now refreshes Blitz's cache within a minute, as saving them in the control panel already did, so cached pages never keep a script with the old consent settings.
+- The script on every page now also sets a first-visit cookie (`_abtestcraft_first`, the time of the first visit, no ID) for "new vs returning", following consent mode like the plugin's other cookies. Updating clears (and purges) Blitz's cache once so cached pages get the new script; Craft Cloud clears its cache on every deploy. With another CDN, purge it once after updating.
+
 ## [1.6.3] - 2026-12-04
 
 ### Changed

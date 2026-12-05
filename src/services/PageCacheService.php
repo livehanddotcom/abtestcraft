@@ -245,8 +245,16 @@ class PageCacheService extends Component
      * Clear and purge Blitz's whole cache when the script ABTestCraft adds to
      * every page has changed since the last check (consent mode switched on
      * or off, or its signal changed), so cached pages get the new script.
+     *
+     * $force: clear it anyway (an update that changed the script itself, whose
+     * old version can't be fingerprinted any more)
+     *
+     * Also run by the once-a-minute check during traffic, so a change made in
+     * config/abtestcraft.php (which never saves the settings) is picked up.
+     *
+     * @return bool Whether Blitz's cache was cleared
      */
-    public function clearAllIfPageScriptChanged(): void
+    public function clearAllIfPageScriptChanged(bool $force = false): bool
     {
         $plugin = ABTestCraft::getInstance();
         $beacon = $plugin->pageVisits->getBeaconScript();
@@ -256,8 +264,8 @@ class PageCacheService extends Component
         $plugin->state->set('pageScriptFingerprint', $fingerprint);
 
         $blitz = $this->getBlitz();
-        if ($previous === $fingerprint || $blitz === null) {
-            return;
+        if (($previous === $fingerprint && !$force) || $blitz === null) {
+            return false;
         }
 
         try {
@@ -266,7 +274,10 @@ class PageCacheService extends Component
             Craft::info('ABTestCraft: page script changed, so the Blitz cache was cleared', __METHOD__);
         } catch (\Throwable $e) {
             Craft::warning('ABTestCraft: Could not clear the Blitz cache: ' . $e->getMessage(), __METHOD__);
+            return false;
         }
+
+        return true;
     }
 
     /**

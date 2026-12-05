@@ -97,4 +97,27 @@ class StatisticsTest extends Unit
         $this->assertSame(['lower' => 0.0, 'upper' => 0.0, 'margin' => 0.0], Statistics::proportionInterval(0.05, 0));
         $this->assertSame(0.0, Statistics::proportionInterval(0.0, 10)['lower']);
     }
+
+    /**
+     * Holm–Bonferroni, against a worked example: four p-values at alpha 0.05
+     * are compared with 0.0125, 0.0167, 0.025 and 0.05 in turn
+     */
+    public function testHolmBonferroni(): void
+    {
+        // Same keys and values, in the order given
+        $this->assertSame(
+            ['c' => false, 'a' => true, 'd' => false, 'b' => true],
+            Statistics::holmBonferroni(['c' => 0.03, 'a' => 0.01, 'd' => 0.04, 'b' => 0.015], 0.05)
+        );
+
+        // Stops at the first failure, even if a later one would pass on its own
+        $this->assertSame(
+            ['x' => false, 'y' => false],
+            Statistics::holmBonferroni(['x' => 0.03, 'y' => 0.04], 0.05)
+        );
+
+        // A single comparison is the plain test
+        $this->assertSame(['only' => true], Statistics::holmBonferroni(['only' => 0.049], 0.05));
+        $this->assertSame([], Statistics::holmBonferroni([], 0.05));
+    }
 }

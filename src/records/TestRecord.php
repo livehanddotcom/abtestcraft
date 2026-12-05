@@ -41,6 +41,9 @@ use yii\db\ActiveQueryInterface;
  * @property int $pausedSeconds
  * @property string|null $winnerVariant
  * @property \DateTime|null $significanceNotifiedAt
+ * @property array|string|null $targeting
+ * @property string|null $goalScope
+ * @property bool $serveWinnerToGroup
  * @property \DateTime $dateCreated
  * @property \DateTime $dateUpdated
  * @property \DateTime|null $dateDeleted
