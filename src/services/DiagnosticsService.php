@@ -100,7 +100,9 @@ class DiagnosticsService extends Component
             $lines[] = '- none recorded';
         }
         foreach ($problems as $problem) {
-            $lines[] = "- {$problem['time']} {$problem['level']} [{$problem['category']}] {$problem['message']}";
+            // Visitors' IP addresses (in rate limit warnings, say) are visitor data: never included
+            $message = self::maskIpAddresses((string) $problem['message']);
+            $lines[] = "- {$problem['time']} {$problem['level']} [{$problem['category']}] {$message}";
         }
 
         $text = implode("\n", $lines) . "\n";
@@ -235,6 +237,19 @@ class DiagnosticsService extends Component
         $text = (string) preg_replace('#https?://[^\s"\'<>)]+#i', '[url]', $text);
 
         return (string) preg_replace('/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', '[email]', $text);
+    }
+
+    /**
+     * Replace IPv4 and IPv6 addresses with [ip]
+     */
+    public static function maskIpAddresses(string $text): string
+    {
+        $text = (string) preg_replace('/\b(?:\d{1,3}\.){3}\d{1,3}\b/', '[ip]', $text);
+
+        // IPv6: at least two colon-separated groups of hex, with an optional :: (not times like 10:30)
+        $ipv6 = '/(?<![\w:])(?:[0-9a-f]{1,4}:){2,7}(?::|[0-9a-f]{1,4})(?:[0-9a-f:]*)(?![\w:])/i';
+
+        return (string) preg_replace($ipv6, '[ip]', $text);
     }
 
     private function editionName(): string
