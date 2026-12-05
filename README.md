@@ -10,6 +10,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 - **Change This Page**: Test changes to a page without copying it: the variant is a draft of the page, edited in Craft's own entry editor, and the winner is published with one click
 - **Entry-Based Variants**: Or show visitors an entirely different entry, for a different template or a page built separately
 - **Multi-Goal Tracking**: Track multiple conversion types per test (forms, phone clicks, emails, downloads, page visits), counted on any page of the site or only on the tested page
+- **Several Variants (A/B/n)**: Test up to three variants against the original in one test, with statistics corrected for comparing several at once
 - **Results by Group**: See each test broken down by device, new vs returning visitors, campaign and source, with safeguards against reading too much into small groups
 - **Who's in the Test**: Optionally limit a test to some visitors, such as mobile visitors, new visitors, or people from a campaign
 - **Trustworthy Results**: Per-visitor conversion rates on a primary goal, a chi-squared test with a configurable confidence threshold (80-99%), and no winner called until the test has reached its planned sample size and minimum duration
@@ -60,7 +61,7 @@ composer require livehand/abtestcraft
 
 ### 2. Make the Variant
 
-For **Change this page**, click **Edit the variant draft** on the test's settings page and change what you want to test, such as a heading, an image or a block, with Live Preview as usual.
+For **Change this page**, click **Edit the draft** on the test's settings page and change what you want to test, such as a heading, an image or a block, with Live Preview as usual.
 
 ### 3. Start the Test
 
@@ -102,6 +103,20 @@ Uninstalling ABTestCraft leaves variant drafts as regular drafts.
 ### Use a different entry
 
 The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs, and child pages of the original follow the visitor's version.
+
+## Several Variants (A/B/n)
+
+A test can compare the original with up to three variants: three headlines, or a short, medium and long form. Each visitor still sees one version, chosen on the server, at the page's own address.
+
+- **Setting it up**: choose **Number of variants** in the test's settings. For **Change this page** tests, each extra variant gets its own draft of the page when you save (named "A/B test variant B: …"); for **Use a different entry** tests, pick an entry for each. A test's variants are all the same kind.
+- **Traffic split**: equal by default (34 / 33 / 33 with two variants, 25 each with three), or a custom share per version.
+- **Fixed once started**: variants can be added or removed until the test starts. Adding one part-way would compare it on different days and visitors, so to try another idea, end the test and start a new one. Editing a variant's content while it runs is fine, and recorded in History.
+- **More visitors**: each version needs its full planned sample, and the sample is larger with more variants (about 1.2 times as many visitors per version with two variants, 1.3 times with three), on top of there being more versions to fill.
+- **Results**: every variant is compared with the original. The comparisons are corrected together (Holm–Bonferroni), so at 95% there's still at most a 5% chance that any "winner" is a fluke. The variant with the highest conversion rate among those that beat the original wins, with a note when the runner-up is close; the original wins only when every variant is significantly worse.
+- **Safety guardrail**: watches each variant separately. When one is clearly losing, it switches off just that variant: its visitors see the original from then on, its results are kept as they were, and the rest of the test carries on. When the last variant is switched off, the test pauses (or ends), as with one variant.
+- **Ending**: **End test** opens a dialog: pick the winner (pre-selected when the results have called one), then publish it (drafts), show it to everyone, show it only to the test's group (targeted tests), or just record it. When a winning draft is published, the other variants' drafts are kept as regular drafts of the page.
+
+Tests with one variant look and work exactly as before, and every test from before 1.8.0 is a one-variant test.
 
 ## Goal Types
 
@@ -321,8 +336,11 @@ Access A/B test information in your templates via `craft.abtestcraft`:
 ```twig
 {# Check if there's an active test on this page #}
 {% if craft.abtestcraft.hasActiveTest() %}
-    {# Get current variant ('control' or 'variant') #}
+    {# Get current version: 'control', 'variant', or with several variants 'variant2', 'variant3' #}
     {% set variant = craft.abtestcraft.getActiveVariant() %}
+
+    {# Its name: 'Original', 'Variant', or 'Variant A', 'Variant B'... #}
+    {% set name = craft.abtestcraft.getActiveVariantLabel() %}
 
     {# Conditional content based on variant #}
     {% if craft.abtestcraft.isShowingVariant() %}
@@ -350,23 +368,35 @@ The plugin registers three permissions:
 - **View test results** (`abtestcraft:viewResults`): View test statistics and results, and the dashboard widget
   - **Share tests with clients** (`abtestcraft:shareTests`): Create and revoke preview and results links
 
+Users who aren't admins also need Craft's own **Access ABTestCraft** permission (under "Access the control panel"), or every plugin page shows "403 Forbidden". Someone who can only view results sees the Results buttons but not Edit, New Test, Pause or End test.
+
 ## GA4/GTM Integration
 
-When enabled, the plugin pushes events to `window.dataLayer`:
+When enabled, the plugin pushes events to `window.dataLayer` (creating it if your tag manager hasn't yet):
 
 ### Events
 
 | Event | When Fired | Parameters |
 |-------|------------|------------|
-| `abtestcraft_impression` | Visitor sees test | `abtestcraft_name`, `abtestcraft_variant` |
-| `abtestcraft_conversion` | Conversion recorded | `abtestcraft_name`, `abtestcraft_variant`, `conversion_type` |
+| `abtestcraft_impression` | A visitor in the test sees the tested page | `abtestcraft_name`, `abtestcraft_variant`, `abtestcraft_variant_label`, `abtestcraft_test_name` |
+| `abtestcraft_conversion` | A goal is reached | The same, plus `conversion_type` |
+| `experience_impression` | With every impression (GA4's own event for A/B tests) | `exp_variant_string` |
+
+- `abtestcraft_name`: the test's handle (`homeHero`).
+- `abtestcraft_variant`: the version's key (`control`, `variant`, `variant2`, `variant3`).
+- `abtestcraft_variant_label`: the version's name as the results page shows it (`Original`, `Variant`, or `Variant A`/`B`/`C` with several variants). Report on this one: `variant2` is Variant B.
+- `abtestcraft_test_name`: the test's name. It's in the page source, so don't put anything in a test name you wouldn't want visitors to see.
+- `conversion_type`: `phone`, `email`, `form`, `download`, `page` or `custom`.
+- `exp_variant_string`: `ABTestCraft-<handle>-<version>`, e.g. `ABTestCraft-homeHero-VariantB`.
 
 ### GTM Setup
 
-1. Create a Custom Event trigger for `abtestcraft_conversion`
-2. Create Data Layer Variables for each parameter
-3. Create a GA4 Event tag with your event parameters
-4. Create Custom Dimensions in GA4 for reporting
+1. Create Data Layer Variables for `abtestcraft_name`, `abtestcraft_variant_label`, `conversion_type` and `exp_variant_string`
+2. Create Custom Event triggers for `abtestcraft_conversion` and `experience_impression`
+3. Create a GA4 Event tag for each, with the same event name and those variables as parameters
+4. Create event-scoped Custom Dimensions in GA4 for `abtestcraft_name`, `abtestcraft_variant_label` and `exp_variant_string`
+
+GA4 counts visitors its own way and may not see visitors who decline cookies, so its numbers won't match ABTestCraft's exactly. Decide tests on ABTestCraft's results.
 
 ## API Endpoints
 
@@ -469,6 +499,7 @@ The plugin creates the following tables that should be included in your backup s
 |-------|---------|-------------|
 | `abtestcraft_tests` | Test configurations | Low (manual creation) |
 | `abtestcraft_goals` | Goal configurations | Low (tied to tests) |
+| `abtestcraft_variants` | Each test's variants: entry or draft, traffic share, switched off by the guardrail | Low (up to three per test) |
 | `abtestcraft_visitors` | Visitor assignments | Medium (one per unique visitor per test) |
 | `abtestcraft_visitor_goals` | Which goal types each visitor has converted on (prevents double counting) | Medium (at most one per visitor per goal type per test) |
 | `abtestcraft_daily_stats` | Aggregated statistics | Low (one row per day/variant/goal) |
@@ -532,7 +563,9 @@ Low-traffic sites should use a larger Minimum Detectable Effect (20-25%) and tes
 
 ## Support
 
-For bug reports and feature requests, please [open an issue](https://github.com/livehanddotcom/abtestcraft/issues).
+- **Questions or problems:** [open an issue](https://github.com/livehanddotcom/abtestcraft/issues/new/choose) on GitHub (public), or email info@abtestcraft.com (private).
+- **Get help** (at the bottom of every test's results page, and in the plugin's settings) shows where to ask, with **Copy diagnostics**: versions, related plugins, the plugin's settings, the test's setup and numbers, its recent history and the plugin's recent warnings and errors. Paste it into your issue or email so we can set up the same test and see the problem. It never includes visitor data, email addresses, license keys or passwords. Keep **Hide test names, site names, addresses and URLs** ticked for GitHub.
+- **Logs:** the plugin writes its own log to `storage/logs/abtestcraft-YYYY-MM-DD.log` (or to stdout where Craft streams its logs, as on Craft Cloud), and keeps its last 50 warnings and errors for the diagnostics.
 
 ## License
 

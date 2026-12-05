@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\web\Request;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 
 /**
  * Decides which requests take part in tests.
@@ -113,7 +114,7 @@ class VisitorFilterService extends Component
         }
 
         $variant = $request->getQueryParam(self::PREVIEW_PARAM);
-        if (!in_array($variant, [Test::VARIANT_CONTROL, Test::VARIANT_VARIANT], true)) {
+        if (!in_array($variant, [Test::VARIANT_CONTROL, ...Variant::KEYS], true)) {
             return null;
         }
 

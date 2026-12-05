@@ -87,7 +87,7 @@ class ConsoleCommandsIntegrationTest extends Unit
         [$code, $output] = $this->craft('abtestcraft/tests/export', (string) $test->id);
         $this->assertSame(0, $code, $output);
         $rows = array_map('str_getcsv', array_filter(explode("\n", trim($output))));
-        $this->assertSame(['Metric', 'Control', 'Variant'], $rows[0]);
+        $this->assertSame(['Metric', 'Original', 'Variant'], $rows[0]);
         $this->assertSame(['Visitors', '200', '180'], $rows[1]);
         $this->assertSame(['Converted visitors', '20', '27'], $rows[2]);
     }
@@ -99,7 +99,7 @@ class ConsoleCommandsIntegrationTest extends Unit
 
         [$code, $output] = $this->craft('abtestcraft/tests/recalculate-stats', $test->handle, '--force');
         $this->assertSame(0, $code, $output);
-        $this->assertStringContainsString('Visitors: 50 (control) / 0 (variant)', $output);
+        $this->assertStringContainsString('Visitors: 50 (original) / 0 (variant)', $output);
     }
 
     public function testCleanupRemovesOnlyOldVisitorsOfCompletedTests(): void

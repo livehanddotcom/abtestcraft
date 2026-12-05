@@ -1,0 +1,270 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\services;
+
+use Craft;
+use craft\base\Component;
+use craft\helpers\App;
+use DateTime;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\log\RecentProblemsTarget;
+use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\TestRecord;
+
+/**
+ * "Copy diagnostics": a plain-text summary to paste into a support email or a
+ * GitHub issue, with enough to set up the same test and see the problem:
+ * versions, related plugins, the plugin's settings, the test's setup and
+ * numbers, its recent history, and the plugin's recent warnings and errors.
+ *
+ * Never included: visitor IDs, cookies, notification email addresses, license
+ * keys or passwords. With $hideNames, test names, site names, page addresses,
+ * URLs and email addresses are replaced too (GitHub issues are public).
+ */
+class DiagnosticsService extends Component
+{
+    public const DOCS_URL = 'https://abtestcraft.com/docs';
+    public const NEW_ISSUE_URL = 'https://github.com/livehanddotcom/abtestcraft/issues/new?template=bug_report.yml';
+
+    /** Settings shown as a count, never their values */
+    private const PRIVATE_SETTINGS = ['notificationEmails'];
+
+    public function build(?Test $test = null, bool $hideNames = false): string
+    {
+        $plugin = ABTestCraft::getInstance();
+        $lines = [];
+        $lines[] = 'ABTestCraft diagnostics, ' . gmdate('Y-m-d H:i') . ' UTC';
+        $lines[] = 'Names, addresses and URLs ' . ($hideNames ? 'hidden' : 'included');
+        $lines[] = '';
+
+        // Environment
+        $db = Craft::$app->getDb();
+        $sites = Craft::$app->getSites()->getAllSites();
+        $lines[] = '## Environment';
+        $lines[] = '- ABTestCraft ' . $plugin->getVersion() . ' (schema ' . $plugin->schemaVersion . ')';
+        $lines[] = '- Craft CMS ' . Craft::$app->getVersion() . ' ' . $this->editionName();
+        $lines[] = '- PHP ' . PHP_VERSION;
+        $lines[] = '- Database: ' . $db->getDriverName() . ' ' . $this->safe(fn() => $db->getServerVersion());
+        $lines[] = '- Sites: ' . count($sites) . ($hideNames ? '' : ' (' . implode(', ', array_map(
+            fn($site) => $site->handle . ' ' . $site->language,
+            $sites
+        )) . ')');
+        $lines[] = '- Time zone: ' . Craft::$app->getTimeZone();
+        $lines[] = '- Dev mode: ' . (Craft::$app->getConfig()->getGeneral()->devMode ? 'on' : 'off')
+            . ', environment: ' . (App::env('CRAFT_ENVIRONMENT') ?: 'not set');
+        $lines[] = '- Logs: ' . (App::parseBooleanEnv('$CRAFT_STREAM_LOG')
+            ? 'with Craft\'s own, sent to stdout (the host keeps them)'
+            : 'storage/logs/abtestcraft-*.log');
+        $others = [];
+        foreach (Craft::$app->getPlugins()->getAllPlugins() as $handle => $other) {
+            if ($handle !== 'abtestcraft') {
+                $others[] = $handle . ' ' . $other->getVersion();
+            }
+        }
+        $lines[] = '- Other plugins: ' . ($others ? implode(', ', $others) : 'none');
+        $lines[] = '';
+
+        // Settings
+        $lines[] = '## Settings';
+        foreach ($plugin->getSettings()->toArray() as $key => $value) {
+            if (in_array($key, self::PRIVATE_SETTINGS, true)) {
+                $count = count(array_filter(array_map('trim', preg_split('/[\s,;]+/', (string) $value) ?: [])));
+                $lines[] = "- {$key}: {$count} address" . ($count === 1 ? '' : 'es');
+                continue;
+            }
+            $lines[] = "- {$key}: " . $this->value($value);
+        }
+        $lines[] = '';
+
+        // All tests, by status
+        $counts = TestRecord::find()->select(['status', 'count' => 'COUNT(*)'])->where(['dateDeleted' => null])
+            ->groupBy(['status'])->asArray()->all();
+        $lines[] = '## Tests';
+        $lines[] = '- ' . ($counts
+            ? implode(', ', array_map(fn($row) => $row['count'] . ' ' . $row['status'], $counts))
+            : 'none');
+        $lines[] = '';
+
+        if ($test !== null) {
+            array_push($lines, ...$this->testLines($test, $hideNames));
+        }
+
+        // Recent problems
+        $problems = array_slice(RecentProblemsTarget::read(), -25);
+        $lines[] = '## Recent plugin warnings and errors'
+            . ($problems ? ' (last ' . count($problems) . ', newest last)' : '');
+        if ($problems === []) {
+            $lines[] = '- none recorded';
+        }
+        foreach ($problems as $problem) {
+            $lines[] = "- {$problem['time']} {$problem['level']} [{$problem['category']}] {$problem['message']}";
+        }
+
+        $text = implode("\n", $lines) . "\n";
+
+        return $hideNames ? $this->hide($text) : $text;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function testLines(Test $test, bool $hideNames): array
+    {
+        $plugin = ABTestCraft::getInstance();
+        $lines = [];
+        $lines[] = '## This test (#' . $test->id . ')';
+        if (!$hideNames) {
+            $lines[] = '- Name: ' . $test->name . ' (handle ' . $test->handle . ')';
+        }
+        $lines[] = '- Status: ' . $test->status
+            . ($test->guardrailTriggeredAt
+                ? ', the safety guardrail acted on ' . $this->date($test->guardrailTriggeredAt)
+                : '');
+        $lines[] = '- Site ID: ' . $test->siteId . ', original page entry ID: ' . $test->controlEntryId;
+        $lines[] = '- Variants: ' . count($test->getVariants()) . ' as '
+            . ($test->isDraftVariant()
+                ? 'drafts of the page ("Change this page")'
+                : 'other entries ("Use a different entry")');
+        foreach ($test->getVariants() as $variant) {
+            $entry = $test->getVariantEntry($variant->key);
+            $lines[] = '  - ' . $test->getVersionLabel($variant->key) . ' (' . $variant->key . '): '
+                . ($test->isDraftVariant()
+                    ? 'draft ID ' . ($variant->draftId ?? 'none')
+                    : 'entry ID ' . ($variant->entryId ?? 'none'))
+                . ($entry ? '' : ', MISSING')
+                . ', ' . $variant->trafficShare . '% of traffic'
+                . ($variant->isDisabled() ? ', switched off by the guardrail' : '');
+        }
+        $lines[] = '- Traffic split: ' . implode(' / ', array_map(
+            fn($share, $key) => $test->getVersionLabel($key) . ' ' . $share . '%',
+            $test->getTrafficShares(),
+            array_keys($test->getTrafficShares())
+        ));
+        $lines[] = '- Goals (primary: ' . ($test->primaryGoalType ?? 'any goal') . ', counted on: '
+            . ($test->goalScope ?? Test::GOAL_SCOPE_ANY) . '):';
+        foreach ($test->getGoals() as $goal) {
+            $config = $goal->config ?? [];
+            if ($hideNames && $goal->goalType === Goal::TYPE_PAGE) {
+                $config['pageUrl'] = '[page]';
+            }
+            $lines[] = '  - ' . $goal->goalType . ($goal->isEnabled ? '' : ' (off)') . ': ' . $this->value($config);
+        }
+        $lines[] = '- Targeting: ' . ($test->isTargeted() ? $this->value($test->targeting) : 'everyone');
+        $lines[] = '- Guardrail: ' . $this->value($test->getGuardrail());
+        $lines[] = '- When a winner is found: ' . $test->whenWinnerFound;
+        $lines[] = '- Started: ' . $this->date($test->startedAt) . ', ended: ' . $this->date($test->endedAt)
+            . ', paused for ' . $test->pausedSeconds . 's'
+            . ($test->scheduledStartAt ? ', scheduled start ' . $this->date($test->scheduledStartAt) : '')
+            . ($test->scheduledEndAt ? ', scheduled end ' . $this->date($test->scheduledEndAt) : '');
+        $lines[] = '- Winner: ' . ($test->winnerVariant ?? 'none')
+            . ($test->isServingWinner()
+                ? ', shown to ' . ($test->isServingWinnerToGroup() ? 'its group' : 'everyone')
+                : '');
+        $lines[] = '';
+
+        $stats = $this->safe(fn() => $plugin->stats->getTestStats($test), null);
+        $lines[] = '## Results';
+        if (!is_array($stats)) {
+            $lines[] = '- could not be calculated';
+        } else {
+            foreach ($stats['versions'] ?? [] as $version) {
+                $lines[] = '- ' . ($stats['versionLabels'][$version] ?? $version) . ': '
+                    . ($stats['visitors'][$version] ?? 0) . ' visitors, '
+                    . ($stats['convertedVisitors'][$version] ?? 0) . ' converted ('
+                    . ($stats['conversionRates'][$version] ?? 0) . '%)';
+            }
+            $lines[] = '- Planned sample ' . ($stats['sampleSizeNeeded'] ?? '?') . ' per version, '
+                . ($stats['progressPercent'] ?? 0) . '% reached, day ' . ($stats['daysRunning'] ?? 0)
+                . ' (minimum ' . ($stats['minimumDays'] ?? '?') . ')';
+            $lines[] = '- Winner by the numbers: ' . ($stats['winner'] ?? 'none') . ', confidence '
+                . round(($stats['confidence'] ?? 0) * 100, 1) . '%'
+                . (($stats['verdictReady'] ?? false) ? '' : ' (provisional)');
+            if (!empty($stats['srm']['detected'])) {
+                $lines[] = '- Visitors are NOT split as configured (sample ratio check failed)';
+            }
+            foreach ($stats['missingGoals'] ?? [] as $missing) {
+                $lines[] = '- ' . ($stats['versionLabels'][$missing['version']] ?? $missing['version'])
+                    . " has no {$missing['goal']} conversions (about {$missing['expected']} expected)";
+            }
+            $lines[] = '- Guardrail: ' . ($stats['guardrail']['status'] ?? 'off');
+        }
+        $lines[] = '';
+
+        $history = array_slice($plugin->activity->getForTest((int) $test->id), 0, 15);
+        $lines[] = '## History (newest first)';
+        if ($history === []) {
+            $lines[] = '- nothing yet';
+        }
+        foreach ($history as $item) {
+            $lines[] = '- ' . $this->date($item->eventAt) . ' ' . $item->getSummary();
+        }
+        $lines[] = '';
+
+        return $lines;
+    }
+
+    /**
+     * Replace what could identify the site or its people: every test's name,
+     * site names and addresses, URLs and email addresses
+     */
+    private function hide(string $text): string
+    {
+        // Longest first, so a name inside another isn't replaced first
+        $replace = [];
+        foreach (TestRecord::find()->select(['id', 'name', 'handle'])->asArray()->all() as $row) {
+            $pairs = [(string) $row['name'] => 'Test #' . $row['id'], (string) $row['handle'] => 'test' . $row['id']];
+            foreach ($pairs as $from => $to) {
+                if (mb_strlen(trim($from)) > 2) {
+                    $replace[$from] = $to;
+                }
+            }
+        }
+        uksort($replace, fn($a, $b) => mb_strlen($b) <=> mb_strlen($a));
+        $text = strtr($text, $replace);
+        foreach (Craft::$app->getSites()->getAllSites() as $site) {
+            $host = $site->getBaseUrl() ? (string) parse_url((string) $site->getBaseUrl(), PHP_URL_HOST) : null;
+            foreach (array_filter([$site->getName(), $host]) as $value) {
+                if (mb_strlen($value) > 2) {
+                    $text = str_ireplace($value, '[site]', $text);
+                }
+            }
+        }
+        $text = (string) preg_replace('#https?://[^\s"\'<>)]+#i', '[url]', $text);
+
+        return (string) preg_replace('/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', '[email]', $text);
+    }
+
+    private function editionName(): string
+    {
+        $edition = Craft::$app->edition ?? null;
+
+        return $edition instanceof \UnitEnum ? $edition->name : (string) $edition;
+    }
+
+    private function value(mixed $value): string
+    {
+        return match (true) {
+            is_bool($value) => $value ? 'yes' : 'no',
+            $value === null => 'none',
+            is_array($value) => json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '?',
+            default => (string) $value,
+        };
+    }
+
+    private function date(?DateTime $date): string
+    {
+        return $date ? $date->format('Y-m-d H:i') : '-';
+    }
+
+    private function safe(callable $fn, mixed $fallback = '?'): mixed
+    {
+        try {
+            return $fn();
+        } catch (\Throwable) {
+            return $fallback;
+        }
+    }
+}

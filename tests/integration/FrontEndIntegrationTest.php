@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\elements\Entry;
 use craft\helpers\App;
 use craft\helpers\Db;
+use craft\helpers\ElementHelper;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
@@ -45,6 +46,9 @@ class FrontEndIntegrationTest extends Unit
 
     /** @var array<string, Entry> */
     private array $pages = [];
+
+    /** @var int[] Guides pages a test made */
+    private array $guidePageIds = [];
 
     /** @var int[] */
     private array $testIds = [];
@@ -84,6 +88,12 @@ class FrontEndIntegrationTest extends Unit
         }
         if ($this->configFile !== null) {
             @unlink($this->configFile);
+        }
+        foreach (array_reverse($this->guidePageIds) as $id) {
+            $guide = Entry::find()->id($id)->status(null)->one();
+            if ($guide) {
+                Craft::$app->getElements()->deleteElement($guide, true);
+            }
         }
         // Variant drafts made by the same-page tests
         if (isset($this->pages['original-page'])) {
@@ -369,6 +379,173 @@ class FrontEndIntegrationTest extends Unit
         $this->assertArrayNotHasKey('tests', $visit['json']);
     }
 
+    // ========================================
+    // Several variants (1.8.0)
+    // ========================================
+
+    public function testVisitorsAreSplitAcrossSeveralVariants(): void
+    {
+        $draftA = $this->variantDraft('Headline A');
+        $draftB = $this->variantDraft('Headline B');
+        $test = $this->createTest(['trafficSplit' => 33, 'variantDraftId' => (int) $draftA->draftId]);
+        $this->addVariants($test, ['variant' => [(int) $draftA->draftId, 33], 'variant2' => [(int) $draftB->draftId, 33]]);
+
+        $titles = [];
+        for ($i = 0; $i < 45; $i++) {
+            $response = $this->get('/pages/original-page');
+            $titles[] = $this->title($response);
+            $version = $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null;
+            $this->assertContains($version, ['control', 'variant', 'variant2']);
+        }
+
+        // All 45 missing one version by chance: about 1 in 80 million
+        $this->assertEqualsCanonicalizing(['Original page', 'Headline A', 'Headline B'], array_values(array_unique($titles)));
+        $this->assertSame(45, $this->visitorCount($test));
+    }
+
+    public function testTheWinningVariantOfSeveralIsShownToEveryone(): void
+    {
+        $draftA = $this->variantDraft('Headline A');
+        $draftB = $this->variantDraft('Headline B');
+        $test = $this->createTest([
+            'status' => Test::STATUS_COMPLETED,
+            'winnerVariant' => 'variant2',
+            'serveWinner' => true,
+            'endedAt' => '-1 day',
+            'variantDraftId' => (int) $draftA->draftId,
+        ]);
+        $this->addVariants($test, ['variant' => [(int) $draftA->draftId, 33], 'variant2' => [(int) $draftB->draftId, 33]]);
+
+        $response = $this->get('/pages/original-page', [], 'curl/8.5.0');
+        $this->assertSame('Headline B', $this->title($response));
+        $this->assertSame([], $this->abtestcraftCookies($response));
+    }
+
+    public function testASwitchedOffVariantsVisitorsSeeTheOriginalUncounted(): void
+    {
+        $draftA = $this->variantDraft('Headline A');
+        $draftB = $this->variantDraft('Headline B');
+        $test = $this->createTest(['trafficSplit' => 0, 'variantDraftId' => (int) $draftA->draftId]);
+        // Everyone new gets Variant B for now
+        $this->addVariants($test, ['variant' => [(int) $draftA->draftId, 0], 'variant2' => [(int) $draftB->draftId, 100]]);
+        $cookie = "_abtestcraft_{$test->siteId}_{$test->handle}";
+
+        $first = $this->get('/pages/original-page');
+        $this->assertSame('Headline B', $this->title($first));
+        $this->assertSame('variant2', $first['cookies'][$cookie] ?? null);
+
+        // The guardrail switches Variant B off
+        Craft::$app->getDb()->createCommand()->update(
+            '{{%abtestcraft_variants}}',
+            ['disabledAt' => Db::prepareDateForDb(new DateTime()), 'disabledReason' => 'Converted worse'],
+            ['testId' => $test->id, 'key' => 'variant2']
+        )->execute();
+
+        $again = $this->get('/pages/original-page', $first['cookies']);
+        $this->assertSame('Original page', $this->title($again), 'Its visitors see the original');
+        $this->assertStringNotContainsString('"testHandle":"' . $test->handle . '"', $again['body'], 'No tracking script');
+        $this->assertArrayNotHasKey($cookie, $again['newCookies'], 'Not moved to another version');
+
+        // New visitors never get it
+        for ($i = 0; $i < 10; $i++) {
+            $this->assertNotSame('Headline B', $this->title($this->get('/pages/original-page')));
+        }
+        $this->assertSame(11, $this->visitorCount($test), 'The returning visitor isn\'t counted again');
+    }
+
+    public function testNobodyIsAssignedWhileAVariantIsMissing(): void
+    {
+        $draftA = $this->variantDraft('Headline A');
+        $test = $this->createTest(['trafficSplit' => 33, 'variantDraftId' => (int) $draftA->draftId]);
+        // Variant B's draft was deleted (the foreign key set it to null)
+        $this->addVariants($test, ['variant' => [(int) $draftA->draftId, 33], 'variant2' => [null, 33]]);
+
+        for ($i = 0; $i < 5; $i++) {
+            $response = $this->get('/pages/original-page');
+            $this->assertSame('Original page', $this->title($response));
+            $this->assertSame([], $this->abtestcraftCookies($response));
+        }
+        $this->assertSame(0, $this->visitorCount($test));
+    }
+
+    public function testAChildPageGetsTheVisitorsOwnVariantAsItsParent(): void
+    {
+        $section = Craft::$app->getEntries()->getSectionByHandle('guides');
+        if (!$section) {
+            $this->markTestSkipped('Needs the Guides structure from tests/ci/seed.php');
+        }
+        $page = $this->guidePage('Guide original');
+        $child = $this->guidePage('Guide child', $page);
+        $layoutB = $this->guidePage('Guide layout B');
+        $layoutC = $this->guidePage('Guide layout C');
+
+        $record = new TestRecord();
+        $record->siteId = (int) $page->siteId;
+        $record->name = 'Child pages';
+        $record->handle = 'childPages' . StringHelper::randomString(8);
+        $record->status = Test::STATUS_RUNNING;
+        $record->controlEntryId = (int) $page->id;
+        $record->variantType = Test::VARIANT_TYPE_ENTRY;
+        $record->variantEntryId = (int) $layoutB->id;
+        $record->trafficSplit = 0;
+        $record->goalType = Goal::TYPE_PHONE;
+        $record->startedAt = Db::prepareDateForDb(new DateTime('-1 day'));
+        $record->save(false);
+        $this->testIds[] = (int) $record->id;
+        (new GoalRecord(['testId' => $record->id, 'goalType' => Goal::TYPE_PHONE, 'isEnabled' => true, 'config' => [], 'sortOrder' => 0]))->save(false);
+        // Everyone gets Variant B, the second variant's own entry
+        foreach (['variant' => [(int) $layoutB->id, 0], 'variant2' => [(int) $layoutC->id, 100]] as $key => [$entryId, $share]) {
+            Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_variants}}', [
+                'testId' => $record->id,
+                'key' => $key,
+                'sortOrder' => $key === 'variant' ? 0 : 1,
+                'entryId' => $entryId,
+                'trafficShare' => $share,
+            ])->execute();
+        }
+
+        // Saving a test through the plugin maps the original page's child pages
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $record->id);
+        $this->assertTrue(ABTestCraft::getInstance()->cascade->doRebuildDescendants($test));
+
+        $response = $this->get('/guides/' . $page->slug);
+        $this->assertSame('Guide layout C', $this->title($response));
+
+        $childResponse = $this->get('/guides/' . $child->slug, $response['cookies']);
+        $this->assertSame('Guide child', $this->title($childResponse));
+        $this->assertStringContainsString('<p id="page-parent">Guide layout C</p>', $childResponse['body'], 'Its parent is Variant B');
+        $this->assertStringContainsString('"variant":"variant2"', $childResponse['body'], 'Counted as Variant B');
+
+        // Someone not in the test sees the real parent
+        $plain = $this->get('/guides/' . $child->slug, [], 'curl/8.5.0');
+        $this->assertStringContainsString('<p id="page-parent">Guide original</p>', $plain['body']);
+    }
+
+    public function testAnalyticsGetTheVersionsName(): void
+    {
+        $this->useSiteConfig(['enableDataLayer' => true]);
+        $draftA = $this->variantDraft('Headline A');
+        $draftB = $this->variantDraft('Headline B');
+        $test = $this->createTest(['trafficSplit' => 0, 'variantDraftId' => (int) $draftA->draftId]);
+        $this->addVariants($test, ['variant' => [(int) $draftA->draftId, 0], 'variant2' => [(int) $draftB->draftId, 100]]);
+
+        $body = $this->get('/pages/original-page')['body'];
+        $this->assertStringContainsString('"variant":"variant2"', $body);
+        $this->assertStringContainsString('"variantLabel":"Variant B"', $body);
+        $this->assertStringContainsString('"testName":"Front-end test"', $body);
+        $this->assertStringContainsString('"experienceVariant":"ABTestCraft-' . $test->handle . '-VariantB"', $body);
+        $this->assertStringContainsString('experience_impression', $body, 'The tracking script pushes GA4\'s event');
+    }
+
+    public function testTheTestsNameStaysOutOfThePageWithoutTheDataLayer(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $body = $this->get('/pages/original-page')['body'];
+        $this->assertStringContainsString('"variantLabel":"Variant"', $body);
+        $this->assertStringContainsString('"testName":null', $body);
+        $this->assertStringNotContainsString('Front-end test', $body);
+    }
+
     public function testAVariantDraftIsShownAtTheOriginalsAddress(): void
     {
         $draft = $this->variantDraft('Changed in a draft');
@@ -561,6 +738,49 @@ class FrontEndIntegrationTest extends Unit
         $this->assertNotNull($test);
 
         return $test;
+    }
+
+    /**
+     * Store a test's variants: key => [draftId, share]
+     *
+     * @param array<string, array{int|null, int}> $variants
+     */
+    private function addVariants(Test $test, array $variants): void
+    {
+        $i = 0;
+        foreach ($variants as $key => [$draftId, $share]) {
+            Craft::$app->getDb()->createCommand()->delete('{{%abtestcraft_variants}}', ['testId' => $test->id, 'key' => $key])->execute();
+            Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_variants}}', [
+                'testId' => $test->id,
+                'key' => $key,
+                'sortOrder' => $i++,
+                'draftId' => $draftId,
+                'trafficShare' => $share,
+            ])->execute();
+        }
+        ABTestCraft::getInstance()->variants->forget((int) $test->id);
+    }
+
+    /**
+     * A page in the Guides structure (deleted after the test)
+     */
+    private function guidePage(string $title, ?Entry $parent = null): Entry
+    {
+        $section = Craft::$app->getEntries()->getSectionByHandle('guides');
+        $entry = new Entry([
+            'sectionId' => $section->id,
+            'typeId' => $section->getEntryTypes()[0]->id,
+            'siteId' => (int) $this->pages['original-page']->siteId,
+            'title' => $title,
+            'slug' => ElementHelper::generateSlug($title) . '-' . strtolower(StringHelper::randomString(6)),
+        ]);
+        if ($parent !== null) {
+            $entry->setParentId((int) $parent->id);
+        }
+        $this->assertTrue(Craft::$app->getElements()->saveElement($entry), json_encode($entry->getErrors()));
+        $this->guidePageIds[] = (int) $entry->id;
+
+        return $entry;
     }
 
     /**

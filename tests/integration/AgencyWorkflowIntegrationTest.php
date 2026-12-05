@@ -384,7 +384,7 @@ class AgencyWorkflowIntegrationTest extends Unit
         $summary = (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary();
 
         $this->assertStringContainsString('Summary running test (running, day 10)', $summary);
-        $this->assertStringContainsString('Control 10% of 500 visitors', $summary);
+        $this->assertStringContainsString('Original 10% of 500 visitors', $summary);
         $this->assertStringContainsString('Summary ended test: Variant won', $summary);
     }
 

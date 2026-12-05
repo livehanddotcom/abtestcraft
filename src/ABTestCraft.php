@@ -36,6 +36,7 @@ use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\services\PageVisitService;
 use livehand\abtestcraft\services\SegmentsService;
+use livehand\abtestcraft\services\VariantsService;
 use livehand\abtestcraft\services\VisitorFilterService;
 use livehand\abtestcraft\services\ConsentService;
 use livehand\abtestcraft\services\TestRulesService;
@@ -43,6 +44,8 @@ use livehand\abtestcraft\services\StateService;
 use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\SeoService;
 use livehand\abtestcraft\services\VariantDraftsService;
+use livehand\abtestcraft\services\DiagnosticsService;
+use livehand\abtestcraft\log\RecentProblemsTarget;
 use livehand\abtestcraft\services\ShareLinksService;
 use livehand\abtestcraft\services\StatsService;
 use livehand\abtestcraft\services\TestsService;
@@ -71,6 +74,7 @@ use yii\base\Event;
  * @property RoutingService $routing
  * @property TrackingService $tracking
  * @property StatsService $stats
+ * @property DiagnosticsService $diagnostics
  * @property SeoService $seo
  * @property CascadeService $cascade
  * @property FormPluginDetectorService $formPluginDetector
@@ -81,6 +85,7 @@ use yii\base\Event;
  * @property PageCacheService $pageCache
  * @property PageVisitService $pageVisits
  * @property SegmentsService $segments
+ * @property VariantsService $variants
  * @property VisitorFilterService $visitorFilter
  * @property ConsentService $consent
  * @property TestRulesService $rules
@@ -91,7 +96,7 @@ use yii\base\Event;
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.10.0';
+    public string $schemaVersion = '1.11.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
@@ -115,6 +120,7 @@ class ABTestCraft extends BasePlugin
                 'pageCache' => PageCacheService::class,
                 'pageVisits' => PageVisitService::class,
                 'segments' => SegmentsService::class,
+                'variants' => VariantsService::class,
                 'visitorFilter' => VisitorFilterService::class,
                 'consent' => ConsentService::class,
                 'rules' => TestRulesService::class,
@@ -122,6 +128,7 @@ class ABTestCraft extends BasePlugin
                 'shareLinks' => ShareLinksService::class,
                 'activity' => ActivityService::class,
                 'variantDrafts' => VariantDraftsService::class,
+                'diagnostics' => DiagnosticsService::class,
             ],
         ];
     }
@@ -129,6 +136,8 @@ class ABTestCraft extends BasePlugin
     public function init(): void
     {
         parent::init();
+
+        $this->registerLogTargets();
 
         // Register console commands
         if (Craft::$app->getRequest()->getIsConsoleRequest()) {
@@ -152,6 +161,35 @@ class ABTestCraft extends BasePlugin
         Craft::$app->onInit(function () {
             $this->attachEventHandlers();
         });
+    }
+
+    /**
+     * The plugin's own log, storage/logs/abtestcraft-YYYY-MM-DD.log (or stdout
+     * where Craft streams its logs, as on Craft Cloud), and its last warnings
+     * and errors kept for "Copy diagnostics"
+     */
+    public function registerLogTargets(?\yii\log\Dispatcher $dispatcher = null): void
+    {
+        $dispatcher ??= Craft::getLogger()->dispatcher;
+        if ($dispatcher === null) {
+            return;
+        }
+        try {
+            // Where Craft streams its logs (Craft Cloud), they already include the plugin's: a second stream
+            // would print every line twice
+            if (\craft\helpers\App::parseBooleanEnv('$CRAFT_STREAM_LOG') !== true) {
+                $dispatcher->targets['abtestcraft'] = new \craft\log\MonologTarget([
+                    'name' => 'abtestcraft',
+                    'categories' => ['abtestcraft', 'abtestcraft*', 'livehand\\abtestcraft\\*'],
+                    'level' => \Psr\Log\LogLevel::INFO,
+                    'logContext' => false,
+                    'allowLineBreaks' => true,
+                ]);
+            }
+            $dispatcher->targets['abtestcraft-recent'] = new RecentProblemsTarget();
+        } catch (\Throwable $e) {
+            Craft::warning('ABTestCraft could not set up its log: ' . $e->getMessage(), __METHOD__);
+        }
     }
 
     protected function createSettingsModel(): ?Model
@@ -331,6 +369,7 @@ class ABTestCraft extends BasePlugin
                 $notice = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
                     'kind' => $context['kind'],
                     'test' => $context['test'],
+                    'variantLabel' => $context['variantLabel'] ?? null,
                 ], View::TEMPLATE_MODE_CP);
                 $event->html = $notice . $event->html;
             } catch (\Throwable $e) {
@@ -479,12 +518,27 @@ class ABTestCraft extends BasePlugin
             'trackFormSubmissions' => $settings->trackFormSubmissions,
             'trackFileDownloads' => $settings->trackFileDownloads,
             'enableDataLayer' => $settings->enableDataLayer,
+            // For analytics tools: "Original", "Variant" or "Variant B"; the test's name only when the dataLayer is
+            // on (it's in the page source); and GA4's experience string, "ABTestCraft-<handle>-VariantB"
+            'variantLabel' => $test->getVersionLabel($variant),
+            'testName' => $settings->enableDataLayer ? $test->name : null,
+            'experienceVariant' => self::experienceVariant($test, $variant),
             // New multi-goal configuration
             'goals' => $test->getGoalsJsConfig(),
             // Keep legacy fields for backward compatibility
             'goalType' => $test->goalType,
             'goalValue' => $test->goalValue,
         ];
+    }
+
+    /**
+     * GA4's exp_variant_string for a test's version (the experience_impression
+     * event): the platform, the test and the version, e.g.
+     * "ABTestCraft-homeHero-VariantB"
+     */
+    public static function experienceVariant(Test $test, string $variant): string
+    {
+        return 'ABTestCraft-' . $test->handle . '-' . str_replace(' ', '', $test->getVersionLabel($variant));
     }
 
     /**

@@ -203,11 +203,11 @@ class SegmentsService extends Component
     }
 
     /**
-     * The breakdown shown on the results page: for each group, both versions'
+     * The breakdown shown on the results page: for each group, every version's
      * visitors and conversion rates on the primary goal, and what it means.
      *
-     * A row says "Too few visitors to tell" until both versions in that group
-     * reach the planned sample size for the group's own rate (the same
+     * A row says "Too few visitors to tell" until every version in that group
+     * reaches the planned sample size for the group's own rate (the same
      * calculation the whole test uses). Rows with enough visitors are
      * compared, and a difference only counts when it holds after correcting
      * for the number of rows compared (Holm–Bonferroni), so with many groups
@@ -251,19 +251,29 @@ class SegmentsService extends Component
 
         $breakdown = [];
         foreach (VisitorGroups::DIMENSIONS as $dimension) {
-            $breakdown[$dimension] = $this->buildDimension($dimension, $counts[$dimension] ?? []);
+            $breakdown[$dimension] = $this->buildDimension(
+                $dimension,
+                $counts[$dimension] ?? [],
+                $test->getVersionKeys(),
+                $test->getVersionLabels()
+            );
         }
 
         return $breakdown;
     }
 
     /**
+     * One tab of the breakdown: a row per group value, with every version's
+     * numbers, and what each row means
+     *
      * @param array<string, array<string, array{visitors: int, converted: int}>> $values
+     * @param string[] $versions "control" first, then the variants
      */
-    private function buildDimension(string $dimension, array $values): array
+    private function buildDimension(string $dimension, array $values, array $versions, array $labels): array
     {
         $empty = ['visitors' => 0, 'converted' => 0];
         $isTag = in_array($dimension, [VisitorGroups::DIMENSION_CAMPAIGN, VisitorGroups::DIMENSION_SOURCE], true);
+        $variants = array_values(array_diff($versions, [Test::VARIANT_CONTROL]));
 
         // Fixed groups always appear, in a fixed order
         if ($dimension === VisitorGroups::DIMENSION_DEVICE) {
@@ -275,21 +285,24 @@ class SegmentsService extends Component
         }
 
         $groups = [];
-        foreach ($values as $value => $byVariant) {
-            $byVariant = is_array($byVariant) ? $byVariant : [];
-            $groups[(string) $value] = [
-                Test::VARIANT_CONTROL => ($byVariant[Test::VARIANT_CONTROL] ?? []) + $empty,
-                Test::VARIANT_VARIANT => ($byVariant[Test::VARIANT_VARIANT] ?? []) + $empty,
-            ];
-        }
-
-        $total = [Test::VARIANT_CONTROL => $empty, Test::VARIANT_VARIANT => $empty];
-        foreach ($groups as $group) {
-            foreach ([Test::VARIANT_CONTROL, Test::VARIANT_VARIANT] as $variant) {
-                $total[$variant]['visitors'] += $group[$variant]['visitors'];
-                $total[$variant]['converted'] += $group[$variant]['converted'];
+        foreach ($values as $value => $byVersion) {
+            $byVersion = is_array($byVersion) ? $byVersion : [];
+            foreach ($versions as $version) {
+                $groups[(string) $value][$version] = ($byVersion[$version] ?? []) + $empty;
             }
         }
+
+        $sum = function (array $rows) use ($versions, $empty): array {
+            $total = array_fill_keys($versions, $empty);
+            foreach ($rows as $group) {
+                foreach ($versions as $version) {
+                    $total[$version]['visitors'] += $group[$version]['visitors'];
+                    $total[$version]['converted'] += $group[$version]['converted'];
+                }
+            }
+            return $total;
+        };
+        $total = $sum($groups);
 
         // Campaigns and sources: the ones with most visitors, then the rest together
         $other = null;
@@ -299,56 +312,71 @@ class SegmentsService extends Component
                 return [$visitors($b), $a === '' ? 1 : 0, $a] <=> [$visitors($a), $b === '' ? 1 : 0, $b];
             });
             if (count($groups) > self::TOP_VALUES) {
-                $rest = array_slice($groups, self::TOP_VALUES, null, true);
+                $other = $sum(array_slice($groups, self::TOP_VALUES, null, true));
                 $groups = array_slice($groups, 0, self::TOP_VALUES, true);
-                $other = [Test::VARIANT_CONTROL => $empty, Test::VARIANT_VARIANT => $empty];
-                foreach ($rest as $group) {
-                    foreach ([Test::VARIANT_CONTROL, Test::VARIANT_VARIANT] as $variant) {
-                        $other[$variant]['visitors'] += $group[$variant]['visitors'];
-                        $other[$variant]['converted'] += $group[$variant]['converted'];
-                    }
-                }
             }
         }
 
         $settings = ABTestCraft::getInstance()->getSettings();
+        $comparisons = max(1, count($variants));
         $result = [];
         $pValues = [];
         foreach ($groups as $value => $group) {
-            $row = $this->describeRow($group);
+            $row = $this->describeRow($group, $versions, $comparisons);
             $row['value'] = $value;
-            $row['label'] = VisitorGroups::valueLabel($dimension, $value);
+            $row['label'] = VisitorGroups::valueLabel($dimension, (string) $value);
             $result[$value] = $row;
-            if ($row['enoughVisitors'] && $row['pValue'] !== null) {
-                $pValues[$value] = $row['pValue'];
+            foreach ($variants as $key) {
+                if ($row['enough'][$key] && $row['pValues'][$key] !== null) {
+                    $pValues[$value . '|' . $key] = $row['pValues'][$key];
+                }
             }
         }
 
-        // Holm–Bonferroni across the rows with enough visitors to compare
+        // Holm–Bonferroni across every row and variant with enough visitors to compare
         $significant = Statistics::holmBonferroni($pValues, 1 - $settings->significanceThreshold);
         foreach ($result as $value => $row) {
+            $better = $worse = null;
+            foreach ($variants as $key) {
+                if (empty($significant[$value . '|' . $key])) {
+                    continue;
+                }
+                $difference = $row['differences'][$key] ?? 0;
+                if ($difference > 0 && ($better === null || $difference > $row['differences'][$better])) {
+                    $better = $key;
+                } elseif ($difference < 0 && ($worse === null || $difference < $row['differences'][$worse])) {
+                    $worse = $key;
+                }
+            }
+            $anyEnough = in_array(true, array_intersect_key($row['enough'], array_flip($variants)), true);
+            $result[$value]['verdictVariant'] = $better ?? $worse;
+            $result[$value]['verdictLabel'] = ($better ?? $worse) !== null ? $labels[$better ?? $worse] : null;
             $result[$value]['verdict'] = match (true) {
-                !$row['enoughVisitors'] => 'tooFew',
-                !empty($significant[$value]) && $row['difference'] > 0 => 'better',
-                !empty($significant[$value]) && $row['difference'] < 0 => 'worse',
+                $better !== null => 'better',
+                $worse !== null => 'worse',
+                !$anyEnough => 'tooFew',
                 default => 'noDifference',
             };
         }
 
         $rowsOut = array_values($result);
         if ($other !== null) {
-            $otherRow = $this->describeRow($other);
+            $otherRow = $this->describeRow($other, $versions, $comparisons);
             $otherRow['value'] = self::OTHER_KEY;
             $otherRow['label'] = 'Everything else';
             // A mix of unrelated groups: numbers only, no verdict
             $otherRow['verdict'] = 'mixed';
+            $otherRow['verdictLabel'] = null;
+            $otherRow['verdictVariant'] = null;
             $rowsOut[] = $otherRow;
         }
 
-        $totalRow = $this->describeRow($total);
+        $totalRow = $this->describeRow($total, $versions, $comparisons);
         $totalRow['value'] = '';
         $totalRow['label'] = 'All visitors';
         $totalRow['verdict'] = 'total';
+        $totalRow['verdictLabel'] = null;
+        $totalRow['verdictVariant'] = null;
 
         $visitorsWithTag = 0;
         if ($isTag) {
@@ -366,26 +394,29 @@ class SegmentsService extends Component
             'dimension' => $dimension,
             'rows' => $rowsOut,
             'total' => $totalRow,
-            'hasData' => $total[Test::VARIANT_CONTROL]['visitors'] + $total[Test::VARIANT_VARIANT]['visitors'] > 0,
+            'hasData' => self::visitorCount($total) > 0,
             // Campaign and source tabs are hidden when no visitor arrived with the tag
             'hasTags' => !$isTag || $visitorsWithTag > 0,
         ];
     }
 
     /**
-     * Numbers for one row: visitors, conversion rates, relative difference,
-     * planned sample for the group's own rate, and the uncorrected p-value
+     * Numbers for one row: each version's visitors and conversion rate, each
+     * variant's relative difference from the original, whether it has the
+     * planned sample for the group's own rate (at the level corrected for the
+     * number of variants), and its uncorrected p-value.
+     *
+     * The single-variant keys from 1.7.0 (difference, sampleNeeded,
+     * enoughVisitors, pValue) describe the first variant.
      *
      * @param array<string, array{visitors: int, converted: int}> $group
+     * @param string[] $versions
      */
-    private function describeRow(array $group): array
+    private function describeRow(array $group, array $versions, int $comparisons = 1): array
     {
         $settings = ABTestCraft::getInstance()->getSettings();
         $control = $group[Test::VARIANT_CONTROL];
-        $variant = $group[Test::VARIANT_VARIANT];
-
         $controlRate = $control['visitors'] > 0 ? $control['converted'] / $control['visitors'] : 0.0;
-        $variantRate = $variant['visitors'] > 0 ? $variant['converted'] / $variant['visitors'] : 0.0;
 
         $sampleNeeded = 1000;
         if ($controlRate > 0) {
@@ -393,38 +424,47 @@ class SegmentsService extends Component
                 $sampleNeeded = Statistics::sampleSizePerGroup(
                     $controlRate,
                     $settings->minimumDetectableEffect,
-                    $settings->significanceThreshold
+                    1 - (1 - $settings->significanceThreshold) / max(1, $comparisons)
                 );
             } catch (\InvalidArgumentException) {
                 // A rate too close to 100% to measure a change: keep the default
             }
         }
 
-        $enough = min($control['visitors'], $variant['visitors']) >= $sampleNeeded;
-        $chiSquared = Statistics::chiSquared2x2(
-            $control['visitors'],
-            $control['converted'],
-            $variant['visitors'],
-            $variant['converted']
-        );
+        $visitors = $converted = $rates = $differences = $enough = $pValues = [];
+        foreach ($versions as $version) {
+            $counts = $group[$version];
+            $rate = $counts['visitors'] > 0 ? $counts['converted'] / $counts['visitors'] : 0.0;
+            $visitors[$version] = $counts['visitors'];
+            $converted[$version] = $counts['converted'];
+            $rates[$version] = round($rate * 100, 2);
+            if ($version === Test::VARIANT_CONTROL) {
+                continue;
+            }
+            $differences[$version] = $controlRate > 0 ? round(($rate - $controlRate) / $controlRate * 100, 1) : null;
+            $enough[$version] = min($control['visitors'], $counts['visitors']) >= $sampleNeeded;
+            $chiSquared = Statistics::chiSquared2x2(
+                $control['visitors'],
+                $control['converted'],
+                $counts['visitors'],
+                $counts['converted']
+            );
+            $pValues[$version] = $chiSquared !== null ? Statistics::chiSquaredPValue($chiSquared) : null;
+        }
+
+        $first = array_key_first($differences);
 
         return [
-            'visitors' => [
-                Test::VARIANT_CONTROL => $control['visitors'],
-                Test::VARIANT_VARIANT => $variant['visitors'],
-            ],
-            'converted' => [
-                Test::VARIANT_CONTROL => $control['converted'],
-                Test::VARIANT_VARIANT => $variant['converted'],
-            ],
-            'rates' => [
-                Test::VARIANT_CONTROL => round($controlRate * 100, 2),
-                Test::VARIANT_VARIANT => round($variantRate * 100, 2),
-            ],
-            'difference' => $controlRate > 0 ? round(($variantRate - $controlRate) / $controlRate * 100, 1) : null,
+            'visitors' => $visitors,
+            'converted' => $converted,
+            'rates' => $rates,
+            'differences' => $differences,
+            'enough' => $enough,
+            'pValues' => $pValues,
+            'difference' => $first !== null ? $differences[$first] : null,
             'sampleNeeded' => $sampleNeeded,
-            'enoughVisitors' => $enough,
-            'pValue' => $chiSquared !== null ? Statistics::chiSquaredPValue($chiSquared) : null,
+            'enoughVisitors' => $first !== null && $enough[$first],
+            'pValue' => $first !== null ? $pValues[$first] : null,
         ];
     }
 
@@ -435,7 +475,7 @@ class SegmentsService extends Component
      */
     private static function visitorCount(array $group): int
     {
-        return $group[Test::VARIANT_CONTROL]['visitors'] + $group[Test::VARIANT_VARIANT]['visitors'];
+        return array_sum(array_column($group, 'visitors'));
     }
 
     /**

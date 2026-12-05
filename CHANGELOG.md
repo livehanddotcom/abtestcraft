@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **Several variants in one test (A/B/n).** Compare the original with up to three variants. Each extra variant gets its own draft of the page ("Change this page") or its own entry ("Use a different entry"), with an equal or custom traffic split. Every variant is compared with the original, corrected for making several comparisons (Holm–Bonferroni), and the planned sample grows to match; the best variant that beats the original wins, with a note when the runner-up is close. The results page, charts, Breakdown, shared link, PDF, CSV, emails, dashboard widget and console show every version. Variants are fixed once a test starts.
+- **The safety guardrail switches off just a losing variant** in a test with several, and the rest of the test carries on (its visitors see the original, its results are kept).
+- **End test dialog** for tests with several variants: pick the winner, then publish it, show it to everyone or to the test's group, or just record it. The other variants' drafts are kept as regular drafts.
+- `craft.abtestcraft.getActiveVariantLabel()` ("Variant B").
+- The custom traffic split warns while you type if the shares add up to more than 100%.
+- **"How long will this take?"** on the new-test form: enter the page's daily visitors and conversion rate to see the visitors and time a test needs with one, two or three variants, at your settings.
+- Warnings where they matter: changing the traffic split of a test that has started, ending a test before its planned sample or minimum days, and editing a variant's entry while its test runs (the entry editor now has a notice for "Use a different entry" variants too).
+- **"How to read these results"** on the results page and shared results links: what the conversion rate, the ranges and confidence mean, why a test needs so many visitors and doesn't stop early, and how several variants are compared, with the test's own numbers.
+- The results page warns when a version never reaches a goal the others reach often, such as a variant using a form that isn't selected in the test's form goal.
+- **Get help**, at the bottom of every test's results page and in the plugin's settings: where to ask (a GitHub issue, or email) and the docs, with **Copy diagnostics** to paste into a support request. It describes your setup and the test (never visitor data, email addresses or license keys), and can hide test names, site names, addresses and URLs for a public GitHub issue.
+- The plugin keeps its own log, `storage/logs/abtestcraft-YYYY-MM-DD.log`, and its last 50 warnings and errors for the diagnostics.
+- GA4 / dataLayer: every event also has `abtestcraft_variant_label` ("Variant B") and `abtestcraft_test_name`, and each impression also sends GA4's own `experience_impression` event with `exp_variant_string`.
+
+### Changed
+- Emails, the console and the CSV export call the original "Original" (they said "Control").
+- The "Minimum Detectable Effect" setting is now "Smallest change worth detecting", with a worked example of the visitors and time each choice needs.
+
+### Fixed
+- Deleting a test's variant entry for good (emptying Craft's trash) no longer deletes the test and its results with it; the test shows its variant as missing.
+- After "Publish it", the results page and shared link say the variant was published to the page. They said everyone sees the original page and offered to show the variant to everyone.
+- The results page's charts shrink again when the window gets narrower (they could push the page wider than the window).
+- Confidence never shows as "100%": a result is never certain, so it stops at 99.9%.
+- A test the safety guardrail paused, then ended by hand, no longer says the guardrail ended it.
+- The GA4 help in the plugin's settings listed the wrong event names (`split_test_*`). The README had them right.
+- The dataLayer events are no longer lost when Google Tag Manager or a consent banner sets up `window.dataLayer` after the page loads.
+- The message when a page can't join a test now says when it's a page above or below it, and who a winner is shown to.
+- People who can only view results no longer see New Test, Edit and Edit test buttons that led to "403 Forbidden".
+- Accessibility: higher contrast for the chart axis, Breakdown tabs, Tests list counts and shared results link; links in running text are underlined; wide tables can be scrolled with the keyboard.
+
 ## [1.7.0] - 2026-12-04
 
 ### Added

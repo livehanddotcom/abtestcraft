@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\db\Query;
 use craft\elements\Entry;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestDescendantRecord;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\jobs\RebuildCascadeJob;
@@ -163,7 +164,7 @@ class CascadeService extends Component
             ? [
                 't.status' => Test::STATUS_COMPLETED,
                 't.serveWinner' => true,
-                't.winnerVariant' => Test::VARIANT_VARIANT,
+                't.winnerVariant' => Variant::KEYS,
             ]
             : ['t.status' => Test::STATUS_RUNNING];
 
@@ -349,10 +350,16 @@ class CascadeService extends Component
             ->select(['*'])
             ->from('{{%abtestcraft_tests}}')
             ->where([
-                'variantEntryId' => $entryId,
                 'siteId' => $siteId,
                 'status' => Test::STATUS_RUNNING,
                 'dateDeleted' => null,
+            ])
+            ->andWhere(['or',
+                ['variantEntryId' => $entryId],
+                ['id' => (new Query())
+                    ->select(['testId'])
+                    ->from(VariantsService::TABLE)
+                    ->where(['entryId' => $entryId])],
             ])
             ->one();
 

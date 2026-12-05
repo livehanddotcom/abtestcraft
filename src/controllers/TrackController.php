@@ -144,12 +144,15 @@ class TrackController extends Controller
         $events = [];
         if (ABTestCraft::getInstance()->getSettings()->enableDataLayer) {
             foreach ($counted as $conversion) {
-                $events[] = [
+                $test = ABTestCraft::getInstance()->tests->getTestByHandle((string) $conversion['testHandle']);
+                $events[] = array_filter([
                     'event' => 'abtestcraft_conversion',
                     'abtestcraft_name' => $conversion['testHandle'],
                     'abtestcraft_variant' => $conversion['variant'],
+                    'abtestcraft_variant_label' => $test?->getVersionLabel((string) $conversion['variant']),
+                    'abtestcraft_test_name' => $test?->name,
                     'conversion_type' => 'page',
-                ];
+                ], fn($value) => $value !== null);
             }
         }
 

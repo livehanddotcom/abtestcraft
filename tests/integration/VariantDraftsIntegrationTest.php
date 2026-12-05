@@ -384,7 +384,7 @@ class VariantDraftsIntegrationTest extends Unit
             'test' => $test,
         ], \craft\web\View::TEMPLATE_MODE_CP);
         $this->assertStringContainsString('This draft is the variant in the A/B test', $html);
-        $this->assertStringContainsString('Visitors in the variant group are seeing this draft now', $html);
+        $this->assertStringContainsString('Visitors who get the variant are seeing this draft now', $html);
     }
 
     // ========================================

@@ -12,7 +12,10 @@
 {% endblock %}
 
 {% block actionButton %}
-    <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">New Test</a>
+    {# Only for people who can make tests: the form refuses everyone else #}
+    {% if currentUser.can('abtestcraft:manageTests') %}
+        <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">New Test</a>
+    {% endif %}
 {% endblock %}
 
 {% block content %}
@@ -28,7 +31,7 @@
         .abtc-tabs a:hover { color: #1e293b; }
         .abtc-tabs a.sel { color: #1e293b; font-weight: 600; border-bottom-color: #4f46e5; }
         .abtc-tabs a:focus-visible { outline: 2px solid #4f46e5; outline-offset: -2px; border-radius: 4px; }
-        .abtc-tabs .abtc-count { padding: 1px 8px; border-radius: 10px; background: #f1f5f9; color: #64748b; font-size: 12px; font-weight: 500; }
+        .abtc-tabs .abtc-count { padding: 1px 8px; border-radius: 10px; background: #f1f5f9; color: #475569; font-size: 12px; font-weight: 500; }
         .abtc-tabs a.sel .abtc-count { background: #e0e7ff; color: #3730a3; }
         .abtc-tabs .abtc-trash { margin-left: auto; }
         .abtc-index table.data td { vertical-align: middle; padding-top: 12px; padding-bottom: 12px; }
@@ -217,9 +220,10 @@
                                 <div class="abtc-sub">By its safety guardrail</div>
                             {% elseif test.status == 'completed' %}
                                 <div class="abtc-sub">
-                                    {%- if test.isServingWinnerToGroup() -%}Variant shown to {{ test.getTargetingDescription()|lcfirst }}
-                                    {%- elseif test.isServingWinner() -%}Variant shown to everyone
-                                    {%- elseif test.winnerVariant -%}{{ test.winnerVariant == 'variant' ? 'Variant' : 'Original' }} won
+                                    {%- set winnerLabel = test.winnerVariant ? test.getVersionLabel(test.winnerVariant) : null -%}
+                                    {%- if test.isServingWinnerToGroup() -%}{{ winnerLabel }} shown to {{ test.getTargetingDescription()|lcfirst }}
+                                    {%- elseif test.isServingWinner() -%}{{ winnerLabel }} shown to everyone
+                                    {%- elseif test.winnerVariant -%}{{ winnerLabel }} won
                                     {%- else -%}No winner{%- endif -%}
                                 </div>
                             {% endif %}
@@ -229,11 +233,14 @@
                                 <div class="abtc-sub">Ends {{ test.scheduledEndAt|datetime('short') }}</div>
                             {% endif %}
                         </td>
-                        {% for version in ['control', 'variant'] %}
+                        {# Several variants: the Variant column shows the winner, or the best so far #}
+                        {% set shownVariant = test.winnerVariant and test.winnerVariant != 'control' ? test.winnerVariant : (stats.winner and stats.winner != 'control' ? stats.winner : (stats.bestVariant ?? 'variant')) %}
+                        {% set isMulti = (stats.versions ?? [])|length > 2 %}
+                        {% for version in ['control', shownVariant] %}
                             <td>
                                 {% if hasData %}
-                                    <span class="abtc-rate">{{ stats.conversionRates[version] }}%</span>
-                                    <div class="abtc-sub">{{ stats.convertedVisitors[version]|number }} of {{ stats.visitors[version]|number }}</div>
+                                    <span class="abtc-rate">{% if isMulti and version != 'control' %}{{ stats.versionLabels[version]|replace({'Variant ': ''}) }}: {% endif %}{{ stats.conversionRates[version] }}%</span>
+                                    <div class="abtc-sub">{{ stats.convertedVisitors[version]|number }} of {{ stats.visitors[version]|number }}{% if isMulti and version != 'control' %} · {{ test.winnerVariant == version ? 'winner' : (stats.winner == version ? 'winning' : 'best of ' ~ (stats.versions|length - 1) ~ ' so far') }}{% endif %}</div>
                                 {% else %}
                                     <span class="abtc-muted">&mdash;</span>
                                 {% endif %}
@@ -246,10 +253,10 @@
                                     {{ stats.improvement > 0 ? '+' }}{{ stats.improvement }}%
                                 </span>
                                 <div class="abtc-sub">
-                                    {%- if stats.isSignificant -%}{{ (stats.confidence * 100)|number_format(1) }}% confidence
+                                    {%- if stats.isSignificant -%}{{ min(stats.confidence * 100, 99.9)|number_format(1) }}% confidence
                                     {%- elseif stats.verdictReady -%}No significant difference
                                     {%- elseif test.status != 'completed' -%}Too early to call
-                                    {%- else -%}{{ (stats.confidence * 100)|number_format(1) }}% confidence{%- endif -%}
+                                    {%- else -%}{{ min(stats.confidence * 100, 99.9)|number_format(1) }}% confidence{%- endif -%}
                                 </div>
                             {% else %}
                                 <span class="abtc-muted">&mdash;</span>
@@ -281,7 +288,9 @@
                             {% if test.status != 'draft' %}
                                 <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}" class="btn small">Results</a>
                             {% endif %}
-                            <a href="{{ url('abtestcraft/tests/' ~ test.id) }}" class="btn small">Edit</a>
+                            {% if currentUser.can('abtestcraft:manageTests') %}
+                                <a href="{{ url('abtestcraft/tests/' ~ test.id) }}" class="btn small">Edit</a>
+                            {% endif %}
                         </td>
                     </tr>
                 {% endfor %}
@@ -291,14 +300,14 @@
         <div class="zilch">
             {% if statusFilter == 'active' %}
                 <p>No active tests.</p>
-                {% if counts.all == 0 %}
+                {% if counts.all == 0 and canManageTests %}
                     <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">Create your first test</a>
                 {% endif %}
             {% elseif statusFilter == 'completed' %}
                 <p>No completed tests yet.</p>
             {% else %}
                 <p>No A/B tests yet.</p>
-                <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">Create your first test</a>
+                {% if canManageTests %}<a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">Create your first test</a>{% endif %}
             {% endif %}
         </div>
     {% endif %}

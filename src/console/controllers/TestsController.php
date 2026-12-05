@@ -112,7 +112,7 @@ class TestsController extends Controller
         $this->stdout("Primary goal: {$stats['primaryGoalLabel']}\n");
         $this->stdout(str_repeat('-', 50) . "\n\n");
 
-        foreach ([Test::VARIANT_CONTROL => 'Control', Test::VARIANT_VARIANT => 'Variant'] as $variant => $label) {
+        foreach ($stats['versionLabels'] as $variant => $label) {
             $this->stdout("{$label}:\n", Console::BOLD);
             $this->stdout("  Visitors: {$stats['visitors'][$variant]}\n");
             $this->stdout("  Converted: {$stats['convertedVisitors'][$variant]}\n");
@@ -122,7 +122,7 @@ class TestsController extends Controller
         }
 
         $this->stdout("Statistical Significance:\n", Console::BOLD);
-        $confidence = number_format($stats['confidence'] * 100, 1);
+        $confidence = number_format(min($stats['confidence'] * 100, 99.9), 1);
         $significanceColor = $stats['isSignificant'] ? Console::FG_GREEN : Console::FG_YELLOW;
         $provisional = $stats['verdictReady'] ? '' : ' (provisional)';
         $this->stdout("  Confidence: {$confidence}%{$provisional}\n", $significanceColor);
@@ -132,7 +132,7 @@ class TestsController extends Controller
         $this->stdout("  Days running: {$stats['daysRunning']} of at least {$stats['minimumDays']}\n");
 
         if ($stats['winner']) {
-            $this->stdout("  Winner: " . ucfirst($stats['winner']) . "\n", Console::FG_GREEN);
+            $this->stdout("  Winner: " . $stats["versionLabels"][$stats["winner"]] . "\n", Console::FG_GREEN);
         }
 
         if ($stats['improvement'] !== null) {
@@ -187,8 +187,15 @@ class TestsController extends Controller
         $this->stdout("Stats cache cleared and recalculated for test: {$test->name}\n", Console::FG_GREEN);
         $visitors = $stats['visitors'];
         $rates = $stats['conversionRates'];
-        $this->stdout("  Visitors: {$visitors['control']} (control) / {$visitors['variant']} (variant)\n");
-        $this->stdout("  Conversion rate: {$rates['control']}% (control) / {$rates['variant']}% (variant)\n");
+        $labels = $stats['versionLabels'];
+        $this->stdout('  Visitors: ' . implode(' / ', array_map(
+            fn($v) => "{$visitors[$v]} (" . lcfirst($labels[$v]) . ')',
+            $stats['versions']
+        )) . "\n");
+        $this->stdout('  Conversion rate: ' . implode(' / ', array_map(
+            fn($v) => "{$rates[$v]}% (" . lcfirst($labels[$v]) . ')',
+            $stats['versions']
+        )) . "\n");
 
         return ExitCode::OK;
     }
@@ -285,20 +292,19 @@ class TestsController extends Controller
 
         $stats = ABTestCraft::getInstance()->stats->getTestStats($model);
 
+        $versions = $stats['versions'];
+        $each = fn(string $metric) => array_map(fn($v) => $stats[$metric][$v], $versions);
         $rows = [
-            ['Metric', 'Control', 'Variant'],
-            ['Visitors', $stats['visitors']['control'], $stats['visitors']['variant']],
-            ['Converted visitors', $stats['convertedVisitors']['control'], $stats['convertedVisitors']['variant']],
-            ['Conversion rate (%)', $stats['conversionRates']['control'], $stats['conversionRates']['variant']],
-            ['Page views', $stats['pageViews']['control'], $stats['pageViews']['variant']],
-            ['Conversions (all events)', $stats['conversions']['control'], $stats['conversions']['variant']],
+            ['Metric', ...array_map(fn($v) => $stats['versionLabels'][$v], $versions)],
+            ['Visitors', ...$each('visitors')],
+            ['Converted visitors', ...$each('convertedVisitors')],
+            ['Conversion rate (%)', ...$each('conversionRates')],
+            ['Page views', ...$each('pageViews')],
+            ['Conversions (all events)', ...$each('conversions')],
         ];
         foreach ($stats['goalStats'] as $goalType => $goal) {
-            $rows[] = [
-                "Converted visitors: {$goalType}",
-                $goal['control']['convertedVisitors'],
-                $goal['variant']['convertedVisitors'],
-            ];
+            $converted = array_map(fn($v) => $goal[$v]['convertedVisitors'], $versions);
+            $rows[] = ["Converted visitors: {$goalType}", ...$converted];
         }
         $rows[] = [];
         $rows[] = ['Primary goal', $stats['primaryGoalLabel']];
@@ -306,47 +312,52 @@ class TestsController extends Controller
         $rows[] = ['Planned sample per version', $stats['sampleSizeNeeded']];
         $rows[] = ['Days running', $stats['daysRunning']];
         $rows[] = ['Significant', $stats['isSignificant'] ? 'Yes' : 'No'];
-        $rows[] = ['Winner', $stats['winner'] ?? 'None'];
+        $rows[] = ['Winner', $stats['winner'] ? $stats['versionLabels'][$stats['winner']] : 'None'];
         $rows[] = ['Improvement (%)', $stats['improvement'] ?? 'N/A'];
         $rows[] = ['Who\'s in the test', $model->getTargetingDescription() ?? 'Everyone'];
 
-        // Results by group: each group's numbers on the primary goal
+        // Results by group: each group's numbers on the primary goal, for every version
         $verdicts = [
-            'better' => 'Variant likely better',
-            'worse' => 'Variant likely worse',
+            'better' => 'likely better',
+            'worse' => 'likely worse',
             'noDifference' => 'No clear difference',
             'tooFew' => 'Too few visitors to tell',
         ];
+        $versions = $stats['versions'];
+        $labels = $stats['versionLabels'];
+        $variants = array_values(array_diff($versions, ['control']));
         $rows[] = [];
-        $rows[] = [
-            'Group',
-            'Value',
-            'Visitors (control)',
-            'Visitors (variant)',
-            'Converted (control)',
-            'Converted (variant)',
-            'Conversion rate (control, %)',
-            'Conversion rate (variant, %)',
-            'Difference (%)',
-            'What it means',
-        ];
+        $header = ['Group', 'Value'];
+        foreach ($versions as $version) {
+            $header[] = "Visitors ({$labels[$version]})";
+            $header[] = "Converted ({$labels[$version]})";
+            $header[] = "Conversion rate ({$labels[$version]}, %)";
+        }
+        foreach ($variants as $version) {
+            $header[] = "Difference ({$labels[$version]}, %)";
+        }
+        $header[] = 'What it means';
+        $rows[] = $header;
         if ($stats['breakdownSince'] instanceof \DateTime) {
             $rows[] = ['Groups counted from', $stats['breakdownSince']->format('Y-m-d')];
         }
         foreach ($stats['breakdown'] as $dimension => $breakdown) {
             foreach ([...$breakdown['rows'], $breakdown['total']] as $row) {
-                $rows[] = [
-                    $dimension,
-                    $row['label'],
-                    $row['visitors']['control'],
-                    $row['visitors']['variant'],
-                    $row['converted']['control'],
-                    $row['converted']['variant'],
-                    $row['rates']['control'],
-                    $row['rates']['variant'],
-                    $row['difference'] ?? '',
-                    $verdicts[$row['verdict']] ?? '',
-                ];
+                $line = [$dimension, $row['label']];
+                foreach ($versions as $version) {
+                    $line[] = $row['visitors'][$version];
+                    $line[] = $row['converted'][$version];
+                    $line[] = $row['rates'][$version];
+                }
+                foreach ($variants as $version) {
+                    $line[] = $row['differences'][$version] ?? '';
+                }
+                $meaning = $verdicts[$row['verdict']] ?? '';
+                if (in_array($row['verdict'], ['better', 'worse'], true)) {
+                    $meaning = ($row['verdictLabel'] ?? 'Variant') . ' ' . $meaning;
+                }
+                $line[] = $meaning;
+                $rows[] = $line;
             }
         }
 

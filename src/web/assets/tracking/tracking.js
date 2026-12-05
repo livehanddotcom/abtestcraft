@@ -32,6 +32,31 @@
     var variant = config.variant || '';
     var trackingEndpoint = config.trackingEndpoint || '/actions/abtestcraft/track/convert';
     var enableDataLayer = config.enableDataLayer || false;
+    // For analytics tools: the version's name ("Variant B"), the test's name
+    // (only sent when the dataLayer is on) and GA4's experience string
+    var variantLabel = config.variantLabel || variant;
+    var testName = config.testName || '';
+    var experienceVariant = config.experienceVariant || '';
+
+    /**
+     * Push an event to the dataLayer, creating it if a tag manager hasn't yet
+     * (it reads earlier entries when it loads, so nothing is lost)
+     */
+    function pushToDataLayer(event, extra) {
+        if (!enableDataLayer) return;
+        window.dataLayer = window.dataLayer || [];
+        var data = {
+            'event': event,
+            'abtestcraft_name': testHandle,
+            'abtestcraft_variant': variant,
+            'abtestcraft_variant_label': variantLabel
+        };
+        if (testName) data['abtestcraft_test_name'] = testName;
+        for (var key in extra) {
+            if (Object.prototype.hasOwnProperty.call(extra, key)) data[key] = extra[key];
+        }
+        window.dataLayer.push(data);
+    }
 
     // Goals configuration (new multi-goal system)
     var goals = config.goals || {};
@@ -69,14 +94,7 @@
         }
 
         // Push to dataLayer for GA4 if enabled
-        if (enableDataLayer && typeof window.dataLayer !== 'undefined') {
-            window.dataLayer.push({
-                'event': 'abtestcraft_conversion',
-                'abtestcraft_name': testHandle,
-                'abtestcraft_variant': variant,
-                'conversion_type': goalType
-            });
-        }
+        pushToDataLayer('abtestcraft_conversion', { 'conversion_type': goalType });
     }
 
     /**
@@ -719,13 +737,13 @@
         // Setup legacy Freeform listener (for 'advanced' mode)
         setupFreeformListener();
 
-        // Push initial test data to dataLayer (on the test's own page only)
-        if (!offPage && enableDataLayer && typeof window.dataLayer !== 'undefined') {
-            window.dataLayer.push({
-                'event': 'abtestcraft_impression',
-                'abtestcraft_name': testHandle,
-                'abtestcraft_variant': variant
-            });
+        // Push initial test data to dataLayer (on the test's own page only):
+        // the plugin's own event, and GA4's recommended event for A/B tests
+        if (!offPage) {
+            pushToDataLayer('abtestcraft_impression', {});
+            if (enableDataLayer && experienceVariant) {
+                window.dataLayer.push({ 'event': 'experience_impression', 'exp_variant_string': experienceVariant });
+            }
         }
 
         tagClaritySession();

@@ -1,0 +1,170 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\integration;
+
+use Codeception\Test\Unit;
+use Craft;
+use craft\db\Query;
+use craft\helpers\StringHelper;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\log\RecentProblemsTarget;
+use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\GoalRecord;
+use livehand\abtestcraft\records\TestRecord;
+use yii\log\Logger;
+
+/**
+ * "Get help": the diagnostics people paste into a support request, what they
+ * leave out, and the plugin's own log of recent problems
+ */
+class DiagnosticsIntegrationTest extends Unit
+{
+    /** @var int[] */
+    private array $testIds = [];
+
+    private ?string $problemsBefore = null;
+
+    private string $emailsBefore = '';
+
+    protected function _before(): void
+    {
+        $this->problemsBefore = ABTestCraft::getInstance()->state->get(RecentProblemsTarget::STATE_KEY);
+        $this->emailsBefore = ABTestCraft::getInstance()->getSettings()->notificationEmails;
+    }
+
+    protected function _after(): void
+    {
+        GoalRecord::deleteAll(['testId' => $this->testIds]);
+        TestRecord::deleteAll(['id' => $this->testIds]);
+        ABTestCraft::getInstance()->state->set(RecentProblemsTarget::STATE_KEY, $this->problemsBefore ?? '[]');
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = $this->emailsBefore;
+    }
+
+    public function testDiagnosticsDescribeTheSetupAndTheTest(): void
+    {
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = 'owner@example.com, team@example.com';
+        $test = $this->createTest('Pricing page for Acme Corp');
+
+        $text = ABTestCraft::getInstance()->diagnostics->build($test);
+
+        $this->assertStringContainsString('## Environment', $text);
+        $this->assertStringContainsString('Craft CMS ' . Craft::$app->getVersion(), $text);
+        $this->assertStringContainsString('PHP ' . PHP_VERSION, $text);
+        $this->assertStringContainsString('## Settings', $text);
+        $this->assertStringContainsString('- notificationEmails: 2 addresses', $text, 'Counted, never shown');
+        $this->assertStringNotContainsString('owner@example.com', $text);
+        $this->assertStringContainsString('## This test (#' . $test->id . ')', $text);
+        $this->assertStringContainsString('Pricing page for Acme Corp', $text);
+        $this->assertStringContainsString('Variant (variant): entry ID', $text);
+        $this->assertStringContainsString('- phone', $text);
+        $this->assertStringContainsString('## Results', $text);
+        $this->assertStringContainsString('## History', $text);
+        $this->assertStringContainsString('## Recent plugin warnings and errors', $text);
+    }
+
+    public function testHidingNamesLeavesNothingThatIdentifiesTheSite(): void
+    {
+        $test = $this->createTest('Pricing page for Acme Corp');
+        $this->log([[
+            "Test 'Pricing page for Acme Corp' ({$test->handle}) failed at https://acme.example/pricing for jane@acme.example",
+            Logger::LEVEL_WARNING,
+            'livehand\\abtestcraft\\services\\Diagnostics',
+        ]]);
+
+        $text = ABTestCraft::getInstance()->diagnostics->build($test, true);
+
+        $this->assertStringContainsString('Names, addresses and URLs hidden', $text);
+        $this->assertStringNotContainsString('Acme', $text);
+        $this->assertStringNotContainsString($test->handle, $text);
+        $this->assertStringNotContainsString('https://', $text);
+        $this->assertStringNotContainsString('jane@', $text);
+        $this->assertStringContainsString("Test 'Test #{$test->id}' (test{$test->id}) failed at [url] for [email]", $text);
+        foreach (Craft::$app->getSites()->getAllSites() as $site) {
+            if (mb_strlen($site->getName()) > 2) {
+                $this->assertStringNotContainsString($site->getName(), $text);
+            }
+        }
+    }
+
+    public function testThePluginKeepsItsRecentProblems(): void
+    {
+        ABTestCraft::getInstance()->state->set(RecentProblemsTarget::STATE_KEY, '[]');
+
+        $this->log([
+            ['First problem', Logger::LEVEL_WARNING, 'livehand\\abtestcraft\\services\\Diagnostics'],
+            ['Second problem', Logger::LEVEL_ERROR, 'abtestcraft'],
+            ['Not a problem', Logger::LEVEL_INFO, 'abtestcraft'],
+            ['Another plugin\'s problem', Logger::LEVEL_WARNING, 'craft\\services\\Elements'],
+        ]);
+
+        $messages = array_column(RecentProblemsTarget::read(), 'message');
+        $this->assertContains('First problem', $messages);
+        $this->assertContains('Second problem', $messages);
+        $this->assertNotContains('Not a problem', $messages, 'Warnings and errors only');
+        $this->assertNotContains('Another plugin\'s problem', $messages, 'Only the plugin\'s own');
+
+        // Only the last ones are kept
+        $many = [];
+        for ($i = 0; $i < RecentProblemsTarget::LIMIT + 5; $i++) {
+            $many[] = ["Problem {$i}", Logger::LEVEL_WARNING, 'abtestcraft'];
+        }
+        $this->log($many);
+        $kept = RecentProblemsTarget::read();
+        $this->assertCount(RecentProblemsTarget::LIMIT, $kept);
+        $this->assertSame('Problem ' . (RecentProblemsTarget::LIMIT + 4), end($kept)['message']);
+    }
+
+    public function testThePluginHasItsOwnLog(): void
+    {
+        // The test app has no log dispatcher of its own: register on a fresh one
+        $dispatcher = new \yii\log\Dispatcher(['logger' => new Logger()]);
+        ABTestCraft::getInstance()->registerLogTargets($dispatcher);
+        $targets = $dispatcher->targets;
+        $this->assertArrayHasKey('abtestcraft', $targets);
+        $this->assertInstanceOf(\craft\log\MonologTarget::class, $targets['abtestcraft']);
+        // Its file is storage/logs/abtestcraft-*.log (the name; no getName() before Craft 5.x)
+        $this->assertSame('abtestcraft', (fn() => $this->name)->call($targets['abtestcraft']));
+        $this->assertArrayHasKey('abtestcraft-recent', $targets);
+    }
+
+    public function testDiagnosticsNeedAControlPanelUser(): void
+    {
+        // The console has no signed-in user: the Twig helper gives nothing away
+        $this->assertSame('', (new \livehand\abtestcraft\variables\ABTestCraftVariable())->getDiagnostics(null));
+    }
+
+    /**
+     * Messages through the plugin's problem log, as Craft's logger hands them over
+     *
+     * @param array<int, array{string, int, string}> $messages text, level, category
+     */
+    private function log(array $messages): void
+    {
+        $target = new RecentProblemsTarget();
+        $target->collect(array_map(fn($m) => [$m[0], $m[1], $m[2], microtime(true), [], 0], $messages), true);
+    }
+
+    private function createTest(string $name): Test
+    {
+        [$controlId, $variantId] = array_map('intval', (new Query())
+            ->select(['id'])->from('{{%entries}}')->orderBy(['id' => SORT_ASC])->limit(2)->column());
+
+        $record = new TestRecord();
+        $record->siteId = Craft::$app->getSites()->getPrimarySite()->id;
+        $record->name = $name;
+        $record->handle = 'diagnostics' . StringHelper::randomString(8);
+        $record->status = Test::STATUS_DRAFT;
+        $record->controlEntryId = $controlId;
+        $record->variantEntryId = $variantId;
+        $record->trafficSplit = 50;
+        $record->goalType = Goal::TYPE_PHONE;
+        $record->save(false);
+        $this->testIds[] = (int) $record->id;
+        (new GoalRecord(['testId' => $record->id, 'goalType' => Goal::TYPE_PHONE, 'isEnabled' => true, 'config' => [], 'sortOrder' => 0]))->save(false);
+
+        return ABTestCraft::getInstance()->tests->getTestById((int) $record->id);
+    }
+}

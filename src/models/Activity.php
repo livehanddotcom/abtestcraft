@@ -29,6 +29,7 @@ class Activity extends Model
     public const TYPE_NOTE = 'note';
     public const TYPE_VARIANT_PUBLISHED = 'variantPublished';
     public const TYPE_VARIANT_DELETED = 'variantDeleted';
+    public const TYPE_VARIANT_SWITCHED_OFF = 'variantSwitchedOff';
 
     /** What made something happen when no person did */
     public const BY_SCHEDULE = 'schedule';
@@ -99,14 +100,15 @@ class Activity extends Model
                 ? ' after ' . self::formatDuration((int) $this->data['pausedSeconds']) . ' paused'
                 : ''),
             self::TYPE_PAUSED => 'Paused',
-            self::TYPE_COMPLETED => 'Ended' . match ($winner) {
-                Test::VARIANT_VARIANT => ': the variant won'
+            self::TYPE_COMPLETED => 'Ended' . match (true) {
+                // Any variant (1.8.0: "Variant B won"; the label is stored with the entry)
+                Variant::isVariantKey($winner) => ': ' . $this->winnerName() . ' won'
                     . (!empty($this->data['served'])
                         ? (!empty($this->data['toGroup'])
                             ? ', shown to ' . lcfirst((string) $this->data['toGroup'])
                             : ', shown to everyone')
                         : ''),
-                Test::VARIANT_CONTROL => ': the original won',
+                $winner === Test::VARIANT_CONTROL => ': the original won',
                 default => ' with no winner',
             },
             self::TYPE_SETTINGS => 'Settings changed',
@@ -115,18 +117,29 @@ class Activity extends Model
                 ($this->data['role'] ?? '') === Test::VARIANT_VARIANT => 'Variant page edited',
                 default => 'Original page edited',
             },
-            self::TYPE_VARIANT_PUBLISHED => 'Variant published to the page',
-            self::TYPE_VARIANT_DELETED => 'Variant draft deleted',
+            self::TYPE_VARIANT_PUBLISHED => ($this->data['label'] ?? 'Variant') . ' published to the page',
+            self::TYPE_VARIANT_DELETED => (isset($this->data['label'])
+                ? $this->data['label'] . '\'s draft'
+                : 'Variant draft') . ' deleted',
+            self::TYPE_VARIANT_SWITCHED_OFF => ($this->data['variant'] ?? 'A variant') . ' switched off',
             self::TYPE_WINNER_SHOWN => match (true) {
                 !empty($this->data['serve']) && !empty($this->data['toGroup'])
-                    => 'Started showing the variant to ' . lcfirst((string) $this->data['toGroup']),
-                !empty($this->data['serve']) => 'Started showing the variant to everyone',
-                default => 'Stopped showing the variant to everyone',
+                    => 'Started showing ' . $this->winnerName() . ' to ' . lcfirst((string) $this->data['toGroup']),
+                !empty($this->data['serve']) => 'Started showing ' . $this->winnerName() . ' to everyone',
+                default => 'Stopped showing ' . $this->winnerName() . ' to everyone',
             },
             self::TYPE_TRASHED => 'Moved to the trash',
             self::TYPE_RESTORED => 'Restored from the trash',
             default => 'Note',
         };
+    }
+
+    /**
+     * "the variant", or the stored name of one of several ("Variant B")
+     */
+    private function winnerName(): string
+    {
+        return isset($this->data['label']) ? (string) $this->data['label'] : 'the variant';
     }
 
     /**

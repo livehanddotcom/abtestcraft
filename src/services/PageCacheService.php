@@ -209,10 +209,12 @@ class PageCacheService extends Component
 
             $elements->invalidateCachesForElement($control);
 
-            if ($test->variantEntryId) {
-                $variant = Entry::find()->id($test->variantEntryId)->siteId($siteId)->status(null)->one();
-                if ($variant) {
-                    $elements->invalidateCachesForElement($variant);
+            foreach ($test->getVariants() as $variant) {
+                $variantEntry = $variant->entryId
+                    ? Entry::find()->id($variant->entryId)->siteId($siteId)->status(null)->one()
+                    : null;
+                if ($variantEntry) {
+                    $elements->invalidateCachesForElement($variantEntry);
                 }
             }
 
@@ -314,12 +316,15 @@ class PageCacheService extends Component
         // The variant's own URL too: while the test runs it carries noindex
         // and a canonical to the control, so any copy cached before the test
         // started is wrong (see SeoService::injectSeoProtection)
-        $variantUri = $test->variantEntryId
-            ? Entry::find()->id($test->variantEntryId)->siteId($siteId)->status(null)->one()?->uri
-            : null;
+        $variantUris = [];
+        foreach ($test->getVariants() as $variant) {
+            $variantUris[] = $variant->entryId
+                ? Entry::find()->id($variant->entryId)->siteId($siteId)->status(null)->one()?->uri
+                : null;
+        }
 
         $uris = [];
-        foreach (array_merge([$controlEntry->uri, $variantUri], $descendantUris) as $uri) {
+        foreach (array_merge([$controlEntry->uri], $variantUris, $descendantUris) as $uri) {
             if ($uri !== null) {
                 // Blitz stores the homepage as an empty URI
                 $uri = $uri === Entry::HOMEPAGE_URI ? '' : (string) $uri;

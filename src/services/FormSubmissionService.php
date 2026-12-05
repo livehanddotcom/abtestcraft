@@ -186,7 +186,8 @@ class FormSubmissionService extends Component
         }
 
         $entryId = (int) $element->id;
-        if ($entryId === $test->controlEntryId || $entryId === $test->variantEntryId) {
+        $variantEntryIds = array_map(fn($variant) => $variant->entryId, $test->getVariants());
+        if ($entryId === $test->controlEntryId || in_array($entryId, $variantEntryIds, true)) {
             return true;
         }
 

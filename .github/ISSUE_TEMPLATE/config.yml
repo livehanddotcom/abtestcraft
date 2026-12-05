@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://abtestcraft.com/docs
+    about: How tests, goals, results and settings work.
+  - name: Ask privately by email
+    url: mailto:info@abtestcraft.com
+    about: For questions, or problems you'd rather not post publicly.

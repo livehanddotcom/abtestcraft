@@ -61,6 +61,7 @@ cat > templates/_page.twig <<'TWIG'
 <body>
     {{ beginBody() }}
     <h1 id="page-title">{{ entry.title }}</h1>
+    {% if entry.parent %}<p id="page-parent">{{ entry.parent.title }}</p>{% endif %}
     <p><a href="tel:+15555550100">Call us</a></p>
     {{ endBody() }}
 </body>

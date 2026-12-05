@@ -66,17 +66,30 @@ class TestsServiceIntegrationTest extends Unit
     }
 
     /**
-     * Get valid element IDs from the database for FK constraints
-     * Uses any element type since FK references the elements table.
-     * Creates dummy elements if not enough exist.
+     * Two entry IDs for the tests' pages. Falls back to any elements (the
+     * foreign keys only need elements), creating dummy ones if needed.
      */
     private function getValidEntryIds(): array
     {
+        // Real entries in the primary site first: a test can't start while a variant entry is missing
         $elements = (new Query())
-            ->select(['id'])
-            ->from('{{%elements}}')
+            ->select(['e.id'])
+            ->from(['e' => '{{%elements}}'])
+            ->innerJoin(['en' => '{{%entries}}'], '[[en.id]] = [[e.id]]')
+            ->innerJoin(['es' => '{{%elements_sites}}'], '[[es.elementId]] = [[e.id]]')
+            ->where([
+                'e.draftId' => null,
+                'e.revisionId' => null,
+                'e.canonicalId' => null,
+                'e.dateDeleted' => null,
+                'es.siteId' => Craft::$app->getSites()->getPrimarySite()->id,
+            ])
+            ->orderBy(['e.id' => SORT_ASC])
             ->limit(2)
             ->column();
+        if (count($elements) < 2) {
+            $elements = (new Query())->select(['id'])->from('{{%elements}}')->limit(2)->column();
+        }
 
         // If we don't have 2 elements, create dummy ones for testing
         while (count($elements) < 2) {

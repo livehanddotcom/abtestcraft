@@ -150,7 +150,7 @@ class PerVisitorStatsIntegrationTest extends Unit
 
         $this->assertStringContainsString('WINNER: Variant', $body);
         $this->assertStringContainsString('Primary goal: Any goal', $body);
-        $this->assertStringContainsString('Control: 10% (300/3000)', $body);
+        $this->assertStringContainsString('Original: 10% (300/3000)', $body);
         $this->assertStringContainsString('Variant: 13% (390/3000)', $body);
         $this->assertStringContainsString('has run for 10 days', $body);
         $this->assertStringContainsString("abtestcraft/tests/{$test->id}/results", $body);

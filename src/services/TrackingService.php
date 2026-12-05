@@ -93,6 +93,11 @@ class TrackingService extends Component
         $visitorId = $visitorRecord->visitorId;
         $variant = $visitorRecord->variant;
 
+        // A variant the safety guardrail switched off keeps the results it had then
+        if (!$test->isVersionActive($variant)) {
+            return false;
+        }
+
         $firstOfType = $this->claimConversionSlot($testId, $visitorId, $conversionType);
         $firstOfAny = $this->claimConversionSlot($testId, $visitorId, self::ANY_GOAL);
 

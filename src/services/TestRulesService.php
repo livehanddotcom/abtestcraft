@@ -103,7 +103,16 @@ class TestRulesService extends Component
 
             $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
 
-            // Safety first
+            // Safety first: with several variants, a losing one is switched off and the rest carry on
+            if ($stats['guardrail']['triggered'] !== [] && $test->isMultiVariant()) {
+                $switchedOff = $this->switchOffVariants($test, $stats);
+                if ($test->getActiveVersionKeys() !== [Test::VARIANT_CONTROL]) {
+                    return $switchedOff;
+                }
+                // The last variant went: stop the test as the guardrail is set to
+                $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
+                return $this->triggerGuardrail($test, $stats, $switchedOff);
+            }
             if ($stats['guardrail']['shouldTrigger']) {
                 return $this->triggerGuardrail($test, $stats);
             }
@@ -128,7 +137,7 @@ class TestRulesService extends Component
 
             ABTestCraft::getInstance()->notifications->sendWinnerApplied($test, $stats);
 
-            return "'{$test->name}' ended automatically: " . ucfirst($stats['winner']) . ' won'
+            return "'{$test->name}' ended automatically: " . $test->getVersionLabel((string) $stats['winner']) . ' won'
                 . ($test->isServingWinner() ? ', variant shown to everyone.' : '.');
         } finally {
             $mutex->release($lock);
@@ -194,7 +203,8 @@ class TestRulesService extends Component
 
             if ($activity->by(Activity::BY_SCHEDULE, fn() => $tests->completeTest($test, $winner, $serve))) {
                 $notifications->sendScheduledEnd($test, $stats);
-                $log[] = "'{$test->name}' ended on schedule" . ($winner ? ': ' . ucfirst($winner) . ' won.' : '.');
+                $log[] = "'{$test->name}' ended on schedule"
+                    . ($winner ? ': ' . $test->getVersionLabel((string) $winner) . ' won.' : '.');
             }
         }
 
@@ -202,18 +212,81 @@ class TestRulesService extends Component
     }
 
     /**
-     * Pause or end a test whose variant is clearly doing much worse
+     * Switch off the variants the guardrail caught (tests with several
+     * variants): their visitors see the original from then on, their results
+     * stay as they were, and the rest of the test carries on
      */
-    private function triggerGuardrail(Test $test, array $stats): string
+    private function switchOffVariants(Test $test, array $stats): string
     {
-        $guardrail = $stats['guardrail'];
+        $names = [];
+        foreach ($stats['guardrail']['triggered'] as $key) {
+            $variant = $test->getVariant($key);
+            if (!$variant || $variant->isDisabled()) {
+                continue;
+            }
+            $variant->disabledAt = new DateTime();
+            $label = $test->getVersionLabel($key);
+            $variant->disabledReason = $this->describeDrop($label, $stats['guardrail']['variants'][$key]);
+            $names[] = $test->getVersionLabel($key);
+        }
+        if ($names === []) {
+            return '';
+        }
+
+        $test->setVariants($test->getVariants());
+        $saved = ABTestCraft::getInstance()->activity->by(
+            Activity::BY_GUARDRAIL,
+            fn() => ABTestCraft::getInstance()->tests->saveTest($test),
+        );
+        if (!$saved) {
+            // Nothing changed: no history, emails or cache clearing (it's tried again next check)
+            Craft::error(
+                "The safety guardrail couldn't switch off variants in test '{$test->handle}': "
+                    . json_encode($test->getErrors()),
+                __METHOD__
+            );
+            return "'{$test->name}': the guardrail triggered but couldn't switch off " . implode(' and ', $names) . '.';
+        }
+        // When no variant is left, the test pauses or ends next and that email covers every variant
+        $carriesOn = $test->getActiveVersionKeys() !== [Test::VARIANT_CONTROL];
+        foreach ($stats['guardrail']['triggered'] as $key) {
+            $variant = $test->getVariant($key);
+            if ($variant && $variant->isDisabled()) {
+                ABTestCraft::getInstance()->activity->by(
+                    Activity::BY_GUARDRAIL,
+                    fn() => ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_VARIANT_SWITCHED_OFF, [
+                        'variant' => $test->getVersionLabel($key),
+                        'message' => $variant->disabledReason,
+                    ]),
+                );
+                if ($carriesOn) {
+                    ABTestCraft::getInstance()->notifications->sendVariantSwitchedOff($test, $key);
+                }
+            }
+        }
+        // Its pages change for that variant's visitors
+        ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+
+        Craft::warning(
+            'Safety guardrail switched off ' . implode(', ', $names) . " in test '{$test->handle}'",
+            __METHOD__
+        );
+
+        return "'{$test->name}': the safety guardrail switched off " . implode(' and ', $names) . '.';
+    }
+
+    /**
+     * The guardrail's explanation of a drop, for History and emails
+     */
+    private function describeDrop(string $label, array $guardrail): string
+    {
         $confidence = rtrim(rtrim(number_format($guardrail['confidence'] * 100, 1), '0'), '.');
 
-        $test->guardrailTriggeredAt = new DateTime();
-        $test->guardrailMessage = sprintf(
-            'The variant converted %s%% worse than the control on %s (%s%% of %d visitors, against %s%% of %d), '
+        return sprintf(
+            '%s converted %s%% worse than the original on %s (%s%% of %d visitors, against %s%% of %d), '
             . 'past the %d%% limit. A drop this large is very unlikely to be chance (%s%% confidence, on a test '
             . 'that stays reliable when checked continuously).',
+            $label,
             $guardrail['observedDrop'],
             $guardrail['goalLabel'],
             $guardrail['variantRate'],
@@ -223,6 +296,21 @@ class TestRulesService extends Component
             $guardrail['drop'],
             $confidence
         );
+    }
+
+    /**
+     * Pause or end a test whose variant is clearly doing much worse (with
+     * several variants, once every one has been switched off)
+     */
+    private function triggerGuardrail(Test $test, array $stats, ?string $switchedOff = null): string
+    {
+        $guardrail = $stats['guardrail'];
+
+        $test->guardrailTriggeredAt = new DateTime();
+        $test->guardrailMessage = $test->isMultiVariant()
+            ? 'Every variant was switched off by the safety guardrail. '
+                . implode(' ', array_filter(array_map(fn($v) => $v->disabledReason, $test->getVariants())))
+            : $this->describeDrop('The variant', $guardrail);
 
         $tests = ABTestCraft::getInstance()->tests;
         $done = ABTestCraft::getInstance()->activity->by(
@@ -240,7 +328,7 @@ class TestRulesService extends Component
         Craft::warning("Safety guardrail stopped test '{$test->handle}': {$test->guardrailMessage}", __METHOD__);
         ABTestCraft::getInstance()->notifications->sendGuardrailTriggered($test);
 
-        return "'{$test->name}' was " . ($test->status === Test::STATUS_PAUSED ? 'paused' : 'ended')
-            . ' by its safety guardrail.';
+        return trim(($switchedOff ? $switchedOff . ' ' : '') . "'{$test->name}' was "
+            . ($test->status === Test::STATUS_PAUSED ? 'paused' : 'ended') . ' by its safety guardrail.');
     }
 }

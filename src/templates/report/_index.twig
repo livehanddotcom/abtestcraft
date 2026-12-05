@@ -9,16 +9,16 @@
 {% block body %}
     <style>
         .abtc-report-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px 24px; margin-bottom: 24px; }
-        .abtc-report-site { margin: 0 0 6px; color: #64748b; font-size: 13px; }
+        .abtc-report-site { margin: 0 0 6px; color: #475569; font-size: 13px; }
         .abtc-report-head h1 { margin: 0; font-size: 28px; line-height: 1.2; font-weight: 700; letter-spacing: -0.015em; }
-        .abtc-report-asof { margin: 6px 0 0; color: #64748b; font-size: 13px; }
+        .abtc-report-asof { margin: 6px 0 0; color: #475569; font-size: 13px; }
         .abtc-report-print {
             display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border: 1px solid #cbd5e1; border-radius: 8px;
             background: #fff; color: #1e293b; font: inherit; font-weight: 600; cursor: pointer;
         }
         .abtc-report-print:hover { border-color: #94a3b8; }
         .abtc-report-print:focus-visible { outline: 2px solid #4f46e5; outline-offset: 2px; }
-        .abtc-report-foot { margin-top: 8px; color: #94a3b8; font-size: 12px; }
+        .abtc-report-foot { margin-top: 8px; color: #475569; font-size: 12px; }
 
         @media (max-width: 600px) {
             .abtc-report { padding: 20px 14px 32px; }
@@ -35,7 +35,7 @@
             .abtc-report .abtc-panel { break-inside: avoid; }
             /* Safari ignores that on grid items, so keep the pair of charts together as a whole */
             .abtc-report .abtc-charts { break-inside: avoid; page-break-inside: avoid; }
-            .abtc-report .abtc-charts { grid-template-columns: 1fr 1fr; }
+            .abtc-report .abtc-charts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
             /* A printed page is narrower than the screen layout's breakpoints: keep the wide layout */
             .abtc-report .abtc-verdict { grid-template-columns: minmax(0, 1fr) 220px; gap: 24px; }
             .abtc-report .abtc-row, .abtc-report .abtc-axis { grid-template-columns: 110px 72px minmax(0, 1fr) 150px; gap: 12px; }

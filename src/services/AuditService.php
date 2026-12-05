@@ -29,6 +29,12 @@ class AuditService extends Component
             'handle' => $test->handle,
             'controlEntryId' => $test->controlEntryId,
             'variantEntryId' => $test->variantEntryId,
+            'variants' => array_map(fn($variant) => [
+                'key' => $variant->key,
+                'entryId' => $variant->entryId,
+                'draftId' => $variant->draftId,
+                'share' => $variant->trafficShare,
+            ], $test->getVariants()),
         ]);
     }
 

@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\models\Visitor;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\ABTestCraft;
@@ -67,7 +68,7 @@ class AssignmentService extends Component
         }
 
         $record = VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $visitorId]);
-        if (!$record) {
+        if (!$record || !in_array($record->variant, $test->getVersionKeys(), true)) {
             return null;
         }
 
@@ -84,7 +85,7 @@ class AssignmentService extends Component
         $cookieName = $this->getTestCookieName($test);
         $variant = $this->getCookieValue($cookieName);
 
-        if ($variant && in_array($variant, [Test::VARIANT_CONTROL, Test::VARIANT_VARIANT], true)) {
+        if ($variant && in_array($variant, $test->getVersionKeys(), true)) {
             return $variant;
         }
 
@@ -110,8 +111,8 @@ class AssignmentService extends Component
             return $existingRecord->variant;
         }
 
-        // Determine variant based on traffic split
-        $variant = $this->determineVariant($test->trafficSplit);
+        // A version picked by the traffic split
+        $variant = $this->pickVersion($test);
 
         // Save to database
         $visitor = new Visitor();
@@ -190,14 +191,33 @@ class AssignmentService extends Component
     }
 
     /**
-     * Determine which variant to assign based on traffic split
+     * Pick a version by the traffic split: each version's share, among the
+     * ones new visitors can still get (a variant the guardrail switched off
+     * gets nobody new, and the others share its traffic)
      */
-    private function determineVariant(int $trafficSplit): string
+    public function pickVersion(Test $test): string
     {
-        // trafficSplit is percentage to variant (0-100)
-        $random = random_int(1, 100);
+        $shares = array_intersect_key($test->getTrafficShares(), array_flip($test->getActiveVersionKeys()));
 
-        return $random <= $trafficSplit ? Test::VARIANT_VARIANT : Test::VARIANT_CONTROL;
+        return self::pickWeighted($shares, random_int(1, max(1, array_sum($shares))));
+    }
+
+    /**
+     * The key whose cumulative share covers $roll (1 to the sum of the shares)
+     *
+     * @param array<string, int> $shares
+     */
+    public static function pickWeighted(array $shares, int $roll): string
+    {
+        $total = 0;
+        foreach ($shares as $key => $share) {
+            $total += $share;
+            if ($roll <= $total) {
+                return (string) $key;
+            }
+        }
+
+        return Test::VARIANT_CONTROL;
     }
 
     /**
@@ -324,7 +344,7 @@ class AssignmentService extends Component
 
         // Validate variant cookies (must be 'control' or 'variant')
         if (str_starts_with($name, self::VISITOR_COOKIE_PREFIX)) {
-            if (!in_array($value, [Test::VARIANT_CONTROL, Test::VARIANT_VARIANT], true)) {
+            if (!in_array($value, [Test::VARIANT_CONTROL, ...Variant::KEYS], true)) {
                 Craft::warning("Invalid variant cookie value detected: {$value}", __METHOD__);
                 return null;
             }

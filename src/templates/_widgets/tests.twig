@@ -36,8 +36,12 @@
                 <div class="abtc-w-top">
                     <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}" class="abtc-w-name">{{ test.name }}</a>
                     {% if visitors %}
-                        <span class="abtc-w-lift{{ significant ? (lift >= 0 ? ' is-up' : ' is-down') : (tone == 'alert' ? ' is-down') }}" title="Variant vs. original">
-                            <span class="visually-hidden">Variant vs. original:</span>
+                        {# With several variants, which one the difference is for ("B: +24%") #}
+                        {% set liftKey = (stats.versions ?? [])|length > 2 ? (stats.headlineVariant ?? stats.bestVariant ?? null) : null %}
+                        {% set liftName = liftKey ? stats.versionLabels[liftKey] : 'Variant' %}
+                        <span class="abtc-w-lift{{ significant ? (lift >= 0 ? ' is-up' : ' is-down') : (tone == 'alert' ? ' is-down') }}" title="{{ liftName }} vs. original">
+                            <span class="visually-hidden">{{ liftName }} vs. original:</span>
+                            {%- if liftKey %}{{ liftName|replace({'Variant ': ''}) }}: {% endif -%}
                             {{- lift > 0 ? '+' }}{{ lift }}%
                         </span>
                     {% endif %}
@@ -51,7 +55,7 @@
                         {%- elseif visitors == 0 -%}
                             Waiting for visitors
                         {%- elseif significant -%}
-                            <strong>Winner found:</strong> {{ stats.winner == 'variant' ? 'the variant' : 'the original' }}
+                            <strong>Winner found:</strong> {{ stats.winner == 'control' ? 'the original' : ((stats.versions ?? [])|length > 2 ? stats.versionLabels[stats.winner] : 'the variant') }}
                         {%- elseif ready -%}
                             No clear difference
                         {%- else -%}

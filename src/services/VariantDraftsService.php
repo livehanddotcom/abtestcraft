@@ -17,6 +17,7 @@ use craft\events\DraftEvent;
 use craft\events\ElementEvent;
 use craft\events\ModelEvent;
 use craft\events\RevisionEvent;
+use craft\db\Query;
 use craft\helpers\Db;
 use craft\services\Drafts;
 use craft\services\Elements;
@@ -24,6 +25,7 @@ use craft\services\Revisions;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestRecord;
 use yii\base\Event;
 
@@ -56,7 +58,8 @@ class VariantDraftsService extends Component
         if ($this->hasDraftTests !== null) {
             return $this->hasDraftTests;
         }
-        $exists = TestRecord::find()->where(['not', ['variantDraftId' => null]])->exists();
+        $exists = TestRecord::find()->where(['not', ['variantDraftId' => null]])->exists()
+            || (new Query())->from(VariantsService::TABLE)->where(['not', ['draftId' => null]])->exists();
         // Remembered for one web request only: console commands and queue workers run for long enough
         // that a test created meanwhile (in the control panel) must be noticed
         if (!Craft::$app->getRequest()->getIsConsoleRequest()) {
@@ -74,14 +77,20 @@ class VariantDraftsService extends Component
         $this->hasDraftTests = null;
     }
 
-    public function lockedName(Test $test): string
+    /**
+     * A held draft's name: "A/B test variant: <test>", or with several
+     * variants "A/B test variant B: <test>"
+     */
+    public function lockedName(Test $test, ?Variant $variant = null): string
     {
-        return mb_substr('A/B test variant: ' . $test->name, 0, 255);
+        $which = $variant && $test->isMultiVariant() ? lcfirst($test->getVersionLabel($variant->key)) : 'variant';
+
+        return mb_substr('A/B test ' . $which . ': ' . $test->name, 0, 255);
     }
 
-    public function endedName(string $testName): string
+    public function endedName(string $testName, ?string $label = null): string
     {
-        return mb_substr('Variant from A/B test “' . $testName . '” (ended)', 0, 255);
+        return mb_substr(($label ?? 'Variant') . ' from A/B test “' . $testName . '” (ended)', 0, 255);
     }
 
     // ========================================
@@ -89,9 +98,10 @@ class VariantDraftsService extends Component
     // ========================================
 
     /**
-     * Create the variant draft for a test, from its original page
+     * Create a variant's draft for a test (the first variant's without one),
+     * from its original page
      */
-    public function createForTest(Test $test): ?Entry
+    public function createForTest(Test $test, ?Variant $variant = null): ?Entry
     {
         $original = $test->controlEntryId
             ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()
@@ -109,7 +119,7 @@ class VariantDraftsService extends Component
             $draft = Craft::$app->getDrafts()->createDraft(
                 $original,
                 $this->currentUserId(),
-                $this->lockedName($test),
+                $this->lockedName($test, $variant),
                 self::LOCKED_NOTES,
             );
         } catch (\Throwable $e) {
@@ -140,10 +150,12 @@ class VariantDraftsService extends Component
             }
         }
 
-        $taken = array_filter(array_map(
-            fn(Test $test) => $test->locksVariantDraft() && $test->id !== $testId ? $test->variantDraftId : null,
-            $this->testsUsingDraftsOf($entryId)
-        ));
+        $taken = [];
+        foreach ($this->testsUsingDraftsOf($entryId) as $test) {
+            if ($test->id !== $testId) {
+                array_push($taken, ...$test->getHeldDraftIds());
+            }
+        }
 
         $options = [];
         /** @var Entry[] $drafts */
@@ -182,12 +194,18 @@ class VariantDraftsService extends Component
         if (!$this->hasDraftTests()) {
             return null;
         }
-        $ids = TestRecord::find()->select(['id'])->where(['variantDraftId' => $draftId])
-            ->andFilterWhere(['not', ['id' => $exceptTestId]])
-            ->orderBy(['id' => SORT_DESC])->column();
-        $tests = array_filter(array_map(fn($id) => ABTestCraft::getInstance()->tests->getTestById((int) $id), $ids));
+        // Any of the tests' variants (the first variant is also in the tests table, which covers
+        // tests written straight to the database)
+        $ids = array_map('intval', TestRecord::find()->select(['id'])->where(['variantDraftId' => $draftId])->column());
+        $ids = array_unique([...$ids, ...ABTestCraft::getInstance()->variants->getTestIdsByDraftId($draftId)]);
+        $ids = array_filter($ids, fn(int $id) => $id !== $exceptTestId);
+        rsort($ids);
+        $tests = array_values(array_filter(array_map(
+            fn(int $id) => ABTestCraft::getInstance()->tests->getTestById($id),
+            $ids
+        )));
         foreach ($tests as $test) {
-            if ($test->locksVariantDraft()) {
+            if ($test->locksDraft($draftId)) {
                 return $test;
             }
         }
@@ -207,7 +225,6 @@ class VariantDraftsService extends Component
         }
         $ids = TestRecord::find()->select(['id'])
             ->where(['controlEntryId' => $entryId, 'variantType' => Test::VARIANT_TYPE_DRAFT])
-            ->andWhere(['not', ['variantDraftId' => null]])
             ->column();
 
         return array_values(array_filter(array_map(
@@ -226,7 +243,7 @@ class VariantDraftsService extends Component
         }
         $test = $this->getTestUsingDraft((int) $draft->draftId);
 
-        return $test?->locksVariantDraft() ? $test : null;
+        return $test?->locksDraft((int) $draft->draftId) ? $test : null;
     }
 
     /**
@@ -241,9 +258,13 @@ class VariantDraftsService extends Component
         }
 
         $elements = Craft::$app->getElements();
-        if (!$test->variantDraftId) {
+        $creating = $test->createVariantDraft;
+        foreach ($test->getVariants() as $variant) {
+            $creating = $creating || ($variant->createDraft && !$variant->draftId);
+        }
+        if (!$test->variantDraftId || $creating) {
             // Nothing will be created (e.g. an ended test whose draft is gone)
-            if (!$test->createVariantDraft) {
+            if (!$creating) {
                 return null;
             }
             // As in the entry editor: anyone who can view an entry can create drafts of it
@@ -289,23 +310,37 @@ class VariantDraftsService extends Component
      * draft the name and notes that fit (locked while the test holds it,
      * "(ended)" after)
      */
-    public function syncAfterSave(Test $test, ?int $previousDraftId, bool $wasHolding = false): void
-    {
+    /**
+     * @param int[] $previousDraftIds The variant drafts the test had before the save
+     * @param int[] $previouslyHeld The ones it held then (see Test::getHeldDraftIds())
+     * @param array<int, string|null> $previousLabels Their variant names then (see Test::getVariantDraftLabels())
+     */
+    public function syncAfterSave(
+        Test $test,
+        array $previousDraftIds = [],
+        array $previouslyHeld = [],
+        array $previousLabels = [],
+    ): void {
         $this->forgetDraftTests();
+        $current = $test->getVariantDraftIds();
 
-        if ($previousDraftId && $previousDraftId !== $test->variantDraftId) {
-            $this->release($previousDraftId, $test->name, $test->id);
+        foreach ($previousDraftIds as $draftId) {
+            if (!in_array($draftId, $current, true)) {
+                $this->release($draftId, $test->name, $test->id, $previousLabels[$draftId] ?? null);
+            }
         }
 
-        if (!$test->isDraftVariant() || !$test->variantDraftId) {
-            return;
-        }
-
-        if ($test->locksVariantDraft()) {
-            $this->setDraftNameAndNotes($test->variantDraftId, $this->lockedName($test), self::LOCKED_NOTES);
-        } elseif ($wasHolding && $previousDraftId === $test->variantDraftId) {
-            // Only when the test lets go of it: later saves leave a rename or notes alone
-            $this->release($test->variantDraftId, $test->name, $test->id);
+        foreach ($test->isDraftVariant() ? $test->getVariants() : [] as $variant) {
+            if (!$variant->draftId) {
+                continue;
+            }
+            if ($test->locksDraft($variant->draftId)) {
+                $this->setDraftNameAndNotes($variant->draftId, $this->lockedName($test, $variant), self::LOCKED_NOTES);
+            } elseif (in_array($variant->draftId, $previouslyHeld, true)) {
+                // Only when the test lets go of it: later saves leave a rename or notes alone
+                $label = $test->isMultiVariant() ? $test->getVersionLabel($variant->key) : null;
+                $this->release($variant->draftId, $test->name, $test->id, $label);
+            }
         }
     }
 
@@ -313,12 +348,12 @@ class VariantDraftsService extends Component
      * Leave a draft as a regular draft that says where it came from (unless
      * another test holds it now)
      */
-    public function release(int $draftId, string $testName, ?int $testId = null): void
+    public function release(int $draftId, string $testName, ?int $testId = null, ?string $label = null): void
     {
-        if ($this->getTestUsingDraft($draftId, $testId)?->locksVariantDraft()) {
+        if ($this->getTestUsingDraft($draftId, $testId)?->locksDraft($draftId)) {
             return;
         }
-        $this->setDraftNameAndNotes($draftId, $this->endedName($testName), null);
+        $this->setDraftNameAndNotes($draftId, $this->endedName($testName, $label), null);
     }
 
     /**
@@ -339,14 +374,15 @@ class VariantDraftsService extends Component
      * the validation Craft's own "Apply draft" runs (applying it from code
      * skips that). Returns null, or why not.
      */
-    public function publishProblem(Test $test, ?User $user = null): ?string
+    public function publishProblem(Test $test, ?User $user = null, ?string $key = null): ?string
     {
-        $draft = $test->isDraftVariant() ? $test->getVariantEntry() : null;
+        $key = $this->resolveKey($test, $key);
+        $draft = $test->isDraftVariant() ? $test->getVariantEntry($key) : null;
         if (!$draft) {
             return 'The variant draft no longer exists.';
         }
 
-        if ($other = $test->getOtherTestHoldingDraft()) {
+        if ($other = $test->getOtherTestHoldingDraft($key)) {
             return "The test \"{$other->name}\" uses this draft as its variant now.";
         }
 
@@ -376,12 +412,13 @@ class VariantDraftsService extends Component
      * Apply a test's variant draft to its page. Returns true, or a message.
      * With a user, they need Craft's permissions to apply the draft.
      */
-    public function publish(Test $test, ?User $user = null): bool|string
+    public function publish(Test $test, ?User $user = null, ?string $key = null): bool|string
     {
-        if (($problem = $this->publishProblem($test, $user)) !== null) {
+        $key = $this->resolveKey($test, $key);
+        if (($problem = $this->publishProblem($test, $user, $key)) !== null) {
             return $problem;
         }
-        $draft = $test->getVariantEntry();
+        $draft = $test->getVariantEntry($key);
 
         // Becomes the revision note on the page
         $behavior = self::draftBehavior($draft);
@@ -402,7 +439,7 @@ class VariantDraftsService extends Component
             $this->pluginChange = false;
         }
 
-        $this->afterDraftGone($test, Activity::TYPE_VARIANT_PUBLISHED);
+        $this->afterDraftGone($test, Activity::TYPE_VARIANT_PUBLISHED, $key);
 
         return true;
     }
@@ -411,13 +448,14 @@ class VariantDraftsService extends Component
      * Delete a test's variant draft. Returns true, or a message. With a user,
      * they need Craft's permission to delete the draft.
      */
-    public function delete(Test $test, ?User $user = null): bool|string
+    public function delete(Test $test, ?User $user = null, ?string $key = null): bool|string
     {
-        $draft = $test->isDraftVariant() ? $test->getVariantEntry() : null;
+        $key = $this->resolveKey($test, $key);
+        $draft = $test->isDraftVariant() ? $test->getVariantEntry($key) : null;
         if (!$draft) {
             return 'The variant draft no longer exists.';
         }
-        if ($other = $test->getOtherTestHoldingDraft()) {
+        if ($other = $test->getOtherTestHoldingDraft($key)) {
             return "The test \"{$other->name}\" uses this draft as its variant now.";
         }
 
@@ -434,9 +472,25 @@ class VariantDraftsService extends Component
             return 'Couldn’t delete the variant draft.';
         }
 
-        $this->afterDraftGone($test, Activity::TYPE_VARIANT_DELETED);
+        $this->afterDraftGone($test, Activity::TYPE_VARIANT_DELETED, $key);
 
         return true;
+    }
+
+    /**
+     * The variant a publish or delete is about: the one asked for, or the
+     * winner, or the first
+     */
+    private function resolveKey(Test $test, ?string $key): string
+    {
+        if ($key !== null && $test->getVariant($key)) {
+            return $key;
+        }
+        if (Variant::isVariantKey($test->winnerVariant) && $test->getVariant((string) $test->winnerVariant)) {
+            return (string) $test->winnerVariant;
+        }
+
+        return $test->getVariantKeys()[0] ?? Variant::KEY_FIRST;
     }
 
     /**
@@ -444,19 +498,34 @@ class VariantDraftsService extends Component
      * winner shown to everyone has nothing left to show (once published, the
      * page itself has the variant's content).
      */
-    private function afterDraftGone(Test $test, string $activityType): void
+    private function afterDraftGone(Test $test, string $activityType, string $key): void
     {
         $title = (string) $test->getControlEntry()?->title;
-        $wasServing = $test->isServingWinner();
-        $test->variantDraftId = null;
-        $test->serveWinner = false;
-        Db::update(TestRecord::tableName(), ['variantDraftId' => null, 'serveWinner' => false], ['id' => $test->id]);
+        // Showing this variant to everyone stops (once published, the page itself has its content)
+        $wasServing = $test->isServingWinner() && $test->winnerVariant === $key;
+        // The database set the draft's columns to null; the loaded test needs to know too
+        $gone = $test->getVariant($key);
+        if ($gone) {
+            $gone->draftId = null;
+        }
+        if ($key === ($test->getVariantKeys()[0] ?? null)) {
+            $test->variantDraftId = null;
+        }
+        $columns = ['variantDraftId' => $test->variantDraftId];
+        if ($wasServing || $activityType === Activity::TYPE_VARIANT_PUBLISHED) {
+            $test->serveWinner = false;
+            $columns['serveWinner'] = false;
+        }
+        Db::update(TestRecord::tableName(), $columns, ['id' => $test->id]);
+        ABTestCraft::getInstance()->variants->forget((int) $test->id);
         $this->forgetDraftTests();
 
-        ABTestCraft::getInstance()->activity->record($test, $activityType, [
+        ABTestCraft::getInstance()->activity->record($test, $activityType, array_filter([
             'entryId' => $test->controlEntryId,
             'title' => $title,
-        ]);
+            // With several variants, which one ("Variant B")
+            'label' => $test->isMultiVariant() ? $test->getVersionLabel($key) : null,
+        ], fn($value) => $value !== null));
 
         if ($wasServing || $activityType === Activity::TYPE_VARIANT_PUBLISHED) {
             ABTestCraft::getInstance()->pageCache->clearTestPages($test);
@@ -494,7 +563,7 @@ class VariantDraftsService extends Component
             if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->getLockingTest($draft))) {
                 $behavior = self::draftBehavior($draft);
                 if ($behavior) {
-                    $behavior->draftName = $this->lockedName($test);
+                    $behavior->draftName = $this->lockedName($test, $test->getVariantByDraftId((int) $draft->draftId));
                     $behavior->draftNotes = self::LOCKED_NOTES;
                 }
             }
@@ -583,14 +652,17 @@ class VariantDraftsService extends Component
     {
         // (Merging again is harmless: Craft only merges what changed since the last merge)
         foreach ($this->testsUsingDraftsOf((int) $original->id) as $test) {
-            if (!$test->locksVariantDraft() || !($draft = $test->getVariantEntry())) {
-                continue;
+            $merged = false;
+            foreach ($test->getHeldDraftIds() as $draftId) {
+                $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
+                if ($draft) {
+                    // Covers every site; Craft only does this itself when someone opens the draft
+                    Craft::$app->getElements()->mergeCanonicalChanges($draft);
+                    $merged = true;
+                }
             }
 
-            // Covers every site; Craft only does this itself when someone opens the draft
-            Craft::$app->getElements()->mergeCanonicalChanges($draft);
-
-            if ($test->isServingWinner()) {
+            if ($merged && $test->isServingWinner()) {
                 ABTestCraft::getInstance()->pageCache->clearTestPages($test);
             }
         }
@@ -632,13 +704,26 @@ class VariantDraftsService extends Component
 
         if ($entry->getIsDraft() && !$entry->isProvisionalDraft) {
             $test = $entry->draftId ? $this->getTestUsingDraft((int) $entry->draftId) : null;
-            if ($test && $test->locksVariantDraft()) {
-                return ['kind' => 'variantDraft', 'test' => $test];
+            if ($test && $test->locksDraft((int) $entry->draftId)) {
+                $variant = $test->getVariantByDraftId((int) $entry->draftId);
+
+                return [
+                    'kind' => 'variantDraft',
+                    'test' => $test,
+                    'variantLabel' => $variant ? $test->getVersionLabel($variant->key) : 'Variant',
+                ];
             }
         }
 
         $test = $this->getActiveTestForPage((int) $entry->getCanonicalId(), (int) $entry->siteId);
         if (!$test) {
+            // Another entry used as a variant ("Use a different entry"), while visitors can see it
+            if (!$entry->getIsDraft() || $entry->isProvisionalDraft) {
+                $found = $this->getActiveTestForVariantEntry((int) $entry->getCanonicalId(), (int) $entry->siteId);
+                if ($found !== null) {
+                    return ['kind' => 'variantEntry', 'test' => $found[0], 'variantLabel' => $found[1]];
+                }
+            }
             return null;
         }
 
@@ -664,6 +749,38 @@ class VariantDraftsService extends Component
             ->scalar();
 
         return $id ? ABTestCraft::getInstance()->tests->getTestById((int) $id) : null;
+    }
+
+    /**
+     * A running or paused test (or an ended one showing it to everyone) that
+     * uses this entry as one of its variants, and that variant's name
+     *
+     * @return array{0: Test, 1: string}|null
+     */
+    public function getActiveTestForVariantEntry(int $entryId, int $siteId): ?array
+    {
+        $ids = array_unique(array_merge(
+            ABTestCraft::getInstance()->variants->getTestIdsByEntryId($entryId),
+            array_map('intval', TestRecord::find()->select(['id'])->where(['variantEntryId' => $entryId])->column())
+        ));
+        foreach ($ids as $id) {
+            $test = ABTestCraft::getInstance()->tests->getTestById((int) $id);
+            if (!$test || $test->isDraftVariant() || (int) $test->siteId !== $siteId) {
+                continue;
+            }
+            foreach ($test->getVariants() as $variant) {
+                if ((int) $variant->entryId !== $entryId) {
+                    continue;
+                }
+                $visible = in_array($test->status, [Test::STATUS_RUNNING, Test::STATUS_PAUSED], true)
+                    || ($test->isServingWinner() && $test->winnerVariant === $variant->key);
+                if ($visible) {
+                    return [$test, $test->getVersionLabel($variant->key)];
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

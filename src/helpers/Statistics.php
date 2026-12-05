@@ -306,4 +306,71 @@ final class Statistics
 
         return $result;
     }
+
+    /**
+     * Holm-adjusted p-values: each one as large as it would need to be to
+     * stay significant at a plain threshold after the Holm–Bonferroni
+     * correction, so "adjusted p <= alpha" agrees with holmBonferroni().
+     * With one p-value it's unchanged.
+     *
+     * @param array<array-key, float> $pValues
+     * @return array<array-key, float> Same keys
+     */
+    public static function holmAdjusted(array $pValues): array
+    {
+        $m = count($pValues);
+        $sorted = $pValues;
+        asort($sorted);
+        $adjusted = [];
+        $running = 0.0;
+        $rank = 0;
+        foreach ($sorted as $key => $pValue) {
+            $running = max($running, min(1.0, ($m - $rank) * $pValue));
+            $adjusted[$key] = $running;
+            $rank++;
+        }
+
+        $result = [];
+        foreach (array_keys($pValues) as $key) {
+            $result[$key] = $adjusted[$key];
+        }
+
+        return $result;
+    }
+
+    /**
+     * Chi-squared goodness of fit: how likely counts this far from the
+     * expected shares are by chance. Up to 4 groups (closed forms for 1 to 3
+     * degrees of freedom). Null with too few observations.
+     *
+     * @param array<array-key, int> $observed
+     * @param array<array-key, float|int> $shares Same keys, any scale
+     */
+    public static function goodnessOfFitPValue(array $observed, array $shares): ?float
+    {
+        $total = array_sum($observed);
+        $shareTotal = array_sum($shares);
+        if ($total <= 0 || $shareTotal <= 0) {
+            return null;
+        }
+
+        $chiSquared = 0.0;
+        $groups = 0;
+        foreach ($observed as $key => $count) {
+            $expected = $total * ($shares[$key] ?? 0) / $shareTotal;
+            if ($expected <= 0) {
+                continue;
+            }
+            $chiSquared += ($count - $expected) ** 2 / $expected;
+            $groups++;
+        }
+
+        return match ($groups - 1) {
+            0 => null,
+            1 => self::chiSquaredPValue($chiSquared),
+            2 => exp(-$chiSquared / 2),
+            3 => self::erfc(sqrt($chiSquared / 2)) + sqrt(2 * $chiSquared / M_PI) * exp(-$chiSquared / 2),
+            default => throw new \InvalidArgumentException('At most 4 groups'),
+        };
+    }
 }

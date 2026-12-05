@@ -1,7 +1,7 @@
 {#
  # What the entry editor says about A/B tests (sidebar, top)
- # kind: variantDraft (this draft is a test's variant), original (this page is in a running or
- # paused test), otherDraft (another draft of such a page)
+ # kind: variantDraft (this draft is a test's variant), variantEntry (this entry is a test's variant),
+ # original (this page is in a running or paused test), otherDraft (another draft of such a page)
  #}
 {% set canView = currentUser and (currentUser.can('abtestcraft:viewResults') or currentUser.can('abtestcraft:manageTests')) %}
 {% set canManage = currentUser and currentUser.can('abtestcraft:manageTests') %}
@@ -10,33 +10,51 @@
     draft: 'not started', running: 'running', paused: 'paused', completed: 'ended',
 }[test.status] ?? test.status %}
 
-<div class="abtc-editor-notice" role="note" style="margin: 0 0 14px; padding: 14px 16px; border-radius: var(--large-border-radius, 6px); background: {{ kind == 'variantDraft' ? '#fff7ed' : '#eef2ff' }}; border: 1px solid {{ kind == 'variantDraft' ? '#fed7aa' : '#c7d2fe' }}; color: {{ kind == 'variantDraft' ? '#7c2d12' : '#312e81' }}; line-height: 1.45;">
+<div class="abtc-editor-notice" role="note" style="margin: 0 0 14px; padding: 14px 16px; border-radius: var(--large-border-radius, 6px); {% set isVariant = kind in ['variantDraft', 'variantEntry'] %}background: {{ isVariant ? '#fff7ed' : '#eef2ff' }}; border: 1px solid {{ isVariant ? '#fed7aa' : '#c7d2fe' }}; color: {{ isVariant ? '#7c2d12' : '#312e81' }}; line-height: 1.45;">
     {% if kind == 'variantDraft' %}
-        <p style="margin: 0 0 6px;"><strong>This draft is the variant in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>
+        {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
+        <p style="margin: 0 0 6px;"><strong>This draft is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>
         <p style="margin: 0 0 6px;">
             {% if test.isServingWinner() %}
                 Everyone sees this draft on the page until it's published, so anything you save here changes what they see.
             {% elseif test.isRunning() %}
-                Visitors in the variant group are seeing this draft now, so anything you save here changes what they see right away. For bigger changes, pause the test first.
+                Visitors who get {{ test.isMultiVariant() ? which : 'the variant' }} are seeing this draft now, so anything you save here changes what they see right away. For bigger changes, pause the test first.
             {% elseif test.status == 'paused' %}
                 No visitors see it while the test is paused.
             {% else %}
-                No visitors see it yet: the variant group sees it once the test starts.
+                No visitors see it yet: visitors who get {{ test.isMultiVariant() ? which : 'the variant' }} see it once the test starts.
             {% endif %}
         </p>
-        <p style="margin: 0;">Don't apply or delete this draft. To publish it, end the test and choose “Variant wins, publish it”.</p>
+        <p style="margin: 0;">Don't apply or delete this draft. To publish it, end the test and {{ test.isMultiVariant() ? 'choose it as the winner, then “Publish it”' : 'choose “Variant wins, publish it”' }}.</p>
+    {% elseif kind == 'variantEntry' %}
+        {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
+        <p style="margin: 0 0 6px;"><strong>This entry is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>
+        <p style="margin: 0;">
+            {% if test.isServingWinner() %}
+                Everyone sees this entry at the original page's address while the test shows it, so anything you save here changes what they see.
+            {% elseif test.isRunning() %}
+                Visitors who get {{ which }} see this entry at the original page's address now, so anything you save here changes what they see right away. For bigger changes, pause the test first, or the results mix two versions of it.
+            {% else %}
+                No visitors see it while the test is paused.
+            {% endif %}
+        </p>
     {% elseif kind == 'original' %}
         <p style="margin: 0 0 6px;"><strong>This page is in {{ test.isRunning() ? 'a running' : 'a paused' }} A/B test, “{{ test.name }}”.</strong></p>
         <p style="margin: 0;">
             {% if test.isDraftVariant() %}
-                Some visitors see the variant draft instead. Changes you save here also appear in the variant, except in the parts the variant changed, and are noted in the test's history.
+                {% if test.isMultiVariant() %}
+                    Some visitors see one of the variant drafts instead. Changes you save here also appear in the variants, except in the parts each variant changed, and are noted in the test's history.
+                {% else %}
+                    Some visitors see the variant draft instead. Changes you save here also appear in the variant, except in the parts the variant changed, and are noted in the test's history.
+                {% endif %}
             {% else %}
-                Some visitors see another entry instead. Changes you save here are noted in the test's history.
+                Some visitors see {{ test.isMultiVariant() ? 'other entries' : 'another entry' }} instead. Changes you save here are noted in the test's history.
             {% endif %}
+            {% if test.isRunning() %}For bigger changes, pause the test first: the variants are being compared against this page.{% endif %}
         </p>
     {% else %}
         <p style="margin: 0 0 6px;"><strong>This page is in {{ test.isRunning() ? 'a running' : 'a paused' }} A/B test, “{{ test.name }}”.</strong></p>
-        <p style="margin: 0;">Applying this draft changes the original page that the variant is being compared against, and is noted in the test's history.</p>
+        <p style="margin: 0;">Applying this draft changes the original page that the {{ test.isMultiVariant() ? 'variants are' : 'variant is' }} being compared against, and is noted in the test's history.</p>
     {% endif %}
 
     {% if canView or (canManage and test.isRunning()) %}
@@ -44,7 +62,7 @@
             {% if canView %}
                 <a class="btn small" href="{{ resultsUrl }}">View results</a>
             {% endif %}
-            {% if canManage and test.isRunning() and kind == 'variantDraft' %}
+            {% if canManage and test.isRunning() and kind in ['variantDraft', 'variantEntry'] %}
                 <button type="button" class="btn small" onclick="if (confirm('Pause the test? Everyone sees the original page until it\'s resumed.')) { Craft.sendActionRequest('POST', 'abtestcraft/tests/pause', {data: {testId: {{ test.id }}}}).then(function () { location.reload(); }).catch(function () { Craft.cp.displayError('Couldn\'t pause the test.'); }); }">Pause test</button>
             {% endif %}
         </div>

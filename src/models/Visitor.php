@@ -28,7 +28,7 @@ class Visitor extends Model
         return [
             [['testId', 'visitorId', 'variant'], 'required'],
             [['visitorId'], 'string', 'length' => 36],
-            [['variant'], 'in', 'range' => [Test::VARIANT_CONTROL, Test::VARIANT_VARIANT]],
+            [['variant'], 'in', 'range' => [Test::VARIANT_CONTROL, ...Variant::KEYS]],
             [['converted'], 'boolean'],
             [['conversionType'], 'in', 'range' => ['phone', 'form', 'page', 'email', 'download', null]],
         ];
@@ -47,7 +47,7 @@ class Visitor extends Model
      */
     public function isVariant(): bool
     {
-        return $this->variant === Test::VARIANT_VARIANT;
+        return Variant::isVariantKey($this->variant);
     }
 
     /**
