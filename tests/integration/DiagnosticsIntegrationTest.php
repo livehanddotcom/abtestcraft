@@ -89,6 +89,24 @@ class DiagnosticsIntegrationTest extends Unit
         }
     }
 
+    public function testVisitorsIpAddressesAreNeverIncluded(): void
+    {
+        $this->log([
+            ['Rate limit exceeded: IP 203.0.113.7 for test homeHero', Logger::LEVEL_WARNING, 'abtestcraft'],
+            ['Rate limit exceeded: IP 2001:db8:85a3::8a2e:370:7334 for test homeHero', Logger::LEVEL_WARNING, 'abtestcraft'],
+            ['Scheduled start at 10:30 went fine', Logger::LEVEL_WARNING, 'abtestcraft'],
+        ]);
+
+        // Hidden or not
+        foreach ([false, true] as $hide) {
+            $text = ABTestCraft::getInstance()->diagnostics->build(null, $hide);
+            $this->assertStringNotContainsString('203.0.113.7', $text);
+            $this->assertStringNotContainsString('2001:db8', $text);
+            $this->assertStringContainsString('Rate limit exceeded: IP [ip] for test', $text);
+            $this->assertStringContainsString('at 10:30 went fine', $text, 'Times stay');
+        }
+    }
+
     public function testThePluginKeepsItsRecentProblems(): void
     {
         ABTestCraft::getInstance()->state->set(RecentProblemsTarget::STATE_KEY, '[]');
