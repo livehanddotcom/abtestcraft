@@ -363,7 +363,7 @@ class RoutingService extends Component
             $parentProperty->setValue($entry, $newParent);
         } catch (\Throwable $e) {
             Craft::warning(
-                "Split Test: Could not override entry parent via Reflection: " . $e->getMessage(),
+                "ABTestCraft: Could not override entry parent via Reflection: " . $e->getMessage(),
                 __METHOD__
             );
         }
@@ -396,7 +396,7 @@ class RoutingService extends Component
             );
         } catch (\Throwable $e) {
             Craft::warning(
-                "Split Test: Could not override entry children: " . $e->getMessage(),
+                "ABTestCraft: Could not override entry children: " . $e->getMessage(),
                 __METHOD__
             );
         }
@@ -411,7 +411,7 @@ class RoutingService extends Component
         $controlEntry = $this->controlEntry;
 
         if (!$variantEntry) {
-            Craft::warning("Split Test: Variant entry not found for test '{$test->handle}'", __METHOD__);
+            Craft::warning("ABTestCraft: Variant entry not found for test '{$test->handle}'", __METHOD__);
             return;
         }
 

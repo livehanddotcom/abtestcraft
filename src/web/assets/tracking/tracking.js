@@ -250,7 +250,7 @@
                 if (element.closest(selectors[i])) return true;
             }
         } catch (e) {
-            console.warn('Split Test: Invalid selector', selector);
+            console.warn('ABTestCraft: Invalid selector', selector);
         }
 
         return false;
@@ -659,7 +659,7 @@
     window.ABTestCraft.trackConversion = function(eventName) {
         var customGoal = goals.custom;
         if (!customGoal || !customGoal.enabled) {
-            console.warn('Split Test: Custom goal not configured');
+            console.warn('ABTestCraft: Custom goal not configured');
             return;
         }
 
@@ -681,7 +681,7 @@
      */
     function init() {
         if (!testHandle) {
-            console.warn('Split Test: No test handle configured');
+            console.warn('ABTestCraft: No test handle configured');
             return;
         }
 

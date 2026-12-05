@@ -208,7 +208,7 @@ class ABTestCraft extends BasePlugin
                     'heading' => 'ABTestCraft',
                     'permissions' => [
                         'abtestcraft:manageTests' => [
-                            'label' => 'Manage split tests',
+                            'label' => 'Manage A/B tests',
                         ],
                         'abtestcraft:viewResults' => [
                             'label' => 'View test results',

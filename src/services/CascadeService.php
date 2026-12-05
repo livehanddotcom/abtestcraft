@@ -124,14 +124,14 @@ class CascadeService extends Component
                 $count++;
             } else {
                 Craft::warning(
-                    "Split Test: Failed to save descendant mapping for entry {$descendant->id}",
+                    "ABTestCraft: Failed to save descendant mapping for entry {$descendant->id}",
                     __METHOD__
                 );
             }
         }
 
         Craft::info(
-            "Split Test: Rebuilt {$count} descendant mappings for test '{$test->handle}'",
+            "ABTestCraft: Rebuilt {$count} descendant mappings for test '{$test->handle}'",
             __METHOD__
         );
 

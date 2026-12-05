@@ -98,7 +98,7 @@ class NotificationService extends Component
         }
 
         $winner = ucfirst($stats['winner'] ?? Test::VARIANT_VARIANT);
-        $subject = "Split Test '{$test->name}' has a winner: {$winner}";
+        $subject = "A/B test '{$test->name}' has a winner: {$winner}";
 
         if ($this->send($subject, $this->buildSignificanceEmailBody($test, $stats, $winner), 'significance')) {
             $this->markSignificanceNotified($test);
@@ -125,7 +125,7 @@ class NotificationService extends Component
             $this->buildSignificanceEmailBody($test, $stats, $winner)
         );
 
-        if ($this->send("Split Test '{$test->name}' ended: {$winner} won", $body, 'winner applied')) {
+        if ($this->send("A/B test '{$test->name}' ended: {$winner} won", $body, 'winner applied')) {
             $this->markSignificanceNotified($test);
         }
     }
@@ -136,9 +136,9 @@ class NotificationService extends Component
     public function sendGuardrailTriggered(Test $test): void
     {
         $paused = $test->status === Test::STATUS_PAUSED;
-        $subject = "Split Test '{$test->name}' was " . ($paused ? 'paused' : 'ended') . ' by its safety guardrail';
+        $subject = "A/B test '{$test->name}' was " . ($paused ? 'paused' : 'ended') . ' by its safety guardrail';
 
-        $body = 'The safety guardrail ' . ($paused ? 'paused' : 'ended') . " the split test '{$test->name}'.\n\n";
+        $body = 'The safety guardrail ' . ($paused ? 'paused' : 'ended') . " the A/B test '{$test->name}'.\n\n";
         $body .= ($test->guardrailMessage ?? '') . "\n\n";
         $body .= 'Every visitor now sees the original page. ';
         $body .= $paused
@@ -155,10 +155,10 @@ class NotificationService extends Component
      */
     public function sendScheduledStart(Test $test): void
     {
-        $body = "The split test '{$test->name}' started on schedule, and visitors are now being split.\n\n";
+        $body = "The A/B test '{$test->name}' started on schedule, and visitors are now being split.\n\n";
         $body .= 'View results: ' . $this->resultsUrl($test);
 
-        $this->send("Split Test '{$test->name}' started", $body, 'scheduled start');
+        $this->send("A/B test '{$test->name}' started", $body, 'scheduled start');
     }
 
     /**
@@ -166,11 +166,11 @@ class NotificationService extends Component
      */
     public function sendScheduledStartFailed(Test $test, string $reason): void
     {
-        $body = "The split test '{$test->name}' was scheduled to start, but couldn't:\n\n{$reason}\n\n";
+        $body = "The A/B test '{$test->name}' was scheduled to start, but couldn't:\n\n{$reason}\n\n";
         $body .= "The schedule has been cleared. Fix the problem, then start the test or schedule it again.\n\n";
         $body .= 'Edit the test: ' . UrlHelper::cpUrl("abtestcraft/tests/{$test->id}");
 
-        $this->send("Split Test '{$test->name}' couldn't start", $body, 'scheduled start failed');
+        $this->send("A/B test '{$test->name}' couldn't start", $body, 'scheduled start failed');
     }
 
     /**
@@ -178,7 +178,7 @@ class NotificationService extends Component
      */
     public function sendScheduledEnd(Test $test, array $stats): void
     {
-        $body = "The split test '{$test->name}' ended on schedule.\n\n";
+        $body = "The A/B test '{$test->name}' ended on schedule.\n\n";
 
         if ($test->winnerVariant) {
             $body .= 'Winner: ' . ucfirst($test->winnerVariant) . "\n";
@@ -201,7 +201,7 @@ class NotificationService extends Component
 
         $body .= "\n" . $this->formatRates($stats) . "\nView results: " . $this->resultsUrl($test);
 
-        $this->send("Split Test '{$test->name}' ended", $body, 'scheduled end');
+        $this->send("A/B test '{$test->name}' ended", $body, 'scheduled end');
     }
 
     /**
@@ -259,7 +259,7 @@ class NotificationService extends Component
             return null;
         }
 
-        $body = "Your split tests this week.\n";
+        $body = "Your A/B tests this week.\n";
 
         if ($active !== []) {
             $body .= "\nRUNNING, PAUSED AND SCHEDULED\n";
@@ -301,7 +301,7 @@ class NotificationService extends Component
         $absoluteDiff = $variantRate - $controlRate;
         $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '') . number_format($absoluteDiff, 2) . ' pp';
 
-        $body = "Your split test '{$test->name}' has a result you can act on.\n\n";
+        $body = "Your A/B test '{$test->name}' has a result you can act on.\n\n";
 
         $body .= "WINNER: {$winner}\n";
         $body .= 'Confidence: ' . number_format($stats['confidence'] * 100, 1) . "%\n";
