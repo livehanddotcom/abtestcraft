@@ -179,31 +179,6 @@ class StatsServiceTest extends Unit
     }
 
     /**
-     * Test winner determination
-     */
-    public function testDetermineWinner(): void
-    {
-        $method = new \ReflectionMethod(StatsService::class, 'determineWinner');
-        $method->setAccessible(true);
-
-        // Variant wins with significance
-        $result = $method->invoke($this->service, ['control' => 5.0, 'variant' => 10.0], true);
-        $this->assertEquals('variant', $result);
-
-        // Control wins with significance
-        $result = $method->invoke($this->service, ['control' => 10.0, 'variant' => 5.0], true);
-        $this->assertEquals('control', $result);
-
-        // Variant higher but not significant - no winner
-        $result = $method->invoke($this->service, ['control' => 5.0, 'variant' => 10.0], false);
-        $this->assertNull($result);
-
-        // Tied rates with significance - no winner
-        $result = $method->invoke($this->service, ['control' => 5.0, 'variant' => 5.0], true);
-        $this->assertNull($result);
-    }
-
-    /**
      * Test sample size calculation
      *
      * Note: This test is skipped in unit tests because calculateSampleSizeNeeded

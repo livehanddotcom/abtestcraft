@@ -12,6 +12,7 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\Statistics;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 
 /**
  * Stats service - calculates test results and statistical significance.
@@ -43,7 +44,6 @@ class StatsService extends Component
 
     private const CACHE_PREFIX = 'abtestcraft_stats_v3_';
 
-    private const VARIANTS = [Test::VARIANT_CONTROL, Test::VARIANT_VARIANT];
 
     /**
      * Summary stats for several tests from one query (Tests index page)
@@ -163,76 +163,159 @@ class StatsService extends Component
     }
 
     /**
-     * Results for a test from its daily stats totals
+     * Results for a test from its daily stats totals.
+     *
+     * Every variant is compared with the original. With several variants the
+     * comparisons are corrected together (Holm–Bonferroni), so the chance of
+     * any false winner stays at the significance setting, and the planned
+     * sample is worked out at the corrected level. The winner is the variant
+     * with the highest rate among those that beat the original; the original
+     * wins when every variant does significantly worse. A variant the
+     * guardrail switched off keeps its numbers but leaves the verdict.
+     *
+     * Keys from before 1.8.0 (visitors, conversionRates, improvement,
+     * confidence...) keep their meaning: per version, and for the best
+     * variant where there's one number.
      */
     private function buildStats(Test $test, array $totals): array
     {
         $settings = ABTestCraft::getInstance()->getSettings();
         $primaryKey = $test->primaryGoalType ?? TrackingService::ANY_GOAL;
+        $versions = $test->getVersionKeys();
+        $active = $test->getActiveVersionKeys();
+        $activeVariants = array_values(array_diff($active, [Test::VARIANT_CONTROL]));
 
-        $visitors = $pageViews = $conversions = $converted = $conversionRates = $pagesPerVisitor = [];
-        foreach (self::VARIANTS as $variant) {
-            $all = $totals[$variant][TrackingService::ANY_GOAL] ?? [];
-            $visitors[$variant] = $all['visitors'] ?? 0;
-            $pageViews[$variant] = $all['impressions'] ?? 0;
-            $conversions[$variant] = $all['conversions'] ?? 0;
-            $converted[$variant] = $totals[$variant][$primaryKey]['convertedVisitors'] ?? 0;
-            $conversionRates[$variant] = $this->calculateConversionRate($visitors[$variant], $converted[$variant]);
-            $pagesPerVisitor[$variant] = $visitors[$variant] > 0
-                ? round($pageViews[$variant] / $visitors[$variant], 1)
+        $visitors = $pageViews = $conversions = $converted = $conversionRates = $pagesPerVisitor = $intervals = [];
+        foreach ($versions as $version) {
+            $all = $totals[$version][TrackingService::ANY_GOAL] ?? [];
+            $visitors[$version] = $all['visitors'] ?? 0;
+            $pageViews[$version] = $all['impressions'] ?? 0;
+            $conversions[$version] = $all['conversions'] ?? 0;
+            $converted[$version] = $totals[$version][$primaryKey]['convertedVisitors'] ?? 0;
+            $conversionRates[$version] = $this->calculateConversionRate($visitors[$version], $converted[$version]);
+            $pagesPerVisitor[$version] = $visitors[$version] > 0
+                ? round($pageViews[$version] / $visitors[$version], 1)
                 : 0;
+            $intervals[$version] = $this->calculateConfidenceInterval(
+                $conversionRates[$version] / 100,
+                $visitors[$version]
+            );
         }
 
-        $significance = $this->calculateSignificance(
-            $visitors[Test::VARIANT_CONTROL],
-            $converted[Test::VARIANT_CONTROL],
-            $visitors[Test::VARIANT_VARIANT],
-            $converted[Test::VARIANT_VARIANT]
-        );
+        // Each variant against the original
+        $comparisons = [];
+        foreach ($test->getVariantKeys() as $key) {
+            $significance = $this->calculateSignificance(
+                $visitors[Test::VARIANT_CONTROL],
+                $converted[Test::VARIANT_CONTROL],
+                $visitors[$key],
+                $converted[$key]
+            );
+            $comparisons[$key] = $significance + [
+                'improvement' => $this->calculateImprovement($conversionRates[Test::VARIANT_CONTROL], $conversionRates[$key]),
+                'active' => in_array($key, $activeVariants, true),
+            ];
+        }
+        $adjusted = Statistics::holmAdjusted(array_map(
+            fn(array $comparison) => $comparison['pValue'],
+            array_intersect_key($comparisons, array_flip($activeVariants))
+        ));
 
-        // The planned sample, and whether it (and the minimum duration) is met
-        $sampleSizeNeeded = $this->calculateSampleSizeNeeded($conversionRates[Test::VARIANT_CONTROL]);
+        // The planned sample, at the level corrected for the number of comparisons
+        $comparisonsCount = max(1, count($activeVariants));
+        $sampleSizeNeeded = $this->calculateSampleSizeNeeded(
+            $conversionRates[Test::VARIANT_CONTROL],
+            1 - (1 - $settings->significanceThreshold) / $comparisonsCount
+        );
         $daysRunning = $this->getDaysRunning($test);
         $minimumDays = $settings->minimumTestDays;
-        $sampleReached = min($visitors) >= $sampleSizeNeeded;
+        $activeVisitors = array_intersect_key($visitors, array_flip($active));
+        $sampleReached = min($activeVisitors) >= $sampleSizeNeeded;
         $durationReached = $daysRunning >= $minimumDays;
         $verdictReady = $sampleReached && $durationReached;
 
-        $isSignificant = $verdictReady && $significance['confidence'] >= $settings->significanceThreshold;
+        $alpha = 1 - $settings->significanceThreshold;
+        foreach ($comparisons as $key => $comparison) {
+            $comparisons[$key]['adjustedPValue'] = $adjusted[$key] ?? 1.0;
+            $comparisons[$key]['confidence'] = round(1 - ($adjusted[$key] ?? 1.0), 4);
+            $comparisons[$key]['significant'] = $verdictReady && isset($adjusted[$key]) && $adjusted[$key] <= $alpha;
+            $comparisons[$key]['better'] = $conversionRates[$key] > $conversionRates[Test::VARIANT_CONTROL];
+        }
+
+        // The best variant (highest rate among those still in the test), and the winner
+        $bestVariant = null;
+        foreach ($activeVariants as $key) {
+            if ($bestVariant === null || $conversionRates[$key] > $conversionRates[$bestVariant]) {
+                $bestVariant = $key;
+            }
+        }
+        $winner = null;
+        foreach ($activeVariants as $key) {
+            $c = $comparisons[$key];
+            if ($c['significant'] && $c['better'] && ($winner === null || $conversionRates[$key] > $conversionRates[$winner])) {
+                $winner = $key;
+            }
+        }
+        if ($winner === null && $activeVariants !== []) {
+            $allWorse = true;
+            foreach ($activeVariants as $key) {
+                $allWorse = $allWorse && $comparisons[$key]['significant'] && !$comparisons[$key]['better']
+                    && $conversionRates[$key] < $conversionRates[Test::VARIANT_CONTROL];
+            }
+            $winner = $allWorse ? Test::VARIANT_CONTROL : null;
+        }
+
+        // When a variant won, whether another one also beat the original without a clear gap between them
+        $runnerUp = null;
+        if (Variant::isVariantKey($winner)) {
+            foreach ($activeVariants as $key) {
+                $c = $comparisons[$key];
+                if ($key === $winner || !$c['significant'] || !$c['better']) {
+                    continue;
+                }
+                $between = $this->calculateSignificance(
+                    $visitors[$key],
+                    $converted[$key],
+                    $visitors[$winner],
+                    $converted[$winner]
+                );
+                if ($between['pValue'] > $alpha && ($runnerUp === null || $conversionRates[$key] > $conversionRates[$runnerUp])) {
+                    $runnerUp = $key;
+                }
+            }
+        }
+
+        // The headline numbers: the winner's comparison, or the best variant's
+        $headline = $winner !== null && $winner !== Test::VARIANT_CONTROL ? $winner : $bestVariant;
+        $headlineComparison = $headline !== null ? $comparisons[$headline] : null;
         $totalVisitors = array_sum($visitors);
 
         $stats = [
             'primaryGoalType' => $test->primaryGoalType,
             'primaryGoalLabel' => $test->getPrimaryGoalLabel(),
+            'versions' => $versions,
+            'versionLabels' => $test->getVersionLabels(),
+            'activeVersions' => $active,
             'visitors' => $visitors,
             'totalVisitors' => $totalVisitors,
             'convertedVisitors' => $converted,
             'conversionRates' => $conversionRates,
-            'confidenceIntervals' => [
-                Test::VARIANT_CONTROL => $this->calculateConfidenceInterval(
-                    $conversionRates[Test::VARIANT_CONTROL] / 100,
-                    $visitors[Test::VARIANT_CONTROL]
-                ),
-                Test::VARIANT_VARIANT => $this->calculateConfidenceInterval(
-                    $conversionRates[Test::VARIANT_VARIANT] / 100,
-                    $visitors[Test::VARIANT_VARIANT]
-                ),
-            ],
+            'confidenceIntervals' => $intervals,
             // Every render of a tested page (and its child pages)
             'pageViews' => $pageViews,
             'pagesPerVisitor' => $pagesPerVisitor,
             // Raw conversion events, as the counting mode counts them
             'conversions' => $conversions,
-            'confidence' => $significance['confidence'],
+            'comparisons' => $comparisons,
+            'bestVariant' => $bestVariant,
+            'confidence' => $headlineComparison['confidence'] ?? 0.0,
             'threshold' => $settings->significanceThreshold,
-            'pValue' => $significance['pValue'],
-            'chiSquared' => $significance['chiSquared'],
-            'isSignificant' => $isSignificant,
-            'improvement' => $this->calculateImprovement(
-                $conversionRates[Test::VARIANT_CONTROL],
-                $conversionRates[Test::VARIANT_VARIANT]
-            ),
-            'winner' => $this->determineWinner($conversionRates, $isSignificant),
+            'pValue' => $headlineComparison['adjustedPValue'] ?? 1.0,
+            'chiSquared' => $headlineComparison['chiSquared'] ?? 0.0,
+            'isSignificant' => $winner !== null,
+            'improvement' => $headlineComparison['improvement'] ?? null,
+            'winner' => $winner,
+            'runnerUp' => $runnerUp,
             'verdictReady' => $verdictReady,
             'sampleReached' => $sampleReached,
             'durationReached' => $durationReached,
@@ -240,49 +323,54 @@ class StatsService extends Component
             'daysRunning' => $daysRunning,
             'minimumDays' => $minimumDays,
             'progressPercent' => $sampleSizeNeeded > 0
-                ? (int) min(100, round(min($visitors) / $sampleSizeNeeded * 100))
+                ? (int) min(100, round(min($activeVisitors) / $sampleSizeNeeded * 100))
                 : 0,
-            'srm' => $this->checkSampleRatio($test, $visitors),
-            'goalStats' => $this->getGoalStats($totals, $visitors),
+            'srm' => $this->checkSampleRatio($test, $activeVisitors),
+            'goalStats' => $this->getGoalStats($totals, $visitors, $versions),
         ];
 
         $stats['guardrail'] = $this->evaluateGuardrail($test, $totals, $visitors);
 
-        $stats['timeEstimate'] = $this->estimateTime($test, $stats);
+        $stats['timeEstimate'] = $this->estimateTime($test, $stats, $activeVisitors);
 
         return $stats;
     }
 
     /**
      * Per goal type: visitors who converted on it, their rate, and the raw
-     * conversion count
+     * conversion count, for each version
+     *
+     * @param string[] $versions
      */
-    private function getGoalStats(array $totals, array $visitors): array
+    private function getGoalStats(array $totals, array $visitors, array $versions): array
     {
         $goalStats = [];
-        foreach (self::VARIANTS as $variant) {
-            foreach ($totals[$variant] ?? [] as $goalKey => $values) {
+        foreach ($versions as $version) {
+            foreach ($totals[$version] ?? [] as $goalKey => $values) {
                 if ($goalKey === TrackingService::ANY_GOAL) {
                     continue;
                 }
-                $goalStats[$goalKey][$variant] = [
+                $goalStats[$goalKey][$version] = [
                     'convertedVisitors' => $values['convertedVisitors'],
-                    'rate' => $this->calculateConversionRate($visitors[$variant], $values['convertedVisitors']),
+                    'rate' => $this->calculateConversionRate($visitors[$version], $values['convertedVisitors']),
                     'conversions' => $values['conversions'],
                 ];
             }
         }
 
         $empty = ['convertedVisitors' => 0, 'rate' => 0.0, 'conversions' => 0];
-        foreach ($goalStats as $goalKey => $byVariant) {
-            $goalStats[$goalKey] += [Test::VARIANT_CONTROL => $empty, Test::VARIANT_VARIANT => $empty];
+        foreach ($goalStats as $goalKey => $byVersion) {
+            $goalStats[$goalKey] += array_fill_keys($versions, $empty);
         }
 
         return $goalStats;
     }
 
     /**
-     * The safety guardrail's state for a test.
+     * The safety guardrail's state for a test: each variant still in the test
+     * is watched against the original. The top-level keys describe the
+     * variant closest to triggering (with one variant, the variant), and
+     * 'triggered' lists the variants that should be switched off now.
      *
      * It triggers only when all of these hold, so it doesn't raise false
      * alarms (especially on low-traffic sites, where it simply waits):
@@ -290,30 +378,64 @@ class StatsService extends Component
      *   minimum number of conversions on the guardrail goal
      * - the variant's conversion rate is at least the chosen percentage lower
      * - the drop is significant on a sequential test that stays valid when
-     *   checked continuously (mSPRT) at the chosen confidence
-     *
-     * @return array{status: string, shouldTrigger: bool, goalLabel: string, drop: int, confidence: float,
-     *     minVisitors: int, minConversions: int, visitors: array, converted: array, observedDrop: ?float,
-     *     typicalVisitorsNeeded: ?int}
+     *   checked continuously (mSPRT) at the chosen confidence (corrected for
+     *   the number of variants watched)
      */
     private function evaluateGuardrail(Test $test, array $totals, array $visitors): array
+    {
+        $variants = array_values(array_diff($test->getActiveVersionKeys(), [Test::VARIANT_CONTROL]));
+        $byVariant = [];
+        foreach ($variants as $key) {
+            $byVariant[$key] = $this->evaluateGuardrailFor($test, $totals, $visitors, $key, max(1, count($variants)));
+        }
+
+        $triggered = array_keys(array_filter($byVariant, fn(array $result) => $result['shouldTrigger']));
+
+        // The one to describe: a triggering variant, else the one with the biggest drop
+        $pick = $triggered[0] ?? null;
+        if ($pick === null) {
+            foreach ($byVariant as $key => $result) {
+                if ($pick === null || ($result['observedDrop'] ?? -INF) > ($byVariant[$pick]['observedDrop'] ?? -INF)) {
+                    $pick = $key;
+                }
+            }
+        }
+        $result = $pick !== null
+            ? $byVariant[$pick]
+            : $this->evaluateGuardrailFor($test, $totals, $visitors, $test->getVariantKeys()[0] ?? Variant::KEY_FIRST, 1);
+        $result['variant'] = $pick;
+        $result['variants'] = $byVariant;
+        $result['triggered'] = $triggered;
+
+        return $result;
+    }
+
+    /**
+     * The guardrail for one variant against the original
+     */
+    private function evaluateGuardrailFor(Test $test, array $totals, array $visitors, string $key, int $watched): array
     {
         $settings = $test->getGuardrail();
         $goalType = $test->getGuardrailGoalType();
         $goalKey = $goalType ?? TrackingService::ANY_GOAL;
+        $pair = [
+            Test::VARIANT_CONTROL => $visitors[Test::VARIANT_CONTROL] ?? 0,
+            Test::VARIANT_VARIANT => $visitors[$key] ?? 0,
+        ];
 
-        $converted = [];
-        foreach (self::VARIANTS as $variant) {
-            $converted[$variant] = $totals[$variant][$goalKey]['convertedVisitors'] ?? 0;
-        }
+        $converted = [
+            Test::VARIANT_CONTROL => $totals[Test::VARIANT_CONTROL][$goalKey]['convertedVisitors'] ?? 0,
+            Test::VARIANT_VARIANT => $totals[$key][$goalKey]['convertedVisitors'] ?? 0,
+        ];
 
-        $controlRate = $visitors[Test::VARIANT_CONTROL] > 0
-            ? $converted[Test::VARIANT_CONTROL] / $visitors[Test::VARIANT_CONTROL]
+        $controlRate = $pair[Test::VARIANT_CONTROL] > 0
+            ? $converted[Test::VARIANT_CONTROL] / $pair[Test::VARIANT_CONTROL]
             : 0.0;
-        $variantRate = $visitors[Test::VARIANT_VARIANT] > 0
-            ? $converted[Test::VARIANT_VARIANT] / $visitors[Test::VARIANT_VARIANT]
+        $variantRate = $pair[Test::VARIANT_VARIANT] > 0
+            ? $converted[Test::VARIANT_VARIANT] / $pair[Test::VARIANT_VARIANT]
             : 0.0;
         $observedDrop = $controlRate > 0 ? ($controlRate - $variantRate) / $controlRate : null;
+        $confidence = 1 - (1 - $settings['confidence']) / $watched;
 
         $result = [
             'status' => 'off',
@@ -326,13 +448,14 @@ class StatsService extends Component
             'action' => $settings['action'],
             'minVisitors' => $settings['minVisitors'],
             'minConversions' => $settings['minConversions'],
-            'visitors' => $visitors,
+            // As control / variant: the variant being watched
+            'visitors' => $pair,
             'converted' => $converted,
             'controlRate' => round($controlRate * 100, 2),
             'variantRate' => round($variantRate * 100, 2),
             'observedDrop' => $observedDrop !== null ? round($observedDrop * 100, 1) : null,
             'typicalVisitorsNeeded' => $controlRate > 0
-                ? Statistics::sampleSizeForDrop($controlRate, $settings['drop'] / 100, $settings['confidence'])
+                ? Statistics::sampleSizeForDrop($controlRate, $settings['drop'] / 100, $confidence)
                 : null,
         ];
 
@@ -340,13 +463,13 @@ class StatsService extends Component
             return $result;
         }
 
-        if ($test->guardrailTriggeredAt !== null) {
+        if ($test->guardrailTriggeredAt !== null && !$test->isMultiVariant()) {
             $result['status'] = 'triggered';
             return $result;
         }
 
         if (
-            min($visitors) < $settings['minVisitors']
+            min($pair) < $settings['minVisitors']
             || $converted[Test::VARIANT_CONTROL] < $settings['minConversions']
         ) {
             $result['status'] = 'waiting';
@@ -361,14 +484,14 @@ class StatsService extends Component
 
         // Most sensitive to a drop of the chosen size
         $ratio = Statistics::mixtureSprtRatio(
-            $visitors[Test::VARIANT_CONTROL],
+            $pair[Test::VARIANT_CONTROL],
             $converted[Test::VARIANT_CONTROL],
-            $visitors[Test::VARIANT_VARIANT],
+            $pair[Test::VARIANT_VARIANT],
             $converted[Test::VARIANT_VARIANT],
             $controlRate * $settings['drop'] / 100
         );
 
-        $result['shouldTrigger'] = $ratio !== null && $ratio >= 1 / (1 - $settings['confidence']);
+        $result['shouldTrigger'] = $ratio !== null && $ratio >= 1 / (1 - $confidence);
 
         return $result;
     }
@@ -377,33 +500,45 @@ class StatsService extends Component
      * Sample ratio mismatch: visitors split noticeably differently from the
      * configured traffic split. Usually caching, redirects or bots, and it
      * makes the comparison unreliable.
+     *
+     * @param array<string, int> $visitors Versions still taking new visitors
      */
     private function checkSampleRatio(Test $test, array $visitors): ?array
     {
         $total = array_sum($visitors);
-        $pValue = Statistics::sampleRatioMismatchPValue(
-            $visitors[Test::VARIANT_CONTROL],
-            $visitors[Test::VARIANT_VARIANT],
-            $test->trafficSplit
-        );
+        $shares = array_intersect_key($test->getTrafficShares(), $visitors);
+        $pValue = Statistics::goodnessOfFitPValue($visitors, $shares);
 
         if ($pValue === null || $total === 0) {
             return null;
         }
 
+        $shareTotal = max(1, array_sum($shares));
+        $expected = $actual = [];
+        foreach ($visitors as $key => $count) {
+            $expected[$key] = round(($shares[$key] ?? 0) / $shareTotal * 100, 1);
+            $actual[$key] = round($count / $total * 100, 1);
+        }
+        $first = $test->getVariantKeys()[0] ?? Variant::KEY_FIRST;
+
         return [
             'detected' => $total >= self::SRM_MIN_VISITORS && $pValue < self::SRM_P_VALUE,
             'pValue' => $pValue,
-            'expectedVariantPercent' => $test->trafficSplit,
-            'actualVariantPercent' => round($visitors[Test::VARIANT_VARIANT] / $total * 100, 1),
+            'expected' => $expected,
+            'actual' => $actual,
+            // The first variant's, as before 1.8.0
+            'expectedVariantPercent' => $shares[$first] ?? $test->trafficSplit,
+            'actualVariantPercent' => $actual[$first] ?? 0.0,
         ];
     }
 
     /**
      * Days until a winner can be called: the longer of reaching the planned
      * sample at the current traffic and reaching the minimum duration
+     *
+     * @param array<string, int> $visitors Versions still taking new visitors
      */
-    private function estimateTime(Test $test, array $stats): ?array
+    private function estimateTime(Test $test, array $stats, array $visitors): ?array
     {
         if ($stats['verdictReady']) {
             return ['reached' => true, 'daysRemaining' => 0];
@@ -417,7 +552,7 @@ class StatsService extends Component
         $elapsedDays = max(1.0, ($test->getActiveSeconds() ?? 0) / 86400);
 
         $daysForSample = 0;
-        foreach ($stats['visitors'] as $count) {
+        foreach ($visitors as $count) {
             $perDay = $count / $elapsedDays;
             if ($perDay <= 0) {
                 return null;
@@ -430,7 +565,7 @@ class StatsService extends Component
         return [
             'reached' => false,
             'daysRemaining' => max($daysForSample, $daysForDuration),
-            'visitorsNeeded' => $stats['sampleSizeNeeded'] * 2,
+            'visitorsNeeded' => $stats['sampleSizeNeeded'] * count($visitors),
             'currentVisitors' => $stats['totalVisitors'],
             'sampleSizePerVariant' => $stats['sampleSizeNeeded'],
             'dailyVisitors' => (int) round($stats['totalVisitors'] / $elapsedDays),
@@ -454,6 +589,7 @@ class StatsService extends Component
     private function getDailyStats(Test $test): array
     {
         $primaryType = $test->primaryGoalType;
+        $versions = $test->getVersionKeys();
 
         $rows = (new Query())
             ->select(['date', 'variant', 'goalType', 'impressions', 'visitors', 'convertedVisitors'])
@@ -469,8 +605,11 @@ class StatsService extends Component
         $days = [];
         foreach ($rows as $row) {
             $date = $row['date'];
-            $days[$date] ??= ['date' => $date, 'control' => $empty, 'variant' => $empty];
+            $days[$date] ??= ['date' => $date] + array_fill_keys($versions, $empty);
             $variant = $row['variant'];
+            if (!isset($days[$date][$variant])) {
+                continue;
+            }
 
             if ($row['goalType'] === null) {
                 $days[$date][$variant]['visitors'] += (int) $row['visitors'];
@@ -481,9 +620,9 @@ class StatsService extends Component
             }
         }
 
-        $cumulative = array_fill_keys(self::VARIANTS, ['visitors' => 0, 'converted' => 0]);
+        $cumulative = array_fill_keys($versions, ['visitors' => 0, 'converted' => 0]);
         foreach ($days as $date => $day) {
-            foreach (self::VARIANTS as $variant) {
+            foreach ($versions as $variant) {
                 $cumulative[$variant]['visitors'] += $day[$variant]['visitors'];
                 $cumulative[$variant]['converted'] += $day[$variant]['converted'];
                 $days[$date][$variant]['rate'] = $this->calculateConversionRate(
@@ -583,30 +722,12 @@ class StatsService extends Component
     }
 
     /**
-     * The winning version, once the result is significant
-     */
-    private function determineWinner(array $conversionRates, bool $isSignificant): ?string
-    {
-        if (!$isSignificant) {
-            return null;
-        }
-
-        if ($conversionRates[Test::VARIANT_VARIANT] > $conversionRates[Test::VARIANT_CONTROL]) {
-            return Test::VARIANT_VARIANT;
-        } elseif ($conversionRates[Test::VARIANT_CONTROL] > $conversionRates[Test::VARIANT_VARIANT]) {
-            return Test::VARIANT_CONTROL;
-        }
-
-        return null;
-    }
-
-    /**
      * Visitors needed in each version to detect the configured minimum
      * detectable effect at the configured confidence level, with 80% power
      *
      * @param float $baselineRate Control conversion rate in percent
      */
-    private function calculateSampleSizeNeeded(float $baselineRate): int
+    private function calculateSampleSizeNeeded(float $baselineRate, ?float $confidence = null): int
     {
         if ($baselineRate <= 0) {
             return self::DEFAULT_SAMPLE_SIZE;
@@ -618,7 +739,7 @@ class StatsService extends Component
             return Statistics::sampleSizePerGroup(
                 $baselineRate / 100,
                 $settings->minimumDetectableEffect,
-                $settings->significanceThreshold
+                $confidence ?? $settings->significanceThreshold
             );
         } catch (\InvalidArgumentException) {
             // A rate so close to 100% that the effect can't be measured
@@ -635,7 +756,8 @@ class StatsService extends Component
 
         return md5(implode('|', [
             $test->primaryGoalType ?? '*',
-            $test->trafficSplit,
+            json_encode($test->getTrafficShares()),
+            json_encode($test->getActiveVersionKeys()),
             $test->endedAt?->getTimestamp() ?? '',
             $settings->significanceThreshold,
             $settings->minimumDetectableEffect,

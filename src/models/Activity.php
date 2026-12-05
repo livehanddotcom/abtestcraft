@@ -29,6 +29,7 @@ class Activity extends Model
     public const TYPE_NOTE = 'note';
     public const TYPE_VARIANT_PUBLISHED = 'variantPublished';
     public const TYPE_VARIANT_DELETED = 'variantDeleted';
+    public const TYPE_VARIANT_SWITCHED_OFF = 'variantSwitchedOff';
 
     /** What made something happen when no person did */
     public const BY_SCHEDULE = 'schedule';
@@ -117,6 +118,7 @@ class Activity extends Model
             },
             self::TYPE_VARIANT_PUBLISHED => 'Variant published to the page',
             self::TYPE_VARIANT_DELETED => 'Variant draft deleted',
+            self::TYPE_VARIANT_SWITCHED_OFF => ($this->data['variant'] ?? 'A variant') . ' switched off',
             self::TYPE_WINNER_SHOWN => match (true) {
                 !empty($this->data['serve']) && !empty($this->data['toGroup'])
                     => 'Started showing the variant to ' . lcfirst((string) $this->data['toGroup']),

@@ -12,6 +12,7 @@ use DateTime;
 use DateTimeZone;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestRecord;
 
 /**
@@ -97,7 +98,7 @@ class NotificationService extends Component
             return;
         }
 
-        $winner = ucfirst($stats['winner'] ?? Test::VARIANT_VARIANT);
+        $winner = self::label($stats, $stats['winner'] ?? $stats['bestVariant'] ?? Test::VARIANT_VARIANT);
         $subject = "A/B test '{$test->name}' has a winner: {$winner}";
 
         if ($this->send($subject, $this->buildSignificanceEmailBody($test, $stats, $winner), 'significance')) {
@@ -110,10 +111,10 @@ class NotificationService extends Component
      */
     public function sendWinnerApplied(Test $test, array $stats): void
     {
-        $winner = ucfirst($stats['winner'] ?? 'none');
+        $winner = $stats['winner'] !== null ? self::label($stats, $stats['winner']) : 'None';
 
         if ($test->isServingWinner()) {
-            $action = 'The test has ended and the variant is now shown to everyone on the original page.';
+            $action = "The test has ended and {$winner} is now shown to everyone on the original page.";
         } else {
             $action = 'The test has ended. Every visitor now sees the original page'
                 . ($stats['winner'] === Test::VARIANT_CONTROL ? ', the winner.' : '.');
@@ -151,6 +152,24 @@ class NotificationService extends Component
     }
 
     /**
+     * Email that the guardrail switched off one variant of a test with
+     * several (the rest of the test carries on)
+     */
+    public function sendVariantSwitchedOff(Test $test, string $key): void
+    {
+        $label = $test->getVersionLabel($key);
+        $subject = "A/B test '{$test->name}': {$label} was switched off by the safety guardrail";
+
+        $body = "The safety guardrail switched off {$label} in the A/B test '{$test->name}'.\n\n";
+        $body .= ($test->getVariant($key)->disabledReason ?? '') . "\n\n";
+        $body .= "Its visitors now see the original page, and its results are kept as they were. "
+            . "The test carries on with the other versions.\n\n";
+        $body .= 'View results: ' . $this->resultsUrl($test);
+
+        $this->send($subject, $body, 'guardrail');
+    }
+
+    /**
      * Email that a scheduled test started
      */
     public function sendScheduledStart(Test $test): void
@@ -181,9 +200,10 @@ class NotificationService extends Component
         $body = "The A/B test '{$test->name}' ended on schedule.\n\n";
 
         if ($test->winnerVariant) {
-            $body .= 'Winner: ' . ucfirst($test->winnerVariant) . "\n";
+            $body .= 'Winner: ' . $test->getVersionLabel($test->winnerVariant) . "\n";
             if ($test->isServingWinner()) {
-                $body .= "The variant is now shown to everyone on the original page.\n";
+                $body .= 'It is now shown to ' . ($test->isServingWinnerToGroup() ? lcfirst((string) $test->getTargetingDescription()) : 'everyone')
+                    . " on the original page.\n";
             }
         } elseif ($stats['verdictReady']) {
             $body .= "There was no significant difference between the versions.\n";
@@ -288,8 +308,12 @@ class NotificationService extends Component
      */
     private function buildSignificanceEmailBody(Test $test, array $stats, string $winner): string
     {
+        // Against the winning (or best) variant
+        $compared = Variant::isVariantKey($stats['winner'] ?? null)
+            ? $stats['winner']
+            : ($stats['bestVariant'] ?? Test::VARIANT_VARIANT);
         $controlRate = (float) $stats['conversionRates']['control'];
-        $variantRate = (float) $stats['conversionRates']['variant'];
+        $variantRate = (float) ($stats['conversionRates'][$compared] ?? 0);
 
         // Calculate relative lift (percentage improvement)
         $relativeLift = $controlRate > 0
@@ -307,9 +331,14 @@ class NotificationService extends Component
         $body .= 'Confidence: ' . number_format($stats['confidence'] * 100, 1) . "%\n";
         $body .= "Primary goal: {$stats['primaryGoalLabel']}\n\n";
 
-        $body .= "PERFORMANCE\n";
+        $body .= 'PERFORMANCE' . (count($stats['versions'] ?? []) > 2 ? ' (' . self::label($stats, $compared) . ' against the original)' : '') . "\n";
         $body .= "Relative lift: {$relativeLiftFormatted}\n";
-        $body .= "Absolute lift: {$absoluteDiffFormatted}\n\n";
+        $body .= "Absolute lift: {$absoluteDiffFormatted}\n";
+        if (!empty($stats['runnerUp'])) {
+            $body .= self::label($stats, $stats['runnerUp']) . ' also beat the original; the difference between them '
+                . "isn't clear.\n";
+        }
+        $body .= "\n";
 
         $body .= $this->formatRates($stats) . "\n";
 
@@ -334,7 +363,7 @@ class NotificationService extends Component
             . ", day {$stats['daysRunning']}): ";
 
         if ($stats['isSignificant']) {
-            $line .= ucfirst((string) $stats['winner']) . ' is winning, and the result can be called.';
+            $line .= self::label($stats, (string) $stats['winner']) . ' is winning, and the result can be called.';
         } elseif ($stats['verdictReady']) {
             $line .= 'no significant difference.';
         } elseif ($stats['timeEstimate'] && !$stats['timeEstimate']['reached']) {
@@ -343,9 +372,13 @@ class NotificationService extends Component
             $line .= 'collecting data.';
         }
 
-        $line .= "\n  Control {$stats['conversionRates']['control']}% of {$stats['visitors']['control']} visitors, "
-            . "variant {$stats['conversionRates']['variant']}% of {$stats['visitors']['variant']}, "
-            . 'on ' . strtolower($stats['primaryGoalLabel']);
+        $parts = [];
+        foreach ($stats['versions'] ?? ['control', 'variant'] as $i => $version) {
+            $label = self::label($stats, $version);
+            $parts[] = ($i === 0 ? $label : lcfirst($label)) . " {$stats['conversionRates'][$version]}% of "
+                . "{$stats['visitors'][$version]}" . ($i === 0 ? ' visitors' : '');
+        }
+        $line .= "\n  " . implode(', ', $parts) . ', on ' . strtolower($stats['primaryGoalLabel']);
 
         if ($stats['guardrail']['status'] === 'triggered') {
             $line .= "\n  The safety guardrail paused this test.";
@@ -359,11 +392,21 @@ class NotificationService extends Component
 
     private function formatRates(array $stats): string
     {
-        return "CONVERSION RATES (visitors who converted / visitors)\n"
-            . "Control: {$stats['conversionRates']['control']}% "
-            . "({$stats['convertedVisitors']['control']}/{$stats['visitors']['control']})\n"
-            . "Variant: {$stats['conversionRates']['variant']}% "
-            . "({$stats['convertedVisitors']['variant']}/{$stats['visitors']['variant']})\n";
+        $text = "CONVERSION RATES (visitors who converted / visitors)\n";
+        foreach ($stats['versions'] ?? ['control', 'variant'] as $version) {
+            $text .= self::label($stats, $version) . ": {$stats['conversionRates'][$version]}% "
+                . "({$stats['convertedVisitors'][$version]}/{$stats['visitors'][$version]})\n";
+        }
+
+        return $text;
+    }
+
+    /**
+     * A version's name from the stats ("Original", "Variant B")
+     */
+    private static function label(array $stats, string $version): string
+    {
+        return $stats['versionLabels'][$version] ?? ($version === Test::VARIANT_CONTROL ? 'Original' : ucfirst($version));
     }
 
     /**
