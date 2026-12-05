@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **Several variants in one test (A/B/n).** Compare the original with up to three variants. Each extra variant gets its own draft of the page ("Change this page") or its own entry ("Use a different entry"), with an equal or custom traffic split. Every variant is compared with the original, corrected for making several comparisons (Holm–Bonferroni), and the planned sample grows to match; the best variant that beats the original wins, with a note when the runner-up is close. The results page, charts, Breakdown, shared link, PDF, CSV, emails, dashboard widget and console show every version. Variants are fixed once a test starts.
+- **The safety guardrail switches off just a losing variant** in a test with several, and the rest of the test carries on (its visitors see the original, its results are kept).
+- **End test dialog** for tests with several variants: pick the winner, then publish it, show it to everyone or to the test's group, or just record it. The other variants' drafts are kept as regular drafts.
+- `craft.abtestcraft.getActiveVariantLabel()` ("Variant B").
+
+### Changed
+- Emails, the console and the CSV export call the original "Original" (they said "Control").
+
+### Fixed
+- Deleting a test's variant entry for good (emptying Craft's trash) no longer deletes the test and its results with it; the test shows its variant as missing.
+
 ## [1.7.0] - 2026-12-04
 
 ### Added

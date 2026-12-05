@@ -10,6 +10,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 - **Change This Page**: Test changes to a page without copying it: the variant is a draft of the page, edited in Craft's own entry editor, and the winner is published with one click
 - **Entry-Based Variants**: Or show visitors an entirely different entry, for a different template or a page built separately
 - **Multi-Goal Tracking**: Track multiple conversion types per test (forms, phone clicks, emails, downloads, page visits), counted on any page of the site or only on the tested page
+- **Several Variants (A/B/n)**: Test up to three variants against the original in one test, with statistics corrected for comparing several at once
 - **Results by Group**: See each test broken down by device, new vs returning visitors, campaign and source, with safeguards against reading too much into small groups
 - **Who's in the Test**: Optionally limit a test to some visitors, such as mobile visitors, new visitors, or people from a campaign
 - **Trustworthy Results**: Per-visitor conversion rates on a primary goal, a chi-squared test with a configurable confidence threshold (80-99%), and no winner called until the test has reached its planned sample size and minimum duration
@@ -102,6 +103,20 @@ Uninstalling ABTestCraft leaves variant drafts as regular drafts.
 ### Use a different entry
 
 The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs, and child pages of the original follow the visitor's version.
+
+## Several Variants (A/B/n)
+
+A test can compare the original with up to three variants: three headlines, or a short, medium and long form. Each visitor still sees one version, chosen on the server, at the page's own address.
+
+- **Setting it up**: choose **Number of variants** in the test's settings. For **Change this page** tests, each extra variant gets its own draft of the page when you save (named "A/B test variant B: …"); for **Use a different entry** tests, pick an entry for each. A test's variants are all the same kind.
+- **Traffic split**: equal by default (34 / 33 / 33 with two variants, 25 each with three), or a custom share per version.
+- **Fixed once started**: variants can be added or removed until the test starts. Adding one part-way would compare it on different days and visitors, so to try another idea, end the test and start a new one. Editing a variant's content while it runs is fine, and recorded in History.
+- **More visitors**: each version needs its full planned sample, and the sample is larger with more variants (about 1.2 times as many visitors per version with two variants, 1.3 times with three), on top of there being more versions to fill.
+- **Results**: every variant is compared with the original. The comparisons are corrected together (Holm–Bonferroni), so at 95% there's still at most a 5% chance that any "winner" is a fluke. The variant with the highest conversion rate among those that beat the original wins, with a note when the runner-up is close; the original wins only when every variant is significantly worse.
+- **Safety guardrail**: watches each variant separately. When one is clearly losing, it switches off just that variant: its visitors see the original from then on, its results are kept as they were, and the rest of the test carries on. When the last variant is switched off, the test pauses (or ends), as with one variant.
+- **Ending**: **End test** opens a dialog: pick the winner (pre-selected when the results have called one), then publish it (drafts), show it to everyone, show it only to the test's group (targeted tests), or just record it. When a winning draft is published, the other variants' drafts are kept as regular drafts of the page.
+
+Tests with one variant look and work exactly as before, and every test from before 1.8.0 is a one-variant test.
 
 ## Goal Types
 
@@ -321,8 +336,11 @@ Access A/B test information in your templates via `craft.abtestcraft`:
 ```twig
 {# Check if there's an active test on this page #}
 {% if craft.abtestcraft.hasActiveTest() %}
-    {# Get current variant ('control' or 'variant') #}
+    {# Get current version: 'control', 'variant', or with several variants 'variant2', 'variant3' #}
     {% set variant = craft.abtestcraft.getActiveVariant() %}
+
+    {# Its name: 'Original', 'Variant', or 'Variant A', 'Variant B'... #}
+    {% set name = craft.abtestcraft.getActiveVariantLabel() %}
 
     {# Conditional content based on variant #}
     {% if craft.abtestcraft.isShowingVariant() %}
@@ -469,6 +487,7 @@ The plugin creates the following tables that should be included in your backup s
 |-------|---------|-------------|
 | `abtestcraft_tests` | Test configurations | Low (manual creation) |
 | `abtestcraft_goals` | Goal configurations | Low (tied to tests) |
+| `abtestcraft_variants` | Each test's variants: entry or draft, traffic share, switched off by the guardrail | Low (up to three per test) |
 | `abtestcraft_visitors` | Visitor assignments | Medium (one per unique visitor per test) |
 | `abtestcraft_visitor_goals` | Which goal types each visitor has converted on (prevents double counting) | Medium (at most one per visitor per goal type per test) |
 | `abtestcraft_daily_stats` | Aggregated statistics | Low (one row per day/variant/goal) |

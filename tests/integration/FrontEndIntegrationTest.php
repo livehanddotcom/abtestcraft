@@ -369,6 +369,48 @@ class FrontEndIntegrationTest extends Unit
         $this->assertArrayNotHasKey('tests', $visit['json']);
     }
 
+    // ========================================
+    // Several variants (1.8.0)
+    // ========================================
+
+    public function testVisitorsAreSplitAcrossSeveralVariants(): void
+    {
+        $draftA = $this->variantDraft('Headline A');
+        $draftB = $this->variantDraft('Headline B');
+        $test = $this->createTest(['trafficSplit' => 33, 'variantDraftId' => (int) $draftA->draftId]);
+        $this->addVariants($test, ['variant' => [(int) $draftA->draftId, 33], 'variant2' => [(int) $draftB->draftId, 33]]);
+
+        $titles = [];
+        for ($i = 0; $i < 45; $i++) {
+            $response = $this->get('/pages/original-page');
+            $titles[] = $this->title($response);
+            $version = $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null;
+            $this->assertContains($version, ['control', 'variant', 'variant2']);
+        }
+
+        // All 45 missing one version by chance: about 1 in 80 million
+        $this->assertEqualsCanonicalizing(['Original page', 'Headline A', 'Headline B'], array_values(array_unique($titles)));
+        $this->assertSame(45, $this->visitorCount($test));
+    }
+
+    public function testTheWinningVariantOfSeveralIsShownToEveryone(): void
+    {
+        $draftA = $this->variantDraft('Headline A');
+        $draftB = $this->variantDraft('Headline B');
+        $test = $this->createTest([
+            'status' => Test::STATUS_COMPLETED,
+            'winnerVariant' => 'variant2',
+            'serveWinner' => true,
+            'endedAt' => '-1 day',
+            'variantDraftId' => (int) $draftA->draftId,
+        ]);
+        $this->addVariants($test, ['variant' => [(int) $draftA->draftId, 33], 'variant2' => [(int) $draftB->draftId, 33]]);
+
+        $response = $this->get('/pages/original-page', [], 'curl/8.5.0');
+        $this->assertSame('Headline B', $this->title($response));
+        $this->assertSame([], $this->abtestcraftCookies($response));
+    }
+
     public function testAVariantDraftIsShownAtTheOriginalsAddress(): void
     {
         $draft = $this->variantDraft('Changed in a draft');
@@ -561,6 +603,27 @@ class FrontEndIntegrationTest extends Unit
         $this->assertNotNull($test);
 
         return $test;
+    }
+
+    /**
+     * Store a test's variants: key => [draftId, share]
+     *
+     * @param array<string, array{int, int}> $variants
+     */
+    private function addVariants(Test $test, array $variants): void
+    {
+        $i = 0;
+        foreach ($variants as $key => [$draftId, $share]) {
+            Craft::$app->getDb()->createCommand()->delete('{{%abtestcraft_variants}}', ['testId' => $test->id, 'key' => $key])->execute();
+            Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_variants}}', [
+                'testId' => $test->id,
+                'key' => $key,
+                'sortOrder' => $i++,
+                'draftId' => $draftId,
+                'trafficShare' => $share,
+            ])->execute();
+        }
+        ABTestCraft::getInstance()->variants->forget((int) $test->id);
     }
 
     /**
