@@ -873,7 +873,7 @@
                             <thead>
                                 <tr>
                                     <th scope="col">{{ tabLabels[key] }}</th>
-                                    <th scope="col">Visitors <span class="light">({{ versions|map(v => labels[v]|lower)|join(' / ') }})</span></th>
+                                    <th scope="col">Visitors <span class="light">({{ isMulti ? versions|map(v => labels[v])|join(' / ') : 'original / variant' }})</span></th>
                                     {% for version in versions %}
                                         <th scope="col">{{ labels[version] }}</th>
                                     {% endfor %}

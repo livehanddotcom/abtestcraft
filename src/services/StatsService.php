@@ -42,7 +42,7 @@ class StatsService extends Component
     /** Planned visitors per version when there's no baseline rate yet */
     private const DEFAULT_SAMPLE_SIZE = 1000;
 
-    private const CACHE_PREFIX = 'abtestcraft_stats_v3_';
+    private const CACHE_PREFIX = 'abtestcraft_stats_v4_';
 
 
     /**

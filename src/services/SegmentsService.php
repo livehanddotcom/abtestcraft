@@ -367,6 +367,7 @@ class SegmentsService extends Component
             // A mix of unrelated groups: numbers only, no verdict
             $otherRow['verdict'] = 'mixed';
             $otherRow['verdictLabel'] = null;
+            $otherRow['verdictVariant'] = null;
             $rowsOut[] = $otherRow;
         }
 
@@ -375,6 +376,7 @@ class SegmentsService extends Component
         $totalRow['label'] = 'All visitors';
         $totalRow['verdict'] = 'total';
         $totalRow['verdictLabel'] = null;
+        $totalRow['verdictVariant'] = null;
 
         $visitorsWithTag = 0;
         if ($isTag) {
