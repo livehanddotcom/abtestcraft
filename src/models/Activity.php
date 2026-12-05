@@ -101,7 +101,11 @@ class Activity extends Model
             self::TYPE_PAUSED => 'Paused',
             self::TYPE_COMPLETED => 'Ended' . match ($winner) {
                 Test::VARIANT_VARIANT => ': the variant won'
-                    . (!empty($this->data['served']) ? ', shown to everyone' : ''),
+                    . (!empty($this->data['served'])
+                        ? (!empty($this->data['toGroup'])
+                            ? ', shown to ' . lcfirst((string) $this->data['toGroup'])
+                            : ', shown to everyone')
+                        : ''),
                 Test::VARIANT_CONTROL => ': the original won',
                 default => ' with no winner',
             },
@@ -113,9 +117,12 @@ class Activity extends Model
             },
             self::TYPE_VARIANT_PUBLISHED => 'Variant published to the page',
             self::TYPE_VARIANT_DELETED => 'Variant draft deleted',
-            self::TYPE_WINNER_SHOWN => !empty($this->data['serve'])
-                ? 'Started showing the variant to everyone'
-                : 'Stopped showing the variant to everyone',
+            self::TYPE_WINNER_SHOWN => match (true) {
+                !empty($this->data['serve']) && !empty($this->data['toGroup'])
+                    => 'Started showing the variant to ' . lcfirst((string) $this->data['toGroup']),
+                !empty($this->data['serve']) => 'Started showing the variant to everyone',
+                default => 'Stopped showing the variant to everyone',
+            },
             self::TYPE_TRASHED => 'Moved to the trash',
             self::TYPE_RESTORED => 'Restored from the trash',
             default => 'Note',

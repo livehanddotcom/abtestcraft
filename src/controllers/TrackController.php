@@ -20,7 +20,7 @@ class TrackController extends Controller
     /**
      * Allow anonymous access to tracking endpoints
      */
-    protected array|int|bool $allowAnonymous = ['convert', 'page'];
+    protected array|int|bool $allowAnonymous = ['convert', 'page', 'script'];
 
     /**
      * Skip CSRF validation for the anonymous conversion beacon.
@@ -153,7 +153,37 @@ class TrackController extends Controller
             }
         }
 
-        return $this->asJson(['success' => true, 'events' => $events]);
+        // Tests whose goals count on any page: their tracking, for this page
+        $tests = ABTestCraft::getInstance()->pageVisits->getAnyPageTrackingConfigs();
+
+        return $this->asJson(array_filter([
+            'success' => true,
+            'events' => $events,
+            'tests' => $tests,
+            'script' => $tests ? ABTestCraft::getInstance()->pageVisits->getTrackingScriptUrl() : null,
+        ], fn($value) => $value !== null));
+    }
+
+    /**
+     * The tracking script, for pages other than a tested page (see
+     * PageVisitService::getBeaconScript()). The URL carries a version, so it
+     * can be cached for a long time by browsers and CDNs.
+     */
+    public function actionScript(): Response
+    {
+        $js = ABTestCraft::getInstance()->getTrackingJs();
+        if ($js === null) {
+            throw new \yii\web\NotFoundHttpException();
+        }
+
+        $response = Craft::$app->getResponse();
+        $response->format = Response::FORMAT_RAW;
+        $response->getHeaders()
+            ->set('Content-Type', 'application/javascript; charset=utf-8')
+            ->set('Cache-Control', 'public, max-age=31536000, immutable');
+        $response->data = $js;
+
+        return $response;
     }
 
     /**

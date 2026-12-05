@@ -99,10 +99,11 @@ class FormSubmissionService extends Component
      * Record a successful form submission for the current visitor's tests.
      *
      * A test counts it when it's running, the visitor is assigned to it, and
-     * its form goal is enabled, in smart mode and covers the form. A goal with
-     * specific forms selected counts them wherever they're submitted; a goal
-     * with none selected counts any form, but only when submitted on one of
-     * the test's pages (given in $pageUrls).
+     * its form goal is enabled, in smart mode and covers the form. Where it
+     * counts follows the test's "Count goals on" setting: any page, or only
+     * the test's pages (given in $pageUrls). Tests from before that setting
+     * keep their old rule: specific forms anywhere, "any form" only on the
+     * test's pages.
      *
      * @param string[] $pageUrls URLs the form may have been submitted from
      *                           (the referring page and the request URL)
@@ -141,7 +142,11 @@ class FormSubmissionService extends Component
                 continue;
             }
 
-            if (!$goal->hasSelectedForms() && !$this->isAnyTestedPage($test, $pageUrls)) {
+            $onlyTestedPage = match (true) {
+                $test->hasLegacyGoalScope() => !$goal->hasSelectedForms(),
+                default => !$test->countsGoalsAnywhere(),
+            };
+            if ($onlyTestedPage && !$this->isAnyTestedPage($test, $pageUrls)) {
                 continue;
             }
 

@@ -210,6 +210,18 @@ class ActivityService extends Component
                 )),
                 'detail' => false,
             ],
+            'goalScope' => [
+                'label' => 'Count goals on',
+                'value' => match ($test->goalScope) {
+                    Test::GOAL_SCOPE_ANY => 'Any page of the site',
+                    Test::GOAL_SCOPE_TESTED => 'Only the tested page',
+                    default => 'As before 1.7.0',
+                },
+            ],
+            'targeting' => [
+                'label' => 'Who’s in the test',
+                'value' => $test->getTargetingDescription() ?? 'Everyone',
+            ],
             'primaryGoalType' => [
                 'label' => 'Primary goal',
                 'value' => $test->primaryGoalType ? self::goalLabel($test->primaryGoalType) : 'Any goal',

@@ -16,6 +16,8 @@
 {% set ci = stats.confidenceIntervals %}
 {% set confidencePct = (stats.confidence * 100)|number_format(1) %}
 {% set thresholdPct = (stats.threshold * 100)|number_format(0) %}
+{# Who a targeted test is for, as a phrase ("mobile visitors from the spring-sale campaign") #}
+{% set groupPhrase = test.isTargeted() ? test.getTargetingDescription()|lcfirst : null %}
 
 {# Outcome drives the verdict's accent: win, loss, no difference, waiting or idle #}
 {% if test.isCompleted %}
@@ -148,6 +150,24 @@
     .abtc-goals tr:last-child td { border-bottom: 0; }
     .abtc-goals .token { margin-left: 6px; font-size: 11px; }
 
+    /* Breakdown by group */
+    .abtc-tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: #f1f5f9; }
+    .abtc-tabs button { border: 0; background: none; padding: 4px 12px; border-radius: 6px; font-size: 12px; color: var(--abtc-muted); cursor: pointer; }
+    .abtc-tabs button[aria-selected=true] { background: #fff; color: #0f172a; box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
+    .abtc-tabs button:focus-visible { outline: 2px solid #6366f1; outline-offset: 1px; }
+    .abtc-breakdown .abtc-total td { border-top: 1px solid var(--abtc-line); font-weight: 600; }
+    .abtc-breakdown .abtc-verdict-cell { white-space: nowrap; }
+    .abtc-breakdown .abtc-verdict-cell[data-verdict=tooFew], .abtc-breakdown .abtc-verdict-cell[data-verdict=noDifference] { color: var(--abtc-muted); }
+    .abtc-breakdown .abtc-verdict-cell[data-verdict=better] { color: #15803d; font-weight: 600; }
+    .abtc-breakdown .abtc-verdict-cell[data-verdict=worse] { color: #b91c1c; font-weight: 600; }
+    .abtc-breakdown-note { margin: 8px 0 0; font-size: 12px; }
+    .abtc-print-only { display: none; }
+    @media print {
+        .abtc-tabs { display: none; }
+        .abtc-breakdown-table[hidden] { display: block !important; }
+        .abtc-print-only { display: block; margin: 16px 0 0; font-size: 13px; }
+    }
+
     /* Context and learnings */
     .abtc-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; }
     .abtc-pair .abtc-panel { margin-bottom: 20px; }
@@ -201,6 +221,9 @@
                 {% elseif test.startedAt %}
                     <span>Day {{ stats.daysRunning }}{% if not stats.durationReached %} of at least {{ stats.minimumDays }}{% endif %}{% if test.pausedLabel %} ({{ test.pausedLabel }} paused, not counted){% endif %}</span>
                 {% endif %}
+                {% if groupPhrase %}
+                    <span title="Who's in the test">For {{ groupPhrase }}</span>
+                {% endif %}
                 {% if test.scheduledStartAt and test.status in ['draft', 'paused'] %}
                     <span>Starts {{ test.scheduledStartAt|datetime('short') }}</span>
                 {% endif %}
@@ -238,6 +261,17 @@
                         <input type="hidden" name="winner" value="variant">
                         <input type="hidden" name="serveWinner" value="1">
                     </form>
+                    {% if groupPhrase %}
+                        <form method="post" id="abtc-serve-group-form">
+                            {{ csrfInput() }}
+                            {{ actionInput('abtestcraft/tests/complete') }}
+                            {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
+                            <input type="hidden" name="testId" value="{{ test.id }}">
+                            <input type="hidden" name="winner" value="variant">
+                            <input type="hidden" name="serveWinner" value="1">
+                            <input type="hidden" name="serveToGroup" value="1">
+                        </form>
+                    {% endif %}
 
                     {% if test.isRunning %}
                         <form method="post">
@@ -264,7 +298,7 @@
                                 <li>
                                     <button type="submit" form="abtc-publish-form" class="menu-item" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.');">
                                         Variant wins, publish it
-                                        <span class="menu-item-description">Apply the variant draft to the page</span>
+                                        <span class="menu-item-description">Apply the variant draft to the page{{ groupPhrase ? ', for everyone' }}</span>
                                     </button>
                                 </li>
                             {% endif %}
@@ -274,6 +308,14 @@
                                     <span class="menu-item-description">Everyone sees the variant on the original page's URL</span>
                                 </button>
                             </li>
+                            {% if groupPhrase %}
+                                <li>
+                                    <button type="submit" form="abtc-serve-group-form" class="menu-item">
+                                        Variant wins, show it only to {{ groupPhrase }}
+                                        <span class="menu-item-description">Everyone else sees the original. The page can't be cached while this is on.</span>
+                                    </button>
+                                </li>
+                            {% endif %}
                             <li>
                                 <button type="submit" form="abtc-complete-form" name="winner" value="variant" class="menu-item">
                                     Variant wins
@@ -463,23 +505,39 @@
                 <span class="status {{ test.isServingWinner() ? 'green' : 'disabled' }}" aria-hidden="true"></span>
                 <div style="flex: 1;">
                     {% if test.isServingWinner() %}
-                        <strong>The variant is shown to everyone</strong> on
+                        <strong>The variant is shown to {{ test.isServingWinnerToGroup() ? groupPhrase : 'everyone' }}</strong> on
                         {% set controlUrl = test.controlEntry ? test.controlEntry.url : null %}
                         {% if controlUrl %}<a href="{{ controlUrl }}" target="_blank">the original page</a>{% else %}the original page{% endif %},
-                        with no cookies or tracking.{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry, then stop showing it.{% endif %}{% endif %}
+                        with no cookies or tracking.{% if test.isServingWinnerToGroup() %} Everyone else sees the original, and the page can't be cached while this is on.{% endif %}{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry, then stop showing it.{% endif %}{% endif %}
                         {% else %}
-                            Everyone sees the original page.{% if not isReport %} You can show the winning variant to everyone instead.{% endif %}
+                            Everyone sees the original page.{% if not isReport %} You can show the winning variant to everyone instead{{ groupPhrase ? ', or only to ' ~ groupPhrase }}.{% endif %}
+                        {% endif %}
+                        {% if groupPhrase %}
+                            <div style="margin-top: 6px;">This test only included {{ groupPhrase }}. The result may not hold for everyone else.</div>
                         {% endif %}
                 </div>
                 {% if not isReport and canManage %}
-                    <form method="post" style="margin: 0; flex: none;">
-                        {{ csrfInput() }}
-                        {{ actionInput('abtestcraft/tests/serve-winner') }}
-                        {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
-                        <input type="hidden" name="testId" value="{{ test.id }}">
-                        <input type="hidden" name="serve" value="{{ test.isServingWinner() ? '0' : '1' }}">
-                        <button type="submit" class="btn small">{{ test.isServingWinner() ? 'Stop showing the variant' : 'Show the variant to everyone' }}</button>
-                    </form>
+                    <div style="display: flex; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end;">
+                        {% set serveOptions = test.isServingWinner()
+                            ? [{ serve: '0', group: '0', label: 'Stop showing the variant' }]
+                            : [{ serve: '1', group: '0', label: 'Show the variant to everyone' }] %}
+                        {% if groupPhrase and not test.isServingWinner() %}
+                            {% set serveOptions = serveOptions|merge([{ serve: '1', group: '1', label: 'Show it only to ' ~ groupPhrase }]) %}
+                        {% elseif groupPhrase and test.isServingWinnerToGroup() %}
+                            {% set serveOptions = serveOptions|merge([{ serve: '1', group: '0', label: 'Show it to everyone instead' }]) %}
+                        {% endif %}
+                        {% for option in serveOptions %}
+                            <form method="post" style="margin: 0;">
+                                {{ csrfInput() }}
+                                {{ actionInput('abtestcraft/tests/serve-winner') }}
+                                {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
+                                <input type="hidden" name="testId" value="{{ test.id }}">
+                                <input type="hidden" name="serve" value="{{ option.serve }}">
+                                <input type="hidden" name="toGroup" value="{{ option.group }}">
+                                <button type="submit" class="btn small">{{ option.label }}</button>
+                            </form>
+                        {% endfor %}
+                    </div>
                 {% endif %}
             </div>
         {% endif %}
@@ -493,7 +551,7 @@
             <span class="status orange" aria-hidden="true"></span>
             <div style="flex: 1;">
                 {% if test.isServingWinner() %}
-                    <strong>The variant draft is shown to everyone</strong> until it's published to the page.
+                    <strong>The variant draft is shown to {{ test.isServingWinnerToGroup() ? groupPhrase : 'everyone' }}</strong> until it's published to the page.
                     Publishing applies it to the page (its revisions can undo it) and stops showing the draft.
                 {% elseif heldBy %}
                     <strong>The variant draft is used by another test now</strong>:
@@ -673,6 +731,111 @@
                 </table>
             </div>
         </section>
+    {% endif %}
+
+    {# Results by group #}
+    {% set breakdown = stats.breakdown ?? {} %}
+    {% set tabs = breakdown|filter(d => d.hasData and d.hasTags) %}
+    {% if tabs|length and stats.totalVisitors > 0 %}
+        {% set tabLabels = { device: 'Device', visitorType: 'New vs returning', campaign: 'Campaign', source: 'Source' } %}
+        {% set verdicts = {
+            better: 'Variant likely better',
+            worse: 'Variant likely worse',
+            noDifference: 'No clear difference',
+            tooFew: 'Too few visitors to tell',
+            mixed: '',
+            total: '',
+        } %}
+        <section class="abtc-panel abtc-breakdown" aria-labelledby="abtc-breakdown-title">
+            <div class="abtc-panel-body">
+                <div class="abtc-chart-head">
+                    <h3 id="abtc-breakdown-title">Breakdown</h3>
+                    {% if tabs|length > 1 %}
+                        <div class="abtc-tabs" role="tablist" aria-label="Break down by">
+                            {% for key, dimension in tabs %}
+                                <button type="button" role="tab" id="abtc-tab-{{ key }}" aria-controls="abtc-breakdown-{{ key }}" aria-selected="{{ loop.first ? 'true' : 'false' }}"{% if not loop.first %} tabindex="-1"{% endif %}>{{ tabLabels[key] }}</button>
+                            {% endfor %}
+                        </div>
+                    {% endif %}
+                </div>
+                <div class="light" style="font-size: 13px;">
+                    Conversion rate on {{ goalName }} for each group of visitors, by the group they were in when they first saw the page.
+                    Groups are for spotting where a change works best: decide on the whole test's result, or run a new test aimed at the group.
+                    {% if stats.breakdownSince %}Groups are counted from {{ stats.breakdownSince|date('M j, Y') }}, when this site upgraded, so they cover fewer visitors than the whole test.{% endif %}
+                </div>
+                {% for key, dimension in tabs %}
+                    <div class="abtc-breakdown-table" role="tabpanel" id="abtc-breakdown-{{ key }}" aria-labelledby="abtc-tab-{{ key }}"{% if not loop.first %} hidden{% endif %}>
+                        <h4 class="abtc-print-only">{{ tabLabels[key] }}</h4>
+                        <table class="abtc-goals">
+                            <thead>
+                                <tr>
+                                    <th scope="col">{{ tabLabels[key] }}</th>
+                                    <th scope="col">Visitors <span class="light">(original / variant)</span></th>
+                                    <th scope="col">Original</th>
+                                    <th scope="col">Variant</th>
+                                    <th scope="col">Difference</th>
+                                    <th scope="col">What it means</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for row in dimension.rows|merge([dimension.total]) %}
+                                    {% set isTotal = row.verdict == 'total' %}
+                                    <tr{% if isTotal %} class="abtc-total"{% endif %}>
+                                        <td{% if row.value == '' and not isTotal %} class="light"{% endif %}>{{ row.label }}</td>
+                                        <td>{{ row.visitors.control|number }} / {{ row.visitors.variant|number }}</td>
+                                        <td>{{ row.rates.control }}%</td>
+                                        <td>{{ row.rates.variant }}%</td>
+                                        <td class="{% if row.verdict == 'better' %}abtc-lift-up{% elseif row.verdict == 'worse' %}abtc-lift-down{% endif %}">
+                                            {% if row.difference is null %}&mdash;{% else %}{% if row.difference > 0 %}+{% endif %}{{ row.difference }}%{% endif %}
+                                        </td>
+                                        <td class="abtc-verdict-cell" data-verdict="{{ row.verdict }}">
+                                            {% if row.verdict == 'tooFew' %}
+                                                <span title="Needs {{ row.sampleNeeded|number }} visitors per version in this group">{{ verdicts.tooFew }}</span>
+                                            {% else %}
+                                                {{ verdicts[row.verdict] ?? '' }}
+                                            {% endif %}
+                                        </td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                        {% if key == 'device' %}
+                            <p class="light abtc-breakdown-note">Tablets count as desktop: most iPads identify themselves as a Mac, so they can't be told apart reliably.</p>
+                        {% elseif key == 'visitorType' %}
+                            <p class="light abtc-breakdown-note">New: on their first visit to the site. Returning: they had visited before (on Safari, within the last 7 days).</p>
+                        {% else %}
+                            <p class="light abtc-breakdown-note">From the <code>{{ key == 'campaign' ? 'utm_campaign' : 'utm_source' }}</code> tag on the link visitors arrived by. Only visitors who landed on the tested page from a tagged link have one.</p>
+                        {% endif %}
+                    </div>
+                {% endfor %}
+            </div>
+        </section>
+        {% if tabs|length > 1 %}
+            <script>
+            (function () {
+                var tabs = document.querySelectorAll('.abtc-tabs [role=tab]');
+                function select(tab) {
+                    tabs.forEach(function (t) {
+                        var on = t === tab;
+                        t.setAttribute('aria-selected', on ? 'true' : 'false');
+                        t.tabIndex = on ? 0 : -1;
+                        document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+                    });
+                }
+                tabs.forEach(function (tab, i) {
+                    tab.addEventListener('click', function () { select(tab); });
+                    tab.addEventListener('keydown', function (e) {
+                        var next = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : null;
+                        if (next === null) return;
+                        var target = tabs[(next + tabs.length) % tabs.length];
+                        select(target);
+                        target.focus();
+                        e.preventDefault();
+                    });
+                });
+            })();
+            </script>
+        {% endif %}
     {% endif %}
 
     {# What the test is about, and what was learned #}

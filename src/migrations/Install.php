@@ -100,6 +100,11 @@ class Install extends Migration
             'guardrail' => $this->json()->null(),
             'guardrailTriggeredAt' => $this->dateTime()->null(),
             'guardrailMessage' => $this->text()->null(),
+            // From m261204_000001: who's in the test (null: everyone), where goals count
+            // ("any" or "tested"; null for tests from before 1.7.0), winner shown only to the group
+            'targeting' => $this->json()->null(),
+            'goalScope' => $this->string(20)->null(),
+            'serveWinnerToGroup' => $this->boolean()->notNull()->defaultValue(false),
             'dateCreated' => $this->dateTime()->notNull(),
             'dateUpdated' => $this->dateTime()->notNull(),
             'dateDeleted' => $this->dateTime()->null(), // From m250110_000001 (soft deletes)
@@ -129,6 +134,28 @@ class Install extends Migration
             'conversionType' => $this->string(50)->null(), // phone, form, page, email, download
             'goalId' => $this->integer()->null(), // From m250107_000001 - references goal for goal-specific conversions
             'dateConverted' => $this->dateTime()->null(),
+            // From m261204_000001: the visitor's groups when assigned
+            'device' => $this->string(10)->null(),
+            'visitorType' => $this->string(10)->null(),
+            'utmCampaign' => $this->string(100)->null(),
+            'utmSource' => $this->string(100)->null(),
+            'dateCreated' => $this->dateTime()->notNull(),
+            'dateUpdated' => $this->dateTime()->notNull(),
+            'uid' => $this->uid(),
+        ]);
+
+        // Results by group (from m261204_000001): one row per day, version, group value and
+        // goal ('*' for any goal)
+        $this->createTable('{{%abtestcraft_segment_stats}}', [
+            'id' => $this->primaryKey(),
+            'testId' => $this->integer()->notNull(),
+            'date' => $this->date()->notNull(),
+            'variant' => $this->string(20)->notNull(),
+            'dimension' => $this->string(20)->notNull(),
+            'value' => $this->string(100)->notNull()->defaultValue(''),
+            'goalType' => $this->string(50)->notNull()->defaultValue('*'),
+            'visitors' => $this->integer()->notNull()->defaultValue(0),
+            'convertedVisitors' => $this->integer()->notNull()->defaultValue(0),
             'dateCreated' => $this->dateTime()->notNull(),
             'dateUpdated' => $this->dateTime()->notNull(),
             'uid' => $this->uid(),
@@ -258,6 +285,13 @@ class Install extends Migration
 
         // Daily stats indexes
         $this->createIndex(null, '{{%abtestcraft_daily_stats}}', ['testId']);
+        $this->createIndex(null, '{{%abtestcraft_segment_stats}}', ['testId']);
+        $this->createIndex(
+            null,
+            '{{%abtestcraft_segment_stats}}',
+            ['testId', 'date', 'variant', 'dimension', 'value', 'goalType'],
+            true
+        );
         // Include goalType in unique index to allow multiple goal types per day
         $this->createIndex(null, '{{%abtestcraft_daily_stats}}', ['testId', 'date', 'variant', 'goalType'], true);
 
@@ -362,6 +396,16 @@ class Install extends Migration
             'CASCADE'
         );
 
+        $this->addForeignKey(
+            null,
+            '{{%abtestcraft_segment_stats}}',
+            ['testId'],
+            '{{%abtestcraft_tests}}',
+            ['id'],
+            'CASCADE',
+            'CASCADE'
+        );
+
         // Test descendants foreign keys (from m250110_000001_add_cascade_descendants_table)
         $this->addForeignKey(
             null,
@@ -451,6 +495,9 @@ class Install extends Migration
         if ($this->db->tableExists('{{%abtestcraft_test_descendants}}')) {
             $this->dropAllForeignKeysToTable('{{%abtestcraft_test_descendants}}');
         }
+        if ($this->db->tableExists('{{%abtestcraft_segment_stats}}')) {
+            $this->dropAllForeignKeysToTable('{{%abtestcraft_segment_stats}}');
+        }
         if ($this->db->tableExists('{{%abtestcraft_daily_stats}}')) {
             $this->dropAllForeignKeysToTable('{{%abtestcraft_daily_stats}}');
         }
@@ -473,6 +520,7 @@ class Install extends Migration
         $this->dropTableIfExists('{{%abtestcraft_visitor_goals}}');
         $this->dropTableIfExists('{{%abtestcraft_test_descendants}}');
         $this->dropTableIfExists('{{%abtestcraft_rate_limits}}');
+        $this->dropTableIfExists('{{%abtestcraft_segment_stats}}');
         $this->dropTableIfExists('{{%abtestcraft_daily_stats}}');
         $this->dropTableIfExists('{{%abtestcraft_visitors}}');
         $this->dropTableIfExists('{{%abtestcraft_goals}}');

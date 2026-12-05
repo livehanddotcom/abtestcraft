@@ -13,6 +13,7 @@ use craft\models\Site;
 use craft\web\Controller;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\ShareLink;
+use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
 use yii\web\BadRequestHttpException;
@@ -286,6 +287,16 @@ class TestsController extends Controller
         $test->scheduledEndAt = DateTimeHelper::toDateTime($request->getBodyParam('scheduledEndAt')) ?: null;
 
         $test->whenWinnerFound = (string) $request->getBodyParam('whenWinnerFound', Test::WINNER_NOTIFY);
+
+        // Who's in the test (null: everyone)
+        $test->targeting = VisitorGroups::normalizeTargeting($request->getBodyParam('targeting'));
+
+        // Where goals count. Not sent when nothing is chosen (a test from
+        // before 1.7.0 whose option hasn't been picked): keep what it has
+        $goalScope = $request->getBodyParam('goalScope');
+        if (is_string($goalScope) && $goalScope !== '') {
+            $test->goalScope = $goalScope;
+        }
 
         // Safety guardrail
         $guardrail = (array) $request->getBodyParam('guardrail', []);
@@ -840,6 +851,7 @@ class TestsController extends Controller
         $test = $this->getPostedTest();
         $winner = Craft::$app->getRequest()->getBodyParam('winner') ?: null;
         $serveWinner = (bool) Craft::$app->getRequest()->getBodyParam('serveWinner');
+        $serveToGroup = (bool) Craft::$app->getRequest()->getBodyParam('serveToGroup');
 
         if (!in_array($winner, [null, Test::VARIANT_CONTROL, Test::VARIANT_VARIANT], true)) {
             throw new BadRequestHttpException('Invalid winner.');
@@ -858,7 +870,7 @@ class TestsController extends Controller
             $serveWinner = false;
         }
 
-        if (!ABTestCraft::getInstance()->tests->completeTest($test, $winner, $serveWinner)) {
+        if (!ABTestCraft::getInstance()->tests->completeTest($test, $winner, $serveWinner, $serveToGroup)) {
             Craft::$app->getSession()->setError('Could not complete test.');
             return $this->redirectToPostedUrl($test);
         }
@@ -873,9 +885,12 @@ class TestsController extends Controller
             return $this->redirectToPostedUrl($test);
         }
 
-        Craft::$app->getSession()->setNotice(
-            $test->isServingWinner() ? 'Test completed. The variant is now shown to everyone.' : 'Test completed.'
-        );
+        Craft::$app->getSession()->setNotice(match (true) {
+            $test->isServingWinnerToGroup() => 'Test completed. The variant is now shown to '
+                . lcfirst((string) $test->getTargetingDescription()) . '.',
+            $test->isServingWinner() => 'Test completed. The variant is now shown to everyone.',
+            default => 'Test completed.',
+        });
         return $this->redirectToPostedUrl($test);
     }
 
@@ -889,16 +904,20 @@ class TestsController extends Controller
 
         $test = $this->getPostedTest();
         $serve = (bool) Craft::$app->getRequest()->getBodyParam('serve');
+        $toGroup = (bool) Craft::$app->getRequest()->getBodyParam('toGroup');
 
-        $result = ABTestCraft::getInstance()->tests->setServeWinner($test, $serve);
+        $result = ABTestCraft::getInstance()->tests->setServeWinner($test, $serve, $toGroup);
         if ($result !== true) {
             Craft::$app->getSession()->setError($result);
             return $this->redirectToPostedUrl($test);
         }
 
-        Craft::$app->getSession()->setNotice(
-            $serve ? 'The variant is now shown to everyone.' : 'Everyone now sees the original page again.'
-        );
+        Craft::$app->getSession()->setNotice(match (true) {
+            $test->isServingWinnerToGroup() => 'The variant is now shown to '
+                . lcfirst((string) $test->getTargetingDescription()) . '.',
+            $serve => 'The variant is now shown to everyone.',
+            default => 'Everyone now sees the original page again.',
+        });
         return $this->redirectToPostedUrl($test);
     }
 

@@ -2,12 +2,32 @@
  * ABTestCraft Tracking Script
  * Multi-goal conversion tracking for phone clicks, email clicks,
  * form submissions, file downloads, page visits, and custom events.
+ *
+ * Runs once per test on the page: on a tested page for that page's test
+ * (configuration in window.ABTestCraftConfig), and on any other page for the
+ * visitor's tests whose goals count on any page (configurations handed over
+ * by the page-visit script, which loads this file when it needs it).
  */
 (function() {
     'use strict';
 
-    // Configuration injected by PHP
-    var config = window.ABTestCraftConfig || {};
+    var A = window.ABTestCraft = window.ABTestCraft || {};
+
+    // Already loaded (inline on a tested page): just start anything waiting
+    if (A._start) {
+        A._startPending();
+        return;
+    }
+
+    /** Tracking for each test running on this page */
+    var instances = [];
+    var startedHandles = {};
+
+    /**
+     * Start tracking one test's goals on this page. offPage: not the test's
+     * own page (its impression isn't pushed to the dataLayer here).
+     */
+    function start(config, offPage) {
     var testHandle = config.testHandle || '';
     var variant = config.variant || '';
     var trackingEndpoint = config.trackingEndpoint || '/actions/abtestcraft/track/convert';
@@ -653,10 +673,9 @@
     }
 
     /**
-     * Public API for custom event tracking
+     * Custom event goal (see ABTestCraft.trackConversion below)
      */
-    window.ABTestCraft = window.ABTestCraft || {};
-    window.ABTestCraft.trackConversion = function(eventName) {
+    function trackCustom(eventName) {
         var customGoal = goals.custom;
         if (!customGoal || !customGoal.enabled) {
             console.warn('ABTestCraft: Custom goal not configured');
@@ -674,7 +693,7 @@
         if (eventNames.indexOf(eventName) !== -1) {
             sendConversion('custom', customGoal.id);
         }
-    };
+    }
 
     /**
      * Initialize tracking
@@ -700,8 +719,8 @@
         // Setup legacy Freeform listener (for 'advanced' mode)
         setupFreeformListener();
 
-        // Push initial test data to dataLayer
-        if (enableDataLayer && typeof window.dataLayer !== 'undefined') {
+        // Push initial test data to dataLayer (on the test's own page only)
+        if (!offPage && enableDataLayer && typeof window.dataLayer !== 'undefined') {
             window.dataLayer.push({
                 'event': 'abtestcraft_impression',
                 'abtestcraft_name': testHandle,
@@ -736,4 +755,43 @@
     } else {
         init();
     }
+
+    return { trackCustom: trackCustom };
+    }
+
+    function startOnce(config, offPage) {
+        if (!config || !config.testHandle || startedHandles[config.testHandle]) return;
+        startedHandles[config.testHandle] = true;
+        instances.push(start(config, offPage));
+    }
+
+    /**
+     * Public API for custom event goals: counts for every test on the page
+     * that has a custom goal with this event name
+     */
+    A.trackConversion = function(eventName) {
+        for (var i = 0; i < instances.length; i++) {
+            instances[i].trackCustom(eventName);
+        }
+    };
+
+    /** Used by the page-visit script to start tests whose goals count on any page */
+    A._start = function(config) { startOnce(config, true); };
+
+    A._startPending = function() {
+        var pending = A._pending || [];
+        A._pending = [];
+        for (var i = 0; i < pending.length; i++) {
+            startOnce(pending[i], true);
+        }
+        // Custom events reported before this script was ready
+        var queued = A._q || [];
+        A._q = [];
+        for (var j = 0; j < queued.length; j++) {
+            A.trackConversion(queued[j]);
+        }
+    };
+
+    startOnce(window.ABTestCraftConfig, false);
+    A._startPending();
 })();

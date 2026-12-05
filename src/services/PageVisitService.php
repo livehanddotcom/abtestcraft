@@ -79,20 +79,82 @@ class PageVisitService extends Component
     }
 
     /**
-     * The beacon script added to every front-end page.
+     * Tracking settings for the visitor's running tests whose goals count on
+     * any page, for the page script to start on pages other than the tested
+     * page (it skips the test whose own page this is)
+     *
+     * @return array<int, array> One tracking configuration per test
+     */
+    public function getAnyPageTrackingConfigs(): array
+    {
+        $visitorId = ABTestCraft::getInstance()->assignment->getVisitorId();
+        if ($visitorId === null) {
+            return [];
+        }
+
+        $rows = (new Query())
+            ->select(['testId', 'variant'])
+            ->from('{{%abtestcraft_visitors}}')
+            ->where(['visitorId' => $visitorId])
+            ->all();
+
+        $configs = [];
+        foreach ($rows as $row) {
+            $test = ABTestCraft::getInstance()->tests->getTestById((int) $row['testId']);
+            if (!$test || !$test->isRunning() || !$test->countsGoalsAnywhere()) {
+                continue;
+            }
+
+            // Page-visit goals are already counted by this endpoint, and
+            // Easy-mode forms on the server: only start the script when
+            // something else needs it
+            $needsScript = false;
+            foreach ($test->getEnabledGoals() as $goal) {
+                $countedElsewhere = $goal->goalType === Goal::TYPE_PAGE
+                    || ($goal->goalType === Goal::TYPE_FORM && $goal->isSmartMode());
+                if (!$countedElsewhere) {
+                    $needsScript = true;
+                }
+            }
+            if ($needsScript) {
+                $configs[] = ABTestCraft::getInstance()->getTrackingConfig($test, (string) $row['variant']);
+            }
+        }
+
+        return $configs;
+    }
+
+    /**
+     * Root-relative URL of the tracking script, for pages that load it from
+     * the page script (versioned, so it can be cached for a long time)
+     */
+    public function getTrackingScriptUrl(): string
+    {
+        $js = ABTestCraft::getInstance()->getTrackingJs() ?? '';
+
+        return $this->rootRelative(UrlHelper::actionUrl('abtestcraft/track/script', ['v' => substr(md5($js), 0, 12)]));
+    }
+
+    /**
+     * The script added to every front-end page. Identical for every visitor,
+     * so it's safe on pages served from Blitz or a CDN. It:
+     * - sets the first-visit cookie (for "new or returning"), only with
+     *   consent when consent is required
+     * - for visitors in a test (the marker cookie), reports the page URL for
+     *   page-visit goals, and starts tracking for tests whose goals count on
+     *   any page
+     * - queues ABTestCraft.trackConversion() calls until the tracking script
+     *   is ready
      */
     public function getBeaconScript(): string
     {
         // Root-relative, so a page cached under one host name still posts to
         // the host it's viewed on (and sends the visitor's cookies)
-        $actionUrl = UrlHelper::actionUrl('abtestcraft/track/page');
-        $endpoint = (string) parse_url($actionUrl, PHP_URL_PATH);
-        $query = parse_url($actionUrl, PHP_URL_QUERY);
-        if (is_string($query) && $query !== '') {
-            $endpoint .= '?' . $query;
-        }
+        $endpoint = $this->rootRelative(UrlHelper::actionUrl('abtestcraft/track/page'));
 
         $marker = AssignmentService::MARKER_COOKIE;
+        $first = SegmentsService::FIRST_VISIT_COOKIE;
+        $maxAge = max(1, ABTestCraft::getInstance()->getSettings()->cookieDuration) * 86400;
         $endpointJson = Json::encode(
             $endpoint,
             JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES
@@ -100,13 +162,32 @@ class PageVisitService extends Component
 
         return <<<JS
 <script>(function(){
+var A=window.ABTestCraft=window.ABTestCraft||{};
+A.trackConversion=A.trackConversion||function(n){(A._q=A._q||[]).push(n);};
+if((!A.hasConsent||A.hasConsent())&&!/(?:^|;\\s*){$first}=/.test(document.cookie)){
+document.cookie='{$first}='+Math.floor(Date.now()/1000)+';path=/;max-age={$maxAge};SameSite=Lax'
++(location.protocol==='https:'?';Secure':'');}
 if(!/(?:^|;\\s*){$marker}=1(?:;|$)/.test(document.cookie)||!window.fetch)return;
 var d=new FormData();d.append('url',location.href);
 fetch({$endpointJson},{method:'POST',body:d,credentials:'same-origin',keepalive:true})
 .then(function(r){return r.json();})
-.then(function(j){if(j&&j.events&&window.dataLayer){j.events.forEach(function(e){window.dataLayer.push(e);});}})
+.then(function(j){if(!j){return;}
+if(j.events&&window.dataLayer){j.events.forEach(function(e){window.dataLayer.push(e);});}
+var c=window.ABTestCraftConfig,t=(j.tests||[]).filter(function(x){return !c||x.testHandle!==c.testHandle;});
+if(!t.length){return;}
+A._pending=(A._pending||[]).concat(t);
+if(A._startPending){A._startPending();}else if(j.script&&!A._loading){A._loading=1;
+var s=document.createElement('script');s.src=j.script;s.async=true;document.head.appendChild(s);}})
 .catch(function(){});
 })();</script>
 JS;
+    }
+
+    private function rootRelative(string $url): string
+    {
+        $path = (string) parse_url($url, PHP_URL_PATH);
+        $query = parse_url($url, PHP_URL_QUERY);
+
+        return is_string($query) && $query !== '' ? $path . '?' . $query : $path;
     }
 }

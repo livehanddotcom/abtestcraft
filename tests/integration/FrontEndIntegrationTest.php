@@ -36,6 +36,11 @@ class FrontEndIntegrationTest extends Unit
     private const BROWSER = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
         . '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+    private const PHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 '
+        . '(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+
+    private const MOBILE_ONLY = ['device' => 'mobile', 'visitorType' => 'all', 'campaigns' => [], 'sources' => []];
+
     private string $baseUrl;
 
     /** @var array<string, Entry> */
@@ -71,6 +76,7 @@ class FrontEndIntegrationTest extends Unit
     {
         foreach ($this->testIds as $id) {
             Craft::$app->getDb()->createCommand()->delete('{{%abtestcraft_visitor_goals}}', ['testId' => $id])->execute();
+            Craft::$app->getDb()->createCommand()->delete('{{%abtestcraft_segment_stats}}', ['testId' => $id])->execute();
             DailyStatsRecord::deleteAll(['testId' => $id]);
             VisitorRecord::deleteAll(['testId' => $id]);
             GoalRecord::deleteAll(['testId' => $id]);
@@ -265,6 +271,104 @@ class FrontEndIntegrationTest extends Unit
         }
     }
 
+    // ========================================
+    // Who's in the test, and results by group (1.7.0)
+    // ========================================
+
+    public function testATargetedTestOnlyIncludesMatchingVisitors(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100, 'targeting' => self::MOBILE_ONLY]);
+
+        $desktop = $this->get('/pages/original-page');
+        $this->assertSame('Original page', $this->title($desktop), 'Not in a mobile-only test');
+        $this->assertSame([], $this->abtestcraftCookies($desktop), 'No cookies');
+        $this->assertPrivate($desktop);
+        $this->assertStringNotContainsString('"testHandle"', $desktop['body'], 'No tracking script');
+
+        $phone = $this->get('/pages/original-page', [], self::PHONE);
+        $this->assertSame('Variant page', $this->title($phone));
+        $this->assertSame(1, $this->visitorCount($test));
+
+        // Back on a laptop: still in the test, with the same version
+        $again = $this->get('/pages/original-page', $phone['cookies']);
+        $this->assertSame('Variant page', $this->title($again));
+        $this->assertSame(1, $this->visitorCount($test));
+    }
+
+    public function testAVisitorsGroupsAreRecordedWhenTheyreAssigned(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+
+        $this->get(
+            '/pages/original-page?utm_campaign=Spring-Sale&utm_source=Newsletter',
+            ['_abtestcraft_first' => (string) (time() - 86400)],
+            self::PHONE
+        );
+
+        $row = VisitorRecord::findOne(['testId' => $test->id]);
+        $this->assertNotNull($row);
+        $this->assertSame(
+            ['mobile', 'returning', 'spring-sale', 'newsletter'],
+            [$row->device, $row->visitorType, $row->utmCampaign, $row->utmSource]
+        );
+        $this->assertSame(1, (int) (new Query())->from('{{%abtestcraft_segment_stats}}')
+            ->where(['testId' => $test->id, 'dimension' => 'campaign', 'value' => 'spring-sale', 'goalType' => '*'])
+            ->sum('[[visitors]]'));
+    }
+
+    public function testATargetedWinnerCanBeShownToItsGroupOnly(): void
+    {
+        $this->createTest([
+            'status' => Test::STATUS_COMPLETED,
+            'winnerVariant' => Test::VARIANT_VARIANT,
+            'serveWinner' => true,
+            'serveWinnerToGroup' => true,
+            'targeting' => self::MOBILE_ONLY,
+            'endedAt' => '-1 day',
+        ]);
+
+        $phone = $this->get('/pages/original-page', [], self::PHONE);
+        $this->assertSame('Variant page', $this->title($phone));
+        $this->assertSame([], $this->abtestcraftCookies($phone));
+        $this->assertPrivate($phone);
+
+        $desktop = $this->get('/pages/original-page');
+        $this->assertSame('Original page', $this->title($desktop));
+        $this->assertPrivate($desktop);
+    }
+
+    public function testGoalsCanCountOnAnyPage(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $page = $this->get('/pages/original-page');
+        $this->assertStringContainsString('_abtestcraft_first=', $page['body'], 'First-visit cookie script');
+
+        // The page-visit script on another page gets this test's tracking
+        $visit = $this->post('/actions/abtestcraft/track/page', ['url' => $this->baseUrl . '/pages/contact'], $page['cookies']);
+        $this->assertSame($test->handle, $visit['json']['tests'][0]['testHandle'] ?? null);
+        $this->assertSame('variant', $visit['json']['tests'][0]['variant'] ?? null);
+        $script = $visit['json']['script'] ?? '';
+        $this->assertStringStartsWith('/', $script, 'Root-relative script URL');
+
+        $js = $this->get($script);
+        $this->assertSame(200, $js['status']);
+        $this->assertStringContainsString('javascript', $js['headers']['content-type'] ?? '');
+        $this->assertStringContainsString('immutable', $js['headers']['cache-control'] ?? '');
+        $this->assertStringContainsString('ABTestCraft Tracking Script', $js['body']);
+
+        // A click goal reported from that page counts
+        $click = $this->post('/actions/abtestcraft/track/convert', ['testHandle' => $test->handle, 'conversionType' => 'phone'], $page['cookies']);
+        $this->assertTrue($click['json']['success'] ?? null);
+
+        // Only the tested page: nothing to start elsewhere (a new test, as tests are cached)
+        TestRecord::deleteAll(['id' => $test->id]);
+        $this->createTest(['trafficSplit' => 100, 'goalScope' => Test::GOAL_SCOPE_TESTED]);
+        $page = $this->get('/pages/original-page');
+        $visit = $this->post('/actions/abtestcraft/track/page', ['url' => $this->baseUrl . '/pages/contact'], $page['cookies']);
+        $this->assertTrue($visit['json']['success'] ?? null);
+        $this->assertArrayNotHasKey('tests', $visit['json']);
+    }
+
     public function testAVariantDraftIsShownAtTheOriginalsAddress(): void
     {
         $draft = $this->variantDraft('Changed in a draft');
@@ -430,6 +534,9 @@ class FrontEndIntegrationTest extends Unit
         $record->whenWinnerFound = Test::WINNER_NOTIFY;
         $record->winnerVariant = $attributes['winnerVariant'] ?? null;
         $record->serveWinner = $attributes['serveWinner'] ?? false;
+        $record->serveWinnerToGroup = $attributes['serveWinnerToGroup'] ?? false;
+        $record->targeting = $attributes['targeting'] ?? null;
+        $record->goalScope = $attributes['goalScope'] ?? Test::GOAL_SCOPE_ANY;
         $record->startedAt = Db::prepareDateForDb(new DateTime('-1 day'));
         $record->endedAt = isset($attributes['endedAt']) ? Db::prepareDateForDb(new DateTime($attributes['endedAt'])) : null;
         $record->save(false);

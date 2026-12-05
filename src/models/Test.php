@@ -10,6 +10,7 @@ use craft\elements\Entry;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\VisitorGroups;
 
 /**
  * Test model
@@ -75,6 +76,22 @@ class Test extends Model
     public ?DateTime $guardrailTriggeredAt = null;
     public ?string $guardrailMessage = null;
 
+    /**
+     * @var array|null Who's in the test (VisitorGroups::normalizeTargeting());
+     *     null when everyone is
+     */
+    public ?array $targeting = null;
+
+    /**
+     * @var string|null Where goals count (GOAL_SCOPE_* constants). Null for
+     *     tests created before 1.7.0: clicks count on the tested page and
+     *     Easy-mode forms anywhere, as they always did.
+     */
+    public ?string $goalScope = self::GOAL_SCOPE_ANY;
+
+    /** @var bool A targeted test's winner is shown only to the visitors it was tested on */
+    public bool $serveWinnerToGroup = false;
+
     public ?DateTime $dateCreated = null;
     public ?DateTime $dateUpdated = null;
     public ?DateTime $dateDeleted = null;
@@ -86,6 +103,11 @@ class Test extends Model
     public const WINNER_SERVE = 'serve';
 
     // Guardrail actions
+    /** Goals count on any page of the site */
+    public const GOAL_SCOPE_ANY = 'any';
+    /** Goals count only on the tested page (and its child pages, and the variant entry's own page) */
+    public const GOAL_SCOPE_TESTED = 'tested';
+
     public const GUARDRAIL_PAUSE = 'pause';
     public const GUARDRAIL_END = 'end';
 
@@ -156,7 +178,8 @@ class Test extends Model
             [['primaryGoalType'], 'in', 'range' => array_keys(Goal::getGoalTypeOptions()), 'skipOnEmpty' => true],
             [['winnerVariant'], 'in', 'range' => [self::VARIANT_CONTROL, self::VARIANT_VARIANT, null]],
             [['whenWinnerFound'], 'in', 'range' => [self::WINNER_NOTIFY, self::WINNER_END, self::WINNER_SERVE]],
-            [['serveWinner'], 'boolean'],
+            [['serveWinner', 'serveWinnerToGroup'], 'boolean'],
+            [['goalScope'], 'in', 'range' => [self::GOAL_SCOPE_ANY, self::GOAL_SCOPE_TESTED], 'skipOnEmpty' => true],
             [['scheduledEndAt'], 'validateSchedule'],
             [['guardrail'], 'validateGuardrail'],
             [
@@ -506,6 +529,56 @@ class Test extends Model
             && $this->serveWinner
             && $this->winnerVariant === self::VARIANT_VARIANT
             && $this->dateDeleted === null;
+    }
+
+    /**
+     * Whether the test is limited to some visitors
+     */
+    public function isTargeted(): bool
+    {
+        return !VisitorGroups::isEveryone($this->targeting);
+    }
+
+    /**
+     * Who the test is for, in words ("Mobile visitors from the spring-sale
+     * campaign"), or null when everyone is in it
+     */
+    public function getTargetingDescription(): ?string
+    {
+        return VisitorGroups::describe($this->targeting);
+    }
+
+    /**
+     * Short label for the Tests list ("Mobile only"), or null
+     */
+    public function getTargetingLabel(): ?string
+    {
+        return VisitorGroups::shortLabel($this->targeting);
+    }
+
+    /**
+     * Whether a completed test is showing its winner only to the visitors it
+     * was tested on (rather than to everyone)
+     */
+    public function isServingWinnerToGroup(): bool
+    {
+        return $this->isServingWinner() && $this->serveWinnerToGroup && $this->isTargeted();
+    }
+
+    /**
+     * Whether click, form and custom goals count on any page of the site
+     */
+    public function countsGoalsAnywhere(): bool
+    {
+        return $this->goalScope === self::GOAL_SCOPE_ANY;
+    }
+
+    /**
+     * Whether the test predates the "Count goals on" setting
+     */
+    public function hasLegacyGoalScope(): bool
+    {
+        return $this->goalScope === null;
     }
 
     /**

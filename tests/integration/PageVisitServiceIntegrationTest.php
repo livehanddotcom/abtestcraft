@@ -117,7 +117,7 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertSame($script, $this->service->getBeaconScript());
         $this->assertStringContainsString('_abtestcraft_on=1', $script);
         $this->assertStringContainsString('abtestcraft', $script);
-        $this->assertStringNotContainsString('http', $script, 'Endpoint is root-relative');
+        $this->assertDoesNotMatchRegularExpression('#fetch\("https?:#', $script, 'Endpoint is root-relative');
     }
 
     // ========================================

@@ -34,6 +34,7 @@
         .abtc-index table.data td { vertical-align: middle; padding-top: 12px; padding-bottom: 12px; }
         .abtc-index .abtc-name { font-weight: 600; }
         .abtc-index .abtc-sub { margin-top: 2px; font-size: 12px; color: #64748b; }
+        .abtc-index .abtc-target { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; background: #eef2ff; color: #4338ca; font-size: 11px; line-height: 18px; }
         .abtc-index .abtc-rate { font-weight: 600; color: #1e293b; }
         .abtc-index .abtc-up { color: #15803d; font-weight: 600; }
         .abtc-index .abtc-down { color: #b91c1c; font-weight: 600; }
@@ -201,7 +202,7 @@
                     <tr>
                         <td>
                             <a class="abtc-name" href="{{ url('abtestcraft/tests/' ~ test.id ~ (test.status == 'draft' ? '' : '/results')) }}">{{ test.name }}</a>
-                            <div class="abtc-sub"><code>{{ test.handle }}</code></div>
+                            <div class="abtc-sub"><code>{{ test.handle }}</code>{% if test.targetingLabel %} <span class="abtc-target" title="{{ test.targetingDescription }}">{{ test.targetingLabel }}</span>{% endif %}</div>
                         </td>
                         <td>
                             <span class="abtc-state">
@@ -216,7 +217,8 @@
                                 <div class="abtc-sub">By its safety guardrail</div>
                             {% elseif test.status == 'completed' %}
                                 <div class="abtc-sub">
-                                    {%- if test.isServingWinner() -%}Variant shown to everyone
+                                    {%- if test.isServingWinnerToGroup() -%}Variant shown to {{ test.getTargetingDescription()|lcfirst }}
+                                    {%- elseif test.isServingWinner() -%}Variant shown to everyone
                                     {%- elseif test.winnerVariant -%}{{ test.winnerVariant == 'variant' ? 'Variant' : 'Original' }} won
                                     {%- else -%}No winner{%- endif -%}
                                 </div>

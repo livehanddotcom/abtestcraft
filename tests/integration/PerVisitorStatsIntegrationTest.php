@@ -230,7 +230,8 @@ class PerVisitorStatsIntegrationTest extends Unit
 
         $batch = ABTestCraft::getInstance()->stats->getBatchTestStats([$test])[$test->id];
         $single = ABTestCraft::getInstance()->stats->getTestStats($test);
-        unset($single['dailyStats']);
+        // Only on the results page: the per-day and per-group breakdowns
+        unset($single['dailyStats'], $single['breakdown'], $single['breakdownSince']);
 
         $this->assertSame($single, $batch);
         $this->assertSame(100, $batch['progressPercent'], 'The index page used to show 0%');

@@ -136,6 +136,15 @@ class TrackingService extends Component
             return false;
         }
 
+        // The same first conversions, by the groups the visitor was in when assigned
+        ABTestCraft::getInstance()->segments->recordConversion(
+            $test,
+            $visitorRecord,
+            $conversionType,
+            $firstOfType,
+            $firstOfAny
+        );
+
         // Visitor-level record (converted flag, latest conversion) last; the
         // conversion is already counted if this fails, so just log it
         $visitorRecord->converted = true;

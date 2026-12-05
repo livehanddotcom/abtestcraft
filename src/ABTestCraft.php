@@ -33,7 +33,9 @@ use livehand\abtestcraft\services\FormSubmissionService;
 use livehand\abtestcraft\services\GoalsService;
 use livehand\abtestcraft\services\NotificationService;
 use livehand\abtestcraft\services\PageCacheService;
+use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\services\PageVisitService;
+use livehand\abtestcraft\services\SegmentsService;
 use livehand\abtestcraft\services\VisitorFilterService;
 use livehand\abtestcraft\services\ConsentService;
 use livehand\abtestcraft\services\TestRulesService;
@@ -78,6 +80,7 @@ use yii\base\Event;
  * @property LicenseService $license
  * @property PageCacheService $pageCache
  * @property PageVisitService $pageVisits
+ * @property SegmentsService $segments
  * @property VisitorFilterService $visitorFilter
  * @property ConsentService $consent
  * @property TestRulesService $rules
@@ -88,7 +91,7 @@ use yii\base\Event;
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.9.0';
+    public string $schemaVersion = '1.10.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
@@ -111,6 +114,7 @@ class ABTestCraft extends BasePlugin
                 'license' => LicenseService::class,
                 'pageCache' => PageCacheService::class,
                 'pageVisits' => PageVisitService::class,
+                'segments' => SegmentsService::class,
                 'visitorFilter' => VisitorFilterService::class,
                 'consent' => ConsentService::class,
                 'rules' => TestRulesService::class,
@@ -440,14 +444,31 @@ class ABTestCraft extends BasePlugin
         if ($test === null) {
             return null;
         }
-        $variant = $this->routing->getActiveVariant();
+
+        $config = $this->getTrackingConfig($test, (string) $this->routing->getActiveVariant());
+
+        // Use safe JSON encoding to prevent XSS
+        $configJson = json_encode($config, JSON_HEX_TAG | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_APOS);
+
+        $trackingJs = $this->getTrackingJs();
+        if ($trackingJs === null) {
+            return null;
+        }
+
+        return "<script>window.ABTestCraftConfig = {$configJson};</script>\n"
+            . "<script>{$trackingJs}</script>\n";
+    }
+
+    /**
+     * The tracking script's settings for one test and version: on its tested
+     * page, and (for tests whose goals count on any page) on other pages too,
+     * handed to the page script by the page-visit endpoint
+     */
+    public function getTrackingConfig(Test $test, string $variant): array
+    {
         $settings = $this->getSettings();
 
-        // Get goals configuration for JavaScript
-        $goalsConfig = $test->getGoalsJsConfig();
-
-        // Build configuration for JavaScript
-        $config = [
+        return [
             'testHandle' => $test->handle,
             'variant' => $variant,
             // No CSRF token: a token baked into the page goes stale under any
@@ -459,16 +480,18 @@ class ABTestCraft extends BasePlugin
             'trackFileDownloads' => $settings->trackFileDownloads,
             'enableDataLayer' => $settings->enableDataLayer,
             // New multi-goal configuration
-            'goals' => $goalsConfig,
+            'goals' => $test->getGoalsJsConfig(),
             // Keep legacy fields for backward compatibility
             'goalType' => $test->goalType,
             'goalValue' => $test->goalValue,
         ];
+    }
 
-        // Use safe JSON encoding to prevent XSS
-        $configJson = json_encode($config, JSON_HEX_TAG | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_APOS);
-
-        // Get tracking script content with proper error handling
+    /**
+     * The tracking script's source, or null if it can't be read
+     */
+    public function getTrackingJs(): ?string
+    {
         $trackingJsPath = __DIR__ . '/web/assets/tracking/tracking.js';
         try {
             if (!file_exists($trackingJsPath)) {
@@ -483,8 +506,7 @@ class ABTestCraft extends BasePlugin
             return null;
         }
 
-        return "<script>window.ABTestCraftConfig = {$configJson};</script>\n"
-            . "<script>{$trackingJs}</script>\n";
+        return $trackingJs;
     }
 
     /**
