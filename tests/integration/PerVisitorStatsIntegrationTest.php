@@ -19,6 +19,7 @@ use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * 1.2.0: per-visitor results, the peeking guard, sample ratio mismatch,
@@ -218,7 +219,7 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->assertSame(50, $srm['expectedVariantPercent']);
 
         // The same numbers match a 40% split
-        $test->trafficSplit = 40;
+        $test->getFirstVariant()->trafficShare = 40;
         $this->assertFalse(ABTestCraft::getInstance()->stats->getTestStats($test)['srm']['detected']);
     }
 
@@ -268,7 +269,7 @@ class PerVisitorStatsIntegrationTest extends Unit
             'testId' => $running->id,
             'controlEntryId' => $running->controlEntryId,
             'descendantEntryId' => $childId,
-            'variantAncestorId' => $running->variantEntryId,
+            'variantAncestorId' => $running->getFirstVariant()->entryId,
             'depth' => 1,
             'siteId' => $running->siteId,
             'dateCreated' => Db::prepareDateForDb(new DateTime()),
@@ -400,13 +401,12 @@ class PerVisitorStatsIntegrationTest extends Unit
         $record->handle = 'perVisitor' . StringHelper::randomString(8);
         $record->status = $attributes['status'] ?? Test::STATUS_RUNNING;
         $record->controlEntryId = $attributes['controlEntryId'] ?? $controlId;
-        $record->variantEntryId = $variantId;
-        $record->trafficSplit = 50;
         $record->goalType = Goal::TYPE_FORM;
         if (isset($attributes['startedAt'])) {
             $record->startedAt = Db::prepareDateForDb(new DateTime($attributes['startedAt']));
         }
         $record->save(false);
+        TestVariants::add($record->id, $variantId);
         $this->testIds[] = (int) $record->id;
 
         return ABTestCraft::getInstance()->tests->getTestById((int) $record->id);

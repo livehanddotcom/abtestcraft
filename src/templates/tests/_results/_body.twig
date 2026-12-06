@@ -10,6 +10,11 @@
 {% set canManage = canManage ?? false %}
 {% set canShare = canShare ?? false %}
 {% set goalName = test.primaryGoalType ? macros.goalLabel(test.primaryGoalType)|trim|lower : 'any goal' %}
+{# Purchases judged on revenue per visitor (1.9.0): the verdict is about money, not a rate #}
+{% set rev = stats.revenue ?? null %}
+{% set isRevenue = (stats.judgedOn ?? 'rate') == 'revenue' and rev %}
+{% set currency = rev.currency ?? null %}
+{% if isRevenue %}{% set goalName = 'revenue per visitor' %}{% endif %}
 {# Versions (1.8.0: up to three variants), their names, and which variant the headline is about #}
 {% set versions = stats.versions ?? ['control', 'variant'] %}
 {% set labels = stats.versionLabels ?? { control: 'Original', variant: 'Variant' } %}
@@ -106,7 +111,7 @@
     /* Head-to-head: each rate with its 95% range on one shared scale */
     .abtc-compare { padding: 6px 24px 22px; }
     .abtc-explain-wrap { padding: 0 24px 18px; margin-top: -16px; }
-    .abtc-help-row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 18px; font-size: 13px; color: var(--abtc-muted); }
+    .abtc-help-row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 18px; font-size: 13px; color: #475569; }
     /* Links inside running text are underlined, so they don't rely on color alone */
     .abtc-panel-body p a, .abtc-note a { text-decoration: underline; }
     .abtc-row {
@@ -116,7 +121,7 @@
     .abtc-row + .abtc-row { border-top: 1px dashed var(--abtc-line); }
     .abtc-row-name { font-weight: 600; color: var(--abtc-ink); }
     .abtc-row-name small { display: block; font-weight: 400; color: var(--abtc-muted); font-size: 12px; }
-    .abtc-row-rate { font-size: 24px; font-weight: 650; color: var(--abtc-ink); text-align: right; }
+    .abtc-row-rate { font-size: 24px; font-weight: 650; color: var(--abtc-ink); text-align: right; white-space: nowrap; }
     .abtc-row-meta { font-size: 13px; color: var(--abtc-muted); line-height: 1.45; }
     .abtc-row-meta strong { color: var(--abtc-ink); font-weight: 600; }
     .abtc-track { position: relative; height: 26px; }
@@ -130,6 +135,9 @@
     .abtc-row[data-version=variant] { --abtc-hue: var(--abtc-variant); --abtc-soft: var(--abtc-variant-soft); }
     .abtc-axis { display: grid; grid-template-columns: 150px 92px minmax(0, 1fr) 170px; gap: 16px; font-size: 11px; color: var(--abtc-muted); }
     .abtc-axis-scale { position: relative; height: 16px; border-top: 1px solid var(--abtc-line); }
+    /* Amounts are wider than rates ("CHF 33.84", "¥12,345") */
+    .abtc-compare.is-money .abtc-row, .abtc-compare.is-money .abtc-axis { grid-template-columns: 150px 128px minmax(0, 1fr) 170px; }
+    .abtc-compare.is-long .abtc-row-rate { font-size: 19px; }
     .abtc-axis-scale span { position: absolute; top: 3px; transform: translateX(-50%); }
     .abtc-axis-scale span:first-child { transform: none; }
     .abtc-axis-scale span:last-child { transform: translateX(-100%); }
@@ -163,8 +171,9 @@
     .abtc-goals { width: 100%; border-collapse: collapse; margin-top: 12px; }
     .abtc-goals th, .abtc-goals td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #f1f5f9; }
     .abtc-goals th { font-size: 12px; font-weight: 600; color: var(--abtc-muted); border-bottom-color: var(--abtc-line); }
+    .abtc-goals tbody th { border-bottom-color: #f1f5f9; }
     .abtc-goals th:not(:first-child), .abtc-goals td:not(:first-child) { text-align: right; }
-    .abtc-goals tr:last-child td { border-bottom: 0; }
+    .abtc-goals tbody tr:last-child td, .abtc-goals tbody tr:last-child th { border-bottom: 0; }
     .abtc-goals .token { margin-left: 6px; font-size: 11px; }
 
     /* Breakdown by group */
@@ -213,7 +222,8 @@
         .abtc-charts, .abtc-pair { grid-template-columns: 1fr; }
     }
     @media (max-width: 760px) {
-        .abtc-row, .abtc-axis { grid-template-columns: 1fr 80px; }
+        .abtc-row, .abtc-axis { grid-template-columns: 1fr 96px; }
+        .abtc-compare.is-money .abtc-row, .abtc-compare.is-money .abtc-axis { grid-template-columns: 1fr 128px; }
         .abtc-track, .abtc-axis-scale { grid-column: 1 / -1; }
         .abtc-row-meta { grid-column: 1 / -1; }
         .abtc-axis > :not(.abtc-axis-scale) { display: none; }
@@ -458,9 +468,9 @@
             <div>
                 {% if test.isCompleted %}
                     {% if variantWon %}
-                        <h2 id="abtc-verdict-title">{{ winnerName }} won{% if lift > 0 %}, converting {{ lift }}% better{% endif %}</h2>
+                        <h2 id="abtc-verdict-title">{{ winnerName }} won{% if lift > 0 %}, {{ isRevenue ? 'earning ' ~ lift ~ '% more per visitor' : 'converting ' ~ lift ~ '% better' }}{% endif %}</h2>
                     {% elseif test.winnerVariant == 'control' %}
-                        <h2 id="abtc-verdict-title">The original won{% if isMulti %}{% if stats.winner == 'control' %}: every variant converted worse{% endif %}{% elseif lift < 0 %}: the variant converted {{ lift|abs }}% worse{% endif %}</h2>
+                        <h2 id="abtc-verdict-title">The original won{% if isMulti %}{% if stats.winner == 'control' %}: every variant {{ isRevenue ? 'earned less per visitor' : 'converted worse' }}{% endif %}{% elseif lift < 0 %}: the variant {{ isRevenue ? 'earned ' ~ lift|abs ~ '% less per visitor' : 'converted ' ~ lift|abs ~ '% worse' }}{% endif %}</h2>
                     {% else %}
                         <h2 id="abtc-verdict-title">Ended with no winner</h2>
                     {% endif %}
@@ -475,7 +485,7 @@
                 {% elseif tone == 'loss' and not stats.isSignificant %}
                     <h2 id="abtc-verdict-title">Paused by the safety guardrail</h2>
                     <p>
-                        {% if isMulti %}Every variant was switched off for converting much worse on {{ stats.guardrail.goalLabel|lower }}.{% else %}The variant converted {{ lift|abs }}% worse on {{ stats.guardrail.goalLabel|lower }}, a drop that's very unlikely to be chance.{% endif %}
+                        {% if isMulti %}Every variant was switched off for converting much worse on {{ stats.guardrail.goalLabel|lower }}.{% else %}The variant converted {{ (stats.guardrail.observedDrop ?? lift)|abs }}% worse on {{ stats.guardrail.goalLabel|lower }}, a drop that's very unlikely to be chance.{% endif %}
                         Every visitor sees the original page while the test is paused, and its data is kept.
                     </p>
                 {% elseif stats.totalVisitors == 0 %}
@@ -491,16 +501,22 @@
                     </p>
                 {% elseif stats.isSignificant %}
                     {% if statsVariantWins %}
-                        <h2 id="abtc-verdict-title">{{ headlineName }} converts {{ lift }}% better{{ isMulti ? ' than the original' }}</h2>
+                        <h2 id="abtc-verdict-title">{{ headlineName }} {{ isRevenue ? 'earns ' ~ lift ~ '% more per visitor' : 'converts ' ~ lift ~ '% better' }}{{ isMulti ? ' than the original' }}</h2>
                     {% elseif isMulti %}
-                        <h2 id="abtc-verdict-title">The original converts better than every variant</h2>
+                        <h2 id="abtc-verdict-title">The original {{ isRevenue ? 'earns more per visitor' : 'converts better' }} than every variant</h2>
                     {% else %}
-                        <h2 id="abtc-verdict-title">The original converts better, by {{ lift|abs }}%</h2>
+                        <h2 id="abtc-verdict-title">The original {{ isRevenue ? 'earns more per visitor' : 'converts better' }}, by {{ lift|abs }}%</h2>
                     {% endif %}
                     <p>
                         On {{ goalName }}, at {{ confidencePct }}% confidence after {{ daysRunning }} day{{ daysRunning != 1 ? 's' }}
                         and {{ stats.totalVisitors|number }} visitors. The test has reached its planned sample, so this result is safe to act on.
                     </p>
+                    {% if isRevenue and statsVariantWins %}
+                        {% set range = rev.comparisons[stats.winner].liftRange ?? null %}
+                        <p>
+                            {{ macros.money(rev.versions[stats.winner].revenuePerVisitor, currency) }} per visitor against the original's {{ macros.money(rev.versions.control.revenuePerVisitor, currency) }}{% if range %}: likely between {{ range.lower > 0 ? '+' }}{{ range.lower|round }}% and {{ range.upper > 0 ? '+' }}{{ range.upper|round }}%{% endif %}.
+                        </p>
+                    {% endif %}
                     {% if stats.runnerUp ?? null %}
                         <p>{{ labels[stats.runnerUp] }} also beat the original; the difference between the two isn't clear.</p>
                     {% endif %}
@@ -518,10 +534,10 @@
                         {% elseif lift < 0 %}
                             The original is ahead on {{ goalName }} so far, by {{ lift|abs }}%.
                         {% else %}
-                            {{ isMulti ? 'All versions are' : 'Both versions are' }} converting about the same so far.
+                            {{ isMulti ? 'All versions are' : 'Both versions are' }} {{ isRevenue ? 'earning about the same per visitor' : 'converting about the same' }} so far.
                         {% endif %}
                         Early differences often disappear, so wait until the test reaches
-                        {% if not stats.sampleReached %}its planned sample of {{ stats.sampleSizeNeeded|number }} visitors per version{% endif %}
+                        {% if not stats.sampleReached %}its planned sample of {{ stats.sampleSizeNeeded|number }} visitors per version{% if isRevenue and not rev.buyersReached %}, with at least {{ rev.minBuyers }} buyers in each{% endif %}{% endif %}
                         {%- if not stats.sampleReached and not stats.durationReached %} and {% endif %}
                         {%- if not stats.durationReached %} at least {{ stats.minimumDays }} days{% endif %}.
                     </p>
@@ -560,16 +576,22 @@
         </div>
 
         {% if stats.totalVisitors > 0 %}
+            {# What the bars show: each version's conversion rate, or (judged on revenue) its revenue per visitor #}
+            {% set values = isRevenue ? versions|reduce((carry, v) => carry|merge({(v): rev.versions[v].revenuePerVisitor}), {}) : stats.conversionRates %}
+            {% set ranges = isRevenue ? versions|reduce((carry, v) => carry|merge({(v): rev.versions[v].range}), {}) : ci %}
             {# Shared scale for both versions, a little past the highest range #}
-            {% set top = max(versions|map(v => ci[v].upper)|merge(versions|map(v => stats.conversionRates[v]))|merge([1])) %}
-            {% set step = [20, 10, 5, 2, 1, 0.5, 0.2]|filter(c => (top * 1.1 / c)|round(0, 'ceil') <= 5)|last ?: 20 %}
+            {% set top = max(versions|map(v => ranges[v].upper)|merge(versions|map(v => values[v]))|merge([isRevenue ? 0.01 : 1])) %}
+            {% set steps = isRevenue ? [1000, 500, 200, 100, 50, 20, 10, 5, 2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01] : [20, 10, 5, 2, 1, 0.5, 0.2] %}
+            {% set step = steps|filter(c => (top * 1.1 / c)|round(0, 'ceil') <= 5)|last ?: steps|first %}
             {% set ticks = (top * 1.1 / step)|round(0, 'ceil') %}
             {% set axisMax = ticks * step %}
-            <div class="abtc-compare" role="table" aria-label="Conversion rate on {{ goalName }}, with 95% ranges">
+            {# Long amounts (over 7 characters, e.g. "$1,234.56") get a smaller figure #}
+            {% set longest = isRevenue ? max(versions|map(v => (macros.money(values[v], currency)|trim)|length)) : 0 %}
+            <div class="abtc-compare{{ isRevenue ? ' is-money' }}{{ longest > 7 ? ' is-long' }}" role="table" aria-label="{{ isRevenue ? 'Revenue per visitor' : 'Conversion rate on ' ~ goalName }}, with 95% ranges">
                 {% set shares = test.getTrafficShares() %}
                 {% for version in versions %}
-                    {% set rate = stats.conversionRates[version] %}
-                    {% set range = ci[version] %}
+                    {% set rate = values[version] %}
+                    {% set range = ranges[version] %}
                     {% set comparison = stats.comparisons[version] ?? null %}
                     {% set switchedOff = version != 'control' and version not in (stats.activeVersions ?? versions) %}
                     {% set rowColor = { variant2: '#0d9488', variant3: '#d97706' }[version] ?? null %}
@@ -579,8 +601,13 @@
                             {{ labels[version] }}
                             <small>{% if switchedOff %}Switched off by the guardrail{% else %}{{ shares[version] ?? 0 }}% of traffic{% endif %}</small>
                         </div>
-                        <div class="abtc-row-rate" role="cell">{{ rate }}%</div>
-                        <div class="abtc-track" role="cell" aria-label="95% range {{ range.lower }}% to {{ range.upper }}%">
+                        {% if isRevenue %}
+                            <div class="abtc-row-rate" role="cell">{{ macros.money(rate, currency) }}</div>
+                            <div class="abtc-track" role="cell" aria-label="95% range {{ macros.money(range.lower, currency) }} to {{ macros.money(range.upper, currency) }}">
+                        {% else %}
+                            <div class="abtc-row-rate" role="cell">{{ rate }}%</div>
+                            <div class="abtc-track" role="cell" aria-label="95% range {{ range.lower }}% to {{ range.upper }}%">
+                        {% endif %}
                             <div class="abtc-track-bar" style="width: {{ rate / axisMax * 100 }}%;"></div>
                             {% if range.margin > 0 %}
                                 <div class="abtc-track-range" style="left: {{ range.lower / axisMax * 100 }}%; width: {{ (range.upper - range.lower) / axisMax * 100 }}%;"></div>
@@ -588,15 +615,23 @@
                             <div class="abtc-track-dot" style="left: {{ rate / axisMax * 100 }}%;"></div>
                         </div>
                         <div class="abtc-row-meta" role="cell">
-                            <strong>{{ stats.convertedVisitors[version]|number }}</strong> of {{ stats.visitors[version]|number }} visitors
+                            {% if isRevenue %}
+                                <strong>{{ rev.versions[version].buyers|number }}</strong> buyer{{ rev.versions[version].buyers != 1 ? 's' }} of {{ stats.visitors[version]|number }} visitors
+                            {% else %}
+                                <strong>{{ stats.convertedVisitors[version]|number }}</strong> of {{ stats.visitors[version]|number }} visitors
+                            {% endif %}
                             <br>
                             {% set rowLift = comparison.improvement ?? 0 %}
                             {% set rowDecided = isMulti ? (comparison.significant ?? false) : liftDecided %}
                             {% if version != 'control' and rowLift != 0 %}
                                 <span class="{{ rowDecided ? (rowLift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}">{{ rowLift > 0 ? '+' }}{{ rowLift }}%</span> vs. original
+                                {% set liftRange = isRevenue ? (rev.comparisons[version].liftRange ?? null) : null %}
+                                {% if liftRange %}<br><span class="light">likely {{ liftRange.lower > 0 ? '+' }}{{ liftRange.lower|round }}% to {{ liftRange.upper > 0 ? '+' }}{{ liftRange.upper|round }}%</span>{% endif %}
                                 {% if isMulti and stats.verdictReady and not switchedOff %}
                                     <br><span class="light">{{ comparison.significant ? (comparison.better ? 'Better than the original' : 'Worse than the original') : 'No clear difference' }}</span>
                                 {% endif %}
+                            {% elseif isRevenue %}
+                                {{ rev.versions[version].orders|number }} order{{ rev.versions[version].orders != 1 ? 's' }}
                             {% else %}
                                 {{ stats.pagesPerVisitor[version] }} pages per visitor
                             {% endif %}
@@ -607,13 +642,17 @@
                     <span></span><span></span>
                     <div class="abtc-axis-scale">
                         {% for i in 0..ticks %}
-                            <span style="left: {{ i / ticks * 100 }}%;">{{ (step * i)|round(1) }}%</span>
+                            <span style="left: {{ i / ticks * 100 }}%;">{{ isRevenue ? macros.money(step * i, currency, step >= 1) : (step * i)|round(1) ~ '%' }}</span>
                         {% endfor %}
                     </div>
                     <span></span>
                 </div>
                 <p class="abtc-compare-note">
-                    Conversion rate on {{ goalName }}: the share of each version's visitors who converted. Lines show the 95% range.
+                    {% if isRevenue %}
+                        Revenue per visitor: what each version's visitors spent on average, counting those who bought nothing{% if rev.cap %}, with each visitor's spend counted up to {{ macros.money(rev.cap, currency, true) }}{% endif %}. Lines show the 95% range.
+                    {% else %}
+                        Conversion rate on {{ goalName }}: the share of each version's visitors who converted. Lines show the 95% range.
+                    {% endif %}
                 </p>
             </div>
             {# Outside the table above: a table may only hold rows #}
@@ -787,6 +826,28 @@
         </div>
     {% endif %}
 
+    {# Commerce goals (1.9.0): Commerce gone, or the store taking orders that never reach the test #}
+    {% set commerceGoals = test.getGoals()|filter(g => g.goalType in ['purchase', 'addToCart']) %}
+    {% if not isReport and commerceGoals|length %}
+        {% if not craft.abtestcraft.isCommerceInstalled() %}
+            <div class="abtc-note" role="status">
+                <span class="status orange" aria-hidden="true"></span>
+                <div>Craft Commerce isn't installed, so purchases aren't being counted. The results recorded so far are kept.</div>
+            </div>
+        {% elseif rev and test.isRunning and stats.daysRunning >= 1 and versions|filter(v => rev.versions[v].orders > 0)|length == 0 %}
+            {% set storeOrders = craft.abtestcraft.countStoreOrdersSince(test.siteId, test.startedAt) %}
+            {% if storeOrders >= 5 %}
+                <div class="abtc-note is-alert" role="alert">
+                    <span class="status red" aria-hidden="true"></span>
+                    <div>
+                        <p style="margin: 0 0 6px;"><strong>The store has completed {{ storeOrders|number }} orders since the test started, but none came from visitors in the test.</strong></p>
+                        <p style="margin: 0;">Orders are linked to visitors by the test's cookie. If checkout runs on another domain or a headless front end, the cookie isn't there; a plugin or module that completes orders without Commerce's events also stops them being counted. The diagnostics under “Something not working as expected?” show how many carts and orders have been linked to tests.</p>
+                    </div>
+                </div>
+            {% endif %}
+        {% endif %}
+    {% endif %}
+
     {# A version that never reaches a goal the others do: usually it doesn't have the form, link or event #}
     {% if not isReport and (stats.missingGoals ?? [])|length %}
         {% set goalHints = {
@@ -796,6 +857,8 @@
             download: 'Check it links to the tracked file types.',
             page: 'Check visitors can reach the goal page from it.',
             custom: 'Check its template still sends the custom event.',
+            purchase: 'Check visitors can buy from it: that it links to the products, or keeps the add-to-cart form.',
+            addToCart: 'Check it links to the products, or keeps the add-to-cart form.',
         } %}
         <div class="abtc-note is-alert" role="alert">
             <span class="status red" aria-hidden="true"></span>
@@ -838,15 +901,15 @@
             <section class="abtc-panel">
                 <div class="abtc-panel-body">
                     <div class="abtc-chart-head">
-                        <h3>Conversion rate over time</h3>
+                        <h3>{{ isRevenue ? 'Revenue per visitor over time' : 'Conversion rate over time' }}</h3>
                         {% set lineColors = { control: 'var(--abtc-control)', variant: 'var(--abtc-variant)', variant2: '#0d9488', variant3: '#d97706' } %}
                         <div class="abtc-legend" aria-hidden="true">
                             {% for version in versions %}<span style="--abtc-key: {{ lineColors[version] }};">{{ labels[version] }}</span>{% endfor %}
                         </div>
                     </div>
-                    <div class="light" style="font-size: 12px;">Cumulative, on {{ goalName }}</div>
+                    <div class="light" style="font-size: 12px;">{{ isRevenue ? 'Cumulative, with each visitor\'s spend capped as above' : 'Cumulative, on ' ~ goalName }}</div>
                     <div class="abtc-chart">
-                        <canvas id="conversionRateChart" role="img" aria-label="Cumulative conversion rate per day for {{ versions|map(v => labels[v][:1]|lower ~ labels[v][1:])|join(', ') }}"></canvas>
+                        <canvas id="conversionRateChart" role="img" aria-label="Cumulative {{ isRevenue ? 'revenue per visitor' : 'conversion rate' }} per day for {{ versions|map(v => labels[v][:1]|lower ~ labels[v][1:])|join(', ') }}"></canvas>
                     </div>
                 </div>
             </section>
@@ -866,6 +929,83 @@
                 </div>
             </section>
         </div>
+    {% endif %}
+
+    {# Revenue (1.9.0): for tests with a Purchases goal, whatever the test is judged on #}
+    {% if rev and stats.totalVisitors > 0 %}
+        {% set anyOrders = versions|filter(v => rev.versions[v].orders > 0)|length > 0 %}
+        <section class="abtc-panel abtc-revenue" aria-labelledby="abtc-revenue-title">
+            <div class="abtc-panel-body">
+                <h3 id="abtc-revenue-title">Revenue</h3>
+                <div class="light" style="font-size: 13px;">
+                    {% if isRevenue %}The result above is judged on revenue per visitor.{% else %}The result above is judged on the purchase rate; revenue is shown to explain it.{% endif %}
+                    {% if currency %}Amounts in {{ currency }}.{% endif %}
+                </div>
+                <div class="abtc-table-scroll">
+                    <table class="abtc-goals">
+                        <thead>
+                            <tr>
+                                <th scope="col">Version</th>
+                                <th scope="col">Visitors</th>
+                                <th scope="col">Buyers</th>
+                                <th scope="col">Orders</th>
+                                <th scope="col">Purchase rate</th>
+                                <th scope="col">Average order</th>
+                                <th scope="col">Revenue</th>
+                                <th scope="col">Revenue per visitor</th>
+                                <th scope="col">Change</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for version in versions %}
+                                {% set row = rev.versions[version] %}
+                                {% set comparison = rev.comparisons[version] ?? null %}
+                                {% set decided = isRevenue and (stats.comparisons[version].significant ?? false) %}
+                                <tr>
+                                    <th scope="row" style="text-align: left; font-weight: 600; color: var(--abtc-ink);">{{ labels[version] }}</th>
+                                    <td>{{ row.visitors|number }}</td>
+                                    <td>{{ row.buyers|number }}</td>
+                                    <td>{{ row.orders|number }}</td>
+                                    <td>{{ row.purchaseRate }}%</td>
+                                    <td>{{ row.averageOrder is not null ? macros.money(row.averageOrder, currency) : '—' }}</td>
+                                    <td>{{ macros.money(row.revenue, currency) }}</td>
+                                    <td><strong>{{ macros.money(row.revenuePerVisitor, currency) }}</strong></td>
+                                    <td>
+                                        {% if version == 'control' or comparison.lift is null %}
+                                            <span class="light">—</span>
+                                        {% else %}
+                                            <span class="{{ decided ? (comparison.lift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}">{{ comparison.lift > 0 ? '+' }}{{ comparison.lift|round }}%</span>
+                                            {% if comparison.liftRange %}<br><span class="light" style="white-space: nowrap;">{{ comparison.liftRange.lower > 0 ? '+' }}{{ comparison.liftRange.lower|round }}% to {{ comparison.liftRange.upper > 0 ? '+' }}{{ comparison.liftRange.upper|round }}%</span>{% endif %}
+                                            {% if isRevenue and stats.verdictReady %}<br><span class="light">{{ decided ? (comparison.lift > 0 ? 'Better than the original' : 'Worse than the original') : 'No clear difference' }}</span>{% endif %}
+                                        {% endif %}
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <ul class="abtc-revenue-notes">
+                    {% if not anyOrders %}
+                        <li>No orders from visitors in the test yet. Orders count when they're completed, from any page of the site.</li>
+                    {% endif %}
+                    {% if rev.cap %}
+                        <li>Revenue per visitor counts each visitor's spend up to {{ macros.money(rev.cap, currency, true) }} (the top 1% of buyers are capped), so one very large order can't decide the test. The revenue column is uncapped.</li>
+                    {% endif %}
+                    <li>
+                        {{ rev.revenueCounts == 'total' ? 'Revenue is the order total, with tax and shipping.' : 'Revenue is products after discounts, without tax or shipping.' }}
+                        Refunds are taken off, and the change ranges are 95% ranges.
+                        Average order is shown to explain the result, but isn't judged on its own: a variant changes who buys, so it can rise just by losing the small orders.
+                    </li>
+                    {% if isRevenue and not rev.buyersReached %}
+                        <li>A verdict needs at least {{ rev.minBuyers }} buyers in each version.</li>
+                    {% endif %}
+                </ul>
+            </div>
+        </section>
+        <style>
+            .abtc-revenue-notes { margin: 12px 0 0; padding-left: 18px; list-style: disc; font-size: 12px; line-height: 1.5; color: var(--abtc-muted); }
+            .abtc-revenue-notes li + li { margin-top: 4px; }
+        </style>
     {% endif %}
 
     {# Per-goal results #}
@@ -947,7 +1087,7 @@
                     {% endif %}
                 </div>
                 <div class="light" style="font-size: 13px;">
-                    Conversion rate on {{ goalName }} for each group of visitors, by the group they were in when they first saw the page.
+                    {{ isRevenue ? 'Revenue per visitor' : 'Conversion rate on ' ~ goalName }} for each group of visitors, by the group they were in when they first saw the page.
                     Groups are for spotting where a change works best: decide on the whole test's result, or run a new test aimed at the group.
                     {% if stats.breakdownSince %}Groups are counted from {{ stats.breakdownSince|date('M j, Y') }}, when this site upgraded, so they cover fewer visitors than the whole test.{% endif %}
                 </div>
@@ -974,7 +1114,14 @@
                                         <td{% if row.value == '' and not isTotal %} class="light"{% endif %}>{{ row.label }}</td>
                                         <td>{{ versions|map(v => row.visitors[v]|number)|join(' / ') }}</td>
                                         {% for version in versions %}
-                                            <td>{{ row.rates[version] }}%</td>
+                                            {# No visitors in this group: nothing to show, not a 0% result #}
+                                            {% if (row.visitors[version] ?? 0) == 0 %}
+                                                <td class="light">&mdash;</td>
+                                            {% elseif isRevenue and row.revenuePerVisitor is defined %}
+                                                <td>{{ macros.money(row.revenuePerVisitor[version], currency) }} <span class="light">({{ row.buyers[version]|number }} buyer{{ row.buyers[version] != 1 ? 's' }})</span></td>
+                                            {% else %}
+                                                <td>{{ row.rates[version] }}%</td>
+                                            {% endif %}
                                         {% endfor %}
                                         {% if isMulti %}
                                             <td>
@@ -989,8 +1136,10 @@
                                             </td>
                                         {% endif %}
                                         <td class="abtc-verdict-cell" data-verdict="{{ row.verdict }}">
-                                            {% if row.verdict == 'tooFew' %}
-                                                <span title="Needs {{ row.sampleNeeded|number }} visitors per version in this group">{{ verdicts.tooFew }}</span>
+                                            {% if row.verdict == 'tooFew' and (row.tooFewBuyers ?? false) %}
+                                                <span title="Needs {{ row.minBuyers }} buyers per version in this group">Too few buyers to tell</span>
+                                            {% elseif row.verdict == 'tooFew' %}
+                                                <span title="Needs {{ row.sampleNeeded|number }} visitors per version in this group{{ isRevenue ? ', and ' ~ (row.minBuyers ?? 50) ~ ' buyers' }}">{{ verdicts.tooFew }}</span>
                                             {% elseif isMulti and row.verdict in ['better', 'worse'] %}
                                                 {{ row.verdictLabel }} likely {{ row.verdict }}
                                             {% else %}

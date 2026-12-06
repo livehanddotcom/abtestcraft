@@ -109,10 +109,41 @@ class Settings extends Model
      */
     public string $conversionCountingMode = 'per_goal_type';
 
+    /**
+     * @var string What a Commerce order's revenue counts: products after
+     * discounts, without tax and shipping ('net'), or the order total ('total')
+     */
+    public string $revenueCounts = self::REVENUE_NET;
+
+    public const REVENUE_NET = 'net';
+    public const REVENUE_TOTAL = 'total';
+
+    /**
+     * @var string[] UIDs of Commerce order statuses whose orders don't count
+     * (for example Cancelled, or Awaiting payment), across all stores
+     */
+    public array $excludedOrderStatuses = [];
+
     // Conversion counting mode constants
     public const COUNTING_FIRST_ONLY = 'first_only';
     public const COUNTING_PER_GOAL_TYPE = 'per_goal_type';
     public const COUNTING_UNLIMITED = 'unlimited';
+
+    /**
+     * The settings form posts an empty string when no order status is
+     * ticked, which the array property can't take
+     */
+    public function setAttributes($values, $safeOnly = true): void
+    {
+        if (is_array($values) && array_key_exists('excludedOrderStatuses', $values)) {
+            $statuses = $values['excludedOrderStatuses'];
+            $values['excludedOrderStatuses'] = is_array($statuses)
+                ? array_values(array_filter($statuses, fn($uid) => is_string($uid) && $uid !== ''))
+                : [];
+        }
+
+        parent::setAttributes($values, $safeOnly);
+    }
 
     public function defineRules(): array
     {
@@ -159,6 +190,8 @@ class Settings extends Model
             ],
             [['notificationEmails'], 'string'],
             [['notificationEmails'], 'validateEmailList'],
+            [['revenueCounts'], 'in', 'range' => [self::REVENUE_NET, self::REVENUE_TOTAL]],
+            [['excludedOrderStatuses'], 'each', 'rule' => ['match', 'pattern' => '/^[0-9a-f\-]{36}$/i']],
             [
                 ['conversionCountingMode'],
                 'in',

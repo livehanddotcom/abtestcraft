@@ -94,6 +94,12 @@ class ConsentService extends Component
             return;
         }
 
+        // Their carts are no longer linked to them either
+        $visitorId = $_COOKIE[AssignmentService::VISITOR_ID_COOKIE] ?? null;
+        if (is_string($visitorId) && $visitorId !== '') {
+            ABTestCraft::getInstance()->commerce->forgetVisitor($visitorId);
+        }
+
         $secure = Craft::$app->getRequest()->getIsSecureConnection();
         foreach (array_keys($_COOKIE) as $name) {
             if (!is_string($name) || !str_starts_with($name, '_abtestcraft_') || $name === self::CONSENT_COOKIE) {

@@ -240,7 +240,7 @@ class PageCacheIntegrationTest extends Unit
         $test->handle = 'pageCache' . StringHelper::randomString(8);
         $test->controlEntryId = (int) $page->id;
         $test->variantType = Test::VARIANT_TYPE_ENTRY;
-        $test->variantEntryId = (int) $variant->id;
+        $test->getFirstVariant()->entryId = (int) $variant->id;
         $test->goalType = Goal::TYPE_PHONE;
         if (!ABTestCraft::getInstance()->tests->saveTest($test)) {
             $this->fail('Couldn\'t save the test: ' . json_encode($test->getErrors()));

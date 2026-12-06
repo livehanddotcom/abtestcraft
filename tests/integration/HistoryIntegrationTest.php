@@ -19,6 +19,7 @@ use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * Time paused not counting as running, and each test's history (events,
@@ -146,7 +147,7 @@ class HistoryIntegrationTest extends Unit
         GoalRecord::updateAll(['sortOrder' => 5], ['testId' => $test->id, 'goalType' => Goal::TYPE_FORM]);
         $this->assertNull($activity->recordSettingsChanges($test, $before), 'Goal order is not a change');
 
-        $test->trafficSplit = 70;
+        $test->getFirstVariant()->trafficShare = 70;
         $test->name .= ' (bigger button)';
         $test->guardrail = ['enabled' => true];
         $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
@@ -207,7 +208,7 @@ class HistoryIntegrationTest extends Unit
     public function testEditsAreNotRecordedForTestsThatArentRunningOrPaused(): void
     {
         $draft = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null]);
-        $entry = Entry::find()->id($draft->variantEntryId)->siteId($draft->siteId)->status(null)->one();
+        $entry = Entry::find()->id($draft->getFirstVariant()->entryId)->siteId($draft->siteId)->status(null)->one();
         $this->assertNotNull($entry);
 
         $this->fireSaved($entry);
@@ -302,8 +303,6 @@ class HistoryIntegrationTest extends Unit
         $record->handle = 'history' . StringHelper::randomString(8);
         $record->status = $attributes['status'];
         $record->controlEntryId = (int) $entries[0]->id;
-        $record->variantEntryId = (int) $entries[1]->id;
-        $record->trafficSplit = 50;
         $goals = $attributes['goals'] ?? [Goal::TYPE_FORM];
         $record->goalType = $goals[0];
         $record->whenWinnerFound = Test::WINNER_NOTIFY;
@@ -312,6 +311,7 @@ class HistoryIntegrationTest extends Unit
             $record->$field = $value !== null ? Db::prepareDateForDb(new DateTime($value)) : null;
         }
         $record->save(false);
+        TestVariants::add($record->id, (int) $entries[1]->id);
         $this->testIds[] = (int) $record->id;
 
         foreach ($goals as $i => $goalType) {

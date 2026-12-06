@@ -17,6 +17,7 @@ use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * The `./craft abtestcraft/tests/...` commands, run as real console commands
@@ -90,6 +91,39 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertSame(['Metric', 'Original', 'Variant'], $rows[0]);
         $this->assertSame(['Visitors', '200', '180'], $rows[1]);
         $this->assertSame(['Converted visitors', '20', '27'], $rows[2]);
+    }
+
+    public function testStatsAndExportWithRevenue(): void
+    {
+        $test = $this->createTest(['purchases' => true]);
+        $this->addStats($test, 'control', 200, 4);
+        $this->addStats($test, 'variant', 180, 6);
+        $now = Db::prepareDateForDb(new DateTime());
+        $spend = ['control' => [30.0, 70.0, 50.0, 50.0], 'variant' => [70.0, 30.0, 50.0, 50.0, 60.0, 40.0]];
+        foreach ($spend as $variant => $amounts) {
+            foreach ($amounts as $amount) {
+                Db::insert('{{%abtestcraft_orders}}', [
+                    'testId' => $test->id, 'visitorId' => StringHelper::UUID(), 'variant' => $variant,
+                    'currency' => 'USD', 'dateOrdered' => $now, 'amountNet' => $amount, 'amountTotal' => $amount,
+                    'countsAsPurchase' => true, 'dateCreated' => $now, 'dateUpdated' => $now,
+                    'uid' => StringHelper::UUID(),
+                ]);
+            }
+        }
+
+        [$code, $output] = $this->craft('abtestcraft/tests/stats', $test->handle);
+        $this->assertSame(0, $code, $output);
+        $this->assertStringContainsString('Buyers: 6 (3.33%), orders: 6', $output);
+        $this->assertStringContainsString('Revenue per visitor: $1.67', $output);
+        $this->assertStringContainsString('Judged on: revenue per visitor', $output);
+
+        [$code, $output] = $this->craft('abtestcraft/tests/export', (string) $test->id);
+        $this->assertSame(0, $code, $output);
+        $rows = array_column(array_map('str_getcsv', array_filter(explode("\n", trim($output)))), null, 0);
+        $this->assertSame(['Buyers', '4', '6'], $rows['Buyers']);
+        $this->assertSame(['Revenue (USD)', '200', '300'], $rows['Revenue (USD)']);
+        $this->assertSame(['Revenue per visitor (USD, capped)', '1', '1.67'], $rows['Revenue per visitor (USD, capped)']);
+        $this->assertSame(['Judged on', 'Revenue per visitor'], $rows['Judged on']);
     }
 
     public function testRecalculateStats(): void
@@ -183,9 +217,8 @@ class ConsoleCommandsIntegrationTest extends Unit
         $record->handle = 'console' . StringHelper::randomString(8);
         $record->status = $attributes['status'] ?? Test::STATUS_RUNNING;
         $record->controlEntryId = $controlId;
-        $record->variantEntryId = $variantId;
-        $record->trafficSplit = 50;
         $record->goalType = Goal::TYPE_FORM;
+        $record->primaryGoalType = !empty($attributes['purchases']) ? Goal::TYPE_PURCHASE : null;
         $record->whenWinnerFound = Test::WINNER_NOTIFY;
         $dates = ['startedAt' => '-10 days', 'endedAt' => null, 'scheduledStartAt' => null, 'scheduledEndAt' => null];
         foreach ($dates as $field => $default) {
@@ -193,13 +226,14 @@ class ConsoleCommandsIntegrationTest extends Unit
             $record->$field = $value !== null ? Db::prepareDateForDb(new DateTime($value)) : null;
         }
         $record->save(false);
+        TestVariants::add($record->id, $variantId);
         $this->testIds[] = (int) $record->id;
 
         $goal = new GoalRecord();
         $goal->testId = $record->id;
-        $goal->goalType = Goal::TYPE_FORM;
+        $goal->goalType = !empty($attributes['purchases']) ? Goal::TYPE_PURCHASE : Goal::TYPE_FORM;
         $goal->isEnabled = true;
-        $goal->config = ['mode' => 'smart'];
+        $goal->config = !empty($attributes['purchases']) ? [] : ['mode' => 'smart'];
         $goal->sortOrder = 0;
         $goal->save(false);
 
@@ -211,7 +245,7 @@ class ConsoleCommandsIntegrationTest extends Unit
 
     private function addStats(Test $test, string $variant, int $visitors, int $converted): void
     {
-        foreach ([null, Goal::TYPE_FORM] as $goalType) {
+        foreach ([null, Goal::TYPE_FORM, Goal::TYPE_PURCHASE] as $goalType) {
             $record = new DailyStatsRecord();
             $record->testId = $test->id;
             $record->date = (new DateTime('-1 day'))->format('Y-m-d');

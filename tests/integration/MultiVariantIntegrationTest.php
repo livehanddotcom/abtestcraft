@@ -21,6 +21,7 @@ use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\StatsService;
 use livehand\abtestcraft\services\VariantDraftsService;
+use livehand\abtestcraft\services\VariantsService;
 
 /**
  * Several variants in one test (1.8.0): drafts per variant, the traffic
@@ -58,7 +59,7 @@ class MultiVariantIntegrationTest extends Unit
             foreach (Entry::find()->draftOf($id)->site('*')->status(null)->unique()->all() as $draft) {
                 Craft::$app->getElements()->deleteElement($draft, true);
             }
-            $page = Entry::find()->id($id)->site('*')->status(null)->one();
+            $page = Entry::find()->id($id)->site('*')->status(null)->trashed(null)->one();
             if ($page) {
                 Craft::$app->getElements()->deleteElement($page, true);
             }
@@ -81,7 +82,6 @@ class MultiVariantIntegrationTest extends Unit
         $this->assertSame(['control' => 'Original', 'variant' => 'Variant A', 'variant2' => 'Variant B', 'variant3' => 'Variant C'], $test->getVersionLabels());
         $draftIds = array_map(fn(Variant $variant) => $variant->draftId, $variants);
         $this->assertCount(3, array_unique(array_filter($draftIds)), 'Three different drafts');
-        $this->assertSame($draftIds[0], $test->variantDraftId, 'The first is also in the tests table');
 
         $names = array_map(
             fn(int $draftId) => VariantDraftsService::draftBehavior(Entry::find()->draftId($draftId)->status(null)->one())->draftName,
@@ -160,7 +160,7 @@ class MultiVariantIntegrationTest extends Unit
         $this->assertFalse($test->validate());
         $this->assertSame(['Choose an entry for Variant B.'], $test->getErrors('variantEntries_variant2'));
         $this->assertSame(['Each variant needs a different entry, other than the original.'], $test->getErrors('variantEntries_variant3'));
-        $this->assertSame([], $test->getErrors('variantEntryId'), 'Variant A is fine');
+        $this->assertSame([], $test->getErrors('variantEntries_variant'), 'Variant A is fine');
 
         // The original page itself, and (in a structure) a child page of it
         $isStructure = $page->getSection()?->type === \craft\models\Section::TYPE_STRUCTURE;
@@ -174,7 +174,7 @@ class MultiVariantIntegrationTest extends Unit
         // Shares over 100%
         $test = $this->newEntryTest($page, [$variantA, $this->makePage(), $this->makePage()], [10, 40, 30, 40]);
         $this->assertFalse($test->validate());
-        $this->assertContains('The versions\' shares of the traffic add up to more than 100%.', $test->getErrors('trafficSplit'));
+        $this->assertContains('The versions\' shares of the traffic add up to more than 100%.', $test->getErrors('trafficShares'));
 
         $test = $this->newEntryTest($page, [$variantA, $this->makePage(), $this->makePage()]);
         $this->assertTrue($test->validate(), json_encode($test->getErrors()));
@@ -197,7 +197,30 @@ class MultiVariantIntegrationTest extends Unit
         $this->assertSame("Variant B's entry is missing. Choose one on the test's settings page.", ABTestCraft::getInstance()->tests->startTest($test));
         // It can still be saved (to choose another entry) while it isn't a draft
         $test->status = Test::STATUS_PAUSED;
-        $this->assertTrue($test->validate(['trafficSplit', 'variantEntryId']), json_encode($test->getErrors()));
+        $this->assertTrue($test->validate(['trafficShares']), json_encode($test->getErrors()));
+    }
+
+    public function testARunningTestWhoseVariantPageIsTrashedCanStillBePausedAndEnded(): void
+    {
+        foreach ([1, 2] as $count) {
+            $page = $this->makePage();
+            $variants = array_map(fn() => $this->makePage(), range(1, $count));
+            $test = $this->newEntryTest($page, $variants);
+            $test->status = Test::STATUS_RUNNING;
+            $test->startedAt = new \DateTime('-2 days');
+            $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+            $this->testIds[] = (int) $test->id;
+
+            // Moved to the trash (it keeps its ID, so the variant still points at it)
+            Craft::$app->getElements()->deleteElement(end($variants));
+            ABTestCraft::getInstance()->variants->forget();
+
+            $tests = ABTestCraft::getInstance()->tests;
+            $test = $tests->getTestById((int) $test->id);
+            $this->assertTrue($tests->pauseTest($test), "{$count} variant(s): " . json_encode($test->getErrors()));
+            $test = $tests->getTestById((int) $test->id);
+            $this->assertTrue($tests->completeTest($test), "{$count} variant(s): " . json_encode($test->getErrors()));
+        }
     }
 
     // ========================================
@@ -549,9 +572,9 @@ class MultiVariantIntegrationTest extends Unit
             'handle' => 'entryVariants' . StringHelper::randomString(8),
             'controlEntryId' => (int) $page->id,
             'variantType' => Test::VARIANT_TYPE_ENTRY,
-            'variantEntryId' => (int) $variantPage->id,
             'goalType' => Goal::TYPE_PHONE,
         ]);
+        $test->getFirstVariant()->entryId = (int) $variantPage->id;
         $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
         $this->testIds[] = (int) $test->id;
 
@@ -559,9 +582,54 @@ class MultiVariantIntegrationTest extends Unit
 
         $record = TestRecord::findOne($test->id);
         $this->assertNotNull($record, 'The test and its results are still there');
-        $this->assertNull($record->variantEntryId);
+        $stored = (new Query())->select(['entryId'])->from(VariantsService::TABLE)->where(['testId' => $test->id]);
+        $this->assertNull($stored->scalar(), 'The variant has no entry now');
         ABTestCraft::getInstance()->variants->forget();
         $this->assertNull(ABTestCraft::getInstance()->tests->getTestById((int) $test->id)->getVariantEntry());
+    }
+
+    /**
+     * 1.9.0 dropped the tests table's variantEntryId / variantDraftId / trafficSplit columns. Templates
+     * reading them through the model still get the first variant's (with a deprecation warning), and
+     * nothing can set them.
+     */
+    public function testTheOldVariantPropertiesStillReadTheFirstVariant(): void
+    {
+        foreach (['variantEntryId', 'variantDraftId', 'trafficSplit'] as $column) {
+            $this->assertFalse(Craft::$app->getDb()->columnExists('{{%abtestcraft_tests}}', $column), "{$column} is gone");
+        }
+
+        $page = $this->makePage();
+        $variantA = $this->makePage();
+        $test = $this->newEntryTest($page, [$variantA, $this->makePage()], [50, 30, 20]);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+        ABTestCraft::getInstance()->variants->forget();
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+
+        $deprecator = Craft::$app->getDeprecator();
+        $keys = ['abtestcraft.Test.variantEntryId', 'abtestcraft.Test.variantDraftId', 'abtestcraft.Test.trafficSplit'];
+        try {
+            $this->assertSame((int) $variantA->id, $test->variantEntryId);
+            $this->assertNull($test->variantDraftId, 'Not a draft test');
+            $this->assertSame(30, $test->trafficSplit);
+            $html = Craft::$app->getView()->renderString('{{ test.variantEntryId }}/{{ test.trafficSplit }}', ['test' => $test]);
+            $this->assertSame($variantA->id . '/30', $html);
+
+            $logged = array_map(fn($log) => $log->key, $deprecator->getRequestLogs());
+            foreach ($keys as $key) {
+                $this->assertContains($key, $logged);
+            }
+
+            try {
+                $test->variantEntryId = 1;
+                $this->fail('variantEntryId can be set');
+            } catch (\yii\base\InvalidCallException) {
+                $this->assertSame((int) $variantA->id, $test->getFirstVariant()->entryId);
+            }
+        } finally {
+            Db::delete(\craft\db\Table::DEPRECATIONERRORS, ['key' => $keys]);
+        }
     }
 
     public function testDeletingATestForGoodReleasesEveryDraft(): void
@@ -686,7 +754,6 @@ class MultiVariantIntegrationTest extends Unit
             'handle' => 'entryVariants' . StringHelper::randomString(8),
             'controlEntryId' => (int) $page->id,
             'variantType' => Test::VARIANT_TYPE_ENTRY,
-            'variantEntryId' => $entries[0]?->id,
             'goalType' => Goal::TYPE_PHONE,
         ]);
         $variants = [];

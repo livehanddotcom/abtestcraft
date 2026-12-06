@@ -17,6 +17,7 @@ use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\ConsentService;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * 1.3.0: the safety guardrail, "When a winner is found", the winner email,
@@ -439,7 +440,7 @@ class AgencyWorkflowIntegrationTest extends Unit
             'testId' => $test->id,
             'controlEntryId' => $test->controlEntryId,
             'descendantEntryId' => $childId,
-            'variantAncestorId' => $test->variantEntryId,
+            'variantAncestorId' => $test->getFirstVariant()->entryId,
             'depth' => 1,
             'siteId' => $test->siteId,
             'dateCreated' => Db::prepareDateForDb(new DateTime()),
@@ -452,7 +453,7 @@ class AgencyWorkflowIntegrationTest extends Unit
             $this->assertNull($cascade->getCascadeInfo($childId, $test->siteId), 'Not a running test');
             $info = $cascade->getCascadeInfo($childId, $test->siteId, true);
             $this->assertSame($test->id, $info['testId'] ?? null);
-            $this->assertSame($test->variantEntryId, $info['variantAncestorId'] ?? null);
+            $this->assertSame($test->getFirstVariant()->entryId, $info['variantAncestorId'] ?? null);
 
             ABTestCraft::getInstance()->tests->setServeWinner($test, false);
             $this->assertNull($cascade->getCascadeInfo($childId, $test->siteId, true), 'Stopped showing it');
@@ -541,8 +542,6 @@ class AgencyWorkflowIntegrationTest extends Unit
         $record->handle = 'agency' . StringHelper::randomString(8);
         $record->status = $attributes['status'] ?? Test::STATUS_RUNNING;
         $record->controlEntryId = $attributes['controlEntryId'] ?? $controlId;
-        $record->variantEntryId = $variantId;
-        $record->trafficSplit = 50;
         $record->goalType = Goal::TYPE_FORM;
         $record->whenWinnerFound = $attributes['whenWinnerFound'] ?? Test::WINNER_NOTIFY;
         $record->winnerVariant = $attributes['winnerVariant'] ?? null;
@@ -553,6 +552,7 @@ class AgencyWorkflowIntegrationTest extends Unit
             $record->$field = $value !== null ? Db::prepareDateForDb(new DateTime($value)) : null;
         }
         $record->save(false);
+        TestVariants::add($record->id, $variantId);
         $this->testIds[] = (int) $record->id;
 
         if ($attributes['goals'] ?? true) {

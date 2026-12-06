@@ -29,6 +29,20 @@ class Goal extends Model
     public const TYPE_DOWNLOAD = 'download';
     public const TYPE_PAGE = 'page';
     public const TYPE_CUSTOM = 'custom';
+    /** A completed Craft Commerce order (counted on the server, with its value) */
+    public const TYPE_PURCHASE = 'purchase';
+    /** An item added to a Craft Commerce cart (counted on the server) */
+    public const TYPE_ADD_TO_CART = 'addToCart';
+
+    /**
+     * Goals counted only on the server, from Commerce's own events: the
+     * tracking script never reports them, and the tracking endpoint refuses them
+     */
+    public const SERVER_SIDE_TYPES = [self::TYPE_PURCHASE, self::TYPE_ADD_TO_CART];
+
+    /** What a Purchases goal judges the test on */
+    public const JUDGE_REVENUE = 'revenue';
+    public const JUDGE_RATE = 'rate';
 
     // Form success detection methods
     public const SUCCESS_REDIRECT = 'redirect';
@@ -55,6 +69,8 @@ class Goal extends Model
                 self::TYPE_DOWNLOAD,
                 self::TYPE_PAGE,
                 self::TYPE_CUSTOM,
+                self::TYPE_PURCHASE,
+                self::TYPE_ADD_TO_CART,
             ]],
             [['isEnabled'], 'boolean'],
         ];
@@ -96,7 +112,34 @@ class Goal extends Model
                 'description' => 'Track custom JavaScript events',
                 'hasConfig' => true,
             ],
+            self::TYPE_PURCHASE => [
+                'label' => 'Purchases',
+                'description' => 'Completed Craft Commerce orders, with their value',
+                'hasConfig' => true,
+            ],
+            self::TYPE_ADD_TO_CART => [
+                'label' => 'Added to Cart',
+                'description' => 'Items added to a Craft Commerce cart',
+                'hasConfig' => false,
+            ],
         ];
+    }
+
+    /**
+     * Whether this goal is counted only on the server (Commerce goals)
+     */
+    public function isServerSide(): bool
+    {
+        return in_array($this->goalType, self::SERVER_SIDE_TYPES, true);
+    }
+
+    /**
+     * What a Purchases goal judges the test on: revenue per visitor (the
+     * default) or purchase rate
+     */
+    public function getJudgeOn(): string
+    {
+        return ($this->config['judgeOn'] ?? null) === self::JUDGE_RATE ? self::JUDGE_RATE : self::JUDGE_REVENUE;
     }
 
     /**

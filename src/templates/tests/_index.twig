@@ -1,4 +1,5 @@
 {% extends "_layouts/cp" %}
+{% import 'abtestcraft/tests/_results/_macros' as macros %}
 
 {% set title = "A/B Tests" %}
 {% set selectedSubnavItem = "tests" %}
@@ -238,7 +239,12 @@
                         {% set isMulti = (stats.versions ?? [])|length > 2 %}
                         {% for version in ['control', shownVariant] %}
                             <td>
-                                {% if hasData %}
+                                {% set revenueRow = (stats.judgedOn ?? 'rate') == 'revenue' ? (stats.revenue.versions[version] ?? null) : null %}
+                                {% if hasData and revenueRow %}
+                                    {# Judged on revenue (1.9.0): revenue per visitor, and buyers #}
+                                    <span class="abtc-rate">{% if isMulti and version != 'control' %}{{ stats.versionLabels[version]|replace({'Variant ': ''}) }}: {% endif %}{{ macros.money(revenueRow.revenuePerVisitor, stats.revenue.currency) }}/visitor</span>
+                                    <div class="abtc-sub">{{ revenueRow.buyers|number }} buyer{{ revenueRow.buyers != 1 ? 's' }} of {{ stats.visitors[version]|number }}{% if isMulti and version != 'control' %} · {{ test.winnerVariant == version ? 'winner' : (stats.winner == version ? 'winning' : 'best of ' ~ (stats.versions|length - 1) ~ ' so far') }}{% endif %}</div>
+                                {% elseif hasData %}
                                     <span class="abtc-rate">{% if isMulti and version != 'control' %}{{ stats.versionLabels[version]|replace({'Variant ': ''}) }}: {% endif %}{{ stats.conversionRates[version] }}%</span>
                                     <div class="abtc-sub">{{ stats.convertedVisitors[version]|number }} of {{ stats.visitors[version]|number }}{% if isMulti and version != 'control' %} · {{ test.winnerVariant == version ? 'winner' : (stats.winner == version ? 'winning' : 'best of ' ~ (stats.versions|length - 1) ~ ' so far') }}{% endif %}</div>
                                 {% else %}

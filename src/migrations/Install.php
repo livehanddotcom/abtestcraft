@@ -45,20 +45,21 @@ class Install extends Migration
      */
     protected function releaseVariantDrafts(): void
     {
-        if (!$this->db->columnExists('{{%abtestcraft_tests}}', 'variantDraftId')) {
+        if (!$this->db->tableExists('{{%abtestcraft_variants}}')) {
             return;
         }
 
         $rows = (new \craft\db\Query())
-            ->select(['name', 'variantDraftId'])
-            ->from('{{%abtestcraft_tests}}')
-            ->where(['not', ['variantDraftId' => null]])
+            ->select(['t.name', 'v.draftId'])
+            ->from(['v' => '{{%abtestcraft_variants}}'])
+            ->innerJoin(['t' => '{{%abtestcraft_tests}}'], '[[t.id]] = [[v.testId]]')
+            ->where(['not', ['v.draftId' => null]])
             ->all($this->db);
         foreach ($rows as $row) {
             $this->update('{{%drafts}}', [
                 'name' => mb_substr('Variant from A/B test “' . $row['name'] . '” (ended)', 0, 255),
                 'notes' => null,
-            ], ['id' => (int) $row['variantDraftId']], [], false);
+            ], ['id' => (int) $row['draftId']], [], false);
         }
     }
 
@@ -77,10 +78,8 @@ class Install extends Migration
             'controlEntryId' => $this->integer()->notNull(),
             // From m261203_000001: the variant is another entry ("entry") or a draft of the original ("draft")
             'variantType' => $this->string(20)->notNull()->defaultValue('entry'),
-            'variantEntryId' => $this->integer()->null(),
-            // From m261203_000001: the variant draft (null once it's published or deleted)
-            'variantDraftId' => $this->integer()->null(),
-            'trafficSplit' => $this->integer()->notNull()->defaultValue(50), // 0-100 percentage to variant
+            // The variants, their pages and shares are in abtestcraft_variants (the old variantEntryId,
+            // variantDraftId and trafficSplit columns went in m261205_000003)
             'goalType' => $this->string(50)->notNull(), // phone, form, page, email, download
             'goalValue' => $this->string(500)->null(), // URL for page visit goal, or file extension patterns
             // From m261126_000001: the goal results are judged on (null = any goal)
@@ -144,8 +143,7 @@ class Install extends Migration
             'uid' => $this->uid(),
         ]);
 
-        // Variants (from m261205_000001): one row per variant; the first is also in the tests table's
-        // variantEntryId / variantDraftId / trafficSplit columns
+        // Variants (from m261205_000001): one row per variant, with its entry or draft and its share
         $this->createTable('{{%abtestcraft_variants}}', [
             'id' => $this->primaryKey(),
             'testId' => $this->integer()->notNull(),
@@ -245,6 +243,42 @@ class Install extends Migration
             'uid' => $this->uid(),
         ]);
 
+        // Commerce orders counted in tests, with their value (from m261205_000002). No foreign key to
+        // Commerce's tables: Commerce is optional, and the order ID is cleared when the test ends
+        $this->createTable('{{%abtestcraft_orders}}', [
+            'id' => $this->primaryKey(),
+            'testId' => $this->integer()->notNull(),
+            'orderId' => $this->integer()->null(),
+            'visitorId' => $this->string(36)->notNull(),
+            'variant' => $this->string(20)->notNull(),
+            'currency' => $this->string(3)->notNull(),
+            'dateOrdered' => $this->dateTime()->notNull(),
+            'amountNet' => $this->decimal(14, 4)->notNull()->defaultValue(0),
+            'amountTotal' => $this->decimal(14, 4)->notNull()->defaultValue(0),
+            'refundedNet' => $this->decimal(14, 4)->notNull()->defaultValue(0),
+            'refundedTotal' => $this->decimal(14, 4)->notNull()->defaultValue(0),
+            'excluded' => $this->boolean()->notNull()->defaultValue(false),
+            'countsAsPurchase' => $this->boolean()->notNull()->defaultValue(false),
+            'device' => $this->string(10)->null(),
+            'visitorType' => $this->string(10)->null(),
+            'utmCampaign' => $this->string(100)->null(),
+            'utmSource' => $this->string(100)->null(),
+            'dateCreated' => $this->dateTime()->notNull(),
+            'dateUpdated' => $this->dateTime()->notNull(),
+            'uid' => $this->uid(),
+        ]);
+
+        // Which test visitor a Commerce cart belongs to, for orders completed without their cookies
+        // (from m261205_000002)
+        $this->createTable('{{%abtestcraft_carts}}', [
+            'id' => $this->primaryKey(),
+            'orderId' => $this->integer()->notNull(),
+            'visitorId' => $this->string(36)->notNull(),
+            'dateCreated' => $this->dateTime()->notNull(),
+            'dateUpdated' => $this->dateTime()->notNull(),
+            'uid' => $this->uid(),
+        ]);
+
         // Links that let people without control panel access preview a test's
         // versions or read its results (from m261127_000001_share_links)
         $this->createTable('{{%abtestcraft_share_links}}', [
@@ -285,8 +319,6 @@ class Install extends Migration
         $this->createIndex(null, '{{%abtestcraft_tests}}', ['handle'], true);
         $this->createIndex(null, '{{%abtestcraft_tests}}', ['status']);
         $this->createIndex(null, '{{%abtestcraft_tests}}', ['controlEntryId']);
-        $this->createIndex(null, '{{%abtestcraft_tests}}', ['variantEntryId']);
-        $this->createIndex(null, '{{%abtestcraft_tests}}', ['variantDraftId']);
         $this->createIndex('idx_abtestcraft_tests_dateDeleted', '{{%abtestcraft_tests}}', ['dateDeleted']);
 
         // Goals indexes (from m250107_000001)
@@ -325,6 +357,14 @@ class Install extends Migration
         // Plugin state
         $this->createIndex(null, '{{%abtestcraft_state}}', ['key'], true);
 
+        // Commerce orders and carts
+        $this->createIndex(null, '{{%abtestcraft_orders}}', ['testId', 'orderId'], true);
+        $this->createIndex(null, '{{%abtestcraft_orders}}', ['testId', 'visitorId']);
+        $this->createIndex(null, '{{%abtestcraft_orders}}', ['orderId']);
+        $this->createIndex(null, '{{%abtestcraft_carts}}', ['orderId'], true);
+        $this->createIndex(null, '{{%abtestcraft_carts}}', ['visitorId']);
+        $this->createIndex(null, '{{%abtestcraft_carts}}', ['dateUpdated']);
+
         // Share links
         $this->createIndex(null, '{{%abtestcraft_share_links}}', ['token'], true);
         $this->createIndex(null, '{{%abtestcraft_share_links}}', ['testId']);
@@ -361,32 +401,12 @@ class Install extends Migration
             'CASCADE'
         );
 
-        // Set null (from m261205_000001): deleting a variant entry for good used to delete the test
-        $this->addForeignKey(
-            null,
-            '{{%abtestcraft_tests}}',
-            ['variantEntryId'],
-            '{{%elements}}',
-            ['id'],
-            'SET NULL',
-            'CASCADE'
-        );
         $variants = '{{%abtestcraft_variants}}';
         $this->addForeignKey(null, $variants, ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
         $this->addForeignKey(null, $variants, ['entryId'], '{{%elements}}', ['id'], 'SET NULL', 'CASCADE');
+        // Deleting a variant entry for good leaves the test (and its results); the draft's foreign key is
+        // to the drafts row, not its element, which Craft hard-deletes when the draft is applied
         $this->addForeignKey(null, $variants, ['draftId'], '{{%drafts}}', ['id'], 'SET NULL', 'CASCADE');
-
-        // Not the variant draft's element: Craft hard-deletes it when the draft is
-        // applied, which would delete the test. The drafts row, set to null.
-        $this->addForeignKey(
-            null,
-            '{{%abtestcraft_tests}}',
-            ['variantDraftId'],
-            '{{%drafts}}',
-            ['id'],
-            'SET NULL',
-            'CASCADE'
-        );
 
         // Goals foreign keys (from m250107_000001)
         $this->addForeignKey(
@@ -498,6 +518,10 @@ class Install extends Migration
         $this->addForeignKey(null, $links, ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
         $this->addForeignKey(null, $links, ['createdById'], '{{%users}}', ['id'], 'SET NULL', 'CASCADE');
 
+        // Commerce orders: removed with their test
+        $orders = '{{%abtestcraft_orders}}';
+        $this->addForeignKey(null, $orders, ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
+
         // History: removed with its test; kept (without a name) when the user is deleted
         $activity = '{{%abtestcraft_activity}}';
         $this->addForeignKey(null, $activity, ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
@@ -508,6 +532,9 @@ class Install extends Migration
     protected function dropForeignKeys(): void
     {
         // Drop in reverse order of creation
+        if ($this->db->tableExists('{{%abtestcraft_orders}}')) {
+            $this->dropAllForeignKeysToTable('{{%abtestcraft_orders}}');
+        }
         if ($this->db->tableExists('{{%abtestcraft_activity}}')) {
             $this->dropAllForeignKeysToTable('{{%abtestcraft_activity}}');
         }
@@ -542,6 +569,8 @@ class Install extends Migration
 
     protected function dropTables(): void
     {
+        $this->dropTableIfExists('{{%abtestcraft_carts}}');
+        $this->dropTableIfExists('{{%abtestcraft_orders}}');
         $this->dropTableIfExists('{{%abtestcraft_activity}}');
         $this->dropTableIfExists('{{%abtestcraft_share_links}}');
         $this->dropTableIfExists('{{%abtestcraft_state}}');

@@ -28,6 +28,7 @@ use livehand\abtestcraft\services\ActivityService;
 use livehand\abtestcraft\services\AssignmentService;
 use livehand\abtestcraft\services\AuditService;
 use livehand\abtestcraft\services\CascadeService;
+use livehand\abtestcraft\services\CommerceService;
 use livehand\abtestcraft\services\FormPluginDetectorService;
 use livehand\abtestcraft\services\FormSubmissionService;
 use livehand\abtestcraft\services\GoalsService;
@@ -79,6 +80,7 @@ use yii\base\Event;
  * @property CascadeService $cascade
  * @property FormPluginDetectorService $formPluginDetector
  * @property FormSubmissionService $formSubmissions
+ * @property CommerceService $commerce
  * @property NotificationService $notifications
  * @property AuditService $audit
  * @property LicenseService $license
@@ -96,7 +98,7 @@ use yii\base\Event;
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.11.0';
+    public string $schemaVersion = '1.12.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
@@ -114,6 +116,7 @@ class ABTestCraft extends BasePlugin
                 'cascade' => CascadeService::class,
                 'formPluginDetector' => FormPluginDetectorService::class,
                 'formSubmissions' => FormSubmissionService::class,
+                'commerce' => CommerceService::class,
                 'notifications' => NotificationService::class,
                 'audit' => AuditService::class,
                 'license' => LicenseService::class,
@@ -336,6 +339,18 @@ class ABTestCraft extends BasePlugin
 
         // Count smart-mode form goals when Freeform/Formie accept a submission
         $this->formSubmissions->registerEventHandlers();
+
+        // Commerce goals: Purchases (with each order's value) and Added to cart
+        $this->commerce->registerEventHandlers();
+
+        // Garbage collection: cart links of abandoned carts
+        Event::on(\craft\services\Gc::class, \craft\services\Gc::EVENT_RUN, function () {
+            try {
+                $this->commerce->deleteStaleCartLinks();
+            } catch (\Throwable $e) {
+                Craft::warning('Removing old cart links failed: ' . $e->getMessage(), __METHOD__);
+            }
+        });
 
         // Register structure change handlers for cascade synchronization
         $this->registerCascadeEventHandlers();

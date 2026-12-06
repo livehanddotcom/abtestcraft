@@ -190,6 +190,10 @@ class GoalsService extends Component
 
         $config = [];
         foreach ($goals as $goal) {
+            // Commerce goals are counted on the server only
+            if ($goal->isServerSide()) {
+                continue;
+            }
             $config[$goal->goalType] = $goal->toJsConfig();
         }
 

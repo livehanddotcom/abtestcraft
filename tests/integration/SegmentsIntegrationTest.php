@@ -19,6 +19,7 @@ use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\SegmentsService;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * Results by group (1.7.0): visitors counted in their groups when assigned,
@@ -286,13 +287,12 @@ class SegmentsIntegrationTest extends Unit
         $record->status = Test::STATUS_RUNNING;
         // A page no other test runs on (the tests never render it)
         $record->controlEntryId = (int) $entryIds[0];
-        $record->variantEntryId = (int) $entryIds[1];
-        $record->trafficSplit = 50;
         $record->goalType = Goal::TYPE_PHONE;
         $record->goalScope = Test::GOAL_SCOPE_ANY;
         $record->targeting = $attributes['targeting'] ?? null;
         $record->startedAt = Db::prepareDateForDb(new DateTime($attributes['startedAt'] ?? '-1 day'));
         $record->save(false);
+        TestVariants::add($record->id, (int) $entryIds[1]);
         $this->testIds[] = (int) $record->id;
 
         $goal = new GoalRecord();

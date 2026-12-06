@@ -315,24 +315,41 @@ class NotificationService extends Component
         $compared = Variant::isVariantKey($stats['winner'] ?? null)
             ? $stats['winner']
             : ($stats['bestVariant'] ?? Test::VARIANT_VARIANT);
-        $controlRate = (float) $stats['conversionRates']['control'];
-        $variantRate = (float) ($stats['conversionRates'][$compared] ?? 0);
+        $byRevenue = ($stats['judgedOn'] ?? null) === 'revenue' && !empty($stats['revenue']);
+        if ($byRevenue) {
+            // Revenue per visitor (1.9.0): the change, its range, and the difference in money
+            $revenue = $stats['revenue'];
+            $comparison = $revenue['comparisons'][$compared] ?? [];
+            $relativeLift = (float) ($comparison['lift'] ?? 0);
+            $range = $comparison['liftRange'] ?? null;
+            $relativeLiftFormatted = ($relativeLift >= 0 ? '+' : '') . number_format($relativeLift, 1) . '%'
+                . ($range !== null ? ' (likely between ' . self::signed($range['lower']) . ' and '
+                    . self::signed($range['upper']) . ')' : '');
+            $absoluteDiff = $revenue['versions'][$compared]['revenuePerVisitor']
+                - $revenue['versions']['control']['revenuePerVisitor'];
+            $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '-')
+                . self::money(abs($absoluteDiff), $revenue['currency']) . ' per visitor';
+        } else {
+            $controlRate = (float) $stats['conversionRates']['control'];
+            $variantRate = (float) ($stats['conversionRates'][$compared] ?? 0);
 
-        // Calculate relative lift (percentage improvement)
-        $relativeLift = $controlRate > 0
-            ? (($variantRate - $controlRate) / $controlRate) * 100
-            : 0;
-        $relativeLiftFormatted = ($relativeLift >= 0 ? '+' : '') . number_format($relativeLift, 1) . '%';
+            // Calculate relative lift (percentage improvement)
+            $relativeLift = $controlRate > 0
+                ? (($variantRate - $controlRate) / $controlRate) * 100
+                : 0;
+            $relativeLiftFormatted = ($relativeLift >= 0 ? '+' : '') . number_format($relativeLift, 1) . '%';
 
-        // Calculate absolute difference (percentage points)
-        $absoluteDiff = $variantRate - $controlRate;
-        $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '') . number_format($absoluteDiff, 2) . ' pp';
+            // Calculate absolute difference (percentage points)
+            $absoluteDiff = $variantRate - $controlRate;
+            $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '') . number_format($absoluteDiff, 2) . ' pp';
+        }
 
         $body = "Your A/B test '{$test->name}' has a result you can act on.\n\n";
 
         $body .= "WINNER: {$winner}\n";
         $body .= 'Confidence: ' . number_format(min($stats['confidence'] * 100, 99.9), 1) . "%\n";
-        $body .= "Primary goal: {$stats['primaryGoalLabel']}\n\n";
+        $body .= "Primary goal: {$stats['primaryGoalLabel']}"
+            . ($byRevenue ? ', judged on revenue per visitor' : '') . "\n\n";
 
         $against = count($stats['versions'] ?? []) > 2
             ? ' (' . self::label($stats, $compared) . ' against the original)'
@@ -379,12 +396,18 @@ class NotificationService extends Component
         }
 
         $parts = [];
+        $byRevenue = ($stats['judgedOn'] ?? null) === 'revenue' && !empty($stats['revenue']);
         foreach ($stats['versions'] ?? ['control', 'variant'] as $i => $version) {
             $label = self::label($stats, $version);
-            $parts[] = ($i === 0 ? $label : lcfirst($label)) . " {$stats['conversionRates'][$version]}% of "
+            $perVisitor = $byRevenue ? $stats['revenue']['versions'][$version]['revenuePerVisitor'] : 0.0;
+            $value = $byRevenue
+                ? self::money($perVisitor, $stats['revenue']['currency']) . ' per visitor from '
+                : "{$stats['conversionRates'][$version]}% of ";
+            $parts[] = ($i === 0 ? $label : lcfirst($label)) . " {$value}"
                 . "{$stats['visitors'][$version]}" . ($i === 0 ? ' visitors' : '');
         }
-        $line .= "\n  " . implode(', ', $parts) . ', on ' . strtolower($stats['primaryGoalLabel']);
+        $line .= "\n  " . implode(', ', $parts) . ', on '
+            . ($byRevenue ? 'revenue per visitor' : strtolower($stats['primaryGoalLabel']));
 
         // With several variants the guardrail's own status is about the variants left, so the test says it too
         $guardrailPaused = $test->status === Test::STATUS_PAUSED && $test->guardrailTriggeredAt !== null;
@@ -406,7 +429,33 @@ class NotificationService extends Component
                 . "({$stats['convertedVisitors'][$version]}/{$stats['visitors'][$version]})\n";
         }
 
+        // Purchases (1.9.0)
+        $revenue = $stats['revenue'] ?? null;
+        if ($revenue !== null) {
+            $text .= "\nREVENUE (revenue per visitor, buyers, orders, revenue)\n";
+            foreach ($stats['versions'] ?? ['control', 'variant'] as $version) {
+                $row = $revenue['versions'][$version];
+                $text .= self::label($stats, $version) . ': '
+                    . self::money($row['revenuePerVisitor'], $revenue['currency'])
+                    . " per visitor ({$row['buyers']} buyers, {$row['orders']} orders, "
+                    . self::money($row['revenue'], $revenue['currency']) . ")\n";
+            }
+        }
+
         return $text;
+    }
+
+    /**
+     * An amount in the store's currency (a plain number without one)
+     */
+    private static function money(float $value, ?string $currency): string
+    {
+        return $currency ? Craft::$app->getFormatter()->asCurrency($value, $currency) : number_format($value, 2);
+    }
+
+    private static function signed(float $percent): string
+    {
+        return ($percent > 0 ? '+' : '') . round($percent) . '%';
     }
 
     /**

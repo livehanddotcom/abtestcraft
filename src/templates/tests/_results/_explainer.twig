@@ -3,7 +3,10 @@
  # the results page and a client's results link. Uses this test's numbers.
  # Variables from _body.twig: test, stats, versions, labels, isMulti, goalName, thresholdPct, isReport
  #}
+{% import 'abtestcraft/tests/_results/_macros' as macros %}
 {% set est = craft.abtestcraft.getEstimatorSettings() %}
+{% set rev = stats.revenue ?? null %}
+{% set isRevenue = (stats.judgedOn ?? 'rate') == 'revenue' and rev %}
 {% set mdePct = (est.mde * 100)|round(1) %}
 {% set baseRate = stats.conversionRates.control ?? 0 %}
 {% set falseOneIn = (1 / (1 - stats.threshold))|round %}
@@ -14,8 +17,13 @@
     {# Focus starts at the top (Safari otherwise focuses Close and opens scrolled to the bottom) #}
     <h2 id="abtc-explain-title" tabindex="-1" autofocus>How to read these results</h2>
 
-    <h3>Conversion rate</h3>
-    <p>The share of each version's visitors who completed {{ goalName }}. Each visitor counts once, however many times they convert, and keeps the same version on every visit.</p>
+    {% if isRevenue %}
+        <h3>Revenue per visitor</h3>
+        <p>What each version's visitors spent on average, counting the ones who bought nothing. It combines how many visitors buy with how much they spend, so a version can win by selling to more people, by selling more to each, or both. Each visitor keeps the same version on every visit, and every order they complete counts, on any page of the site.</p>
+    {% else %}
+        <h3>Conversion rate</h3>
+        <p>The share of each version's visitors who completed {{ goalName }}. Each visitor counts once, however many times they convert, and keeps the same version on every visit.</p>
+    {% endif %}
 
     <h3>The line on each bar</h3>
     <p>The 95% range: where that version's true rate probably lies, given the visitors so far. It narrows as more visitors arrive. When two versions' ranges overlap a lot, the difference between them may still be chance.</p>
@@ -27,11 +35,22 @@
     <p>
         A small difference between small rates is hard to tell from noise: 10 conversions against 12 means nothing, while 1,000 against 1,200 is clear.
         {% if stats.sampleSizeNeeded ?? false %}
-            This test plans for {{ stats.sampleSizeNeeded|number }} visitors per version: enough to reliably catch a change of {{ mdePct }}% or more{% if baseRate > 0 %} from the original's {{ baseRate }}%{% endif %}.
+            This test plans for {{ stats.sampleSizeNeeded|number }} visitors per version: enough to reliably catch a change of {{ mdePct }}% or more{% if isRevenue %}{% if rev.versions.control.revenuePerVisitor > 0 %} from the original's {{ macros.money(rev.versions.control.revenuePerVisitor, rev.currency) }} per visitor{% endif %}{% elseif baseRate > 0 %} from the original's {{ baseRate }}%{% endif %}.
         {% endif %}
         Catching half that change would take about four times the visitors, and a page that converts less needs more.
         {% if not isReport and currentUser and currentUser.admin %}The {{ mdePct }}% (the smallest change worth detecting) and the {{ thresholdPct }}% are in the <a href="{{ url('settings/plugins/abtestcraft') }}">plugin settings</a>.{% endif %}
     </p>
+
+    {% if rev %}
+        <h3>Revenue{{ isRevenue ? ' needs more visitors' }}</h3>
+        <p>
+            {% if isRevenue %}Spending varies a lot from one buyer to the next, so revenue per visitor takes more visitors to settle than a purchase rate: typically two to three times as many.{% endif %}
+            {% if rev.cap %}Each visitor's spend counts up to {{ macros.money(rev.cap, rev.currency, true) }}, the level only the top 1% of buyers reach (across all versions, so it can't favor one). Without it, one wholesale-sized order could decide the test.{% endif %}
+            Refunds made in Commerce are taken off while the test runs, and orders with the statuses the plugin settings leave out don't count.
+            A buyer is a visitor with at least one order: a second order adds revenue, but doesn't make them a buyer twice.
+            Average order is shown to explain the result but isn't judged on its own: a variant changes who buys, so the average can rise just because fewer people made small orders.
+        </p>
+    {% endif %}
 
     <h3>Why it doesn't stop early</h3>
     <p>Early leads often shrink or disappear as more visitors arrive. Running to the planned sample, and for at least {{ stats.minimumDays }} day{{ stats.minimumDays != 1 ? 's' }}{{ stats.minimumDays >= 7 ? ' so every day of the week is included' }}, keeps false winners rare. The only early stop is the safety guardrail, and only for big drops.</p>

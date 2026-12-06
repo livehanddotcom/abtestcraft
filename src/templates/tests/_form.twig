@@ -159,8 +159,8 @@
                 </div>
                 {% endif %}
             </div>
-            {% if test.getErrors('variantDraftId') %}
-                <ul class="errors">{% for error in test.getErrors('variantDraftId') %}<li>{{ error }}</li>{% endfor %}</ul>
+            {% if test.getErrors('variantDraftIds') %}
+                <ul class="errors">{% for error in test.getErrors('variantDraftIds') %}<li>{{ error }}</li>{% endfor %}</ul>
             {% endif %}
         </div>
     </div>
@@ -178,7 +178,7 @@
         elements: variantEntry ? [variantEntry] : [],
         selectionLabel: 'Choose an entry'|t('abtestcraft'),
         required: true,
-        errors: test.getErrors('variantEntryId'),
+        errors: test.getErrors('variantEntries_variant'),
     }) }}
 
     {% if variantEntry %}
@@ -299,19 +299,21 @@
             {% endfor %}
             {# Shown while typing: the save would be refused #}
             <p id="abtc-share-over" class="abtc-share-over" role="status" hidden></p>
-            {% if test.getErrors('trafficSplit') %}
-                <ul class="errors">{% for error in test.getErrors('trafficSplit') %}<li>{{ error }}</li>{% endfor %}</ul>
+            {% if test.getErrors('trafficShares') %}
+                <ul class="errors">{% for error in test.getErrors('trafficShares') %}<li>{{ error }}</li>{% endfor %}</ul>
             {% endif %}
         </div>
-        <input type="hidden" name="trafficSplit" value="{{ test.trafficSplit }}">
+        <input type="hidden" name="trafficSplit" value="{{ test.getFirstVariant().trafficShare }}">
     </fieldset>
 
     {# A rough run time before the test starts, from the page's traffic (nothing here is saved) #}
     {% set est = craft.abtestcraft.getEstimatorSettings() %}
     {% set mdePct = (est.mde * 100)|round(1) %}
+    {% set buyerSpend = test.siteId ? craft.abtestcraft.getBuyerSpend(test.siteId) : null %}
+    {% set spendCv = buyerSpend and buyerSpend.mean ? buyerSpend.sd / buyerSpend.mean : null %}
     <div class="field abtc-estimate" id="abtc-estimate"
          data-mde="{{ est.mde }}" data-min-days="{{ est.minimumDays }}" data-z-beta="{{ est.zBeta }}"
-         data-z-alpha="{{ est.zAlpha|json_encode }}">
+         data-z-alpha="{{ est.zAlpha|json_encode }}" data-spend-cv="{{ spendCv ? spendCv|round(3) : 1 }}">
         <div class="heading"><label for="abtc-est-visitors">{{ "How long will this take?"|t('abtestcraft') }}</label></div>
         <div class="instructions"><p>{{ "A rough guide before you start. Enter how many visitors the page gets a day and how many of them convert now (your analytics will tell you). Nothing here is saved; once the test runs, its results page estimates from real traffic."|t('abtestcraft') }}</p></div>
         <div class="abtc-estimate-inputs">
@@ -320,7 +322,7 @@
                 <input type="number" class="text" id="abtc-est-visitors" min="1" step="1" placeholder="1000" inputmode="numeric">
             </label>
             <label class="abtc-estimate-input">
-                <span>{{ "Converting now"|t('abtestcraft') }}</span>
+                <span id="abtc-est-rate-label" data-rate="{{ "Converting now"|t('abtestcraft') }}" data-purchase="{{ "Buying now"|t('abtestcraft') }}">{{ "Converting now"|t('abtestcraft') }}</span>
                 <span><input type="number" class="text" id="abtc-est-rate" min="0.1" max="90" step="0.1" placeholder="5" inputmode="decimal"> %</span>
             </label>
         </div>
@@ -336,7 +338,18 @@
                 </thead>
                 <tbody id="abtc-est-rows"></tbody>
             </table>
+            <p id="abtc-est-other" class="abtc-estimate-other" hidden></p>
         </div>
+        {% if buyerSpend is not null %}
+            <p id="abtc-est-revenue-note" class="abtc-estimate-note" hidden>
+                {{ "Judged on revenue per visitor, as chosen under Purchases. Enter the share of visitors who buy."|t('abtestcraft') }}
+                {% if spendCv %}
+                    {{ "How unevenly buyers spend comes from your store's last {days} days ({orders} orders): their spend varies {spread} times as much as its average."|t('abtestcraft', { days: 90, orders: buyerSpend.orders|number, spread: spendCv|number_format(1) }) }}
+                {% else %}
+                    {{ "Your store has fewer than {min} orders in the last {days} days, so these figures assume a typical spread: buyers' spend varies about as much as its average. Wider spread needs more visitors."|t('abtestcraft', { min: 30, days: 90 }) }}
+                {% endif %}
+            </p>
+        {% endif %}
         <p class="abtc-estimate-note">
             {{ "These figures use the plugin's settings: a smallest change worth detecting of {mde}%, at {confidence}% confidence."|t('abtestcraft', { mde: mdePct, confidence: (est.confidence * 100)|round(1) }) }}
             {% if currentUser.admin %}<a href="{{ url('settings/plugins/abtestcraft') }}">{{ "Change it"|t('abtestcraft') }}</a>.{% endif %}
@@ -361,6 +374,7 @@
         .abtc-estimate-table tr.is-current td { font-weight: 600; background: #f1f5f9; }
         .abtc-estimate-note { margin: 10px 0 0; color: var(--light-text-color, #606d7b); font-size: 13px; line-height: 1.5; }
         .abtc-estimate-note a { text-decoration: underline; }
+        .abtc-estimate-other { margin: 8px 0 0; font-size: 13px; line-height: 1.5; }
         .abtc-shares[hidden], .abtc-share[hidden], .abtc-extra-variant[hidden], .abtc-share-over[hidden] { display: none; }
     </style>
 
@@ -416,6 +430,22 @@
         var zBeta = parseFloat(est.getAttribute('data-z-beta'));
         var mde = parseFloat(est.getAttribute('data-mde'));
         var minDays = parseInt(est.getAttribute('data-min-days'), 10) || 0;
+        var spendCv = parseFloat(est.getAttribute('data-spend-cv')) || 1;
+        // Judged on revenue per visitor: Purchases is the primary goal, switched on and set to revenue
+        function judgesOnRevenue() {
+            var primary = document.getElementById('primaryGoalType');
+            var purchase = document.getElementById('goals-purchase-enabled');
+            var judgeOn = document.querySelector('input[name="goals[purchase][config][judgeOn]"]:checked');
+            return !!(primary && primary.value === 'purchase' && purchase
+                && $(purchase).closest('.lightswitch').hasClass('on') && judgeOn && judgeOn.value === 'revenue');
+        }
+        // Revenue per visitor (the results' planned sample): each visitor spends nothing, or with the purchase rate
+        // a buyer's spend with this spread (sd / average); the average itself cancels out
+        function perVersionRevenue(rate, variants) {
+            var z = zAlpha[variants] + zBeta;
+            var relativeVariance = (1 + spendCv * spendCv) / rate - 1;
+            return Math.ceil(z * z * 2 * relativeVariance / (mde * mde));
+        }
         function perVersion(rate, variants) {
             var p1 = rate, p2 = Math.min(0.9999, rate * (1 + mde)), delta = p2 - p1, pooled = (p1 + p2) / 2;
             var num = zAlpha[variants] * Math.sqrt(2 * pooled * (1 - pooled)) + zBeta * Math.sqrt(p1 * (1 - p1) + p2 * (1 - p2));
@@ -436,23 +466,48 @@
             if (days >= 14) { return Math.ceil(days / 7) + ' weeks'; }
             return days + (days === 1 ? ' day' : ' days');
         }
+        function daysFor(need, daily, share) {
+            return share > 0 ? Math.max(minDays, Math.ceil(need / (daily * share))) : Infinity;
+        }
         function estimate() {
             var daily = parseInt(estVisitors.value, 10), rate = parseFloat(estRate.value) / 100;
             var result = document.getElementById('abtc-est-result');
+            var revenue = judgesOnRevenue();
+            var label = document.getElementById('abtc-est-rate-label');
+            var purchasePrimary = (document.getElementById('primaryGoalType') || {}).value === 'purchase';
+            label.textContent = label.getAttribute(purchasePrimary ? 'data-purchase' : 'data-rate');
+            var revenueNote = document.getElementById('abtc-est-revenue-note');
+            if (revenueNote) { revenueNote.hidden = !revenue; }
             if (!(daily > 0) || !(rate > 0 && rate < 0.9)) { result.hidden = true; return; }
             var rows = '';
             for (var v = 1; v <= 3; v++) {
-                var need = perVersion(rate, v), share = smallestShare(v);
-                var days = share > 0 ? Math.max(minDays, Math.ceil(need / (daily * share))) : Infinity;
+                var need = revenue ? perVersionRevenue(rate, v) : perVersion(rate, v), share = smallestShare(v);
+                var days = daysFor(need, daily, share);
                 var all = Math.ceil(need / (share || 1));
                 rows += '<tr' + (v === n() ? ' class="is-current"' : '') + '><td>' + (v === 1 ? '1 (A/B)' : v) + (v === n() ? ' (chosen)' : '')
                     + '</td><td>' + need.toLocaleString() + '</td><td>' + all.toLocaleString() + '</td><td>'
                     + (isFinite(days) ? duration(days) : 'never (a version gets 0%)') + '</td></tr>';
             }
             document.getElementById('abtc-est-rows').innerHTML = rows;
+            // Revenue needs more visitors than the purchase rate: say how many the rate would need
+            var other = document.getElementById('abtc-est-other');
+            if (revenue) {
+                var rateNeed = perVersion(rate, n()), rateDays = daysFor(rateNeed, daily, smallestShare(n()));
+                other.textContent = 'Judged on the purchase rate instead, it would need about ' + rateNeed.toLocaleString()
+                    + ' visitors per version (' + (isFinite(rateDays) ? 'about ' + duration(rateDays) : 'never') + ').';
+            }
+            other.hidden = !revenue;
             result.hidden = false;
         }
         [estVisitors, estRate].forEach(function (input) { input.addEventListener('input', estimate); });
+        // Purchases and what it's judged on change which estimate is shown
+        var primarySelect = document.getElementById('primaryGoalType');
+        if (primarySelect) { primarySelect.addEventListener('change', estimate); }
+        document.querySelectorAll('input[name="goals[purchase][config][judgeOn]"]').forEach(function (radio) {
+            radio.addEventListener('change', estimate);
+        });
+        var purchaseSwitch = document.getElementById('goals-purchase-enabled');
+        if (purchaseSwitch) { $(purchaseSwitch).closest('.lightswitch').on('change', estimate); }
         count.addEventListener('change', function () {
             // A new number of variants starts the custom shares from an equal split
             var share = Math.floor(100 / (n() + 1));
@@ -580,6 +635,75 @@
         {% for goal in test.getGoals() %}
             {% set existingGoals = existingGoals|merge({(goal.goalType): goal}) %}
         {% endfor %}
+    {% endif %}
+
+    {# Craft Commerce goals (1.9.0). Listed with Commerce installed, and kept on a test that has
+       them if Commerce goes away, so saving the form doesn't delete them. #}
+    {% set hasCommerce = craft.abtestcraft.isCommerceInstalled() %}
+    {% set purchaseGoal = existingGoals.purchase ?? null %}
+    {% set cartGoal = existingGoals.addToCart ?? null %}
+    {% if hasCommerce or purchaseGoal or cartGoal %}
+        {% if not hasCommerce %}
+            <div class="abtc-commerce-missing" role="status">
+                {{ "Craft Commerce isn't installed, so purchases and carts aren't being counted. The results recorded so far are kept."|t('abtestcraft') }}
+            </div>
+        {% endif %}
+
+        <div class="field goal-field" id="goal-purchase-field">
+            <div class="heading">
+                <label>
+                    {{ forms.lightswitch({
+                        id: 'goals-purchase-enabled',
+                        name: 'goals[purchase][isEnabled]',
+                        on: purchaseGoal ? purchaseGoal.isEnabled : false,
+                        small: true,
+                    }) }}
+                    <span style="margin-left: 8px; font-weight: 600;">{{ "Purchases"|t('abtestcraft') }}</span>
+                    <span class="light" style="margin-left: 4px;">(Craft Commerce)</span>
+                </label>
+            </div>
+            <div class="instructions"><p>{{ "Orders completed by visitors in the test, with what they spent. Checkout is rarely the tested page, so orders count from any page of the site, whatever “Count goals on” says."|t('abtestcraft') }}</p></div>
+            <div class="goal-config" id="goal-purchase-config" style="margin-top: 12px; padding: 16px; background: #f8fafc; border-radius: 6px; {{ not purchaseGoal or not purchaseGoal.isEnabled ? 'display: none;' : '' }}">
+                {{ forms.radioGroupField({
+                    label: "Judge the test on"|t('abtestcraft'),
+                    instructions: "Used when Purchases is the primary goal. Revenue per visitor combines how many visitors buy with how much they spend, the number most stores care about; it needs more visitors than the purchase rate. Both are shown in the results either way."|t('abtestcraft'),
+                    id: 'goals-purchase-judgeOn',
+                    name: 'goals[purchase][config][judgeOn]',
+                    options: [
+                        { label: "Revenue per visitor (recommended)"|t('abtestcraft'), value: 'revenue' },
+                        { label: "Purchase rate (the share of visitors who buy)"|t('abtestcraft'), value: 'rate' },
+                    ],
+                    value: purchaseGoal ? purchaseGoal.getJudgeOn() : 'revenue',
+                }) }}
+                {# After the field, so it stays the box's first child (no extra top margin) #}
+                <input type="hidden" name="goals[purchase][goalType]" value="purchase">
+            </div>
+        </div>
+
+        <hr style="margin: 20px 0;">
+
+        <div class="field goal-field" id="goal-addToCart-field">
+            <div class="heading">
+                <label>
+                    {{ forms.lightswitch({
+                        id: 'goals-addToCart-enabled',
+                        name: 'goals[addToCart][isEnabled]',
+                        on: cartGoal ? cartGoal.isEnabled : false,
+                        small: true,
+                    }) }}
+                    <span style="margin-left: 8px; font-weight: 600;">{{ "Added to Cart"|t('abtestcraft') }}</span>
+                    <span class="light" style="margin-left: 4px;">(Craft Commerce)</span>
+                </label>
+            </div>
+            <div class="instructions"><p>{{ "Visitors in the test who add something to their cart. Counts from any page of the site, since products are usually added on their own pages."|t('abtestcraft') }}</p></div>
+            <input type="hidden" name="goals[addToCart][goalType]" value="addToCart">
+        </div>
+
+        <hr style="margin: 20px 0;">
+
+        <style>
+            .abtc-commerce-missing { padding: 10px 12px; margin-bottom: 16px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; color: #92400e; font-size: 13px; line-height: 1.5; max-width: 640px; }
+        </style>
     {% endif %}
 
     {# Form Submissions Goal #}
@@ -1019,9 +1143,13 @@ ABTestCraft.trackConversion('your-event-name');</code>
     <hr>
 
     {# The goal results are judged on #}
+    {% set commerceGoalOptions = (hasCommerce or purchaseGoal or cartGoal) ? [
+        { label: 'Purchases', value: 'purchase' },
+        { label: 'Added to Cart', value: 'addToCart' },
+    ] : [] %}
     {{ forms.selectField({
         label: "Primary Goal"|t('abtestcraft'),
-        instructions: "The goal the result is judged on: the conversion rate and winner are based on the share of visitors who completed it. With several goals, choose the one that matters most to the business; the others are still reported. \"Any goal\" counts a visitor who completed any of the enabled goals."|t('abtestcraft'),
+        instructions: "The goal the result is judged on: the conversion rate and winner are based on the share of visitors who completed it. With several goals, choose the one that matters most to the business; the others are still reported. \"Any goal\" counts a visitor who completed any of the enabled goals."|t('abtestcraft') ~ (commerceGoalOptions|length ? ' ' ~ "Purchases can be judged on revenue per visitor instead (its “Judge the test on” setting)."|t('abtestcraft') : ''),
         id: 'primaryGoalType',
         name: 'primaryGoalType',
         options: [
@@ -1032,7 +1160,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
             { label: 'File Downloads', value: 'download' },
             { label: 'Page Visits', value: 'page' },
             { label: 'Custom Event', value: 'custom' },
-        ],
+        ]|merge(commerceGoalOptions),
         value: test.primaryGoalType ?? '',
         errors: test.getErrors('primaryGoalType'),
     }) }}
@@ -1112,6 +1240,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
         {{ forms.selectField({
             label: "On this goal"|t('abtestcraft'),
+            instructions: commerceGoalOptions|length ? "On Purchases it watches the purchase rate, even when the test is judged on revenue per visitor: a safety check on very uneven spend would be far slower to act."|t('abtestcraft') : null,
             id: 'guardrail-goalType',
             name: 'guardrail[goalType]',
             options: [
@@ -1122,7 +1251,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
                 { label: 'File Downloads', value: 'download' },
                 { label: 'Page Visits', value: 'page' },
                 { label: 'Custom Event', value: 'custom' },
-            ],
+            ]|merge(commerceGoalOptions),
             value: guardrail.goalType ?? '',
         }) }}
 
@@ -1316,7 +1445,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
     // Toggle goal config panels based on lightswitch state
     function setupGoalToggles() {
-        var goalTypes = ['form', 'download', 'page', 'custom'];
+        var goalTypes = ['purchase', 'form', 'download', 'page', 'custom'];
 
         goalTypes.forEach(function(goalType) {
             var lightswitch = document.getElementById('goals-' + goalType + '-enabled');

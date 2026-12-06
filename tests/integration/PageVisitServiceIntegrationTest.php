@@ -17,6 +17,7 @@ use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\PageVisitService;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * Page-visit goals counted from the beacon on every page
@@ -134,10 +135,9 @@ class PageVisitServiceIntegrationTest extends Unit
         $record->handle = 'pageVisitTest' . StringHelper::randomString(8);
         $record->status = $status;
         $record->controlEntryId = (int) $entryIds[0];
-        $record->variantEntryId = (int) $entryIds[1];
-        $record->trafficSplit = 50;
         $record->goalType = Goal::TYPE_PAGE;
         $record->save(false);
+        TestVariants::add($record->id, (int) $entryIds[1]);
         $this->testIds[] = (int) $record->id;
 
         $goal = new GoalRecord();

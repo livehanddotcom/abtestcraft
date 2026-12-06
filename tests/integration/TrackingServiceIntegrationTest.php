@@ -18,6 +18,7 @@ use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\ABTestCraft;
 use DateTime;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * Integration tests for TrackingService
@@ -121,10 +122,9 @@ class TrackingServiceIntegrationTest extends Unit
         $record->handle = $attributes['handle'] ?? 'tracking-test';
         $record->status = $attributes['status'] ?? Test::STATUS_RUNNING;
         $record->controlEntryId = $attributes['controlEntryId'] ?? $controlEntryId;
-        $record->variantEntryId = $attributes['variantEntryId'] ?? $variantEntryId;
-        $record->trafficSplit = $attributes['trafficSplit'] ?? 50;
         $record->goalType = $attributes['goalType'] ?? Goal::TYPE_PAGE;
         $record->save(false);
+        TestVariants::add($record->id, $attributes['variantEntryId'] ?? $variantEntryId, null, $attributes['trafficSplit'] ?? 50);
 
         $this->testRecordId = $record->id;
 
@@ -143,8 +143,7 @@ class TrackingServiceIntegrationTest extends Unit
         $test->handle = $record->handle;
         $test->status = $record->status;
         $test->controlEntryId = $record->controlEntryId;
-        $test->variantEntryId = $record->variantEntryId;
-        $test->trafficSplit = $record->trafficSplit;
+        // (its variants load from the variants table)
         $test->goalType = $record->goalType;
 
         return $test;

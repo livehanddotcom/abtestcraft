@@ -15,6 +15,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use yii\log\Logger;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * "Get help": the diagnostics people paste into a support request, what they
@@ -176,10 +177,9 @@ class DiagnosticsIntegrationTest extends Unit
         $record->handle = 'diagnostics' . StringHelper::randomString(8);
         $record->status = Test::STATUS_DRAFT;
         $record->controlEntryId = $controlId;
-        $record->variantEntryId = $variantId;
-        $record->trafficSplit = 50;
         $record->goalType = Goal::TYPE_PHONE;
         $record->save(false);
+        TestVariants::add($record->id, $variantId);
         $this->testIds[] = (int) $record->id;
         (new GoalRecord(['testId' => $record->id, 'goalType' => Goal::TYPE_PHONE, 'isEnabled' => true, 'config' => [], 'sortOrder' => 0]))->save(false);
 

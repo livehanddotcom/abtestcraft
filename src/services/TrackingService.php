@@ -7,10 +7,12 @@ namespace livehand\abtestcraft\services;
 use Craft;
 use craft\base\Component;
 use craft\db\Query;
+use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use yii\db\Expression;
 use yii\db\IntegrityException;
+use livehand\abtestcraft\jobs\CheckTestRulesJob;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
@@ -89,6 +91,28 @@ class TrackingService extends Component
             return false;
         }
 
+        return $this->recordVisitorConversion($test, $visitorRecord, $conversionType, $goalId);
+    }
+
+    /**
+     * Record a conversion for a given visitor, rather than the one whose
+     * cookies are on the request. Commerce orders use this: an order can
+     * complete in a payment provider's webhook, without the visitor.
+     *
+     * @param DateTime|null $date The day it counts on (today by default); an
+     *                            order counted again after a status change counts
+     *                            on the day it was placed
+     * @param bool $checkLater Run the test's rules (guardrail, winner) in a
+     *                         queue job instead of now, so checkout isn't slowed
+     */
+    public function recordVisitorConversion(
+        Test $test,
+        VisitorRecord $visitorRecord,
+        string $conversionType,
+        ?int $goalId = null,
+        ?DateTime $date = null,
+        bool $checkLater = false,
+    ): bool {
         $testId = (int) $test->id;
         $visitorId = $visitorRecord->visitorId;
         $variant = $visitorRecord->variant;
@@ -98,8 +122,8 @@ class TrackingService extends Component
             return false;
         }
 
-        $firstOfType = $this->claimConversionSlot($testId, $visitorId, $conversionType);
-        $firstOfAny = $this->claimConversionSlot($testId, $visitorId, self::ANY_GOAL);
+        $firstOfType = $this->claimConversionSlot($testId, $visitorId, $conversionType, $date);
+        $firstOfAny = $this->claimConversionSlot($testId, $visitorId, self::ANY_GOAL, $date);
 
         $mode = ABTestCraft::getInstance()->getSettings()->conversionCountingMode ?? Settings::COUNTING_PER_GOAL_TYPE;
         $countConversion = match ($mode) {
@@ -117,14 +141,14 @@ class TrackingService extends Component
         // would then insert duplicates
         try {
             if ($countConversion) {
-                $this->incrementDailyStat($testId, $variant, null, 'conversions');
-                $this->incrementDailyStat($testId, $variant, $conversionType, 'conversions');
+                $this->incrementDailyStat($testId, $variant, null, 'conversions', $date);
+                $this->incrementDailyStat($testId, $variant, $conversionType, 'conversions', $date);
             }
             if ($firstOfType) {
-                $this->incrementDailyStat($testId, $variant, $conversionType, 'convertedVisitors');
+                $this->incrementDailyStat($testId, $variant, $conversionType, 'convertedVisitors', $date);
             }
             if ($firstOfAny) {
-                $this->incrementDailyStat($testId, $variant, null, 'convertedVisitors');
+                $this->incrementDailyStat($testId, $variant, null, 'convertedVisitors', $date);
             }
         } catch (\Throwable $e) {
             // Not counted, so free the claims and let a later attempt count it
@@ -147,7 +171,8 @@ class TrackingService extends Component
             $visitorRecord,
             $conversionType,
             $firstOfType,
-            $firstOfAny
+            $firstOfAny,
+            $date
         );
 
         // Visitor-level record (converted flag, latest conversion) last; the
@@ -166,9 +191,128 @@ class TrackingService extends Component
         }
 
         // Check if test has reached significance (outside transaction)
-        $this->checkSignificance($test);
+        if ($checkLater) {
+            $this->queueRulesCheck($test);
+        } else {
+            $this->checkSignificance($test);
+        }
 
         return true;
+    }
+
+    /**
+     * Take back a visitor's conversion of one goal type, as if it never
+     * happened: an order that stopped counting (its status is now excluded)
+     * and was the visitor's only counted one. The visitor is no longer a
+     * converted visitor for that goal on the day it counted, nor for "any
+     * goal" if it was their only goal. The raw "all events" total goes down
+     * as it went up when the slot was claimed (counting per goal type, or
+     * first conversion only), so counting the order again later doesn't
+     * count it twice; counting every conversion, see takeBackEvent(). Each
+     * counted on the day its slot was claimed (see claimConversionSlot).
+     */
+    public function takeBackConversion(Test $test, VisitorRecord $visitorRecord, string $conversionType): void
+    {
+        $testId = (int) $test->id;
+        $visitorId = $visitorRecord->visitorId;
+        $variant = $visitorRecord->variant;
+        $table = '{{%abtestcraft_visitor_goals}}';
+
+        $slots = (new Query())
+            ->select(['goalType', 'dateCreated'])
+            ->from($table)
+            ->where(['testId' => $testId, 'visitorId' => $visitorId])
+            ->pairs();
+        if (!array_key_exists($conversionType, $slots)) {
+            return; // never counted, or already taken back
+        }
+
+        $date = DateTimeHelper::toDateTime($slots[$conversionType]) ?: new DateTime();
+
+        // "Any goal" goes too when this was the visitor's only goal
+        $others = array_diff(array_keys($slots), [$conversionType, self::ANY_GOAL]);
+        $anyDate = ($others === [] && isset($slots[self::ANY_GOAL]))
+            ? DateTimeHelper::toDateTime($slots[self::ANY_GOAL])
+            : null;
+
+        $mode = ABTestCraft::getInstance()->getSettings()->conversionCountingMode ?? Settings::COUNTING_PER_GOAL_TYPE;
+        try {
+            $this->releaseConversionSlot($testId, $visitorId, $conversionType);
+            $this->decrementDailyStat($testId, $variant, $conversionType, 'convertedVisitors', $date);
+            $segments = ABTestCraft::getInstance()->segments;
+            $segments->takeBackConversion($test, $visitorRecord, $conversionType, $date);
+            if ($mode === Settings::COUNTING_PER_GOAL_TYPE) {
+                $this->decrementDailyStat($testId, $variant, $conversionType, 'conversions', $date);
+                $this->decrementDailyStat($testId, $variant, null, 'conversions', $date);
+            }
+
+            if ($anyDate instanceof DateTime) {
+                $this->releaseConversionSlot($testId, $visitorId, self::ANY_GOAL);
+                $this->decrementDailyStat($testId, $variant, null, 'convertedVisitors', $anyDate);
+                $segments->takeBackConversion($test, $visitorRecord, self::ANY_GOAL, $anyDate);
+                if ($mode === Settings::COUNTING_FIRST_ONLY) {
+                    $this->decrementDailyStat($testId, $variant, $conversionType, 'conversions', $anyDate);
+                    $this->decrementDailyStat($testId, $variant, null, 'conversions', $anyDate);
+                }
+                $visitorRecord->converted = false;
+                $visitorRecord->save(false);
+            }
+        } catch (\Throwable $e) {
+            Craft::error(
+                "Failed to take back a conversion for test '{$test->handle}': " . $e->getMessage(),
+                __METHOD__
+            );
+        }
+
+        $this->queueRulesCheck($test);
+    }
+
+    /**
+     * Take back one event from the raw "all events" total, when the counting
+     * mode counts every conversion: an order that stopped counting (its
+     * status is now excluded), on the day it was counted. Counting it again
+     * later adds it back. (The other modes count only first conversions,
+     * which takeBackConversion() handles.)
+     */
+    public function takeBackEvent(
+        Test $test,
+        VisitorRecord $visitorRecord,
+        string $conversionType,
+        DateTime $date,
+    ): void {
+        $mode = ABTestCraft::getInstance()->getSettings()->conversionCountingMode ?? Settings::COUNTING_PER_GOAL_TYPE;
+        if ($mode !== Settings::COUNTING_UNLIMITED) {
+            return;
+        }
+
+        try {
+            $this->decrementDailyStat((int) $test->id, $visitorRecord->variant, $conversionType, 'conversions', $date);
+            $this->decrementDailyStat((int) $test->id, $visitorRecord->variant, null, 'conversions', $date);
+        } catch (\Throwable $e) {
+            Craft::error(
+                "Failed to take back an event for test '{$test->handle}': " . $e->getMessage(),
+                __METHOD__
+            );
+        }
+    }
+
+    /**
+     * Run a test's rules (guardrail, "When a winner is found", winner email)
+     * in a queue job. One job per test at a time, however many orders come in.
+     */
+    public function queueRulesCheck(Test $test): void
+    {
+        try {
+            $key = CheckTestRulesJob::cacheKey((int) $test->id);
+            $cache = Craft::$app->getCache();
+            if ($cache->get($key)) {
+                return; // already queued
+            }
+            $cache->set($key, true, 600);
+            Craft::$app->getQueue()->push(new CheckTestRulesJob(['testId' => (int) $test->id]));
+        } catch (\Throwable $e) {
+            Craft::error("Queueing the rules check for test '{$test->handle}' failed: " . $e->getMessage(), __METHOD__);
+        }
     }
 
     /**
@@ -176,7 +320,7 @@ class TrackingService extends Component
      * goal. Returns false if it was already claimed. The unique index on
      * (testId, visitorId, goalType) makes this safe under concurrency.
      */
-    private function claimConversionSlot(int $testId, string $visitorId, string $slot): bool
+    private function claimConversionSlot(int $testId, string $visitorId, string $slot, ?DateTime $date = null): bool
     {
         $table = '{{%abtestcraft_visitor_goals}}';
         $key = ['testId' => $testId, 'visitorId' => $visitorId, 'goalType' => $slot];
@@ -186,10 +330,12 @@ class TrackingService extends Component
             return false;
         }
 
+        // Created on the day it counts on, which taking it back relies on
+        $created = Db::prepareDateForDb($date ?? new DateTime());
         $now = Db::prepareDateForDb(new DateTime());
         try {
             Craft::$app->getDb()->createCommand()->insert($table, $key + [
-                'dateCreated' => $now,
+                'dateCreated' => $created,
                 'dateUpdated' => $now,
                 'uid' => StringHelper::UUID(),
             ])->execute();
@@ -224,15 +370,25 @@ class TrackingService extends Component
      * goalType is NULL).
      *
      * @param string $column 'impressions', 'conversions', 'visitors' or 'convertedVisitors'
+     * @param DateTime|null $date The day (today by default)
      */
-    private function incrementDailyStat(int $testId, string $variant, ?string $goalType, string $column): void
-    {
+    private function incrementDailyStat(
+        int $testId,
+        string $variant,
+        ?string $goalType,
+        string $column,
+        ?DateTime $date = null,
+    ): void {
         if (!in_array($column, self::COUNTER_COLUMNS, true)) {
             throw new \InvalidArgumentException("Invalid stats column: {$column}");
         }
 
-        $today = (new DateTime())->format('Y-m-d');
-        $condition = ['testId' => $testId, 'date' => $today, 'variant' => $variant, 'goalType' => $goalType];
+        $condition = [
+            'testId' => $testId,
+            'date' => self::statsDate($date),
+            'variant' => $variant,
+            'goalType' => $goalType,
+        ];
 
         if ($this->incrementExistingDailyStat($condition, $column)) {
             return;
@@ -264,6 +420,45 @@ class TrackingService extends Component
         } finally {
             $mutex->release($lockName);
         }
+    }
+
+    /**
+     * Subtract 1 from one of a day's counters, never below zero
+     */
+    private function decrementDailyStat(
+        int $testId,
+        string $variant,
+        ?string $goalType,
+        string $column,
+        DateTime $date,
+    ): void {
+        if (!in_array($column, self::COUNTER_COLUMNS, true)) {
+            throw new \InvalidArgumentException("Invalid stats column: {$column}");
+        }
+
+        Craft::$app->getDb()->createCommand()
+            ->update('{{%abtestcraft_daily_stats}}', [
+                $column => new Expression("[[{$column}]] - 1"),
+                'dateUpdated' => Db::prepareDateForDb(new DateTime()),
+            ], [
+                'and',
+                ['testId' => $testId, 'date' => self::statsDate($date), 'variant' => $variant, 'goalType' => $goalType],
+                ['>', $column, 0],
+            ])
+            ->execute();
+    }
+
+    /**
+     * The stats day for a moment: its date in the site's time zone, like the
+     * daily stats themselves
+     */
+    public static function statsDate(?DateTime $date = null): string
+    {
+        if ($date === null) {
+            return (new DateTime())->format('Y-m-d');
+        }
+
+        return (clone $date)->setTimezone(new \DateTimeZone(Craft::$app->getTimeZone()))->format('Y-m-d');
     }
 
     /**

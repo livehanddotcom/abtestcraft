@@ -135,6 +135,47 @@ class ABTestCraftVariable
     }
 
     /**
+     * Whether Craft Commerce is installed and enabled (the Purchases and
+     * Added to cart goals, and the settings' Commerce section)
+     */
+    public function isCommerceInstalled(): bool
+    {
+        return ABTestCraft::getInstance()->commerce->isCommerceInstalled();
+    }
+
+    /**
+     * For the form's estimate: what the site's store's buyers spent over the
+     * last 90 days (see CommerceService::getBuyerSpend)
+     *
+     * @return array{currency: string, orders: int, buyers: int, mean: ?float, sd: ?float}|null
+     */
+    public function getBuyerSpend(int $siteId): ?array
+    {
+        return ABTestCraft::getInstance()->commerce->getBuyerSpend($siteId);
+    }
+
+    /**
+     * For the results' "no orders reach the test" alert: completed orders in
+     * the site's store since a date
+     */
+    public function countStoreOrdersSince(int $siteId, ?\DateTime $since): int
+    {
+        return $since !== null ? ABTestCraft::getInstance()->commerce->countStoreOrdersSince($siteId, $since) : 0;
+    }
+
+    /**
+     * For the settings page: Commerce's stores with their sites, currency and
+     * order statuses
+     *
+     * @return array<int, array{name: string, currency: string, sites: string[],
+     *     statuses: array<int, array{uid: string, name: string, color: string}>}>
+     */
+    public function getCommerceStores(): array
+    {
+        return ABTestCraft::getInstance()->commerce->getStoresForSettings();
+    }
+
+    /**
      * Worked examples for the settings page: for each "smallest change worth
      * detecting", the visitors each version needs and the time it takes, with
      * one and three variants, for a page with this conversion rate and daily

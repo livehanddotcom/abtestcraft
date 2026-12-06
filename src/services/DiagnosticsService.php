@@ -88,6 +88,11 @@ class DiagnosticsService extends Component
             : 'none');
         $lines[] = '';
 
+        // Craft Commerce (1.9.0): counts only, never customers or orders
+        $lines[] = '## Craft Commerce';
+        array_push($lines, ...$this->safe(fn() => $plugin->commerce->getDiagnosticLines(), ['- could not be read']));
+        $lines[] = '';
+
         if ($test !== null) {
             array_push($lines, ...$this->testLines($test, $hideNames));
         }
@@ -192,6 +197,20 @@ class DiagnosticsService extends Component
                     . " has no {$missing['goal']} conversions (about {$missing['expected']} expected)";
             }
             $lines[] = '- Guardrail: ' . ($stats['guardrail']['status'] ?? 'off');
+            $revenue = $stats['revenue'] ?? null;
+            if (is_array($revenue)) {
+                $lines[] = '- Revenue (' . ($revenue['currency'] ?? 'no currency') . ', ' . $revenue['revenueCounts']
+                    . ', judged on ' . ($stats['judgedOn'] ?? 'rate') . ', cap '
+                    . ($revenue['cap'] ?? 'none') . ', ' . $revenue['cappedBuyers'] . ' buyers capped):';
+                foreach ($stats['versions'] ?? [] as $version) {
+                    $row = $revenue['versions'][$version] ?? null;
+                    if ($row !== null) {
+                        $lines[] = '  - ' . ($stats['versionLabels'][$version] ?? $version) . ': '
+                            . $row['buyers'] . ' buyers, ' . $row['orders'] . ' orders, revenue ' . $row['revenue']
+                            . ', ' . round($row['revenuePerVisitor'], 4) . ' per visitor';
+                    }
+                }
+            }
         }
         $lines[] = '';
 
