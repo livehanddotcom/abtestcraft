@@ -68,12 +68,7 @@ echo "Upgrade check ({$step}) passed\n";
 function before(string $expectedFile): void
 {
     $db = Craft::$app->getDb();
-    $entries = (new Query())->select(['e.id', 'es.slug'])
-        ->from(['e' => '{{%elements}}'])
-        ->innerJoin(['es' => '{{%elements_sites}}'], '[[es.elementId]] = [[e.id]]')
-        ->where(['es.slug' => ['upgrade-original', 'upgrade-variant']])
-        ->pairs();
-    $ids = array_flip(array_map('strval', $entries));
+    $ids = upgradePages();
     if (count($ids) !== 2) {
         fail('The upgrade pages are missing (tests/ci/seed.php)');
     }
@@ -109,7 +104,12 @@ function before(string $expectedFile): void
     ])->execute();
 
     // 40 visitors; every third one taps the phone link
-    $expected = ['visitors' => ['control' => 0, 'variant' => 0], 'converted' => ['control' => 0, 'variant' => 0], 'returning' => []];
+    $expected = [
+        'from' => Craft::$app->getPlugins()->getPluginInfo('abtestcraft')['version'] ?? '0',
+        'visitors' => ['control' => 0, 'variant' => 0],
+        'converted' => ['control' => 0, 'variant' => 0],
+        'returning' => [],
+    ];
     for ($i = 0; $i < 40; $i++) {
         $page = request('GET', '/pages/upgrade-original');
         $variant = $page['cookies']['_abtestcraft_1_' . HANDLE] ?? null;
@@ -162,10 +162,25 @@ function after(string $expectedFile, callable $check): void
     $check((bool) $test['serveWinner'] === false && $test['whenWinnerFound'] === 'notify', 'New settings have their defaults');
     $check((int) (new Query())->from('{{%abtestcraft_goals}}')->where(['testId' => $testId])->count() === 1, 'Its goal is still there');
 
-    // History (1.4.0): the test's start, from its dates; nothing paused
+    // Variants (1.8.0): its variant, from the tests table's columns, which 1.9.0 then dropped
+    $variants = (new Query())->select(['key', 'entryId', 'draftId', 'trafficShare'])->from('{{%abtestcraft_variants}}')
+        ->where(['testId' => $testId])->all();
+    $variantPage = (int) (upgradePages()['upgrade-variant'] ?? 0);
+    $check(
+        count($variants) === 1 && $variants[0]['key'] === 'variant' && (int) $variants[0]['entryId'] === $variantPage
+            && $variants[0]['draftId'] === null && (int) $variants[0]['trafficShare'] === 50,
+        'Its variant has its entry and share: ' . json_encode($variants),
+    );
+    $tests = Craft::$app->getDb()->getSchema()->getTableSchema('{{%abtestcraft_tests}}', true);
+    $left = array_intersect(['variantEntryId', 'variantDraftId', 'trafficSplit'], $tests->getColumnNames());
+    $check($left === [], 'The old variant columns are gone' . ($left ? ' (left: ' . implode(', ', $left) . ')' : ''));
+
+    // History (1.4.0): the test's start, from its dates, when the upgrade adds the history. From 1.4.0 on it
+    // was already there, and this test (written straight to the table) has none; nothing paused either way
     $history = (new Query())->select(['type'])->from('{{%abtestcraft_activity}}')
         ->where(['testId' => $testId])->orderBy(['eventAt' => SORT_ASC, 'id' => SORT_ASC])->column();
-    $check($history === ['created', 'started'], 'History from its dates: ' . json_encode($history));
+    $wanted = version_compare($expected['from'] ?? '0', '1.4.0', '<') ? ['created', 'started'] : [];
+    $check($history === $wanted, 'History as the upgrade leaves it: ' . json_encode($history));
     $check((int) $test['pausedSeconds'] === 0 && $test['pausedAt'] === null, 'Nothing counted as paused');
 
     $visitors = (new Query())->select(['variant', 'n' => 'COUNT(*)'])->from('{{%abtestcraft_visitors}}')
@@ -224,6 +239,20 @@ function after(string $expectedFile, callable $check): void
 // ========================================
 // Helpers
 // ========================================
+
+/**
+ * @return array<string, int|string> The upgrade pages' IDs, by slug (tests/ci/seed.php)
+ */
+function upgradePages(): array
+{
+    $entries = (new Query())->select(['e.id', 'es.slug'])
+        ->from(['e' => '{{%elements}}'])
+        ->innerJoin(['es' => '{{%elements_sites}}'], '[[es.elementId]] = [[e.id]]')
+        ->where(['es.slug' => ['upgrade-original', 'upgrade-variant']])
+        ->pairs();
+
+    return array_flip(array_map('strval', $entries));
+}
 
 function fail(string $message): never
 {

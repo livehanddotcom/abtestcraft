@@ -66,7 +66,9 @@ jobs:
   # tests a web server for it: tests/ci/setup-site.sh builds a site from scratch.
   # Newest everything on Postgres, oldest supported on MySQL, and upgrades from
   # earlier releases (with traffic recorded by that release): 1.0.0 on each
-  # database, then 1.1.0 and 1.2.0.
+  # database, then 1.1.0, 1.2.0 and 1.8.0. The Commerce jobs (Postgres and MySQL) add
+  # Craft Commerce (with a second site and store) for the commerce test group,
+  # which the other jobs leave out, then remove it again.
   integration:
     name: Integration (${{ matrix.label }})
     runs-on: ubuntu-latest
@@ -80,6 +82,19 @@ jobs:
             db: pgsql
             port: 5432
             craft: ''
+          - label: Commerce, Postgres, PHP 8.4, newest Craft
+            php: '8.4'
+            db: pgsql
+            port: 5432
+            craft: ''
+            commerce: '1'
+          # MySQL too: Craft Cloud, and most Commerce hosts, run it
+          - label: Commerce, MySQL, PHP 8.2, newest Craft
+            php: '8.2'
+            db: mysql
+            port: 3306
+            craft: ''
+            commerce: '1'
           - label: MySQL, PHP 8.2, Craft 5.0.0
             php: '8.2'
             db: mysql
@@ -110,6 +125,13 @@ jobs:
             port: 3306
             craft: ''
             upgrade: '1.2.0'
+          # The last release before the old variant columns were dropped (MySQL can't roll back a dropped column)
+          - label: Upgrade from 1.8.0, MySQL
+            php: '8.3'
+            db: mysql
+            port: 3306
+            craft: ''
+            upgrade: '1.8.0'
 
     services:
       postgres:
@@ -162,6 +184,7 @@ jobs:
           DB_PASSWORD: craft
           CRAFT_VERSION: ${{ matrix.craft }}
           UPGRADE_FROM: ${{ matrix.upgrade }}
+          COMMERCE: ${{ matrix.commerce }}
         run: tests/ci/setup-site.sh "$RUNNER_TEMP/site"
 
       # For the front-end tests (it keeps running for the later steps)
@@ -179,10 +202,15 @@ jobs:
 
       - name: Integration tests
         shell: bash
+        env:
+          COMMERCE: ${{ matrix.commerce }}
         run: |
           cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
-          # Tests needing several sites and revisions run on such dev sites, not on this fresh one
-          ../../vendor/bin/codecept run integration --no-colors --skip-group needs-sites-and-revisions | tee integration-tests.log
+          # Tests needing several sites and revisions run on such dev sites, not on this fresh one.
+          # The commerce group needs Craft Commerce: only the Commerce job has it.
+          SKIP=(--skip-group needs-sites-and-revisions)
+          if [ -z "$COMMERCE" ]; then SKIP+=(--skip-group commerce); fi
+          ../../vendor/bin/codecept run integration --no-colors "${SKIP[@]}" | tee integration-tests.log
           # Codeception can exit 0 when it fails before running anything, so
           # also require that tests actually ran
           grep -qE '^(OK \([1-9][0-9]* tests|Tests: [1-9])' integration-tests.log
@@ -194,6 +222,16 @@ jobs:
             grep -iE '^(- )?.*skipped|^S ' integration-tests.log || true
             exit 1
           fi
+
+      # A site that had Commerce and lost it: the plugin keeps working and keeps the revenue results
+      - name: Remove Commerce
+        if: matrix.commerce
+        shell: bash
+        run: |
+          php "$RUNNER_TEMP/site/local/craft-abtestcraft/tests/ci/commerce-uninstall-check.php" "$RUNNER_TEMP/site"
+          cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
+          ../../vendor/bin/codecept run integration --no-colors --skip-group needs-sites-and-revisions --skip-group commerce | tee after-commerce.log
+          grep -qE '^(OK \([1-9][0-9]* tests|Tests: [1-9])' after-commerce.log
 
       - name: Uninstall and reinstall
         shell: bash
