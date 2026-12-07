@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Headline figures could wrap in the middle of a number on narrow screens and in print.
 - The results line chart was invisible on a test's first day.
 - The shared results link's help line had too little contrast, and its share field had no label.
+- Accessibility: the test's Status, Started and Ended details are a description list, as in Craft's own details, instead of out-of-order headings.
 
 ## [1.8.0] - 2026-12-05
 

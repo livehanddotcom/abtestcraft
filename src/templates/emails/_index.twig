@@ -28,7 +28,7 @@
     </p>
 
     {% if not usesListHere %}
-        <p class="warning with-icon">
+        <p class="warning with-icon abtc-emails-warning">
             {{ "This counts as a development or staging site (%s), so the list isn’t emailed from here. Addresses in the plugin’s settings still are."|t('abtestcraft')|format(siteKindReason) }}
             <a href="#development-sites">{{ "Change this"|t('abtestcraft') }}</a>
         </p>
@@ -166,6 +166,8 @@
 
     <style>
         .abtc-emails-intro { max-width: 70ch; }
+        /* links in running text are underlined, as on the other pages (the warning's color is close to the link's) */
+        .abtc-emails-warning a { text-decoration: underline; }
         .abtc-emails-table { margin: 16px 0 24px; }
         .abtc-emails-add { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
         .abtc-emails-add .field { flex: 1 1 320px; max-width: 480px; margin: 0; }

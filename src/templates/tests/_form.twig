@@ -1311,11 +1311,12 @@ ABTestCraft.trackConversion('your-event-name');</code>
 {% endblock %}
 
 {% block details %}
-    <div class="meta">
+    {# the same markup as Craft's own details (Cp::metadataHtml) #}
+    <dl class="meta read-only">
         {% if not isNew %}
             <div class="data">
-                <h5 class="heading">Status</h5>
-                <div class="value">
+                <dt class="heading">Status</dt>
+                <dd class="value">
                     {% switch test.status %}
                         {% case 'draft' %}
                             <span class="status disabled"></span> Draft
@@ -1326,24 +1327,24 @@ ABTestCraft.trackConversion('your-event-name');</code>
                         {% case 'completed' %}
                             <span class="status blue"></span> Completed
                     {% endswitch %}
-                </div>
+                </dd>
             </div>
 
             {% if test.startedAt %}
                 <div class="data">
-                    <h5 class="heading">Started</h5>
-                    <div class="value">{{ test.startedAt|date('short') }}</div>
+                    <dt class="heading">Started</dt>
+                    <dd class="value">{{ test.startedAt|date('short') }}</dd>
                 </div>
             {% endif %}
 
             {% if test.endedAt %}
                 <div class="data">
-                    <h5 class="heading">Ended</h5>
-                    <div class="value">{{ test.endedAt|date('short') }}</div>
+                    <dt class="heading">Ended</dt>
+                    <dd class="value">{{ test.endedAt|date('short') }}</dd>
                 </div>
             {% endif %}
         {% endif %}
-    </div>
+    </dl>
 
     {% if not isNew %}
         <hr>
