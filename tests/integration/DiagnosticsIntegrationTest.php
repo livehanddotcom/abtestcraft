@@ -53,6 +53,10 @@ class DiagnosticsIntegrationTest extends Unit
 
         $this->assertStringContainsString('## Environment', $text);
         $this->assertStringContainsString('Craft CMS ' . Craft::$app->getVersion(), $text);
+        $this->assertStringContainsString(
+            '- Cache: ' . (new \ReflectionClass(Craft::$app->getCache()))->getShortName(),
+            $text
+        );
         $this->assertStringContainsString('PHP ' . PHP_VERSION, $text);
         $this->assertStringContainsString('## Settings', $text);
         $this->assertStringContainsString('- notificationEmails: 2 addresses', $text, 'Counted, never shown');

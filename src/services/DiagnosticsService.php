@@ -58,6 +58,7 @@ class DiagnosticsService extends Component
         $lines[] = '- Logs: ' . (App::parseBooleanEnv('$CRAFT_STREAM_LOG')
             ? 'with Craft\'s own, sent to stdout (the host keeps them)'
             : 'storage/logs/abtestcraft-*.log');
+        $lines[] = '- Cache: ' . $this->cacheName();
         $others = [];
         foreach (Craft::$app->getPlugins()->getAllPlugins() as $handle => $other) {
             if ($handle !== 'abtestcraft') {
@@ -321,5 +322,25 @@ class DiagnosticsService extends Component
         } catch (\Throwable) {
             return $fallback;
         }
+    }
+
+    /**
+     * The cache's class (and the caches inside Craft Cloud's cascade cache),
+     * as the once-a-minute check depends on how the cache handles expiry
+     */
+    private function cacheName(): string
+    {
+        $cache = Craft::$app->getCache();
+        $name = (new \ReflectionClass($cache))->getShortName();
+        if (method_exists($cache, 'getResolvedCaches')) {
+            try {
+                $inner = array_map(fn($c) => (new \ReflectionClass($c))->getShortName(), $cache->getResolvedCaches());
+                $name .= ' (' . implode(', ', $inner) . ')';
+            } catch (\Throwable) {
+                // Leave out what can't be resolved
+            }
+        }
+
+        return $name;
     }
 }
