@@ -600,6 +600,98 @@ class CommerceIntegrationTest extends Unit
         $this->assertEquals(30, (float) $row['amountTotal'], 'Its results are final');
     }
 
+    public function testAnEditReachesEveryRunningTestButNotASwitchedOffVariant(): void
+    {
+        $first = $this->createTest();
+        $second = $this->createTest();
+        $this->assign($first, 'control');
+        $this->assign($second, 'variant');
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        // The guardrail switches off the second test's variant: its results stay as they were
+        Db::update('{{%abtestcraft_variants}}', ['disabledAt' => Db::prepareDateForDb(new DateTime())], ['testId' => $second->id]);
+
+        $this->addItem($order, 15.0, 'ABTC-BOTH');
+
+        $this->assertEquals(45, (float) $this->orderRow($first, $order)['amountTotal']);
+        $this->assertEquals(30, (float) $this->orderRow($second, $order)['amountTotal']);
+    }
+
+    public function testAnOrderEditedWhileCancelledCountsAtItsNewValueWhenRestored(): void
+    {
+        $cancelled = $this->createStatus();
+        ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses = [$cancelled->uid];
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        $this->changeStatus($order, $cancelled);
+
+        $this->addItem($order, 15.0, 'ABTC-CANCELLED');
+        $row = $this->orderRow($test, $order);
+        $this->assertEquals(45, (float) $row['amountTotal']);
+        $this->assertTrue((bool) $row['excluded'], 'Still not counted');
+        $this->assertSame(0, $this->buyers($test));
+
+        $this->changeStatus($order, Commerce::getInstance()->getOrderStatuses()->getDefaultOrderStatus($order->storeId));
+        $this->assertSame(1, $this->buyers($test));
+        $this->assertEquals(45, (float) $this->orderRow($test, $order)['amountTotal']);
+    }
+
+    public function testEditedDiscountsTaxAndShippingAreSplitAsAtCompletion(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(60.0);
+        $this->complete($order);
+
+        // A discount, tax and shipping added by hand in the control panel
+        $order->setRecalculationMode(Order::RECALCULATION_MODE_NONE);
+        $order->setAdjustments([
+            $this->adjustment('discount', -6.0),
+            $this->adjustment('tax', 5.4),
+            $this->adjustment('shipping', 8.0),
+        ]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+
+        $row = $this->orderRow($test, $order);
+        $this->assertEquals(54, (float) $row['amountNet']);
+        $this->assertEquals(67.4, (float) $row['amountTotal']);
+    }
+
+    public function testAnEditChangesTheRevenueResults(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        $before = ABTestCraft::getInstance()->stats->getTestStats($test)['revenue']['versions']['variant']['revenue'];
+
+        $this->addItem($order, 15.0, 'ABTC-RESULTS');
+
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $after = ABTestCraft::getInstance()->stats->getTestStats($test)['revenue']['versions']['variant']['revenue'];
+        $this->assertEquals(30, $before);
+        $this->assertEquals(45, $after);
+    }
+
+    public function testSavingAnUnchangedOrderWritesNothing(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        $old = '2020-01-01 00:00:00';
+        Db::update(CommerceService::ORDERS_TABLE, ['dateUpdated' => $old], ['testId' => $test->id], [], false);
+
+        // As Commerce does after payments, status changes and webhooks
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        $fresh = Commerce::getInstance()->getOrders()->getOrderById((int) $order->id);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($fresh, false));
+
+        $this->assertStringStartsWith('2020-01-01', (string) $this->orderRow($test, $order)['dateUpdated']);
+    }
+
     public function testFailedRefundsAndEndedTestsAreIgnored(): void
     {
         $test = $this->createTest();
