@@ -62,7 +62,8 @@ class NotificationLinksIntegrationTest extends Unit
         ABTestCraft::getInstance()->state->set(self::STATE_KEY, 'https://shop.example');
         $url = $notifications->linkUrl('abtestcraft/tests/7/results');
         $this->assertStringStartsWith('https://shop.example/', $url);
-        $this->assertStringEndsWith('abtestcraft/tests/7/results', $url);
+        // (multi-site installs add the site to control panel links)
+        $this->assertStringContainsString('abtestcraft/tests/7/results', $url);
         $this->assertSame('', Craft::getAlias('@web', false), '@web is put back');
     }
 
