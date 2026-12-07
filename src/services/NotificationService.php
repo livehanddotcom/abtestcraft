@@ -73,12 +73,22 @@ class NotificationService extends Component
         foreach (ABTestCraft::getInstance()->recipients->getRecipients() as $recipient) {
             $email = $recipient['email'];
             try {
-                Craft::$app->getMailer()->compose()
+                // Craft's mailer logs a delivery failure (to Craft's own log) and
+                // returns false rather than throwing
+                $delivered = Craft::$app->getMailer()->compose()
                     ->setTo($email)
                     ->setSubject($subject)
                     ->setTextBody($body . "\n\n--\n" . $this->whyYouGetThis($recipient))
                     ->send();
-                $sent++;
+                if ($delivered) {
+                    $sent++;
+                } else {
+                    Craft::error(
+                        "Couldn't send {$context} email to {$email}: the email settings (Settings → Email) "
+                        . "couldn't deliver it. Craft's log has the reason.",
+                        __METHOD__
+                    );
+                }
             } catch (\Throwable $e) {
                 Craft::error("Failed to send {$context} email to {$email}: " . $e->getMessage(), __METHOD__);
             }

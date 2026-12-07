@@ -8,6 +8,7 @@ use Codeception\Test\Unit;
 use Craft;
 use craft\test\TestMailer;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\log\RecentProblemsTarget;
 
 /**
  * The Notification Emails setting can be an environment variable
@@ -67,5 +68,51 @@ class NotificationRecipientsIntegrationTest extends Unit
         $this->assertFalse($notifications->hasRecipients());
         $this->assertFalse($notifications->send('Subject', 'Body', 'test'));
         $this->assertSame([], $this->sent);
+    }
+
+    /**
+     * A send the email settings can't deliver (Sendmail on Craft Cloud, which
+     * has no mail server, say) isn't counted, and says so in diagnostics
+     * without the address
+     */
+    public function testAnEmailThatCantBeDeliveredIsntCountedAsSent(): void
+    {
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = 'owner@example.com';
+        Craft::$app->getMailer()->callback = function(): void {
+            throw new \Symfony\Component\Mailer\Exception\TransportException('Unable to connect');
+        };
+
+        // Catch what's logged
+        $loggerBefore = \Yii::getLogger();
+        $logger = new \yii\log\Logger(['flushInterval' => 1000000]);
+        \Yii::setLogger($logger);
+        try {
+            $this->assertFalse(ABTestCraft::getInstance()->notifications->send('Subject', 'Body', 'test'));
+        } finally {
+            \Yii::setLogger($loggerBefore);
+        }
+
+        // The error logged, kept for diagnostics as at the end of a request
+        $logged = array_values(array_filter(
+            $logger->messages,
+            fn($message) => is_string($message[0]) && str_contains($message[0], "Couldn't send test email")
+        ));
+        $this->assertCount(1, $logged);
+        $this->assertStringContainsString('owner@example.com', $logged[0][0], 'The site\'s own log names the address');
+
+        $state = ABTestCraft::getInstance()->state;
+        $problemsBefore = $state->get(RecentProblemsTarget::STATE_KEY);
+        try {
+            $target = new RecentProblemsTarget();
+            $target->messages = $logged;
+            $target->export();
+
+            $text = ABTestCraft::getInstance()->diagnostics->build(null, false);
+            $this->assertStringContainsString("Couldn't send test email to [email]: the email settings", $text);
+            $this->assertStringNotContainsString('owner@example.com', $text);
+            $this->assertMatchesRegularExpression('/- Sent with: \w+/', $text);
+        } finally {
+            $state->set(RecentProblemsTarget::STATE_KEY, $problemsBefore ?? '[]');
+        }
     }
 }

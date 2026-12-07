@@ -99,6 +99,7 @@ class DiagnosticsService extends Component
             . '; last sent ' . ($lastSent ?? 'never');
         $count = count($recipients->getRecipients());
         $lines[] = "- Emails go to: {$count} address" . ($count === 1 ? '' : 'es');
+        $lines[] = '- Sent with: ' . $this->mailTransportName();
         $lines[] = '';
 
         // All tests, by status
@@ -128,7 +129,8 @@ class DiagnosticsService extends Component
         }
         foreach ($problems as $problem) {
             // Visitors' IP addresses (in rate limit warnings, say) are visitor data: never included
-            $message = self::maskIpAddresses((string) $problem['message']);
+            // Email addresses (of people who get emails) never either
+            $message = self::maskEmailAddresses(self::maskIpAddresses((string) $problem['message']));
             $lines[] = "- {$problem['time']} {$problem['level']} [{$problem['category']}] {$message}";
         }
 
@@ -277,7 +279,29 @@ class DiagnosticsService extends Component
         }
         $text = (string) preg_replace('#https?://[^\s"\'<>)]+#i', '[url]', $text);
 
+        return self::maskEmailAddresses($text);
+    }
+
+    /**
+     * Replace email addresses with [email]
+     */
+    private static function maskEmailAddresses(string $text): string
+    {
         return (string) preg_replace('/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', '[email]', $text);
+    }
+
+    /**
+     * Craft's email transport (Settings → Email), such as Sendmail or Smtp
+     */
+    private function mailTransportName(): string
+    {
+        try {
+            $type = App::mailSettings()->transportType;
+
+            return (new \ReflectionClass($type))->getShortName();
+        } catch (\Throwable) {
+            return 'unknown';
+        }
     }
 
     /**

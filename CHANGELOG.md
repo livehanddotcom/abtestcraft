@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - On sites using Craft's database cache (as Craft Cloud does without Valkey), the check during normal traffic (scheduled starts and ends, the safety guardrail, "When a winner is found" and the weekly summary) ran once and then almost never again, as expired cache rows stopped it. It now runs once a minute with any cache. Running `abtestcraft/tests/run-scheduled` from cron wasn't affected. Diagnostics name the cache.
+- An email the site's email settings couldn't deliver (Sendmail on a host without a mail server, such as Craft Cloud) was counted as sent, and only Craft's own log said otherwise. Each failed email is now logged by the plugin and shown in diagnostics, which also name the email transport. Diagnostics never show email addresses, including in those errors.
 - Links in emails sent from the queue or cron (scheduled starts and ends, the weekly summary, winner and guardrail emails) went to "@web/admin/…" on sites whose URL is `@web`. They now use the site's address as last seen in the control panel by someone who can view results, so a visitor's Host header (which they can forge) no longer ends up in the links. Sites that define `@web` or `baseCpUrl` keep using it.
 - A variant page in the trash stopped a running test from being paused or ended.
 - Headline figures could wrap in the middle of a number on narrow screens and in print.
