@@ -465,10 +465,13 @@ class CommerceIntegrationTest extends Unit
     {
         $test = $this->createTest();
         $this->assign($test);
-        $order = $this->createCart(30.0);
+        // $5 of the $30 is tax and shipping
+        $order = $this->createCart(25.0);
+        $order->setRecalculationMode(Order::RECALCULATION_MODE_NONE);
+        $order->setAdjustments([$this->adjustment('tax', 2.0), $this->adjustment('shipping', 3.0)]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
         $this->complete($order);
-        // As if $5 of the $30 were tax and shipping
-        Db::update(CommerceService::ORDERS_TABLE, ['amountNet' => 25], ['testId' => $test->id]);
+        $this->assertEquals(25, (float) $this->orderRow($test, $order)['amountNet']);
 
         $this->commerce->recordRefund($this->refund($order, 10.0));
 
@@ -535,6 +538,66 @@ class CommerceIntegrationTest extends Unit
         // The gateway's webhook: it went through
         $this->refund($order, 10.0);
         $this->assertEquals(10, (float) $this->orderRow($test, $order)['refundedTotal']);
+    }
+
+    public function testEditingACompletedOrderFollowsItsNewValue(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+
+        // Another item added in the control panel after it completed
+        $this->addItem($order, 15.0, 'ABTC-EDIT');
+
+        $row = $this->orderRow($test, $order);
+        $this->assertEquals(45, (float) $row['amountTotal']);
+        $this->assertEquals(45, (float) $row['amountNet']);
+        $this->assertTrue((bool) $row['countsAsPurchase']);
+        $this->assertSame(1, $this->buyers($test), 'Still one buyer');
+    }
+
+    public function testAnEditedOrderKeepsItsRefundsButNeverMoreThanItsValue(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $this->addItem($order, 20.0, 'ABTC-SECOND');
+        $this->complete($order);
+        $this->refund($order, 25.0);
+
+        // Up: the refund stays
+        $this->addItem($order, 10.0, 'ABTC-THIRD');
+        $row = $this->orderRow($test, $order);
+        $this->assertEquals(60, (float) $row['amountTotal']);
+        $this->assertEquals(25, (float) $row['refundedTotal']);
+
+        // Down below what was refunded: nothing left, never below zero
+        foreach ($order->getLineItems() as $lineItem) {
+            if ((float) $lineItem->price !== 10.0) {
+                $order->removeLineItem($lineItem);
+            }
+        }
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        $row = $this->orderRow($test, $order);
+        $this->assertEquals(10, (float) $row['amountTotal']);
+        $this->assertEquals(10, (float) $row['refundedTotal']);
+        $this->assertEquals(10, (float) $row['refundedNet']);
+    }
+
+    public function testEditsAfterTheTestEndedAreIgnored(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        $toEnd = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($toEnd), json_encode($toEnd->getErrors()));
+
+        $this->addItem($order, 15.0, 'ABTC-LATE');
+
+        $row = (new Query())->from(CommerceService::ORDERS_TABLE)->where(['testId' => $test->id])->one();
+        $this->assertEquals(30, (float) $row['amountTotal'], 'Its results are final');
     }
 
     public function testFailedRefundsAndEndedTestsAreIgnored(): void

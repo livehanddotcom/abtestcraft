@@ -36,7 +36,8 @@ use yii\db\IntegrityException;
  *    provider's webhook without their cookies), the visitor comes from that
  *    link, or from the cookie. The order counts in every running test with a
  *    Purchases goal, on a site of the order's store, that the visitor is in.
- * 3. Refunds and status changes adjust the order while its test runs.
+ * 3. Edits (in the control panel), refunds and status changes adjust the
+ *    order while its test runs.
  *
  * Commerce is optional: its events are only listened to when it's installed,
  * and nothing here runs otherwise. A failure here is logged and never reaches
@@ -85,7 +86,12 @@ class CommerceService extends Component
 
         Event::on(self::ORDER, 'afterSave', function (Event $event) {
             $order = $event->sender;
-            if ($order instanceof Order) {
+            if (!$order instanceof Order) {
+                return;
+            }
+            if ($order->isCompleted) {
+                $this->guard($order->id, 'Recording an order edit', fn() => $this->recordOrderEdit($order));
+            } else {
                 $this->guard($order->id, 'Linking a cart', fn() => $this->linkCart($order));
             }
         });
@@ -331,33 +337,50 @@ class CommerceService extends Component
             return;
         }
 
-        // In the store's currency (a transaction's amount, not its payment amount)
-        $refunded = 0.0;
-        $seen = false;
-        $transactions = Commerce::getInstance()->getTransactions()->getAllTransactionsByOrderId((int) $refund->orderId);
-        foreach ($transactions as $transaction) {
-            $seen = $seen || ($refund->id !== null && (int) $transaction->id === (int) $refund->id);
-            if ($transaction->type === 'refund' && $transaction->status === 'success') {
-                $refunded += abs((float) $transaction->amount);
-            }
-        }
-        // Not saved yet when the event fired
-        if (!$seen && $refund->status === 'success' && $refund->id === null) {
-            $refunded += abs((float) $refund->amount);
-        }
+        $refunded = $this->refundedAmount((int) $refund->orderId, $refund);
 
         foreach ($rows as $row) {
             if ($this->getCountingTest((int) $row['testId'], (string) $row['variant']) === null) {
                 continue;
             }
+            $columns = self::refundedColumns((float) $row['amountNet'], (float) $row['amountTotal'], $refunded);
+            $this->updateRow((int) $row['id'], $columns);
+        }
+    }
 
-            $total = (float) $row['amountTotal'];
-            $net = (float) $row['amountNet'];
-            $refundedTotal = min($total, round($refunded, 4));
+    /**
+     * A counted order edited after it completed (line items, prices,
+     * adjustments changed in the control panel): its value follows, while its
+     * test runs, as refunds do. Its refunds stay what Commerce has, but never
+     * more than the new value. Still a purchase at zero, like a full refund.
+     *
+     * Runs on every save of a completed order, so it costs one query when the
+     * order isn't counted (most orders) and writes only when the value changed.
+     */
+    public function recordOrderEdit(Order $order): void
+    {
+        if (!$order->id || !$order->isCompleted) {
+            return;
+        }
+        $rows = $this->getOrderRows((int) $order->id);
+        if ($rows === []) {
+            return;
+        }
+
+        $amounts = self::orderAmounts($order);
+        $refunded = null;
+        foreach ($rows as $row) {
+            $unchanged = round((float) $row['amountNet'], 4) === $amounts['net']
+                && round((float) $row['amountTotal'], 4) === $amounts['total'];
+            if ($unchanged || $this->getCountingTest((int) $row['testId'], (string) $row['variant']) === null) {
+                continue;
+            }
+
+            $refunded ??= $this->refundedAmount((int) $order->id);
             $this->updateRow((int) $row['id'], [
-                'refundedTotal' => $refundedTotal,
-                'refundedNet' => $total > 0 ? min($net, round($refundedTotal * $net / $total, 4)) : 0.0,
-            ]);
+                'amountNet' => $amounts['net'],
+                'amountTotal' => $amounts['total'],
+            ] + self::refundedColumns($amounts['net'], $amounts['total'], $refunded));
         }
     }
 
@@ -869,6 +892,44 @@ class CommerceService extends Component
             ->scalar();
 
         return is_string($visitorId) && $visitorId !== '' ? $visitorId : null;
+    }
+
+    /**
+     * What's been refunded of an order, in the store's currency (a
+     * transaction's amount, not its payment amount): its successful refund
+     * transactions, plus one not saved yet when its event fired
+     */
+    private function refundedAmount(int $orderId, ?Transaction $pending = null): float
+    {
+        $refunded = 0.0;
+        $seen = false;
+        foreach (Commerce::getInstance()->getTransactions()->getAllTransactionsByOrderId($orderId) as $transaction) {
+            $seen = $seen || ($pending?->id !== null && (int) $transaction->id === (int) $pending->id);
+            if ($transaction->type === 'refund' && $transaction->status === 'success') {
+                $refunded += abs((float) $transaction->amount);
+            }
+        }
+        if ($pending !== null && !$seen && $pending->status === 'success' && $pending->id === null) {
+            $refunded += abs((float) $pending->amount);
+        }
+
+        return round($refunded, 4);
+    }
+
+    /**
+     * The refunded columns for an order's value: never more than it, and
+     * "products after discounts" down by the same share of the order
+     *
+     * @return array{refundedTotal: float, refundedNet: float}
+     */
+    private static function refundedColumns(float $net, float $total, float $refunded): array
+    {
+        $refundedTotal = min($total, $refunded);
+
+        return [
+            'refundedTotal' => $refundedTotal,
+            'refundedNet' => $total > 0 ? min($net, round($refundedTotal * $net / $total, 4)) : 0.0,
+        ];
     }
 
     /**
