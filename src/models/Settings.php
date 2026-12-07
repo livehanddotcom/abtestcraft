@@ -30,8 +30,18 @@ class Settings extends Model
     /** @var bool Send email when test reaches significance */
     public bool $sendSignificanceEmail = true;
 
-    /** @var string Comma-separated email addresses for notifications */
+    /**
+     * @var string Comma-separated email addresses for notifications, set by a developer (or an environment
+     * variable). Everyone on the Emails page's list gets the emails too.
+     */
     public string $notificationEmails = '';
+
+    /**
+     * @var bool|null Whether this is the live site, for the email list (config/abtestcraft.php). Null: worked
+     * out from dev mode and CRAFT_ENVIRONMENT. The list is only used on development and staging sites when
+     * switched on there.
+     */
+    public ?bool $productionSite = null;
 
     /** @var float Significance threshold (0.95 = 95% confidence) */
     public float $significanceThreshold = 0.95;
@@ -60,7 +70,10 @@ class Settings extends Model
      */
     public int $minimumTestDays = 7;
 
-    /** @var bool Send a weekly summary of running tests (off until switched on) */
+    /**
+     * @var bool Send a weekly summary of running tests (off until switched on). Used until the switch on the
+     * Emails page is saved, which can be changed on a live site.
+     */
     public bool $sendWeeklySummary = false;
 
     /**
@@ -169,6 +182,7 @@ class Settings extends Model
                 ],
                 'boolean',
             ],
+            [['productionSite'], 'boolean', 'skipOnEmpty' => true],
             [['consentModeSignal'], 'in', 'range' => self::CONSENT_SIGNALS],
             [['consentCookie'], 'in', 'range' => self::CONSENT_COOKIES],
             [['consentCookieName', 'consentCookieValue'], 'string', 'max' => 255],

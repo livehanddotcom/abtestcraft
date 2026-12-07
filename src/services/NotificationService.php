@@ -16,7 +16,8 @@ use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestRecord;
 
 /**
- * Email notifications, sent to the Notification Emails in the settings.
+ * Email notifications, sent to the Notification Emails in the settings and
+ * everyone on the Emails page's list (see RecipientsService).
  *
  * - "Has a winner": once per test, when a result can be called (can be
  *   switched off with Send Significance Email)
@@ -25,12 +26,19 @@ use livehand\abtestcraft\records\TestRecord;
  * - Scheduled starts and ends, and scheduled starts that couldn't happen
  * - The weekly summary (off until switched on)
  *
- * Nothing is sent when no notification address is set; the control panel
- * warns about that.
+ * Nothing is sent when there's no one to send to; the control panel warns
+ * about that. Each email ends with why its recipient gets it, and for people
+ * on the list, a link to stop getting them.
  */
 class NotificationService extends Component
 {
     private const WEEKLY_SUMMARY_KEY = 'weeklySummarySentOn';
+
+    /** Where the "Stop getting them" link goes (an action anyone can open, through the control panel's address) */
+    public const UNSUBSCRIBE_PATH = 'actions/abtestcraft/emails/unsubscribe';
+
+    /** The link's query parameter (not `token`, which Craft keeps for its own tokens) */
+    public const UNSUBSCRIBE_PARAM = 'stop';
 
     /**
      * The site's address as last seen by a signed-in control panel user (state key)
@@ -50,23 +58,25 @@ class NotificationService extends Component
      */
     public function hasRecipients(): bool
     {
-        return ABTestCraft::getInstance()->getSettings()->getNotificationEmailsArray() !== [];
+        return ABTestCraft::getInstance()->recipients->hasRecipients();
     }
 
     /**
-     * Send a plain-text email to the notification addresses
+     * Send a plain-text email to everyone who gets ABTestCraft emails, each
+     * with a line saying why (and how to stop, for people on the list)
      *
      * @return bool Whether it reached at least one of them
      */
     public function send(string $subject, string $body, string $context): bool
     {
         $sent = 0;
-        foreach (ABTestCraft::getInstance()->getSettings()->getNotificationEmailsArray() as $email) {
+        foreach (ABTestCraft::getInstance()->recipients->getRecipients() as $recipient) {
+            $email = $recipient['email'];
             try {
                 Craft::$app->getMailer()->compose()
                     ->setTo($email)
                     ->setSubject($subject)
-                    ->setTextBody($body)
+                    ->setTextBody($body . "\n\n--\n" . $this->whyYouGetThis($recipient))
                     ->send();
                 $sent++;
             } catch (\Throwable $e) {
@@ -246,7 +256,7 @@ class NotificationService extends Component
      */
     public function sendWeeklySummaryIfDue(?DateTime $now = null): bool
     {
-        if (!ABTestCraft::getInstance()->getSettings()->sendWeeklySummary || !$this->hasRecipients()) {
+        if (!ABTestCraft::getInstance()->recipients->weeklySummaryOn() || !$this->hasRecipients()) {
             return false;
         }
 
@@ -310,8 +320,8 @@ class NotificationService extends Component
             }
         }
 
-        $body .= "\nYou get this email because the weekly summary is switched on in ABTestCraft's settings: "
-            . $this->linkUrl('settings/plugins/abtestcraft');
+        $body .= "\nTo switch the weekly summary off, or change who gets ABTestCraft emails: "
+            . $this->linkUrl('abtestcraft/emails');
 
         return $body;
     }
@@ -478,6 +488,27 @@ class NotificationService extends Component
     }
 
     /**
+     * The last lines of an email: why this person gets it, and for people on
+     * the list, a link to stop (an address in the settings can only be
+     * removed there, by whoever looks after the site)
+     *
+     * @param array{email: string, source: string, token: string|null} $recipient
+     */
+    private function whyYouGetThis(array $recipient): string
+    {
+        if ($recipient['source'] === RecipientsService::SOURCE_SETTINGS || $recipient['token'] === null) {
+            return "You get ABTestCraft emails because this address is in the plugin's settings. "
+                . 'To stop them, ask whoever looks after the site to remove it.';
+        }
+
+        return ($recipient['source'] === RecipientsService::SOURCE_USER
+                ? 'You get ABTestCraft emails because you chose "Email me" in the control panel.'
+                : "You get ABTestCraft emails because this address is on the site's ABTestCraft email list.")
+            . "\nStop getting them: "
+            . $this->linkUrl(self::UNSUBSCRIBE_PATH, [self::UNSUBSCRIBE_PARAM => $recipient['token']]);
+    }
+
+    /**
      * Results page link (respects the site's control panel path)
      */
     private function resultsUrl(Test $test): string
@@ -494,8 +525,10 @@ class NotificationService extends Component
      * control panel user last saw is used instead (see rememberWebUrl).
      * Sites that define `@web` or `baseCpUrl` keep their own (Craft uses
      * `baseCpUrl` only in URLs without index.php).
+     *
+     * @param array<string, string|int> $params Query parameters
      */
-    public function linkUrl(string $path): string
+    public function linkUrl(string $path, array $params = []): string
     {
         $request = Craft::$app->getRequest();
         $general = Craft::$app->getConfig()->getGeneral();
@@ -505,7 +538,7 @@ class NotificationService extends Component
             || !$request->isWebAliasSetDynamically
             || ($general->baseCpUrl && $general->omitScriptNameInUrls)
         ) {
-            return UrlHelper::cpUrl($path);
+            return UrlHelper::cpUrl($path, $params ?: null);
         }
 
         $current = Craft::getAlias('@web', false);
@@ -513,7 +546,7 @@ class NotificationService extends Component
         try {
             // Its scheme too: Craft would otherwise use http on the command line
             $scheme = parse_url($trusted, PHP_URL_SCHEME);
-            return UrlHelper::cpUrl($path, null, is_string($scheme) ? $scheme : null);
+            return UrlHelper::cpUrl($path, $params ?: null, is_string($scheme) ? $scheme : null);
         } finally {
             Craft::setAlias('@web', $current === false ? null : $current);
         }

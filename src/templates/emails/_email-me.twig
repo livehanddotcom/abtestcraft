@@ -1,0 +1,18 @@
+{#
+ # "Email me": anyone who can view results adds or removes themselves from
+ # the email list (emailed at their account's address). In a page's header.
+ #}
+{% if currentUser and currentUser.can('abtestcraft:viewResults') %}
+    {% set isOn = craft.abtestcraft.isEmailingMe() %}
+    <form method="post" accept-charset="UTF-8" class="abtc-email-me" style="display: inline-block; margin: 0;">
+        {{ csrfInput() }}
+        {{ actionInput('abtestcraft/emails/email-me') }}
+        {{ hiddenInput('on', isOn ? '' : '1') }}
+        <button type="submit" class="btn"
+            title="{{ isOn
+                ? 'You get ABTestCraft emails at %s. Click to stop.'|t('abtestcraft')|format(currentUser.email)
+                : 'Get winner, safety guardrail and schedule emails, and the weekly summary when it’s on, at %s'|t('abtestcraft')|format(currentUser.email) }}">
+            {{ isOn ? 'Stop emailing me'|t('abtestcraft') : 'Email me'|t('abtestcraft') }}
+        </button>
+    </form>
+{% endif %}

@@ -82,6 +82,22 @@ class DiagnosticsService extends Component
         }
         $lines[] = '';
 
+        // Who gets emails (the Emails page): counts, never addresses
+        $recipients = $plugin->recipients;
+        $entries = $recipients->getListEntries();
+        $people = count(array_filter($entries, fn($entry) => $entry['userId'] !== null));
+        $notSent = count(array_filter($entries, fn($entry) => !$entry['sends']));
+        $lines[] = '## Emails';
+        $lines[] = '- Email list: ' . (count($entries) - $people) . ' typed, ' . $people . ' "Email me"'
+            . ($notSent ? ", {$notSent} not emailed (no account, not active or can't view results)" : '');
+        $lines[] = '- This site: ' . ($recipients->isProductionSite() ? 'live' : 'development or staging')
+            . ' (' . $recipients->siteKindReason() . '); the list is '
+            . ($recipients->usesListHere() ? 'emailed' : 'not emailed') . ' from here';
+        $lines[] = '- Weekly summary: ' . ($recipients->weeklySummaryOn() ? 'on' : 'off');
+        $count = count($recipients->getRecipients());
+        $lines[] = "- Emails go to: {$count} address" . ($count === 1 ? '' : 'es');
+        $lines[] = '';
+
         // All tests, by status
         $counts = TestRecord::find()->select(['status', 'count' => 'COUNT(*)'])->where(['dateDeleted' => null])
             ->groupBy(['status'])->asArray()->all();

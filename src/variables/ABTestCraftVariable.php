@@ -226,6 +226,16 @@ class ABTestCraftVariable
     }
 
     /**
+     * Whether the signed-in user chose "Email me" (control panel)
+     */
+    public function isEmailingMe(): bool
+    {
+        $userId = \Craft::$app->getUser()->getId();
+
+        return $userId !== null && ABTestCraft::getInstance()->recipients->hasUser((int) $userId);
+    }
+
+    /**
      * Check if there's an active test on the current page
      *
      * Usage: {% if craft.abtestcraft.hasActiveTest() %}...{% endif %}

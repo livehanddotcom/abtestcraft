@@ -36,6 +36,7 @@ use livehand\abtestcraft\services\NotificationService;
 use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\services\PageVisitService;
+use livehand\abtestcraft\services\RecipientsService;
 use livehand\abtestcraft\services\SegmentsService;
 use livehand\abtestcraft\services\VariantsService;
 use livehand\abtestcraft\services\VisitorFilterService;
@@ -95,10 +96,11 @@ use yii\base\Event;
  * @property ShareLinksService $shareLinks
  * @property ActivityService $activity
  * @property VariantDraftsService $variantDrafts
+ * @property RecipientsService $recipients
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.12.0';
+    public string $schemaVersion = '1.13.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
@@ -132,6 +134,7 @@ class ABTestCraft extends BasePlugin
                 'activity' => ActivityService::class,
                 'variantDrafts' => VariantDraftsService::class,
                 'diagnostics' => DiagnosticsService::class,
+                'recipients' => RecipientsService::class,
             ],
         ];
     }
@@ -225,8 +228,12 @@ class ABTestCraft extends BasePlugin
         $item['label'] = 'ABTestCraft';
         $item['subnav'] = [
             'tests' => ['label' => 'Tests', 'url' => 'abtestcraft/tests'],
-            'settings' => ['label' => 'Settings', 'url' => 'settings/plugins/abtestcraft'],
         ];
+        $user = Craft::$app->getUser()->getIdentity();
+        if ($user?->can('abtestcraft:manageEmails')) {
+            $item['subnav']['emails'] = ['label' => 'Emails', 'url' => 'abtestcraft/emails'];
+        }
+        $item['subnav']['settings'] = ['label' => 'Settings', 'url' => 'settings/plugins/abtestcraft'];
         return $item;
     }
 
@@ -254,6 +261,11 @@ class ABTestCraft extends BasePlugin
                     'permissions' => [
                         'abtestcraft:manageTests' => [
                             'label' => 'Manage A/B tests',
+                        ],
+                        'abtestcraft:manageEmails' => [
+                            'label' => 'Choose who gets ABTestCraft emails',
+                            'info' => 'Add and remove addresses on the Emails page, and switch the weekly summary '
+                                . 'on or off. Anyone who can view results can add themselves with "Email me".',
                         ],
                         'abtestcraft:viewResults' => [
                             'label' => 'View test results',
@@ -298,6 +310,7 @@ class ABTestCraft extends BasePlugin
                 $event->rules['abtestcraft/tests/new'] = 'abtestcraft/tests/new';
                 $event->rules['abtestcraft/tests/<testId:\d+>'] = 'abtestcraft/tests/edit';
                 $event->rules['abtestcraft/tests/<testId:\d+>/results'] = 'abtestcraft/tests/results';
+                $event->rules['abtestcraft/emails'] = 'abtestcraft/emails/index';
             }
         );
 
@@ -624,16 +637,23 @@ class ABTestCraft extends BasePlugin
         }
 
         $settings = $this->getSettings();
-        if (!$settings->sendSignificanceEmail && !$settings->sendWeeklySummary) {
+        if (!$settings->sendSignificanceEmail && !$this->recipients->weeklySummaryOn()) {
             return;
         }
 
-        $event->alerts[] = Craft::t(
+        $user = Craft::$app->getUser()->getIdentity();
+        $alert = Craft::t(
             'abtestcraft',
-            'ABTestCraft emails are switched on, but no notification address is set, so none are being sent '
+            'ABTestCraft emails are switched on, but no one gets them yet, so none are being sent '
             . '(including safety guardrail and schedule emails).'
-        ) . ' <a class="go" href="' . UrlHelper::cpUrl('settings/plugins/abtestcraft') . '">'
-            . Craft::t('abtestcraft', 'Add an address') . '</a>';
+        );
+        if ($user?->can('abtestcraft:manageEmails')) {
+            $alert .= ' <a class="go" href="' . UrlHelper::cpUrl('abtestcraft/emails') . '">'
+                . Craft::t('abtestcraft', 'Choose who gets them') . '</a>';
+        } elseif ($user?->can('abtestcraft:viewResults')) {
+            $alert .= ' ' . Craft::t('abtestcraft', 'Use “Email me” on the Tests page to get them yourself.');
+        }
+        $event->alerts[] = $alert;
     }
 
     /**

@@ -13,6 +13,7 @@
 {% endblock %}
 
 {% block actionButton %}
+    {% include 'abtestcraft/emails/_email-me' %}
     {# Only for people who can make tests: the form refuses everyone else #}
     {% if currentUser.can('abtestcraft:manageTests') %}
         <a href="{{ url('abtestcraft/tests/new', { site: site.handle }) }}" class="btn submit">New Test</a>

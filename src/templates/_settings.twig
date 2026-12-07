@@ -293,17 +293,11 @@
     on: settings.sendSignificanceEmail,
 }) }}
 
-{{ forms.lightswitchField({
-    label: "Send Weekly Summary"|t('abtestcraft'),
-    instructions: "Every Monday morning, an email with how each running test is doing. Off until you switch it on."|t('abtestcraft'),
-    id: 'sendWeeklySummary',
-    name: 'sendWeeklySummary',
-    on: settings.sendWeeklySummary,
-}) }}
+<p class="light">{{ "Who gets ABTestCraft emails, and the weekly summary, are on the [Emails page]({url}), which can be changed on a live site."|t('abtestcraft', { url: url('abtestcraft/emails') })|md(inlineOnly=true) }}</p>
 
 {{ forms.autosuggestField({
     label: "Notification Emails"|t('abtestcraft'),
-    instructions: "Comma-separated list of email addresses to notify. All ABTestCraft emails go here, including safety guardrail and schedule emails, which are always sent when an address is set. You can use an environment variable, such as `$ABTESTCRAFT_EMAILS`, to send to different people on each environment, or to none."|t('abtestcraft'),
+    instructions: "Comma-separated addresses that always get ABTestCraft emails, on every environment, besides the Emails page’s list. Kept in project config, so set by a developer. You can use an environment variable, such as `$ABTESTCRAFT_EMAILS`, to send to different people on each environment."|t('abtestcraft'),
     id: 'notificationEmails',
     name: 'notificationEmails',
     suggestEnvVars: true,

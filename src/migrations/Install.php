@@ -295,6 +295,18 @@ class Install extends Migration
             'uid' => $this->uid(),
         ]);
 
+        // The email list: typed addresses and users who clicked "Email me" (from m261207_000001)
+        $this->createTable('{{%abtestcraft_recipients}}', [
+            'id' => $this->primaryKey(),
+            'email' => $this->string(255)->null(),
+            'userId' => $this->integer()->null(),
+            'token' => $this->string(64)->notNull(),
+            'addedById' => $this->integer()->null(),
+            'dateCreated' => $this->dateTime()->notNull(),
+            'dateUpdated' => $this->dateTime()->notNull(),
+            'uid' => $this->uid(),
+        ]);
+
         // Each test's history, with notes (from m261127_000002_test_history)
         $this->createTable('{{%abtestcraft_activity}}', [
             'id' => $this->primaryKey(),
@@ -367,6 +379,9 @@ class Install extends Migration
 
         // Share links
         $this->createIndex(null, '{{%abtestcraft_share_links}}', ['token'], true);
+        $this->createIndex(null, '{{%abtestcraft_recipients}}', ['email'], true);
+        $this->createIndex(null, '{{%abtestcraft_recipients}}', ['userId'], true);
+        $this->createIndex(null, '{{%abtestcraft_recipients}}', ['token'], true);
         $this->createIndex(null, '{{%abtestcraft_share_links}}', ['testId']);
         $this->createIndex(null, '{{%abtestcraft_activity}}', ['testId', 'eventAt']);
 
@@ -518,6 +533,11 @@ class Install extends Migration
         $this->addForeignKey(null, $links, ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
         $this->addForeignKey(null, $links, ['createdById'], '{{%users}}', ['id'], 'SET NULL', 'CASCADE');
 
+        // The email list: a user's entry goes with the user; a typed address stays when whoever added it is deleted
+        $recipients = '{{%abtestcraft_recipients}}';
+        $this->addForeignKey(null, $recipients, ['userId'], '{{%users}}', ['id'], 'CASCADE', 'CASCADE');
+        $this->addForeignKey(null, $recipients, ['addedById'], '{{%users}}', ['id'], 'SET NULL', 'CASCADE');
+
         // Commerce orders: removed with their test
         $orders = '{{%abtestcraft_orders}}';
         $this->addForeignKey(null, $orders, ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
@@ -532,6 +552,9 @@ class Install extends Migration
     protected function dropForeignKeys(): void
     {
         // Drop in reverse order of creation
+        if ($this->db->tableExists('{{%abtestcraft_recipients}}')) {
+            $this->dropAllForeignKeysToTable('{{%abtestcraft_recipients}}');
+        }
         if ($this->db->tableExists('{{%abtestcraft_orders}}')) {
             $this->dropAllForeignKeysToTable('{{%abtestcraft_orders}}');
         }
@@ -569,6 +592,7 @@ class Install extends Migration
 
     protected function dropTables(): void
     {
+        $this->dropTableIfExists('{{%abtestcraft_recipients}}');
         $this->dropTableIfExists('{{%abtestcraft_carts}}');
         $this->dropTableIfExists('{{%abtestcraft_orders}}');
         $this->dropTableIfExists('{{%abtestcraft_activity}}');
