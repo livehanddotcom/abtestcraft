@@ -333,6 +333,9 @@ class ABTestCraft extends BasePlugin
         // `./craft abtestcraft/tests/run-scheduled`)
         if (!Craft::$app->getRequest()->getIsConsoleRequest()) {
             Craft::$app->on(\yii\base\Application::EVENT_AFTER_REQUEST, function () {
+                // The site's address for the links in emails, from signed-in control panel users' requests
+                // (first, so this request's checks already use it)
+                $this->notifications->rememberWebUrl();
                 $this->rules->maybeTick();
             });
         }

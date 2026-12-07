@@ -32,6 +32,16 @@ class NotificationService extends Component
 {
     private const WEEKLY_SUMMARY_KEY = 'weeklySummarySentOn';
 
+    /**
+     * The site's address as last seen by a signed-in control panel user (state key)
+     */
+    private const WEB_URL_KEY = 'controlPanelWebUrl';
+
+    /**
+     * The address last stored (cache key), so most control panel pages skip the database
+     */
+    private const WEB_URL_CACHE_KEY = 'abtestcraft_cp_web_url';
+
     /** The weekly summary goes out on Monday mornings (site time), from this hour */
     private const WEEKLY_SUMMARY_HOUR = 8;
 
@@ -187,7 +197,7 @@ class NotificationService extends Component
     {
         $body = "The A/B test '{$test->name}' was scheduled to start, but couldn't:\n\n{$reason}\n\n";
         $body .= "The schedule has been cleared. Fix the problem, then start the test or schedule it again.\n\n";
-        $body .= 'Edit the test: ' . UrlHelper::cpUrl("abtestcraft/tests/{$test->id}");
+        $body .= 'Edit the test: ' . $this->linkUrl("abtestcraft/tests/{$test->id}");
 
         $this->send("A/B test '{$test->name}' couldn't start", $body, 'scheduled start failed');
     }
@@ -301,7 +311,7 @@ class NotificationService extends Component
         }
 
         $body .= "\nYou get this email because the weekly summary is switched on in ABTestCraft's settings: "
-            . UrlHelper::cpUrl('settings/plugins/abtestcraft');
+            . $this->linkUrl('settings/plugins/abtestcraft');
 
         return $body;
     }
@@ -472,7 +482,80 @@ class NotificationService extends Component
      */
     private function resultsUrl(Test $test): string
     {
-        return UrlHelper::cpUrl("abtestcraft/tests/{$test->id}/results");
+        return $this->linkUrl("abtestcraft/tests/{$test->id}/results");
+    }
+
+    /**
+     * A control panel link for an email. Emails are often sent where Craft
+     * can't be sure of the site's address: from the queue or cron on the
+     * command line (none, so "@web/admin/..." links), or after a visitor's
+     * request when `@web` isn't defined (Craft takes it from the request's
+     * Host header, which a visitor can forge). There the address a signed-in
+     * control panel user last saw is used instead (see rememberWebUrl).
+     * Sites that define `@web` or `baseCpUrl` keep their own.
+     */
+    public function linkUrl(string $path): string
+    {
+        $request = Craft::$app->getRequest();
+        $trusted = ABTestCraft::getInstance()->state->get(self::WEB_URL_KEY);
+        if ($trusted === null || !$request->isWebAliasSetDynamically) {
+            return UrlHelper::cpUrl($path);
+        }
+
+        $current = Craft::getAlias('@web', false);
+        Craft::setAlias('@web', $trusted);
+        try {
+            // Its scheme too: Craft would otherwise use http on the command line
+            $scheme = parse_url($trusted, PHP_URL_SCHEME);
+            return UrlHelper::cpUrl($path, null, is_string($scheme) ? $scheme : null);
+        } finally {
+            Craft::setAlias('@web', $current === false ? null : $current);
+        }
+    }
+
+    /**
+     * Keep the site's address from the control panel requests of signed-in
+     * users who can see results (their browser sends the real one), for the
+     * links in emails sent without a trustworthy address (see linkUrl). Runs
+     * after every web request: a cache read on most control panel pages, the
+     * database read again hourly, and a write only when the address changes.
+     * Not other control panel users: a forged Host header from a less trusted
+     * account would otherwise change where admins' email links go.
+     */
+    public function rememberWebUrl(): void
+    {
+        try {
+            $request = Craft::$app->getRequest();
+            if (!$request->getIsCpRequest()) {
+                return;
+            }
+            $user = Craft::$app->getUser();
+            if ($user->getIsGuest()) {
+                return;
+            }
+            $webUrl = Craft::getAlias('@web', false);
+            if (!is_string($webUrl) || !preg_match('#^https?://[^/@\s]+#i', $webUrl)) {
+                return;
+            }
+            $webUrl = rtrim($webUrl, '/');
+
+            // Already stored (as of the last hour)
+            $cache = Craft::$app->getCache();
+            if ($cache->get(self::WEB_URL_CACHE_KEY) === $webUrl) {
+                return;
+            }
+            if (!$user->checkPermission('abtestcraft:viewResults')) {
+                return;
+            }
+
+            $state = ABTestCraft::getInstance()->state;
+            if ($state->get(self::WEB_URL_KEY) !== $webUrl) {
+                $state->set(self::WEB_URL_KEY, $webUrl);
+            }
+            $cache->set(self::WEB_URL_CACHE_KEY, $webUrl, 3600);
+        } catch (\Throwable $e) {
+            Craft::warning('Could not remember the site address for email links: ' . $e->getMessage(), __METHOD__);
+        }
     }
 
     /**
