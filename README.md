@@ -10,6 +10,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 - **Change This Page**: Test changes to a page without copying it: the variant is a draft of the page, edited in Craft's own entry editor, and the winner is published with one click
 - **Entry-Based Variants**: Or show visitors an entirely different entry, for a different template or a page built separately
 - **Multi-Goal Tracking**: Track multiple conversion types per test (forms, phone clicks, emails, downloads, page visits), counted on any page of the site or only on the tested page
+- **Craft Commerce**: Purchases and Added to cart goals, and tests judged on revenue per visitor, with refunds, cancelled orders and edited orders kept right (see [Craft Commerce](#craft-commerce))
 - **Several Variants (A/B/n)**: Test up to three variants against the original in one test, with statistics corrected for comparing several at once
 - **Results by Group**: See each test broken down by device, new vs returning visitors, campaign and source, with safeguards against reading too much into small groups
 - **Who's in the Test**: Optionally limit a test to some visitors, such as mobile visitors, new visitors, or people from a campaign
@@ -32,6 +33,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 
 - Craft CMS 5.0.0 or later
 - PHP 8.2 or later
+- Optional: Craft Commerce 5, for the Purchases and Added to cart goals and revenue results
 
 ## Installation
 
@@ -125,7 +127,7 @@ Tests with one variant look and work exactly as before, and every test from befo
 - **Any page of the site** (the default): a visitor who sees the tested page, browses on and taps the phone number in another page's footer is counted. This works on cached pages too: the small script on every page loads the click tracking for visitors in such a test.
 - **Only the tested page**: only conversions on the tested page itself (and, for **Use a different entry** tests, its child pages and the variant entry's own page) count. Use this when the test is about something on that page, such as a bigger "Call now" button, and calls from elsewhere would blur the result.
 
-Page-visit goals always count on the page you choose. Tests created before 1.7.0 keep counting as they always did (clicks, downloads and custom events on the tested page; Easy-mode form entries as described below) until you choose an option; changing it on a running test only affects conversions from then on.
+Page-visit goals always count on the page you choose. The Craft Commerce goals (Purchases and Added to cart) always count on any page, since checkout is rarely the tested page. Tests created before 1.7.0 keep counting as they always did (clicks, downloads and custom events on the tested page; Easy-mode form entries as described below) until you choose an option; changing it on a running test only affects conversions from then on.
 
 ### Phone Click
 Tracks clicks on `tel:` links.
@@ -149,6 +151,12 @@ Tracks downloads by file extension (PDF, DOC, XLS, ZIP, etc.).
 Tracks visits to a specific URL. Match types: exact, starts with, contains.
 
 Counted when a visitor who has seen the test reaches the page, on any page of the site, including after a redirect (such as a form's thank-you page). A small beacon script on every page reports the visit for visitors in a test (see [How page-visit goals are counted](#how-page-visit-goals-are-counted)). A click on a tested page through to a matching URL on **another** site also counts.
+
+### Purchases (Craft Commerce)
+Counts visitors in the test who complete an order, anywhere in the store. As the primary goal, the test can be judged on revenue per visitor or on the purchase rate. See [Craft Commerce](#craft-commerce).
+
+### Added to Cart (Craft Commerce)
+Counts visitors in the test who add something to their cart. See [Craft Commerce](#craft-commerce).
 
 ### Custom Event
 Track custom conversions via JavaScript:
@@ -197,6 +205,75 @@ Each test also has, on its settings page:
 - **Split check.** If visitors split noticeably differently from the traffic split (for example 60/40 on a 50/50 test), the results page warns you: a page cache, redirect or bot traffic is usually affecting one version, which makes the comparison unreliable.
 - **Conversion Counting** (in the settings) only changes the raw conversion totals, not the result.
 - **Paused time doesn't count.** A paused test shows everyone the original and counts nothing. Its day count, the Minimum Test Duration and the time estimate count only the time it was running, so a pause doesn't let a test reach a verdict on fewer days of data. Resuming keeps the original start date. Time in the trash counts as paused.
+
+## Craft Commerce
+
+With Craft Commerce 5 installed, tests get two more goals, **Purchases** and **Added to cart**, and a Commerce section in the plugin's settings. Without Commerce, none of this appears.
+
+### What you can test
+
+The tested page is an entry, as with every test: the home page, a landing page, a collection or category page built as an entry, or a content page. ABTestCraft measures what visitors to that page go on to buy anywhere in the store. A Commerce product page can't be the tested page yet.
+
+### Purchases and Added to cart
+
+- **Purchases** counts visitors who complete an order, on any page of the site and however long after they saw the tested page (while their visitor cookie lasts; see **Cookie Duration**). An order counts in every running test the visitor is in.
+- **Added to cart** counts visitors who add something to their cart, when they add it. A cart completed later from somewhere else (a payment gateway, or the control panel) counts as a purchase, not as an add.
+- Carts are linked to the visitor who started them, so an order that a payment gateway completes later (in a webhook, without the visitor's cookie) is still credited to the right version.
+
+### Judging a test on revenue
+
+When **Purchases** is a test's primary goal, choose what it's judged on:
+
+- **Revenue per visitor** (recommended): the revenue from a version's visitors divided by all of them, including the ones who bought nothing. It combines how many buy and how much they spend, so a variant that sells fewer but larger orders is judged fairly.
+- **Purchase rate**: the share of visitors who bought, like any other goal. It needs fewer visitors, which can suit a small store.
+
+Results show both either way. For revenue per visitor:
+
+- Each visitor's spend counts up to the 99th percentile of buyers' spend, so one very large order can't decide the test. The results say when spend was capped, and at what amount.
+- Versions are compared with Welch's t-test, with the same confidence threshold, minimum duration and correction for several variants as other tests.
+- A verdict needs at least 50 buyers in each version as well as the planned sample. Revenue varies much more than conversions do, so expect a revenue test to need more visitors than a purchase-rate test (the new-test form's **How long will this take?** shows both, using the store's own order values from the last 90 days).
+
+### What counts as revenue
+
+- A test counts orders from the store of its site, in that store's currency.
+- **Revenue counts** (in the settings): **products after discounts, without tax or shipping** (the default), or **the order total**. Tax and shipping depend on where the customer is, not on the page you're testing. A free-shipping discount comes off the products, so it makes an order look slightly smaller.
+- Donations count as revenue (they're part of the order). Subscriptions don't, since they aren't orders.
+
+### After checkout
+
+- **Refunds** made in Commerce come off the order's revenue while its test runs (never more than the order's value). The visitor still counts as a buyer. Refunds recorded outside Commerce (by editing a transaction directly) aren't seen.
+- **Don't count orders with these statuses** (in the settings): an order that moves into one of these, say Cancelled, stops counting, both as revenue and as a purchase, and counts again if it moves out.
+- **Orders edited in the control panel** after they're completed count at their new value.
+- Once a test ends, its results are final: later refunds and changes don't alter them.
+
+### Orders that aren't counted
+
+- Orders paid with Commerce's **Dummy** gateway, which is only for testing.
+- Orders from people logged in with control panel access (with **Exclude Control Panel Users** on), and from bots.
+- Orders after the visitor's cookie has expired, or on another device or browser than the one that saw the test.
+- Checkouts on another domain or a headless front end that doesn't send the visitor's cookie.
+- Orders from visitors of a variant the safety guardrail has switched off, after it did.
+
+Other test purchases, such as card payments in a gateway's test mode, look like real orders. Don't make test purchases on the live site while a test is running.
+
+### Cached product pages
+
+Pages that aren't under test stay cached. For **Added to cart** to count from a cached product page, its add-to-cart form needs a CSRF token that isn't cached with the page:
+
+- **Blitz**: use `{{ craft.blitz.csrfInput() }}` in the form.
+- **Craft Cloud**: use `{{ csrfInput({ async: true }) }}` (or turn on Craft's `asyncCsrfInputs`). Cloud doesn't do this by itself, and a page with a regular `csrfInput()` isn't cached at the edge.
+
+### Comparing revenue in GA4
+
+ABTestCraft doesn't send a purchase event of its own, since your store's GA4 `purchase` event would be counted twice. Every impression also sends GA4's `experience_impression` event, so GA4 can split your existing purchase events by version (see [GA4/GTM Integration](#ga4gtm-integration)). As with conversions, GA4's numbers won't match ABTestCraft's exactly; decide tests on ABTestCraft's results.
+
+### If Commerce is removed
+
+Tests keep running and keep their revenue results, which come from ABTestCraft's own tables. Purchases and adds to cart stop being counted, and the test says so.
+
+### Privacy
+
+An order row links a test visitor to a Commerce order, and so to a customer. When a test ends, its order rows keep their amounts but lose the link to the order. A cart's link to its visitor is deleted when the order completes, after 90 days if it never does, and when the visitor withdraws consent (with consent mode on, carts are only linked to visitors who've given it).
 
 ## Results by Group
 
@@ -378,11 +455,12 @@ Access A/B test information in your templates via `craft.abtestcraft`:
 
 ## Permissions
 
-The plugin registers three permissions:
+The plugin registers four permissions:
 
 - **Manage A/B tests** (`abtestcraft:manageTests`): Create, edit, start, pause, resume, complete, and delete tests, and save learnings
 - **View test results** (`abtestcraft:viewResults`): View test statistics and results, and the dashboard widget
   - **Share tests with clients** (`abtestcraft:shareTests`): Create and revoke preview and results links
+  - **Choose who gets ABTestCraft emails** (`abtestcraft:manageEmails`): Add and remove people on the Emails page, and switch the weekly summary on or off
 
 Users who aren't admins also need Craft's own **Access ABTestCraft** permission (under "Access the control panel"), or every plugin page shows "403 Forbidden". Someone who can only view results sees the Results buttons but not Edit, New Test, Pause or End test.
 
@@ -499,6 +577,8 @@ When the small script ABTestCraft adds to every page changes (after an update th
 
 Only the pages under test skip the cache, and only while the test is running. Every other page stays cached as usual. When the test is paused or completed, its pages are cached again on the next visit.
 
+With Craft Commerce, cached product pages need an uncached CSRF token for **Added to cart** to count (see [Cached product pages](#cached-product-pages)).
+
 If your CDN ignores origin `Cache-Control` headers (for example, a Cloudflare "Cache Everything" rule), add a bypass rule for the tested URLs while the test runs.
 
 If a CDN or reverse proxy caches your pages and neither Blitz nor Craft Cloud purges it (no Blitz purger is set up for it, or you don't use Blitz), purge the page's URL from the CDN yourself when you start a test on it, and when you start or stop showing a winner. Until then, the CDN keeps serving its cached copy: a page cached before the test started gets no visitors assigned, and the original page doesn't come back after you stop showing the variant. With a Blitz purger (such as Cloudflare), ABTestCraft purges these pages automatically.
@@ -525,6 +605,9 @@ The plugin creates the following tables that should be included in your backup s
 | `abtestcraft_state` | Plugin state, such as when the weekly summary was last sent | Tiny |
 | `abtestcraft_share_links` | Preview and results links shared with clients | Low (created by hand) |
 | `abtestcraft_activity` | Each test's history and notes | Low (a few rows per test) |
+| `abtestcraft_recipients` | Who gets ABTestCraft emails (the Emails page) | Tiny |
+| `abtestcraft_orders` | Craft Commerce orders from visitors in a test: amounts, currency, status, refunds | Low to medium (one per test per order) |
+| `abtestcraft_carts` | Which visitor started each Craft Commerce cart | Self-cleaning (deleted when the order completes, or after 90 days) |
 
 ### Data Retention
 
@@ -546,13 +629,18 @@ Include these tables in your database backups:
 ```sql
 abtestcraft_tests
 abtestcraft_goals
+abtestcraft_variants
 abtestcraft_visitors
 abtestcraft_visitor_goals
 abtestcraft_daily_stats
+abtestcraft_segment_stats
 abtestcraft_test_descendants
 abtestcraft_state
 abtestcraft_share_links
 abtestcraft_activity
+abtestcraft_recipients
+abtestcraft_orders
+abtestcraft_carts
 ```
 
 The `abtestcraft_rate_limits` table is transient and doesn't need to be backed up.
