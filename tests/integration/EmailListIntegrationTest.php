@@ -189,6 +189,32 @@ class EmailListIntegrationTest extends Unit
         $this->assertFalse($recipients->hasUser((int) $other->id));
     }
 
+    /**
+     * A queue worker (`queue/listen`) or daemon stays running for days. Access
+     * taken away in the control panel (another process) must stop its emails
+     * at once, though Craft remembers each user's permissions in the process.
+     */
+    public function testAccessRemovedElsewhereStopsTheEmailsAtOnce(): void
+    {
+        $recipients = ABTestCraft::getInstance()->recipients;
+        $viewer = $this->createUser(['abtestcraft:viewresults']);
+        $recipients->addUser($viewer);
+
+        // This process now remembers the user's permissions
+        $this->assertTrue($viewer->can('abtestcraft:viewresults'));
+        $this->assertCount(1, $recipients->getRecipients());
+
+        // Another process takes the permission away (straight in the database,
+        // as this process wouldn't hear about it)
+        $permissionId = (new Query())->select(['id'])->from('{{%userpermissions}}')
+            ->where(['name' => 'abtestcraft:viewresults'])->scalar();
+        Db::delete('{{%userpermissions_users}}', ['userId' => $viewer->id, 'permissionId' => $permissionId]);
+
+        $this->assertTrue($viewer->can('abtestcraft:viewresults'), 'Craft still remembers the old permissions');
+        $this->assertSame([], $recipients->getRecipients());
+        $this->assertSame("can't view results", $recipients->getListEntries()[0]['reason']);
+    }
+
     public function testAnAddressIsOnTheListOnceSoOneStopIsEnough(): void
     {
         $plugin = ABTestCraft::getInstance();
@@ -435,6 +461,12 @@ class EmailListIntegrationTest extends Unit
         $this->assertStringContainsString('- This site: live (set by productionSite in config/abtestcraft.php)', $text);
         $this->assertStringContainsString('- Emails go to: 2 addresses', $text);
         $this->assertStringNotContainsString('client@example.com', $text);
+
+        // When the weekly summary last went out
+        $plugin->state->set('weeklySummarySentOn', '');
+        $this->assertMatchesRegularExpression('/- Weekly summary: (on|off); last sent never/', $plugin->diagnostics->build());
+        $plugin->state->set('weeklySummarySentOn', '2026-12-07');
+        $this->assertMatchesRegularExpression('/- Weekly summary: (on|off); last sent 2026-12-07/', $plugin->diagnostics->build());
     }
 
     /**

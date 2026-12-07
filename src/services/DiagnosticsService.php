@@ -93,7 +93,9 @@ class DiagnosticsService extends Component
         $lines[] = '- This site: ' . ($recipients->isProductionSite() ? 'live' : 'development or staging')
             . ' (' . $recipients->siteKindReason() . '); the list is '
             . ($recipients->usesListHere() ? 'emailed' : 'not emailed') . ' from here';
-        $lines[] = '- Weekly summary: ' . ($recipients->weeklySummaryOn() ? 'on' : 'off');
+        $lastSent = $plugin->notifications->weeklySummaryLastSentOn();
+        $lines[] = '- Weekly summary: ' . ($recipients->weeklySummaryOn() ? 'on' : 'off')
+            . '; last sent ' . ($lastSent ?? 'never');
         $count = count($recipients->getRecipients());
         $lines[] = "- Emails go to: {$count} address" . ($count === 1 ? '' : 'es');
         $lines[] = '';

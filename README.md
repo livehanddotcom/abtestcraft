@@ -242,11 +242,13 @@ To see a variant on the real page while logged in, add `?abtestcraft=variant` (o
 
 Give a test a start time, an end time, or both, on its settings page. A scheduled test starts by itself (clearing cached copies of its pages, as starting does) and ends by itself. At the end, a winner is recorded if one can be called by then, and shown to everyone if the test is set to.
 
-Schedules are checked during normal site traffic, at most once a minute. On quiet sites, run the check from cron every few minutes so tests start and end on time:
+Schedules are checked during normal site traffic, at most once a minute. The same check sends the weekly summary. Pages served from a cache without running Craft (Blitz's server rewrites, Craft Cloud's edge cache) don't run it. On quiet sites, run the check from cron every few minutes so tests start and end on time:
 
 ```bash
 */5 * * * * /path/to/project/craft abtestcraft/tests/run-scheduled
 ```
+
+On Craft Cloud, add `abtestcraft/tests/run-scheduled` as a Scheduled Command on the environment's **Commands** screen, every 15 minutes (`*/15 * * * *`, Cloud's shortest interval).
 
 If a scheduled test can't start (for example, its page is already in another running test), its schedule is cleared and you're emailed why.
 
@@ -337,7 +339,7 @@ The weekly summary is switched on or off on the Emails page. `'sendWeeklySummary
 | Winner applied | When **When a Winner Is Found** ends a test |
 | Safety guardrail | When the guardrail pauses or ends a test |
 | Scheduled start, end or failed start | When a schedule acts |
-| Weekly summary | Monday mornings, when switched on (off by default) |
+| Weekly summary | Monday mornings from 8am site time, when switched on (off by default) |
 
 ## Microsoft Clarity
 

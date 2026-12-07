@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The tests table's old variant columns (`variantEntryId`, `variantDraftId`, `trafficSplit`) are removed, as planned in 1.8.0. Any test without a variant row gets one from them first. **Going back to 1.8.0 after updating isn't supported.** The test model keeps read-only (deprecated) properties for them.
 - The weekly summary's on/off switch moved from the plugin's settings to the Emails page. Updating keeps it on where it was on. `sendWeeklySummary` in `config/abtestcraft.php` still wins, so a per-environment value keeps working on a copy of the live database.
 - The "no notification address" warning in the control panel now links to the Emails page, or suggests "Email me" to people who can't change the list.
-- Diagnostics count who gets emails (never the addresses): the Notification Emails setting after resolving an environment variable, the list, whether this site counts as live, and the weekly summary.
+- Diagnostics count who gets emails (never the addresses): the Notification Emails setting after resolving an environment variable, the list, whether this site counts as live, and the weekly summary (on or off, and when it was last sent).
 
 ### Fixed
 - Links in emails sent from the queue or cron (scheduled starts and ends, the weekly summary, winner and guardrail emails) went to "@web/admin/…" on sites whose URL is `@web`. They now use the site's address as last seen in the control panel by someone who can view results, so a visitor's Host header (which they can forge) no longer ends up in the links. Sites that define `@web` or `baseCpUrl` keep using it.

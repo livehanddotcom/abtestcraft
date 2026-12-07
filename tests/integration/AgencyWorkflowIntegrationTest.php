@@ -401,6 +401,10 @@ class AgencyWorkflowIntegrationTest extends Unit
         $zone = new \DateTimeZone(Craft::$app->getTimeZone());
         $originalWeekly = $settings->sendWeeklySummary;
         $originalState = $state->get('weeklySummarySentOn');
+        // The Emails page's switch wins over the setting: leave it unset here
+        // (it may be set on this database), so the setting decides
+        $originalSwitch = $state->get('emailWeeklySummary');
+        Db::delete('{{%abtestcraft_state}}', ['key' => 'emailWeeklySummary']);
 
         $this->createTest(['name' => 'Weekly timing test']);
         $monday9 = new DateTime('2030-01-07 09:00', $zone); // a Monday
@@ -426,6 +430,9 @@ class AgencyWorkflowIntegrationTest extends Unit
         } finally {
             $settings->sendWeeklySummary = $originalWeekly;
             $state->set('weeklySummarySentOn', $originalState ?? '');
+            if ($originalSwitch !== null) {
+                $state->set('emailWeeklySummary', $originalSwitch);
+            }
         }
     }
 

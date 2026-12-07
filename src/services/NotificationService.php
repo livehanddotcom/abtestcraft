@@ -281,6 +281,16 @@ class NotificationService extends Component
     }
 
     /**
+     * The day (Y-m-d, site time) the weekly summary was last sent, for diagnostics
+     */
+    public function weeklySummaryLastSentOn(): ?string
+    {
+        $day = ABTestCraft::getInstance()->state->get(self::WEEKLY_SUMMARY_KEY);
+
+        return is_string($day) && $day !== '' ? $day : null;
+    }
+
+    /**
      * The weekly summary text, or null when there are no tests to report
      */
     public function buildWeeklySummary(): ?string

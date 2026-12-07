@@ -8,9 +8,11 @@ use Craft;
 use craft\base\Component;
 use craft\db\Query;
 use craft\elements\User;
+use craft\enums\CmsEdition;
 use craft\helpers\App;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
+use craft\services\UserPermissions;
 use DateTime;
 use yii\db\IntegrityException;
 use livehand\abtestcraft\ABTestCraft;
@@ -121,6 +123,12 @@ class RecipientsService extends Component
             }
         }
 
+        // Permissions read fresh, not from Craft's copy for this process: a queue
+        // worker or daemon runs for days, and access taken away in the control
+        // panel meanwhile must stop the emails at once. (A new service has no
+        // copy; UserPermissions::reset() is only in Craft 5.8.13 and later.)
+        $permissions = new UserPermissions();
+
         $entries = [];
         foreach ($rows as $row) {
             $user = $row['userId'] !== null ? ($users[(int) $row['userId']] ?? null) : null;
@@ -133,7 +141,7 @@ class RecipientsService extends Component
                     $reason = 'account deleted';
                 } elseif ($user->getStatus() !== User::STATUS_ACTIVE) {
                     $reason = 'account not active';
-                } elseif (!$user->can('abtestcraft:viewResults')) {
+                } elseif (!$this->canViewResults($user, $permissions)) {
                     $reason = "can't view results";
                 }
             }
@@ -376,6 +384,18 @@ class RecipientsService extends Component
     public function setWeeklySummary(bool $on): void
     {
         ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_KEY, $on ? '1' : '0');
+    }
+
+    /**
+     * User::can() for viewing results, with permissions read fresh
+     */
+    private function canViewResults(User $user, UserPermissions $permissions): bool
+    {
+        if ($user->admin || Craft::$app->edition === CmsEdition::Solo) {
+            return true;
+        }
+
+        return $permissions->doesUserHavePermission((int) $user->id, 'abtestcraft:viewResults');
     }
 
     /**
