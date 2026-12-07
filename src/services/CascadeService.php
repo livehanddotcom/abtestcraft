@@ -34,7 +34,7 @@ class CascadeService extends Component
      */
     public function rebuildDescendants(Test $test, bool $clearPageCacheWhenQueued = false): bool
     {
-        if (!$test->id || !$test->controlEntryId || !$test->variantEntryId) {
+        if (!$test->id || !$test->controlEntryId || !self::variantPageId($test)) {
             return false;
         }
 
@@ -73,7 +73,7 @@ class CascadeService extends Component
      */
     public function doRebuildDescendants(Test $test): bool
     {
-        if (!$test->id || !$test->controlEntryId || !$test->variantEntryId) {
+        if (!$test->id || !$test->controlEntryId || !self::variantPageId($test)) {
             return false;
         }
 
@@ -84,7 +84,7 @@ class CascadeService extends Component
             ->one();
 
         $variantEntry = Entry::find()
-            ->id($test->variantEntryId)
+            ->id(self::variantPageId($test))
             ->siteId($test->siteId)
             ->status(null)
             ->one();
@@ -340,6 +340,15 @@ class CascadeService extends Component
     }
 
     /**
+     * The entry whose child pages a test's visitors see: the first variant's
+     * (null for a "Change this page" test, whose child pages aren't tested)
+     */
+    private static function variantPageId(Test $test): ?int
+    {
+        return $test->isDraftVariant() ? null : $test->getFirstVariant()->entryId;
+    }
+
+    /**
      * Check if an entry is the variant entry in any running test
      */
     public function isVariantEntry(int $entryId, ?int $siteId = null): ?Test
@@ -354,13 +363,10 @@ class CascadeService extends Component
                 'status' => Test::STATUS_RUNNING,
                 'dateDeleted' => null,
             ])
-            ->andWhere(['or',
-                ['variantEntryId' => $entryId],
-                ['id' => (new Query())
-                    ->select(['testId'])
-                    ->from(VariantsService::TABLE)
-                    ->where(['entryId' => $entryId])],
-            ])
+            ->andWhere(['id' => (new Query())
+                ->select(['testId'])
+                ->from(VariantsService::TABLE)
+                ->where(['entryId' => $entryId])])
             ->one();
 
         if (!$record) {

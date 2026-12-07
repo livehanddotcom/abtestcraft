@@ -14,10 +14,8 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 
 /**
- * A test's variants (1.8.0), stored one row per variant. The first variant is
- * also kept in the tests table's variantEntryId / variantDraftId /
- * trafficSplit columns, which code from before 1.8.0 (and tests that only
- * ever have one variant) keep reading.
+ * A test's variants (1.8.0), stored one row per variant (until 1.9.0 the
+ * first was also in the tests table's columns)
  */
 class VariantsService extends Component
 {

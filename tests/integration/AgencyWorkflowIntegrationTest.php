@@ -17,6 +17,7 @@ use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\ConsentService;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * 1.3.0: the safety guardrail, "When a winner is found", the winner email,
@@ -179,6 +180,56 @@ class AgencyWorkflowIntegrationTest extends Unit
         ABTestCraft::getInstance()->rules->checkTest($test);
         $after = ABTestCraft::getInstance()->tests->getTestById($test->id)->significanceNotifiedAt;
         $this->assertLessThan(new DateTime('-1 day'), $after);
+    }
+
+    /**
+     * While the email settings are broken (Sendmail with no mail server, an
+     * unreachable SMTP host), the winner email is tried once and recorded, not
+     * tried again on every check and conversion (the failure is logged)
+     */
+    public function testAWinnerEmailThatCantBeDeliveredIsntRetried(): void
+    {
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = 'qa@example.com';
+        ABTestCraft::getInstance()->getSettings()->sendSignificanceEmail = true;
+        $mailer = Craft::$app->getMailer();
+        $this->assertInstanceOf(\craft\test\TestMailer::class, $mailer);
+        $callbackBefore = $mailer->callback;
+        $attempts = 0;
+        $mailer->callback = function() use (&$attempts): void {
+            $attempts++;
+            throw new \Symfony\Component\Mailer\Exception\TransportException('Unable to connect');
+        };
+        try {
+            $test = $this->createTest();
+            $this->addStats($test, 3000, 300, 3000, 390);
+
+            ABTestCraft::getInstance()->rules->checkTest($test);
+            ABTestCraft::getInstance()->rules->checkTest(ABTestCraft::getInstance()->tests->getTestById($test->id));
+            $this->assertNotNull(ABTestCraft::getInstance()->tests->getTestById($test->id)->significanceNotifiedAt);
+            $this->assertSame(1, $attempts, 'Tried once');
+        } finally {
+            $mailer->callback = $callbackBefore;
+        }
+    }
+
+    /**
+     * With no one to email, the winner email waits: someone added to the list
+     * later still gets it
+     */
+    public function testAWinnerEmailWaitsForSomeoneToSendItTo(): void
+    {
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = '';
+        ABTestCraft::getInstance()->getSettings()->sendSignificanceEmail = true;
+        $this->assertFalse(ABTestCraft::getInstance()->notifications->hasRecipients(), 'The email list is empty here');
+        $test = $this->createTest();
+        $this->addStats($test, 3000, 300, 3000, 390);
+
+        ABTestCraft::getInstance()->rules->checkTest($test);
+        $this->assertNull(ABTestCraft::getInstance()->tests->getTestById($test->id)->significanceNotifiedAt);
+
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = 'qa@example.com';
+        ABTestCraft::getInstance()->rules->checkTest(ABTestCraft::getInstance()->tests->getTestById($test->id));
+        $this->assertNotNull(ABTestCraft::getInstance()->tests->getTestById($test->id)->significanceNotifiedAt);
     }
 
     public function testNoAutoStopBeforeTheResultCanBeCalled(): void
@@ -400,6 +451,10 @@ class AgencyWorkflowIntegrationTest extends Unit
         $zone = new \DateTimeZone(Craft::$app->getTimeZone());
         $originalWeekly = $settings->sendWeeklySummary;
         $originalState = $state->get('weeklySummarySentOn');
+        // The Emails page's switch wins over the setting: leave it unset here
+        // (it may be set on this database), so the setting decides
+        $originalSwitch = $state->get('emailWeeklySummary');
+        Db::delete('{{%abtestcraft_state}}', ['key' => 'emailWeeklySummary']);
 
         $this->createTest(['name' => 'Weekly timing test']);
         $monday9 = new DateTime('2030-01-07 09:00', $zone); // a Monday
@@ -425,6 +480,9 @@ class AgencyWorkflowIntegrationTest extends Unit
         } finally {
             $settings->sendWeeklySummary = $originalWeekly;
             $state->set('weeklySummarySentOn', $originalState ?? '');
+            if ($originalSwitch !== null) {
+                $state->set('emailWeeklySummary', $originalSwitch);
+            }
         }
     }
 
@@ -439,7 +497,7 @@ class AgencyWorkflowIntegrationTest extends Unit
             'testId' => $test->id,
             'controlEntryId' => $test->controlEntryId,
             'descendantEntryId' => $childId,
-            'variantAncestorId' => $test->variantEntryId,
+            'variantAncestorId' => $test->getFirstVariant()->entryId,
             'depth' => 1,
             'siteId' => $test->siteId,
             'dateCreated' => Db::prepareDateForDb(new DateTime()),
@@ -452,7 +510,7 @@ class AgencyWorkflowIntegrationTest extends Unit
             $this->assertNull($cascade->getCascadeInfo($childId, $test->siteId), 'Not a running test');
             $info = $cascade->getCascadeInfo($childId, $test->siteId, true);
             $this->assertSame($test->id, $info['testId'] ?? null);
-            $this->assertSame($test->variantEntryId, $info['variantAncestorId'] ?? null);
+            $this->assertSame($test->getFirstVariant()->entryId, $info['variantAncestorId'] ?? null);
 
             ABTestCraft::getInstance()->tests->setServeWinner($test, false);
             $this->assertNull($cascade->getCascadeInfo($childId, $test->siteId, true), 'Stopped showing it');
@@ -541,8 +599,6 @@ class AgencyWorkflowIntegrationTest extends Unit
         $record->handle = 'agency' . StringHelper::randomString(8);
         $record->status = $attributes['status'] ?? Test::STATUS_RUNNING;
         $record->controlEntryId = $attributes['controlEntryId'] ?? $controlId;
-        $record->variantEntryId = $variantId;
-        $record->trafficSplit = 50;
         $record->goalType = Goal::TYPE_FORM;
         $record->whenWinnerFound = $attributes['whenWinnerFound'] ?? Test::WINNER_NOTIFY;
         $record->winnerVariant = $attributes['winnerVariant'] ?? null;
@@ -553,6 +609,7 @@ class AgencyWorkflowIntegrationTest extends Unit
             $record->$field = $value !== null ? Db::prepareDateForDb(new DateTime($value)) : null;
         }
         $record->save(false);
+        TestVariants::add($record->id, $variantId);
         $this->testIds[] = (int) $record->id;
 
         if ($attributes['goals'] ?? true) {

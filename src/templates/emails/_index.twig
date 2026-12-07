@@ -1,0 +1,176 @@
+{#
+ # Who gets ABTestCraft emails. Kept in the database (not project config), so
+ # it can be changed on a live site where admin changes are off.
+ #}
+{% extends "_layouts/cp" %}
+{% import "_includes/forms" as forms %}
+
+{% set title = "Emails"|t('abtestcraft') %}
+{% set selectedSubnavItem = "emails" %}
+
+{% block actionButton %}
+    {% include 'abtestcraft/emails/_email-me' %}
+{% endblock %}
+
+{% block content %}
+    <h2>{{ "Who gets ABTestCraft emails"|t('abtestcraft') }}</h2>
+    <p class="abtc-emails-intro">
+        {% if sendSignificanceEmail and weeklySummary %}
+            {{ "Everyone below gets the winner email, safety guardrail and schedule emails, and the weekly summary."|t('abtestcraft') }}
+        {% elseif sendSignificanceEmail %}
+            {{ "Everyone below gets the winner email, and safety guardrail and schedule emails."|t('abtestcraft') }}
+        {% elseif weeklySummary %}
+            {{ "Everyone below gets safety guardrail and schedule emails, and the weekly summary."|t('abtestcraft') }}
+        {% else %}
+            {{ "Everyone below gets safety guardrail and schedule emails."|t('abtestcraft') }}
+        {% endif %}
+        {{ "Emails to people on the list have a link to stop getting them. People who can view results can add themselves with “Email me”."|t('abtestcraft') }}
+    </p>
+
+    {% if not usesListHere %}
+        <p class="warning with-icon abtc-emails-warning">
+            {{ "This counts as a development or staging site (%s), so the list isn’t emailed from here. Addresses in the plugin’s settings still are."|t('abtestcraft')|format(siteKindReason) }}
+            <a href="#development-sites">{{ "Change this"|t('abtestcraft') }}</a>
+        </p>
+    {% endif %}
+
+    {% if settingsFromVariable and settingsEmails is empty %}
+        <p class="light">{{ "The plugin’s settings use the environment variable %s, which isn’t set here, so no addresses come from there."|t('abtestcraft')|format('<code>' ~ settingsRaw|e ~ '</code>')|raw }}</p>
+    {% endif %}
+
+    {% if settingsEmails is empty and entries is empty %}
+        <p class="zilch small">{{ "No one gets ABTestCraft emails yet. Add an address below, or use “Email me”."|t('abtestcraft') }}</p>
+    {% else %}
+        <div class="tableview tablepane abtc-emails-table">
+            <table class="data fullwidth">
+                <thead>
+                    <tr>
+                        <th scope="col">{{ "Address"|t('abtestcraft') }}</th>
+                        <th scope="col">{{ "Added"|t('abtestcraft') }}</th>
+                        <th scope="col"><span class="visually-hidden">{{ "Remove"|t('abtestcraft') }}</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for email in settingsEmails %}
+                        <tr>
+                            <td>{{ email }}</td>
+                            <td class="light">
+                                {% if settingsFromVariable %}
+                                    {{ "In the plugin’s settings, from the environment variable %s. Only a developer can change it."|t('abtestcraft')|format('<code>' ~ settingsRaw|e ~ '</code>')|raw }}
+                                {% else %}
+                                    {{ "In the plugin’s settings. Only a developer can change it."|t('abtestcraft') }}
+                                {% endif %}
+                            </td>
+                            <td></td>
+                        </tr>
+                    {% endfor %}
+                    {% for entry in entries %}
+                        <tr>
+                            <td>
+                                {% if not entry.user and not entry.email %}
+                                    {{ "A deleted user"|t('abtestcraft') }}
+                                {% elseif entry.user and entry.user.friendlyName != entry.email %}
+                                    {{ entry.user.friendlyName }}{% if entry.email %} <span class="light">{{ entry.email }}</span>{% endif %}
+                                {% elseif entry.user and not entry.email %}
+                                    {{ entry.user.friendlyName }}
+                                {% else %}
+                                    {{ entry.email }}
+                                {% endif %}
+                                {% if not entry.sends %}
+                                    <br><span class="error">{{ "Not emailed: %s"|t('abtestcraft')|format(entry.reason|t('abtestcraft')) }}</span>
+                                {% endif %}
+                            </td>
+                            <td class="light">
+                                {% set date = entry.dateCreated ? entry.dateCreated|date('short') : null %}
+                                {% if entry.userId %}
+                                    {{ (date ? "Chose “Email me”, %s" : "Chose “Email me”")|t('abtestcraft')|format(date) }}
+                                {% elseif entry.addedBy %}
+                                    {{ (date ? "By %s, %s" : "By %s")|t('abtestcraft')|format(entry.addedBy.friendlyName, date) }}
+                                {% else %}
+                                    {{ date }}
+                                {% endif %}
+                            </td>
+                            <td class="thin">
+                                {% set who = entry.email ?? entry.user.friendlyName ?? 'a deleted user'|t('abtestcraft') %}
+                                <form method="post" accept-charset="UTF-8" style="margin: 0;">
+                                    {{ csrfInput() }}
+                                    {{ actionInput('abtestcraft/emails/remove') }}
+                                    {{ hiddenInput('id', entry.id) }}
+                                    {# formsubmit: Craft asks data-confirm first, then submits this form #}
+                                    <button type="button" class="delete icon formsubmit"
+                                        title="{{ 'Remove'|t('abtestcraft') }}"
+                                        aria-label="{{ 'Remove %s'|t('abtestcraft')|format(who) }}"
+                                        data-confirm="{{ 'Stop sending ABTestCraft emails to %s?'|t('abtestcraft')|format(who) }}"></button>
+                                </form>
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% endif %}
+
+    <form method="post" accept-charset="UTF-8" class="abtc-emails-add">
+        {{ csrfInput() }}
+        {{ actionInput('abtestcraft/emails/add') }}
+        {{ forms.textField({
+            label: "Add an address"|t('abtestcraft'),
+            instructions: "Anyone, with or without an account here, such as a client or an agency."|t('abtestcraft'),
+            id: 'email',
+            name: 'email',
+            type: 'email',
+            value: addValue,
+            errors: addError ? [addError] : null,
+            placeholder: 'name@example.com',
+            autocomplete: 'off',
+        }) }}
+        <button type="submit" class="btn">{{ "Add"|t('abtestcraft') }}</button>
+    </form>
+
+    <hr>
+
+    <form method="post" accept-charset="UTF-8">
+        {{ csrfInput() }}
+        {{ actionInput('abtestcraft/emails/save') }}
+
+        <h2>{{ "Weekly summary"|t('abtestcraft') }}</h2>
+        {{ forms.lightswitchField({
+            label: "Send the weekly summary"|t('abtestcraft'),
+            instructions: "Every Monday morning, an email with how each running test is doing."|t('abtestcraft'),
+            id: 'weeklySummary',
+            name: 'weeklySummary',
+            on: weeklySummary,
+            disabled: weeklySummaryFromConfigFile,
+            warning: weeklySummaryFromConfigFile
+                ? "Set by %s in %s on this environment, so it can’t be changed here."|t('abtestcraft')|format('`sendWeeklySummary`', '`config/abtestcraft.php`')
+                : null,
+        }) }}
+
+        <h2 id="development-sites">{{ "Development and staging sites"|t('abtestcraft') }}</h2>
+        {% if isProductionSite %}
+            <p>{{ "This site counts as the live site (%s), so it emails the list. Development and staging sites have a copy of the list from the database, and don’t email it unless switched on there."|t('abtestcraft')|format(siteKindReason) }}</p>
+        {% else %}
+            {{ forms.lightswitchField({
+                label: "Email the list from this site"|t('abtestcraft'),
+                instructions: "The list is copied with the database, so it’s off by default: a copy of the live site won’t email real people. Addresses in the plugin’s settings are used everywhere."|t('abtestcraft'),
+                id: 'listOnDevelopmentSites',
+                name: 'listOnDevelopmentSites',
+                on: listOnDevelopmentSites,
+            }) }}
+            <p class="light">{{ "This site counts as a development or staging site (%s)."|t('abtestcraft')|format(siteKindReason) }}</p>
+        {% endif %}
+        <p class="light">{{ "If that’s wrong, set %s in %s."|t('abtestcraft')|format('<code>productionSite</code>', '<code>config/abtestcraft.php</code>')|raw }}</p>
+
+        <button type="submit" class="btn submit">{{ "Save"|t('abtestcraft') }}</button>
+    </form>
+
+    <style>
+        .abtc-emails-intro { max-width: 70ch; }
+        /* links in running text are underlined, as on the other pages (the warning's color is close to the link's) */
+        .abtc-emails-warning a { text-decoration: underline; }
+        .abtc-emails-table { margin: 16px 0 24px; }
+        .abtc-emails-add { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+        .abtc-emails-add .field { flex: 1 1 320px; max-width: 480px; margin: 0; }
+        .abtc-emails-add .btn { margin-bottom: 2px; }
+    </style>
+{% endblock %}

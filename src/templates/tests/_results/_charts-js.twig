@@ -23,7 +23,21 @@
             day.setDate(day.getDate() + 1);
         }
     }
-    var rateOf = function(d, version) { return d.missing ? null : d[version].rate; };
+    // Judged on revenue (1.9.0): cumulative revenue per visitor instead of the conversion rate
+    var byRevenue = {{ ((stats.judgedOn ?? 'rate') == 'revenue' and stats.revenue)|json_encode|raw }};
+    var currency = {{ (stats.revenue.currency ?? null)|json_encode|raw }};
+    // Craft's formatting locale (the site's language on a shared report), as the tables use
+    var locale = {{ craft.app.formattingLocale.id|replace({'_': '-'})|json_encode|raw }};
+    var money = function(v) {
+        try {
+            return currency ? new Intl.NumberFormat(locale, { style: 'currency', currency: currency }).format(v) : v.toFixed(2);
+        } catch (e) { return v.toFixed(2); }
+    };
+    var rateOf = function(d, version) {
+        if (d.missing) { return null; }
+        return byRevenue ? (d[version].revenuePerVisitor || 0) : d[version].rate;
+    };
+    var formatValue = function(v) { return byRevenue ? money(v) : v + '%'; };
     var visitorsOf = function(d, version) { return d.missing ? 0 : d[version].visitors; };
     var labels = dailyStats.map(function(d) {
         return toDate(d.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
@@ -61,7 +75,8 @@
                         // Not colour alone: each variant also has its own line style (for print and colour blindness)
                         borderDash: { control: [], variant: [], variant2: [6, 4], variant3: [2, 3] }[version] || [],
                         tension: 0.3,
-                        pointRadius: 0,
+                        // A line needs two days: on the first, show the one point
+                        pointRadius: dailyStats.length === 1 ? 4 : 0,
                         pointHoverRadius: 4
                     };
                 })
@@ -73,7 +88,7 @@
                 plugins: {
                     legend: { display: false },
                     tooltip: Object.assign({}, tooltip, {
-                        callbacks: { label: function(c) { return ' ' + c.dataset.label + ': ' + c.parsed.y + '%'; } }
+                        callbacks: { label: function(c) { return ' ' + c.dataset.label + ': ' + formatValue(c.parsed.y); } }
                     })
                 },
                 scales: {
@@ -81,7 +96,7 @@
                         beginAtZero: true,
                         grid: { color: grid },
                         border: { display: false },
-                        ticks: { maxTicksLimit: 5, callback: function(v) { return v + '%'; } }
+                        ticks: { maxTicksLimit: 5, callback: function(v) { return formatValue(v); } }
                     },
                     x: xAxis
                 }

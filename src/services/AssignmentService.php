@@ -20,7 +20,7 @@ use livehand\abtestcraft\ABTestCraft;
 class AssignmentService extends Component
 {
     private const VISITOR_COOKIE_PREFIX = '_abtestcraft_';
-    private const VISITOR_ID_COOKIE = '_abtestcraft_vid';
+    public const VISITOR_ID_COOKIE = '_abtestcraft_vid';
 
     /**
      * "In a test" marker for the page-visit beacon (see PageVisitService).

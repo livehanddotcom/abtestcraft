@@ -15,6 +15,7 @@ use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\GoalsService;
 use livehand\abtestcraft\ABTestCraft;
 use DateTime;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * Integration tests for GoalsService
@@ -120,10 +121,9 @@ class GoalsServiceIntegrationTest extends Unit
         $record->handle = $attributes['handle'] ?? 'goals-test';
         $record->status = $attributes['status'] ?? Test::STATUS_DRAFT;
         $record->controlEntryId = $attributes['controlEntryId'] ?? $controlEntryId;
-        $record->variantEntryId = $attributes['variantEntryId'] ?? $variantEntryId;
-        $record->trafficSplit = $attributes['trafficSplit'] ?? 50;
         $record->goalType = $attributes['goalType'] ?? Goal::TYPE_PAGE;
         $record->save(false);
+        TestVariants::add($record->id, $attributes['variantEntryId'] ?? $variantEntryId, null, $attributes['trafficSplit'] ?? 50);
 
         $this->testRecordId = $record->id;
 

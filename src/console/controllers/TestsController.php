@@ -118,10 +118,27 @@ class TestsController extends Controller
             $this->stdout("  Converted: {$stats['convertedVisitors'][$variant]}\n");
             $this->stdout("  Conversion rate: {$stats['conversionRates'][$variant]}%\n");
             $this->stdout("  Page views: {$stats['pageViews'][$variant]}\n");
-            $this->stdout("  Conversions (all events): {$stats['conversions'][$variant]}\n\n");
+            $this->stdout("  Conversions (all events): {$stats['conversions'][$variant]}\n");
+            $revenue = $stats['revenue']['versions'][$variant] ?? null;
+            if ($revenue !== null) {
+                $money = fn(?float $value) => self::money($value, $stats['revenue']['currency']);
+                $this->stdout("  Buyers: {$revenue['buyers']} ({$revenue['purchaseRate']}%)"
+                    . ", orders: {$revenue['orders']}\n");
+                $this->stdout('  Revenue: ' . $money($revenue['revenue'])
+                    . ', average order: ' . $money($revenue['averageOrder']) . "\n");
+                $this->stdout('  Revenue per visitor: ' . $money($revenue['revenuePerVisitor']) . "\n");
+            }
+            $this->stdout("\n");
+        }
+        if (($stats['revenue']['cap'] ?? null) !== null) {
+            $this->stdout('Revenue per visitor counts each visitor\'s spend up to '
+                . self::money($stats['revenue']['cap'], $stats['revenue']['currency']) . " (the top 1% of buyers)\n\n");
         }
 
         $this->stdout("Statistical Significance:\n", Console::BOLD);
+        if ($stats['judgedOn'] === 'revenue') {
+            $this->stdout("  Judged on: revenue per visitor\n");
+        }
         $confidence = number_format(min($stats['confidence'] * 100, 99.9), 1);
         $significanceColor = $stats['isSignificant'] ? Console::FG_GREEN : Console::FG_YELLOW;
         $provisional = $stats['verdictReady'] ? '' : ' (provisional)';
@@ -306,8 +323,38 @@ class TestsController extends Controller
             $converted = array_map(fn($v) => $goal[$v]['convertedVisitors'], $versions);
             $rows[] = ["Converted visitors: {$goalType}", ...$converted];
         }
+        // Purchases (1.9.0): plain numbers in the store's currency
+        $revenue = $stats['revenue'] ?? null;
+        if ($revenue !== null) {
+            $field = fn(string $key) => array_map(fn($v) => $revenue['versions'][$v][$key], $versions);
+            $amount = fn(string $key) => array_map(
+                fn($v) => $revenue['versions'][$v][$key] !== null
+                    ? round((float) $revenue['versions'][$v][$key], 2)
+                    : '',
+                $versions
+            );
+            $currency = $revenue['currency'] ?? '';
+            $rows[] = ['Buyers', ...$field('buyers')];
+            $rows[] = ['Orders', ...$field('orders')];
+            $rows[] = ['Purchase rate (%)', ...$field('purchaseRate')];
+            $rows[] = ["Revenue ({$currency})", ...$amount('revenue')];
+            $rows[] = ["Average order ({$currency})", ...$amount('averageOrder')];
+            $rows[] = ["Revenue per visitor ({$currency}, capped)", ...$amount('revenuePerVisitor')];
+            $rows[] = [
+                'Change in revenue per visitor (%)',
+                ...array_map(fn($v) => $revenue['comparisons'][$v]['lift'] ?? '', $versions),
+            ];
+        }
         $rows[] = [];
         $rows[] = ['Primary goal', $stats['primaryGoalLabel']];
+        if ($revenue !== null) {
+            $rows[] = ['Judged on', $stats['judgedOn'] === 'revenue' ? 'Revenue per visitor' : 'Purchase rate'];
+            $rows[] = [
+                'Revenue counts',
+                $revenue['revenueCounts'] === 'total' ? 'Order total' : 'Products after discounts',
+            ];
+            $rows[] = ['Spend capped at', $revenue['cap'] !== null ? round((float) $revenue['cap'], 2) : 'No cap'];
+        }
         $rows[] = ['Confidence (%)', number_format($stats['confidence'] * 100, 1)];
         $rows[] = ['Planned sample per version', $stats['sampleSizeNeeded']];
         $rows[] = ['Days running', $stats['daysRunning']];
@@ -321,17 +368,24 @@ class TestsController extends Controller
             'better' => 'likely better',
             'worse' => 'likely worse',
             'noDifference' => 'No clear difference',
-            'tooFew' => 'Too few visitors to tell',
+            'tooFew' => $stats['judgedOn'] === 'revenue'
+                ? 'Too few visitors or buyers to tell'
+                : 'Too few visitors to tell',
         ];
         $versions = $stats['versions'];
         $labels = $stats['versionLabels'];
         $variants = array_values(array_diff($versions, ['control']));
         $rows[] = [];
         $header = ['Group', 'Value'];
+        $byRevenue = $stats['judgedOn'] === 'revenue';
         foreach ($versions as $version) {
             $header[] = "Visitors ({$labels[$version]})";
             $header[] = "Converted ({$labels[$version]})";
             $header[] = "Conversion rate ({$labels[$version]}, %)";
+            if ($byRevenue) {
+                $header[] = "Buyers ({$labels[$version]})";
+                $header[] = "Revenue per visitor ({$labels[$version]})";
+            }
         }
         foreach ($variants as $version) {
             $header[] = "Difference ({$labels[$version]}, %)";
@@ -348,6 +402,10 @@ class TestsController extends Controller
                     $line[] = $row['visitors'][$version];
                     $line[] = $row['converted'][$version];
                     $line[] = $row['rates'][$version];
+                    if ($byRevenue) {
+                        $line[] = $row['buyers'][$version] ?? '';
+                        $line[] = isset($row['revenuePerVisitor']) ? round($row['revenuePerVisitor'][$version], 2) : '';
+                    }
                 }
                 foreach ($variants as $version) {
                     $line[] = $row['differences'][$version] ?? '';
@@ -363,7 +421,7 @@ class TestsController extends Controller
 
         $stream = fopen('php://output', 'w');
         foreach ($rows as $row) {
-            fputcsv($stream, $row, ',', '"', '');
+            fputcsv($stream, \livehand\abtestcraft\helpers\Csv::row($row), ',', '"', '');
         }
         fclose($stream);
 
@@ -380,7 +438,11 @@ class TestsController extends Controller
      */
     public function actionRunScheduled(): int
     {
-        $log = ABTestCraft::getInstance()->rules->tick();
+        $log = ABTestCraft::getInstance()->rules->tickNow();
+        if ($log === null) {
+            $this->stderr("Another check is still running (from site traffic). Try again shortly.\n");
+            return ExitCode::TEMPFAIL;
+        }
 
         if ($log === []) {
             $this->stdout("Nothing to do.\n");
@@ -390,6 +452,18 @@ class TestsController extends Controller
         }
 
         return ExitCode::OK;
+    }
+
+    /**
+     * An amount in a currency, for the console (plain number without one)
+     */
+    private static function money(?float $value, ?string $currency): string
+    {
+        if ($value === null) {
+            return '-';
+        }
+
+        return $currency ? Craft::$app->getFormatter()->asCurrency($value, $currency) : number_format($value, 2);
     }
 
     /**

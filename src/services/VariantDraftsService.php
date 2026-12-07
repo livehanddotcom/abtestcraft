@@ -58,8 +58,7 @@ class VariantDraftsService extends Component
         if ($this->hasDraftTests !== null) {
             return $this->hasDraftTests;
         }
-        $exists = TestRecord::find()->where(['not', ['variantDraftId' => null]])->exists()
-            || (new Query())->from(VariantsService::TABLE)->where(['not', ['draftId' => null]])->exists();
+        $exists = (new Query())->from(VariantsService::TABLE)->where(['not', ['draftId' => null]])->exists();
         // Remembered for one web request only: console commands and queue workers run for long enough
         // that a test created meanwhile (in the control panel) must be noticed
         if (!Craft::$app->getRequest()->getIsConsoleRequest()) {
@@ -194,10 +193,8 @@ class VariantDraftsService extends Component
         if (!$this->hasDraftTests()) {
             return null;
         }
-        // Any of the tests' variants (the first variant is also in the tests table, which covers
-        // tests written straight to the database)
-        $ids = array_map('intval', TestRecord::find()->select(['id'])->where(['variantDraftId' => $draftId])->column());
-        $ids = array_unique([...$ids, ...ABTestCraft::getInstance()->variants->getTestIdsByDraftId($draftId)]);
+        // Any of the tests' variants
+        $ids = array_unique(ABTestCraft::getInstance()->variants->getTestIdsByDraftId($draftId));
         $ids = array_filter($ids, fn(int $id) => $id !== $exceptTestId);
         rsort($ids);
         $tests = array_values(array_filter(array_map(
@@ -262,7 +259,8 @@ class VariantDraftsService extends Component
         foreach ($test->getVariants() as $variant) {
             $creating = $creating || ($variant->createDraft && !$variant->draftId);
         }
-        if (!$test->variantDraftId || $creating) {
+        $firstDraftId = $test->getFirstVariant()->draftId;
+        if (!$firstDraftId || $creating) {
             // Nothing will be created (e.g. an ended test whose draft is gone)
             if (!$creating) {
                 return null;
@@ -275,7 +273,7 @@ class VariantDraftsService extends Component
             return $canCreate ? null : 'You don’t have permission to create drafts of this page.';
         }
 
-        if ($test->variantDraftId !== $currentDraftId) {
+        if ($firstDraftId !== $currentDraftId) {
             $draft = $test->getVariantEntry();
             if ($draft && !$elements->canSave($draft, $user)) {
                 return 'You don’t have permission to edit that draft, so it can’t be the variant.';
@@ -494,7 +492,7 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * The drafts row is gone, so the database set variantDraftId to null. A
+     * The drafts row is gone, so the database set the variant's draftId to null. A
      * winner shown to everyone has nothing left to show (once published, the
      * page itself has the variant's content).
      */
@@ -503,20 +501,15 @@ class VariantDraftsService extends Component
         $title = (string) $test->getControlEntry()?->title;
         // Showing this variant to everyone stops (once published, the page itself has its content)
         $wasServing = $test->isServingWinner() && $test->winnerVariant === $key;
-        // The database set the draft's columns to null; the loaded test needs to know too
+        // The database set the variant's draftId to null; the loaded test needs to know too
         $gone = $test->getVariant($key);
         if ($gone) {
             $gone->draftId = null;
         }
-        if ($key === ($test->getVariantKeys()[0] ?? null)) {
-            $test->variantDraftId = null;
-        }
-        $columns = ['variantDraftId' => $test->variantDraftId];
         if ($wasServing || $activityType === Activity::TYPE_VARIANT_PUBLISHED) {
             $test->serveWinner = false;
-            $columns['serveWinner'] = false;
+            Db::update(TestRecord::tableName(), ['serveWinner' => false], ['id' => $test->id]);
         }
-        Db::update(TestRecord::tableName(), $columns, ['id' => $test->id]);
         ABTestCraft::getInstance()->variants->forget((int) $test->id);
         $this->forgetDraftTests();
 
@@ -759,10 +752,7 @@ class VariantDraftsService extends Component
      */
     public function getActiveTestForVariantEntry(int $entryId, int $siteId): ?array
     {
-        $ids = array_unique(array_merge(
-            ABTestCraft::getInstance()->variants->getTestIdsByEntryId($entryId),
-            array_map('intval', TestRecord::find()->select(['id'])->where(['variantEntryId' => $entryId])->column())
-        ));
+        $ids = array_unique(ABTestCraft::getInstance()->variants->getTestIdsByEntryId($entryId));
         foreach ($ids as $id) {
             $test = ABTestCraft::getInstance()->tests->getTestById((int) $id);
             if (!$test || $test->isDraftVariant() || (int) $test->siteId !== $siteId) {

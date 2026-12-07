@@ -7,12 +7,14 @@ namespace livehand\abtestcraft\services;
 use Craft;
 use craft\base\Component;
 use craft\db\Query;
+use craft\helpers\DateTimeHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\Statistics;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
+use yii\db\Expression;
 
 /**
  * Stats service - calculates test results and statistical significance.
@@ -40,9 +42,19 @@ class StatsService extends Component
     private const SRM_MIN_VISITORS = 100;
 
     /** Planned visitors per version when there's no baseline rate yet */
-    private const DEFAULT_SAMPLE_SIZE = 1000;
+    public const DEFAULT_SAMPLE_SIZE = 1000;
 
-    private const CACHE_PREFIX = 'abtestcraft_stats_v4_';
+    private const CACHE_PREFIX = 'abtestcraft_stats_v6_';
+
+    /** Buyers needed in each version before a revenue verdict (a floor for the t-test) */
+    public const MIN_BUYERS = 50;
+
+    /**
+     * Each visitor's revenue counts up to this percentile of buyers' revenue,
+     * all versions together (blind to version). Null: no cap. Not a setting:
+     * the simulation turns it off to compare.
+     */
+    public ?float $revenueCapPercentile = 0.99;
 
 
     /**
@@ -60,10 +72,14 @@ class StatsService extends Component
         $ids = array_map(fn(Test $test) => (int) $test->id, $tests);
         ABTestCraft::getInstance()->variants->preload($ids);
         $totals = $this->loadTotals($ids);
+        $revenue = $this->loadRevenue(array_map(
+            fn(Test $test) => (int) $test->id,
+            array_filter($tests, fn(Test $test) => $this->mayHaveRevenue($test))
+        ));
 
         $result = [];
         foreach ($tests as $test) {
-            $result[$test->id] = $this->buildStats($test, $totals[$test->id] ?? []);
+            $result[$test->id] = $this->buildStats($test, $totals[$test->id] ?? [], $revenue[$test->id] ?? null);
         }
 
         return $result;
@@ -86,10 +102,19 @@ class StatsService extends Component
         }
 
         $totals = $this->loadTotals([(int) $test->id]);
-        $stats = $this->buildStats($test, $totals[$test->id] ?? []);
-        $stats['dailyStats'] = $this->getDailyStats($test);
+        $revenue = $this->mayHaveRevenue($test) ? $this->loadRevenue([(int) $test->id]) : [];
+        $stats = $this->buildStats($test, $totals[$test->id] ?? [], $revenue[$test->id] ?? null);
+        $stats['dailyStats'] = $this->getDailyStats(
+            $test,
+            $stats['judgedOn'] === Goal::JUDGE_REVENUE,
+            $stats['revenue']['capExact'] ?? null
+        );
         // Results by group (see SegmentsService)
-        $stats['breakdown'] = ABTestCraft::getInstance()->segments->getBreakdown($test);
+        // Judged on revenue, groups are compared on revenue per visitor too, with the whole test's cap
+        $stats['breakdown'] = ABTestCraft::getInstance()->segments->getBreakdown(
+            $test,
+            $stats['judgedOn'] === Goal::JUDGE_REVENUE ? ['cap' => $stats['revenue']['capExact'] ?? null] : null
+        );
         $stats['breakdownSince'] = ABTestCraft::getInstance()->segments->getBreakdownSince($test);
 
         if ($test->isCompleted() && $test->id !== null) {
@@ -106,8 +131,9 @@ class StatsService extends Component
     public function getSummaryStats(Test $test): array
     {
         $totals = $this->loadTotals([(int) $test->id]);
+        $revenue = $this->mayHaveRevenue($test) ? $this->loadRevenue([(int) $test->id]) : [];
 
-        return $this->buildStats($test, $totals[$test->id] ?? []);
+        return $this->buildStats($test, $totals[$test->id] ?? [], $revenue[$test->id] ?? null);
     }
 
     /**
@@ -165,6 +191,50 @@ class StatsService extends Component
     }
 
     /**
+     * Each test's buyers from its Commerce orders: per version, each buyer's
+     * revenue (after refunds, in the "Revenue counts" setting's terms) and
+     * number of orders. Orders with an excluded status aren't counted.
+     * Visitors who bought nothing aren't here: they're the version's visitors
+     * minus its buyers.
+     *
+     * Kept as flat lists (one buyer's revenue and orders at the same index),
+     * read in batches: a test can have hundreds of thousands of buyers.
+     *
+     * @param int[] $testIds
+     * @return array<int, array{currency: ?string, revenue: array<string, float[]>, orders: array<string, int[]>}>
+     */
+    private function loadRevenue(array $testIds): array
+    {
+        [$amount, $refunded] = CommerceService::amountColumns();
+        $revenue = [];
+        try {
+            $query = (new Query())
+                ->select([
+                    'testId',
+                    'variant',
+                    'currency' => 'MAX([[currency]])',
+                    'revenue' => "SUM([[{$amount}]] - [[{$refunded}]])",
+                    'orders' => 'COUNT(*)',
+                ])
+                ->from(CommerceService::ORDERS_TABLE)
+                ->where(['testId' => $testIds, 'excluded' => false])
+                ->groupBy(['testId', 'variant', 'visitorId']);
+            foreach ($query->each(10000) as $row) {
+                $testId = (int) $row['testId'];
+                $revenue[$testId]['currency'] ??= $row['currency'];
+                $revenue[$testId]['revenue'][$row['variant']][] = max(0.0, (float) $row['revenue']);
+                $revenue[$testId]['orders'][$row['variant']][] = (int) $row['orders'];
+            }
+        } catch (\Throwable $e) {
+            // Before the 1.9.0 migration has run
+            Craft::warning('Loading revenue failed: ' . $e->getMessage(), __METHOD__);
+            return [];
+        }
+
+        return $revenue;
+    }
+
+    /**
      * Results for a test from its daily stats totals.
      *
      * Every variant is compared with the original. With several variants the
@@ -179,7 +249,7 @@ class StatsService extends Component
      * confidence...) keep their meaning: per version, and for the best
      * variant where there's one number.
      */
-    private function buildStats(Test $test, array $totals): array
+    private function buildStats(Test $test, array $totals, ?array $revenue = null): array
     {
         $settings = ABTestCraft::getInstance()->getSettings();
         $primaryKey = $test->primaryGoalType ?? TrackingService::ANY_GOAL;
@@ -204,9 +274,30 @@ class StatsService extends Component
             );
         }
 
+        // Revenue, for tests with a Purchases goal (judged on it when that's the goal judged on revenue)
+        $revenueStats = $revenue !== null || $this->hasPurchaseGoal($test)
+            ? $this->buildRevenue($test, $visitors, $revenue ?? [], $activeVariants)
+            : null;
+        $judgeOnRevenue = $revenueStats !== null && $this->judgesOnRevenue($test);
+        // What "better" means: the conversion rate, or revenue per visitor
+        $metric = $judgeOnRevenue
+            ? array_map(fn(array $v) => $v['revenuePerVisitor'], $revenueStats['versions'])
+            : $conversionRates;
+
         // Each variant against the original
         $comparisons = [];
         foreach ($test->getVariantKeys() as $key) {
+            if ($judgeOnRevenue) {
+                $comparison = $revenueStats['comparisons'][$key];
+                $comparisons[$key] = [
+                    'confidence' => round(1 - $comparison['pValue'], 4),
+                    'chiSquared' => 0.0,
+                    'pValue' => $comparison['pValue'],
+                    'improvement' => $comparison['lift'],
+                    'active' => in_array($key, $activeVariants, true),
+                ];
+                continue;
+            }
             $significance = $this->calculateSignificance(
                 $visitors[Test::VARIANT_CONTROL],
                 $converted[Test::VARIANT_CONTROL],
@@ -232,14 +323,17 @@ class StatsService extends Component
 
         // The planned sample, at the level corrected for the number of comparisons
         $comparisonsCount = max(1, count($activeVariants));
-        $sampleSizeNeeded = $this->calculateSampleSizeNeeded(
-            $conversionRates[Test::VARIANT_CONTROL],
-            1 - (1 - $settings->significanceThreshold) / $comparisonsCount
-        );
+        $sampleSizeNeeded = $judgeOnRevenue
+            ? $revenueStats['sampleSizeNeeded']
+            : $this->calculateSampleSizeNeeded(
+                $conversionRates[Test::VARIANT_CONTROL],
+                1 - (1 - $settings->significanceThreshold) / $comparisonsCount
+            );
         $daysRunning = $this->getDaysRunning($test);
         $minimumDays = $settings->minimumTestDays;
         $activeVisitors = array_intersect_key($visitors, array_flip($active));
-        $sampleReached = min($activeVisitors) >= $sampleSizeNeeded;
+        $sampleReached = min($activeVisitors) >= $sampleSizeNeeded
+            && (!$judgeOnRevenue || $revenueStats['buyersReached']);
         $durationReached = $daysRunning >= $minimumDays;
         $verdictReady = $sampleReached && $durationReached;
 
@@ -248,20 +342,20 @@ class StatsService extends Component
             $comparisons[$key]['adjustedPValue'] = $adjusted[$key] ?? 1.0;
             $comparisons[$key]['confidence'] = round(1 - ($adjusted[$key] ?? $adjustedAll[$key] ?? 1.0), 4);
             $comparisons[$key]['significant'] = $verdictReady && isset($adjusted[$key]) && $adjusted[$key] <= $alpha;
-            $comparisons[$key]['better'] = $conversionRates[$key] > $conversionRates[Test::VARIANT_CONTROL];
+            $comparisons[$key]['better'] = $metric[$key] > $metric[Test::VARIANT_CONTROL];
         }
 
         // The best variant (highest rate among those still in the test), and the winner
         $bestVariant = null;
         foreach ($activeVariants as $key) {
-            if ($bestVariant === null || $conversionRates[$key] > $conversionRates[$bestVariant]) {
+            if ($bestVariant === null || $metric[$key] > $metric[$bestVariant]) {
                 $bestVariant = $key;
             }
         }
         $winner = null;
         foreach ($activeVariants as $key) {
             $c = $comparisons[$key];
-            $beatsWinner = $winner === null || $conversionRates[$key] > $conversionRates[$winner];
+            $beatsWinner = $winner === null || $metric[$key] > $metric[$winner];
             if ($c['significant'] && $c['better'] && $beatsWinner) {
                 $winner = $key;
             }
@@ -270,7 +364,7 @@ class StatsService extends Component
             $allWorse = true;
             foreach ($activeVariants as $key) {
                 $allWorse = $allWorse && $comparisons[$key]['significant'] && !$comparisons[$key]['better']
-                    && $conversionRates[$key] < $conversionRates[Test::VARIANT_CONTROL];
+                    && $metric[$key] < $metric[Test::VARIANT_CONTROL];
             }
             $winner = $allWorse ? Test::VARIANT_CONTROL : null;
         }
@@ -283,13 +377,15 @@ class StatsService extends Component
                 if ($key === $winner || !$c['significant'] || !$c['better']) {
                     continue;
                 }
-                $between = $this->calculateSignificance(
-                    $visitors[$key],
-                    $converted[$key],
-                    $visitors[$winner],
-                    $converted[$winner]
-                );
-                $beatsRunnerUp = $runnerUp === null || $conversionRates[$key] > $conversionRates[$runnerUp];
+                $between = $judgeOnRevenue
+                    ? ['pValue' => $revenueStats['between'][$key][$winner] ?? 1.0]
+                    : $this->calculateSignificance(
+                        $visitors[$key],
+                        $converted[$key],
+                        $visitors[$winner],
+                        $converted[$winner],
+                    );
+                $beatsRunnerUp = $runnerUp === null || $metric[$key] > $metric[$runnerUp];
                 if ($between['pValue'] > $alpha && $beatsRunnerUp) {
                     $runnerUp = $key;
                 }
@@ -301,7 +397,7 @@ class StatsService extends Component
         $headline = $winner !== null && $winner !== Test::VARIANT_CONTROL ? $winner : $bestVariant;
         if ($headline === null) {
             foreach ($test->getVariantKeys() as $key) {
-                if ($headline === null || $conversionRates[$key] > $conversionRates[$headline]) {
+                if ($headline === null || $metric[$key] > $metric[$headline]) {
                     $headline = $key;
                 }
             }
@@ -347,6 +443,10 @@ class StatsService extends Component
                 ? (int) min(100, round(min($activeVisitors) / $sampleSizeNeeded * 100))
                 : 0,
             'srm' => $this->checkSampleRatio($test, $activeVisitors),
+            // 'rate' or 'revenue': what the verdict is about
+            'judgedOn' => $judgeOnRevenue ? Goal::JUDGE_REVENUE : Goal::JUDGE_RATE,
+            // Money, for tests with a Purchases goal (null otherwise)
+            'revenue' => $revenueStats,
             'goalStats' => $this->getGoalStats($totals, $visitors, $versions),
         ];
 
@@ -357,6 +457,214 @@ class StatsService extends Component
         $stats['timeEstimate'] = $this->estimateTime($test, $stats, $activeVisitors);
 
         return $stats;
+    }
+
+    /**
+     * Revenue results: per version, revenue per visitor (with each visitor's
+     * revenue capped, see $revenueCapPercentile), orders per visitor, average
+     * order and purchase rate; per variant, Welch's t-test on capped revenue
+     * per visitor against the original, the range on the change (delta
+     * method), and ranges for the differences in revenue per visitor, orders
+     * per visitor and average order. Plus the planned sample for revenue, at
+     * the level corrected for the number of comparisons, and whether every
+     * version still in the test has the minimum number of buyers.
+     *
+     * @param array<string, int> $visitors
+     * @param array{currency?: ?string, revenue?: array<string, float[]>, orders?: array<string, int[]>} $revenue
+     * @param string[] $activeVariants
+     */
+    private function buildRevenue(Test $test, array $visitors, array $revenue, array $activeVariants): array
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $revenueByVersion = $revenue['revenue'] ?? [];
+        $ordersByVersion = $revenue['orders'] ?? [];
+        $versions = $test->getVersionKeys();
+
+        // The cap: blind to version, from every buyer
+        $all = $revenueByVersion !== [] ? array_merge(...array_values($revenueByVersion)) : [];
+        $cap = $this->revenueCapPercentile !== null && $all !== []
+            ? Statistics::percentile($all, $this->revenueCapPercentile)
+            : null;
+        unset($all);
+
+        $groups = $orderGroups = $buyerSums = $perVersion = [];
+        $cappedCount = 0;
+        foreach ($versions as $version) {
+            $n = $visitors[$version] ?? 0;
+            $g = ['n' => $n, 'sum' => 0.0, 'sumSq' => 0.0];
+            $o = ['n' => $n, 'sum' => 0.0, 'sumSq' => 0.0];
+            $b = ['n' => 0, 'sumR' => 0.0, 'sumRR' => 0.0, 'sumO' => 0.0, 'sumOO' => 0.0, 'sumRO' => 0.0];
+            $total = 0.0;
+            $orderCounts = $ordersByVersion[$version] ?? [];
+            foreach ($revenueByVersion[$version] ?? [] as $i => $amount) {
+                $orders = $orderCounts[$i];
+                $capped = $cap !== null ? min($amount, $cap) : $amount;
+                $cappedCount += $capped < $amount ? 1 : 0;
+                $g['sum'] += $capped;
+                $g['sumSq'] += $capped * $capped;
+                $o['sum'] += $orders;
+                $o['sumSq'] += $orders * $orders;
+                $b['n']++;
+                $b['sumR'] += $amount;
+                $b['sumRR'] += $amount * $amount;
+                $b['sumO'] += $orders;
+                $b['sumOO'] += $orders * $orders;
+                $b['sumRO'] += $amount * $orders;
+                $total += $amount;
+            }
+            $groups[$version] = $g;
+            $orderGroups[$version] = $o;
+            $buyerSums[$version] = $b;
+            // The 95% range on the version's (capped) revenue per visitor, for the results' bars
+            $moments = Statistics::moments($g);
+            $margin = $n > 1 ? 1.959964 * sqrt($moments['variance'] / $n) : 0.0;
+            $perVersion[$version] = [
+                'visitors' => $n,
+                'buyers' => $b['n'],
+                'orders' => (int) $b['sumO'],
+                // Every counted order's revenue, uncapped
+                'revenue' => round($total, 2),
+                // Judged: capped, per visitor (including those who bought nothing)
+                'revenuePerVisitor' => $n > 0 ? $g['sum'] / $n : 0.0,
+                'range' => [
+                    'lower' => max(0.0, $moments['mean'] - $margin),
+                    'upper' => $moments['mean'] + $margin,
+                    'margin' => $margin,
+                ],
+                'revenuePerVisitorUncapped' => $n > 0 ? $total / $n : 0.0,
+                'ordersPerVisitor' => $n > 0 ? $o['sum'] / $n : 0.0,
+                'averageOrder' => $b['sumO'] > 0 ? $total / $b['sumO'] : null,
+                'purchaseRate' => $n > 0 ? round($b['n'] / $n * 100, 2) : 0.0,
+            ];
+        }
+
+        $control = Test::VARIANT_CONTROL;
+        $comparisons = [];
+        foreach ($test->getVariantKeys() as $key) {
+            $welch = Statistics::welchTest($groups[$control], $groups[$key]);
+            $lift = $welch !== null ? Statistics::liftInterval(
+                $welch['meanA'],
+                sqrt(Statistics::moments($groups[$control])['variance'] / max(1, $groups[$control]['n'])),
+                $welch['meanB'],
+                sqrt(Statistics::moments($groups[$key])['variance'] / max(1, $groups[$key]['n']))
+            ) : null;
+            $orders = Statistics::welchTest($orderGroups[$control], $orderGroups[$key]);
+            $aovA = Statistics::ratioOfMeans($buyerSums[$control]);
+            $aovB = Statistics::ratioOfMeans($buyerSums[$key]);
+
+            $comparisons[$key] = [
+                'pValue' => $welch['pValue'] ?? 1.0,
+                // Percent, like the rate comparison's improvement
+                'lift' => $lift !== null ? round($lift['lift'] * 100, 2) : null,
+                'liftRange' => $lift !== null
+                    ? ['lower' => round($lift['lower'] * 100, 2), 'upper' => round($lift['upper'] * 100, 2)]
+                    : null,
+                'revenuePerVisitor' => $welch !== null
+                    ? Statistics::differenceInterval($welch['difference'], $welch['standardError'])
+                    : null,
+                'ordersPerVisitor' => $orders !== null
+                    ? Statistics::differenceInterval($orders['difference'], $orders['standardError'])
+                    : null,
+                'averageOrder' => $aovA !== null && $aovB !== null
+                    ? Statistics::differenceInterval(
+                        $aovB['ratio'] - $aovA['ratio'],
+                        sqrt($aovA['variance'] + $aovB['variance'])
+                    )
+                    : null,
+            ];
+        }
+
+        // Between variants, for "no clear gap between the two best"
+        $between = [];
+        foreach ($activeVariants as $a) {
+            foreach ($activeVariants as $b) {
+                if ($a !== $b) {
+                    $between[$a][$b] = Statistics::welchTest($groups[$a], $groups[$b])['pValue'] ?? 1.0;
+                }
+            }
+        }
+
+        // Planned sample from the original's capped revenue per visitor
+        $controlMoments = Statistics::moments($groups[$control]);
+        $sampleSize = Statistics::sampleSizeForMean(
+            $controlMoments['mean'],
+            $controlMoments['variance'],
+            $settings->minimumDetectableEffect,
+            1 - (1 - $settings->significanceThreshold) / max(1, count($activeVariants))
+        );
+
+        $buyersReached = true;
+        foreach (array_merge([$control], $activeVariants) as $version) {
+            $buyersReached = $buyersReached && $perVersion[$version]['buyers'] >= self::MIN_BUYERS;
+        }
+
+        return [
+            // The orders' currency, or before any order the store's
+            'currency' => $revenue['currency']
+                ?? ABTestCraft::getInstance()->commerce->getSiteCurrency((int) $test->siteId),
+            'revenueCounts' => $settings->revenueCounts,
+            'cap' => $cap !== null ? round($cap, 2) : null,
+            // Unrounded, so the chart and breakdown cap exactly as the verdict does
+            'capExact' => $cap,
+            'cappedBuyers' => $cappedCount,
+            'versions' => $perVersion,
+            'comparisons' => $comparisons,
+            'between' => $between,
+            'sampleSizeNeeded' => $sampleSize ?? self::DEFAULT_SAMPLE_SIZE,
+            'minBuyers' => self::MIN_BUYERS,
+            'buyersReached' => $buyersReached,
+        ];
+    }
+
+    /**
+     * Whether a test's orders need reading: with Commerce, or with a Purchases
+     * goal (kept, with its results, after Commerce is removed). Saves the
+     * query on every conversion on sites without Commerce.
+     */
+    private function mayHaveRevenue(Test $test): bool
+    {
+        return ABTestCraft::getInstance()->commerce->isCommerceInstalled() || $this->hasPurchaseGoal($test);
+    }
+
+    private function hasPurchaseGoal(Test $test): bool
+    {
+        return $test->id !== null && $this->getPurchaseGoal($test) !== null;
+    }
+
+    /**
+     * Whether the verdict is about revenue: the goal judged on is Purchases,
+     * set to judge on revenue per visitor
+     */
+    private function judgesOnRevenue(Test $test): bool
+    {
+        return $test->primaryGoalType === Goal::TYPE_PURCHASE
+            && $this->getPurchaseGoal($test)?->getJudgeOn() === Goal::JUDGE_REVENUE;
+    }
+
+    /**
+     * @var array<int, array{0: int, 1: Goal|false}> Purchases goal per test,
+     * with when it was read: kept for a minute, so a queue worker running for
+     * days sees a changed "judge on"
+     */
+    private array $purchaseGoals = [];
+
+    private function getPurchaseGoal(Test $test): ?Goal
+    {
+        if ($test->id === null) {
+            return null;
+        }
+        $id = (int) $test->id;
+        if (!isset($this->purchaseGoals[$id]) || $this->purchaseGoals[$id][0] < time() - 60) {
+            $found = false;
+            foreach ($test->getEnabledGoals() as $goal) {
+                if ($goal->goalType === Goal::TYPE_PURCHASE) {
+                    $found = $goal;
+                }
+            }
+            $this->purchaseGoals[$id] = [time(), $found];
+        }
+
+        return $this->purchaseGoals[$id][1] ?: null;
     }
 
     /**
@@ -596,14 +904,15 @@ class StatsService extends Component
             'expected' => $expected,
             'actual' => $actual,
             // The first variant's, as before 1.8.0
-            'expectedVariantPercent' => $shares[$first] ?? $test->trafficSplit,
+            'expectedVariantPercent' => $shares[$first] ?? $test->getFirstVariant()->trafficShare,
             'actualVariantPercent' => $actual[$first] ?? 0.0,
         ];
     }
 
     /**
-     * Days until a winner can be called: the longer of reaching the planned
-     * sample at the current traffic and reaching the minimum duration
+     * Days until a winner can be called: the longest of reaching the planned
+     * sample at the current traffic, reaching the minimum duration and, judged
+     * on revenue, every version reaching the minimum number of buyers
      *
      * @param array<string, int> $visitors Versions still taking new visitors
      */
@@ -631,9 +940,23 @@ class StatsService extends Component
 
         $daysForDuration = max(0, $stats['minimumDays'] - $stats['daysRunning']);
 
+        // Buyers come at each version's own rate so far (none yet: can't tell)
+        $daysForBuyers = 0;
+        $revenue = $stats['revenue'] ?? null;
+        if ($stats['judgedOn'] === Goal::JUDGE_REVENUE && $revenue !== null && !$revenue['buyersReached']) {
+            foreach (array_keys($visitors) as $version) {
+                $buyers = $revenue['versions'][$version]['buyers'] ?? 0;
+                if ($buyers <= 0) {
+                    return null;
+                }
+                $needed = max(0, $revenue['minBuyers'] - $buyers);
+                $daysForBuyers = max($daysForBuyers, (int) ceil($needed / ($buyers / $elapsedDays)));
+            }
+        }
+
         return [
             'reached' => false,
-            'daysRemaining' => max($daysForSample, $daysForDuration),
+            'daysRemaining' => max($daysForSample, $daysForDuration, $daysForBuyers),
             'visitorsNeeded' => $stats['sampleSizeNeeded'] * count($visitors),
             'currentVisitors' => $stats['totalVisitors'],
             'sampleSizePerVariant' => $stats['sampleSizeNeeded'],
@@ -655,7 +978,7 @@ class StatsService extends Component
      * goal, with the cumulative conversion rate up to each day (daily rates
      * jump around, and conversions often happen days after the visit)
      */
-    private function getDailyStats(Test $test): array
+    private function getDailyStats(Test $test, bool $withRevenue = false, ?float $cap = null): array
     {
         $primaryType = $test->primaryGoalType;
         $versions = $test->getVersionKeys();
@@ -689,7 +1012,15 @@ class StatsService extends Component
             }
         }
 
-        $cumulative = array_fill_keys($versions, ['visitors' => 0, 'converted' => 0]);
+        // Judged on revenue: each day's spend (capped per visitor, as the results are), for the chart
+        $spendByDay = $withRevenue ? $this->loadDailySpend($test, $cap) : [];
+        // A day with orders but no new visitors still moves the line
+        foreach (array_keys($spendByDay) as $date) {
+            $days[$date] ??= ['date' => $date] + array_fill_keys($versions, $empty);
+        }
+        ksort($days);
+
+        $cumulative = array_fill_keys($versions, ['visitors' => 0, 'converted' => 0, 'spend' => 0.0]);
         foreach ($days as $date => $day) {
             foreach ($versions as $variant) {
                 $cumulative[$variant]['visitors'] += $day[$variant]['visitors'];
@@ -698,10 +1029,55 @@ class StatsService extends Component
                     $cumulative[$variant]['visitors'],
                     $cumulative[$variant]['converted']
                 );
+                if ($withRevenue) {
+                    $cumulative[$variant]['spend'] += $spendByDay[$date][$variant] ?? 0.0;
+                    $visitors = $cumulative[$variant]['visitors'];
+                    $days[$date][$variant]['revenuePerVisitor'] = $visitors > 0
+                        ? round($cumulative[$variant]['spend'] / $visitors, 4)
+                        : 0.0;
+                }
             }
         }
 
         return array_values($days);
+    }
+
+    /**
+     * Spend per day and version (site time), each visitor's running total
+     * capped like the results: an order only adds what keeps the visitor
+     * under the cap
+     *
+     * @return array<string, array<string, float>> date => variant => spend
+     */
+    private function loadDailySpend(Test $test, ?float $cap): array
+    {
+        [$amount, $refunded] = CommerceService::amountColumns();
+        $query = (new Query())
+            ->select([
+                'visitorId',
+                'variant',
+                'dateOrdered',
+                'spend' => new Expression("[[{$amount}]] - [[{$refunded}]]"),
+            ])
+            ->from(CommerceService::ORDERS_TABLE)
+            ->where(['testId' => $test->id, 'excluded' => false])
+            ->orderBy(['dateOrdered' => SORT_ASC, 'id' => SORT_ASC]);
+
+        $byVisitor = $byDay = $dates = [];
+        foreach ($query->each(10000) as $row) {
+            $before = $byVisitor[$row['visitorId']] ?? 0.0;
+            $after = max(0.0, $before + (float) $row['spend']);
+            $byVisitor[$row['visitorId']] = $after;
+            $added = $cap !== null ? min($after, $cap) - min($before, $cap) : $after - $before;
+            // The site's date for each minute, worked out once (orders are stored in UTC)
+            $minute = substr((string) $row['dateOrdered'], 0, 16);
+            $date = $dates[$minute] ??= TrackingService::statsDate(
+                DateTimeHelper::toDateTime($row['dateOrdered']) ?: null
+            );
+            $byDay[$date][$row['variant']] = ($byDay[$date][$row['variant']] ?? 0.0) + $added;
+        }
+
+        return $byDay;
     }
 
     /**
@@ -831,6 +1207,8 @@ class StatsService extends Component
             $settings->significanceThreshold,
             $settings->minimumDetectableEffect,
             $settings->minimumTestDays,
+            $settings->revenueCounts,
+            $this->getPurchaseGoal($test)?->getJudgeOn() ?? '',
         ]));
     }
 }

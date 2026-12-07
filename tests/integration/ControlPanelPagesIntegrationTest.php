@@ -23,8 +23,10 @@ use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
+use livehand\abtestcraft\services\CommerceService;
 use livehand\abtestcraft\widgets\TestsWidget;
 use yii\web\Response;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * Smoke test for the control panel pages: renders each page through its
@@ -184,6 +186,8 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertSame('Paused by the safety guardrail', $this->headline($html));
         $this->assertStringContainsString('The safety guardrail paused this test', $html);
         $this->assertStringContainsString('The variant converted 40% worse than the control.', $html);
+        // The guardrail's own drop (on its goal), not the change on the primary goal
+        $this->assertStringContainsString('The variant converted 40% worse on any goal', $html);
     }
 
     public function testResultsWhileTheGuardrailIsWaitingForData(): void
@@ -289,6 +293,15 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('How long will this take?', $html);
         $this->assertStringContainsString('data-z-alpha=', $html);
         $this->assertStringNotContainsString('<div class="abtc-split-started"', $html, 'No mid-test warning on a new test');
+
+        // The Commerce goals, and what Purchases is judged on, only with Commerce
+        $hasCommerce = ABTestCraft::getInstance()->commerce->isCommerceInstalled();
+        // The input itself (the form's script names it too)
+        $this->assertSame($hasCommerce, (bool) preg_match('/<input[^>]*name="goals\\[purchase\\]\\[config\\]\\[judgeOn\\]"/', $html));
+        $this->assertSame($hasCommerce, str_contains($html, 'id="goals-addToCart-enabled"'));
+        $this->assertSame($hasCommerce, str_contains($html, '<option value="purchase"'), 'Purchases can be the primary goal');
+        $this->assertSame($hasCommerce, str_contains($html, 'id="abtc-est-revenue-note"'), 'The revenue estimate');
+        $this->assertStringNotContainsString('class="abtc-commerce-missing"', $html);
     }
 
     /**
@@ -327,6 +340,138 @@ class ControlPanelPagesIntegrationTest extends Unit
         }
     }
 
+    // ========================================
+    // Revenue (1.9.0): Purchases goals
+    // ========================================
+
+    public function testResultsJudgedOnRevenue(): void
+    {
+        $test = $this->createTest([
+            'startedAt' => '-20 days',
+            'goals' => [Goal::TYPE_PURCHASE],
+            'primaryGoalType' => Goal::TYPE_PURCHASE,
+        ]);
+        // 2,000 against 2,400 buyers of 80,000 visitors each, spending $30 or $70: $1.25 against $1.50 a visitor
+        $this->addStats($test, 80000, 2000, 80000, 2400, Goal::TYPE_PURCHASE);
+        $this->addOrders($test, Test::VARIANT_CONTROL, 2000);
+        $this->addOrders($test, Test::VARIANT_VARIANT, 2400);
+
+        $html = $this->results($test);
+        $this->assertSame('The variant earns 20% more per visitor', $this->headline($html));
+        $this->assertStringContainsString('per visitor against the original', $html);
+        $this->assertStringContainsString('Revenue per visitor: what each version', $html, 'The bars show revenue');
+        $this->assertStringContainsString('id="abtc-revenue-title"', $html, 'The revenue table');
+        $this->assertStringContainsString('The result above is judged on revenue per visitor.', $html);
+        $this->assertStringContainsString('2,400', $html, 'Buyers');
+        $this->assertStringContainsString('the top 1% of buyers are capped', $html);
+        $this->assertStringContainsString('<h3>Revenue per visitor</h3>', $html, 'How to read these results');
+        $this->assertStringContainsString('Better than the original', $html);
+        $this->assertStringNotContainsString('No orders from visitors in the test yet', $html);
+    }
+
+    public function testResultsJudgedOnThePurchaseRateStillShowRevenue(): void
+    {
+        $test = $this->createTest([
+            'startedAt' => '-20 days',
+            'goals' => [Goal::TYPE_PURCHASE],
+            'primaryGoalType' => Goal::TYPE_PURCHASE,
+            'goalConfig' => [Goal::TYPE_PURCHASE => ['judgeOn' => Goal::JUDGE_RATE]],
+        ]);
+        $this->addStats($test, 16000, 1600, 16000, 1920, Goal::TYPE_PURCHASE);
+        $this->addOrders($test, Test::VARIANT_CONTROL, 100);
+        $this->addOrders($test, Test::VARIANT_VARIANT, 120);
+
+        $html = $this->results($test);
+        $this->assertStringStartsWith('The variant converts 20', $this->headline($html));
+        $this->assertStringContainsString('judged on the purchase rate; revenue is shown to explain it', $html);
+        $this->assertStringNotContainsString('<h3>Revenue per visitor</h3>', $html);
+    }
+
+    public function testResultsBeforeAnyOrder(): void
+    {
+        $test = $this->createTest([
+            'startedAt' => '-3 days',
+            'goals' => [Goal::TYPE_PURCHASE],
+            'primaryGoalType' => Goal::TYPE_PURCHASE,
+        ]);
+        $this->addStats($test, 300, 0, 300, 0, Goal::TYPE_PURCHASE);
+
+        $html = $this->results($test);
+        $this->assertSame('Too early to call', $this->headline($html));
+        $this->assertStringContainsString('No orders from visitors in the test yet', $html);
+        $this->assertStringContainsString('with at least 50 buyers in each', $html);
+    }
+
+    /**
+     * Commerce removed: the results stay, with a notice. Commerce taking
+     * orders that never reach the test: an alert about the cookie.
+     */
+    public function testResultsCommerceNotices(): void
+    {
+        $test = $this->createTest([
+            'startedAt' => '-3 days',
+            'goals' => [Goal::TYPE_PURCHASE],
+            'primaryGoalType' => Goal::TYPE_PURCHASE,
+        ]);
+        $this->addStats($test, 300, 0, 300, 0, Goal::TYPE_PURCHASE);
+        $plugin = ABTestCraft::getInstance();
+        $real = $plugin->commerce;
+        try {
+            $plugin->set('commerce', new class extends CommerceService {
+                public function isCommerceInstalled(): bool
+                {
+                    return false;
+                }
+            });
+            $html = $this->results($test);
+            $this->assertStringContainsString('so purchases aren', $html);
+            $this->assertStringContainsString('id="abtc-revenue-title"', $html, 'Results stay readable');
+
+            $plugin->set('commerce', new class extends CommerceService {
+                public function isCommerceInstalled(): bool
+                {
+                    return true;
+                }
+
+                public function countStoreOrdersSince(int $siteId, DateTime $since): int
+                {
+                    return 12;
+                }
+            });
+            $html = $this->results($test);
+            $this->assertStringContainsString('The store has completed 12 orders since the test started', $html);
+        } finally {
+            $plugin->set('commerce', $real);
+        }
+    }
+
+    /**
+     * A test with Commerce goals keeps them in its form after Commerce goes
+     * away (saving the form would otherwise delete them), with a notice
+     */
+    public function testCommerceGoalsStayWhenCommerceIsGone(): void
+    {
+        $test = $this->createTest(['goals' => [Goal::TYPE_PURCHASE], 'primaryGoalType' => Goal::TYPE_PURCHASE]);
+        $plugin = ABTestCraft::getInstance();
+        $real = $plugin->commerce;
+        $plugin->set('commerce', new class extends CommerceService {
+            public function isCommerceInstalled(): bool
+            {
+                return false;
+            }
+        });
+        try {
+            $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+        } finally {
+            $plugin->set('commerce', $real);
+        }
+        $this->assertStringContainsString('class="abtc-commerce-missing"', $html);
+        $this->assertStringContainsString('so purchases and carts', $html);
+        $this->assertStringContainsString('name="goals[purchase][config][judgeOn]"', $html);
+        $this->assertMatchesRegularExpression('/<option value="purchase"\s+selected/', $html, 'Still the primary goal');
+        $this->assertStringNotContainsString('id="abtc-est-revenue-note"', $html, 'No store to estimate from');
+    }
+
     public function testSettingsPage(): void
     {
         $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
@@ -335,6 +480,11 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('abtestcraft_variant_label', $html, 'The GA4 help names the real events');
         $this->assertStringContainsString('Copy diagnostics', $html, 'Get help in the settings');
         $this->assertStringNotContainsString('split_test_', $html);
+
+        // The Commerce section only with Commerce
+        $hasCommerce = ABTestCraft::getInstance()->commerce->isCommerceInstalled();
+        $this->assertSame($hasCommerce, str_contains($html, 'name="settings[revenueCounts]"'));
+        $this->assertSame($hasCommerce, str_contains($html, 'name="settings[excludedOrderStatuses][]"'));
     }
 
     public function testPausedTestsCanBeResumedFromTheResults(): void
@@ -437,7 +587,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
         $activity = ABTestCraft::getInstance()->activity;
         $before = $activity->describeSettings($test);
-        $test->trafficSplit = 70;
+        $test->getFirstVariant()->trafficShare = 70;
         $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
         $activity->recordSettingsChanges($test, $before);
         $this->assertTrue(ABTestCraft::getInstance()->tests->pauseTest($test));
@@ -548,7 +698,9 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringNotContainsString('Everyone sees the original page', $html);
 
             // Gone: said plainly
-            TestRecord::updateAll(['variantDraftId' => null, 'status' => Test::STATUS_RUNNING], ['id' => $test->id]);
+            TestRecord::updateAll(['status' => Test::STATUS_RUNNING], ['id' => $test->id]);
+            Db::update('{{%abtestcraft_variants}}', ['draftId' => null], ['testId' => $test->id]);
+            ABTestCraft::getInstance()->variants->forget((int) $test->id);
             $html = $this->results(ABTestCraft::getInstance()->tests->getTestById((int) $test->id));
             $this->assertStringContainsString('variant draft is missing', $html);
         } finally {
@@ -757,9 +909,6 @@ class ControlPanelPagesIntegrationTest extends Unit
         $record->status = $attributes['status'] ?? Test::STATUS_RUNNING;
         $record->controlEntryId = $attributes['controlEntryId'] ?? $controlId;
         $record->variantType = $attributes['variantType'] ?? Test::VARIANT_TYPE_ENTRY;
-        $record->variantEntryId = array_key_exists('variantEntryId', $attributes) ? $attributes['variantEntryId'] : $variantId;
-        $record->variantDraftId = $attributes['variantDraftId'] ?? null;
-        $record->trafficSplit = 50;
         $goals = $attributes['goals'] ?? [Goal::TYPE_FORM];
         $record->goalType = $goals[0];
         $record->primaryGoalType = $attributes['primaryGoalType'] ?? null;
@@ -775,13 +924,18 @@ class ControlPanelPagesIntegrationTest extends Unit
         }
         $record->save(false);
         $this->testIds[] = (int) $record->id;
+        TestVariants::add(
+            $record->id,
+            array_key_exists('variantEntryId', $attributes) ? $attributes['variantEntryId'] : $variantId,
+            $attributes['variantDraftId'] ?? null,
+        );
 
         foreach ($goals as $i => $goalType) {
             $goal = new GoalRecord();
             $goal->testId = $record->id;
             $goal->goalType = $goalType;
             $goal->isEnabled = true;
-            $goal->config = $goalType === Goal::TYPE_FORM ? ['mode' => 'smart'] : [];
+            $goal->config = $attributes['goalConfig'][$goalType] ?? ($goalType === Goal::TYPE_FORM ? ['mode' => 'smart'] : []);
             $goal->sortOrder = $i;
             $goal->save(false);
         }
@@ -816,6 +970,23 @@ class ControlPanelPagesIntegrationTest extends Unit
                 $this->insertStats($test, $date, $variant, $goalType, 0, $share($converted));
             }
         }
+    }
+
+    /**
+     * Counted orders from different buyers of a version, $30 and $70 in turn
+     */
+    private function addOrders(Test $test, string $variant, int $buyers): void
+    {
+        $now = Db::prepareDateForDb(new DateTime());
+        $rows = [];
+        for ($i = 0; $i < $buyers; $i++) {
+            $amount = $i % 2 === 0 ? 30.0 : 70.0;
+            $rows[] = [$test->id, StringHelper::UUID(), $variant, 'USD', $now, $amount, $amount * 1.2, true, $now, $now, StringHelper::UUID()];
+        }
+        Db::batchInsert('{{%abtestcraft_orders}}', [
+            'testId', 'visitorId', 'variant', 'currency', 'dateOrdered', 'amountNet', 'amountTotal', 'countsAsPurchase',
+            'dateCreated', 'dateUpdated', 'uid',
+        ], $rows);
     }
 
     private function addGoalStats(Test $test, string $goalType, int $controlConverted, int $variantConverted): void

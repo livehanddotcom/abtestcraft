@@ -19,6 +19,7 @@ use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\FormSubmissionService;
 use DateTime;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * Server-side counting of smart-mode form goals (Freeform/Formie success events)
@@ -256,12 +257,11 @@ class FormSubmissionServiceIntegrationTest extends Unit
         $record->handle = 'formSubmissionTest' . StringHelper::randomString(8);
         $record->status = $status;
         $record->controlEntryId = $control['id'];
-        $record->variantEntryId = $variant['id'];
-        $record->trafficSplit = 50;
         $record->goalType = Goal::TYPE_FORM;
         // Null: a test from before 1.7.0's "Count goals on" setting
         $record->goalScope = $goalScope;
         $record->save(false);
+        TestVariants::add($record->id, $variant['id']);
         $this->testIds[] = (int) $record->id;
 
         $goal = new GoalRecord();

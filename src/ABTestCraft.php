@@ -28,6 +28,7 @@ use livehand\abtestcraft\services\ActivityService;
 use livehand\abtestcraft\services\AssignmentService;
 use livehand\abtestcraft\services\AuditService;
 use livehand\abtestcraft\services\CascadeService;
+use livehand\abtestcraft\services\CommerceService;
 use livehand\abtestcraft\services\FormPluginDetectorService;
 use livehand\abtestcraft\services\FormSubmissionService;
 use livehand\abtestcraft\services\GoalsService;
@@ -35,6 +36,7 @@ use livehand\abtestcraft\services\NotificationService;
 use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\services\PageVisitService;
+use livehand\abtestcraft\services\RecipientsService;
 use livehand\abtestcraft\services\SegmentsService;
 use livehand\abtestcraft\services\VariantsService;
 use livehand\abtestcraft\services\VisitorFilterService;
@@ -79,6 +81,7 @@ use yii\base\Event;
  * @property CascadeService $cascade
  * @property FormPluginDetectorService $formPluginDetector
  * @property FormSubmissionService $formSubmissions
+ * @property CommerceService $commerce
  * @property NotificationService $notifications
  * @property AuditService $audit
  * @property LicenseService $license
@@ -93,10 +96,11 @@ use yii\base\Event;
  * @property ShareLinksService $shareLinks
  * @property ActivityService $activity
  * @property VariantDraftsService $variantDrafts
+ * @property RecipientsService $recipients
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.11.0';
+    public string $schemaVersion = '1.13.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
@@ -114,6 +118,7 @@ class ABTestCraft extends BasePlugin
                 'cascade' => CascadeService::class,
                 'formPluginDetector' => FormPluginDetectorService::class,
                 'formSubmissions' => FormSubmissionService::class,
+                'commerce' => CommerceService::class,
                 'notifications' => NotificationService::class,
                 'audit' => AuditService::class,
                 'license' => LicenseService::class,
@@ -129,6 +134,7 @@ class ABTestCraft extends BasePlugin
                 'activity' => ActivityService::class,
                 'variantDrafts' => VariantDraftsService::class,
                 'diagnostics' => DiagnosticsService::class,
+                'recipients' => RecipientsService::class,
             ],
         ];
     }
@@ -222,8 +228,12 @@ class ABTestCraft extends BasePlugin
         $item['label'] = 'ABTestCraft';
         $item['subnav'] = [
             'tests' => ['label' => 'Tests', 'url' => 'abtestcraft/tests'],
-            'settings' => ['label' => 'Settings', 'url' => 'settings/plugins/abtestcraft'],
         ];
+        $user = Craft::$app->getUser()->getIdentity();
+        if (self::canManageEmails($user)) {
+            $item['subnav']['emails'] = ['label' => 'Emails', 'url' => 'abtestcraft/emails'];
+        }
+        $item['subnav']['settings'] = ['label' => 'Settings', 'url' => 'settings/plugins/abtestcraft'];
         return $item;
     }
 
@@ -255,6 +265,14 @@ class ABTestCraft extends BasePlugin
                         'abtestcraft:viewResults' => [
                             'label' => 'View test results',
                             'nested' => [
+                                // Nested: the emails carry results, so choosing who gets
+                                // them needs results access too
+                                'abtestcraft:manageEmails' => [
+                                    'label' => 'Choose who gets ABTestCraft emails',
+                                    'info' => 'Add and remove addresses on the Emails page, and switch the weekly '
+                                        . 'summary on or off. Anyone who can view results can add themselves '
+                                        . 'with "Email me".',
+                                ],
                                 'abtestcraft:shareTests' => [
                                     'label' => 'Share tests with clients',
                                     'info' => 'Create and revoke links that let people without control panel access '
@@ -295,6 +313,7 @@ class ABTestCraft extends BasePlugin
                 $event->rules['abtestcraft/tests/new'] = 'abtestcraft/tests/new';
                 $event->rules['abtestcraft/tests/<testId:\d+>'] = 'abtestcraft/tests/edit';
                 $event->rules['abtestcraft/tests/<testId:\d+>/results'] = 'abtestcraft/tests/results';
+                $event->rules['abtestcraft/emails'] = 'abtestcraft/emails/index';
             }
         );
 
@@ -330,12 +349,27 @@ class ABTestCraft extends BasePlugin
         // `./craft abtestcraft/tests/run-scheduled`)
         if (!Craft::$app->getRequest()->getIsConsoleRequest()) {
             Craft::$app->on(\yii\base\Application::EVENT_AFTER_REQUEST, function () {
+                // The site's address for the links in emails, from signed-in control panel users' requests
+                // (first, so this request's checks already use it)
+                $this->notifications->rememberWebUrl();
                 $this->rules->maybeTick();
             });
         }
 
         // Count smart-mode form goals when Freeform/Formie accept a submission
         $this->formSubmissions->registerEventHandlers();
+
+        // Commerce goals: Purchases (with each order's value) and Added to cart
+        $this->commerce->registerEventHandlers();
+
+        // Garbage collection: cart links of abandoned carts
+        Event::on(\craft\services\Gc::class, \craft\services\Gc::EVENT_RUN, function () {
+            try {
+                $this->commerce->deleteStaleCartLinks();
+            } catch (\Throwable $e) {
+                Craft::warning('Removing old cart links failed: ' . $e->getMessage(), __METHOD__);
+            }
+        });
 
         // Register structure change handlers for cascade synchronization
         $this->registerCascadeEventHandlers();
@@ -606,16 +640,32 @@ class ABTestCraft extends BasePlugin
         }
 
         $settings = $this->getSettings();
-        if (!$settings->sendSignificanceEmail && !$settings->sendWeeklySummary) {
+        if (!$settings->sendSignificanceEmail && !$this->recipients->weeklySummaryOn()) {
             return;
         }
 
-        $event->alerts[] = Craft::t(
-            'abtestcraft',
-            'ABTestCraft emails are switched on, but no notification address is set, so none are being sent '
-            . '(including safety guardrail and schedule emails).'
-        ) . ' <a class="go" href="' . UrlHelper::cpUrl('settings/plugins/abtestcraft') . '">'
-            . Craft::t('abtestcraft', 'Add an address') . '</a>';
+        $user = Craft::$app->getUser()->getIdentity();
+        $listHere = $this->recipients->usesListHere()
+            || array_filter($this->recipients->getListEntries(), fn(array $entry) => $entry['sends']) === [];
+        $alert = $listHere
+            ? Craft::t(
+                'abtestcraft',
+                'ABTestCraft emails are switched on, but no one gets them yet, so none are being sent '
+                . '(including safety guardrail and schedule emails).'
+            )
+            // A copy of the live database: the list is there, but not emailed from here
+            : Craft::t(
+                'abtestcraft',
+                'No one gets ABTestCraft emails from this site: it counts as a development or staging site, '
+                . 'so the email list isn’t emailed from here.'
+            );
+        if (self::canManageEmails($user)) {
+            $alert .= ' <a class="go" href="' . UrlHelper::cpUrl('abtestcraft/emails') . '">'
+                . Craft::t('abtestcraft', 'Choose who gets them') . '</a>';
+        } elseif ($user?->can('abtestcraft:viewResults')) {
+            $alert .= ' ' . Craft::t('abtestcraft', 'Use “Email me” on the Tests page to get them yourself.');
+        }
+        $event->alerts[] = $alert;
     }
 
     /**
@@ -646,5 +696,17 @@ class ABTestCraft extends BasePlugin
         $path = trim($path, '/');
 
         return $path === $this->handle || str_starts_with($path, $this->handle . '/');
+    }
+
+    /**
+     * Whether a user can choose who gets ABTestCraft emails. The emails carry
+     * results, so it takes results access as well as the permission (which is
+     * nested under it, but could be granted on its own another way).
+     */
+    public static function canManageEmails(?\yii\web\IdentityInterface $user): bool
+    {
+        return $user instanceof \craft\elements\User
+            && $user->can('abtestcraft:viewResults')
+            && $user->can('abtestcraft:manageEmails');
     }
 }

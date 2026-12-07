@@ -160,6 +160,7 @@ class SegmentsService extends Component
         string $goalType,
         bool $firstOfType,
         bool $firstOfAny,
+        ?DateTime $date = null,
     ): void {
         $groups = $this->groupsFromRecord($visitor);
         if ($groups === null || (!$firstOfType && !$firstOfAny)) {
@@ -171,16 +172,53 @@ class SegmentsService extends Component
             foreach (VisitorGroups::DIMENSIONS as $dimension) {
                 $value = $groups[$dimension];
                 if ($firstOfType) {
-                    $this->increment($test, $variant, $dimension, $value, $goalType, 'convertedVisitors');
+                    $this->increment($test, $variant, $dimension, $value, $goalType, 'convertedVisitors', $date);
                 }
                 if ($firstOfAny) {
                     $any = TrackingService::ANY_GOAL;
-                    $this->increment($test, $variant, $dimension, $value, $any, 'convertedVisitors');
+                    $this->increment($test, $variant, $dimension, $value, $any, 'convertedVisitors', $date);
                 }
             }
         } catch (\Throwable $e) {
             Craft::error(
                 "Failed to count conversion by group for test '{$test->handle}': " . $e->getMessage(),
+                __METHOD__
+            );
+        }
+    }
+
+    /**
+     * Take back a visitor's conversion of one goal type (or "any goal") in
+     * every group they were in, on the day it counted (see
+     * TrackingService::takeBackConversion)
+     */
+    public function takeBackConversion(Test $test, VisitorRecord $visitor, string $goalType, DateTime $date): void
+    {
+        $groups = $this->groupsFromRecord($visitor);
+        if ($groups === null) {
+            return;
+        }
+
+        try {
+            foreach (VisitorGroups::DIMENSIONS as $dimension) {
+                Craft::$app->getDb()->createCommand()->update(self::TABLE, [
+                    'convertedVisitors' => new Expression('[[convertedVisitors]] - 1'),
+                ], [
+                    'and',
+                    [
+                        'testId' => (int) $test->id,
+                        'date' => TrackingService::statsDate($date),
+                        'variant' => (string) $visitor->variant,
+                        'dimension' => $dimension,
+                        'value' => mb_substr($groups[$dimension], 0, VisitorGroups::UTM_MAX_LENGTH),
+                        'goalType' => $goalType,
+                    ],
+                    ['>', 'convertedVisitors', 0],
+                ])->execute();
+            }
+        } catch (\Throwable $e) {
+            Craft::error(
+                "Failed to take back a conversion by group for test '{$test->handle}': " . $e->getMessage(),
                 __METHOD__
             );
         }
@@ -214,9 +252,15 @@ class SegmentsService extends Component
      * one doesn't look like a winner by chance. Rows never say "winner": the
      * test is decided on its overall result.
      *
+     * Judged on revenue per visitor (Purchases, 1.9.0), pass the test's cap
+     * in $revenue: each row then compares capped revenue per visitor
+     * (Welch's t-test), with its planned sample from the group's original and
+     * at least StatsService::MIN_BUYERS buyers per version.
+     *
+     * @param array{cap: ?float}|null $revenue
      * @return array<string, array{dimension: string, rows: array, total: array, hasData: bool, hasTags: bool}>
      */
-    public function getBreakdown(Test $test): array
+    public function getBreakdown(Test $test, ?array $revenue = null): array
     {
         $goalKey = $test->primaryGoalType ?? TrackingService::ANY_GOAL;
         $rows = (new Query())
@@ -233,7 +277,11 @@ class SegmentsService extends Component
             ->groupBy(['dimension', 'value', 'variant', 'goalType'])
             ->all();
 
-        /** @var array<string, array<string, array<string, array{visitors: int, converted: int}>>> $counts dimension => value => variant */
+        /**
+         * dimension => value => variant
+         *
+         * @var array<string, array<string, array<string, array{visitors: int, converted: int, spend?: float[]}>>>
+         */
         $counts = [];
         foreach ($rows as $row) {
             $dimension = (string) $row['dimension'];
@@ -249,13 +297,25 @@ class SegmentsService extends Component
             $counts[$dimension][$value][$variant] = $cell;
         }
 
+        // Revenue: each buyer's capped spend, in their groups
+        if ($revenue !== null) {
+            foreach ($this->loadBuyerSpend($test, $revenue['cap'] ?? null) as [$variant, $groups, $amount]) {
+                foreach ($groups as $dimension => $value) {
+                    // Appended in place: copying the cell each time would copy its spend list too (quadratic)
+                    $counts[$dimension][$value][$variant] ??= ['visitors' => 0, 'converted' => 0];
+                    $counts[$dimension][$value][$variant]['spend'][] = $amount;
+                }
+            }
+        }
+
         $breakdown = [];
         foreach (VisitorGroups::DIMENSIONS as $dimension) {
             $breakdown[$dimension] = $this->buildDimension(
                 $dimension,
                 $counts[$dimension] ?? [],
                 $test->getVersionKeys(),
-                $test->getVersionLabels()
+                $test->getVersionLabels(),
+                $revenue !== null
             );
         }
 
@@ -269,9 +329,14 @@ class SegmentsService extends Component
      * @param array<string, array<string, array{visitors: int, converted: int}>> $values
      * @param string[] $versions "control" first, then the variants
      */
-    private function buildDimension(string $dimension, array $values, array $versions, array $labels): array
-    {
-        $empty = ['visitors' => 0, 'converted' => 0];
+    private function buildDimension(
+        string $dimension,
+        array $values,
+        array $versions,
+        array $labels,
+        bool $byRevenue = false,
+    ): array {
+        $empty = ['visitors' => 0, 'converted' => 0, 'spend' => []];
         $isTag = in_array($dimension, [VisitorGroups::DIMENSION_CAMPAIGN, VisitorGroups::DIMENSION_SOURCE], true);
         $variants = array_values(array_diff($versions, [Test::VARIANT_CONTROL]));
 
@@ -298,6 +363,7 @@ class SegmentsService extends Component
                 foreach ($versions as $version) {
                     $total[$version]['visitors'] += $group[$version]['visitors'];
                     $total[$version]['converted'] += $group[$version]['converted'];
+                    array_push($total[$version]['spend'], ...$group[$version]['spend']);
                 }
             }
             return $total;
@@ -322,7 +388,7 @@ class SegmentsService extends Component
         $result = [];
         $pValues = [];
         foreach ($groups as $value => $group) {
-            $row = $this->describeRow($group, $versions, $comparisons);
+            $row = $this->describeRow($group, $versions, $comparisons, $byRevenue);
             $row['value'] = $value;
             $row['label'] = VisitorGroups::valueLabel($dimension, (string) $value);
             $result[$value] = $row;
@@ -361,7 +427,7 @@ class SegmentsService extends Component
 
         $rowsOut = array_values($result);
         if ($other !== null) {
-            $otherRow = $this->describeRow($other, $versions, $comparisons);
+            $otherRow = $this->describeRow($other, $versions, $comparisons, $byRevenue);
             $otherRow['value'] = self::OTHER_KEY;
             $otherRow['label'] = 'Everything else';
             // A mix of unrelated groups: numbers only, no verdict
@@ -371,7 +437,7 @@ class SegmentsService extends Component
             $rowsOut[] = $otherRow;
         }
 
-        $totalRow = $this->describeRow($total, $versions, $comparisons);
+        $totalRow = $this->describeRow($total, $versions, $comparisons, $byRevenue);
         $totalRow['value'] = '';
         $totalRow['label'] = 'All visitors';
         $totalRow['verdict'] = 'total';
@@ -409,11 +475,19 @@ class SegmentsService extends Component
      * The single-variant keys from 1.7.0 (difference, sampleNeeded,
      * enoughVisitors, pValue) describe the first variant.
      *
-     * @param array<string, array{visitors: int, converted: int}> $group
+     * Judged on revenue ($byRevenue), differences, enough and p-values are
+     * about capped revenue per visitor instead, and the row also has each
+     * version's revenue per visitor and buyers.
+     *
+     * @param array<string, array{visitors: int, converted: int, spend?: float[]}> $group
      * @param string[] $versions
      */
-    private function describeRow(array $group, array $versions, int $comparisons = 1): array
+    private function describeRow(array $group, array $versions, int $comparisons = 1, bool $byRevenue = false): array
     {
+        if ($byRevenue) {
+            return $this->describeRevenueRow($group, $versions, $comparisons);
+        }
+
         $settings = ABTestCraft::getInstance()->getSettings();
         $control = $group[Test::VARIANT_CONTROL];
         $controlRate = $control['visitors'] > 0 ? $control['converted'] / $control['visitors'] : 0.0;
@@ -469,6 +543,128 @@ class SegmentsService extends Component
     }
 
     /**
+     * describeRow() for a test judged on revenue per visitor
+     *
+     * @param array<string, array{visitors: int, converted: int, spend?: float[]}> $group
+     * @param string[] $versions
+     */
+    private function describeRevenueRow(array $group, array $versions, int $comparisons): array
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $sums = [];
+        foreach ($versions as $version) {
+            $spend = $group[$version]['spend'] ?? [];
+            // A group counted from a later date (breakdownSince) can have fewer visitors than buyers
+            $sum = ['n' => max($group[$version]['visitors'], count($spend)), 'sum' => 0.0, 'sumSq' => 0.0];
+            foreach ($spend as $amount) {
+                $sum['sum'] += $amount;
+                $sum['sumSq'] += $amount * $amount;
+            }
+            $sums[$version] = $sum;
+        }
+
+        $control = Statistics::moments($sums[Test::VARIANT_CONTROL]);
+        $sampleNeeded = Statistics::sampleSizeForMean(
+            $control['mean'],
+            $control['variance'],
+            $settings->minimumDetectableEffect,
+            1 - (1 - $settings->significanceThreshold) / max(1, $comparisons)
+        ) ?? StatsService::DEFAULT_SAMPLE_SIZE;
+
+        $visitors = $converted = $rates = $perVisitor = $buyers = $differences = $enough = $pValues = [];
+        $tooFewBuyers = false;
+        foreach ($versions as $version) {
+            $visitors[$version] = $group[$version]['visitors'];
+            $buyers[$version] = count($group[$version]['spend'] ?? []);
+            $converted[$version] = $group[$version]['converted'];
+            $rates[$version] = $visitors[$version] > 0 ? round($buyers[$version] / $visitors[$version] * 100, 2) : 0.0;
+            $perVisitor[$version] = $sums[$version]['n'] > 0 ? $sums[$version]['sum'] / $sums[$version]['n'] : 0.0;
+            if ($version === Test::VARIANT_CONTROL) {
+                continue;
+            }
+            $differences[$version] = $control['mean'] > 0
+                ? round(($perVisitor[$version] - $control['mean']) / $control['mean'] * 100, 1)
+                : null;
+            $enoughVisitors = min($visitors[Test::VARIANT_CONTROL], $visitors[$version]) >= $sampleNeeded;
+            $enoughBuyers = min($buyers[Test::VARIANT_CONTROL], $buyers[$version]) >= StatsService::MIN_BUYERS;
+            $enough[$version] = $enoughVisitors && $enoughBuyers;
+            $tooFewBuyers = $tooFewBuyers || ($enoughVisitors && !$enoughBuyers);
+            $pValues[$version] = Statistics::welchTest($sums[Test::VARIANT_CONTROL], $sums[$version])['pValue'] ?? null;
+        }
+
+        $first = array_key_first($differences);
+
+        return [
+            'visitors' => $visitors,
+            'converted' => $converted,
+            // Purchase rates (buyers ÷ visitors)
+            'rates' => $rates,
+            'revenuePerVisitor' => $perVisitor,
+            'buyers' => $buyers,
+            'differences' => $differences,
+            'enough' => $enough,
+            'pValues' => $pValues,
+            'difference' => $first !== null ? $differences[$first] : null,
+            'sampleNeeded' => $sampleNeeded,
+            'minBuyers' => StatsService::MIN_BUYERS,
+            // Enough visitors, but not yet enough buyers to compare
+            'tooFewBuyers' => $tooFewBuyers,
+            'enoughVisitors' => $first !== null && $enough[$first],
+            'pValue' => $first !== null ? $pValues[$first] : null,
+        ];
+    }
+
+    /**
+     * Each buyer of the test: version, groups and spend (counted orders less
+     * refunds, capped), read in batches and handed over one at a time (a
+     * test can have hundreds of thousands of buyers)
+     *
+     * @return \Generator<int, array{string, array<string, string>, float}>
+     */
+    private function loadBuyerSpend(Test $test, ?float $cap): \Generator
+    {
+        [$amount, $refunded] = CommerceService::amountColumns();
+        $query = (new Query())
+            ->select([
+                'variant' => 'MAX([[variant]])',
+                'device' => 'MAX([[device]])',
+                'visitorType' => 'MAX([[visitorType]])',
+                'utmCampaign' => 'MAX([[utmCampaign]])',
+                'utmSource' => 'MAX([[utmSource]])',
+                'spend' => new Expression("SUM([[{$amount}]] - [[{$refunded}]])"),
+            ])
+            ->from(CommerceService::ORDERS_TABLE)
+            ->where(['testId' => $test->id, 'excluded' => false])
+            ->groupBy(['visitorId']);
+
+        try {
+            foreach ($query->each(10000) as $row) {
+                $spend = max(0.0, (float) $row['spend']);
+                yield [
+                    (string) $row['variant'],
+                    [
+                        VisitorGroups::DIMENSION_DEVICE => (string) $row['device'],
+                        VisitorGroups::DIMENSION_VISITOR_TYPE => (string) $row['visitorType'],
+                        VisitorGroups::DIMENSION_CAMPAIGN => self::utmValue($row['utmCampaign']),
+                        VisitorGroups::DIMENSION_SOURCE => self::utmValue($row['utmSource']),
+                    ],
+                    $cap !== null ? min($spend, $cap) : $spend,
+                ];
+            }
+        } catch (\Throwable $e) {
+            Craft::warning('Loading revenue for the breakdown failed: ' . $e->getMessage(), __METHOD__);
+        }
+    }
+
+    /**
+     * A campaign or source as the breakdown stores it
+     */
+    private static function utmValue(mixed $value): string
+    {
+        return mb_substr((string) $value, 0, VisitorGroups::UTM_MAX_LENGTH);
+    }
+
+    /**
      * Visitors in both versions of a group
      *
      * @param array<string, array{visitors: int, converted: int}> $group
@@ -489,10 +685,11 @@ class SegmentsService extends Component
         string $value,
         string $goalType,
         string $column,
+        ?DateTime $date = null,
     ): void {
         Db::upsert(self::TABLE, [
             'testId' => (int) $test->id,
-            'date' => (new DateTime())->format('Y-m-d'),
+            'date' => TrackingService::statsDate($date),
             'variant' => $variant,
             'dimension' => $dimension,
             'value' => mb_substr($value, 0, VisitorGroups::UTM_MAX_LENGTH),

@@ -16,7 +16,8 @@ use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestRecord;
 
 /**
- * Email notifications, sent to the Notification Emails in the settings.
+ * Email notifications, sent to the Notification Emails in the settings and
+ * everyone on the Emails page's list (see RecipientsService).
  *
  * - "Has a winner": once per test, when a result can be called (can be
  *   switched off with Send Significance Email)
@@ -25,12 +26,30 @@ use livehand\abtestcraft\records\TestRecord;
  * - Scheduled starts and ends, and scheduled starts that couldn't happen
  * - The weekly summary (off until switched on)
  *
- * Nothing is sent when no notification address is set; the control panel
- * warns about that.
+ * Nothing is sent when there's no one to send to; the control panel warns
+ * about that. Each email ends with why its recipient gets it, and for people
+ * on the list, a link to stop getting them.
  */
 class NotificationService extends Component
 {
     private const WEEKLY_SUMMARY_KEY = 'weeklySummarySentOn';
+    private const WEEKLY_SUMMARY_OUTCOME_KEY = 'weeklySummaryOutcome';
+
+    /** Where the "Stop getting them" link goes (an action anyone can open, through the control panel's address) */
+    public const UNSUBSCRIBE_ACTION = 'abtestcraft/emails/unsubscribe';
+
+    /** The link's query parameter (not `token`, which Craft keeps for its own tokens) */
+    public const UNSUBSCRIBE_PARAM = 'stop';
+
+    /**
+     * The site's address as last seen by an admin in the control panel (state key)
+     */
+    private const WEB_URL_KEY = 'controlPanelWebUrl';
+
+    /**
+     * The address last stored (cache key), so most control panel pages skip the database
+     */
+    private const WEB_URL_CACHE_KEY = 'abtestcraft_cp_web_url';
 
     /** The weekly summary goes out on Monday mornings (site time), from this hour */
     private const WEEKLY_SUMMARY_HOUR = 8;
@@ -40,25 +59,37 @@ class NotificationService extends Component
      */
     public function hasRecipients(): bool
     {
-        return ABTestCraft::getInstance()->getSettings()->getNotificationEmailsArray() !== [];
+        return ABTestCraft::getInstance()->recipients->hasRecipients();
     }
 
     /**
-     * Send a plain-text email to the notification addresses
+     * Send a plain-text email to everyone who gets ABTestCraft emails, each
+     * with a line saying why (and how to stop, for people on the list)
      *
      * @return bool Whether it reached at least one of them
      */
     public function send(string $subject, string $body, string $context): bool
     {
         $sent = 0;
-        foreach (ABTestCraft::getInstance()->getSettings()->getNotificationEmailsArray() as $email) {
+        foreach (ABTestCraft::getInstance()->recipients->getRecipients() as $recipient) {
+            $email = $recipient['email'];
             try {
-                Craft::$app->getMailer()->compose()
+                // Craft's mailer logs a delivery failure (to Craft's own log) and
+                // returns false rather than throwing
+                $delivered = Craft::$app->getMailer()->compose()
                     ->setTo($email)
                     ->setSubject($subject)
-                    ->setTextBody($body)
+                    ->setTextBody($body . "\n\n--\n" . $this->whyYouGetThis($recipient))
                     ->send();
-                $sent++;
+                if ($delivered) {
+                    $sent++;
+                } else {
+                    Craft::error(
+                        "Couldn't send {$context} email to {$email}: the email settings (Settings → Email) "
+                        . "couldn't deliver it. Craft's log has the reason.",
+                        __METHOD__
+                    );
+                }
             } catch (\Throwable $e) {
                 Craft::error("Failed to send {$context} email to {$email}: " . $e->getMessage(), __METHOD__);
             }
@@ -101,9 +132,7 @@ class NotificationService extends Component
         $winner = self::label($stats, $stats['winner'] ?? $stats['bestVariant'] ?? Test::VARIANT_VARIANT);
         $subject = "A/B test '{$test->name}' has a winner: {$winner}";
 
-        if ($this->send($subject, $this->buildSignificanceEmailBody($test, $stats, $winner), 'significance')) {
-            $this->markSignificanceNotified($test);
-        }
+        $this->sendOnce($test, $subject, $this->buildSignificanceEmailBody($test, $stats, $winner), 'significance');
     }
 
     /**
@@ -126,7 +155,20 @@ class NotificationService extends Component
             $this->buildSignificanceEmailBody($test, $stats, $winner)
         );
 
-        if ($this->send("A/B test '{$test->name}' ended: {$winner} won", $body, 'winner applied')) {
+        $this->sendOnce($test, "A/B test '{$test->name}' ended: {$winner} won", $body, 'winner applied');
+    }
+
+    /**
+     * Send a test's winner email and record it, so it isn't sent again. It's
+     * recorded when it couldn't be delivered too (the failure is logged):
+     * otherwise, while the email settings are broken, every check and every
+     * conversion would try again, and a mail server that times out would slow
+     * visitors' requests. With no one to email it's left unrecorded, so people
+     * added to the list later still get it.
+     */
+    private function sendOnce(Test $test, string $subject, string $body, string $context): void
+    {
+        if ($this->send($subject, $body, $context) || $this->hasRecipients()) {
             $this->markSignificanceNotified($test);
         }
     }
@@ -187,7 +229,7 @@ class NotificationService extends Component
     {
         $body = "The A/B test '{$test->name}' was scheduled to start, but couldn't:\n\n{$reason}\n\n";
         $body .= "The schedule has been cleared. Fix the problem, then start the test or schedule it again.\n\n";
-        $body .= 'Edit the test: ' . UrlHelper::cpUrl("abtestcraft/tests/{$test->id}");
+        $body .= 'Edit the test: ' . $this->linkUrl("abtestcraft/tests/{$test->id}");
 
         $this->send("A/B test '{$test->name}' couldn't start", $body, 'scheduled start failed');
     }
@@ -236,7 +278,7 @@ class NotificationService extends Component
      */
     public function sendWeeklySummaryIfDue(?DateTime $now = null): bool
     {
-        if (!ABTestCraft::getInstance()->getSettings()->sendWeeklySummary || !$this->hasRecipients()) {
+        if (!ABTestCraft::getInstance()->recipients->weeklySummaryOn() || !$this->hasRecipients()) {
             return false;
         }
 
@@ -254,10 +296,30 @@ class NotificationService extends Component
 
         $body = $this->buildWeeklySummary();
         if ($body === null) {
-            return false; // Nothing to report
+            ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, 'nothing to report');
+            return false;
         }
 
-        return $this->send('ABTestCraft weekly summary', $body, 'weekly summary');
+        $sent = $this->send('ABTestCraft weekly summary', $body, 'weekly summary');
+        ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, $sent ? 'sent' : "couldn't be sent");
+
+        return $sent;
+    }
+
+    /**
+     * When the weekly summary was last due and what happened, for diagnostics:
+     * "2026-12-07 (sent)", or null if it hasn't been due yet
+     */
+    public function weeklySummaryLastRun(): ?string
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $day = $state->get(self::WEEKLY_SUMMARY_KEY);
+        if (!is_string($day) || $day === '') {
+            return null;
+        }
+        $outcome = $state->get(self::WEEKLY_SUMMARY_OUTCOME_KEY);
+
+        return $day . ($outcome ? " ({$outcome})" : '');
     }
 
     /**
@@ -300,8 +362,8 @@ class NotificationService extends Component
             }
         }
 
-        $body .= "\nYou get this email because the weekly summary is switched on in ABTestCraft's settings: "
-            . UrlHelper::cpUrl('settings/plugins/abtestcraft');
+        $body .= "\nPeople who choose who gets ABTestCraft emails can switch the weekly summary off "
+            . 'on the Emails page: ' . $this->linkUrl('abtestcraft/emails');
 
         return $body;
     }
@@ -315,24 +377,41 @@ class NotificationService extends Component
         $compared = Variant::isVariantKey($stats['winner'] ?? null)
             ? $stats['winner']
             : ($stats['bestVariant'] ?? Test::VARIANT_VARIANT);
-        $controlRate = (float) $stats['conversionRates']['control'];
-        $variantRate = (float) ($stats['conversionRates'][$compared] ?? 0);
+        $byRevenue = ($stats['judgedOn'] ?? null) === 'revenue' && !empty($stats['revenue']);
+        if ($byRevenue) {
+            // Revenue per visitor (1.9.0): the change, its range, and the difference in money
+            $revenue = $stats['revenue'];
+            $comparison = $revenue['comparisons'][$compared] ?? [];
+            $relativeLift = (float) ($comparison['lift'] ?? 0);
+            $range = $comparison['liftRange'] ?? null;
+            $relativeLiftFormatted = ($relativeLift >= 0 ? '+' : '') . number_format($relativeLift, 1) . '%'
+                . ($range !== null ? ' (likely between ' . self::signed($range['lower']) . ' and '
+                    . self::signed($range['upper']) . ')' : '');
+            $absoluteDiff = $revenue['versions'][$compared]['revenuePerVisitor']
+                - $revenue['versions']['control']['revenuePerVisitor'];
+            $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '-')
+                . self::money(abs($absoluteDiff), $revenue['currency']) . ' per visitor';
+        } else {
+            $controlRate = (float) $stats['conversionRates']['control'];
+            $variantRate = (float) ($stats['conversionRates'][$compared] ?? 0);
 
-        // Calculate relative lift (percentage improvement)
-        $relativeLift = $controlRate > 0
-            ? (($variantRate - $controlRate) / $controlRate) * 100
-            : 0;
-        $relativeLiftFormatted = ($relativeLift >= 0 ? '+' : '') . number_format($relativeLift, 1) . '%';
+            // Calculate relative lift (percentage improvement)
+            $relativeLift = $controlRate > 0
+                ? (($variantRate - $controlRate) / $controlRate) * 100
+                : 0;
+            $relativeLiftFormatted = ($relativeLift >= 0 ? '+' : '') . number_format($relativeLift, 1) . '%';
 
-        // Calculate absolute difference (percentage points)
-        $absoluteDiff = $variantRate - $controlRate;
-        $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '') . number_format($absoluteDiff, 2) . ' pp';
+            // Calculate absolute difference (percentage points)
+            $absoluteDiff = $variantRate - $controlRate;
+            $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '') . number_format($absoluteDiff, 2) . ' pp';
+        }
 
         $body = "Your A/B test '{$test->name}' has a result you can act on.\n\n";
 
         $body .= "WINNER: {$winner}\n";
         $body .= 'Confidence: ' . number_format(min($stats['confidence'] * 100, 99.9), 1) . "%\n";
-        $body .= "Primary goal: {$stats['primaryGoalLabel']}\n\n";
+        $body .= "Primary goal: {$stats['primaryGoalLabel']}"
+            . ($byRevenue ? ', judged on revenue per visitor' : '') . "\n\n";
 
         $against = count($stats['versions'] ?? []) > 2
             ? ' (' . self::label($stats, $compared) . ' against the original)'
@@ -379,12 +458,18 @@ class NotificationService extends Component
         }
 
         $parts = [];
+        $byRevenue = ($stats['judgedOn'] ?? null) === 'revenue' && !empty($stats['revenue']);
         foreach ($stats['versions'] ?? ['control', 'variant'] as $i => $version) {
             $label = self::label($stats, $version);
-            $parts[] = ($i === 0 ? $label : lcfirst($label)) . " {$stats['conversionRates'][$version]}% of "
+            $perVisitor = $byRevenue ? $stats['revenue']['versions'][$version]['revenuePerVisitor'] : 0.0;
+            $value = $byRevenue
+                ? self::money($perVisitor, $stats['revenue']['currency']) . ' per visitor from '
+                : "{$stats['conversionRates'][$version]}% of ";
+            $parts[] = ($i === 0 ? $label : lcfirst($label)) . " {$value}"
                 . "{$stats['visitors'][$version]}" . ($i === 0 ? ' visitors' : '');
         }
-        $line .= "\n  " . implode(', ', $parts) . ', on ' . strtolower($stats['primaryGoalLabel']);
+        $line .= "\n  " . implode(', ', $parts) . ', on '
+            . ($byRevenue ? 'revenue per visitor' : strtolower($stats['primaryGoalLabel']));
 
         // With several variants the guardrail's own status is about the variants left, so the test says it too
         $guardrailPaused = $test->status === Test::STATUS_PAUSED && $test->guardrailTriggeredAt !== null;
@@ -406,7 +491,33 @@ class NotificationService extends Component
                 . "({$stats['convertedVisitors'][$version]}/{$stats['visitors'][$version]})\n";
         }
 
+        // Purchases (1.9.0)
+        $revenue = $stats['revenue'] ?? null;
+        if ($revenue !== null) {
+            $text .= "\nREVENUE (revenue per visitor, buyers, orders, revenue)\n";
+            foreach ($stats['versions'] ?? ['control', 'variant'] as $version) {
+                $row = $revenue['versions'][$version];
+                $text .= self::label($stats, $version) . ': '
+                    . self::money($row['revenuePerVisitor'], $revenue['currency'])
+                    . " per visitor ({$row['buyers']} buyers, {$row['orders']} orders, "
+                    . self::money($row['revenue'], $revenue['currency']) . ")\n";
+            }
+        }
+
         return $text;
+    }
+
+    /**
+     * An amount in the store's currency (a plain number without one)
+     */
+    private static function money(float $value, ?string $currency): string
+    {
+        return $currency ? Craft::$app->getFormatter()->asCurrency($value, $currency) : number_format($value, 2);
+    }
+
+    private static function signed(float $percent): string
+    {
+        return ($percent > 0 ? '+' : '') . round($percent) . '%';
     }
 
     /**
@@ -419,11 +530,160 @@ class NotificationService extends Component
     }
 
     /**
+     * The last lines of an email: why this person gets it, and for people on
+     * the list, a link to stop (an address in the settings can only be
+     * removed there, by whoever looks after the site)
+     *
+     * @param array{email: string, source: string, token: string|null} $recipient
+     */
+    private function whyYouGetThis(array $recipient): string
+    {
+        if ($recipient['source'] === RecipientsService::SOURCE_SETTINGS || $recipient['token'] === null) {
+            return "You get ABTestCraft emails because this address is in the plugin's settings. "
+                . 'To stop them, ask whoever looks after the site to remove it.';
+        }
+
+        return ($recipient['source'] === RecipientsService::SOURCE_USER
+                ? 'You get ABTestCraft emails because you chose "Email me" in the control panel.'
+                : "You get ABTestCraft emails because this address is on the site's ABTestCraft email list.")
+            . "\nStop getting them: "
+            . $this->unsubscribeUrl($recipient['token']);
+    }
+
+    /**
+     * The "Stop getting them" link: on the front end, like share links, so it
+     * works for people outside the team when the control panel is behind an
+     * IP allowlist or a login. The control panel on headless sites (their
+     * front end is somewhere else, as Craft does for action URLs) and when the
+     * primary site has no URLs.
+     */
+    public function unsubscribeUrl(string $token): string
+    {
+        $general = Craft::$app->getConfig()->getGeneral();
+        $path = $general->actionTrigger . '/' . self::UNSUBSCRIBE_ACTION;
+        $params = [self::UNSUBSCRIBE_PARAM => $token];
+        $site = Craft::$app->getSites()->getPrimarySite();
+        if ($general->headlessMode || !$site->hasUrls || !$site->getBaseUrl()) {
+            return $this->linkUrl($path, $params);
+        }
+
+        // A base URL from @web needs the address an admin last saw (see linkUrl)
+        $usesWeb = str_contains((string) $site->getBaseUrl(false), '@web');
+        $trusted = ABTestCraft::getInstance()->state->get(self::WEB_URL_KEY);
+        if (!$usesWeb || $trusted === null || !Craft::$app->getRequest()->isWebAliasSetDynamically) {
+            // The base URL's scheme: from the command line, with the script name in URLs,
+            // Craft would otherwise use http
+            $scheme = parse_url((string) $site->getBaseUrl(), PHP_URL_SCHEME);
+
+            return UrlHelper::siteUrl($path, $params, is_string($scheme) ? $scheme : null, $site->id);
+        }
+
+        return $this->withWebUrl(
+            $trusted,
+            fn(?string $scheme) => UrlHelper::siteUrl($path, $params, $scheme, $site->id)
+        );
+    }
+
+    /**
      * Results page link (respects the site's control panel path)
      */
     private function resultsUrl(Test $test): string
     {
-        return UrlHelper::cpUrl("abtestcraft/tests/{$test->id}/results");
+        return $this->linkUrl("abtestcraft/tests/{$test->id}/results");
+    }
+
+    /**
+     * A control panel link for an email. Emails are often sent where Craft
+     * can't be sure of the site's address: from the queue or cron on the
+     * command line (none, so "@web/admin/..." links), or after a visitor's
+     * request when `@web` isn't defined (Craft takes it from the request's
+     * Host header, which a visitor can forge). There the address an admin
+     * last saw in the control panel is used instead (see rememberWebUrl).
+     * Sites that define `@web` or `baseCpUrl` keep their own (Craft uses
+     * `baseCpUrl` only in URLs without index.php).
+     *
+     * @param array<string, string|int> $params Query parameters
+     */
+    public function linkUrl(string $path, array $params = []): string
+    {
+        $request = Craft::$app->getRequest();
+        $general = Craft::$app->getConfig()->getGeneral();
+        $trusted = ABTestCraft::getInstance()->state->get(self::WEB_URL_KEY);
+        if (
+            $trusted === null
+            || !$request->isWebAliasSetDynamically
+            || ($general->baseCpUrl && $general->omitScriptNameInUrls)
+        ) {
+            return UrlHelper::cpUrl($path, $params ?: null);
+        }
+
+        return $this->withWebUrl($trusted, fn(?string $scheme) => UrlHelper::cpUrl($path, $params ?: null, $scheme));
+    }
+
+    /**
+     * Build a URL with `@web` set to a trusted address, and its scheme (Craft
+     * would otherwise use http on the command line)
+     *
+     * @param callable(string|null): string $build
+     */
+    private function withWebUrl(string $webUrl, callable $build): string
+    {
+        $current = Craft::getAlias('@web', false);
+        Craft::setAlias('@web', $webUrl);
+        try {
+            $scheme = parse_url($webUrl, PHP_URL_SCHEME);
+            return $build(is_string($scheme) ? $scheme : null);
+        } finally {
+            Craft::setAlias('@web', $current === false ? null : $current);
+        }
+    }
+
+    /**
+     * Keep the site's address from admins' control panel requests (their
+     * browser sends the real one), for the links in emails sent without a
+     * trustworthy address (see linkUrl). Runs after every web request: a cache
+     * read on most control panel pages, the database read again hourly, and a
+     * write only when the address changes. Not other users: a forged Host
+     * header from a less trusted account would otherwise change where the links
+     * in everyone's emails go.
+     */
+    public function rememberWebUrl(): void
+    {
+        try {
+            $request = Craft::$app->getRequest();
+            if (!$request->getIsCpRequest()) {
+                return;
+            }
+            $user = Craft::$app->getUser();
+            if ($user->getIsGuest()) {
+                return;
+            }
+            $webUrl = Craft::getAlias('@web', false);
+            if (!is_string($webUrl) || !preg_match('#^https?://[^/@\s]+#i', $webUrl)) {
+                return;
+            }
+            $webUrl = rtrim($webUrl, '/');
+
+            // Already stored (as of the last hour)
+            $cache = Craft::$app->getCache();
+            if ($cache->get(self::WEB_URL_CACHE_KEY) === $webUrl) {
+                return;
+            }
+            // Admins only: Craft takes @web from the request's Host header, so
+            // anyone whose request is trusted here can choose where the links
+            // in everyone's emails go
+            if (!$user->getIdentity()?->admin) {
+                return;
+            }
+
+            $state = ABTestCraft::getInstance()->state;
+            if ($state->get(self::WEB_URL_KEY) !== $webUrl) {
+                $state->set(self::WEB_URL_KEY, $webUrl);
+            }
+            $cache->set(self::WEB_URL_CACHE_KEY, $webUrl, 3600);
+        } catch (\Throwable $e) {
+            Craft::warning('Could not remember the site address for email links: ' . $e->getMessage(), __METHOD__);
+        }
     }
 
     /**

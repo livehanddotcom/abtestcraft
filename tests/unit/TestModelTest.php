@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\unit;
 
 use Codeception\Test\Unit;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 
 /**
  * Unit tests for Test model
@@ -269,7 +270,7 @@ class TestModelTest extends Unit
         $this->assertTrue($test->hasErrors('name'));
         $this->assertTrue($test->hasErrors('handle'));
         $this->assertTrue($test->hasErrors('controlEntryId'));
-        $this->assertTrue($test->hasErrors('variantEntryId'));
+        $this->assertTrue($test->hasErrors('variantEntries_variant'));
     }
 
     /**
@@ -280,7 +281,7 @@ class TestModelTest extends Unit
         $test = new Test();
         $test->name = 'Test';
         $test->controlEntryId = 1;
-        $test->variantEntryId = 2;
+        $test->setVariants([new Variant(['entryId' => 2])]);
         $test->goalType = Test::GOAL_FORM;
 
         // Valid handles
@@ -320,25 +321,21 @@ class TestModelTest extends Unit
         $test->name = 'Test';
         $test->handle = 'test';
         $test->controlEntryId = 1;
-        $test->variantEntryId = 2;
+        $test->setVariants([new Variant(['entryId' => 2])]);
         $test->goalType = Test::GOAL_FORM;
 
-        // Valid values
-        $test->trafficSplit = 0;
-        $this->assertTrue($test->validate(['trafficSplit']));
+        // A draft test: no entry to look up (no database here)
+        $test->variantType = Test::VARIANT_TYPE_DRAFT;
+        foreach ([0 => true, 50 => true, 100 => true, -1 => false, 101 => false] as $share => $valid) {
+            $test->setVariants([new Variant(['trafficShare' => $share])]);
+            $this->assertSame($valid, $test->validate(['trafficShares']), "A {$share}% share");
+        }
 
-        $test->trafficSplit = 50;
-        $this->assertTrue($test->validate(['trafficSplit']));
-
-        $test->trafficSplit = 100;
-        $this->assertTrue($test->validate(['trafficSplit']));
-
-        // Invalid values
-        $test->trafficSplit = -1;
-        $this->assertFalse($test->validate(['trafficSplit']));
-
-        $test->trafficSplit = 101;
-        $this->assertFalse($test->validate(['trafficSplit']));
+        // Several variants: their shares can't add up to more than 100%
+        $test->setVariants([new Variant(['trafficShare' => 60]), new Variant(['key' => 'variant2', 'trafficShare' => 50])]);
+        $this->assertFalse($test->validate(['trafficShares']));
+        $test->setVariants([new Variant(['trafficShare' => 50]), new Variant(['key' => 'variant2', 'trafficShare' => 50])]);
+        $this->assertTrue($test->validate(['trafficShares']));
     }
 
     /**
@@ -350,7 +347,7 @@ class TestModelTest extends Unit
         $test->name = 'Test';
         $test->handle = 'test';
         $test->controlEntryId = 1;
-        $test->variantEntryId = 2;
+        $test->setVariants([new Variant(['entryId' => 2])]);
         $test->goalType = Test::GOAL_FORM;
 
         // Valid statuses
@@ -373,7 +370,7 @@ class TestModelTest extends Unit
         $test->name = 'Test';
         $test->handle = 'test';
         $test->controlEntryId = 1;
-        $test->variantEntryId = 2;
+        $test->setVariants([new Variant(['entryId' => 2])]);
         $test->goalType = Test::GOAL_FORM;
 
         // Valid values

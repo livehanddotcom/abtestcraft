@@ -30,18 +30,11 @@ class Test extends Model
     /** @var string Where the variant comes from (VARIANT_TYPE_* constants) */
     public string $variantType = self::VARIANT_TYPE_ENTRY;
 
-    /** @var int|null The variant entry, for an "entry" test */
-    public ?int $variantEntryId = null;
-
-    /** @var int|null The variant draft (Craft's draft ID), for a "draft" test; null once it's gone */
-    public ?int $variantDraftId = null;
-
     /**
-     * @var bool Create the variant draft when this test is saved (set when someone chooses to; not
-     * stored). Without it, saving a test whose draft is gone (published or deleted) leaves it gone.
+     * @var bool Create the first variant's draft when this test is saved (set when someone chooses to;
+     * not stored). Without it, saving a test whose draft is gone (published or deleted) leaves it gone.
      */
     public bool $createVariantDraft = false;
-    public int $trafficSplit = 50;
     public string $goalType = 'form';
     public ?string $goalValue = null;
 
@@ -97,9 +90,6 @@ class Test extends Model
 
     /** @var Variant[]|null Loaded on demand (see getVariants()) */
     private ?array $variants = null;
-
-    /** Whether setVariants() replaced the variants since loading */
-    private bool $variantsChanged = false;
 
     public ?DateTime $dateCreated = null;
     public ?DateTime $dateUpdated = null;
@@ -168,17 +158,10 @@ class Test extends Model
         return [
             [['name', 'handle', 'controlEntryId', 'goalType'], 'required'],
             [['variantType'], 'in', 'range' => [self::VARIANT_TYPE_ENTRY, self::VARIANT_TYPE_DRAFT]],
-            // A draft test's draft is created when it's first saved (VariantDraftsService)
-            // Before the test starts: once started, a variant entry deleted for good (the column is set to null)
-            // mustn't stop the test being paused, ended or its learnings saved
-            [
-                ['variantEntryId'],
-                'required',
-                'when' => fn(self $test) => !$test->isDraftVariant() && $test->status === self::STATUS_DRAFT,
-            ],
-            [['variantDraftId'], 'validateVariantDraft'],
+            // The variants' errors go under each variant's own field (variantEntries_<key>), the drafts'
+            // under variantDraftIds and the split's under trafficShares
+            [['variantDraftIds'], 'validateVariantDraft', 'skipOnEmpty' => false],
             [['name', 'handle'], 'string', 'max' => 255],
-            [['trafficSplit'], 'integer', 'min' => 0, 'max' => 100],
             [
                 ['status'],
                 'in',
@@ -197,7 +180,7 @@ class Test extends Model
             [['goalScope'], 'in', 'range' => [self::GOAL_SCOPE_ANY, self::GOAL_SCOPE_TESTED], 'skipOnEmpty' => true],
             [['scheduledEndAt'], 'validateSchedule'],
             [['guardrail'], 'validateGuardrail'],
-            [['trafficSplit'], 'validateVariants'],
+            [['trafficShares'], 'validateVariants', 'skipOnEmpty' => false],
             [
                 ['handle'],
                 'match',
@@ -205,49 +188,7 @@ class Test extends Model
                 'message' => 'Handle must start with a lowercase letter and contain only letters, numbers, ' .
                     'and hyphens (e.g. homepageHero or homepage-hero).',
             ],
-            // Prevent same entry for control and variant
-            [
-                ['variantEntryId'],
-                'compare',
-                'compareAttribute' => 'controlEntryId',
-                'operator' => '!=',
-                'message' => 'Control and variant entries must be different',
-                'when' => fn(self $test) => !$test->isDraftVariant(),
-            ],
-            // Prevent circular reference - variant cannot be a descendant of control
-            [
-                ['variantEntryId'],
-                'validateNotDescendantOfControl',
-                'when' => fn(self $test) => !$test->isDraftVariant(),
-            ],
         ];
-    }
-
-    /**
-     * Validate that the variant entry is not a descendant of the control entry
-     * Prevents circular references that could cause infinite loops
-     */
-    public function validateNotDescendantOfControl(string $attribute): void
-    {
-        if (!$this->controlEntryId || !$this->variantEntryId) {
-            return;
-        }
-
-        // Check if variant is a descendant of control
-        $isDescendant = Entry::find()
-            ->descendantOf($this->controlEntryId)
-            ->id($this->variantEntryId)
-            ->siteId($this->siteId)
-            ->status(null) // variants are often disabled
-            ->exists();
-
-        if ($isDescendant) {
-            $this->addError(
-                $attribute,
-                'The variant entry cannot be a child/descendant of the control entry. '
-                . 'This would create a circular reference.'
-            );
-        }
     }
 
     /**
@@ -298,8 +239,6 @@ class Test extends Model
             'variantDescription' => 'Variant Changes',
             'learnings' => 'Learnings',
             'controlEntryId' => 'Control Entry (Original)',
-            'variantEntryId' => 'Variant Entry (Test)',
-            'trafficSplit' => 'Traffic to Variant (%)',
             'goalType' => 'Goal Type',
             'goalValue' => 'Goal Value',
             'primaryGoalType' => 'Primary Goal',
@@ -353,12 +292,13 @@ class Test extends Model
 
         if (!$this->isDraftVariant()) {
             $seen = [];
-            foreach (array_slice($variants, 1) as $variant) {
+            foreach ($variants as $variant) {
                 // Shown under that variant's own field in the form
                 $field = 'variantEntries_' . $variant->key;
                 $label = $this->getVersionLabel($variant->key);
                 if (!$variant->entryId) {
-                    // Required before the test starts (afterwards it may have been deleted for good)
+                    // Required before the test starts: once started, a variant entry deleted for good (the
+                    // database sets it to null) mustn't stop the test being paused, ended or its learnings saved
                     if ($this->status === self::STATUS_DRAFT) {
                         $this->addError($field, "Choose an entry for {$label}.");
                     }
@@ -366,7 +306,11 @@ class Test extends Model
                 }
                 $onSite = Entry::find()->id($variant->entryId)->siteId($this->siteId)->status(null)->exists();
                 if (!$onSite) {
-                    $this->addError($field, "Choose an entry for {$label} from this test's site.");
+                    // Likewise once started: a variant page moved to the trash (it keeps its ID) mustn't
+                    // stop the test being paused or ended
+                    if ($this->status === self::STATUS_DRAFT) {
+                        $this->addError($field, "Choose an entry for {$label} from this test's site.");
+                    }
                     continue;
                 }
                 $isDescendant = $this->controlEntryId && Entry::find()
@@ -379,7 +323,7 @@ class Test extends Model
                     $this->addError($field, "{$label} can't be a child page of the original.");
                     continue;
                 }
-                $taken = [$this->controlEntryId, $this->variantEntryId, ...$seen];
+                $taken = [$this->controlEntryId, ...$seen];
                 if (in_array($variant->entryId, $taken, true)) {
                     $this->addError($field, 'Each variant needs a different entry, other than the original.');
                 }
@@ -421,8 +365,7 @@ class Test extends Model
     // ========================================
 
     /**
-     * The test's variants, in order. Tests saved before 1.8.0's migration (or
-     * written straight to the database) have one, from the variant columns.
+     * The test's variants, in order (a new test has one, with no page yet)
      *
      * @return Variant[]
      */
@@ -430,63 +373,32 @@ class Test extends Model
     {
         if ($this->variants === null) {
             $stored = $this->id ? ABTestCraft::getInstance()->variants->getStoredVariants((int) $this->id) : [];
-            $this->variants = $stored ?: [$this->firstVariantFromColumns()];
-        }
-
-        // Code that sets the variant columns (from before 1.8.0, or a one-variant form) decides
-        // the first variant, unless the variants were replaced as a whole
-        if (!$this->variantsChanged) {
-            $first = $this->variants[0];
-            $first->entryId = $this->isDraftVariant() ? null : $this->variantEntryId;
-            $first->draftId = $this->isDraftVariant() ? $this->variantDraftId : null;
-            if (count($this->variants) === 1) {
-                $first->trafficShare = $this->trafficSplit;
-            }
+            $this->variants = $stored ?: [new Variant([
+                'testId' => $this->id,
+                'key' => Variant::KEY_FIRST,
+                'createDraft' => $this->createVariantDraft,
+            ])];
         }
 
         return $this->variants;
     }
 
     /**
-     * Replace the test's variants (saved with the test). The first one is
-     * copied to the variant columns.
+     * The first variant ("Variant", or "Variant A" with several)
+     */
+    public function getFirstVariant(): Variant
+    {
+        return $this->getVariants()[0] ?? new Variant(['testId' => $this->id]);
+    }
+
+    /**
+     * Replace the test's variants (saved with the test)
      *
      * @param Variant[] $variants
      */
     public function setVariants(array $variants): void
     {
         $this->variants = array_values($variants);
-        $this->variantsChanged = true;
-        $this->syncColumnsFromFirstVariant();
-    }
-
-    public function haveVariantsChanged(): bool
-    {
-        return $this->variantsChanged;
-    }
-
-    /**
-     * Before saving: when only the variant columns were set (code from
-     * before 1.8.0, or a one-variant form), carry them into the first
-     * variant; otherwise copy the first variant into the columns
-     */
-    public function prepareVariantsForSave(): void
-    {
-        // Only one kind of variant is stored, as in the tests table: an entry test keeps no draft
-        // (one it had has been let go), a draft test no entry
-        if ($this->isDraftVariant()) {
-            $this->variantEntryId = null;
-        } else {
-            $this->variantDraftId = null;
-        }
-
-        if ($this->variantsChanged) {
-            $this->syncColumnsFromFirstVariant();
-            return;
-        }
-
-        // (getVariants() carries the columns into the first variant)
-        $this->getVariants();
     }
 
     public function getVariant(string $key): ?Variant
@@ -594,27 +506,52 @@ class Test extends Model
         return $labels;
     }
 
-    private function firstVariantFromColumns(): Variant
+    // ========================================
+    // Deprecated (the tests table's columns until 1.9.0)
+    // ========================================
+
+    /**
+     * The first variant's entry ID (null for a "Change this page" test)
+     *
+     * @deprecated in 1.9.0. Use `getVariants()` (each variant's `entryId`) or `getVariantEntry()`.
+     */
+    public function getVariantEntryId(): ?int
     {
-        return new Variant([
-            'testId' => $this->id,
-            'key' => Variant::KEY_FIRST,
-            'entryId' => $this->isDraftVariant() ? null : $this->variantEntryId,
-            'draftId' => $this->isDraftVariant() ? $this->variantDraftId : null,
-            'trafficShare' => $this->trafficSplit,
-            'createDraft' => $this->createVariantDraft,
-        ]);
+        self::logDeprecated('variantEntryId', 'test.getVariants() (each variant’s entryId) or test.getVariantEntry()');
+
+        return $this->isDraftVariant() ? null : $this->getFirstVariant()->entryId;
     }
 
-    private function syncColumnsFromFirstVariant(): void
+    /**
+     * The first variant's draft ID (Craft's draft ID, for a "Change this page" test)
+     *
+     * @deprecated in 1.9.0. Use `getVariants()` (each variant's `draftId`) or `getVariantEntry()`.
+     */
+    public function getVariantDraftId(): ?int
     {
-        $first = $this->variants[0] ?? null;
-        if ($first === null) {
-            return;
-        }
-        $this->variantEntryId = $this->isDraftVariant() ? null : $first->entryId;
-        $this->variantDraftId = $this->isDraftVariant() ? $first->draftId : null;
-        $this->trafficSplit = $first->trafficShare;
+        self::logDeprecated('variantDraftId', 'test.getVariants() (each variant’s draftId) or test.getVariantEntry()');
+
+        return $this->isDraftVariant() ? $this->getFirstVariant()->draftId : null;
+    }
+
+    /**
+     * The first variant's share of the traffic, in percent
+     *
+     * @deprecated in 1.9.0. Use `getTrafficShares()`.
+     */
+    public function getTrafficSplit(): int
+    {
+        self::logDeprecated('trafficSplit', 'test.getTrafficShares()');
+
+        return $this->getFirstVariant()->trafficShare;
+    }
+
+    private static function logDeprecated(string $property, string $instead): void
+    {
+        Craft::$app->getDeprecator()->log(
+            "abtestcraft.Test.{$property}",
+            "ABTestCraft: `test.{$property}` is deprecated and will be removed in 2.0. Use {$instead} instead."
+        );
     }
 
     /**

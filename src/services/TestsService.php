@@ -269,14 +269,13 @@ class TestsService extends Component
                     foreach ($createdDrafts as $created) {
                         Craft::$app->getElements()->deleteElement($created, true);
                     }
-                    $test->addError('variantDraftId', 'Couldn’t create the variant draft of the original page.');
+                    $test->addError('variantDraftIds', 'Couldn’t create the variant draft of the original page.');
                     return false;
                 }
                 $createdDrafts[] = $draft;
                 $variant->draftId = (int) $draft->draftId;
                 $variant->createDraft = false;
                 if ($i === 0) {
-                    $test->variantDraftId = $variant->draftId;
                     $test->createVariantDraft = false;
                 }
             }
@@ -302,9 +301,6 @@ class TestsService extends Component
         $record->status = $test->status;
         $record->controlEntryId = $test->controlEntryId;
         $record->variantType = $test->variantType;
-        $record->variantEntryId = $test->isDraftVariant() ? null : $test->variantEntryId;
-        $record->variantDraftId = $test->isDraftVariant() ? $test->variantDraftId : null;
-        $record->trafficSplit = $test->trafficSplit;
         $record->goalType = $test->goalType;
         $record->goalValue = $test->goalValue;
         $record->primaryGoalType = $test->primaryGoalType;
@@ -336,7 +332,7 @@ class TestsService extends Component
         } catch (\Throwable $e) {
             Craft::error("Couldn't save test '{$test->handle}': " . $e->getMessage(), __METHOD__);
             $test->addError(
-                'variantEntryId',
+                'variantEntries_' . Variant::KEY_FIRST,
                 'Couldn’t save the test’s variants. Check that each variant’s entry still exists.'
             );
             $saved = false;
@@ -359,7 +355,6 @@ class TestsService extends Component
                     $variant->draftId = null;
                 }
             }
-            $test->variantDraftId = $test->getVariants()[0]->draftId;
             return false;
         }
         $transaction->commit();
@@ -385,7 +380,7 @@ class TestsService extends Component
         // Rebuild cascade descendant mappings for this test. If that's queued
         // (large structures), the job clears the page cache again once child
         // pages are mapped, as some may be cached in the meantime.
-        if ($test->controlEntryId && $test->variantEntryId) {
+        if ($test->controlEntryId && !$test->isDraftVariant() && $test->getFirstVariant()->entryId) {
             ABTestCraft::getInstance()->cascade->rebuildDescendants($test, $clearPageCache);
         } elseif ($test->isDraftVariant() && $pagesChanged) {
             // Child pages aren't part of a "Change this page" test: drop mappings from a former variant entry
@@ -633,8 +628,13 @@ class TestsService extends Component
             return false;
         }
 
-        // Its variant drafts stay, as regular drafts
-        $draftIds = array_unique(array_filter([(int) $record->variantDraftId, ...$test->getVariantDraftIds()]));
+        // Its variant drafts stay, as regular drafts (the stored ones too, in case this copy of the test
+        // has changed since it was loaded)
+        $stored = ABTestCraft::getInstance()->variants->getStoredVariants((int) $test->id);
+        $draftIds = array_values(array_unique(array_filter([
+            ...$test->getVariantDraftIds(),
+            ...($test->isDraftVariant() ? array_map(fn(Variant $variant) => $variant->draftId, $stored) : []),
+        ])));
         foreach ($draftIds as $draftId) {
             $variant = $test->getVariantByDraftId($draftId);
             ABTestCraft::getInstance()->variantDrafts->release(
@@ -793,6 +793,9 @@ class TestsService extends Component
             return false;
         }
 
+        // Its Commerce orders keep their amounts, not the link to the order
+        ABTestCraft::getInstance()->commerce->forgetOrdersOfTest($test);
+
         if ($test->serveWinner) {
             ABTestCraft::getInstance()->pageCache->clearTestPages($test);
         }
@@ -950,9 +953,6 @@ class TestsService extends Component
         $test->status = $record->status;
         $test->controlEntryId = $record->controlEntryId !== null ? (int) $record->controlEntryId : null;
         $test->variantType = $record->variantType ?: Test::VARIANT_TYPE_ENTRY;
-        $test->variantEntryId = $record->variantEntryId !== null ? (int) $record->variantEntryId : null;
-        $test->variantDraftId = $record->variantDraftId !== null ? (int) $record->variantDraftId : null;
-        $test->trafficSplit = (int) $record->trafficSplit;
         $test->goalType = $record->goalType;
         $test->goalValue = $record->goalValue;
         $test->primaryGoalType = $record->primaryGoalType ?: null;

@@ -215,7 +215,11 @@ class ActivityService extends Component
             'goalSettings' => [
                 'label' => 'Goal settings',
                 'value' => Json::encode(array_map(
-                    fn(Goal $goal) => [$goal->goalType, self::normalizeConfig($goal->config ?? [])],
+                    // Purchases' only setting has its own line (judgeOn, below)
+                    fn(Goal $goal) => [
+                        $goal->goalType,
+                        $goal->goalType === Goal::TYPE_PURCHASE ? [] : self::normalizeConfig($goal->config ?? []),
+                    ],
                     $goals,
                 )),
                 'detail' => false,
@@ -235,6 +239,13 @@ class ActivityService extends Component
             'primaryGoalType' => [
                 'label' => 'Primary goal',
                 'value' => $test->primaryGoalType ? self::goalLabel($test->primaryGoalType) : 'Any goal',
+            ],
+            // Empty without a Purchases goal, so tests without one never show it as changed
+            'judgeOn' => [
+                'label' => 'Purchases judged on',
+                'value' => ($purchase = $this->findGoal($goals, Goal::TYPE_PURCHASE)) === null
+                    ? ''
+                    : ($purchase->getJudgeOn() === Goal::JUDGE_RATE ? 'Purchase rate' : 'Revenue per visitor'),
             ],
             'scheduledStartAt' => ['label' => 'Scheduled start', 'value' => self::formatDate($test->scheduledStartAt)],
             'scheduledEndAt' => ['label' => 'Scheduled end', 'value' => self::formatDate($test->scheduledEndAt)],
@@ -320,7 +331,7 @@ class ActivityService extends Component
         $tests = TestRecord::find()
             ->where(['status' => [Test::STATUS_RUNNING, Test::STATUS_PAUSED], 'dateDeleted' => null])
             ->andWhere(['siteId' => $entry->siteId])
-            ->andWhere(['or', ['controlEntryId' => $ids], ['variantEntryId' => $ids], ['id' => $variantTestIds]])
+            ->andWhere(['or', ['controlEntryId' => $ids], ['id' => $variantTestIds]])
             ->all();
 
         foreach ($tests as $testRecord) {
@@ -334,7 +345,6 @@ class ActivityService extends Component
                     (new Test(['id' => (int) $testRecord->id, 'variantType' => (string) $testRecord->variantType]))
                         ->getVariants()
                 );
-                $variantEntryIds[] = (int) $testRecord->variantEntryId;
                 $pageId = (int) (array_values(array_intersect($ids, $variantEntryIds))[0] ?? $entry->id);
             }
             // One save can fire several events (the page and content inside it)
@@ -404,6 +414,20 @@ class ActivityService extends Component
         $entry = Entry::find()->id($id)->siteId($siteId)->status(null)->one();
 
         return $entry ? (string) $entry->title : "Entry #{$id} (deleted)";
+    }
+
+    /**
+     * @param Goal[] $goals
+     */
+    private function findGoal(array $goals, string $type): ?Goal
+    {
+        foreach ($goals as $goal) {
+            if ($goal->goalType === $type) {
+                return $goal;
+            }
+        }
+
+        return null;
     }
 
     private static function goalLabel(string $type): string

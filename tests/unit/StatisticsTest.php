@@ -120,4 +120,99 @@ class StatisticsTest extends Unit
         $this->assertSame(['only' => true], Statistics::holmBonferroni(['only' => 0.049], 0.05));
         $this->assertSame([], Statistics::holmBonferroni([], 0.05));
     }
+
+    // ========================================
+    // Revenue (1.9.0)
+    // ========================================
+
+    public function testIncompleteBetaAndTDistribution(): void
+    {
+        $this->assertEqualsWithDelta(0.6875, Statistics::incompleteBeta(0.5, 2, 3), 1e-10);
+        $this->assertEqualsWithDelta(0.5, Statistics::studentTPValue(1.0, 1), 1e-9, 'Cauchy: P(|t| > 1) = 1/2');
+        $this->assertEqualsWithDelta(0.073388, Statistics::studentTPValue(2.0, 10), 1e-5);
+        $this->assertEqualsWithDelta(0.073388, Statistics::studentTPValue(-2.0, 10), 1e-5, 'Two-sided');
+        $this->assertEqualsWithDelta(0.05, Statistics::studentTPValue(1.959964, 1e7), 1e-5, 'Normal for large df');
+        $this->assertSame(1.0, Statistics::studentTPValue(0.0, 30));
+        $this->assertEqualsWithDelta(log(24), Statistics::logGamma(5), 1e-12);
+    }
+
+    public function testPercentile(): void
+    {
+        $this->assertSame(2.5, Statistics::percentile([4, 1, 3, 2], 0.5));
+        $this->assertEqualsWithDelta(3.97, Statistics::percentile([1, 2, 3, 4], 0.99), 1e-12);
+        $this->assertSame(4.0, Statistics::percentile([1, 2, 3, 4], 1.0));
+        $this->assertSame(7.0, Statistics::percentile([7], 0.99));
+        $this->assertNull(Statistics::percentile([], 0.99));
+    }
+
+    /**
+     * Welch's t-test, worked example 1 from Wikipedia ("Welch's t-test")
+     */
+    public function testWelchTest(): void
+    {
+        $a = [27.5, 21.0, 19.0, 23.6, 17.0, 17.9, 16.9, 20.1, 21.9, 22.6, 23.1, 19.6, 19.0, 21.7, 21.4];
+        $b = [27.1, 22.0, 20.8, 23.4, 23.4, 23.5, 25.8, 22.0, 24.8, 20.2, 21.9, 22.1, 22.9, 20.5, 24.4];
+
+        $result = Statistics::welchTest($this->sums($a), $this->sums($b));
+
+        $this->assertEqualsWithDelta(2.46, $result['t'], 0.005, 'B − A, so positive');
+        $this->assertEqualsWithDelta(24.99, $result['df'], 0.005, 'Wikipedia truncates it to 24.9');
+        $this->assertEqualsWithDelta(0.021, $result['pValue'], 0.0005);
+
+        // Zeros for the visitors who bought nothing are just part of n
+        $withZeros = Statistics::welchTest(
+            ['n' => 1000, 'sum' => 300.0, 'sumSq' => 9000.0],
+            ['n' => 1000, 'sum' => 360.0, 'sumSq' => 10800.0]
+        );
+        $this->assertEqualsWithDelta(0.06, $withZeros['difference'], 1e-12);
+
+        $this->assertNull(Statistics::welchTest(['n' => 1, 'sum' => 5.0, 'sumSq' => 25.0], $this->sums($b)));
+        $this->assertNull(Statistics::welchTest(['n' => 10, 'sum' => 0.0, 'sumSq' => 0.0], ['n' => 10, 'sum' => 0.0, 'sumSq' => 0.0]));
+    }
+
+    public function testLiftIntervalByTheDeltaMethod(): void
+    {
+        $range = Statistics::liftInterval(10.0, 0.5, 11.0, 0.5);
+
+        $this->assertEqualsWithDelta(0.1, $range['lift'], 1e-12);
+        $this->assertEqualsWithDelta(-0.0457, $range['lower'], 0.0001);
+        $this->assertEqualsWithDelta(0.2457, $range['upper'], 0.0001);
+        $this->assertNull(Statistics::liftInterval(0.0, 0.1, 1.0, 0.1));
+
+        // A wide range never says an average fell by more than 100%
+        $wide = Statistics::liftInterval(1.0, 0.5, 0.8, 0.4);
+        $this->assertSame(-1.0, $wide['lower']);
+        $this->assertEqualsWithDelta(-0.2, $wide['lift'], 1e-12);
+    }
+
+    public function testSampleSizeForMean(): void
+    {
+        // (1.95996 + 0.84162)² × 2 × 100 / (0.1 × 2)²
+        $this->assertSame(39245, Statistics::sampleSizeForMean(2.0, 100.0, 0.10, 0.95));
+        $this->assertNull(Statistics::sampleSizeForMean(0.0, 100.0, 0.10, 0.95));
+    }
+
+    public function testRatioOfMeansForAverageOrder(): void
+    {
+        // Three buyers: $10 in 1 order, $20 in 1, $30 in 2
+        $result = Statistics::ratioOfMeans([
+            'n' => 3, 'sumR' => 60.0, 'sumRR' => 1400.0, 'sumO' => 4.0, 'sumOO' => 6.0, 'sumRO' => 90.0,
+        ]);
+
+        $this->assertEqualsWithDelta(15.0, $result['ratio'], 1e-12);
+        $this->assertEqualsWithDelta(4.6875, $result['variance'], 1e-9);
+    }
+
+    /**
+     * @param float[] $values
+     * @return array{n: int, sum: float, sumSq: float}
+     */
+    private function sums(array $values): array
+    {
+        return [
+            'n' => count($values),
+            'sum' => array_sum($values),
+            'sumSq' => array_sum(array_map(fn($v) => $v * $v, $values)),
+        ];
+    }
 }

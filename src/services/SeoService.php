@@ -105,17 +105,14 @@ class SeoService extends Component
     }
 
     /**
-     * Tests where an entry is one of the variants (the first is also in the tests table)
+     * Tests where an entry is one of the variants
      */
     private static function isAVariantCondition(int $entryId): array
     {
-        return ['or',
-            ['variantEntryId' => $entryId],
-            ['id' => (new \craft\db\Query())
-                ->select(['testId'])
-                ->from(VariantsService::TABLE)
-                ->where(['entryId' => $entryId])],
-        ];
+        return ['id' => (new \craft\db\Query())
+            ->select(['testId'])
+            ->from(VariantsService::TABLE)
+            ->where(['entryId' => $entryId])];
     }
 
     /**

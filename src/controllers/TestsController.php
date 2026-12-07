@@ -12,6 +12,7 @@ use craft\helpers\UrlHelper;
 use craft\models\Site;
 use craft\web\Controller;
 use livehand\abtestcraft\models\Activity;
+use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
@@ -147,9 +148,7 @@ class TestsController extends Controller
         $controlEntry = $test->controlEntryId
             ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()
             : null;
-        $variantEntry = $test->variantEntryId
-            ? Entry::find()->id($test->variantEntryId)->siteId($test->siteId)->status(null)->one()
-            : null;
+        $variantEntry = $test->isDraftVariant() ? null : $test->getVariantEntry();
 
         return $this->renderTemplate(
             'abtestcraft/tests/_form',
@@ -238,7 +237,8 @@ class TestsController extends Controller
         $controlId = is_array($controlEntryIds) ? ($controlEntryIds[0] ?? null) : $controlEntryIds;
         $variantId = is_array($variantEntryIds) ? ($variantEntryIds[0] ?? null) : $variantEntryIds;
         $previousControlId = $test->controlEntryId;
-        $previousDraftId = $test->variantDraftId;
+        $first = $test->getFirstVariant();
+        $previousDraftId = $first->draftId;
         $test->controlEntryId = $controlId ? (int) $controlId : null;
 
         // Where the variant comes from: a draft of the original page, or another entry
@@ -246,33 +246,33 @@ class TestsController extends Controller
         if (in_array($variantType, [Test::VARIANT_TYPE_DRAFT, Test::VARIANT_TYPE_ENTRY], true)) {
             $test->variantType = $variantType;
         }
+        // The first variant (the form's other variants follow in applyVariantsFromRequest())
         if ($test->isDraftVariant()) {
-            $test->variantEntryId = null;
+            $first->entryId = null;
             // An existing draft of the page, or empty to create one on save (not for an ended test)
             $draftId = (int) $request->getBodyParam('variantDraftId');
-            $test->variantDraftId = $draftId ?: null;
+            $first->draftId = $draftId ?: null;
             $test->createVariantDraft = !$draftId && !$test->isCompleted();
             // A different original page needs its own draft (the old one is left as a regular draft)
-            if ($previousControlId && $previousControlId !== $test->controlEntryId && $test->variantDraftId) {
+            if ($previousControlId && $previousControlId !== $test->controlEntryId && $first->draftId) {
                 $draft = $test->getVariantEntry();
                 if (!$draft || (int) $draft->getCanonicalId() !== $test->controlEntryId) {
-                    $test->variantDraftId = null;
+                    $first->draftId = null;
                     $test->createVariantDraft = !$test->isCompleted();
                 }
             }
         } else {
-            $test->variantEntryId = $variantId ? (int) $variantId : null;
-            $test->variantDraftId = null;
+            $first->entryId = $variantId ? (int) $variantId : null;
+            $first->draftId = null;
         }
-
-        $test->trafficSplit = (int) $request->getBodyParam('trafficSplit', 50);
 
         // Several variants (1.8.0): how many, each one's entry or draft, and the split
         $this->applyVariantsFromRequest($test);
 
         // Keep legacy fields for backward compatibility
-        $test->goalType = $request->getBodyParam('goalType');
-        $test->goalValue = $request->getBodyParam('goalValue');
+        // (the form always sends them; a request without them keeps the test's own)
+        $test->goalType = (string) ($request->getBodyParam('goalType') ?? $test->goalType);
+        $test->goalValue = $request->getBodyParam('goalValue') ?? $test->goalValue;
 
         // The goal results are judged on (empty = any goal). It has to be one
         // of the goals enabled in this same form.
@@ -329,7 +329,7 @@ class TestsController extends Controller
                 $test->addError('primaryGoalType', 'The primary goal must be one of the enabled goals.');
             }
             if ($draftProblem !== null) {
-                $test->addError('variantDraftId', $draftProblem);
+                $test->addError('variantDraftIds', $draftProblem);
             }
             // The messages themselves (each field shows its own under it), without field names
             $errorMessages = array_values(array_unique(array_merge(...array_values($test->getErrors()))));
@@ -339,14 +339,10 @@ class TestsController extends Controller
             $controlEntry = $test->controlEntryId
                 ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()
                 : null;
-            $variantEntry = $test->variantEntryId
-                ? Entry::find()->id($test->variantEntryId)->siteId($test->siteId)->status(null)->one()
-                : null;
-
             Craft::$app->getUrlManager()->setRouteParams([
                 'test' => $test,
                 'controlEntry' => $controlEntry,
-                'variantEntry' => $test->isDraftVariant() ? null : $variantEntry,
+                'variantEntry' => $test->isDraftVariant() ? null : $test->getVariantEntry(),
             ]);
 
             return null;
@@ -433,7 +429,7 @@ class TestsController extends Controller
             }
         } else {
             // A one-variant test from a form without the split choice
-            $first->trafficShare = $test->trafficSplit;
+            $first->trafficShare = (int) $request->getBodyParam('trafficSplit', 50);
         }
 
         $test->setVariants($variants);
@@ -715,6 +711,13 @@ class TestsController extends Controller
             // Process config based on goal type
             if ($goalType === 'form') {
                 $config = $this->processFormGoalConfig($config);
+            } elseif ($goalType === Goal::TYPE_PURCHASE) {
+                // Only what Purchases uses: revenue per visitor unless the purchase rate is chosen
+                $config = ['judgeOn' => ($config['judgeOn'] ?? null) === Goal::JUDGE_RATE
+                    ? Goal::JUDGE_RATE
+                    : Goal::JUDGE_REVENUE];
+            } elseif ($goalType === Goal::TYPE_ADD_TO_CART) {
+                $config = [];
             } elseif ($goalType === 'download' && isset($config['extensions'])) {
                 // Convert comma-separated string to array
                 $extensions = $config['extensions'];

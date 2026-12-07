@@ -174,13 +174,12 @@ Configure global settings in **ABTestCraft > Settings**:
 | Significance Threshold | 95% | Confidence level to declare significance |
 | Minimum Test Duration | 7 days | Days a test must run before a winner is called |
 | Send Significance Email | On | Email when a test reaches significance |
-| Notification Emails | (empty) | Who receives the significance email |
+| Notification Emails | (empty) | Addresses that get every ABTestCraft email on every environment (can be an environment variable); more people are added on the Emails page |
 | Minimum Detectable Effect | 10% | Smallest relative improvement to detect |
 | Enable dataLayer | Off | Push events to GA4/GTM |
 | Exclude Bots | On | Known bots and crawlers see the control and aren't counted |
 | Exclude Control Panel Users | On | People logged in with control panel access see the control and aren't counted |
 | Require Consent | Off | Only include visitors who've given consent (see [Consent Mode](#consent-mode)) |
-| Send Weekly Summary | Off | A Monday-morning email with how each running test is doing |
 
 Each test also has, on its settings page:
 
@@ -243,11 +242,13 @@ To see a variant on the real page while logged in, add `?abtestcraft=variant` (o
 
 Give a test a start time, an end time, or both, on its settings page. A scheduled test starts by itself (clearing cached copies of its pages, as starting does) and ends by itself. At the end, a winner is recorded if one can be called by then, and shown to everyone if the test is set to.
 
-Schedules are checked during normal site traffic, at most once a minute. On quiet sites, run the check from cron every few minutes so tests start and end on time:
+Schedules are checked during normal site traffic, at most once a minute. The same check sends the weekly summary. Pages served from a cache without running Craft (Blitz's server rewrites, Craft Cloud's edge cache) don't run it. On quiet sites, run the check from cron every few minutes so tests start and end on time:
 
 ```bash
 */5 * * * * /path/to/project/craft abtestcraft/tests/run-scheduled
 ```
+
+On Craft Cloud, add `abtestcraft/tests/run-scheduled` as a Scheduled Command on the environment's **Commands** screen, every 15 minutes (`*/15 * * * *`, Cloud's shortest interval).
 
 If a scheduled test can't start (for example, its page is already in another running test), its schedule is cleared and you're emailed why.
 
@@ -315,7 +316,22 @@ Results then only reflect visitors who consented. Visitors join tests from the p
 
 ## Emails
 
-All emails go to the **Notification Emails** in the settings. If none are set, nothing is sent, and the control panel warns you on ABTestCraft's pages.
+ABTestCraft emails go to:
+
+- **The Emails page** (ABTestCraft → Emails), for people with the "Choose who gets ABTestCraft emails" permission: add any address, with or without an account (a client, an agency), and remove people. It's kept in the database, so it can be changed on a live site where admin changes are off. Anyone who can view results can add or remove themselves with **Email me** on the Tests list and results pages; they're emailed at their account's current address while their account is active and can view results.
+- **Notification Emails** in the plugin's settings: addresses that get every email on every environment, set by a developer in project config. It can be an environment variable, such as `$ABTESTCRAFT_EMAILS`, to email different people on each environment.
+
+Each address gets one copy. Every email says why its recipient gets it, and people on the list get a link to stop (on the site's front end, so it works when the control panel is behind an IP allowlist; it asks first). If no one gets emails, nothing is sent, and the control panel warns you on ABTestCraft's pages.
+
+**Development and staging sites don't email the list**, since it's copied with the database, unless it's switched on there on the Emails page. Addresses in the settings are emailed everywhere. A site counts as development or staging when dev mode is on, or `CRAFT_ENVIRONMENT` is set and doesn't start with production, prod, prd or live. If that's wrong, set it in `config/abtestcraft.php`:
+
+```php
+return [
+    'productionSite' => true,
+];
+```
+
+The weekly summary is switched on or off on the Emails page. `'sendWeeklySummary' => false` in `config/abtestcraft.php` wins over the switch, for example to keep a staging copy of the live database from sending it.
 
 | Email | When |
 |-------|------|
@@ -323,7 +339,7 @@ All emails go to the **Notification Emails** in the settings. If none are set, n
 | Winner applied | When **When a Winner Is Found** ends a test |
 | Safety guardrail | When the guardrail pauses or ends a test |
 | Scheduled start, end or failed start | When a schedule acts |
-| Weekly summary | Monday mornings, when switched on (off by default) |
+| Weekly summary | Monday mornings from 8am site time, when switched on (off by default) |
 
 ## Microsoft Clarity
 

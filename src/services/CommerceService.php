@@ -1,0 +1,993 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\services;
+
+use Craft;
+use craft\base\Component;
+use craft\commerce\elements\Order;
+use craft\commerce\models\Transaction;
+use craft\commerce\Plugin as Commerce;
+use craft\db\Query;
+use craft\helpers\DateTimeHelper;
+use craft\helpers\Db;
+use craft\helpers\StringHelper;
+use DateTime;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\Statistics;
+use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Settings;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\VisitorRecord;
+use yii\base\Event;
+use yii\db\Expression;
+use yii\db\IntegrityException;
+
+/**
+ * Craft Commerce goals: Purchases (with each order's value) and Added to cart.
+ *
+ * How an order is linked to a test visitor:
+ *
+ * 1. While the visitor shops, each save of their cart stores "cart → visitor"
+ *    (site requests with the visitor's cookie only). The cart's ID is the
+ *    order's ID.
+ * 2. When the order completes, in any request (the visitor's own, or a payment
+ *    provider's webhook without their cookies), the visitor comes from that
+ *    link, or from the cookie. The order counts in every running test with a
+ *    Purchases goal, on a site of the order's store, that the visitor is in.
+ * 3. Edits (in the control panel), refunds and status changes adjust the
+ *    order while its test runs.
+ *
+ * Commerce is optional: its events are only listened to when it's installed,
+ * and nothing here runs otherwise. A failure here is logged and never reaches
+ * the order: checkout must not break or slow down.
+ */
+class CommerceService extends Component
+{
+    public const ORDERS_TABLE = '{{%abtestcraft_orders}}';
+    public const CARTS_TABLE = '{{%abtestcraft_carts}}';
+
+    /** Cart links are kept this long without changes (Commerce's own cart expiry by default) */
+    public const CART_LINK_DAYS = 90;
+
+    /** The new-test form's estimate reads this many days of the store's orders... */
+    public const ESTIMATE_DAYS = 90;
+
+    /** ...and uses their spend once there are at least this many (otherwise it asks for the average order) */
+    public const ESTIMATE_MIN_ORDERS = 30;
+
+    // Referenced by name, so the events are only registered when Commerce exists
+    private const ORDER = 'craft\commerce\elements\Order';
+    private const PAYMENTS = 'craft\commerce\services\Payments';
+    private const ORDER_HISTORIES = 'craft\commerce\services\OrderHistories';
+    private const TRANSACTIONS = 'craft\commerce\services\Transactions';
+    private const DUMMY_GATEWAY = 'craft\commerce\gateways\Dummy';
+
+    /** @var array<int, string> Cart links already checked in this request: order ID => visitor ID */
+    private array $linked = [];
+
+    /**
+     * Whether Craft Commerce is installed and enabled
+     */
+    public function isCommerceInstalled(): bool
+    {
+        return class_exists(self::ORDER) && Craft::$app->getPlugins()->isPluginEnabled('commerce');
+    }
+
+    /**
+     * Listen for Commerce's events (when Commerce exists)
+     */
+    public function registerEventHandlers(): void
+    {
+        if (!class_exists(self::ORDER)) {
+            return;
+        }
+
+        Event::on(self::ORDER, 'afterSave', function (Event $event) {
+            $order = $event->sender;
+            if (!$order instanceof Order) {
+                return;
+            }
+            if ($order->isCompleted) {
+                $this->guard($order->id, 'Recording an order edit', fn() => $this->recordOrderEdit($order));
+            } else {
+                $this->guard($order->id, 'Linking a cart', fn() => $this->linkCart($order));
+            }
+        });
+
+        Event::on(self::ORDER, Order::EVENT_AFTER_COMPLETE_ORDER, function (Event $event) {
+            $order = $event->sender;
+            if ($order instanceof Order) {
+                $this->guard($order->id, 'Recording an order', fn() => $this->recordOrder($order));
+            }
+        });
+
+        Event::on(self::ORDER, Order::EVENT_AFTER_ADD_LINE_ITEM, function (Event $event) {
+            $order = $event->sender;
+            if ($order instanceof Order) {
+                $this->guard($order->id, 'Recording an add to cart', fn() => $this->recordAddToCart($order));
+            }
+        });
+
+        Event::on(self::ORDER, 'afterDelete', function (Event $event) {
+            $order = $event->sender;
+            if ($order instanceof Order && $order->id) {
+                $this->guard($order->id, 'Forgetting a deleted order', fn() => $this->forgetOrder((int) $order->id));
+            }
+        });
+
+        Event::on(self::PAYMENTS, 'afterRefundTransaction', function (Event $event) {
+            $refund = $event->refundTransaction ?? null;
+            if ($refund instanceof Transaction) {
+                $this->guard($refund->orderId, 'Recording a refund', fn() => $this->recordRefund($refund));
+            }
+        });
+
+        // A refund that succeeds later (a gateway's webhook updates the transaction)
+        Event::on(self::TRANSACTIONS, 'afterSaveTransaction', function (Event $event) {
+            $transaction = $event->transaction ?? null;
+            if ($transaction instanceof Transaction && $transaction->type === 'refund') {
+                $this->guard($transaction->orderId, 'Recording a refund', fn() => $this->recordRefund($transaction));
+            }
+        });
+        Event::on(self::ORDER_HISTORIES, 'orderStatusChange', function (Event $event) {
+            $order = $event->order ?? null;
+            if ($order instanceof Order) {
+                $this->guard($order->id, 'Recording an order status change', fn() => $this->recordStatusChange($order));
+            }
+        });
+    }
+
+    /**
+     * Store which test visitor a cart belongs to: only in the visitor's own
+     * site requests, only for visitors in a test (they have the visitor
+     * cookie) who would be counted, and only when the link is new or changed.
+     */
+    public function linkCart(Order $order): void
+    {
+        if ($order->isCompleted || !$order->id) {
+            return;
+        }
+
+        // Console requests are never site requests
+        if (!Craft::$app->getRequest()->getIsSiteRequest()) {
+            return;
+        }
+
+        $visitorId = ABTestCraft::getInstance()->assignment->getVisitorId();
+        if ($visitorId === null) {
+            return;
+        }
+
+        // Bots, control panel users and visitors without consent aren't linked
+        if (ABTestCraft::getInstance()->visitorFilter->shouldExcludeRequest()) {
+            // Consent withdrawn since a cart was linked: those links go too
+            if (!ABTestCraft::getInstance()->consent->hasConsent()) {
+                $this->forgetVisitor($visitorId);
+            }
+            return;
+        }
+
+        $orderId = (int) $order->id;
+        if (($this->linked[$orderId] ?? null) === $visitorId) {
+            return;
+        }
+        $this->linked[$orderId] = $visitorId;
+
+        $existing = (new Query())
+            ->select(['visitorId', 'dateUpdated'])
+            ->from(self::CARTS_TABLE)
+            ->where(['orderId' => $orderId])
+            ->one();
+
+        // Unchanged: refreshed once a day, so a cart still in use isn't cleaned up
+        $dayAgo = (new DateTime())->modify('-1 day');
+        if ($existing && $existing['visitorId'] === $visitorId) {
+            $updated = DateTimeHelper::toDateTime($existing['dateUpdated']);
+            if ($updated instanceof DateTime && $updated > $dayAgo) {
+                return;
+            }
+        }
+
+        // Only a visitor some running test would count this store's orders for
+        // (the visitor cookie outlives tests). One assigned later is still
+        // counted from their cookie when they pay.
+        if ($this->getVisitorTests($visitorId, Goal::TYPE_PURCHASE, $order) === []) {
+            return;
+        }
+
+        $now = Db::prepareDateForDb(new DateTime());
+        Db::upsert(self::CARTS_TABLE, [
+            'orderId' => $orderId,
+            'visitorId' => $visitorId,
+            'dateCreated' => $now,
+            'dateUpdated' => $now,
+            'uid' => StringHelper::UUID(),
+        ], [
+            'visitorId' => $visitorId,
+            'dateUpdated' => $now,
+        ], [], false);
+    }
+
+    /**
+     * Count a completed order in the running tests its visitor is in
+     *
+     * @return int The number of tests that counted it
+     */
+    public function recordOrder(Order $order): int
+    {
+        if (!$order->id) {
+            return 0;
+        }
+        $orderId = (int) $order->id;
+
+        $visitorId = $this->getCartVisitorId($orderId);
+        Db::delete(self::CARTS_TABLE, ['orderId' => $orderId]);
+        unset($this->linked[$orderId]);
+
+        // Orders paid with Commerce's Dummy gateway are always test purchases
+        if ($this->isDummyGatewayOrder($order)) {
+            return 0;
+        }
+
+        // Completed in the visitor's own request after they withdrew consent
+        // (on a page that isn't a test's, so their cookies are still there).
+        // A request without their cookie (a payment webhook) can't tell.
+        $consent = ABTestCraft::getInstance()->consent;
+        if (
+            $visitorId !== null
+            && Craft::$app->getRequest()->getIsSiteRequest()
+            && !$consent->hasConsent()
+            && ABTestCraft::getInstance()->assignment->getVisitorId() === $visitorId
+        ) {
+            $this->forgetVisitor($visitorId);
+            return 0;
+        }
+
+        // No cart link (for example a cart created before the visitor was in
+        // a test): the visitor's own cookie, in their own request
+        if ($visitorId === null) {
+            if (
+                !Craft::$app->getRequest()->getIsSiteRequest()
+                || ABTestCraft::getInstance()->visitorFilter->shouldExcludeRequest()
+            ) {
+                return 0;
+            }
+            $visitorId = ABTestCraft::getInstance()->assignment->getVisitorId();
+        }
+        if ($visitorId === null) {
+            return 0;
+        }
+
+        $dateOrdered = $order->dateOrdered ?? new DateTime();
+        $excluded = null;
+        $amounts = null;
+
+        $counted = 0;
+        foreach ($this->getVisitorTests($visitorId, Goal::TYPE_PURCHASE, $order) as [$test, $visitor, $goal]) {
+            // Assigned after the order was placed: not this test's order
+            $assigned = DateTimeHelper::toDateTime($visitor->dateCreated);
+            if ($assigned instanceof DateTime && $assigned > $dateOrdered) {
+                continue;
+            }
+
+            // Already counted (completion events can repeat): a cheap check first, so the common repeat doesn't
+            // log a database error, or break a transaction it's inside on Postgres. The unique index still
+            // catches two requests at the same moment
+            $key = ['testId' => (int) $test->id, 'orderId' => $orderId];
+            if ((new Query())->from(self::ORDERS_TABLE)->where($key)->exists()) {
+                continue;
+            }
+
+            // Worked out once, and only for orders some test counts
+            $excluded ??= $this->isExcludedStatus($order);
+            $amounts ??= self::orderAmounts($order);
+
+            $now = Db::prepareDateForDb(new DateTime());
+            try {
+                Craft::$app->getDb()->createCommand()->insert(self::ORDERS_TABLE, [
+                    'testId' => (int) $test->id,
+                    'orderId' => $orderId,
+                    'visitorId' => $visitorId,
+                    'variant' => (string) $visitor->variant,
+                    'currency' => self::orderCurrency($order),
+                    'dateOrdered' => Db::prepareDateForDb($dateOrdered),
+                    'amountNet' => $amounts['net'],
+                    'amountTotal' => $amounts['total'],
+                    'excluded' => $excluded,
+                    'countsAsPurchase' => false,
+                    'device' => $visitor->device,
+                    'visitorType' => $visitor->visitorType,
+                    'utmCampaign' => $visitor->utmCampaign,
+                    'utmSource' => $visitor->utmSource,
+                    'dateCreated' => $now,
+                    'dateUpdated' => $now,
+                    'uid' => StringHelper::UUID(),
+                ])->execute();
+            } catch (IntegrityException) {
+                continue; // already counted (completion events can repeat)
+            }
+
+            if (!$excluded) {
+                $this->countAsPurchase($test, $visitor, $goal, $orderId, null);
+            }
+            $counted++;
+        }
+
+        return $counted;
+    }
+
+    /**
+     * An order's refunds while its tests run: the refund transactions Commerce
+     * has as successful, added up again from all of them each time, so a
+     * refund is never counted twice (Commerce fires its refund event and
+     * saves the transaction) and one that succeeds later (a gateway's
+     * webhook updates it) still counts. A refund is of what was paid (tax and
+     * shipping included), so "products after discounts" goes down by the same
+     * share of the order. Never below zero.
+     */
+    public function recordRefund(Transaction $refund): void
+    {
+        if ($refund->type !== 'refund' || !$refund->orderId) {
+            return;
+        }
+        $rows = $this->getOrderRows((int) $refund->orderId);
+        if ($rows === []) {
+            return;
+        }
+
+        $refunded = $this->refundedAmount((int) $refund->orderId, $refund);
+
+        foreach ($rows as $row) {
+            if ($this->getCountingTest((int) $row['testId'], (string) $row['variant']) === null) {
+                continue;
+            }
+            $columns = self::refundedColumns((float) $row['amountNet'], (float) $row['amountTotal'], $refunded);
+            $this->updateRow((int) $row['id'], $columns);
+        }
+    }
+
+    /**
+     * A counted order edited after it completed (line items, prices,
+     * adjustments changed in the control panel): its value follows, while its
+     * test runs, as refunds do. Its refunds stay what Commerce has, but never
+     * more than the new value. Still a purchase at zero, like a full refund.
+     *
+     * Runs on every save of a completed order, so it costs one query when the
+     * order isn't counted (most orders) and writes only when the value changed.
+     */
+    public function recordOrderEdit(Order $order): void
+    {
+        if (!$order->id || !$order->isCompleted) {
+            return;
+        }
+        $rows = $this->getOrderRows((int) $order->id);
+        if ($rows === []) {
+            return;
+        }
+
+        $amounts = self::orderAmounts($order);
+        $refunded = null;
+        foreach ($rows as $row) {
+            $unchanged = round((float) $row['amountNet'], 4) === $amounts['net']
+                && round((float) $row['amountTotal'], 4) === $amounts['total'];
+            if ($unchanged || $this->getCountingTest((int) $row['testId'], (string) $row['variant']) === null) {
+                continue;
+            }
+
+            $refunded ??= $this->refundedAmount((int) $order->id);
+            $this->updateRow((int) $row['id'], [
+                'amountNet' => $amounts['net'],
+                'amountTotal' => $amounts['total'],
+            ] + self::refundedColumns($amounts['net'], $amounts['total'], $refunded));
+        }
+    }
+
+    /**
+     * An order moved to another status: one the settings exclude stops
+     * counting, and moving back out counts it again (while its test runs).
+     * A visitor whose only counted order stops counting is no longer a buyer.
+     */
+    public function recordStatusChange(Order $order): void
+    {
+        if (!$order->id) {
+            return;
+        }
+        $excluded = $this->isExcludedStatus($order);
+
+        foreach ($this->getOrderRows((int) $order->id) as $row) {
+            if ((bool) $row['excluded'] === $excluded) {
+                continue;
+            }
+            $test = $this->getCountingTest((int) $row['testId'], (string) $row['variant']);
+            $visitor = $test ? VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $row['visitorId']]) : null;
+            if ($test === null || $visitor === null) {
+                continue;
+            }
+
+            $this->updateRow((int) $row['id'], ['excluded' => $excluded]);
+
+            if ($excluded) {
+                // Out of the "all events" total, when that counts every order
+                $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: new DateTime();
+                ABTestCraft::getInstance()->tracking->takeBackEvent($test, $visitor, Goal::TYPE_PURCHASE, $date);
+                if (!$row['countsAsPurchase']) {
+                    continue;
+                }
+                $this->updateRow((int) $row['id'], ['countsAsPurchase' => false]);
+
+                // Another counted order keeps them a buyer
+                $otherId = (new Query())
+                    ->select(['id'])
+                    ->from(self::ORDERS_TABLE)
+                    ->where(['testId' => $test->id, 'visitorId' => $row['visitorId'], 'excluded' => false])
+                    ->andWhere(['not', ['id' => $row['id']]])
+                    ->orderBy(['dateOrdered' => SORT_ASC])
+                    ->scalar();
+                if ($otherId) {
+                    $this->updateRow((int) $otherId, ['countsAsPurchase' => true]);
+                } else {
+                    ABTestCraft::getInstance()->tracking->takeBackConversion($test, $visitor, Goal::TYPE_PURCHASE);
+                }
+            } else {
+                $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, Goal::TYPE_PURCHASE);
+                $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: null;
+                $orderId = $row['orderId'] !== null ? (int) $row['orderId'] : null;
+                $this->countAsPurchase($test, $visitor, $goal, $orderId, $date);
+            }
+        }
+    }
+
+    /**
+     * Count an add to cart for the visitor's running tests with that goal
+     * (the visitor's own site request)
+     *
+     * @return int The number of tests that counted it
+     */
+    public function recordAddToCart(Order $order): int
+    {
+        if (!Craft::$app->getRequest()->getIsSiteRequest()) {
+            return 0;
+        }
+
+        $visitorId = ABTestCraft::getInstance()->assignment->getVisitorId();
+        if ($visitorId === null || ABTestCraft::getInstance()->visitorFilter->shouldExcludeRequest()) {
+            return 0;
+        }
+
+        $counted = 0;
+        foreach ($this->getVisitorTests($visitorId, Goal::TYPE_ADD_TO_CART, $order) as [$test, $visitor, $goal]) {
+            $tracking = ABTestCraft::getInstance()->tracking;
+            if ($tracking->recordVisitorConversion($test, $visitor, Goal::TYPE_ADD_TO_CART, $goal->id, null, true)) {
+                $counted++;
+            }
+        }
+
+        return $counted;
+    }
+
+    /**
+     * When a test ends, its orders keep their amounts but lose the link to
+     * the Commerce order (and so to a customer). Refunds stop counting then.
+     */
+    public function forgetOrdersOfTest(Test $test): void
+    {
+        try {
+            Db::update(self::ORDERS_TABLE, ['orderId' => null], ['testId' => (int) $test->id]);
+        } catch (\Throwable $e) {
+            Craft::error("Clearing the order links of test '{$test->handle}' failed: " . $e->getMessage(), __METHOD__);
+        }
+    }
+
+    /**
+     * A Commerce order was deleted: its rows keep their amounts, without the link
+     */
+    public function forgetOrder(int $orderId): void
+    {
+        Db::update(self::ORDERS_TABLE, ['orderId' => null], ['orderId' => $orderId]);
+        Db::delete(self::CARTS_TABLE, ['orderId' => $orderId]);
+    }
+
+    /**
+     * A visitor withdrew consent: their carts are no longer linked, so an
+     * order completed later (in a webhook) isn't credited to them
+     */
+    public function forgetVisitor(string $visitorId): void
+    {
+        try {
+            Db::delete(self::CARTS_TABLE, ['visitorId' => $visitorId]);
+        } catch (\Throwable $e) {
+            Craft::error('Removing a visitor\'s cart links failed: ' . $e->getMessage(), __METHOD__);
+        }
+    }
+
+    /**
+     * Garbage collection: cart links unchanged for 90 days
+     *
+     * @return int The number removed
+     */
+    public function deleteStaleCartLinks(): int
+    {
+        $cutoff = (new DateTime())->modify('-' . self::CART_LINK_DAYS . ' days');
+
+        return Db::delete(self::CARTS_TABLE, ['<', 'dateUpdated', Db::prepareDateForDb($cutoff)]);
+    }
+
+    /**
+     * An order's value, both ways: products after discounts, without tax and
+     * shipping ("net"), and the order total. Floored at zero.
+     *
+     * @return array{net: float, total: float}
+     */
+    public static function orderAmounts(Order $order): array
+    {
+        $total = (float) $order->getTotalPrice();
+        $net = $total - (float) $order->getTotalTax() - (float) $order->getTotalTaxIncluded()
+            - (float) $order->getTotalShippingCost();
+
+        return [
+            'net' => round(max(0.0, $net), 4),
+            'total' => round(max(0.0, $total), 4),
+        ];
+    }
+
+    /**
+     * The currency an order's totals are in: its store's (an order's own
+     * currency field can be left at the primary store's when code creates
+     * orders itself)
+     */
+    public static function orderCurrency(Order $order): string
+    {
+        try {
+            $currency = (string) $order->getStore()->getCurrency();
+        } catch (\Throwable) {
+            $currency = '';
+        }
+
+        return mb_substr($currency !== '' ? $currency : (string) $order->currency, 0, 3);
+    }
+
+    /**
+     * The amount column for the "Revenue counts" setting
+     *
+     * @return array{string, string} the amount and refunded columns
+     */
+    public static function amountColumns(?string $revenueCounts = null): array
+    {
+        $revenueCounts ??= ABTestCraft::getInstance()->getSettings()->revenueCounts;
+
+        return $revenueCounts === Settings::REVENUE_TOTAL
+            ? ['amountTotal', 'refundedTotal']
+            : ['amountNet', 'refundedNet'];
+    }
+
+    /**
+     * For the new-test form's estimate: what the buyers of a site's store
+     * spent over the last 90 days, measured as the results measure it
+     * (the "Revenue counts" setting, excluded statuses and Dummy-gateway
+     * orders left out, each buyer's spend capped at the 99th percentile).
+     * Null without Commerce or a store for the site; mean and sd are null
+     * with fewer than ESTIMATE_MIN_ORDERS orders.
+     *
+     * @return array{currency: string, orders: int, buyers: int, mean: ?float, sd: ?float}|null
+     */
+    public function getBuyerSpend(int $siteId): ?array
+    {
+        if (!$this->isCommerceInstalled()) {
+            return null;
+        }
+
+        try {
+            $commerce = Commerce::getInstance();
+            $store = $commerce->getStores()->getStoreBySiteId($siteId);
+            if ($store === null) {
+                return null;
+            }
+
+            $since = new DateTime(sprintf('-%d days', self::ESTIMATE_DAYS));
+            $query = (new Query())
+                ->select(['customerId', 'totalPrice', 'totalTax', 'totalTaxIncluded', 'totalShippingCost'])
+                ->from('{{%commerce_orders}}')
+                ->where(['isCompleted' => true, 'storeId' => $store->id])
+                ->andWhere(['>=', 'dateOrdered', Db::prepareDateForDb($since)])
+                ->orderBy(['dateOrdered' => SORT_DESC])
+                ->limit(50000);
+
+            $excluded = ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses;
+            $excludedIds = [];
+            foreach ($commerce->getOrderStatuses()->getAllOrderStatuses($store->id) as $status) {
+                if (in_array($status->uid, $excluded, true)) {
+                    $excludedIds[] = (int) $status->id;
+                }
+            }
+            if ($excludedIds !== []) {
+                $query->andWhere(['or', ['orderStatusId' => null], ['not in', 'orderStatusId', $excludedIds]]);
+            }
+            $dummyIds = [];
+            foreach ($commerce->getGateways()->getAllGateways() as $gateway) {
+                if (is_a($gateway, self::DUMMY_GATEWAY)) {
+                    $dummyIds[] = (int) $gateway->id;
+                }
+            }
+            if ($dummyIds !== []) {
+                $query->andWhere(['or', ['gatewayId' => null], ['not in', 'gatewayId', $dummyIds]]);
+            }
+
+            $countsTotal = ABTestCraft::getInstance()->getSettings()->revenueCounts === Settings::REVENUE_TOTAL;
+            $spend = [];
+            $orders = 0;
+            foreach ($query->each(1000) as $row) {
+                $total = (float) $row['totalPrice'];
+                $amount = $countsTotal ? $total : $total - (float) $row['totalTax']
+                    - (float) $row['totalTaxIncluded'] - (float) $row['totalShippingCost'];
+                // Orders without a customer count as a buyer each
+                $buyer = $row['customerId'] !== null ? 'c' . $row['customerId'] : 'o' . $orders;
+                $spend[$buyer] = ($spend[$buyer] ?? 0.0) + max(0.0, $amount);
+                $orders++;
+            }
+
+            $result = [
+                'currency' => mb_substr((string) $store->getCurrency(), 0, 3),
+                'orders' => $orders,
+                'buyers' => count($spend),
+                'mean' => null,
+                'sd' => null,
+            ];
+            if ($orders < self::ESTIMATE_MIN_ORDERS) {
+                return $result;
+            }
+
+            $values = array_values($spend);
+            $capPercentile = ABTestCraft::getInstance()->stats->revenueCapPercentile;
+            $cap = $capPercentile !== null ? Statistics::percentile($values, $capPercentile) : null;
+            $group = ['n' => 0, 'sum' => 0.0, 'sumSq' => 0.0];
+            foreach ($values as $value) {
+                $value = $cap !== null ? min($value, $cap) : $value;
+                $group['n']++;
+                $group['sum'] += $value;
+                $group['sumSq'] += $value * $value;
+            }
+            $moments = Statistics::moments($group);
+            $result['mean'] = round($moments['mean'], 2);
+            $result['sd'] = round(sqrt($moments['variance']), 2);
+
+            return $result;
+        } catch (\Throwable $e) {
+            Craft::warning('Reading the store\'s orders for the estimate failed: ' . $e->getMessage(), __METHOD__);
+            return null;
+        }
+    }
+
+    /**
+     * The currency of the store that serves a site (null without Commerce or a store)
+     */
+    public function getSiteCurrency(int $siteId): ?string
+    {
+        if (!$this->isCommerceInstalled() || $siteId <= 0) {
+            return null;
+        }
+        try {
+            $currency = (string) Commerce::getInstance()->getStores()->getStoreBySiteId($siteId)?->getCurrency();
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return $currency !== '' ? mb_substr($currency, 0, 3) : null;
+    }
+
+    /**
+     * Completed orders in the store that serves a site, since a date (0 without Commerce or a store)
+     */
+    public function countStoreOrdersSince(int $siteId, DateTime $since): int
+    {
+        if (!$this->isCommerceInstalled()) {
+            return 0;
+        }
+        try {
+            $store = Commerce::getInstance()->getStores()->getStoreBySiteId($siteId);
+            if ($store === null) {
+                return 0;
+            }
+
+            return (int) (new Query())
+                ->from('{{%commerce_orders}}')
+                ->where(['isCompleted' => true, 'storeId' => $store->id])
+                ->andWhere(['>=', 'dateOrdered', Db::prepareDateForDb($since)])
+                ->count();
+        } catch (\Throwable) {
+            return 0;
+        }
+    }
+
+    /**
+     * Get help's diagnostics: Commerce's version, stores and currencies, and
+     * how many carts and orders are linked to tests (counts only)
+     *
+     * @return string[]
+     */
+    public function getDiagnosticLines(): array
+    {
+        if (!$this->isCommerceInstalled()) {
+            $orders = (int) (new Query())->from(self::ORDERS_TABLE)->count();
+            return ['- not installed' . ($orders ? " ({$orders} orders kept in test results)" : '')];
+        }
+
+        $commerce = Commerce::getInstance();
+        $currencies = array_map(
+            fn($store) => (string) $store->getCurrency(),
+            $commerce->getStores()->getAllStores()->all()
+        );
+        $orders = (new Query())
+            ->select([
+                'tests' => 'COUNT(DISTINCT [[testId]])',
+                'orders' => 'COUNT(*)',
+                'excluded' => 'SUM(CASE WHEN [[excluded]] THEN 1 ELSE 0 END)',
+            ])
+            ->from(self::ORDERS_TABLE)
+            ->one();
+        $since = Db::prepareDateForDb(new DateTime('-1 day'));
+        $recentCarts = (new Query())->from(self::CARTS_TABLE)->where(['>=', 'dateUpdated', $since])->count();
+
+        return [
+            '- Commerce ' . $commerce->getVersion() . ', ' . count($currencies) . ' store'
+                . (count($currencies) === 1 ? '' : 's') . ' (' . implode(', ', $currencies) . ')',
+            '- Carts linked to test visitors: ' . (new Query())->from(self::CARTS_TABLE)->count()
+                . ', in the last day: ' . $recentCarts,
+            '- Orders counted: ' . (int) ($orders['orders'] ?? 0) . ' in ' . (int) ($orders['tests'] ?? 0) . ' tests ('
+                . (int) ($orders['excluded'] ?? 0) . ' with a status that doesn\'t count), in the last day: '
+                . (new Query())->from(self::ORDERS_TABLE)->where(['>=', 'dateCreated', $since])->count(),
+        ];
+    }
+
+    /**
+     * The settings page's Commerce section: each store, its currency and
+     * sites, and its order statuses
+     *
+     * @return array<int, array{name: string, currency: string, sites: string[],
+     *     statuses: array<int, array{uid: string, name: string, color: string}>}>
+     */
+    public function getStoresForSettings(): array
+    {
+        if (!$this->isCommerceInstalled()) {
+            return [];
+        }
+
+        try {
+            $commerce = Commerce::getInstance();
+            $sitesByStore = [];
+            foreach ($commerce->getStores()->getAllSiteStores() as $siteStore) {
+                $site = Craft::$app->getSites()->getSiteById((int) $siteStore->siteId);
+                if ($site !== null) {
+                    $sitesByStore[(int) $siteStore->storeId][] = $site->getName();
+                }
+            }
+
+            $stores = [];
+            foreach ($commerce->getStores()->getAllStores() as $store) {
+                $statuses = [];
+                foreach ($commerce->getOrderStatuses()->getAllOrderStatuses($store->id) as $status) {
+                    $statuses[] = [
+                        'uid' => (string) $status->uid,
+                        'name' => (string) $status->name,
+                        'color' => (string) $status->color,
+                    ];
+                }
+                $stores[] = [
+                    'name' => (string) $store->getName(),
+                    'currency' => mb_substr((string) $store->getCurrency(), 0, 3),
+                    'sites' => $sitesByStore[(int) $store->id] ?? [],
+                    'statuses' => $statuses,
+                ];
+            }
+
+            return $stores;
+        } catch (\Throwable $e) {
+            Craft::warning('Reading Commerce\'s stores failed: ' . $e->getMessage(), __METHOD__);
+            return [];
+        }
+    }
+
+    /**
+     * Make this order the one that makes the visitor a buyer, unless another
+     * counted order already does, and count the Purchases conversion. Repeat
+     * orders still count in the "all events" total when the counting mode
+     * counts every conversion.
+     */
+    private function countAsPurchase(
+        Test $test,
+        VisitorRecord $visitor,
+        ?Goal $goal,
+        ?int $orderId,
+        ?DateTime $date,
+    ): void {
+        $hasBuyerOrder = (new Query())
+            ->from(self::ORDERS_TABLE)
+            ->where(['testId' => $test->id, 'visitorId' => $visitor->visitorId, 'countsAsPurchase' => true])
+            ->exists();
+        if (!$hasBuyerOrder && $orderId !== null) {
+            $where = ['testId' => $test->id, 'orderId' => $orderId];
+            Db::update(self::ORDERS_TABLE, ['countsAsPurchase' => true], $where);
+        }
+
+        ABTestCraft::getInstance()->tracking->recordVisitorConversion(
+            $test,
+            $visitor,
+            Goal::TYPE_PURCHASE,
+            $goal?->id,
+            $date,
+            true
+        );
+    }
+
+    /**
+     * The running tests a visitor is in that have an enabled goal of a type,
+     * on a site of the order's store, and where their version still counts
+     *
+     * @return array<int, array{Test, VisitorRecord, Goal}>
+     */
+    private function getVisitorTests(string $visitorId, string $goalType, Order $order): array
+    {
+        $visitors = VisitorRecord::find()->where(['visitorId' => $visitorId])->all();
+        if ($visitors === []) {
+            return [];
+        }
+
+        $siteIds = $this->getStoreSiteIds($order);
+        $found = [];
+        /** @var VisitorRecord $visitor */
+        foreach ($visitors as $visitor) {
+            $test = $this->getCountingTest((int) $visitor->testId, (string) $visitor->variant);
+            if ($test === null || ($siteIds !== null && !in_array((int) $test->siteId, $siteIds, true))) {
+                continue;
+            }
+            $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, $goalType);
+            if ($goal === null || !$goal->isEnabled) {
+                continue;
+            }
+            $found[] = [$test, $visitor, $goal];
+        }
+
+        return $found;
+    }
+
+    /**
+     * A test that's running and still counts a version: a variant the
+     * guardrail switched off keeps the results it had then
+     */
+    private function getCountingTest(int $testId, string $variant): ?Test
+    {
+        $test = ABTestCraft::getInstance()->tests->getTestById($testId);
+        if ($test === null || !$test->isRunning() || !$test->isVersionActive($variant)) {
+            return null;
+        }
+
+        return $test;
+    }
+
+    /**
+     * IDs of the sites the order's store serves (null if unknown: no filter)
+     *
+     * @return int[]|null
+     */
+    private function getStoreSiteIds(Order $order): ?array
+    {
+        if (!$order->storeId) {
+            return null;
+        }
+
+        return Commerce::getInstance()->getStores()->getAllSiteStores()
+            ->filter(fn($siteStore) => (int) $siteStore->storeId === (int) $order->storeId)
+            ->map(fn($siteStore) => (int) $siteStore->siteId)
+            ->values()
+            ->all();
+    }
+
+    private function getCartVisitorId(int $orderId): ?string
+    {
+        $visitorId = (new Query())
+            ->select(['visitorId'])
+            ->from(self::CARTS_TABLE)
+            ->where(['orderId' => $orderId])
+            ->scalar();
+
+        return is_string($visitorId) && $visitorId !== '' ? $visitorId : null;
+    }
+
+    /**
+     * What's been refunded of an order, in the store's currency (a
+     * transaction's amount, not its payment amount): its successful refund
+     * transactions, plus one not saved yet when its event fired
+     */
+    private function refundedAmount(int $orderId, ?Transaction $pending = null): float
+    {
+        $refunded = 0.0;
+        $seen = false;
+        foreach (Commerce::getInstance()->getTransactions()->getAllTransactionsByOrderId($orderId) as $transaction) {
+            $seen = $seen || ($pending?->id !== null && (int) $transaction->id === (int) $pending->id);
+            if ($transaction->type === 'refund' && $transaction->status === 'success') {
+                $refunded += abs((float) $transaction->amount);
+            }
+        }
+        if ($pending !== null && !$seen && $pending->status === 'success' && $pending->id === null) {
+            $refunded += abs((float) $pending->amount);
+        }
+
+        return round($refunded, 4);
+    }
+
+    /**
+     * The refunded columns for an order's value: never more than it, and
+     * "products after discounts" down by the same share of the order
+     *
+     * @return array{refundedTotal: float, refundedNet: float}
+     */
+    private static function refundedColumns(float $net, float $total, float $refunded): array
+    {
+        $refundedTotal = min($total, $refunded);
+
+        return [
+            'refundedTotal' => $refundedTotal,
+            'refundedNet' => $total > 0 ? min($net, round($refundedTotal * $net / $total, 4)) : 0.0,
+        ];
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function getOrderRows(int $orderId): array
+    {
+        return (new Query())->from(self::ORDERS_TABLE)->where(['orderId' => $orderId])->all();
+    }
+
+    /**
+     * @param array<string, mixed> $columns
+     */
+    private function updateRow(int $id, array $columns): void
+    {
+        $columns['dateUpdated'] = Db::prepareDateForDb(new DateTime());
+        Db::update(self::ORDERS_TABLE, $columns, ['id' => $id], [], false);
+    }
+
+    /**
+     * Whether the order's status is one the settings say not to count
+     */
+    private function isExcludedStatus(Order $order): bool
+    {
+        $excluded = ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses;
+        if ($excluded === []) {
+            return false;
+        }
+        $uid = $order->getOrderStatus()?->uid;
+
+        return $uid !== null && in_array($uid, $excluded, true);
+    }
+
+    private function isDummyGatewayOrder(Order $order): bool
+    {
+        if (is_a($order->getGateway(), self::DUMMY_GATEWAY)) {
+            return true;
+        }
+        foreach ($order->getTransactions() as $transaction) {
+            if ($transaction->status === 'success' && is_a($transaction->getGateway(), self::DUMMY_GATEWAY)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Run a handler without letting a failure reach Commerce. Orders are named
+     * by ID only, so logs (and Get help) hold no customer details.
+     */
+    private function guard(mixed $orderId, string $what, callable $handler): void
+    {
+        try {
+            $handler();
+        } catch (\Throwable $e) {
+            $id = is_numeric($orderId) ? (int) $orderId : '?';
+            Craft::error("{$what} failed for order #{$id}: " . $e->getMessage(), __METHOD__);
+        }
+    }
+}

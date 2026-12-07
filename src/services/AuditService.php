@@ -28,7 +28,6 @@ class AuditService extends Component
             'name' => $test->name,
             'handle' => $test->handle,
             'controlEntryId' => $test->controlEntryId,
-            'variantEntryId' => $test->variantEntryId,
             'variants' => array_map(fn($variant) => [
                 'key' => $variant->key,
                 'entryId' => $variant->entryId,
@@ -54,7 +53,7 @@ class AuditService extends Component
     public function logTestStarted(Test $test): void
     {
         $this->log('started', $test, [
-            'trafficSplit' => $test->trafficSplit,
+            'trafficShares' => $test->getTrafficShares(),
             'enabledGoals' => count($test->getEnabledGoals()),
         ]);
     }

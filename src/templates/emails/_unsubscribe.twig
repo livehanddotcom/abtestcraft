@@ -1,0 +1,29 @@
+{# "Stop getting them", from the link in each ABTestCraft email: no login needed #}
+{% extends 'abtestcraft/report/_layout' %}
+
+{% block title %}{{ "ABTestCraft emails"|t('abtestcraft') }}{% endblock %}
+
+{% block body %}
+    <main class="abtc-report" style="max-width: 560px; padding-top: 15vh;">
+        {% if done %}
+            <h1 style="margin: 0 0 8px; font-size: 24px;">{{ "You won’t get ABTestCraft emails any more"|t('abtestcraft') }}</h1>
+            <p style="margin: 0; color: #475569;">{{ "%s is off the list for %s."|t('abtestcraft')|format(email ?: 'Your address'|t('abtestcraft'), siteName) }}</p>
+            {% if inSettings %}
+                <p style="margin: 12px 0 0; color: #475569;">{{ "It’s also in the plugin’s settings, so it will still get ABTestCraft emails. Ask whoever looks after the site to remove it there."|t('abtestcraft') }}</p>
+            {% endif %}
+        {% elseif email is null %}
+            <h1 style="margin: 0 0 8px; font-size: 24px;">{{ "You’re not on the list"|t('abtestcraft') }}</h1>
+            <p style="margin: 0; color: #475569;">{{ "This link has been used already, or the address was removed. If you still get ABTestCraft emails, the address is in the plugin’s settings: ask whoever looks after the site to remove it."|t('abtestcraft') }}</p>
+        {% else %}
+            <h1 style="margin: 0 0 8px; font-size: 24px;">{{ "Stop getting ABTestCraft emails?"|t('abtestcraft') }}</h1>
+            <p style="margin: 0 0 20px; color: #475569;">{{ "%s will stop getting ABTestCraft emails from %s."|t('abtestcraft')|format(email ?: 'Your address'|t('abtestcraft'), siteName) }}</p>
+            <form method="post" accept-charset="UTF-8">
+                {{ csrfInput() }}
+                {{ hiddenInput('stop', token) }}
+                <button type="submit" style="font: inherit; font-weight: 600; padding: 8px 16px; border: 0; border-radius: 6px; background: #4338ca; color: #fff; cursor: pointer;">
+                    {{ "Stop the emails"|t('abtestcraft') }}
+                </button>
+            </form>
+        {% endif %}
+    </main>
+{% endblock %}

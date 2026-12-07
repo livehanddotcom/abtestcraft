@@ -15,6 +15,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use yii\log\Logger;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * "Get help": the diagnostics people paste into a support request, what they
@@ -52,6 +53,10 @@ class DiagnosticsIntegrationTest extends Unit
 
         $this->assertStringContainsString('## Environment', $text);
         $this->assertStringContainsString('Craft CMS ' . Craft::$app->getVersion(), $text);
+        $this->assertStringContainsString(
+            '- Cache: ' . (new \ReflectionClass(Craft::$app->getCache()))->getShortName(),
+            $text
+        );
         $this->assertStringContainsString('PHP ' . PHP_VERSION, $text);
         $this->assertStringContainsString('## Settings', $text);
         $this->assertStringContainsString('- notificationEmails: 2 addresses', $text, 'Counted, never shown');
@@ -63,6 +68,24 @@ class DiagnosticsIntegrationTest extends Unit
         $this->assertStringContainsString('## Results', $text);
         $this->assertStringContainsString('## History', $text);
         $this->assertStringContainsString('## Recent plugin warnings and errors', $text);
+    }
+
+    public function testDiagnosticsCountAddressesFromAnEnvironmentVariable(): void
+    {
+        $_SERVER['ABTESTCRAFT_TEST_EMAILS'] = 'owner@example.com, team@example.com, ops@example.com';
+        try {
+            ABTestCraft::getInstance()->getSettings()->notificationEmails = '$ABTESTCRAFT_TEST_EMAILS';
+
+            $text = ABTestCraft::getInstance()->diagnostics->build();
+
+            $this->assertStringContainsString(
+                '- notificationEmails: 3 addresses (from an environment variable)',
+                $text
+            );
+            $this->assertStringNotContainsString('owner@example.com', $text);
+        } finally {
+            unset($_SERVER['ABTESTCRAFT_TEST_EMAILS']);
+        }
     }
 
     public function testHidingNamesLeavesNothingThatIdentifiesTheSite(): void
@@ -176,13 +199,28 @@ class DiagnosticsIntegrationTest extends Unit
         $record->handle = 'diagnostics' . StringHelper::randomString(8);
         $record->status = Test::STATUS_DRAFT;
         $record->controlEntryId = $controlId;
-        $record->variantEntryId = $variantId;
-        $record->trafficSplit = 50;
         $record->goalType = Goal::TYPE_PHONE;
         $record->save(false);
+        TestVariants::add($record->id, $variantId);
         $this->testIds[] = (int) $record->id;
         (new GoalRecord(['testId' => $record->id, 'goalType' => Goal::TYPE_PHONE, 'isEnabled' => true, 'config' => [], 'sortOrder' => 0]))->save(false);
 
         return ABTestCraft::getInstance()->tests->getTestById((int) $record->id);
+    }
+
+    /**
+     * "Sent with" names the transport the mailer really uses (a site can
+     * replace the mailer in config/app.php), not just Settings → Email
+     */
+    public function testDiagnosticsNameTheMailersOwnTransport(): void
+    {
+        $mailerBefore = Craft::$app->getMailer();
+        try {
+            Craft::$app->set('mailer', new \craft\mail\Mailer(['transport' => ['dsn' => 'null://null']]));
+            $text = ABTestCraft::getInstance()->diagnostics->build(null, false);
+            $this->assertStringContainsString('- Sent with: Null', $text);
+        } finally {
+            Craft::$app->set('mailer', $mailerBefore);
+        }
     }
 }

@@ -373,4 +373,277 @@ final class Statistics
             default => throw new \InvalidArgumentException('At most 4 groups'),
         };
     }
+
+    // ========================================
+    // Revenue (1.9.0): averages per visitor
+    // ========================================
+
+    /**
+     * Natural log of the gamma function (Lanczos approximation, about 15
+     * significant digits for x > 0)
+     */
+    public static function logGamma(float $x): float
+    {
+        $coefficients = [
+            57.1562356658629235, -59.5979603554754912, 14.1360979747417471, -0.491913816097620199,
+            0.339946499848118887e-4, 0.465236289270485756e-4, -0.983744753048795646e-4,
+            0.158088703224912494e-3, -0.210264441724104883e-3, 0.217439618115212643e-3,
+            -0.164318106536763890e-3, 0.844182239838527433e-4, -0.261908384015814087e-4,
+            0.368991826595316234e-5,
+        ];
+        $y = $x;
+        $tmp = $x + 5.24218750000000000;
+        $tmp = ($x + 0.5) * log($tmp) - $tmp;
+        $series = 0.999999999999997092;
+        foreach ($coefficients as $coefficient) {
+            $series += $coefficient / ++$y;
+        }
+
+        return $tmp + log(2.5066282746310005 * $series / $x);
+    }
+
+    /**
+     * Regularized incomplete beta function I_x(a, b), by its continued
+     * fraction (Numerical Recipes, betai/betacf)
+     */
+    public static function incompleteBeta(float $x, float $a, float $b): float
+    {
+        if ($x <= 0.0) {
+            return 0.0;
+        }
+        if ($x >= 1.0) {
+            return 1.0;
+        }
+
+        $front = exp(self::logGamma($a + $b) - self::logGamma($a) - self::logGamma($b)
+            + $a * log($x) + $b * log(1 - $x));
+
+        // The continued fraction converges fast below this point; use the symmetry above it
+        if ($x < ($a + 1) / ($a + $b + 2)) {
+            return $front * self::betaContinuedFraction($x, $a, $b) / $a;
+        }
+
+        return 1 - $front * self::betaContinuedFraction(1 - $x, $b, $a) / $b;
+    }
+
+    private static function betaContinuedFraction(float $x, float $a, float $b): float
+    {
+        $tiny = 1e-300;
+        $qab = $a + $b;
+        $qap = $a + 1;
+        $qam = $a - 1;
+        $c = 1.0;
+        $d = 1 - $qab * $x / $qap;
+        $d = abs($d) < $tiny ? $tiny : $d;
+        $d = 1 / $d;
+        $h = $d;
+        for ($m = 1; $m <= 300; $m++) {
+            $m2 = 2 * $m;
+            $aa = $m * ($b - $m) * $x / (($qam + $m2) * ($a + $m2));
+            $d = 1 + $aa * $d;
+            $d = abs($d) < $tiny ? $tiny : $d;
+            $c = 1 + $aa / $c;
+            $c = abs($c) < $tiny ? $tiny : $c;
+            $d = 1 / $d;
+            $h *= $d * $c;
+            $aa = -($a + $m) * ($qab + $m) * $x / (($a + $m2) * ($qap + $m2));
+            $d = 1 + $aa * $d;
+            $d = abs($d) < $tiny ? $tiny : $d;
+            $c = 1 + $aa / $c;
+            $c = abs($c) < $tiny ? $tiny : $c;
+            $d = 1 / $d;
+            $delta = $d * $c;
+            $h *= $delta;
+            if (abs($delta - 1) < 1e-12) {
+                break;
+            }
+        }
+
+        return $h;
+    }
+
+    /**
+     * Two-sided p-value of a t statistic with (possibly fractional) degrees
+     * of freedom
+     */
+    public static function studentTPValue(float $t, float $df): float
+    {
+        if (!is_finite($t)) {
+            return 0.0;
+        }
+        if ($df <= 0) {
+            return 1.0;
+        }
+
+        return min(1.0, max(0.0, self::incompleteBeta($df / ($df + $t * $t), $df / 2, 0.5)));
+    }
+
+    /**
+     * Percentile of a list of numbers, interpolating between the two nearest
+     * (the usual "type 7" definition: 0 = smallest, 1 = largest)
+     *
+     * @param float[]|int[] $values
+     */
+    public static function percentile(array $values, float $p): ?float
+    {
+        $n = count($values);
+        if ($n === 0) {
+            return null;
+        }
+        sort($values, SORT_NUMERIC);
+        $position = max(0.0, min(1.0, $p)) * ($n - 1);
+        $lower = (int) floor($position);
+        $upper = min($n - 1, $lower + 1);
+
+        return (float) $values[$lower] + ($position - $lower) * ((float) $values[$upper] - (float) $values[$lower]);
+    }
+
+    /**
+     * Mean and variance (sample, n − 1) of a group from its sums. Visitors
+     * who bought nothing count as zeros: they're in n but add nothing to the
+     * sums.
+     *
+     * @param array{n: int, sum: float, sumSq: float} $group
+     * @return array{n: int, mean: float, variance: float}
+     */
+    public static function moments(array $group): array
+    {
+        $n = (int) $group['n'];
+        if ($n <= 0) {
+            return ['n' => 0, 'mean' => 0.0, 'variance' => 0.0];
+        }
+        $mean = $group['sum'] / $n;
+        $variance = $n > 1 ? max(0.0, ($group['sumSq'] - $n * $mean * $mean) / ($n - 1)) : 0.0;
+
+        return ['n' => $n, 'mean' => $mean, 'variance' => $variance];
+    }
+
+    /**
+     * Welch's t-test for a difference between two averages (B − A), each
+     * group given by its sums. Doesn't assume equal variances.
+     *
+     * @param array{n: int, sum: float, sumSq: float} $a
+     * @param array{n: int, sum: float, sumSq: float} $b
+     * @return array{meanA: float, meanB: float, difference: float, standardError: float, t: float,
+     *     df: float, pValue: float}|null Null when either group has under 2 visitors or neither varies
+     */
+    public static function welchTest(array $a, array $b): ?array
+    {
+        $ma = self::moments($a);
+        $mb = self::moments($b);
+        if ($ma['n'] < 2 || $mb['n'] < 2) {
+            return null;
+        }
+        $va = $ma['variance'] / $ma['n'];
+        $vb = $mb['variance'] / $mb['n'];
+        $se = sqrt($va + $vb);
+        if ($se <= 0) {
+            return null;
+        }
+
+        $difference = $mb['mean'] - $ma['mean'];
+        $t = $difference / $se;
+        // Welch–Satterthwaite
+        $df = ($va + $vb) ** 2 / (
+            ($va > 0 ? $va * $va / ($ma['n'] - 1) : 0) + ($vb > 0 ? $vb * $vb / ($mb['n'] - 1) : 0)
+        );
+
+        return [
+            'meanA' => $ma['mean'],
+            'meanB' => $mb['mean'],
+            'difference' => $difference,
+            'standardError' => $se,
+            't' => $t,
+            'df' => $df,
+            'pValue' => self::studentTPValue($t, $df),
+        ];
+    }
+
+    /**
+     * Range for a relative change between two independent averages, B / A − 1,
+     * by the delta method: Var(B/A) ≈ (B/A)² (seA²/A² + seB²/B²). The center
+     * is the observed change.
+     *
+     * @return array{lift: float, lower: float, upper: float}|null As proportions (0.12 = 12%);
+     *     null without a positive A
+     */
+    public static function liftInterval(
+        float $meanA,
+        float $standardErrorA,
+        float $meanB,
+        float $standardErrorB,
+        float $confidence = 0.95,
+    ): ?array {
+        if ($meanA <= 0) {
+            return null;
+        }
+        $ratio = $meanB / $meanA;
+        $relativeVariance = ($standardErrorA / $meanA) ** 2 + ($meanB != 0 ? ($standardErrorB / $meanB) ** 2 : 0);
+        // With no B average, the ratio's spread comes from B's standard error alone
+        $se = $meanB != 0 ? abs($ratio) * sqrt($relativeVariance) : $standardErrorB / $meanA;
+        $z = self::normalQuantile(1 - (1 - $confidence) / 2);
+
+        // An average per visitor can't fall more than 100%
+        return ['lift' => $ratio - 1, 'lower' => max(-1.0, $ratio - 1 - $z * $se), 'upper' => $ratio - 1 + $z * $se];
+    }
+
+    /**
+     * Visitors needed in each group to detect a relative change in an
+     * average per visitor, two-sided: (z(1 − α/2) + z(power))² × 2σ² / (MDE × mean)²
+     */
+    public static function sampleSizeForMean(
+        float $mean,
+        float $variance,
+        float $relativeEffect,
+        float $confidence,
+        float $power = 0.80,
+    ): ?int {
+        if ($mean <= 0 || $variance <= 0 || $relativeEffect <= 0) {
+            return null;
+        }
+        $z = self::normalQuantile(1 - (1 - $confidence) / 2) + self::normalQuantile($power);
+
+        return (int) ceil($z * $z * 2 * $variance / ($relativeEffect * $mean) ** 2);
+    }
+
+    /**
+     * A ratio of two averages over the same buyers (average order = revenue
+     * ÷ orders) and its variance, by the delta method:
+     * Var(R/O) ≈ (σR² − 2 r σRO + r² σO²) / (n μO²)
+     *
+     * @param array{n: int, sumR: float, sumRR: float, sumO: float, sumOO: float, sumRO: float} $buyers
+     * @return array{ratio: float, variance: float}|null Null with fewer than 2 buyers
+     */
+    public static function ratioOfMeans(array $buyers): ?array
+    {
+        $n = (int) $buyers['n'];
+        if ($n < 2 || $buyers['sumO'] <= 0) {
+            return null;
+        }
+        $meanR = $buyers['sumR'] / $n;
+        $meanO = $buyers['sumO'] / $n;
+        $ratio = $meanR / $meanO;
+        $varR = ($buyers['sumRR'] - $n * $meanR * $meanR) / ($n - 1);
+        $varO = ($buyers['sumOO'] - $n * $meanO * $meanO) / ($n - 1);
+        $covRO = ($buyers['sumRO'] - $n * $meanR * $meanO) / ($n - 1);
+        $variance = max(0.0, ($varR - 2 * $ratio * $covRO + $ratio * $ratio * $varO) / ($n * $meanO * $meanO));
+
+        return ['ratio' => $ratio, 'variance' => $variance];
+    }
+
+    /**
+     * Range for a difference with a known standard error (normal)
+     *
+     * @return array{difference: float, lower: float, upper: float}
+     */
+    public static function differenceInterval(float $difference, float $standardError, float $confidence = 0.95): array
+    {
+        $z = self::normalQuantile(1 - (1 - $confidence) / 2);
+
+        return [
+            'difference' => $difference,
+            'lower' => $difference - $z * $standardError,
+            'upper' => $difference + $z * $standardError,
+        ];
+    }
 }

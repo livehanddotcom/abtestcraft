@@ -22,9 +22,6 @@ use yii\db\ActiveQueryInterface;
  * @property string $status
  * @property int $controlEntryId
  * @property string $variantType
- * @property int|null $variantEntryId
- * @property int|null $variantDraftId
- * @property int $trafficSplit
  * @property string $goalType
  * @property string|null $goalValue
  * @property string|null $primaryGoalType
@@ -64,11 +61,6 @@ class TestRecord extends ActiveRecord
     public function getControlEntry(): ActiveQueryInterface
     {
         return $this->hasOne(Element::class, ['id' => 'controlEntryId']);
-    }
-
-    public function getVariantEntry(): ActiveQueryInterface
-    {
-        return $this->hasOne(Element::class, ['id' => 'variantEntryId']);
     }
 
     public function getVisitors(): ActiveQueryInterface

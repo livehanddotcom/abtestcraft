@@ -17,6 +17,7 @@ use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\TestsService;
 use livehand\abtestcraft\ABTestCraft;
 use DateTime;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * Integration tests for TestsService
@@ -143,8 +144,6 @@ class TestsServiceIntegrationTest extends Unit
         $record->handle = $handle;
         $record->status = $attributes['status'] ?? Test::STATUS_DRAFT;
         $record->controlEntryId = $attributes['controlEntryId'] ?? $controlEntryId;
-        $record->variantEntryId = $attributes['variantEntryId'] ?? $variantEntryId;
-        $record->trafficSplit = $attributes['trafficSplit'] ?? 50;
         $record->goalType = $attributes['goalType'] ?? Goal::TYPE_PAGE;
         $record->hypothesis = $attributes['hypothesis'] ?? null;
         $record->variantDescription = $attributes['variantDescription'] ?? null;
@@ -154,6 +153,7 @@ class TestsServiceIntegrationTest extends Unit
         $record->winnerVariant = $attributes['winnerVariant'] ?? null;
         $record->dateDeleted = $attributes['dateDeleted'] ?? null;
         $record->save(false);
+        TestVariants::add($record->id, $attributes['variantEntryId'] ?? $variantEntryId, null, $attributes['trafficSplit'] ?? 50);
 
         $this->createdTestIds[] = $record->id;
 
@@ -794,7 +794,7 @@ class TestsServiceIntegrationTest extends Unit
         $test->name = 'Handle Uniqueness Test';
         $test->handle = $handle;
         $test->controlEntryId = $controlEntryId;
-        $test->variantEntryId = $variantEntryId;
+        $test->getFirstVariant()->entryId = $variantEntryId;
 
         return $test;
     }
@@ -907,7 +907,7 @@ class TestsServiceIntegrationTest extends Unit
 
         $test = new Test();
         $test->siteId = $entry->siteId;
-        $test->variantEntryId = $entry->id;
+        $test->getFirstVariant()->entryId = $entry->id;
         $test->controlEntryId = $entry->id;
 
         try {

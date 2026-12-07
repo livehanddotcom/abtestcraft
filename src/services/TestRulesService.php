@@ -39,13 +39,62 @@ class TestRulesService extends Component
     public function maybeTick(): void
     {
         try {
-            if (!Craft::$app->getCache()->add(self::TICK_CACHE_KEY, time(), self::TICK_INTERVAL)) {
+            // Not the cache's add(): Craft's database cache (used on Craft Cloud
+            // without Valkey) keeps expired rows until its occasional clean-up,
+            // and add() fails while one is there, so the check would almost
+            // never run again. get() does respect the expiry; the mutex keeps
+            // two requests from running the check at once.
+            if ($this->ranRecently()) {
                 return;
             }
-            $this->tick();
+            $mutex = Craft::$app->getMutex();
+            if (!$mutex->acquire(self::TICK_CACHE_KEY)) {
+                return; // Another request is running it
+            }
+            try {
+                if ($this->ranRecently()) {
+                    return; // It ran while this request waited
+                }
+                Craft::$app->getCache()->set(self::TICK_CACHE_KEY, time(), self::TICK_INTERVAL);
+                $this->tick();
+            } finally {
+                $mutex->release(self::TICK_CACHE_KEY);
+            }
         } catch (\Throwable $e) {
             Craft::error('ABTestCraft scheduled check failed: ' . $e->getMessage(), __METHOD__);
         }
+    }
+
+    /**
+     * Run the checks now, from the cron command: waits briefly for a check
+     * already running during a request, so the two don't run at once
+     *
+     * @return string[]|null What happened, or null if another check kept running
+     */
+    public function tickNow(int $waitSeconds = 30): ?array
+    {
+        $mutex = Craft::$app->getMutex();
+        if (!$mutex->acquire(self::TICK_CACHE_KEY, $waitSeconds)) {
+            return null;
+        }
+        try {
+            Craft::$app->getCache()->set(self::TICK_CACHE_KEY, time(), self::TICK_INTERVAL);
+            return $this->tick();
+        } finally {
+            $mutex->release(self::TICK_CACHE_KEY);
+        }
+    }
+
+    /**
+     * Whether the check ran in the last minute (by the time stored when it ran)
+     *
+     * @phpstan-impure Other requests change the cache
+     */
+    private function ranRecently(): bool
+    {
+        $lastRun = Craft::$app->getCache()->get(self::TICK_CACHE_KEY);
+
+        return is_int($lastRun) && $lastRun > time() - self::TICK_INTERVAL;
     }
 
     /**

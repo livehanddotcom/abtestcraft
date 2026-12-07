@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\models;
 
 use craft\base\Model;
+use craft\helpers\App;
 
 /**
  * Split Test plugin settings
@@ -29,8 +30,18 @@ class Settings extends Model
     /** @var bool Send email when test reaches significance */
     public bool $sendSignificanceEmail = true;
 
-    /** @var string Comma-separated email addresses for notifications */
+    /**
+     * @var string Comma-separated email addresses for notifications, set by a developer (or an environment
+     * variable). Everyone on the Emails page's list gets the emails too.
+     */
     public string $notificationEmails = '';
+
+    /**
+     * @var bool|null Whether this is the live site, for the email list (config/abtestcraft.php). Null: worked
+     * out from dev mode and CRAFT_ENVIRONMENT. The list is only used on development and staging sites when
+     * switched on there.
+     */
+    public ?bool $productionSite = null;
 
     /** @var float Significance threshold (0.95 = 95% confidence) */
     public float $significanceThreshold = 0.95;
@@ -59,7 +70,11 @@ class Settings extends Model
      */
     public int $minimumTestDays = 7;
 
-    /** @var bool Send a weekly summary of running tests (off until switched on) */
+    /**
+     * @var bool Send a weekly summary of running tests (off until switched on). Used until the switch on the
+     * Emails page is saved, which can be changed on a live site. Set in config/abtestcraft.php, it wins over
+     * the switch (per environment, on a copy of the live database).
+     */
     public bool $sendWeeklySummary = false;
 
     /**
@@ -109,10 +124,41 @@ class Settings extends Model
      */
     public string $conversionCountingMode = 'per_goal_type';
 
+    /**
+     * @var string What a Commerce order's revenue counts: products after
+     * discounts, without tax and shipping ('net'), or the order total ('total')
+     */
+    public string $revenueCounts = self::REVENUE_NET;
+
+    public const REVENUE_NET = 'net';
+    public const REVENUE_TOTAL = 'total';
+
+    /**
+     * @var string[] UIDs of Commerce order statuses whose orders don't count
+     * (for example Cancelled, or Awaiting payment), across all stores
+     */
+    public array $excludedOrderStatuses = [];
+
     // Conversion counting mode constants
     public const COUNTING_FIRST_ONLY = 'first_only';
     public const COUNTING_PER_GOAL_TYPE = 'per_goal_type';
     public const COUNTING_UNLIMITED = 'unlimited';
+
+    /**
+     * The settings form posts an empty string when no order status is
+     * ticked, which the array property can't take
+     */
+    public function setAttributes($values, $safeOnly = true): void
+    {
+        if (is_array($values) && array_key_exists('excludedOrderStatuses', $values)) {
+            $statuses = $values['excludedOrderStatuses'];
+            $values['excludedOrderStatuses'] = is_array($statuses)
+                ? array_values(array_filter($statuses, fn($uid) => is_string($uid) && $uid !== ''))
+                : [];
+        }
+
+        parent::setAttributes($values, $safeOnly);
+    }
 
     public function defineRules(): array
     {
@@ -137,6 +183,7 @@ class Settings extends Model
                 ],
                 'boolean',
             ],
+            [['productionSite'], 'boolean', 'skipOnEmpty' => true],
             [['consentModeSignal'], 'in', 'range' => self::CONSENT_SIGNALS],
             [['consentCookie'], 'in', 'range' => self::CONSENT_COOKIES],
             [['consentCookieName', 'consentCookieValue'], 'string', 'max' => 255],
@@ -159,6 +206,8 @@ class Settings extends Model
             ],
             [['notificationEmails'], 'string'],
             [['notificationEmails'], 'validateEmailList'],
+            [['revenueCounts'], 'in', 'range' => [self::REVENUE_NET, self::REVENUE_TOTAL]],
+            [['excludedOrderStatuses'], 'each', 'rule' => ['match', 'pattern' => '/^[0-9a-f\-]{36}$/i']],
             [
                 ['conversionCountingMode'],
                 'in',
@@ -168,48 +217,67 @@ class Settings extends Model
     }
 
     /**
-     * Validates that notificationEmails contains valid email addresses
+     * Validates that notificationEmails contains valid email addresses.
+     * The setting can also be an environment variable (`$ABTESTCRAFT_EMAILS`) or an alias; its value is
+     * checked when it is set, and an unset variable is allowed (no emails are sent where it isn't set).
      *
      * @param string $attribute The attribute being validated
      */
     public function validateEmailList(string $attribute): void
     {
-        $value = $this->$attribute;
-
-        // Empty is valid
-        if (empty($value)) {
+        $raw = trim((string) $this->$attribute);
+        if ($raw === '') {
             return;
         }
 
-        // Split by comma and validate each email
-        $emails = array_map('trim', explode(',', $value));
-
-        foreach ($emails as $email) {
-            if (empty($email)) {
-                continue;
-            }
-
+        foreach ($this->splitEmails($this->resolvedNotificationEmails()) as $email) {
             if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                $this->addError($attribute, "Invalid email address: {$email}");
+                $this->addError($attribute, $this->usesEnvironmentVariable()
+                    // The value isn't repeated: the variable could hold something secret
+                    ? "The environment variable {$raw} contains something that isn't an email address."
+                    : "Invalid email address: {$email}");
                 return;
             }
         }
     }
 
     /**
-     * Get notification emails as an array
+     * Get notification emails as an array (an environment variable or alias is resolved first)
      *
      * @return array<string>
      */
     public function getNotificationEmailsArray(): array
     {
-        if (empty($this->notificationEmails)) {
-            return [];
-        }
+        return array_values(array_filter(
+            $this->splitEmails($this->resolvedNotificationEmails()),
+            fn($email) => (bool) filter_var($email, FILTER_VALIDATE_EMAIL)
+        ));
+    }
 
-        return array_filter(
-            array_map('trim', explode(',', $this->notificationEmails)),
-            fn($email) => !empty($email) && filter_var($email, FILTER_VALIDATE_EMAIL)
-        );
+    /**
+     * Whether the Notification Emails setting refers to an environment variable or alias
+     */
+    public function usesEnvironmentVariable(): bool
+    {
+        return (bool) preg_match('/^\s*[$@]/', $this->notificationEmails)
+            || str_contains($this->notificationEmails, '${');
+    }
+
+    /**
+     * The Notification Emails setting with any environment variable or alias resolved
+     */
+    private function resolvedNotificationEmails(): string
+    {
+        $value = App::parseEnv(trim($this->notificationEmails));
+
+        return is_string($value) ? $value : '';
+    }
+
+    /**
+     * @return array<string> The non-empty, trimmed parts of a comma-separated list
+     */
+    private function splitEmails(string $value): array
+    {
+        return array_values(array_filter(array_map('trim', explode(',', $value)), fn($email) => $email !== ''));
     }
 }

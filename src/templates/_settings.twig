@@ -218,6 +218,71 @@
 
 <hr>
 
+{# Craft Commerce (1.9.0): only with Commerce installed #}
+{% if craft.abtestcraft.isCommerceInstalled() %}
+    {% set commerceStores = craft.abtestcraft.getCommerceStores() %}
+    <h2>{{ "Craft Commerce"|t('abtestcraft') }}</h2>
+    <p class="light" style="margin-bottom: 16px;">{{ "For the Purchases goal. A test counts orders from the store of its site, in that store's currency."|t('abtestcraft') }}</p>
+
+    {% if commerceStores|length %}
+        <ul class="abtc-stores">
+            {% for store in commerceStores %}
+                <li><strong>{{ store.name }}</strong> ({{ store.currency }}):
+                    {{ store.sites|length ? store.sites|join(', ') : "no sites"|t('abtestcraft') }}</li>
+            {% endfor %}
+        </ul>
+    {% endif %}
+
+    {{ forms.radioGroupField({
+        label: "Revenue counts"|t('abtestcraft'),
+        instructions: "What an order is worth in test results. Products after discounts leaves out what the store passes on (tax) or charges at cost (shipping), so a variant isn't credited for them. Changing this updates every test's results, past orders included."|t('abtestcraft'),
+        id: 'revenueCounts',
+        name: 'revenueCounts',
+        options: [
+            { label: "Products after discounts, without tax or shipping (recommended)"|t('abtestcraft'), value: 'net' },
+            { label: "The order total, with tax and shipping"|t('abtestcraft'), value: 'total' },
+        ],
+        value: settings.revenueCounts,
+        errors: settings.getErrors('revenueCounts'),
+    }) }}
+
+    <div class="field" id="excludedOrderStatuses-field">
+        <div class="heading"><label id="excludedOrderStatuses-label">{{ "Don't count orders with these statuses"|t('abtestcraft') }}</label></div>
+        <div class="instructions"><p>{{ "For example Cancelled, or Awaiting payment. An order that moves into one of these while its test runs stops counting, and counts again if it moves out. Applies to orders placed or changing status from now on."|t('abtestcraft') }}</p></div>
+        <div class="input" role="group" aria-labelledby="excludedOrderStatuses-label">
+            {{ hiddenInput('excludedOrderStatuses', '') }}
+            {% for store in commerceStores %}
+                <fieldset class="abtc-store-statuses">
+                    {% if commerceStores|length > 1 %}<legend>{{ store.name }}</legend>{% endif %}
+                    {% for status in store.statuses %}
+                        <div>
+                            {{ forms.checkbox({
+                                name: 'excludedOrderStatuses[]',
+                                value: status.uid,
+                                label: status.name,
+                                checked: status.uid in settings.excludedOrderStatuses,
+                            }) }}
+                        </div>
+                    {% else %}
+                        <p class="light">{{ "This store has no order statuses."|t('abtestcraft') }}</p>
+                    {% endfor %}
+                </fieldset>
+            {% endfor %}
+        </div>
+        {% if settings.getErrors('excludedOrderStatuses') %}
+            <ul class="errors">{% for error in settings.getErrors('excludedOrderStatuses') %}<li>{{ error }}</li>{% endfor %}</ul>
+        {% endif %}
+    </div>
+
+    <style>
+        .abtc-stores { margin: 0 0 20px; padding-left: 18px; list-style: disc; color: var(--light-text-color, #606d7b); }
+        .abtc-store-statuses { margin: 0 0 12px; padding: 0; border: 0; }
+        .abtc-store-statuses legend { font-weight: 600; margin-bottom: 4px; }
+    </style>
+
+    <hr>
+{% endif %}
+
 <h2>Notifications</h2>
 
 {{ forms.lightswitchField({
@@ -228,19 +293,14 @@
     on: settings.sendSignificanceEmail,
 }) }}
 
-{{ forms.lightswitchField({
-    label: "Send Weekly Summary"|t('abtestcraft'),
-    instructions: "Every Monday morning, an email with how each running test is doing. Off until you switch it on."|t('abtestcraft'),
-    id: 'sendWeeklySummary',
-    name: 'sendWeeklySummary',
-    on: settings.sendWeeklySummary,
-}) }}
+<p class="light">{{ "Add more people, and switch the weekly summary on or off, on the [Emails page]({url}). It can be changed on a live site."|t('abtestcraft', { url: url('abtestcraft/emails') })|md(inlineOnly=true) }}</p>
 
-{{ forms.textField({
+{{ forms.autosuggestField({
     label: "Notification Emails"|t('abtestcraft'),
-    instructions: "Comma-separated list of email addresses to notify. All ABTestCraft emails go here, including safety guardrail and schedule emails, which are always sent when an address is set."|t('abtestcraft'),
+    instructions: "Comma-separated addresses that always get ABTestCraft emails, on every environment, besides the Emails page’s list. Kept in project config, so set by a developer. You can use an environment variable, such as `$ABTESTCRAFT_EMAILS`, to send to different people on each environment."|t('abtestcraft'),
     id: 'notificationEmails',
     name: 'notificationEmails',
+    suggestEnvVars: true,
     value: settings.notificationEmails,
     errors: settings.getErrors('notificationEmails'),
 }) }}

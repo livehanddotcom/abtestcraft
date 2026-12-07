@@ -60,8 +60,8 @@ class VariantDraftsIntegrationTest extends Unit
         $page = $this->makePage();
         $test = $this->createTest($page);
 
-        $this->assertNotNull($test->variantDraftId);
-        $this->assertNull($test->variantEntryId);
+        $this->assertNotNull($test->getFirstVariant()->draftId);
+        $this->assertNull($test->getFirstVariant()->entryId);
         $draft = $test->getVariantEntry();
         $this->assertNotNull($draft);
         $this->assertTrue($draft->getIsDraft());
@@ -74,7 +74,7 @@ class VariantDraftsIntegrationTest extends Unit
         // Stored and read back
         $reloaded = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
         $this->assertSame(Test::VARIANT_TYPE_DRAFT, $reloaded->variantType);
-        $this->assertSame($test->variantDraftId, $reloaded->variantDraftId);
+        $this->assertSame($test->getFirstVariant()->draftId, $reloaded->getFirstVariant()->draftId);
         $this->assertTrue($reloaded->locksVariantDraft());
     }
 
@@ -148,11 +148,11 @@ class VariantDraftsIntegrationTest extends Unit
 
         $published = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
         $this->assertSame('The winning headline', $published->title, 'The page has the variant');
-        $this->assertNull($test->variantDraftId);
+        $this->assertNull($test->getFirstVariant()->draftId);
 
         $reloaded = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
         $this->assertNotNull($reloaded, 'The test and its results stay');
-        $this->assertNull($reloaded->variantDraftId);
+        $this->assertNull($reloaded->getFirstVariant()->draftId);
         $this->assertNull($reloaded->getVariantEntry());
         $this->assertSame(Activity::TYPE_VARIANT_PUBLISHED, ABTestCraft::getInstance()->activity->getForTest((int) $test->id)[0]->type);
 
@@ -175,7 +175,7 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertTrue($drafts->delete($test));
         $reloaded = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
         $this->assertNotNull($reloaded);
-        $this->assertNull($reloaded->variantDraftId);
+        $this->assertNull($reloaded->getFirstVariant()->draftId);
         $this->assertSame(Activity::TYPE_VARIANT_DELETED, ABTestCraft::getInstance()->activity->getForTest((int) $test->id)[0]->type);
     }
 
@@ -247,7 +247,7 @@ class VariantDraftsIntegrationTest extends Unit
         ));
         $this->assertCount(1, $edits);
         $this->assertSame('Variant draft edited', $edits[0]->getSummary());
-        $this->assertSame((int) $test->variantDraftId, $edits[0]->data['draftId'] ?? null);
+        $this->assertSame((int) $test->getFirstVariant()->draftId, $edits[0]->data['draftId'] ?? null);
 
         // Merging the page into the draft isn't an edit
         $page = Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one();
@@ -263,7 +263,7 @@ class VariantDraftsIntegrationTest extends Unit
     public function testDeletingTheTestLeavesTheDraft(): void
     {
         $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
-        $draftId = (int) $test->variantDraftId;
+        $draftId = (int) $test->getFirstVariant()->draftId;
 
         $this->assertTrue(ABTestCraft::getInstance()->tests->hardDeleteTest($test));
         $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
@@ -281,30 +281,30 @@ class VariantDraftsIntegrationTest extends Unit
         // Another page's draft
         $otherDraft = Craft::$app->getDrafts()->createDraft($other, $this->admin->id, 'Other');
         $second = $this->newTest($page);
-        $second->variantDraftId = (int) $otherDraft->draftId;
-        $this->assertFalse($second->validate(['variantDraftId']));
+        $second->getFirstVariant()->draftId = (int) $otherDraft->draftId;
+        $this->assertFalse($second->validate(['variantDraftIds']));
 
         // A draft another test already uses
-        $second->variantDraftId = $test->variantDraftId;
-        $this->assertFalse($second->validate(['variantDraftId']));
+        $second->getFirstVariant()->draftId = $test->getFirstVariant()->draftId;
+        $this->assertFalse($second->validate(['variantDraftIds']));
 
         // The page's own unused draft, which the form offers
         $mine = Craft::$app->getDrafts()->createDraft($page, $this->admin->id, 'Mine');
         $offered = array_column(ABTestCraft::getInstance()->variantDrafts->getDraftOptions((int) $page->id, (int) $page->siteId), 'draftId');
         $this->assertContains((int) $mine->draftId, $offered);
-        $this->assertNotContains((int) $test->variantDraftId, $offered, 'Not another test\'s draft');
-        $second->variantDraftId = (int) $mine->draftId;
-        $this->assertTrue($second->validate(['variantDraftId']));
+        $this->assertNotContains((int) $test->getFirstVariant()->draftId, $offered, 'Not another test\'s draft');
+        $second->getFirstVariant()->draftId = (int) $mine->draftId;
+        $this->assertTrue($second->validate(['variantDraftIds']));
     }
 
     public function testSwitchingToAnotherEntryReleasesTheDraft(): void
     {
         $test = $this->createTest($this->makePage());
-        $draftId = (int) $test->variantDraftId;
+        $draftId = (int) $test->getFirstVariant()->draftId;
 
         $test->variantType = Test::VARIANT_TYPE_ENTRY;
-        $test->variantDraftId = null;
-        $test->variantEntryId = (int) $this->makePage()->id;
+        $test->getFirstVariant()->draftId = null;
+        $test->getFirstVariant()->entryId = (int) $this->makePage()->id;
         $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
 
         $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
@@ -316,25 +316,25 @@ class VariantDraftsIntegrationTest extends Unit
     {
         $test = $this->createTest($this->makePage());
         $test->variantType = Test::VARIANT_TYPE_ENTRY;
-        $test->variantDraftId = null;
-        $test->variantEntryId = (int) $this->makePage()->id;
+        $test->getFirstVariant()->draftId = null;
+        $test->getFirstVariant()->entryId = (int) $this->makePage()->id;
         $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
         Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_test_descendants}}', [
             'testId' => $test->id,
             'siteId' => $test->siteId,
             'controlEntryId' => $test->controlEntryId,
-            'descendantEntryId' => $test->variantEntryId,
-            'variantAncestorId' => $test->variantEntryId,
+            'descendantEntryId' => $test->getFirstVariant()->entryId,
+            'variantAncestorId' => $test->getFirstVariant()->entryId,
             'dateCreated' => \craft\helpers\Db::prepareDateForDb(new \DateTime()),
             'dateUpdated' => \craft\helpers\Db::prepareDateForDb(new \DateTime()),
             'uid' => StringHelper::UUID(),
         ])->execute();
 
         $test->variantType = Test::VARIANT_TYPE_DRAFT;
-        $test->variantEntryId = null;
+        $test->getFirstVariant()->entryId = null;
         $test->createVariantDraft = true;
         $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
-        $this->assertNotNull($test->variantDraftId, 'A new variant draft');
+        $this->assertNotNull($test->getFirstVariant()->draftId, 'A new variant draft');
         $left = (new \craft\db\Query())->from('{{%abtestcraft_test_descendants}}')->where(['testId' => $test->id])->count();
         $this->assertSame(0, (int) $left);
     }
@@ -348,8 +348,8 @@ class VariantDraftsIntegrationTest extends Unit
         $others = (new \craft\db\Query())
             ->select(['d.id', 'd.name', 'd.notes'])
             ->from(['d' => '{{%drafts}}'])
-            ->innerJoin(['t' => '{{%abtestcraft_tests}}'], '[[t.variantDraftId]] = [[d.id]]')
-            ->where(['not', ['t.id' => $test->id]])
+            ->innerJoin(['v' => '{{%abtestcraft_variants}}'], '[[v.draftId]] = [[d.id]]')
+            ->where(['not', ['v.testId' => $test->id]])
             ->all();
 
         try {
@@ -362,7 +362,7 @@ class VariantDraftsIntegrationTest extends Unit
             }
         }
 
-        $draft = Entry::find()->draftId($test->variantDraftId)->siteId($test->siteId)->status(null)->one();
+        $draft = Entry::find()->draftId($test->getFirstVariant()->draftId)->siteId($test->siteId)->status(null)->one();
         $this->assertSame('Variant from A/B test “' . $test->name . '” (ended)', $this->behavior($draft)->draftName);
         $this->assertNull($this->behavior($draft)->draftNotes);
     }
@@ -597,7 +597,7 @@ class VariantDraftsIntegrationTest extends Unit
 
             // Someone else's draft can't be taken as the variant without permission to edit it
             $theirs = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id, 'Admin draft');
-            $new->variantDraftId = (int) $theirs->draftId;
+            $new->getFirstVariant()->draftId = (int) $theirs->draftId;
             $this->assertNotNull($drafts->draftChoiceProblem($new, null, $user));
 
             // With the section's permissions, as in the entry editor
@@ -618,16 +618,16 @@ class VariantDraftsIntegrationTest extends Unit
                 }
             })->call($permissions);
             $user = User::find()->id($user->id)->status(null)->one();
-            $new->variantDraftId = null;
+            $new->getFirstVariant()->draftId = null;
             $this->assertNull($drafts->draftChoiceProblem($new, null, $user));
-            $new->variantDraftId = (int) $theirs->draftId;
+            $new->getFirstVariant()->draftId = (int) $theirs->draftId;
             $this->assertNull($drafts->draftChoiceProblem($new, null, $user));
             $this->assertNull($drafts->publishProblem($test, $user));
 
             // Saving an ended test whose draft is gone creates nothing, so needs no draft permission
             $permissions->saveUserPermissions($user->id, ['abtestcraft:managetests']);
             $ended = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
-            $ended->variantDraftId = null;
+            $ended->getFirstVariant()->draftId = null;
             $ended->createVariantDraft = false;
             $this->assertNull($drafts->draftChoiceProblem($ended, null, $user));
         } finally {
@@ -649,7 +649,7 @@ class VariantDraftsIntegrationTest extends Unit
         $test = $tests->getTestById((int) $test->id);
         $test->learnings = 'Shorter headlines win.';
         $this->assertTrue($tests->saveTest($test));
-        $this->assertNull($test->variantDraftId);
+        $this->assertNull($test->getFirstVariant()->draftId);
         $this->assertSame($draftsBefore, Entry::find()->draftOf($page->id)->siteId($page->siteId)->status(null)->count(), 'No new draft');
 
         // Nothing to show to everyone
@@ -659,7 +659,8 @@ class VariantDraftsIntegrationTest extends Unit
         $paused = $this->createTest($this->makePage(), Test::STATUS_PAUSED);
         \livehand\abtestcraft\records\GoalRecord::deleteAll(['testId' => $paused->id]);
         (new \livehand\abtestcraft\records\GoalRecord(['testId' => $paused->id, 'goalType' => 'phone', 'isEnabled' => true, 'config' => [], 'sortOrder' => 0]))->save(false);
-        Db::update(TestRecord::tableName(), ['variantDraftId' => null], ['id' => $paused->id]);
+        Db::update('{{%abtestcraft_variants}}', ['draftId' => null], ['testId' => $paused->id]);
+        ABTestCraft::getInstance()->variants->forget((int) $paused->id);
         $paused = $tests->getTestById((int) $paused->id);
         $this->assertStringContainsString('no variant draft', (string) $tests->startTest($paused));
     }
@@ -699,14 +700,14 @@ class VariantDraftsIntegrationTest extends Unit
         $page = $this->makePage();
         $first = $this->createTest($page, Test::STATUS_RUNNING);
         $this->assertTrue($tests->completeTest($first, Test::VARIANT_CONTROL));
-        $draftId = (int) $first->variantDraftId;
+        $draftId = (int) $first->getFirstVariant()->draftId;
 
         $offered = array_column(ABTestCraft::getInstance()->variantDrafts->getDraftOptions((int) $page->id, (int) $page->siteId), 'draftId');
         $this->assertContains($draftId, $offered, 'Offered again');
 
         $second = $this->newTest($page);
         $second->createVariantDraft = false;
-        $second->variantDraftId = $draftId;
+        $second->getFirstVariant()->draftId = $draftId;
         $second->status = Test::STATUS_RUNNING;
         $this->assertTrue($tests->saveTest($second), json_encode($second->getErrors()));
         $this->testIds[] = (int) $second->id;

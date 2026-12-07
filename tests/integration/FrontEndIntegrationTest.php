@@ -21,6 +21,7 @@ use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * What a site visitor gets: real HTTP requests to the front end of a running
@@ -486,8 +487,6 @@ class FrontEndIntegrationTest extends Unit
         $record->status = Test::STATUS_RUNNING;
         $record->controlEntryId = (int) $page->id;
         $record->variantType = Test::VARIANT_TYPE_ENTRY;
-        $record->variantEntryId = (int) $layoutB->id;
-        $record->trafficSplit = 0;
         $record->goalType = Goal::TYPE_PHONE;
         $record->startedAt = Db::prepareDateForDb(new DateTime('-1 day'));
         $record->save(false);
@@ -704,9 +703,6 @@ class FrontEndIntegrationTest extends Unit
         $record->status = $attributes['status'] ?? Test::STATUS_RUNNING;
         $record->controlEntryId = $this->pages['original-page']->id;
         $record->variantType = isset($attributes['variantDraftId']) ? Test::VARIANT_TYPE_DRAFT : Test::VARIANT_TYPE_ENTRY;
-        $record->variantEntryId = isset($attributes['variantDraftId']) ? null : $this->pages['variant-page']->id;
-        $record->variantDraftId = $attributes['variantDraftId'] ?? null;
-        $record->trafficSplit = $attributes['trafficSplit'] ?? 50;
         $record->goalType = Goal::TYPE_PHONE;
         $record->whenWinnerFound = Test::WINNER_NOTIFY;
         $record->winnerVariant = $attributes['winnerVariant'] ?? null;
@@ -718,6 +714,12 @@ class FrontEndIntegrationTest extends Unit
         $record->endedAt = isset($attributes['endedAt']) ? Db::prepareDateForDb(new DateTime($attributes['endedAt'])) : null;
         $record->save(false);
         $this->testIds[] = (int) $record->id;
+        TestVariants::add(
+            $record->id,
+            isset($attributes['variantDraftId']) ? null : $this->pages['variant-page']->id,
+            $attributes['variantDraftId'] ?? null,
+            $attributes['trafficSplit'] ?? 50,
+        );
 
         $goals = [
             Goal::TYPE_PHONE => [],

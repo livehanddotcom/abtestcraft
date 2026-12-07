@@ -7,6 +7,17 @@
         {%- case 'download' -%}File downloads
         {%- case 'page' -%}Page visits
         {%- case 'custom' -%}Custom event
+        {%- case 'purchase' -%}Purchases
+        {%- case 'addToCart' -%}Added to cart
         {%- default -%}{{ type|capitalize }}
     {%- endswitch -%}
+{% endmacro %}
+
+{# Money in the store's currency (formatted by Craft), or a plain number without one #}
+{% macro money(value, currency, whole = false) %}
+    {%- if currency -%}
+        {{- value|currency(currency, whole ? { (constant('NumberFormatter::MAX_FRACTION_DIGITS')): 0 } : {}) -}}
+    {%- else -%}
+        {{- value|number_format(whole ? 0 : 2) -}}
+    {%- endif -%}
 {% endmacro %}

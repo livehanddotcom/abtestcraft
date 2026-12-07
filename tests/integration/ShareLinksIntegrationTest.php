@@ -18,6 +18,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\services\ShareLinksService;
+use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
  * Preview and results links for people without control panel access
@@ -204,11 +205,10 @@ class ShareLinksIntegrationTest extends Unit
         $record->handle = 'shareLinks' . StringHelper::randomString(8);
         $record->status = Test::STATUS_DRAFT;
         $record->controlEntryId = (int) $entries[0]->id;
-        $record->variantEntryId = (int) $entries[1]->id;
-        $record->trafficSplit = 50;
         $record->goalType = Goal::TYPE_FORM;
         $record->whenWinnerFound = Test::WINNER_NOTIFY;
         $record->save(false);
+        TestVariants::add($record->id, (int) $entries[1]->id);
         $this->testIds[] = (int) $record->id;
 
         $test = ABTestCraft::getInstance()->tests->getTestById((int) $record->id);

@@ -58,6 +58,7 @@ class DiagnosticsService extends Component
         $lines[] = '- Logs: ' . (App::parseBooleanEnv('$CRAFT_STREAM_LOG')
             ? 'with Craft\'s own, sent to stdout (the host keeps them)'
             : 'storage/logs/abtestcraft-*.log');
+        $lines[] = '- Cache: ' . $this->cacheName();
         $others = [];
         foreach (Craft::$app->getPlugins()->getAllPlugins() as $handle => $other) {
             if ($handle !== 'abtestcraft') {
@@ -69,14 +70,36 @@ class DiagnosticsService extends Component
 
         // Settings
         $lines[] = '## Settings';
-        foreach ($plugin->getSettings()->toArray() as $key => $value) {
+        $settings = $plugin->getSettings();
+        foreach ($settings->toArray() as $key => $value) {
             if (in_array($key, self::PRIVATE_SETTINGS, true)) {
-                $count = count(array_filter(array_map('trim', preg_split('/[\s,;]+/', (string) $value) ?: [])));
-                $lines[] = "- {$key}: {$count} address" . ($count === 1 ? '' : 'es');
+                // The addresses that get email (an environment variable is resolved), never the addresses
+                $count = count($settings->getNotificationEmailsArray());
+                $lines[] = "- {$key}: {$count} address" . ($count === 1 ? '' : 'es')
+                    . ($settings->usesEnvironmentVariable() ? ' (from an environment variable)' : '');
                 continue;
             }
             $lines[] = "- {$key}: " . $this->value($value);
         }
+        $lines[] = '';
+
+        // Who gets emails (the Emails page): counts, never addresses
+        $recipients = $plugin->recipients;
+        $entries = $recipients->getListEntries();
+        $people = count(array_filter($entries, fn($entry) => $entry['userId'] !== null));
+        $notSent = count(array_filter($entries, fn($entry) => !$entry['sends']));
+        $lines[] = '## Emails';
+        $lines[] = '- Email list: ' . (count($entries) - $people) . ' typed, ' . $people . ' "Email me"'
+            . ($notSent ? ", {$notSent} not emailed (account deleted or not active, or can't view results)" : '');
+        $lines[] = '- This site: ' . ($recipients->isProductionSite() ? 'live' : 'development or staging')
+            . ' (' . $recipients->siteKindReason() . '); the list is '
+            . ($recipients->usesListHere() ? 'emailed' : 'not emailed') . ' from here';
+        $lastRun = $plugin->notifications->weeklySummaryLastRun();
+        $lines[] = '- Weekly summary: ' . ($recipients->weeklySummaryOn() ? 'on' : 'off')
+            . '; last due ' . ($lastRun ?? 'never');
+        $count = count($recipients->getRecipients());
+        $lines[] = "- Emails go to: {$count} address" . ($count === 1 ? '' : 'es');
+        $lines[] = '- Sent with: ' . $this->mailTransportName();
         $lines[] = '';
 
         // All tests, by status
@@ -86,6 +109,11 @@ class DiagnosticsService extends Component
         $lines[] = '- ' . ($counts
             ? implode(', ', array_map(fn($row) => $row['count'] . ' ' . $row['status'], $counts))
             : 'none');
+        $lines[] = '';
+
+        // Craft Commerce (1.9.0): counts only, never customers or orders
+        $lines[] = '## Craft Commerce';
+        array_push($lines, ...$this->safe(fn() => $plugin->commerce->getDiagnosticLines(), ['- could not be read']));
         $lines[] = '';
 
         if ($test !== null) {
@@ -101,7 +129,10 @@ class DiagnosticsService extends Component
         }
         foreach ($problems as $problem) {
             // Visitors' IP addresses (in rate limit warnings, say) are visitor data: never included
-            $message = self::maskIpAddresses((string) $problem['message']);
+            // Email addresses (of people who get emails) never either
+            $message = self::maskVisitorIds(
+                self::maskEmailAddresses(self::maskIpAddresses((string) $problem['message']))
+            );
             $lines[] = "- {$problem['time']} {$problem['level']} [{$problem['category']}] {$message}";
         }
 
@@ -192,6 +223,20 @@ class DiagnosticsService extends Component
                     . " has no {$missing['goal']} conversions (about {$missing['expected']} expected)";
             }
             $lines[] = '- Guardrail: ' . ($stats['guardrail']['status'] ?? 'off');
+            $revenue = $stats['revenue'] ?? null;
+            if (is_array($revenue)) {
+                $lines[] = '- Revenue (' . ($revenue['currency'] ?? 'no currency') . ', ' . $revenue['revenueCounts']
+                    . ', judged on ' . ($stats['judgedOn'] ?? 'rate') . ', cap '
+                    . ($revenue['cap'] ?? 'none') . ', ' . $revenue['cappedBuyers'] . ' buyers capped):';
+                foreach ($stats['versions'] ?? [] as $version) {
+                    $row = $revenue['versions'][$version] ?? null;
+                    if ($row !== null) {
+                        $lines[] = '  - ' . ($stats['versionLabels'][$version] ?? $version) . ': '
+                            . $row['buyers'] . ' buyers, ' . $row['orders'] . ' orders, revenue ' . $row['revenue']
+                            . ', ' . round($row['revenuePerVisitor'], 4) . ' per visitor';
+                    }
+                }
+            }
         }
         $lines[] = '';
 
@@ -236,7 +281,55 @@ class DiagnosticsService extends Component
         }
         $text = (string) preg_replace('#https?://[^\s"\'<>)]+#i', '[url]', $text);
 
-        return (string) preg_replace('/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', '[email]', $text);
+        return self::maskEmailAddresses($text);
+    }
+
+    /**
+     * Replace UUIDs (visitor IDs) with [id]
+     */
+    public static function maskVisitorIds(string $text): string
+    {
+        // Visitor IDs are UUIDs (in a database error's SQL, say)
+        $uuid = '/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i';
+
+        return (string) preg_replace($uuid, '[id]', $text);
+    }
+
+    /**
+     * Replace email addresses with [email]
+     */
+    public static function maskEmailAddresses(string $text): string
+    {
+        // Letters and digits in any script (josé@exämple.de)
+        return (string) preg_replace('/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/iu', '[email]', $text);
+    }
+
+    /**
+     * The transport the mailer actually uses (Sendmail, Esmtp…), which
+     * config/app.php can set apart from Settings → Email
+     */
+    private function mailTransportName(): string
+    {
+        // The mailer's own transport, which follows a mailer replaced in
+        // config/app.php. yii2-symfonymailer keeps getTransport() private, so
+        // it's read by reflection (building it doesn't connect to anything).
+        try {
+            $mailer = Craft::$app->getMailer();
+            $method = new \ReflectionMethod($mailer, 'getTransport');
+            $transport = $method->invoke($mailer);
+            if (is_object($transport)) {
+                $name = (new \ReflectionClass($transport))->getShortName();
+
+                return (string) preg_replace('/Transport$/', '', $name) ?: $name;
+            }
+        } catch (\Throwable) {
+        }
+        // Otherwise Settings → Email
+        try {
+            return (new \ReflectionClass(App::mailSettings()->transportType))->getShortName();
+        } catch (\Throwable) {
+            return 'unknown';
+        }
     }
 
     /**
@@ -281,5 +374,25 @@ class DiagnosticsService extends Component
         } catch (\Throwable) {
             return $fallback;
         }
+    }
+
+    /**
+     * The cache's class (and the caches inside Craft Cloud's cascade cache),
+     * as the once-a-minute check depends on how the cache handles expiry
+     */
+    private function cacheName(): string
+    {
+        $cache = Craft::$app->getCache();
+        $name = (new \ReflectionClass($cache))->getShortName();
+        if (method_exists($cache, 'getResolvedCaches')) {
+            try {
+                $inner = array_map(fn($c) => (new \ReflectionClass($c))->getShortName(), $cache->getResolvedCaches());
+                $name .= ' (' . implode(', ', $inner) . ')';
+            } catch (\Throwable) {
+                // Leave out what can't be resolved
+            }
+        }
+
+        return $name;
     }
 }
