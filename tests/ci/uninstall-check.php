@@ -28,6 +28,7 @@ $expected = [
     'abtestcraft_goals',
     'abtestcraft_orders',
     'abtestcraft_rate_limits',
+    'abtestcraft_recipients',
     'abtestcraft_segment_stats',
     'abtestcraft_share_links',
     'abtestcraft_state',
