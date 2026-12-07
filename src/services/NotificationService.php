@@ -492,13 +492,19 @@ class NotificationService extends Component
      * request when `@web` isn't defined (Craft takes it from the request's
      * Host header, which a visitor can forge). There the address a signed-in
      * control panel user last saw is used instead (see rememberWebUrl).
-     * Sites that define `@web` or `baseCpUrl` keep their own.
+     * Sites that define `@web` or `baseCpUrl` keep their own (Craft uses
+     * `baseCpUrl` only in URLs without index.php).
      */
     public function linkUrl(string $path): string
     {
         $request = Craft::$app->getRequest();
+        $general = Craft::$app->getConfig()->getGeneral();
         $trusted = ABTestCraft::getInstance()->state->get(self::WEB_URL_KEY);
-        if ($trusted === null || !$request->isWebAliasSetDynamically) {
+        if (
+            $trusted === null
+            || !$request->isWebAliasSetDynamically
+            || ($general->baseCpUrl && $general->omitScriptNameInUrls)
+        ) {
             return UrlHelper::cpUrl($path);
         }
 

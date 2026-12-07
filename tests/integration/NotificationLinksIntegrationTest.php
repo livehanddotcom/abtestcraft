@@ -21,6 +21,7 @@ class NotificationLinksIntegrationTest extends Unit
     private mixed $web;
     private bool $dynamic;
     private ?string $baseCpUrl;
+    private bool $omitScriptName;
     private ?string $siteBaseUrl;
     private ?string $stored;
 
@@ -29,6 +30,7 @@ class NotificationLinksIntegrationTest extends Unit
         $this->web = Craft::getAlias('@web', false);
         $this->dynamic = Craft::$app->getRequest()->isWebAliasSetDynamically;
         $this->baseCpUrl = Craft::$app->getConfig()->getGeneral()->baseCpUrl;
+        $this->omitScriptName = Craft::$app->getConfig()->getGeneral()->omitScriptNameInUrls;
         $site = Craft::$app->getSites()->getCurrentSite();
         $this->siteBaseUrl = $site->getBaseUrl(false);
         $this->stored = ABTestCraft::getInstance()->state->get(self::STATE_KEY);
@@ -43,6 +45,7 @@ class NotificationLinksIntegrationTest extends Unit
         Craft::setAlias('@web', $this->web === false ? null : $this->web);
         Craft::$app->getRequest()->isWebAliasSetDynamically = $this->dynamic;
         Craft::$app->getConfig()->getGeneral()->baseCpUrl = $this->baseCpUrl;
+        Craft::$app->getConfig()->getGeneral()->omitScriptNameInUrls = $this->omitScriptName;
         Craft::$app->getSites()->getCurrentSite()->setBaseUrl($this->siteBaseUrl);
         Db::delete('{{%abtestcraft_state}}', ['key' => self::STATE_KEY]);
         Craft::$app->getCache()->delete('abtestcraft_cp_web_url');
@@ -88,6 +91,19 @@ class NotificationLinksIntegrationTest extends Unit
         $url = ABTestCraft::getInstance()->notifications->linkUrl('abtestcraft');
         $this->assertStringContainsString('://own.example/', $url);
         $this->assertStringNotContainsString('shop.example', $url);
+    }
+
+    public function testAControlPanelUrlInTheConfigIsUsedAsItIs(): void
+    {
+        Craft::setAlias('@web', '');
+        Craft::$app->getRequest()->isWebAliasSetDynamically = true;
+        Craft::$app->getConfig()->getGeneral()->omitScriptNameInUrls = true;
+        Craft::$app->getConfig()->getGeneral()->baseCpUrl = 'https://cp.example';
+        // Seen over http (say behind a proxy Craft can't see through)
+        ABTestCraft::getInstance()->state->set(self::STATE_KEY, 'http://shop.example');
+
+        $url = ABTestCraft::getInstance()->notifications->linkUrl('abtestcraft');
+        $this->assertStringStartsWith('https://cp.example/', $url);
     }
 
     public function testOnlySignedInControlPanelRequestsAreRemembered(): void
