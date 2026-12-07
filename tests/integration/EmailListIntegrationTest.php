@@ -235,10 +235,12 @@ class EmailListIntegrationTest extends Unit
         $triggerBefore = $general->actionTrigger;
         $headlessBefore = $general->headlessMode;
         $site = Craft::$app->getSites()->getPrimarySite();
+        $baseUrlBefore = $site->getBaseUrl(false);
         try {
+            $site->setBaseUrl('https://www.example.com/');
             $url = $notifications->unsubscribeUrl('abc');
-            $this->assertStringStartsWith(rtrim((string) $site->getBaseUrl(), '/'), $url);
             // ("index.php?p=actions/..." where the script name isn't left out of URLs)
+            $this->assertStringStartsWith('https://www.example.com/', $url);
             $this->assertStringContainsString('actions/abtestcraft/emails/unsubscribe', $url);
             $this->assertStringContainsString('stop=abc', $url);
             $this->assertStringNotContainsString($general->cpTrigger . '/', $url);
@@ -247,8 +249,14 @@ class EmailListIntegrationTest extends Unit
             $general->actionTrigger = 'do';
             $this->assertStringContainsString('do/abtestcraft/emails/unsubscribe', $notifications->unsubscribeUrl('abc'));
 
-            // Headless: the front end is somewhere else, so the control panel
+            // Headless (the front end is somewhere else), or a site without a URL: the control panel
             $general->headlessMode = true;
+            $this->assertStringContainsString(
+                $general->cpTrigger . '/do/abtestcraft/emails/unsubscribe',
+                $notifications->unsubscribeUrl('abc')
+            );
+            $general->headlessMode = false;
+            $site->setBaseUrl(null);
             $this->assertStringContainsString(
                 $general->cpTrigger . '/do/abtestcraft/emails/unsubscribe',
                 $notifications->unsubscribeUrl('abc')
@@ -256,6 +264,7 @@ class EmailListIntegrationTest extends Unit
         } finally {
             $general->actionTrigger = $triggerBefore;
             $general->headlessMode = $headlessBefore;
+            $site->setBaseUrl($baseUrlBefore);
         }
     }
 

@@ -137,7 +137,11 @@ function before(string $expectedFile): void
 
     // The weekly summary switched on, in the plugin's settings (1.8.0 and before; older releases ignore it).
     // 1.9.0 moves the switch to the Emails page and must keep it on.
+    // Saved to the database and the YAML files now, as Craft does at the end of a request (this script
+    // runs none); YAML behind the database would leave `craft up` with changes to apply across schema versions
     Craft::$app->getProjectConfig()->set('plugins.abtestcraft.settings.sendWeeklySummary', true);
+    Craft::$app->getProjectConfig()->saveModifiedConfigData();
+    Craft::$app->getProjectConfig()->writeYamlFiles(true);
 
     file_put_contents($expectedFile, json_encode($expected, JSON_PRETTY_PRINT));
     printf(
@@ -241,13 +245,15 @@ function after(string $expectedFile, callable $check): void
         'The weekly summary is sent'
     );
     $check(
-        (new Query())->from('{{%abtestcraft_recipients}}')->count() === 0,
+        (int) (new Query())->from('{{%abtestcraft_recipients}}')->count() === 0,
         'The email list starts empty'
     );
 
     // Clean up, so the integration tests start with no tests
     Db::delete('{{%abtestcraft_state}}', ['key' => 'emailWeeklySummary']);
     Craft::$app->getProjectConfig()->remove('plugins.abtestcraft.settings.sendWeeklySummary');
+    Craft::$app->getProjectConfig()->saveModifiedConfigData();
+    Craft::$app->getProjectConfig()->writeYamlFiles(true);
     $db = Craft::$app->getDb();
     foreach (['abtestcraft_visitor_goals', 'abtestcraft_daily_stats', 'abtestcraft_visitors', 'abtestcraft_goals'] as $table) {
         $db->createCommand()->delete("{{%{$table}}}", ['testId' => $testId])->execute();

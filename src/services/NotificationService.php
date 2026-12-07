@@ -529,7 +529,11 @@ class NotificationService extends Component
         $usesWeb = str_contains((string) $site->getBaseUrl(false), '@web');
         $trusted = ABTestCraft::getInstance()->state->get(self::WEB_URL_KEY);
         if (!$usesWeb || $trusted === null || !Craft::$app->getRequest()->isWebAliasSetDynamically) {
-            return UrlHelper::siteUrl($path, $params, null, $site->id);
+            // The base URL's scheme: from the command line, with the script name in URLs,
+            // Craft would otherwise use http
+            $scheme = parse_url((string) $site->getBaseUrl(), PHP_URL_SCHEME);
+
+            return UrlHelper::siteUrl($path, $params, is_string($scheme) ? $scheme : null, $site->id);
         }
 
         return $this->withWebUrl(
