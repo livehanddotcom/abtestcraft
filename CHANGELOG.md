@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **Purchases and Added to cart goals** for Craft Commerce 5 stores. Purchases counts completed orders from visitors in the test, from any page of the site (checkout is rarely the page being tested). Added to cart counts visitors who add something to their cart. Carts are linked to visitors, so an order a payment gateway completes later still counts.
+- **Tests judged on revenue.** A test with Purchases as its primary goal can be judged on revenue per visitor (recommended) or on the purchase rate, and its results show both. Revenue per visitor counts everyone in the test, buyers or not; each visitor's spend is capped at the 99th percentile, so one very large order can't decide the test. A verdict needs at least 50 buyers in each version, and the planned sample uses the store's own spread of order values.
+- **Revenue that stays right after checkout:** refunds come off (never more than the order's value), orders that move into an excluded status such as Cancelled stop counting (and count again if they move out), and orders edited in the control panel after they complete count at their new value.
+- Revenue on the results page (a table, a chart and the Breakdown by group), the Tests list, emails, console stats, the CSV export and diagnostics. The new-test form's "How long will this take?" switches to revenue when Purchases judges the test.
+- A **Commerce** section in the plugin's settings: whether revenue is products after discounts or the order total, and which order statuses don't count.
+- **Notification Emails can be an environment variable**, such as `$ABTESTCRAFT_EMAILS`, so each environment emails its own people, or no one where the variable isn't set. The field suggests your environment variables like Craft's own settings, and checks the addresses in the variable when you save.
+
+### Changed
+- The safety guardrail, "When a winner is found" and the winner email run in a queue job after orders and carts change a test's results, so checkout doesn't wait for them.
+- The tests table's old variant columns (`variantEntryId`, `variantDraftId`, `trafficSplit`) are removed, as planned in 1.8.0. Any test without a variant row gets one from them first. **Going back to 1.8.0 after updating isn't supported.** The test model keeps read-only (deprecated) properties for them.
+- Diagnostics count the addresses that actually get email, after resolving an environment variable, and say when the setting comes from one.
+
+### Fixed
+- Links in emails sent from the queue or cron (scheduled starts and ends, the weekly summary, winner and guardrail emails) went to "@web/admin/…" on sites whose URL is `@web`. They now use the site's address as last seen in the control panel by someone who can view results, so a visitor's Host header (which they can forge) no longer ends up in the links. Sites that define `@web` or `baseCpUrl` keep using it.
+- A variant page in the trash stopped a running test from being paused or ended.
+- Headline figures could wrap in the middle of a number on narrow screens and in print.
+- The results line chart was invisible on a test's first day.
+- The shared results link's help line had too little contrast, and its share field had no label.
+
 ## [1.8.0] - 2026-12-05
 
 ### Added

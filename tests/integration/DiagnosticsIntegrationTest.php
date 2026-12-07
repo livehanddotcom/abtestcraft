@@ -66,6 +66,24 @@ class DiagnosticsIntegrationTest extends Unit
         $this->assertStringContainsString('## Recent plugin warnings and errors', $text);
     }
 
+    public function testDiagnosticsCountAddressesFromAnEnvironmentVariable(): void
+    {
+        $_SERVER['ABTESTCRAFT_TEST_EMAILS'] = 'owner@example.com, team@example.com, ops@example.com';
+        try {
+            ABTestCraft::getInstance()->getSettings()->notificationEmails = '$ABTESTCRAFT_TEST_EMAILS';
+
+            $text = ABTestCraft::getInstance()->diagnostics->build();
+
+            $this->assertStringContainsString(
+                '- notificationEmails: 3 addresses (from an environment variable)',
+                $text
+            );
+            $this->assertStringNotContainsString('owner@example.com', $text);
+        } finally {
+            unset($_SERVER['ABTESTCRAFT_TEST_EMAILS']);
+        }
+    }
+
     public function testHidingNamesLeavesNothingThatIdentifiesTheSite(): void
     {
         $test = $this->createTest('Pricing page for Acme Corp');

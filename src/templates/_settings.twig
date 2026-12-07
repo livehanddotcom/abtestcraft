@@ -301,11 +301,12 @@
     on: settings.sendWeeklySummary,
 }) }}
 
-{{ forms.textField({
+{{ forms.autosuggestField({
     label: "Notification Emails"|t('abtestcraft'),
-    instructions: "Comma-separated list of email addresses to notify. All ABTestCraft emails go here, including safety guardrail and schedule emails, which are always sent when an address is set."|t('abtestcraft'),
+    instructions: "Comma-separated list of email addresses to notify. All ABTestCraft emails go here, including safety guardrail and schedule emails, which are always sent when an address is set. You can use an environment variable, such as `$ABTESTCRAFT_EMAILS`, to send to different people on each environment, or to none."|t('abtestcraft'),
     id: 'notificationEmails',
     name: 'notificationEmails',
+    suggestEnvVars: true,
     value: settings.notificationEmails,
     errors: settings.getErrors('notificationEmails'),
 }) }}

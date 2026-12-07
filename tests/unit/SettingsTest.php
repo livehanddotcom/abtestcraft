@@ -210,4 +210,56 @@ class SettingsTest extends Unit
         $settings->conversionRateLimit = 101;
         $this->assertFalse($settings->validate(['conversionRateLimit']));
     }
+
+    /**
+     * The setting can be an environment variable: its addresses are used and checked
+     */
+    public function testNotificationEmailsFromAnEnvironmentVariable(): void
+    {
+        $_SERVER['ABTESTCRAFT_TEST_EMAILS'] = 'one@example.com, two@example.com';
+        try {
+            $settings = new Settings();
+            $settings->notificationEmails = '$ABTESTCRAFT_TEST_EMAILS';
+
+            $this->assertTrue($settings->validate(['notificationEmails']));
+            $this->assertSame(['one@example.com', 'two@example.com'], $settings->getNotificationEmailsArray());
+            $this->assertTrue($settings->usesEnvironmentVariable());
+
+            $_SERVER['ABTESTCRAFT_TEST_EMAILS'] = 'one@example.com, not-an-email';
+            $this->assertFalse($settings->validate(['notificationEmails']));
+            $this->assertStringContainsString(
+                'The environment variable $ABTESTCRAFT_TEST_EMAILS contains an invalid email address: not-an-email',
+                $settings->getFirstError('notificationEmails')
+            );
+            $this->assertSame(['one@example.com'], $settings->getNotificationEmailsArray());
+        } finally {
+            unset($_SERVER['ABTESTCRAFT_TEST_EMAILS']);
+        }
+    }
+
+    /**
+     * An unset environment variable is allowed and sends to no one (e.g. a local or staging site)
+     */
+    public function testNotificationEmailsFromAnUnsetEnvironmentVariable(): void
+    {
+        unset($_SERVER['ABTESTCRAFT_TEST_UNSET']);
+        $settings = new Settings();
+        $settings->notificationEmails = '$ABTESTCRAFT_TEST_UNSET';
+
+        $this->assertTrue($settings->validate(['notificationEmails']));
+        $this->assertSame([], $settings->getNotificationEmailsArray());
+        $this->assertTrue($settings->usesEnvironmentVariable());
+    }
+
+    /**
+     * A plain list isn't treated as an environment variable
+     */
+    public function testPlainListIsNotAnEnvironmentVariable(): void
+    {
+        $settings = new Settings();
+        $settings->notificationEmails = ' one@example.com , , two@example.com ';
+
+        $this->assertFalse($settings->usesEnvironmentVariable());
+        $this->assertSame(['one@example.com', 'two@example.com'], $settings->getNotificationEmailsArray());
+    }
 }

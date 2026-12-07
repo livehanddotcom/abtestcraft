@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\models;
 
 use craft\base\Model;
+use craft\helpers\App;
 
 /**
  * Split Test plugin settings
@@ -201,48 +202,66 @@ class Settings extends Model
     }
 
     /**
-     * Validates that notificationEmails contains valid email addresses
+     * Validates that notificationEmails contains valid email addresses.
+     * The setting can also be an environment variable (`$ABTESTCRAFT_EMAILS`) or an alias; its value is
+     * checked when it is set, and an unset variable is allowed (no emails are sent where it isn't set).
      *
      * @param string $attribute The attribute being validated
      */
     public function validateEmailList(string $attribute): void
     {
-        $value = $this->$attribute;
-
-        // Empty is valid
-        if (empty($value)) {
+        $raw = trim((string) $this->$attribute);
+        if ($raw === '') {
             return;
         }
 
-        // Split by comma and validate each email
-        $emails = array_map('trim', explode(',', $value));
-
-        foreach ($emails as $email) {
-            if (empty($email)) {
-                continue;
-            }
-
+        foreach ($this->splitEmails($this->resolvedNotificationEmails()) as $email) {
             if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                $this->addError($attribute, "Invalid email address: {$email}");
+                $this->addError($attribute, $this->usesEnvironmentVariable()
+                    ? "The environment variable {$raw} contains an invalid email address: {$email}"
+                    : "Invalid email address: {$email}");
                 return;
             }
         }
     }
 
     /**
-     * Get notification emails as an array
+     * Get notification emails as an array (an environment variable or alias is resolved first)
      *
      * @return array<string>
      */
     public function getNotificationEmailsArray(): array
     {
-        if (empty($this->notificationEmails)) {
-            return [];
-        }
+        return array_values(array_filter(
+            $this->splitEmails($this->resolvedNotificationEmails()),
+            fn($email) => (bool) filter_var($email, FILTER_VALIDATE_EMAIL)
+        ));
+    }
 
-        return array_filter(
-            array_map('trim', explode(',', $this->notificationEmails)),
-            fn($email) => !empty($email) && filter_var($email, FILTER_VALIDATE_EMAIL)
-        );
+    /**
+     * Whether the Notification Emails setting refers to an environment variable or alias
+     */
+    public function usesEnvironmentVariable(): bool
+    {
+        return (bool) preg_match('/^\s*[$@]/', $this->notificationEmails)
+            || str_contains($this->notificationEmails, '${');
+    }
+
+    /**
+     * The Notification Emails setting with any environment variable or alias resolved
+     */
+    private function resolvedNotificationEmails(): string
+    {
+        $value = App::parseEnv(trim($this->notificationEmails));
+
+        return is_string($value) ? $value : '';
+    }
+
+    /**
+     * @return array<string> The non-empty, trimmed parts of a comma-separated list
+     */
+    private function splitEmails(string $value): array
+    {
+        return array_values(array_filter(array_map('trim', explode(',', $value)), fn($email) => $email !== ''));
     }
 }

@@ -69,10 +69,13 @@ class DiagnosticsService extends Component
 
         // Settings
         $lines[] = '## Settings';
-        foreach ($plugin->getSettings()->toArray() as $key => $value) {
+        $settings = $plugin->getSettings();
+        foreach ($settings->toArray() as $key => $value) {
             if (in_array($key, self::PRIVATE_SETTINGS, true)) {
-                $count = count(array_filter(array_map('trim', preg_split('/[\s,;]+/', (string) $value) ?: [])));
-                $lines[] = "- {$key}: {$count} address" . ($count === 1 ? '' : 'es');
+                // The addresses that get email (an environment variable is resolved), never the addresses
+                $count = count($settings->getNotificationEmailsArray());
+                $lines[] = "- {$key}: {$count} address" . ($count === 1 ? '' : 'es')
+                    . ($settings->usesEnvironmentVariable() ? ' (from an environment variable)' : '');
                 continue;
             }
             $lines[] = "- {$key}: " . $this->value($value);
