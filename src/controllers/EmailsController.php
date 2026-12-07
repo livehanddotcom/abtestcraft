@@ -21,12 +21,17 @@ class EmailsController extends Controller
 {
     protected array|int|bool $allowAnonymous = ['unsubscribe'];
 
-    public function actionIndex(?string $addError = null, ?string $addValue = null): Response
+    public function actionIndex(): Response
     {
         $this->requirePermission('abtestcraft:manageEmails');
         $plugin = ABTestCraft::getInstance();
         $settings = $plugin->getSettings();
         $recipients = $plugin->recipients;
+        // Set by actionAdd when an address couldn't be added. Route params only:
+        // action arguments can also come from the query string
+        $routeParams = Craft::$app->getUrlManager()->getRouteParams();
+        $addError = $routeParams['addError'] ?? null;
+        $addValue = $routeParams['addValue'] ?? null;
 
         return $this->renderTemplate('abtestcraft/emails/_index', [
             'entries' => $recipients->getListEntries(),
@@ -34,14 +39,14 @@ class EmailsController extends Controller
             'settingsRaw' => trim($settings->notificationEmails),
             'settingsFromVariable' => $settings->usesEnvironmentVariable(),
             'weeklySummary' => $recipients->weeklySummaryOn(),
+            'weeklySummaryFromConfigFile' => $recipients->weeklySummaryFromConfigFile() !== null,
             'listOnDevelopmentSites' => $recipients->listOnDevelopmentSites(),
             'isProductionSite' => $recipients->isProductionSite(),
             'siteKindReason' => $recipients->siteKindReason(),
             'usesListHere' => $recipients->usesListHere(),
             'sendSignificanceEmail' => $settings->sendSignificanceEmail,
-            'isMeOnList' => $recipients->hasUser((int) Craft::$app->getUser()->getId()),
-            'addError' => $addError,
-            'addValue' => $addValue,
+            'addError' => is_string($addError) ? $addError : null,
+            'addValue' => is_string($addValue) ? $addValue : null,
         ]);
     }
 
@@ -54,8 +59,13 @@ class EmailsController extends Controller
         $this->requirePermission('abtestcraft:manageEmails');
         $recipients = ABTestCraft::getInstance()->recipients;
 
-        $recipients->setWeeklySummary((bool) $this->request->getBodyParam('weeklySummary'));
-        $recipients->setListOnDevelopmentSites((bool) $this->request->getBodyParam('listOnDevelopmentSites'));
+        if ($recipients->weeklySummaryFromConfigFile() === null) {
+            $recipients->setWeeklySummary((bool) $this->request->getBodyParam('weeklySummary'));
+        }
+        // Not on the live site (no switch there): copies of its database start with it off
+        $recipients->setListOnDevelopmentSites(
+            !$recipients->isProductionSite() && $this->request->getBodyParam('listOnDevelopmentSites')
+        );
 
         return $this->asSuccess(Craft::t('abtestcraft', 'Email settings saved.'));
     }
@@ -68,14 +78,20 @@ class EmailsController extends Controller
 
         $error = ABTestCraft::getInstance()->recipients->addAddress($email, (int) Craft::$app->getUser()->getId());
         if ($error !== null) {
+            $error = Craft::t('abtestcraft', $error);
+
             return $this->asFailure(
                 Craft::t('abtestcraft', 'Couldn’t add the address.'),
-                [],
-                ['addError' => Craft::t('abtestcraft', $error), 'addValue' => $email]
+                ['errors' => ['email' => [$error]]],
+                ['addError' => $error, 'addValue' => $email]
             );
         }
 
-        return $this->asSuccess(Craft::t('abtestcraft', '{email} gets ABTestCraft emails now.', ['email' => $email]));
+        return $this->asSuccess(Craft::t(
+            'abtestcraft',
+            '{email} gets ABTestCraft emails now.',
+            ['email' => mb_strtolower($email)]
+        ));
     }
 
     public function actionRemove(): ?Response
@@ -100,10 +116,27 @@ class EmailsController extends Controller
             return $this->asFailure();
         }
 
-        if (!$this->request->getBodyParam('on')) {
-            $recipients->removeUser((int) $user->id);
+        $inSettings = $recipients->isInSettings((string) $user->email);
 
-            return $this->asSuccess(Craft::t('abtestcraft', 'You won’t get ABTestCraft emails any more.'));
+        if (!$this->request->getBodyParam('on')) {
+            $recipients->removeUser($user);
+
+            return $this->asSuccess($inSettings
+                ? Craft::t(
+                    'abtestcraft',
+                    'You’re off the email list, but {email} is in the plugin’s settings, so it still gets '
+                    . 'ABTestCraft emails. Only a developer can remove it there.',
+                    ['email' => $user->email]
+                )
+                : Craft::t('abtestcraft', 'You won’t get ABTestCraft emails any more.'));
+        }
+
+        if ($inSettings) {
+            return $this->asSuccess(Craft::t(
+                'abtestcraft',
+                'You already get ABTestCraft emails: {email} is in the plugin’s settings.',
+                ['email' => $user->email]
+            ));
         }
 
         $recipients->addUser($user);
@@ -111,8 +144,8 @@ class EmailsController extends Controller
             ? Craft::t('abtestcraft', 'You’ll get ABTestCraft emails at {email}.', ['email' => $user->email])
             : Craft::t(
                 'abtestcraft',
-                'Saved. This development site doesn’t email the list, '
-                . 'so you’ll get ABTestCraft emails from the live site.'
+                'Saved, but this development or staging site doesn’t email the list. '
+                . 'To get emails from the live site, use “Email me” there.'
             );
 
         return $this->asSuccess($message);
@@ -144,6 +177,8 @@ class EmailsController extends Controller
             'token' => $token,
             'email' => $email,
             'done' => $done,
+            // Still emailed from there after leaving the list
+            'inSettings' => $email !== null && $email !== '' && $plugin->recipients->isInSettings($email),
             'siteName' => Craft::$app->getSystemName(),
         ], View::TEMPLATE_MODE_CP);
     }

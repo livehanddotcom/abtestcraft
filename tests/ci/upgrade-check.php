@@ -135,6 +135,10 @@ function before(string $expectedFile): void
         }
     }
 
+    // The weekly summary switched on, in the plugin's settings (1.8.0 and before; older releases ignore it).
+    // 1.9.0 moves the switch to the Emails page and must keep it on.
+    Craft::$app->getProjectConfig()->set('plugins.abtestcraft.settings.sendWeeklySummary', true);
+
     file_put_contents($expectedFile, json_encode($expected, JSON_PRETTY_PRINT));
     printf(
         "Recorded %d visitors (%d control, %d variant) and %d conversions with %s\n",
@@ -228,7 +232,22 @@ function after(string $expectedFile, callable $check): void
     }
     $check($same($sum('convertedVisitors', 'phone'), $expected['converted']), 'Converting again after the upgrade is not counted twice');
 
+    // The weekly summary (1.9.0): moved to the Emails page, still on
+    $weekly = (new Query())->select(['value'])->from('{{%abtestcraft_state}}')
+        ->where(['key' => 'emailWeeklySummary'])->scalar();
+    $check($weekly === '1', 'The weekly summary is still on, now from the Emails page');
+    $check(
+        \livehand\abtestcraft\ABTestCraft::getInstance()->recipients->weeklySummaryOn(),
+        'The weekly summary is sent'
+    );
+    $check(
+        (new Query())->from('{{%abtestcraft_recipients}}')->count() === 0,
+        'The email list starts empty'
+    );
+
     // Clean up, so the integration tests start with no tests
+    Db::delete('{{%abtestcraft_state}}', ['key' => 'emailWeeklySummary']);
+    Craft::$app->getProjectConfig()->remove('plugins.abtestcraft.settings.sendWeeklySummary');
     $db = Craft::$app->getDb();
     foreach (['abtestcraft_visitor_goals', 'abtestcraft_daily_stats', 'abtestcraft_visitors', 'abtestcraft_goals'] as $table) {
         $db->createCommand()->delete("{{%{$table}}}", ['testId' => $testId])->execute();

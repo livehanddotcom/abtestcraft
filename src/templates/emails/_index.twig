@@ -15,13 +15,16 @@
 {% block content %}
     <h2>{{ "Who gets ABTestCraft emails"|t('abtestcraft') }}</h2>
     <p class="abtc-emails-intro">
-        {% set kinds = [
-            sendSignificanceEmail ? "the winner email"|t('abtestcraft'),
-            "safety guardrail and schedule emails"|t('abtestcraft'),
-            weeklySummary ? "the weekly summary"|t('abtestcraft'),
-        ]|filter %}
-        {{ "Everyone below gets %s."|t('abtestcraft')|format(kinds|join(', ', ' and ')) }}
-        {{ "Each email has a link to stop getting them. People who can view results can add themselves with “Email me”."|t('abtestcraft') }}
+        {% if sendSignificanceEmail and weeklySummary %}
+            {{ "Everyone below gets the winner email, safety guardrail and schedule emails, and the weekly summary."|t('abtestcraft') }}
+        {% elseif sendSignificanceEmail %}
+            {{ "Everyone below gets the winner email, and safety guardrail and schedule emails."|t('abtestcraft') }}
+        {% elseif weeklySummary %}
+            {{ "Everyone below gets safety guardrail and schedule emails, and the weekly summary."|t('abtestcraft') }}
+        {% else %}
+            {{ "Everyone below gets safety guardrail and schedule emails."|t('abtestcraft') }}
+        {% endif %}
+        {{ "Emails to people on the list have a link to stop getting them. People who can view results can add themselves with “Email me”."|t('abtestcraft') }}
     </p>
 
     {% if not usesListHere %}
@@ -29,6 +32,10 @@
             {{ "This counts as a development or staging site (%s), so the list isn’t emailed from here. Addresses in the plugin’s settings still are."|t('abtestcraft')|format(siteKindReason) }}
             <a href="#development-sites">{{ "Change this"|t('abtestcraft') }}</a>
         </p>
+    {% endif %}
+
+    {% if settingsFromVariable and settingsEmails is empty %}
+        <p class="light">{{ "The plugin’s settings use the environment variable %s, which isn’t set here, so no addresses come from there."|t('abtestcraft')|format('<code>' ~ settingsRaw|e ~ '</code>')|raw }}</p>
     {% endif %}
 
     {% if settingsEmails is empty and entries is empty %}
@@ -48,8 +55,11 @@
                         <tr>
                             <td>{{ email }}</td>
                             <td class="light">
-                                {{ "In the plugin’s settings"|t('abtestcraft') }}{% if settingsFromVariable %} ({{ "from"|t('abtestcraft') }} <code>{{ settingsRaw }}</code>){% endif %}.
-                                {{ "Only a developer can change it."|t('abtestcraft') }}
+                                {% if settingsFromVariable %}
+                                    {{ "In the plugin’s settings, from the environment variable %s. Only a developer can change it."|t('abtestcraft')|format('<code>' ~ settingsRaw|e ~ '</code>')|raw }}
+                                {% else %}
+                                    {{ "In the plugin’s settings. Only a developer can change it."|t('abtestcraft') }}
+                                {% endif %}
                             </td>
                             <td></td>
                         </tr>
@@ -57,7 +67,9 @@
                     {% for entry in entries %}
                         <tr>
                             <td>
-                                {% if entry.user and entry.user.friendlyName != entry.email %}
+                                {% if not entry.user and not entry.email %}
+                                    {{ "A deleted user"|t('abtestcraft') }}
+                                {% elseif entry.user and entry.user.friendlyName != entry.email %}
                                     {{ entry.user.friendlyName }}{% if entry.email %} <span class="light">{{ entry.email }}</span>{% endif %}
                                 {% elseif entry.user and not entry.email %}
                                     {{ entry.user.friendlyName }}
@@ -69,21 +81,26 @@
                                 {% endif %}
                             </td>
                             <td class="light">
+                                {% set date = entry.dateCreated ? entry.dateCreated|date('short') : null %}
                                 {% if entry.userId %}
-                                    {{- "Chose “Email me”"|t('abtestcraft') -}}
+                                    {{ (date ? "Chose “Email me”, %s" : "Chose “Email me”")|t('abtestcraft')|format(date) }}
                                 {% elseif entry.addedBy %}
-                                    {{- "By %s"|t('abtestcraft')|format(entry.addedBy.friendlyName) -}}
+                                    {{ (date ? "By %s, %s" : "By %s")|t('abtestcraft')|format(entry.addedBy.friendlyName, date) }}
+                                {% else %}
+                                    {{ date }}
                                 {% endif %}
-                                {%- if entry.dateCreated %}, {{ entry.dateCreated|date('short') }}{% endif %}
                             </td>
                             <td class="thin">
+                                {% set who = entry.email ?? entry.user.friendlyName ?? 'a deleted user'|t('abtestcraft') %}
                                 <form method="post" accept-charset="UTF-8" style="margin: 0;">
                                     {{ csrfInput() }}
                                     {{ actionInput('abtestcraft/emails/remove') }}
                                     {{ hiddenInput('id', entry.id) }}
-                                    <button type="submit" class="delete icon"
+                                    {# formsubmit: Craft asks data-confirm first, then submits this form #}
+                                    <button type="button" class="delete icon formsubmit"
                                         title="{{ 'Remove'|t('abtestcraft') }}"
-                                        aria-label="{{ 'Remove %s'|t('abtestcraft')|format(entry.email ?? entry.user.friendlyName ?? '') }}"></button>
+                                        aria-label="{{ 'Remove %s'|t('abtestcraft')|format(who) }}"
+                                        data-confirm="{{ 'Stop sending ABTestCraft emails to %s?'|t('abtestcraft')|format(who) }}"></button>
                                 </form>
                             </td>
                         </tr>
@@ -123,22 +140,26 @@
             id: 'weeklySummary',
             name: 'weeklySummary',
             on: weeklySummary,
+            disabled: weeklySummaryFromConfigFile,
+            warning: weeklySummaryFromConfigFile
+                ? "Set by %s in %s on this environment, so it can’t be changed here."|t('abtestcraft')|format('`sendWeeklySummary`', '`config/abtestcraft.php`')
+                : null,
         }) }}
 
         <h2 id="development-sites">{{ "Development and staging sites"|t('abtestcraft') }}</h2>
-        {{ forms.lightswitchField({
-            label: "Email the list from development and staging sites"|t('abtestcraft'),
-            instructions: "The list is copied with the database, so it’s off by default: a copy of the live site won’t email real people. Addresses in the plugin’s settings are used everywhere."|t('abtestcraft'),
-            id: 'listOnDevelopmentSites',
-            name: 'listOnDevelopmentSites',
-            on: listOnDevelopmentSites,
-        }) }}
-        <p class="light">
-            {{ (isProductionSite
-                ? "This site counts as the live site (%s)."
-                : "This site counts as a development or staging site (%s).")|t('abtestcraft')|format(siteKindReason) }}
-            {{ "If that’s wrong, set %s in %s."|t('abtestcraft')|format('<code>productionSite</code>', '<code>config/abtestcraft.php</code>')|raw }}
-        </p>
+        {% if isProductionSite %}
+            <p>{{ "This site counts as the live site (%s), so it emails the list. Development and staging sites have a copy of the list from the database, and don’t email it unless switched on there."|t('abtestcraft')|format(siteKindReason) }}</p>
+        {% else %}
+            {{ forms.lightswitchField({
+                label: "Email the list from this site"|t('abtestcraft'),
+                instructions: "The list is copied with the database, so it’s off by default: a copy of the live site won’t email real people. Addresses in the plugin’s settings are used everywhere."|t('abtestcraft'),
+                id: 'listOnDevelopmentSites',
+                name: 'listOnDevelopmentSites',
+                on: listOnDevelopmentSites,
+            }) }}
+            <p class="light">{{ "This site counts as a development or staging site (%s)."|t('abtestcraft')|format(siteKindReason) }}</p>
+        {% endif %}
+        <p class="light">{{ "If that’s wrong, set %s in %s."|t('abtestcraft')|format('<code>productionSite</code>', '<code>config/abtestcraft.php</code>')|raw }}</p>
 
         <button type="submit" class="btn submit">{{ "Save"|t('abtestcraft') }}</button>
     </form>

@@ -12,6 +12,7 @@ use craft\helpers\App;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
+use yii\db\IntegrityException;
 use livehand\abtestcraft\ABTestCraft;
 
 /**
@@ -42,8 +43,8 @@ class RecipientsService extends Component
     private const WEEKLY_SUMMARY_KEY = 'emailWeeklySummary';
     private const DEVELOPMENT_SITES_KEY = 'emailListOnDevelopmentSites';
 
-    /** CRAFT_ENVIRONMENT values that mean a live site */
-    private const PRODUCTION_NAMES = ['production', 'prod', 'live'];
+    /** CRAFT_ENVIRONMENT values that mean a live site: these, or starting with one ("production-eu") */
+    private const PRODUCTION_NAMES = ['production', 'prod', 'prd', 'live'];
 
     /**
      * Everyone who gets ABTestCraft emails on this site, each address once
@@ -85,7 +86,9 @@ class RecipientsService extends Component
 
     public function hasRecipients(): bool
     {
-        return $this->getRecipients() !== [];
+        // Checked on every plugin page: the settings first, without reading the list
+        return ABTestCraft::getInstance()->getSettings()->getNotificationEmailsArray() !== []
+            || $this->getRecipients() !== [];
     }
 
     /**
@@ -112,7 +115,8 @@ class RecipientsService extends Component
         ))));
         $users = [];
         if ($userIds !== []) {
-            foreach (User::find()->id($userIds)->status(null)->all() as $user) {
+            // Trashed users too, so their entries still show who they were
+            foreach (User::find()->id($userIds)->status(null)->trashed(null)->all() as $user) {
                 $users[(int) $user->id] = $user;
             }
         }
@@ -125,6 +129,8 @@ class RecipientsService extends Component
             if ($row['userId'] !== null) {
                 if ($user === null || $email === null) {
                     $reason = 'no account';
+                } elseif ($user->trashed) {
+                    $reason = 'account deleted';
                 } elseif ($user->getStatus() !== User::STATUS_ACTIVE) {
                     $reason = 'account not active';
                 } elseif (!$user->can('abtestcraft:viewResults')) {
@@ -158,30 +164,100 @@ class RecipientsService extends Component
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
             return 'Enter a valid email address.';
         }
+        if ($this->isInSettings($email)) {
+            return 'That address is in the plugin’s settings, so it already gets every email.';
+        }
         foreach ($this->getListEntries() as $entry) {
             if ($entry['email'] !== null && mb_strtolower($entry['email']) === $email) {
                 return 'That address is already on the list.';
             }
         }
 
-        $this->insert(['email' => $email, 'addedById' => $addedById]);
+        if (!$this->insert(['email' => $email, 'addedById' => $addedById])) {
+            return 'That address is already on the list.';
+        }
 
         return null;
     }
 
     /**
-     * "Email me": add a user, emailed at their current address
+     * "Email me": add a user, emailed at their current address (replacing a
+     * typed entry with the same address, so one "stop" link covers it)
      */
     public function addUser(User $user): void
     {
-        if (!$this->hasUser((int) $user->id)) {
-            $this->insert(['userId' => (int) $user->id, 'addedById' => (int) $user->id]);
+        if ($this->hasUser((int) $user->id)) {
+            return;
+        }
+        if ($user->email) {
+            $this->removeAddress($user->email);
+        }
+        $this->insert(['userId' => (int) $user->id, 'addedById' => (int) $user->id]);
+    }
+
+    /**
+     * "Stop emailing me": the user's entry, and any typed entry with their address
+     */
+    public function removeUser(User $user): void
+    {
+        Db::delete(self::TABLE, ['userId' => (int) $user->id]);
+        if ($user->email) {
+            $this->removeAddress($user->email);
         }
     }
 
-    public function removeUser(int $userId): void
+    /**
+     * Whether a user gets ABTestCraft emails, and from where
+     *
+     * @return string|null self::SOURCE_SETTINGS (only a developer can stop it), self::SOURCE_LIST
+     *     (their "Email me" entry or a typed entry with their address), or null
+     */
+    public function emailStatus(User $user): ?string
     {
-        Db::delete(self::TABLE, ['userId' => $userId]);
+        $email = mb_strtolower((string) $user->email);
+        if ($email !== '' && $this->isInSettings($email)) {
+            return self::SOURCE_SETTINGS;
+        }
+        foreach ($this->getListEntries() as $entry) {
+            $sameAddress = $entry['email'] !== null && mb_strtolower($entry['email']) === $email;
+            if ($entry['userId'] === (int) $user->id || $sameAddress) {
+                return self::SOURCE_LIST;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether an address is in the Notification Emails setting (case ignored)
+     */
+    public function isInSettings(string $email): bool
+    {
+        $email = mb_strtolower(trim($email));
+        foreach (ABTestCraft::getInstance()->getSettings()->getNotificationEmailsArray() as $address) {
+            if (mb_strtolower($address) === $email) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Take an address off the list: a typed entry and any user entry emailed at it
+     */
+    private function removeAddress(string $email): void
+    {
+        $email = mb_strtolower($email);
+        $ids = [];
+        foreach ($this->getListEntries() as $entry) {
+            if ($entry['email'] !== null && mb_strtolower($entry['email']) === $email) {
+                $ids[] = $entry['id'];
+            }
+        }
+        if ($ids !== []) {
+            Db::delete(self::TABLE, ['id' => $ids]);
+        }
     }
 
     public function hasUser(int $userId): bool
@@ -221,13 +297,20 @@ class RecipientsService extends Component
         if (!is_string($token) || $token === '') {
             return false;
         }
+        // The same address can be on the list twice (typed, and "Email me"): stop both
+        $email = $this->findEmailByToken($token);
+        $removed = Db::delete(self::TABLE, ['token' => $token]) > 0;
+        if ($removed && $email) {
+            $this->removeAddress($email);
+        }
 
-        return Db::delete(self::TABLE, ['token' => $token]) > 0;
+        return $removed;
     }
 
     /**
      * Whether this is the live site: `productionSite` in config/abtestcraft.php
-     * if set, otherwise dev mode off and CRAFT_ENVIRONMENT unset or production/prod/live
+     * if set, otherwise dev mode off and CRAFT_ENVIRONMENT unset or production, prod,
+     * prd or live (or starting with one, such as "production-eu")
      */
     public function isProductionSite(): bool
     {
@@ -266,9 +349,28 @@ class RecipientsService extends Component
      */
     public function weeklySummaryOn(): bool
     {
+        $fromFile = $this->weeklySummaryFromConfigFile();
+        if ($fromFile !== null) {
+            return $fromFile;
+        }
         $stored = ABTestCraft::getInstance()->state->get(self::WEEKLY_SUMMARY_KEY);
 
         return $stored !== null ? $stored === '1' : ABTestCraft::getInstance()->getSettings()->sendWeeklySummary;
+    }
+
+    /**
+     * `sendWeeklySummary` in config/abtestcraft.php, which wins over the Emails
+     * page's switch (so a per-environment value still works on a copy of the
+     * live database), or null when the file doesn't set it
+     */
+    public function weeklySummaryFromConfigFile(): ?bool
+    {
+        $config = Craft::$app->getConfig()->getConfigFromFile('abtestcraft');
+        if (!is_array($config) || !array_key_exists('sendWeeklySummary', $config)) {
+            return null;
+        }
+
+        return (bool) $config['sendWeeklySummary'];
     }
 
     public function setWeeklySummary(bool $on): void
@@ -290,7 +392,13 @@ class RecipientsService extends Component
         }
         $environment = App::env('CRAFT_ENVIRONMENT');
         if (is_string($environment) && $environment !== '') {
-            $isProduction = in_array(mb_strtolower($environment), self::PRODUCTION_NAMES, true);
+            $name = mb_strtolower($environment);
+            $isProduction = false;
+            foreach (self::PRODUCTION_NAMES as $productionName) {
+                if (str_starts_with($name, $productionName)) {
+                    $isProduction = true;
+                }
+            }
 
             return [$isProduction, "CRAFT_ENVIRONMENT is “{$environment}”"];
         }
@@ -300,16 +408,23 @@ class RecipientsService extends Component
 
     /**
      * @param array<string, mixed> $columns
+     * @return bool Whether it was added (false: someone added the same address or user just before)
      */
-    private function insert(array $columns): void
+    private function insert(array $columns): bool
     {
         // Audit columns set explicitly, like StateService
         $now = Db::prepareDateForDb(new DateTime());
-        Db::insert(self::TABLE, $columns + [
-            'token' => Craft::$app->getSecurity()->generateRandomString(40),
-            'dateCreated' => $now,
-            'dateUpdated' => $now,
-            'uid' => StringHelper::UUID(),
-        ]);
+        try {
+            Db::insert(self::TABLE, $columns + [
+                'token' => Craft::$app->getSecurity()->generateRandomString(40),
+                'dateCreated' => $now,
+                'dateUpdated' => $now,
+                'uid' => StringHelper::UUID(),
+            ]);
+        } catch (IntegrityException) {
+            return false;
+        }
+
+        return true;
     }
 }

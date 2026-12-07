@@ -642,11 +642,20 @@ class ABTestCraft extends BasePlugin
         }
 
         $user = Craft::$app->getUser()->getIdentity();
-        $alert = Craft::t(
-            'abtestcraft',
-            'ABTestCraft emails are switched on, but no one gets them yet, so none are being sent '
-            . '(including safety guardrail and schedule emails).'
-        );
+        $listHere = $this->recipients->usesListHere()
+            || array_filter($this->recipients->getListEntries(), fn(array $entry) => $entry['sends']) === [];
+        $alert = $listHere
+            ? Craft::t(
+                'abtestcraft',
+                'ABTestCraft emails are switched on, but no one gets them yet, so none are being sent '
+                . '(including safety guardrail and schedule emails).'
+            )
+            // A copy of the live database: the list is there, but not emailed from here
+            : Craft::t(
+                'abtestcraft',
+                'No one gets ABTestCraft emails from this site: it counts as a development or staging site, '
+                . 'so the email list isn’t emailed from here.'
+            );
         if ($user?->can('abtestcraft:manageEmails')) {
             $alert .= ' <a class="go" href="' . UrlHelper::cpUrl('abtestcraft/emails') . '">'
                 . Craft::t('abtestcraft', 'Choose who gets them') . '</a>';

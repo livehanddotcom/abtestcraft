@@ -3,16 +3,25 @@
  # the email list (emailed at their account's address). In a page's header.
  #}
 {% if currentUser and currentUser.can('abtestcraft:viewResults') %}
-    {% set isOn = craft.abtestcraft.isEmailingMe() %}
-    <form method="post" accept-charset="UTF-8" class="abtc-email-me" style="display: inline-block; margin: 0;">
-        {{ csrfInput() }}
-        {{ actionInput('abtestcraft/emails/email-me') }}
-        {{ hiddenInput('on', isOn ? '' : '1') }}
-        <button type="submit" class="btn"
-            title="{{ isOn
-                ? 'You get ABTestCraft emails at %s. Click to stop.'|t('abtestcraft')|format(currentUser.email)
-                : 'Get winner, safety guardrail and schedule emails, and the weekly summary when it’s on, at %s'|t('abtestcraft')|format(currentUser.email) }}">
-            {{ isOn ? 'Stop emailing me'|t('abtestcraft') : 'Email me'|t('abtestcraft') }}
-        </button>
-    </form>
+    {% set status = craft.abtestcraft.emailMeStatus() %}
+    {% if status == 'settings' %}
+        {# Only a developer can take an address out of the plugin's settings #}
+        <span class="btn disabled abtc-email-me" role="note" tabindex="0"
+            title="{{ 'You get ABTestCraft emails at %s: it’s in the plugin’s settings, so only a developer can stop them.'|t('abtestcraft')|format(currentUser.email) }}">
+            {{ 'You get emails'|t('abtestcraft') }}
+        </span>
+    {% else %}
+        {% set isOn = status == 'list' %}
+        <form method="post" accept-charset="UTF-8" class="abtc-email-me" style="display: inline-block; margin: 0;">
+            {{ csrfInput() }}
+            {{ actionInput('abtestcraft/emails/email-me') }}
+            {{ hiddenInput('on', isOn ? '' : '1') }}
+            <button type="submit" class="btn"
+                title="{{ (isOn
+                    ? 'You get ABTestCraft emails at %s. Click to stop.'
+                    : 'Get ABTestCraft emails at %s')|t('abtestcraft')|format(currentUser.email) }}">
+                {{ isOn ? 'Stop emailing me'|t('abtestcraft') : 'Email me'|t('abtestcraft') }}
+            </button>
+        </form>
+    {% endif %}
 {% endif %}

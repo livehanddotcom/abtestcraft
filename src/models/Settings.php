@@ -72,7 +72,8 @@ class Settings extends Model
 
     /**
      * @var bool Send a weekly summary of running tests (off until switched on). Used until the switch on the
-     * Emails page is saved, which can be changed on a live site.
+     * Emails page is saved, which can be changed on a live site. Set in config/abtestcraft.php, it wins over
+     * the switch (per environment, on a copy of the live database).
      */
     public bool $sendWeeklySummary = false;
 

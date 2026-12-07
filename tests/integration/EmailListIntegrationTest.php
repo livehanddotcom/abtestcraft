@@ -14,6 +14,7 @@ use craft\test\TestMailer;
 use DateTime;
 use DateTimeZone;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\migrations\m261207_000001_email_recipients;
 use livehand\abtestcraft\services\NotificationService;
 use livehand\abtestcraft\services\RecipientsService;
 
@@ -113,7 +114,10 @@ class EmailListIntegrationTest extends Unit
         $plugin = ABTestCraft::getInstance();
         $plugin->getSettings()->notificationEmails = 'Dev@Example.com';
         $this->assertNull($plugin->recipients->addAddress(' Client@Example.com '));
-        $this->assertNull($plugin->recipients->addAddress('dev@example.com'), 'Also in the settings: listed, sent once');
+        $this->assertSame(
+            'That address is in the plugin’s settings, so it already gets every email.',
+            $plugin->recipients->addAddress('dev@example.com')
+        );
         $viewer = $this->createUser(['abtestcraft:viewresults']);
         $plugin->recipients->addUser($viewer);
         $plugin->recipients->addUser($viewer);
@@ -131,10 +135,10 @@ class EmailListIntegrationTest extends Unit
         // Each list member's own link
         $entries = $plugin->recipients->getListEntries();
         $client = $this->entryFor('client@example.com', $entries);
-        $this->assertStringContainsString(NotificationService::UNSUBSCRIBE_PATH, $byAddress['client@example.com']);
+        $this->assertStringContainsString(NotificationService::UNSUBSCRIBE_ACTION, $byAddress['client@example.com']);
         $this->assertStringContainsString(NotificationService::UNSUBSCRIBE_PARAM . '=' . $client['token'], $byAddress['client@example.com']);
         $this->assertStringNotContainsString($client['token'], $byAddress[$viewer->email]);
-        $this->assertCount(3, $entries, 'Email me twice is one entry');
+        $this->assertCount(2, $entries, 'Email me twice is one entry');
     }
 
     public function testAddingAnAddress(): void
@@ -181,8 +185,78 @@ class EmailListIntegrationTest extends Unit
         // And "Stop emailing me"
         $other = $this->createUser(['abtestcraft:viewresults']);
         $recipients->addUser($other);
-        $recipients->removeUser((int) $other->id);
+        $recipients->removeUser($other);
         $this->assertFalse($recipients->hasUser((int) $other->id));
+    }
+
+    public function testAnAddressIsOnTheListOnceSoOneStopIsEnough(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $recipients = $plugin->recipients;
+        $viewer = $this->createUser(['abtestcraft:viewresults']);
+        $this->assertNull($recipients->emailStatus($viewer));
+
+        // Typed first, then "Email me": the user's entry replaces the typed one
+        $this->assertNull($recipients->addAddress(strtoupper((string) $viewer->email)));
+        $this->assertSame(RecipientsService::SOURCE_LIST, $recipients->emailStatus($viewer), 'Typed counts as on');
+        $recipients->addUser($viewer);
+        $entries = $recipients->getListEntries();
+        $this->assertCount(1, $entries);
+        $this->assertSame((int) $viewer->id, $entries[0]['userId']);
+
+        // "Stop emailing me" also removes a typed entry with their address
+        Db::delete(RecipientsService::TABLE, ['userId' => $viewer->id]);
+        $this->assertNull($recipients->addAddress((string) $viewer->email));
+        $recipients->removeUser($viewer);
+        $this->assertSame([], $recipients->getListEntries());
+
+        // The link in an email removes every entry with that address (here an
+        // account whose address was changed to a typed one)
+        $this->assertNull($recipients->addAddress('shared@example.com'));
+        $recipients->addUser($viewer);
+        $viewer->email = 'shared@example.com';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($viewer, false));
+        $this->assertCount(2, $recipients->getListEntries());
+        $this->assertSame(['shared@example.com'], array_column($recipients->getRecipients(), 'email'));
+        $this->assertTrue($recipients->removeByToken($this->entryFor('shared@example.com', $recipients->getListEntries())['token']));
+        $this->assertSame([], $recipients->getListEntries());
+        $this->assertSame([], $recipients->getRecipients());
+
+        // An address in the settings: only a developer can stop it
+        $plugin->getSettings()->notificationEmails = 'Shared@Example.com';
+        $this->assertSame(RecipientsService::SOURCE_SETTINGS, $recipients->emailStatus($viewer));
+        $this->assertTrue($recipients->isInSettings(' shared@example.COM'));
+    }
+
+    public function testTheStopLinkIsOnTheFrontEnd(): void
+    {
+        $notifications = ABTestCraft::getInstance()->notifications;
+        $general = Craft::$app->getConfig()->getGeneral();
+        $triggerBefore = $general->actionTrigger;
+        $headlessBefore = $general->headlessMode;
+        $site = Craft::$app->getSites()->getPrimarySite();
+        try {
+            $url = $notifications->unsubscribeUrl('abc');
+            $this->assertStringStartsWith(rtrim((string) $site->getBaseUrl(), '/'), $url);
+            // ("index.php?p=actions/..." where the script name isn't left out of URLs)
+            $this->assertStringContainsString('actions/abtestcraft/emails/unsubscribe', $url);
+            $this->assertStringContainsString('stop=abc', $url);
+            $this->assertStringNotContainsString($general->cpTrigger . '/', $url);
+
+            // The site's own action trigger
+            $general->actionTrigger = 'do';
+            $this->assertStringContainsString('do/abtestcraft/emails/unsubscribe', $notifications->unsubscribeUrl('abc'));
+
+            // Headless: the front end is somewhere else, so the control panel
+            $general->headlessMode = true;
+            $this->assertStringContainsString(
+                $general->cpTrigger . '/do/abtestcraft/emails/unsubscribe',
+                $notifications->unsubscribeUrl('abc')
+            );
+        } finally {
+            $general->actionTrigger = $triggerBefore;
+            $general->headlessMode = $headlessBefore;
+        }
     }
 
     public function testTheListIsntEmailedFromDevelopmentSitesUnlessSwitchedOn(): void
@@ -217,6 +291,12 @@ class EmailListIntegrationTest extends Unit
         $this->assertTrue($recipients->isProductionSite());
         $_SERVER['CRAFT_ENVIRONMENT'] = 'Live';
         $this->assertTrue($recipients->isProductionSite());
+        $_SERVER['CRAFT_ENVIRONMENT'] = 'production-eu';
+        $this->assertTrue($recipients->isProductionSite());
+        $_SERVER['CRAFT_ENVIRONMENT'] = 'prd';
+        $this->assertTrue($recipients->isProductionSite());
+        $_SERVER['CRAFT_ENVIRONMENT'] = 'preprod';
+        $this->assertFalse($recipients->isProductionSite());
         $_SERVER['CRAFT_ENVIRONMENT'] = 'staging';
         $this->assertFalse($recipients->isProductionSite());
         $this->assertSame('CRAFT_ENVIRONMENT is “staging”', $recipients->siteKindReason());
@@ -268,6 +348,65 @@ class EmailListIntegrationTest extends Unit
             $this->assertSame('client@example.com', $this->sent[0]['to']);
             $this->assertStringContainsString('abtestcraft/emails', $this->sent[0]['body']);
         }
+
+        // sendWeeklySummary in config/abtestcraft.php wins (per environment, on a copy of the live database)
+        $config = Craft::$app->getConfig();
+        $dirBefore = $config->configDir;
+        $dirs = [];
+        $useConfig = function(string $php) use ($config, &$dirs): void {
+            // A new folder each time, so opcache can't serve an earlier file
+            $dir = Craft::$app->getPath()->getTempPath() . '/abtc-config-' . StringHelper::randomString(8);
+            mkdir($dir);
+            file_put_contents("{$dir}/abtestcraft.php", $php);
+            $dirs[] = $dir;
+            $config->configDir = $dir;
+        };
+        try {
+            $useConfig("<?php return ['*' => [], 'nowhere' => ['sendWeeklySummary' => false]];");
+            $this->assertNull($recipients->weeklySummaryFromConfigFile(), 'Set for another environment');
+            $this->assertTrue($recipients->weeklySummaryOn());
+            $useConfig("<?php return ['sendWeeklySummary' => false];");
+            $this->assertFalse($recipients->weeklySummaryFromConfigFile());
+            $this->assertFalse($recipients->weeklySummaryOn());
+        } finally {
+            $config->configDir = $dirBefore;
+            foreach ($dirs as $dir) {
+                unlink("{$dir}/abtestcraft.php");
+                rmdir($dir);
+            }
+        }
+    }
+
+    public function testTheUpgradeKeepsTheWeeklySummaryOn(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $recipients = $plugin->recipients;
+        $migrate = function(): void {
+            $migration = new m261207_000001_email_recipients();
+            $migration->compact = true;
+            $this->assertTrue($migration->safeUp());
+        };
+
+        // On in the settings (1.8.0): kept on, now from the Emails page, so saving
+        // the settings page later (which drops the old setting) doesn't switch it off
+        Db::delete('{{%abtestcraft_state}}', ['key' => self::STATE_KEYS]);
+        $plugin->getSettings()->sendWeeklySummary = true;
+        $migrate();
+        $this->assertSame('1', $plugin->state->get('emailWeeklySummary'));
+        $plugin->getSettings()->sendWeeklySummary = false;
+        $this->assertTrue($recipients->weeklySummaryOn());
+
+        // Off: nothing stored, the default
+        Db::delete('{{%abtestcraft_state}}', ['key' => self::STATE_KEYS]);
+        $migrate();
+        $this->assertNull($plugin->state->get('emailWeeklySummary'));
+        $this->assertFalse($recipients->weeklySummaryOn());
+
+        // Already chosen on the Emails page: left alone
+        $recipients->setWeeklySummary(false);
+        $plugin->getSettings()->sendWeeklySummary = true;
+        $migrate();
+        $this->assertFalse($recipients->weeklySummaryOn());
     }
 
     public function testDiagnosticsCountTheListWithoutAddresses(): void
@@ -281,7 +420,7 @@ class EmailListIntegrationTest extends Unit
 
         $this->assertStringContainsString('## Emails', $text);
         $this->assertStringContainsString(
-            '- Email list: 1 typed, 2 "Email me", 1 not emailed (no account, not active or can\'t view results)',
+            '- Email list: 1 typed, 2 "Email me", 1 not emailed (account deleted or not active, or can\'t view results)',
             $text
         );
         $this->assertStringContainsString('- This site: live (set by productionSite in config/abtestcraft.php)', $text);

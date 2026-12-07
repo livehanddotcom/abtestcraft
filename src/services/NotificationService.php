@@ -35,7 +35,7 @@ class NotificationService extends Component
     private const WEEKLY_SUMMARY_KEY = 'weeklySummarySentOn';
 
     /** Where the "Stop getting them" link goes (an action anyone can open, through the control panel's address) */
-    public const UNSUBSCRIBE_PATH = 'actions/abtestcraft/emails/unsubscribe';
+    public const UNSUBSCRIBE_ACTION = 'abtestcraft/emails/unsubscribe';
 
     /** The link's query parameter (not `token`, which Craft keeps for its own tokens) */
     public const UNSUBSCRIBE_PARAM = 'stop';
@@ -320,8 +320,8 @@ class NotificationService extends Component
             }
         }
 
-        $body .= "\nTo switch the weekly summary off, or change who gets ABTestCraft emails: "
-            . $this->linkUrl('abtestcraft/emails');
+        $body .= "\nPeople who choose who gets ABTestCraft emails can switch the weekly summary off "
+            . 'on the Emails page: ' . $this->linkUrl('abtestcraft/emails');
 
         return $body;
     }
@@ -505,7 +505,37 @@ class NotificationService extends Component
                 ? 'You get ABTestCraft emails because you chose "Email me" in the control panel.'
                 : "You get ABTestCraft emails because this address is on the site's ABTestCraft email list.")
             . "\nStop getting them: "
-            . $this->linkUrl(self::UNSUBSCRIBE_PATH, [self::UNSUBSCRIBE_PARAM => $recipient['token']]);
+            . $this->unsubscribeUrl($recipient['token']);
+    }
+
+    /**
+     * The "Stop getting them" link: on the front end, like share links, so it
+     * works for people outside the team when the control panel is behind an
+     * IP allowlist or a login. The control panel on headless sites (their
+     * front end is somewhere else, as Craft does for action URLs) and when the
+     * primary site has no URLs.
+     */
+    public function unsubscribeUrl(string $token): string
+    {
+        $general = Craft::$app->getConfig()->getGeneral();
+        $path = $general->actionTrigger . '/' . self::UNSUBSCRIBE_ACTION;
+        $params = [self::UNSUBSCRIBE_PARAM => $token];
+        $site = Craft::$app->getSites()->getPrimarySite();
+        if ($general->headlessMode || !$site->hasUrls || !$site->getBaseUrl()) {
+            return $this->linkUrl($path, $params);
+        }
+
+        // A base URL from @web needs the address a signed-in user last saw (see linkUrl)
+        $usesWeb = str_contains((string) $site->getBaseUrl(false), '@web');
+        $trusted = ABTestCraft::getInstance()->state->get(self::WEB_URL_KEY);
+        if (!$usesWeb || $trusted === null || !Craft::$app->getRequest()->isWebAliasSetDynamically) {
+            return UrlHelper::siteUrl($path, $params, null, $site->id);
+        }
+
+        return $this->withWebUrl(
+            $trusted,
+            fn(?string $scheme) => UrlHelper::siteUrl($path, $params, $scheme, $site->id)
+        );
     }
 
     /**
@@ -541,12 +571,22 @@ class NotificationService extends Component
             return UrlHelper::cpUrl($path, $params ?: null);
         }
 
+        return $this->withWebUrl($trusted, fn(?string $scheme) => UrlHelper::cpUrl($path, $params ?: null, $scheme));
+    }
+
+    /**
+     * Build a URL with `@web` set to a trusted address, and its scheme (Craft
+     * would otherwise use http on the command line)
+     *
+     * @param callable(string|null): string $build
+     */
+    private function withWebUrl(string $webUrl, callable $build): string
+    {
         $current = Craft::getAlias('@web', false);
-        Craft::setAlias('@web', $trusted);
+        Craft::setAlias('@web', $webUrl);
         try {
-            // Its scheme too: Craft would otherwise use http on the command line
-            $scheme = parse_url($trusted, PHP_URL_SCHEME);
-            return UrlHelper::cpUrl($path, $params ?: null, is_string($scheme) ? $scheme : null);
+            $scheme = parse_url($webUrl, PHP_URL_SCHEME);
+            return $build(is_string($scheme) ? $scheme : null);
         } finally {
             Craft::setAlias('@web', $current === false ? null : $current);
         }

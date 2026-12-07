@@ -226,13 +226,17 @@ class ABTestCraftVariable
     }
 
     /**
-     * Whether the signed-in user chose "Email me" (control panel)
+     * Whether the signed-in user gets ABTestCraft emails, for "Email me" (control
+     * panel): 'settings' (their address is in the plugin's settings), 'list'
+     * (on the email list), or null
      */
-    public function isEmailingMe(): bool
+    public function emailMeStatus(): ?string
     {
-        $userId = \Craft::$app->getUser()->getId();
+        $user = \Craft::$app->getUser()->getIdentity();
 
-        return $userId !== null && ABTestCraft::getInstance()->recipients->hasUser((int) $userId);
+        return $user instanceof \craft\elements\User
+            ? ABTestCraft::getInstance()->recipients->emailStatus($user)
+            : null;
     }
 
     /**
