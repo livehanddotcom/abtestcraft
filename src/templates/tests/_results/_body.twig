@@ -633,7 +633,7 @@
                             {% elseif isRevenue %}
                                 {{ rev.versions[version].orders|number }} order{{ rev.versions[version].orders != 1 ? 's' }}
                             {% else %}
-                                {{ stats.pagesPerVisitor[version] }} pages per visitor
+                                {{ stats.pagesPerVisitor[version] }} page{{ stats.pagesPerVisitor[version] != 1 ? 's' }} per visitor
                             {% endif %}
                         </div>
                     </div>
@@ -827,7 +827,7 @@
     {% endif %}
 
     {# Commerce goals (1.9.0): Commerce gone, or the store taking orders that never reach the test #}
-    {% set commerceGoals = test.getGoals()|filter(g => g.goalType in ['purchase', 'addToCart']) %}
+    {% set commerceGoals = test.getEnabledGoals()|filter(g => g.goalType in ['purchase', 'addToCart']) %}
     {% if not isReport and commerceGoals|length %}
         {% if not craft.abtestcraft.isCommerceInstalled() %}
             <div class="abtc-note" role="status">

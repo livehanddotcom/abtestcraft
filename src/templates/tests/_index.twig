@@ -48,6 +48,8 @@
         .abtc-index .abtc-progress div { height: 100%; border-radius: 3px; background: #4f46e5; }
         .abtc-index .abtc-progress.is-done div { background: #15803d; }
         .abtc-index .abtc-state { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: #1e293b; }
+        .abtc-index .abtc-no-commerce { display: flex; align-items: baseline; gap: 6px; max-width: 34ch; color: #92400e; }
+        .abtc-index .abtc-no-commerce .status { flex: none; }
         .abtc-renewal {
             display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px;
             margin: -4px 0 20px; padding: 12px 16px; border-radius: 6px; background: #eef2ff; color: #312e81;
@@ -208,6 +210,10 @@
                         <td>
                             <a class="abtc-name" href="{{ url('abtestcraft/tests/' ~ test.id ~ (test.status == 'draft' ? '' : '/results')) }}">{{ test.name }}</a>
                             <div class="abtc-sub"><code>{{ test.handle }}</code>{% if test.targetingLabel %} <span class="abtc-target" title="{{ test.targetingDescription }}">{{ test.targetingLabel }}</span>{% endif %}</div>
+                            {% if item.commerceMissing %}
+                                {# Commerce removed (1.9.1): the results page and the test form say the same #}
+                                <div class="abtc-sub abtc-no-commerce"><span class="status orange" aria-hidden="true"></span><span>Craft Commerce isn't installed, so purchases and carts aren't being counted.</span></div>
+                            {% endif %}
                         </td>
                         <td>
                             <span class="abtc-state">

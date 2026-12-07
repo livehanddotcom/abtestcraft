@@ -472,6 +472,102 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringNotContainsString('id="abtc-est-revenue-note"', $html, 'No store to estimate from');
     }
 
+    /**
+     * Commerce removed: the Tests list and the weekly summary say so for each
+     * test still collecting data with a Purchases or Added to cart goal, and a
+     * test judged on purchases gets no time estimate (it would never arrive)
+     */
+    public function testTheListAndWeeklySummaryNoteCommerceIsGone(): void
+    {
+        $purchases = $this->createTest(['name' => 'Gone purchases ' . StringHelper::randomString(4), 'startedAt' => '-3 days',
+            'goals' => [Goal::TYPE_PURCHASE], 'primaryGoalType' => Goal::TYPE_PURCHASE]);
+        $this->addStats($purchases, 300, 30, 300, 33, Goal::TYPE_PURCHASE);
+        $carts = $this->createTest(['name' => 'Gone carts ' . StringHelper::randomString(4), 'startedAt' => '-3 days',
+            'goals' => [Goal::TYPE_FORM, Goal::TYPE_ADD_TO_CART], 'primaryGoalType' => Goal::TYPE_FORM]);
+        $this->addStats($carts, 300, 30, 300, 33);
+        $plain = $this->createTest(['name' => 'Plain form ' . StringHelper::randomString(4), 'startedAt' => '-3 days']);
+        $this->addStats($plain, 300, 30, 300, 33);
+        $ended = $this->createTest(['name' => 'Ended purchases ' . StringHelper::randomString(4), 'status' => Test::STATUS_COMPLETED,
+            'endedAt' => '-1 day', 'goals' => [Goal::TYPE_PURCHASE], 'primaryGoalType' => Goal::TYPE_PURCHASE]);
+        $switchedOff = $this->createTest(['name' => 'Purchases off ' . StringHelper::randomString(4), 'startedAt' => '-3 days',
+            'goals' => [Goal::TYPE_FORM, Goal::TYPE_PURCHASE]]);
+        Db::update('{{%abtestcraft_goals}}', ['isEnabled' => false], ['testId' => $switchedOff->id, 'goalType' => Goal::TYPE_PURCHASE]);
+
+        $note = "Craft Commerce isn't installed, so purchases and carts aren't being counted.";
+        $row = function (string $html, Test $test): string {
+            foreach (explode('<tr>', $html) as $row) {
+                if (str_contains($row, '>' . htmlspecialchars($test->name, ENT_QUOTES) . '</a>')) {
+                    return $row;
+                }
+            }
+            $this->fail("No row for {$test->name}");
+        };
+        $summaryLine = function (string $summary, Test $test): string {
+            $this->assertMatchesRegularExpression('/^- ' . preg_quote($test->name, '/') . ' .*(?:\n  .*)*/m', $summary);
+            preg_match('/^- ' . preg_quote($test->name, '/') . ' .*(?:\n  .*)*/m', $summary, $m);
+
+            return $m[0];
+        };
+
+        $plugin = ABTestCraft::getInstance();
+        $real = $plugin->commerce;
+        try {
+            $plugin->set('commerce', new class extends CommerceService {
+                public function isCommerceInstalled(): bool
+                {
+                    return false;
+                }
+            });
+            $html = $this->page('tests/index', ['status' => 'all']);
+            $this->assertStringContainsString($note, $row($html, $purchases));
+            $this->assertStringNotContainsString('days left', $row($html, $purchases), 'No estimate: purchases are what it is judged on');
+            $this->assertStringContainsString($note, $row($html, $carts));
+            $this->assertStringContainsString('days left', $row($html, $carts), 'Judged on forms, so its estimate stands');
+            $this->assertStringNotContainsString('abtc-no-commerce', $row($html, $plain));
+            $this->assertStringNotContainsString('abtc-no-commerce', $row($html, $ended), 'Ended tests count nothing anyway');
+            $this->assertStringNotContainsString('abtc-no-commerce', $row($html, $switchedOff), 'Its Purchases goal is off');
+
+            $summary = (string) $plugin->notifications->buildWeeklySummary();
+            $this->assertStringContainsString($note, $summaryLine($summary, $purchases));
+            $this->assertStringNotContainsString('more days', $summaryLine($summary, $purchases));
+            $this->assertStringContainsString($note, $summaryLine($summary, $carts));
+            $this->assertStringNotContainsString($note, $summaryLine($summary, $plain));
+
+            // The results page's notice follows the same goals: not for a Purchases goal that's off
+            $this->assertStringContainsString('so purchases aren', $this->results($carts));
+            $this->assertStringNotContainsString('so purchases aren', $this->results($switchedOff));
+
+            // With Commerce: no notes
+            $plugin->set('commerce', new class extends CommerceService {
+                public function isCommerceInstalled(): bool
+                {
+                    return true;
+                }
+            });
+            $html = $this->page('tests/index', ['status' => 'all']);
+            $this->assertStringNotContainsString($note, $html);
+            $this->assertStringNotContainsString($note, (string) $plugin->notifications->buildWeeklySummary());
+        } finally {
+            $plugin->set('commerce', $real);
+        }
+    }
+
+    /**
+     * "1 page per visitor", not "1 pages"
+     */
+    public function testPagesPerVisitorIsSingularForOne(): void
+    {
+        $test = $this->createTest(['startedAt' => '-3 days']);
+        $this->addStats($test, 300, 30, 300, 33);
+        $this->assertStringContainsString('1.3 pages per visitor', $this->results($test));
+
+        Db::update('{{%abtestcraft_daily_stats}}', ['impressions' => new \yii\db\Expression('[[visitors]]')], ['testId' => $test->id, 'goalType' => null]);
+        ABTestCraft::getInstance()->stats->invalidateStatsCache((int) $test->id);
+        $html = $this->results($test);
+        $this->assertStringContainsString('1 page per visitor', $html);
+        $this->assertStringNotContainsString('1 pages per visitor', $html);
+    }
+
     public function testSettingsPage(): void
     {
         $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
