@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [1.9.0] - 2026-12-07
 
 ### Added
 - **Purchases and Added to cart goals** for Craft Commerce 5 stores. Purchases counts completed orders from visitors in the test, from any page of the site (checkout is rarely the page being tested). Added to cart counts visitors who add something to their cart. Carts are linked to visitors, so an order a payment gateway completes later still counts.
