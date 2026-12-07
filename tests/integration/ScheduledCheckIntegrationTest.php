@@ -33,7 +33,8 @@ class ScheduledCheckIntegrationTest extends Unit
             'id' => 'string(128) NOT NULL PRIMARY KEY',
             'expire' => 'integer',
             'data' => 'binary',
-        ])->execute();
+        ], $db->getIsMysql() ? 'ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4' : null)->execute();
+        // (Craft 5.0.0's own MySQL options name the utf8 character set with a utf8mb4 collation)
 
         try {
             // gcProbability 0: expired rows stay, as they mostly do
