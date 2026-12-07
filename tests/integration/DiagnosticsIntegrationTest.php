@@ -207,4 +207,20 @@ class DiagnosticsIntegrationTest extends Unit
 
         return ABTestCraft::getInstance()->tests->getTestById((int) $record->id);
     }
+
+    /**
+     * "Sent with" names the transport the mailer really uses (a site can
+     * replace the mailer in config/app.php), not just Settings → Email
+     */
+    public function testDiagnosticsNameTheMailersOwnTransport(): void
+    {
+        $mailerBefore = Craft::$app->getMailer();
+        try {
+            Craft::$app->set('mailer', new \craft\mail\Mailer(['transport' => ['dsn' => 'null://null']]));
+            $text = ABTestCraft::getInstance()->diagnostics->build(null, false);
+            $this->assertStringContainsString('- Sent with: Null', $text);
+        } finally {
+            Craft::$app->set('mailer', $mailerBefore);
+        }
+    }
 }

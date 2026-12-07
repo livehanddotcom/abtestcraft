@@ -112,6 +112,7 @@ class NotificationRecipientsIntegrationTest extends Unit
             $this->assertMatchesRegularExpression("/(Couldn't|Failed to) send test email to \\[email\\]: /", $text);
             $this->assertStringNotContainsString('owner@example.com', $text);
             $this->assertMatchesRegularExpression('/- Sent with: \w+/', $text);
+            $this->assertStringNotContainsString('Sent with: unknown', $text, 'The transport is named');
         } finally {
             $state->set(RecentProblemsTarget::STATE_KEY, $problemsBefore ?? '[]');
         }

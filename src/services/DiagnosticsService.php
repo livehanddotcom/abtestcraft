@@ -310,10 +310,23 @@ class DiagnosticsService extends Component
      */
     private function mailTransportName(): string
     {
+        // The mailer's own transport, which follows a mailer replaced in
+        // config/app.php. yii2-symfonymailer keeps getTransport() private, so
+        // it's read by reflection (building it doesn't connect to anything).
         try {
-            $name = (new \ReflectionClass(Craft::$app->getMailer()->getTransport()))->getShortName();
+            $mailer = Craft::$app->getMailer();
+            $method = new \ReflectionMethod($mailer, 'getTransport');
+            $transport = $method->invoke($mailer);
+            if (is_object($transport)) {
+                $name = (new \ReflectionClass($transport))->getShortName();
 
-            return (string) preg_replace('/Transport$/', '', $name) ?: $name;
+                return (string) preg_replace('/Transport$/', '', $name) ?: $name;
+            }
+        } catch (\Throwable) {
+        }
+        // Otherwise Settings → Email
+        try {
+            return (new \ReflectionClass(App::mailSettings()->transportType))->getShortName();
         } catch (\Throwable) {
             return 'unknown';
         }
