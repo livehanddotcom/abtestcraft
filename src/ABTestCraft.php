@@ -230,7 +230,7 @@ class ABTestCraft extends BasePlugin
             'tests' => ['label' => 'Tests', 'url' => 'abtestcraft/tests'],
         ];
         $user = Craft::$app->getUser()->getIdentity();
-        if ($user?->can('abtestcraft:manageEmails')) {
+        if (self::canManageEmails($user)) {
             $item['subnav']['emails'] = ['label' => 'Emails', 'url' => 'abtestcraft/emails'];
         }
         $item['subnav']['settings'] = ['label' => 'Settings', 'url' => 'settings/plugins/abtestcraft'];
@@ -262,14 +262,17 @@ class ABTestCraft extends BasePlugin
                         'abtestcraft:manageTests' => [
                             'label' => 'Manage A/B tests',
                         ],
-                        'abtestcraft:manageEmails' => [
-                            'label' => 'Choose who gets ABTestCraft emails',
-                            'info' => 'Add and remove addresses on the Emails page, and switch the weekly summary '
-                                . 'on or off. Anyone who can view results can add themselves with "Email me".',
-                        ],
                         'abtestcraft:viewResults' => [
                             'label' => 'View test results',
                             'nested' => [
+                                // Nested: the emails carry results, so choosing who gets
+                                // them needs results access too
+                                'abtestcraft:manageEmails' => [
+                                    'label' => 'Choose who gets ABTestCraft emails',
+                                    'info' => 'Add and remove addresses on the Emails page, and switch the weekly '
+                                        . 'summary on or off. Anyone who can view results can add themselves '
+                                        . 'with "Email me".',
+                                ],
                                 'abtestcraft:shareTests' => [
                                     'label' => 'Share tests with clients',
                                     'info' => 'Create and revoke links that let people without control panel access '
@@ -656,7 +659,7 @@ class ABTestCraft extends BasePlugin
                 'No one gets ABTestCraft emails from this site: it counts as a development or staging site, '
                 . 'so the email list isn’t emailed from here.'
             );
-        if ($user?->can('abtestcraft:manageEmails')) {
+        if (self::canManageEmails($user)) {
             $alert .= ' <a class="go" href="' . UrlHelper::cpUrl('abtestcraft/emails') . '">'
                 . Craft::t('abtestcraft', 'Choose who gets them') . '</a>';
         } elseif ($user?->can('abtestcraft:viewResults')) {
@@ -693,5 +696,17 @@ class ABTestCraft extends BasePlugin
         $path = trim($path, '/');
 
         return $path === $this->handle || str_starts_with($path, $this->handle . '/');
+    }
+
+    /**
+     * Whether a user can choose who gets ABTestCraft emails. The emails carry
+     * results, so it takes results access as well as the permission (which is
+     * nested under it, but could be granted on its own another way).
+     */
+    public static function canManageEmails(?\yii\web\IdentityInterface $user): bool
+    {
+        return $user instanceof \craft\elements\User
+            && $user->can('abtestcraft:viewResults')
+            && $user->can('abtestcraft:manageEmails');
     }
 }

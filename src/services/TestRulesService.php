@@ -66,6 +66,26 @@ class TestRulesService extends Component
     }
 
     /**
+     * Run the checks now, from the cron command: waits briefly for a check
+     * already running during a request, so the two don't run at once
+     *
+     * @return string[]|null What happened, or null if another check kept running
+     */
+    public function tickNow(int $waitSeconds = 30): ?array
+    {
+        $mutex = Craft::$app->getMutex();
+        if (!$mutex->acquire(self::TICK_CACHE_KEY, $waitSeconds)) {
+            return null;
+        }
+        try {
+            Craft::$app->getCache()->set(self::TICK_CACHE_KEY, time(), self::TICK_INTERVAL);
+            return $this->tick();
+        } finally {
+            $mutex->release(self::TICK_CACHE_KEY);
+        }
+    }
+
+    /**
      * Whether the check ran in the last minute (by the time stored when it ran)
      *
      * @phpstan-impure Other requests change the cache

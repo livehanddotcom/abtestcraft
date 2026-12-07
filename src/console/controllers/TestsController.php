@@ -438,7 +438,11 @@ class TestsController extends Controller
      */
     public function actionRunScheduled(): int
     {
-        $log = ABTestCraft::getInstance()->rules->tick();
+        $log = ABTestCraft::getInstance()->rules->tickNow();
+        if ($log === null) {
+            $this->stderr("Another check is still running (from site traffic). Try again shortly.\n");
+            return ExitCode::TEMPFAIL;
+        }
 
         if ($log === []) {
             $this->stdout("Nothing to do.\n");

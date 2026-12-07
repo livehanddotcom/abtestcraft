@@ -182,6 +182,56 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertLessThan(new DateTime('-1 day'), $after);
     }
 
+    /**
+     * While the email settings are broken (Sendmail with no mail server, an
+     * unreachable SMTP host), the winner email is tried once and recorded, not
+     * tried again on every check and conversion (the failure is logged)
+     */
+    public function testAWinnerEmailThatCantBeDeliveredIsntRetried(): void
+    {
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = 'qa@example.com';
+        ABTestCraft::getInstance()->getSettings()->sendSignificanceEmail = true;
+        $mailer = Craft::$app->getMailer();
+        $this->assertInstanceOf(\craft\test\TestMailer::class, $mailer);
+        $callbackBefore = $mailer->callback;
+        $attempts = 0;
+        $mailer->callback = function() use (&$attempts): void {
+            $attempts++;
+            throw new \Symfony\Component\Mailer\Exception\TransportException('Unable to connect');
+        };
+        try {
+            $test = $this->createTest();
+            $this->addStats($test, 3000, 300, 3000, 390);
+
+            ABTestCraft::getInstance()->rules->checkTest($test);
+            ABTestCraft::getInstance()->rules->checkTest(ABTestCraft::getInstance()->tests->getTestById($test->id));
+            $this->assertNotNull(ABTestCraft::getInstance()->tests->getTestById($test->id)->significanceNotifiedAt);
+            $this->assertSame(1, $attempts, 'Tried once');
+        } finally {
+            $mailer->callback = $callbackBefore;
+        }
+    }
+
+    /**
+     * With no one to email, the winner email waits: someone added to the list
+     * later still gets it
+     */
+    public function testAWinnerEmailWaitsForSomeoneToSendItTo(): void
+    {
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = '';
+        ABTestCraft::getInstance()->getSettings()->sendSignificanceEmail = true;
+        $this->assertFalse(ABTestCraft::getInstance()->notifications->hasRecipients(), 'The email list is empty here');
+        $test = $this->createTest();
+        $this->addStats($test, 3000, 300, 3000, 390);
+
+        ABTestCraft::getInstance()->rules->checkTest($test);
+        $this->assertNull(ABTestCraft::getInstance()->tests->getTestById($test->id)->significanceNotifiedAt);
+
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = 'qa@example.com';
+        ABTestCraft::getInstance()->rules->checkTest(ABTestCraft::getInstance()->tests->getTestById($test->id));
+        $this->assertNotNull(ABTestCraft::getInstance()->tests->getTestById($test->id)->significanceNotifiedAt);
+    }
+
     public function testNoAutoStopBeforeTheResultCanBeCalled(): void
     {
         $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE, 'startedAt' => '-2 days']);

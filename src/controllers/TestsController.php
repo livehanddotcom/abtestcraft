@@ -270,8 +270,9 @@ class TestsController extends Controller
         $this->applyVariantsFromRequest($test);
 
         // Keep legacy fields for backward compatibility
-        $test->goalType = $request->getBodyParam('goalType');
-        $test->goalValue = $request->getBodyParam('goalValue');
+        // (the form always sends them; a request without them keeps the test's own)
+        $test->goalType = (string) ($request->getBodyParam('goalType') ?? $test->goalType);
+        $test->goalValue = $request->getBodyParam('goalValue') ?? $test->goalValue;
 
         // The goal results are judged on (empty = any goal). It has to be one
         // of the goals enabled in this same form.

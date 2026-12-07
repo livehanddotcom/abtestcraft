@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\log;
 
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\services\DiagnosticsService;
 use yii\helpers\Json;
 use yii\log\Logger;
 use yii\log\Target;
@@ -58,7 +59,14 @@ class RecentProblemsTarget extends Target
                     'time' => gmdate('Y-m-d H:i:s', (int) $timestamp) . ' UTC',
                     'level' => Logger::getLevelName($level),
                     'category' => (string) $category,
-                    'message' => mb_substr(trim($text), 0, self::MAX_LENGTH),
+                    // Masked before shortening, so a cut can't leave part of an address
+                    'message' => mb_substr(
+                        DiagnosticsService::maskVisitorIds(
+                            DiagnosticsService::maskEmailAddresses(DiagnosticsService::maskIpAddresses(trim($text)))
+                        ),
+                        0,
+                        self::MAX_LENGTH
+                    ),
                 ];
             }
             $state->set(self::STATE_KEY, Json::encode(array_slice($kept, -self::LIMIT)));

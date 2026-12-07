@@ -233,7 +233,8 @@ class Settings extends Model
         foreach ($this->splitEmails($this->resolvedNotificationEmails()) as $email) {
             if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
                 $this->addError($attribute, $this->usesEnvironmentVariable()
-                    ? "The environment variable {$raw} contains an invalid email address: {$email}"
+                    // The value isn't repeated: the variable could hold something secret
+                    ? "The environment variable {$raw} contains something that isn't an email address."
                     : "Invalid email address: {$email}");
                 return;
             }

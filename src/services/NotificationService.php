@@ -33,6 +33,7 @@ use livehand\abtestcraft\records\TestRecord;
 class NotificationService extends Component
 {
     private const WEEKLY_SUMMARY_KEY = 'weeklySummarySentOn';
+    private const WEEKLY_SUMMARY_OUTCOME_KEY = 'weeklySummaryOutcome';
 
     /** Where the "Stop getting them" link goes (an action anyone can open, through the control panel's address) */
     public const UNSUBSCRIBE_ACTION = 'abtestcraft/emails/unsubscribe';
@@ -41,7 +42,7 @@ class NotificationService extends Component
     public const UNSUBSCRIBE_PARAM = 'stop';
 
     /**
-     * The site's address as last seen by a signed-in control panel user (state key)
+     * The site's address as last seen by an admin in the control panel (state key)
      */
     private const WEB_URL_KEY = 'controlPanelWebUrl';
 
@@ -131,9 +132,7 @@ class NotificationService extends Component
         $winner = self::label($stats, $stats['winner'] ?? $stats['bestVariant'] ?? Test::VARIANT_VARIANT);
         $subject = "A/B test '{$test->name}' has a winner: {$winner}";
 
-        if ($this->send($subject, $this->buildSignificanceEmailBody($test, $stats, $winner), 'significance')) {
-            $this->markSignificanceNotified($test);
-        }
+        $this->sendOnce($test, $subject, $this->buildSignificanceEmailBody($test, $stats, $winner), 'significance');
     }
 
     /**
@@ -156,7 +155,20 @@ class NotificationService extends Component
             $this->buildSignificanceEmailBody($test, $stats, $winner)
         );
 
-        if ($this->send("A/B test '{$test->name}' ended: {$winner} won", $body, 'winner applied')) {
+        $this->sendOnce($test, "A/B test '{$test->name}' ended: {$winner} won", $body, 'winner applied');
+    }
+
+    /**
+     * Send a test's winner email and record it, so it isn't sent again. It's
+     * recorded when it couldn't be delivered too (the failure is logged):
+     * otherwise, while the email settings are broken, every check and every
+     * conversion would try again, and a mail server that times out would slow
+     * visitors' requests. With no one to email it's left unrecorded, so people
+     * added to the list later still get it.
+     */
+    private function sendOnce(Test $test, string $subject, string $body, string $context): void
+    {
+        if ($this->send($subject, $body, $context) || $this->hasRecipients()) {
             $this->markSignificanceNotified($test);
         }
     }
@@ -284,20 +296,30 @@ class NotificationService extends Component
 
         $body = $this->buildWeeklySummary();
         if ($body === null) {
-            return false; // Nothing to report
+            ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, 'nothing to report');
+            return false;
         }
 
-        return $this->send('ABTestCraft weekly summary', $body, 'weekly summary');
+        $sent = $this->send('ABTestCraft weekly summary', $body, 'weekly summary');
+        ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, $sent ? 'sent' : "couldn't be sent");
+
+        return $sent;
     }
 
     /**
-     * The day (Y-m-d, site time) the weekly summary was last sent, for diagnostics
+     * When the weekly summary was last due and what happened, for diagnostics:
+     * "2026-12-07 (sent)", or null if it hasn't been due yet
      */
-    public function weeklySummaryLastSentOn(): ?string
+    public function weeklySummaryLastRun(): ?string
     {
-        $day = ABTestCraft::getInstance()->state->get(self::WEEKLY_SUMMARY_KEY);
+        $state = ABTestCraft::getInstance()->state;
+        $day = $state->get(self::WEEKLY_SUMMARY_KEY);
+        if (!is_string($day) || $day === '') {
+            return null;
+        }
+        $outcome = $state->get(self::WEEKLY_SUMMARY_OUTCOME_KEY);
 
-        return is_string($day) && $day !== '' ? $day : null;
+        return $day . ($outcome ? " ({$outcome})" : '');
     }
 
     /**
@@ -545,7 +567,7 @@ class NotificationService extends Component
             return $this->linkUrl($path, $params);
         }
 
-        // A base URL from @web needs the address a signed-in user last saw (see linkUrl)
+        // A base URL from @web needs the address an admin last saw (see linkUrl)
         $usesWeb = str_contains((string) $site->getBaseUrl(false), '@web');
         $trusted = ABTestCraft::getInstance()->state->get(self::WEB_URL_KEY);
         if (!$usesWeb || $trusted === null || !Craft::$app->getRequest()->isWebAliasSetDynamically) {
@@ -575,8 +597,8 @@ class NotificationService extends Component
      * can't be sure of the site's address: from the queue or cron on the
      * command line (none, so "@web/admin/..." links), or after a visitor's
      * request when `@web` isn't defined (Craft takes it from the request's
-     * Host header, which a visitor can forge). There the address a signed-in
-     * control panel user last saw is used instead (see rememberWebUrl).
+     * Host header, which a visitor can forge). There the address an admin
+     * last saw in the control panel is used instead (see rememberWebUrl).
      * Sites that define `@web` or `baseCpUrl` keep their own (Craft uses
      * `baseCpUrl` only in URLs without index.php).
      *
@@ -617,13 +639,13 @@ class NotificationService extends Component
     }
 
     /**
-     * Keep the site's address from the control panel requests of signed-in
-     * users who can see results (their browser sends the real one), for the
-     * links in emails sent without a trustworthy address (see linkUrl). Runs
-     * after every web request: a cache read on most control panel pages, the
-     * database read again hourly, and a write only when the address changes.
-     * Not other control panel users: a forged Host header from a less trusted
-     * account would otherwise change where admins' email links go.
+     * Keep the site's address from admins' control panel requests (their
+     * browser sends the real one), for the links in emails sent without a
+     * trustworthy address (see linkUrl). Runs after every web request: a cache
+     * read on most control panel pages, the database read again hourly, and a
+     * write only when the address changes. Not other users: a forged Host
+     * header from a less trusted account would otherwise change where the links
+     * in everyone's emails go.
      */
     public function rememberWebUrl(): void
     {
@@ -647,7 +669,10 @@ class NotificationService extends Component
             if ($cache->get(self::WEB_URL_CACHE_KEY) === $webUrl) {
                 return;
             }
-            if (!$user->checkPermission('abtestcraft:viewResults')) {
+            // Admins only: Craft takes @web from the request's Host header, so
+            // anyone whose request is trusted here can choose where the links
+            // in everyone's emails go
+            if (!$user->getIdentity()?->admin) {
                 return;
             }
 

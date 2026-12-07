@@ -72,7 +72,10 @@ class StatsService extends Component
         $ids = array_map(fn(Test $test) => (int) $test->id, $tests);
         ABTestCraft::getInstance()->variants->preload($ids);
         $totals = $this->loadTotals($ids);
-        $revenue = $this->loadRevenue($ids);
+        $revenue = $this->loadRevenue(array_map(
+            fn(Test $test) => (int) $test->id,
+            array_filter($tests, fn(Test $test) => $this->mayHaveRevenue($test))
+        ));
 
         $result = [];
         foreach ($tests as $test) {
@@ -99,7 +102,7 @@ class StatsService extends Component
         }
 
         $totals = $this->loadTotals([(int) $test->id]);
-        $revenue = $this->loadRevenue([(int) $test->id]);
+        $revenue = $this->mayHaveRevenue($test) ? $this->loadRevenue([(int) $test->id]) : [];
         $stats = $this->buildStats($test, $totals[$test->id] ?? [], $revenue[$test->id] ?? null);
         $stats['dailyStats'] = $this->getDailyStats(
             $test,
@@ -128,7 +131,7 @@ class StatsService extends Component
     public function getSummaryStats(Test $test): array
     {
         $totals = $this->loadTotals([(int) $test->id]);
-        $revenue = $this->loadRevenue([(int) $test->id]);
+        $revenue = $this->mayHaveRevenue($test) ? $this->loadRevenue([(int) $test->id]) : [];
 
         return $this->buildStats($test, $totals[$test->id] ?? [], $revenue[$test->id] ?? null);
     }
@@ -613,6 +616,16 @@ class StatsService extends Component
         ];
     }
 
+    /**
+     * Whether a test's orders need reading: with Commerce, or with a Purchases
+     * goal (kept, with its results, after Commerce is removed). Saves the
+     * query on every conversion on sites without Commerce.
+     */
+    private function mayHaveRevenue(Test $test): bool
+    {
+        return ABTestCraft::getInstance()->commerce->isCommerceInstalled() || $this->hasPurchaseGoal($test);
+    }
+
     private function hasPurchaseGoal(Test $test): bool
     {
         return $test->id !== null && $this->getPurchaseGoal($test) !== null;
@@ -628,7 +641,11 @@ class StatsService extends Component
             && $this->getPurchaseGoal($test)?->getJudgeOn() === Goal::JUDGE_REVENUE;
     }
 
-    /** @var array<int, Goal|false> Purchases goal per test, for this request */
+    /**
+     * @var array<int, array{0: int, 1: Goal|false}> Purchases goal per test,
+     * with when it was read: kept for a minute, so a queue worker running for
+     * days sees a changed "judge on"
+     */
     private array $purchaseGoals = [];
 
     private function getPurchaseGoal(Test $test): ?Goal
@@ -636,16 +653,18 @@ class StatsService extends Component
         if ($test->id === null) {
             return null;
         }
-        if (!array_key_exists((int) $test->id, $this->purchaseGoals)) {
-            $this->purchaseGoals[(int) $test->id] = false;
+        $id = (int) $test->id;
+        if (!isset($this->purchaseGoals[$id]) || $this->purchaseGoals[$id][0] < time() - 60) {
+            $found = false;
             foreach ($test->getEnabledGoals() as $goal) {
                 if ($goal->goalType === Goal::TYPE_PURCHASE) {
-                    $this->purchaseGoals[(int) $test->id] = $goal;
+                    $found = $goal;
                 }
             }
+            $this->purchaseGoals[$id] = [time(), $found];
         }
 
-        return $this->purchaseGoals[(int) $test->id] ?: null;
+        return $this->purchaseGoals[$id][1] ?: null;
     }
 
     /**

@@ -23,7 +23,7 @@ class EmailsController extends Controller
 
     public function actionIndex(): Response
     {
-        $this->requirePermission('abtestcraft:manageEmails');
+        $this->requireManageEmails();
         $plugin = ABTestCraft::getInstance();
         $settings = $plugin->getSettings();
         $recipients = $plugin->recipients;
@@ -56,7 +56,7 @@ class EmailsController extends Controller
     public function actionSave(): ?Response
     {
         $this->requirePostRequest();
-        $this->requirePermission('abtestcraft:manageEmails');
+        $this->requireManageEmails();
         $recipients = ABTestCraft::getInstance()->recipients;
 
         if ($recipients->weeklySummaryFromConfigFile() === null) {
@@ -73,7 +73,7 @@ class EmailsController extends Controller
     public function actionAdd(): ?Response
     {
         $this->requirePostRequest();
-        $this->requirePermission('abtestcraft:manageEmails');
+        $this->requireManageEmails();
         $email = trim((string) $this->request->getBodyParam('email'));
 
         $error = ABTestCraft::getInstance()->recipients->addAddress($email, (int) Craft::$app->getUser()->getId());
@@ -97,7 +97,7 @@ class EmailsController extends Controller
     public function actionRemove(): ?Response
     {
         $this->requirePostRequest();
-        $this->requirePermission('abtestcraft:manageEmails');
+        $this->requireManageEmails();
         ABTestCraft::getInstance()->recipients->remove((int) $this->request->getRequiredBodyParam('id'));
 
         return $this->asSuccess(Craft::t('abtestcraft', 'Removed from the email list.'));
@@ -181,5 +181,15 @@ class EmailsController extends Controller
             'inSettings' => $email !== null && $email !== '' && $plugin->recipients->isInSettings($email),
             'siteName' => Craft::$app->getSystemName(),
         ], View::TEMPLATE_MODE_CP);
+    }
+
+    /**
+     * Choosing who gets the emails takes results access too (the emails carry
+     * results)
+     */
+    private function requireManageEmails(): void
+    {
+        $this->requirePermission('abtestcraft:viewResults');
+        $this->requirePermission('abtestcraft:manageEmails');
     }
 }

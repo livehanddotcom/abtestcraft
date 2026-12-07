@@ -16,6 +16,7 @@ use DateTimeZone;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\migrations\m261207_000001_email_recipients;
 use livehand\abtestcraft\services\NotificationService;
+use livehand\abtestcraft\services\DiagnosticsService;
 use livehand\abtestcraft\services\RecipientsService;
 
 /**
@@ -25,7 +26,7 @@ use livehand\abtestcraft\services\RecipientsService;
  */
 class EmailListIntegrationTest extends Unit
 {
-    private const STATE_KEYS = ['emailWeeklySummary', 'emailListOnDevelopmentSites', 'weeklySummarySentOn'];
+    private const STATE_KEYS = ['emailWeeklySummary', 'emailListOnDevelopmentSites', 'weeklySummarySentOn', 'weeklySummaryOutcome'];
 
     /** @var array<string, string|null> */
     private array $stateBefore = [];
@@ -357,6 +358,39 @@ class EmailListIntegrationTest extends Unit
         $this->assertNull($recipients->findEmailByToken($token), 'Used');
         $this->assertFalse($recipients->removeByToken($token));
         $this->assertSame([], $recipients->getRecipients());
+
+        // Only the exact token (MySQL's usual collation ignores case)
+        $recipients->addAddress('client@example.com');
+        $token = $this->entryFor('client@example.com', $recipients->getListEntries())['token'];
+        $changed = strtoupper($token) !== $token ? strtoupper($token) : strtolower($token);
+        $this->assertNull($recipients->findEmailByToken($changed));
+        $this->assertFalse($recipients->removeByToken($changed));
+        $this->assertNull($recipients->findEmailByToken(str_repeat('a', 500)), 'Long input is refused');
+        $this->assertCount(1, $recipients->getListEntries());
+    }
+
+    /**
+     * Choosing who gets the emails takes results access too: the emails carry
+     * results
+     */
+    public function testChoosingWhoGetsEmailsNeedsResultsAccess(): void
+    {
+        $this->assertFalse(ABTestCraft::canManageEmails($this->createUser(['abtestcraft:manageemails'])));
+        $this->assertFalse(ABTestCraft::canManageEmails($this->createUser(['abtestcraft:viewresults'])));
+        $this->assertTrue(ABTestCraft::canManageEmails(
+            $this->createUser(['abtestcraft:viewresults', 'abtestcraft:manageemails'])
+        ));
+        $this->assertFalse(ABTestCraft::canManageEmails(null));
+    }
+
+    public function testDiagnosticsMaskVisitorIdsAndAnyAddress(): void
+    {
+        $this->assertSame(
+            'visitor [id] failed',
+            DiagnosticsService::maskVisitorIds('visitor 1b4e28ba-2fa1-41d2-883f-0016d3cca427 failed')
+        );
+        $this->assertSame('to [email] now', DiagnosticsService::maskEmailAddresses('to josé@exämple.de now'));
+        $this->assertSame('to [email] now', DiagnosticsService::maskEmailAddresses('to a.b+c@example.co.uk now'));
     }
 
     public function testTheWeeklySummarySwitch(): void
@@ -464,9 +498,13 @@ class EmailListIntegrationTest extends Unit
 
         // When the weekly summary last went out
         $plugin->state->set('weeklySummarySentOn', '');
-        $this->assertMatchesRegularExpression('/- Weekly summary: (on|off); last sent never/', $plugin->diagnostics->build());
+        $this->assertMatchesRegularExpression('/- Weekly summary: (on|off); last due never/', $plugin->diagnostics->build());
         $plugin->state->set('weeklySummarySentOn', '2026-12-07');
-        $this->assertMatchesRegularExpression('/- Weekly summary: (on|off); last sent 2026-12-07/', $plugin->diagnostics->build());
+        $plugin->state->set('weeklySummaryOutcome', "couldn't be sent");
+        $this->assertMatchesRegularExpression(
+            "/- Weekly summary: (on|off); last due 2026-12-07 \\(couldn't be sent\\)/",
+            $plugin->diagnostics->build()
+        );
     }
 
     /**

@@ -283,16 +283,16 @@ class RecipientsService extends Component
      */
     public function findEmailByToken(?string $token): ?string
     {
-        if (!is_string($token) || $token === '') {
+        $row = $this->rowByToken($token);
+        if ($row === null) {
             return null;
         }
-        foreach ($this->getListEntries() as $entry) {
-            if (hash_equals($entry['token'], $token)) {
-                return $entry['email'] ?? '';
-            }
+        if ($row['userId'] !== null) {
+            $user = User::find()->id((int) $row['userId'])->status(null)->trashed(null)->one();
+            return $user?->email ?: '';
         }
 
-        return null;
+        return (string) $row['email'];
     }
 
     /**
@@ -302,17 +302,39 @@ class RecipientsService extends Component
      */
     public function removeByToken(?string $token): bool
     {
-        if (!is_string($token) || $token === '') {
+        $row = $this->rowByToken($token);
+        if ($row === null) {
             return false;
         }
         // The same address can be on the list twice (typed, and "Email me"): stop both
         $email = $this->findEmailByToken($token);
-        $removed = Db::delete(self::TABLE, ['token' => $token]) > 0;
+        $removed = Db::delete(self::TABLE, ['id' => (int) $row['id']]) > 0;
         if ($removed && $email) {
             $this->removeAddress($email);
         }
 
         return $removed;
+    }
+
+    /**
+     * The list entry with this token: found by its index (the stop page needs
+     * no login, so it doesn't read the whole list), then compared exactly, as
+     * MySQL's usual collation ignores case
+     *
+     * @return array{id: int|string, email: string|null, userId: int|string|null, token: string}|null
+     */
+    private function rowByToken(?string $token): ?array
+    {
+        if (!is_string($token) || $token === '' || strlen($token) > 64) {
+            return null;
+        }
+        $row = (new Query())
+            ->select(['id', 'email', 'userId', 'token'])
+            ->from(self::TABLE)
+            ->where(['token' => $token])
+            ->one();
+
+        return is_array($row) && hash_equals((string) $row['token'], $token) ? $row : null;
     }
 
     /**

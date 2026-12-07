@@ -94,9 +94,9 @@ class DiagnosticsService extends Component
         $lines[] = '- This site: ' . ($recipients->isProductionSite() ? 'live' : 'development or staging')
             . ' (' . $recipients->siteKindReason() . '); the list is '
             . ($recipients->usesListHere() ? 'emailed' : 'not emailed') . ' from here';
-        $lastSent = $plugin->notifications->weeklySummaryLastSentOn();
+        $lastRun = $plugin->notifications->weeklySummaryLastRun();
         $lines[] = '- Weekly summary: ' . ($recipients->weeklySummaryOn() ? 'on' : 'off')
-            . '; last sent ' . ($lastSent ?? 'never');
+            . '; last due ' . ($lastRun ?? 'never');
         $count = count($recipients->getRecipients());
         $lines[] = "- Emails go to: {$count} address" . ($count === 1 ? '' : 'es');
         $lines[] = '- Sent with: ' . $this->mailTransportName();
@@ -130,7 +130,9 @@ class DiagnosticsService extends Component
         foreach ($problems as $problem) {
             // Visitors' IP addresses (in rate limit warnings, say) are visitor data: never included
             // Email addresses (of people who get emails) never either
-            $message = self::maskEmailAddresses(self::maskIpAddresses((string) $problem['message']));
+            $message = self::maskVisitorIds(
+                self::maskEmailAddresses(self::maskIpAddresses((string) $problem['message']))
+            );
             $lines[] = "- {$problem['time']} {$problem['level']} [{$problem['category']}] {$message}";
         }
 
@@ -283,22 +285,35 @@ class DiagnosticsService extends Component
     }
 
     /**
-     * Replace email addresses with [email]
+     * Replace UUIDs (visitor IDs) with [id]
      */
-    private static function maskEmailAddresses(string $text): string
+    public static function maskVisitorIds(string $text): string
     {
-        return (string) preg_replace('/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', '[email]', $text);
+        // Visitor IDs are UUIDs (in a database error's SQL, say)
+        $uuid = '/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i';
+
+        return (string) preg_replace($uuid, '[id]', $text);
     }
 
     /**
-     * Craft's email transport (Settings → Email), such as Sendmail or Smtp
+     * Replace email addresses with [email]
+     */
+    public static function maskEmailAddresses(string $text): string
+    {
+        // Letters and digits in any script (josé@exämple.de)
+        return (string) preg_replace('/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/iu', '[email]', $text);
+    }
+
+    /**
+     * The transport the mailer actually uses (Sendmail, Esmtp…), which
+     * config/app.php can set apart from Settings → Email
      */
     private function mailTransportName(): string
     {
         try {
-            $type = App::mailSettings()->transportType;
+            $name = (new \ReflectionClass(Craft::$app->getMailer()->getTransport()))->getShortName();
 
-            return (new \ReflectionClass($type))->getShortName();
+            return (string) preg_replace('/Transport$/', '', $name) ?: $name;
         } catch (\Throwable) {
             return 'unknown';
         }

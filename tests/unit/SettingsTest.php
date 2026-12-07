@@ -228,7 +228,7 @@ class SettingsTest extends Unit
             $_SERVER['ABTESTCRAFT_TEST_EMAILS'] = 'one@example.com, not-an-email';
             $this->assertFalse($settings->validate(['notificationEmails']));
             $this->assertStringContainsString(
-                'The environment variable $ABTESTCRAFT_TEST_EMAILS contains an invalid email address: not-an-email',
+                'The environment variable $ABTESTCRAFT_TEST_EMAILS contains something that isn\'t an email address.',
                 $settings->getFirstError('notificationEmails')
             );
             $this->assertSame(['one@example.com'], $settings->getNotificationEmailsArray());
