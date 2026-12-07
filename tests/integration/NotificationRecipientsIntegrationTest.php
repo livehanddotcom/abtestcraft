@@ -95,7 +95,8 @@ class NotificationRecipientsIntegrationTest extends Unit
         // The error logged, kept for diagnostics as at the end of a request
         $logged = array_values(array_filter(
             $logger->messages,
-            fn($message) => is_string($message[0]) && str_contains($message[0], "Couldn't send test email")
+            // Craft 5.0.0's mailer throws (caught: "Failed to send"); later ones return false
+            fn($message) => is_string($message[0]) && preg_match("/^(Couldn't|Failed to) send test email/", $message[0])
         ));
         $this->assertCount(1, $logged);
         $this->assertStringContainsString('owner@example.com', $logged[0][0], 'The site\'s own log names the address');
@@ -108,7 +109,7 @@ class NotificationRecipientsIntegrationTest extends Unit
             $target->export();
 
             $text = ABTestCraft::getInstance()->diagnostics->build(null, false);
-            $this->assertStringContainsString("Couldn't send test email to [email]: the email settings", $text);
+            $this->assertMatchesRegularExpression("/(Couldn't|Failed to) send test email to \\[email\\]: /", $text);
             $this->assertStringNotContainsString('owner@example.com', $text);
             $this->assertMatchesRegularExpression('/- Sent with: \w+/', $text);
         } finally {
