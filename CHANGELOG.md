@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An email the site's email settings couldn't deliver (Sendmail on a host without a mail server, such as Craft Cloud) was counted as sent, and only Craft's own log said otherwise. Each failed email is now logged by the plugin and shown in diagnostics, which also name the email transport. Diagnostics never show email addresses, including in those errors.
 - Links in emails sent from the queue or cron (scheduled starts and ends, the weekly summary, winner and guardrail emails) went to "@web/admin/…" on sites whose URL is `@web`. They now use the site's address as last seen in the control panel by an admin, so a visitor's Host header (which they can forge) no longer ends up in the links. Sites that define `@web` or `baseCpUrl` keep using it.
 - `./craft abtestcraft/tests/run-scheduled` waits for a check already running during site traffic to finish, instead of running alongside it, and exits with a "try again" code if it doesn't finish within 30 seconds.
+- The CSV export (`./craft abtestcraft/tests/export`) shows a campaign or source name starting with `=`, `+`, `-` or `@` as text, so a crafted link can't put a working formula in the spreadsheet.
 - A variant page in the trash stopped a running test from being paused or ended.
 - Headline figures could wrap in the middle of a number on narrow screens and in print.
 - The results line chart was invisible on a test's first day.
