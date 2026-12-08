@@ -335,8 +335,19 @@ class TestsController extends Controller
             static::currentUser()
         );
 
-        if ($primaryGoalDisabled || $draftProblem !== null || !ABTestCraft::getInstance()->tests->saveTest($test)) {
-            if ($primaryGoalDisabled || $draftProblem !== null) {
+        // Goals missing what they count (a Page Visits goal without its URL) would never count anything
+        $goalsToSave = $this->goalsFromRequest($goalsData);
+        $goalProblems = [];
+        foreach ($goalsToSave as $goalData) {
+            $problem = Goal::configProblem($goalData['goalType'], $goalData['config']);
+            if ($problem !== null) {
+                $goalProblems[$goalData['goalType']] = $problem;
+            }
+        }
+        $refused = $primaryGoalDisabled || $draftProblem !== null || $goalProblems !== [];
+
+        if ($refused || !ABTestCraft::getInstance()->tests->saveTest($test)) {
+            if ($refused) {
                 $test->validate();
             }
             if ($primaryGoalDisabled) {
@@ -345,6 +356,16 @@ class TestsController extends Controller
             if ($draftProblem !== null) {
                 $test->addError('variantDraftIds', $draftProblem);
             }
+            foreach ($goalProblems as $goalType => $problem) {
+                $test->addError('goals.' . $goalType, $problem);
+            }
+            // The form shows the goals as they were posted, not as they're stored
+            $test->setPostedGoals(array_map(fn(array $goalData) => new Goal([
+                'testId' => $test->id,
+                'goalType' => $goalData['goalType'],
+                'isEnabled' => true,
+                'config' => $goalData['config'],
+            ]), $goalsToSave));
             // The messages themselves (each field shows its own under it), without field names
             $errorMessages = array_values(array_unique(array_merge(...array_values($test->getErrors()))));
             Craft::$app->getSession()->setError('Could not save test. ' . implode(' ', $errorMessages));
@@ -363,7 +384,7 @@ class TestsController extends Controller
         }
 
         // Save goals (new multi-goal system)
-        $this->saveGoalsFromRequest($test, $goalsData);
+        ABTestCraft::getInstance()->goals->saveGoalsForTest($test, $goalsToSave);
 
         if ($settingsBefore !== null) {
             ABTestCraft::getInstance()->activity->recordSettingsChanges($test, $settingsBefore);
@@ -706,9 +727,11 @@ class TestsController extends Controller
     }
 
     /**
-     * Process and save goals from form data
+     * The enabled goals from form data, each with its settings
+     *
+     * @return array<int, array{goalType: string, isEnabled: true, config: array}>
      */
-    private function saveGoalsFromRequest(Test $test, array $goalsData): void
+    private function goalsFromRequest(array $goalsData): array
     {
         $goalsToSave = [];
 
@@ -741,13 +764,13 @@ class TestsController extends Controller
             }
 
             $goalsToSave[] = [
-                'goalType' => $goalType,
+                'goalType' => (string) $goalType,
                 'isEnabled' => true,
-                'config' => $config,
+                'config' => is_array($config) ? $config : [],
             ];
         }
 
-        ABTestCraft::getInstance()->goals->saveGoalsForTest($test, $goalsToSave);
+        return $goalsToSave;
     }
 
     /**

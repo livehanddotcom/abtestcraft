@@ -134,6 +134,112 @@ class SeoService extends Component
         }
     }
 
+    /** SEOmatic's sitemap helper and its event for each entry it's about to list */
+    private const SEOMATIC_SITEMAP_CLASS = 'nystudio107\\seomatic\\helpers\\Sitemap';
+    private const SEOMATIC_INCLUDE_ENTRY_EVENT = 'includeSitemapEntry';
+
+    /**
+     * Per site, the entries kept out of sitemaps (see keepsVariantsOutOfSitemaps())
+     *
+     * @var array<int, array<int, true>>
+     */
+    private array $unlistedEntryIds = [];
+
+    /**
+     * Keep tests' variant entries out of SEOmatic's sitemaps (a no-op without SEOmatic: the event never fires)
+     */
+    public function registerSitemapEvents(): void
+    {
+        Event::on(self::SEOMATIC_SITEMAP_CLASS, self::SEOMATIC_INCLUDE_ENTRY_EVENT, function (Event $event) {
+            $element = $event->{'element'} ?? null;
+            if (!empty($event->{'include'}) && $element instanceof Entry && $element->id && $element->siteId) {
+                if ($this->isUnlistedEntry((int) $element->id, (int) $element->siteId)) {
+                    $event->{'include'} = false;
+                }
+            }
+        });
+    }
+
+    /**
+     * Whether a test keeps its variant entries out of sitemaps: an entry test that's running or paused, or that
+     * shows its winning variant on the original page. The variant entry's own URL is then a copy of a page under
+     * test (draft variants have no URL of their own).
+     */
+    public static function keepsVariantsOutOfSitemaps(Test $test): bool
+    {
+        return !$test->isDraftVariant()
+            && !$test->isTrashed()
+            && ($test->isRunning() || $test->status === Test::STATUS_PAUSED || $test->isServingWinner());
+    }
+
+    /**
+     * Whether an entry is a variant entry of a test that keeps it out of sitemaps
+     */
+    public function isUnlistedEntry(int $entryId, int $siteId): bool
+    {
+        if (!isset($this->unlistedEntryIds[$siteId])) {
+            $ids = (new \craft\db\Query())
+                ->select(['v.entryId'])
+                ->from(['v' => VariantsService::TABLE])
+                ->innerJoin(['t' => TestRecord::tableName()], '[[t.id]] = [[v.testId]]')
+                ->where(['t.siteId' => $siteId, 't.dateDeleted' => null, 't.variantType' => Test::VARIANT_TYPE_ENTRY])
+                ->andWhere(['not', ['v.entryId' => null]])
+                ->andWhere(['or',
+                    ['t.status' => [Test::STATUS_RUNNING, Test::STATUS_PAUSED]],
+                    ['t.status' => Test::STATUS_COMPLETED, 't.serveWinner' => true, 't.winnerVariant' => Variant::KEYS],
+                ])
+                ->column();
+            $this->unlistedEntryIds[$siteId] = array_fill_keys(array_map('intval', $ids), true);
+        }
+
+        return isset($this->unlistedEntryIds[$siteId][$entryId]);
+    }
+
+    /**
+     * Have SEOmatic rebuild the sitemaps that list (or should list again) the tests' variant entries: called when
+     * a test starts or stops keeping them out
+     */
+    public function clearSitemaps(Test ...$tests): void
+    {
+        $this->unlistedEntryIds = [];
+        $seomatic = self::seomatic();
+        if ($seomatic === null) {
+            return;
+        }
+
+        $cleared = [];
+        foreach ($tests as $test) {
+            if ($test->isDraftVariant()) {
+                continue;
+            }
+            foreach ($test->getVariants() as $variant) {
+                $entry = $variant->entryId
+                    ? Entry::find()->id($variant->entryId)->siteId($test->siteId)->status(null)->one()
+                    : null;
+                $handle = $entry?->getSection()?->handle;
+                if ($handle === null || isset($cleared[$handle . ':' . $test->siteId])) {
+                    continue;
+                }
+                $cleared[$handle . ':' . $test->siteId] = true;
+                try {
+                    $seomatic->sitemaps->invalidateSitemapCache($handle, (int) $test->siteId, 'section');
+                } catch (\Throwable $e) {
+                    Craft::warning('Could not clear the SEOmatic sitemap: ' . $e->getMessage(), __METHOD__);
+                }
+            }
+        }
+    }
+
+    /**
+     * SEOmatic, when it's installed and enabled
+     */
+    private static function seomatic(): ?object
+    {
+        $plugin = Craft::$app->getPlugins()->getPlugin('seomatic');
+
+        return $plugin !== null && isset($plugin->sitemaps) ? $plugin : null;
+    }
+
     /**
      * Find a test where the given entry is the variant
      * Uses direct query to avoid N+1 problem

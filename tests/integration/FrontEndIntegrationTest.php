@@ -345,10 +345,20 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame('Variant page', $this->title($phone));
         $this->assertSame([], $this->abtestcraftCookies($phone));
         $this->assertPrivate($phone);
+        // Phones and computers get different pages at this address
+        $this->assertVariesByDevice($phone);
 
         $desktop = $this->get('/pages/original-page');
         $this->assertSame('Original page', $this->title($desktop));
         $this->assertPrivate($desktop);
+        $this->assertVariesByDevice($desktop);
+    }
+
+    private function assertVariesByDevice(array $response): void
+    {
+        $vary = array_map('strtolower', array_map('trim', explode(',', $response['headers']['vary'] ?? '')));
+        $this->assertContains('user-agent', $vary);
+        $this->assertContains('sec-ch-ua-mobile', $vary);
     }
 
     public function testGoalsCanCountOnAnyPage(): void
@@ -861,7 +871,8 @@ class FrontEndIntegrationTest extends Unit
                         $removed = preg_match('/max-age=0|expires=[^;]*19[67]0/i', $value) === 1;
                         $setCookies[urldecode($cookieName)] = $removed ? '' : urldecode($cookieValue);
                     } else {
-                        $headers[$name] = $value;
+                        // A header sent more than once (Vary, Link), as one list
+                        $headers[$name] = isset($headers[$name]) ? $headers[$name] . ', ' . $value : $value;
                     }
                 }
 

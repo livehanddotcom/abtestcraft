@@ -110,6 +110,56 @@ class PageCacheIntegrationTest extends Unit
     }
 
     /**
+     * With SEOmatic, a variant entry is left out of its sitemaps while its test runs or is paused, and while its
+     * winner is shown; each change clears what's remembered, so the next sitemap build sees it
+     */
+    public function testVariantEntriesStayOutOfSeomaticSitemapsWhileTested(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $tests = ABTestCraft::getInstance()->tests;
+
+        $this->assertTrue($this->sitemapIncludes($variant), 'Listed before the test starts');
+
+        $this->assertTrue($tests->startTest($test));
+        $this->assertFalse($this->sitemapIncludes($variant), 'Left out while the test runs');
+        $this->assertTrue($this->sitemapIncludes($parent), 'The tested page stays listed');
+
+        $this->assertTrue($tests->pauseTest($test));
+        $this->assertFalse($this->sitemapIncludes($variant), 'Left out while paused');
+
+        $this->assertTrue($tests->completeTest($test, Test::VARIANT_CONTROL));
+        $this->assertTrue($this->sitemapIncludes($variant), 'Listed again once the test ends');
+
+        $test->winnerVariant = Test::VARIANT_VARIANT;
+        $this->assertTrue($tests->setServeWinner($test, true));
+        $this->assertFalse($this->sitemapIncludes($variant), 'Left out while its winner is shown');
+
+        $this->assertTrue($tests->deleteTest($test));
+        $this->assertTrue($this->sitemapIncludes($variant), 'Listed again once the test is trashed');
+    }
+
+    /**
+     * Whether SEOmatic would list an entry in its sitemap, as far as ABTestCraft decides
+     */
+    private function sitemapIncludes(Entry $entry): bool
+    {
+        // Without SEOmatic, a stand-in for the class its event is triggered on
+        if (!class_exists('nystudio107\\seomatic\\helpers\\Sitemap')) {
+            eval('namespace nystudio107\\seomatic\\helpers; class Sitemap {}');
+        }
+        $event = new class () extends Event {
+            public mixed $element = null;
+            public bool $include = true;
+        };
+        $event->element = $entry;
+        Event::trigger('nystudio107\\seomatic\\helpers\\Sitemap', 'includeSitemapEntry', $event);
+
+        return $event->include;
+    }
+
+    /**
      * The script on every page changing (an update, or consent settings in
      * config/abtestcraft.php) clears Blitz's whole cache once, so cached pages
      * get the new script; the once-a-minute check notices it

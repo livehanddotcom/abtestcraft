@@ -391,6 +391,13 @@ class TestsService extends Component
             ABTestCraft::getInstance()->pageCache->clearTestPages($test);
         }
 
+        // Its variant entries leave or rejoin SEOmatic's sitemaps
+        $keptOut = SeoService::keepsVariantsOutOfSitemaps($test);
+        $wasKeptOut = $previous !== null && SeoService::keepsVariantsOutOfSitemaps($previous);
+        if ($keptOut !== $wasKeptOut || ($pagesChanged && ($keptOut || $wasKeptOut))) {
+            ABTestCraft::getInstance()->seo->clearSitemaps(...array_filter([$test, $previous]));
+        }
+
         return true;
     }
 
@@ -539,12 +546,17 @@ class TestsService extends Component
         }
 
         $wasServing = $test->isServingWinner();
+        $wasKeptOut = SeoService::keepsVariantsOutOfSitemaps($test);
         $test->dateDeleted = self::dbDate($record->dateDeleted);
         $test->pausedAt = self::dbDate($record->pausedAt);
 
         // Cached pages showing its winner go back to the original
         if ($wasServing) {
             ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+        }
+
+        if ($wasKeptOut) {
+            ABTestCraft::getInstance()->seo->clearSitemaps($test);
         }
 
         Craft::info("Test '{$test->handle}' (ID: {$test->id}) moved to trash", 'abtestcraft');
@@ -603,6 +615,10 @@ class TestsService extends Component
             $previouslyHeld,
             $previousLabels
         );
+
+        if (SeoService::keepsVariantsOutOfSitemaps($test)) {
+            ABTestCraft::getInstance()->seo->clearSitemaps($test);
+        }
 
         Craft::info("Test '{$test->handle}' (ID: {$test->id}) restored from trash", 'abtestcraft');
 

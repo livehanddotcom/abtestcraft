@@ -781,6 +781,23 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringContainsString('The variant is kept as a regular draft', $html);
             $this->assertStringContainsString('abtestcraft/tests/publish-variant', $html);
             $this->assertStringContainsString('Delete the variant draft', $html);
+            $this->assertStringContainsString('Show the variant to everyone', $html);
+
+            // Another test uses the draft now: the ended test can't show it (the button only gave an error)
+            $other = $this->createTest([
+                'name' => 'Same page again',
+                'controlEntryId' => $controlId,
+                'variantType' => Test::VARIANT_TYPE_DRAFT,
+                'variantEntryId' => null,
+                'variantDraftId' => (int) $draft->draftId,
+            ]);
+            $html = $this->results(ABTestCraft::getInstance()->tests->getTestById((int) $test->id));
+            $this->assertStringContainsString('Another test uses the variant draft now', $html);
+            $this->assertStringContainsString('is used by another test now', $html);
+            $this->assertStringNotContainsString('Show the variant to everyone', $html);
+            $this->assertStringNotContainsString('abtestcraft/tests/serve-winner', $html);
+            TestRecord::deleteAll(['id' => $other->id]);
+            ABTestCraft::getInstance()->variantDrafts->forgetDraftTests();
 
             // Published: the page has it now, so it isn't offered to everyone as a draft any more
             sleep(1);

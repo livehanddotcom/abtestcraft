@@ -382,6 +382,9 @@ class ABTestCraft extends BasePlugin
 
         // Variant drafts: merging, safeguards, and what the entry editor says about tests
         $this->variantDrafts->registerEvents();
+
+        // Variant entries of running tests stay out of SEOmatic's sitemaps (built by queue jobs and console too)
+        $this->seo->registerSitemapEvents();
         if (Craft::$app->getRequest()->getIsCpRequest()) {
             $this->registerEntryEditorUi();
         }
@@ -595,7 +598,35 @@ class ABTestCraft extends BasePlugin
             return null;
         }
 
-        return $trackingJs;
+        return self::compactJs($trackingJs);
+    }
+
+    /**
+     * A script without its comment lines, blank lines and indentation (about half the size, as it's sent inline
+     * on every tested page). Line breaks stay, so the code runs exactly as written. Only for scripts with no
+     * multi-line strings or template literals, and no comment after code that opens a block comment.
+     */
+    public static function compactJs(string $js): string
+    {
+        $lines = [];
+        $inBlockComment = false;
+        foreach (preg_split('/\R/', $js) ?: [] as $line) {
+            $line = trim($line);
+            if ($inBlockComment) {
+                $inBlockComment = !str_contains($line, '*/');
+                continue;
+            }
+            if (str_starts_with($line, '/*')) {
+                $inBlockComment = !str_contains($line, '*/');
+                continue;
+            }
+            if ($line === '' || str_starts_with($line, '//')) {
+                continue;
+            }
+            $lines[] = $line;
+        }
+
+        return implode("\n", $lines);
     }
 
     /**

@@ -73,7 +73,35 @@ class Goal extends Model
                 self::TYPE_ADD_TO_CART,
             ]],
             [['isEnabled'], 'boolean'],
+            [['config'], 'validateConfig', 'skipOnEmpty' => false],
         ];
+    }
+
+    /**
+     * An enabled goal needs what it counts: a Page Visits goal its URL, a Custom Event goal an event name
+     */
+    public function validateConfig(string $attribute): void
+    {
+        $problem = $this->isEnabled ? self::configProblem($this->goalType, $this->config ?? []) : null;
+        if ($problem !== null) {
+            $this->addError($attribute, $problem);
+        }
+    }
+
+    /**
+     * What's missing from a goal's settings for it to ever count a conversion, or null
+     */
+    public static function configProblem(string $goalType, array $config): ?string
+    {
+        return match ($goalType) {
+            self::TYPE_PAGE => trim((string) ($config['pageUrl'] ?? '')) === ''
+                ? 'Enter the URL path the Page Visits goal counts, or switch the goal off.'
+                : null,
+            self::TYPE_CUSTOM => (new self(['goalType' => self::TYPE_CUSTOM, 'config' => $config]))->getEventNames() === []
+                ? 'Enter at least one event name for the Custom Event goal, or switch the goal off.'
+                : null,
+            default => null,
+        };
     }
 
     /**
@@ -307,7 +335,9 @@ class Goal extends Model
      */
     public function getEventName(): ?string
     {
-        return $this->config['eventName'] ?? null;
+        $names = $this->getEventNames();
+
+        return $names !== [] ? implode(', ', $names) : null;
     }
 
     /**
@@ -315,11 +345,17 @@ class Goal extends Model
      */
     public function getEventNames(): array
     {
-        $eventName = $this->config['eventName'] ?? '';
-        if (empty($eventName)) {
-            return [];
+        // Comma-separated in `eventName` (the test form), or a list in `eventNames` (as the tracking script takes it)
+        $names = $this->config['eventName'] ?? null;
+        if (!is_string($names) || trim($names) === '') {
+            $names = $this->config['eventNames'] ?? [];
         }
-        return array_map('trim', explode(',', $eventName));
+        $names = is_array($names) ? $names : explode(',', (string) $names);
+
+        return array_values(array_filter(
+            array_map(fn($name) => trim((string) $name), $names),
+            fn(string $name) => $name !== ''
+        ));
     }
 
     /**
@@ -373,7 +409,7 @@ class Goal extends Model
         $config = $this->config ?? [];
 
         // For custom events, add eventNames array for JavaScript to use
-        if ($this->goalType === self::TYPE_CUSTOM && !empty($config['eventName'])) {
+        if ($this->goalType === self::TYPE_CUSTOM) {
             $config['eventNames'] = $this->getEventNames();
         }
 

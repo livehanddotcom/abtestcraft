@@ -12,6 +12,32 @@ use livehand\abtestcraft\models\Goal;
  */
 class GoalModelTest extends Unit
 {
+    public function testConfigProblemNamesWhatsMissing(): void
+    {
+        $this->assertNotNull(Goal::configProblem(Goal::TYPE_PAGE, []));
+        $this->assertNotNull(Goal::configProblem(Goal::TYPE_PAGE, ['pageUrl' => ' ']));
+        $this->assertNull(Goal::configProblem(Goal::TYPE_PAGE, ['pageUrl' => '/thank-you']));
+        $this->assertNotNull(Goal::configProblem(Goal::TYPE_CUSTOM, ['eventName' => '']));
+        $this->assertNotNull(Goal::configProblem(Goal::TYPE_CUSTOM, ['eventName' => ' , ']));
+        $this->assertNull(Goal::configProblem(Goal::TYPE_CUSTOM, ['eventName' => 'signup, demo']));
+        $this->assertNull(Goal::configProblem(Goal::TYPE_CUSTOM, ['eventNames' => ['signup']]));
+        $this->assertNotNull(Goal::configProblem(Goal::TYPE_CUSTOM, ['eventNames' => ['', ' ']]));
+
+        // Either way, the same names (the form shows them, the tracking script gets them)
+        $listed = new Goal(['goalType' => Goal::TYPE_CUSTOM, 'config' => ['eventNames' => ['signup', 'demo']]]);
+        $this->assertSame('signup, demo', $listed->getEventName());
+        $this->assertSame(['signup', 'demo'], $listed->toJsConfig()['config']['eventNames']);
+        $typed = new Goal(['goalType' => Goal::TYPE_CUSTOM, 'config' => ['eventName' => 'signup, ,demo']]);
+        $this->assertSame(['signup', 'demo'], $typed->getEventNames());
+        $this->assertNull(Goal::configProblem(Goal::TYPE_PHONE, []));
+
+        // Only an enabled goal needs it
+        $goal = new Goal(['testId' => 1, 'goalType' => Goal::TYPE_PAGE, 'isEnabled' => true, 'config' => []]);
+        $this->assertFalse($goal->validate());
+        $goal->isEnabled = false;
+        $this->assertTrue($goal->validate());
+    }
+
     public function testCoversFormWithSelectedForms(): void
     {
         $goal = $this->formGoal(['freeform:contact', 'formie:quote']);

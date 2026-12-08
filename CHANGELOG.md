@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Visitors using the DuckDuckGo browser on iPhone or Android, or the Baidu or Sogou mobile apps, take part in tests again; they were treated as bots. Google Read Aloud, Google's favicon fetcher, Siteimprove, Sitebulb, Prerender, Kubernetes probes and load balancer health checks are now treated as bots, so they're no longer counted as new visitors on every request.
 - With SEOmatic (or another SEO plugin, or a template that writes its own tags), a **Use a different entry** variant's own URL now says only `noindex` with one canonical link to the original page. It used to keep the SEO plugin's own robots tag ("all") and canonical (to itself) alongside ABTestCraft's, and SEOmatic's `X-Robots-Tag` and canonical `Link` headers too. The headers now match.
 - A visitor whose browser sends an ABTestCraft cookie with `[]` in its name no longer gets an error page on a tested page.
+- With SEOmatic, a **Use a different entry** variant is left out of SEOmatic's sitemaps while its test runs or is paused, and while its winner is shown. Its sitemap is rebuilt when that starts or stops.
+- A winner shown only to phones or only to computers is sent with `Vary: User-Agent, Sec-CH-UA-Mobile`, so caches and search engines know the page differs by device.
+- The tracking script on tested pages is about half the size (comments and indentation are no longer sent).
+- A **Page Visits** goal without a URL, or a **Custom Event** goal without an event name, can no longer be saved: it could never count a conversion. The test form says what's missing under the field.
+- When a test can't be saved, the form keeps the goals you entered instead of going back to the saved ones.
+- A completed test's results page no longer offers to show the winning variant when another test is using its draft (the button only gave an error); it says the draft is in use.
 
 ## [1.9.0] - 2026-12-07
 
