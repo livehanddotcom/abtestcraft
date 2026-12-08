@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If Craft Commerce is removed, or switched off, while a test has its Purchases or Added to cart goal on, the Tests list and the weekly summary now say purchases and carts aren't being counted, as the results page and the test form already did. A test judged on purchases no longer shows a time estimate there, since it would never arrive.
 - The results page's "Craft Commerce isn't installed" notice no longer shows for a test whose Purchases and Added to cart goals are both switched off.
 - The results page says "1 page per visitor", not "1 pages per visitor".
+- Visitors using the DuckDuckGo browser on iPhone or Android, or the Baidu or Sogou mobile apps, take part in tests again; they were treated as bots. Google Read Aloud, Google's favicon fetcher, Siteimprove, Sitebulb, Prerender, Kubernetes probes and load balancer health checks are now treated as bots, so they're no longer counted as new visitors on every request.
+- With SEOmatic (or another SEO plugin, or a template that writes its own tags), a **Use a different entry** variant's own URL now says only `noindex` with one canonical link to the original page. It used to keep the SEO plugin's own robots tag ("all") and canonical (to itself) alongside ABTestCraft's, and SEOmatic's `X-Robots-Tag` and canonical `Link` headers too. The headers now match.
+- A visitor whose browser sends an ABTestCraft cookie with `[]` in its name no longer gets an error page on a tested page.
 
 ## [1.9.0] - 2026-12-07
 

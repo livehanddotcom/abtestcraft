@@ -32,16 +32,19 @@ class VisitorFilterService extends Component
      * User agents of crawlers, link previewers, monitoring, automation and
      * HTTP libraries. Matched case-insensitively anywhere in the user agent.
      * "bot" as a word catches Googlebot, Slackbot, TelegramBot, Discordbot and
-     * the like; Cubot (a phone brand) is excluded from that.
+     * the like; Cubot (a phone brand) is excluded from that. Search engines'
+     * own browsers and apps (DuckDuckGo's, Baidu's, Sogou's) are real visitors:
+     * their crawlers are caught by "bot" or "spider".
      */
     private const BOT_PATTERN = '/(?<!cu)bot\b|bot\/|crawl|spider|slurp|scrape|archiver|headless|phantomjs'
         . '|lighthouse|pagespeed|gtmetrix|pingdom|uptime|monitor|statuscake|site24x7|datadog|newrelic'
+        . '|health.?check|kube-probe|siteimprove|sitebulb|prerender|google-read-aloud|google favicon'
         . '|facebookexternalhit|facebookcatalog|embedly|quora link preview|outbrain|vkshare'
         . '|whatsapp\/|skypeuripreview|bingpreview|preview'
         . '|validator|w3c_|feedfetcher|feedly|rss|curl\/|wget|python|httpclient|http_client|go-http'
         . '|java\/|okhttp|axios|node-fetch|undici|guzzle|libwww|perl|ruby|php\/|postman|insomnia'
         . '|gptbot|chatgpt|claude|anthropic|perplexity|bytespider|ccbot|cohere|amazonbot|applebot'
-        . '|yandex|baidu|sogou|exabot|ia_archiver|semrush|ahrefs|mj12|dotbot|petalbot|duckduckgo'
+        . '|yandex|exabot|ia_archiver|semrush|ahrefs|mj12|dotbot|petalbot'
         . '|google-inspectiontool|googleother|adsbot|mediapartners|apis-google|blitz/i';
 
     private ?bool $excluded = null;

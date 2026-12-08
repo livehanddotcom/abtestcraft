@@ -203,7 +203,10 @@ class FrontEndIntegrationTest extends Unit
         $response = $this->get('/pages/variant-page');
         $this->assertSame(200, $response['status']);
         $this->assertMatchesRegularExpression('/<meta name="robots" content="noindex,follow">/', $response['body']);
-        $this->assertMatchesRegularExpression('#<link href="[^"]*/pages/original-page" rel="canonical">#', $response['body']);
+        $this->assertMatchesRegularExpression('#<link rel="canonical" href="[^"]*/pages/original-page">#', $response['body']);
+        $this->assertSame(1, substr_count($response['body'], 'rel="canonical"'));
+        $this->assertSame('noindex, follow', $response['headers']['x-robots-tag'] ?? null);
+        $this->assertMatchesRegularExpression('#<[^>]*/pages/original-page>; rel="canonical"#', $response['headers']['link'] ?? '');
         $this->assertPrivate($response);
     }
 

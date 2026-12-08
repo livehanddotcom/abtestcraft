@@ -298,6 +298,17 @@ class PerVisitorStatsIntegrationTest extends Unit
             'curl/8.4.0',
             'python-requests/2.31.0',
             'Pingdom.com_bot_version_1.4_(http://www.pingdom.com/)',
+            'DuckDuckBot/1.1; (+http://duckduckgo.com/duckduckbot.html)',
+            'Mozilla/5.0 (compatible; Baiduspider/2.0; +http://www.baidu.com/search/spider.html)',
+            'Sogou web spider/4.0(+http://www.sogou.com/docs/help/webmasters.htm#07)',
+            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 '
+                . 'Google-Read-Aloud',
+            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/49.0.2623.75 Safari/537.36 '
+                . 'Google Favicon',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 '
+                . 'Safari/537.36 SiteImprove.com',
+            'ELB-HealthChecker/2.0',
+            'kube-probe/1.30',
             '',
         ];
         foreach ($bots as $userAgent) {
@@ -310,6 +321,17 @@ class PerVisitorStatsIntegrationTest extends Unit
             'Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/440.0]',
             'Mozilla/5.0 (Linux; Android 11; CUBOT X50) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0 Mobile Safari/537.36',
             'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [Pinterest/iOS]',
+            // Search engines' own browsers and apps
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 '
+                . 'Mobile/15E148 DuckDuckGo/7 Safari/605.1.15',
+            'Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 '
+                . 'Mobile DuckDuckGo/5 Safari/537.36',
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 '
+                . 'baiduboxapp/13.62.0.10 (Baidu; P2 17.5)',
+            'Mozilla/5.0 (Linux; Android 12; V2134A) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/86.0.4240.99 '
+                . 'SogouMobileBrowser/5.38.6 Mobile Safari/537.36',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 '
+                . 'YaBrowser/24.12.0.0 Safari/537.36',
         ];
         foreach ($browsers as $userAgent) {
             $this->assertFalse($filter->isBot($userAgent), "Browser: {$userAgent}");

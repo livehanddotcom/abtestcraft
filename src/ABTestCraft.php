@@ -339,6 +339,7 @@ class ABTestCraft extends BasePlugin
                 View::class,
                 View::EVENT_AFTER_RENDER_PAGE_TEMPLATE,
                 function (TemplateEvent $event) {
+                    $event->output = $this->seo->protectHtml($event->output);
                     $this->injectTrackingScript($event);
                 }
             );
