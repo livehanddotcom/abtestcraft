@@ -266,10 +266,10 @@
                                     {{ stats.improvement > 0 ? '+' }}{{ stats.improvement }}%
                                 </span>
                                 <div class="abtc-sub">
-                                    {%- if stats.isSignificant -%}{{ min(stats.confidence * 100, 99.9)|number_format(1) }}% confidence
+                                    {%- if stats.isSignificant -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence
                                     {%- elseif stats.verdictReady -%}No significant difference
                                     {%- elseif test.status != 'completed' -%}Too early to call
-                                    {%- else -%}{{ min(stats.confidence * 100, 99.9)|number_format(1) }}% confidence{%- endif -%}
+                                    {%- else -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence{%- endif -%}
                                 </div>
                             {% else %}
                                 <span class="abtc-muted">&mdash;</span>
@@ -284,7 +284,8 @@
                                 <div class="abtc-sub">
                                     {%- if stats.isSignificant -%}Winner found
                                     {%- elseif stats.verdictReady -%}Sample reached
-                                    {%- elseif test.status == 'running' and timeEstimate and not timeEstimate.reached -%}About {{ timeEstimate.daysRemaining }} days left
+                                    {%- elseif test.status == 'running' and timeEstimate and not timeEstimate.reached -%}About {{ timeEstimate.daysRemaining }} day{{ timeEstimate.daysRemaining != 1 ? 's' }} left
+                                    {%- elseif progress >= 100 and (stats.judgedOn ?? 'rate') == 'revenue' and not (stats.revenue.buyersReached ?? true) -%}Waiting for buyers
                                     {%- else -%}{{ progress }}% of sample{%- endif -%}
                                 </div>
                             {% elseif test.status == 'completed' %}

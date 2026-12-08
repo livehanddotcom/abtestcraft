@@ -51,6 +51,7 @@ class MultiVariantIntegrationTest extends Unit
         foreach ($this->testIds as $id) {
             Craft::$app->getDb()->createCommand()->delete('{{%abtestcraft_visitor_goals}}', ['testId' => $id])->execute();
             Craft::$app->getDb()->createCommand()->delete('{{%abtestcraft_daily_stats}}', ['testId' => $id])->execute();
+            Craft::$app->getDb()->createCommand()->delete('{{%abtestcraft_segment_stats}}', ['testId' => $id])->execute();
             VisitorRecord::deleteAll(['testId' => $id]);
             GoalRecord::deleteAll(['testId' => $id]);
             TestRecord::deleteAll(['id' => $id]);
@@ -457,6 +458,94 @@ class MultiVariantIntegrationTest extends Unit
 
         $history = ABTestCraft::getInstance()->activity->getForTest((int) $test->id);
         $this->assertContains('Variant B switched off', array_map(fn($item) => $item->getSummary(), $history));
+    }
+
+    /**
+     * Another running test on the same page (a page moved into another test's
+     * pages, say) used to stop the guardrail saving the switch-off, every
+     * minute. Starting or moving a test still checks; switching off doesn't.
+     */
+    public function testTheGuardrailSwitchesOffAVariantDespiteAnOverlappingTest(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createDraftTest($page, 2, null, Test::STATUS_RUNNING);
+        $test->guardrail = ['enabled' => true, 'drop' => 25, 'confidence' => 0.99, 'minVisitors' => 100, 'minConversions' => 10, 'action' => Test::GUARDRAIL_PAUSE];
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+        $this->addDailyStats($test, ['control' => [3000, 300], 'variant' => [3000, 310], 'variant2' => [3000, 120]]);
+
+        // A second running test on the same page, saved without the check
+        $other = new TestRecord();
+        $other->siteId = (int) $page->siteId;
+        $other->name = 'Overlapping ' . StringHelper::randomString(6);
+        $other->handle = 'overlapping' . StringHelper::randomString(8);
+        $other->status = Test::STATUS_RUNNING;
+        $other->controlEntryId = (int) $page->id;
+        $other->goalType = Goal::TYPE_PHONE;
+        $other->startedAt = Db::prepareDateForDb(new DateTime('-1 day'));
+        $other->save(false);
+        $this->testIds[] = (int) $other->id;
+        $this->assertNotNull(ABTestCraft::getInstance()->tests->getOverlappingRunningTest($test), 'The tests overlap');
+
+        $result = ABTestCraft::getInstance()->rules->checkTest($test);
+
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertTrue($test->getVariant('variant2')->isDisabled(), (string) $result);
+        $this->assertStringNotContainsString("couldn't switch off", (string) $result);
+
+        // Starting it again on that page is still refused
+        $test->status = Test::STATUS_PAUSED;
+        $test->pausedAt = new DateTime();
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), 'Pausing is allowed');
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $test->status = Test::STATUS_RUNNING;
+        $this->assertFalse(ABTestCraft::getInstance()->tests->saveTest($test), 'Resuming onto a page another test runs on');
+        $this->assertNotEmpty($test->getErrors('controlEntryId'));
+    }
+
+    /**
+     * After the guardrail switches off one of two variants: the breakdown,
+     * the explainer and the weekly summary treat the one left as a
+     * one-variant test, and the switched-off one keeps its numbers
+     */
+    public function testASwitchedOffVariantIsLeftOutOfTheComparisons(): void
+    {
+        $test = $this->createDraftTest($this->makePage(), 2, null, Test::STATUS_RUNNING);
+        $test->getVariant('variant2')->disabledAt = new DateTime('-1 day');
+        $test->getVariant('variant2')->disabledReason = 'Variant B converted 40% worse than the original.';
+        $test->setVariants($test->getVariants());
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+
+        // Mobile: 10% against 10.65% on 20,000 each (p about 0.03): better on its own,
+        // not after correcting for two comparisons
+        foreach (['control' => 2000, 'variant' => 2130, 'variant2' => 2000] as $version => $converted) {
+            foreach (['*' => [20000, $converted], Goal::TYPE_PHONE => [0, $converted]] as $goalType => [$visitors, $c]) {
+                Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_segment_stats}}', [
+                    'testId' => $test->id, 'date' => (new DateTime())->format('Y-m-d'), 'variant' => $version,
+                    'dimension' => 'device', 'value' => 'mobile', 'goalType' => $goalType,
+                    'visitors' => $visitors, 'convertedVisitors' => $c,
+                ])->execute();
+            }
+        }
+        $this->addDailyStats($test, ['control' => [20000, 2000], 'variant' => [20000, 2130], 'variant2' => [20000, 2000]]);
+
+        $rows = array_column(ABTestCraft::getInstance()->segments->getBreakdown($test)['device']['rows'], null, 'value');
+        $mobile = $rows['mobile'];
+        $this->assertSame(20000, $mobile['visitors']['variant2'], 'Its numbers stay');
+        $this->assertSame('better', $mobile['verdict']);
+        $this->assertSame('variant', $mobile['verdictVariant']);
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $this->assertSame(
+            \livehand\abtestcraft\helpers\Statistics::sampleSizePerGroup(0.1, $settings->minimumDetectableEffect, $settings->significanceThreshold),
+            $mobile['sampleNeeded'],
+            'Planned at the uncorrected level'
+        );
+
+        $summarise = new \ReflectionMethod(ABTestCraft::getInstance()->notifications, 'summariseTest');
+        $line = (string) $summarise->invoke(ABTestCraft::getInstance()->notifications, $test, ABTestCraft::getInstance()->stats->getTestStats($test));
+        $this->assertSame(1, substr_count($line, '(switched off by the guardrail)'), $line);
+        $this->assertMatchesRegularExpression('/variant B \S+ of [\d,]+ \(switched off by the guardrail\)/', $line);
+        $this->assertStringContainsString('20,000 visitors', $line);
     }
 
     public function testTheLastVariantGoingPausesTheTestWithOneEmail(): void

@@ -194,6 +194,31 @@ class StatsServiceTest extends Unit
     }
 
     /**
+     * Rounded down, so a result just short of the threshold never reads as
+     * reaching it ("95.0%" beside "No significant difference"), and never 100%
+     *
+     * @dataProvider confidencePercents
+     */
+    public function testConfidencePercentRoundsDown(float $pValue, float $expected): void
+    {
+        $this->assertSame($expected, StatsService::confidencePercent($pValue));
+    }
+
+    public static function confidencePercents(): array
+    {
+        return [
+            'just short of 95%' => [0.05004, 94.9],
+            'exactly 95%' => [0.05, 95.0],
+            'just past 95%' => [0.0499, 95.0],
+            'not significant' => [0.5, 50.0],
+            'certain' => [0.0, 99.9],
+            'tiny p' => [1e-12, 99.9],
+            'p of 1' => [1.0, 0.0],
+            '80.06%' => [0.1994, 80.0],
+        ];
+    }
+
+    /**
      * Test confidence interval calculation
      */
     public function testCalculateConfidenceInterval(): void

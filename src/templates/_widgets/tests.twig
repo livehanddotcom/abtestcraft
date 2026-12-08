@@ -44,7 +44,8 @@
                         <span class="abtc-w-lift{{ significant ? (lift >= 0 ? ' is-up' : ' is-down') : (tone == 'alert' ? ' is-down') }}" title="{{ liftName }} vs. original{{ metricName }}">
                             <span class="visually-hidden">{{ liftName }} vs. original{{ metricName }}:</span>
                             {%- if liftKey %}{{ liftName|replace({'Variant ': ''}) }}: {% endif -%}
-                            {{- lift > 0 ? '+' }}{{ lift }}%
+                            {#- No relative change when the original has no conversions (or revenue) -#}
+                            {{- stats.improvement is null ? '—' : (lift > 0 ? '+') ~ lift ~ '%' }}
                         </span>
                     {% endif %}
                 </div>

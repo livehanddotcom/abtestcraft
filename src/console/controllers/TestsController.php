@@ -139,7 +139,7 @@ class TestsController extends Controller
         if ($stats['judgedOn'] === 'revenue') {
             $this->stdout("  Judged on: revenue per visitor\n");
         }
-        $confidence = number_format(min($stats['confidence'] * 100, 99.9), 1);
+        $confidence = number_format($stats['confidencePercent'] ?? min($stats['confidence'] * 100, 99.9), 1);
         $significanceColor = $stats['isSignificant'] ? Console::FG_GREEN : Console::FG_YELLOW;
         $provisional = $stats['verdictReady'] ? '' : ' (provisional)';
         $this->stdout("  Confidence: {$confidence}%{$provisional}\n", $significanceColor);
@@ -355,7 +355,11 @@ class TestsController extends Controller
             ];
             $rows[] = ['Spend capped at', $revenue['cap'] !== null ? round((float) $revenue['cap'], 2) : 'No cap'];
         }
-        $rows[] = ['Confidence (%)', number_format($stats['confidence'] * 100, 1)];
+        // As the results page shows it: rounded down, at most 99.9
+        $rows[] = [
+            'Confidence (%)',
+            number_format($stats['confidencePercent'] ?? min($stats['confidence'] * 100, 99.9), 1),
+        ];
         $rows[] = ['Planned sample per version', $stats['sampleSizeNeeded']];
         $rows[] = ['Days running', $stats['daysRunning']];
         $rows[] = ['Significant', $stats['isSignificant'] ? 'Yes' : 'No'];

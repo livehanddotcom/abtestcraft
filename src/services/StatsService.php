@@ -44,7 +44,7 @@ class StatsService extends Component
     /** Planned visitors per version when there's no baseline rate yet */
     public const DEFAULT_SAMPLE_SIZE = 1000;
 
-    private const CACHE_PREFIX = 'abtestcraft_stats_v6_';
+    private const CACHE_PREFIX = 'abtestcraft_stats_v7_';
 
     /** Buyers needed in each version before a revenue verdict (a floor for the t-test) */
     public const MIN_BUYERS = 50;
@@ -258,20 +258,21 @@ class StatsService extends Component
         $activeVariants = array_values(array_diff($active, [Test::VARIANT_CONTROL]));
 
         $visitors = $pageViews = $conversions = $converted = $conversionRates = $pagesPerVisitor = $intervals = [];
+        // Unrounded rates (proportions): comparisons, ranges and the planned sample use these, as rates
+        // rounded to 0.01% would be far off on low-rate tests (0.123% against 0.127% shows as 0.12% and 0.13%)
+        $rates = [];
         foreach ($versions as $version) {
             $all = $totals[$version][TrackingService::ANY_GOAL] ?? [];
             $visitors[$version] = $all['visitors'] ?? 0;
             $pageViews[$version] = $all['impressions'] ?? 0;
             $conversions[$version] = $all['conversions'] ?? 0;
             $converted[$version] = $totals[$version][$primaryKey]['convertedVisitors'] ?? 0;
+            $rates[$version] = $visitors[$version] > 0 ? $converted[$version] / $visitors[$version] : 0.0;
             $conversionRates[$version] = $this->calculateConversionRate($visitors[$version], $converted[$version]);
             $pagesPerVisitor[$version] = $visitors[$version] > 0
                 ? round($pageViews[$version] / $visitors[$version], 1)
                 : 0;
-            $intervals[$version] = $this->calculateConfidenceInterval(
-                $conversionRates[$version] / 100,
-                $visitors[$version]
-            );
+            $intervals[$version] = $this->calculateConfidenceInterval($rates[$version], $visitors[$version]);
         }
 
         // Revenue, for tests with a Purchases goal (judged on it when that's the goal judged on revenue)
@@ -282,7 +283,7 @@ class StatsService extends Component
         // What "better" means: the conversion rate, or revenue per visitor
         $metric = $judgeOnRevenue
             ? array_map(fn(array $v) => $v['revenuePerVisitor'], $revenueStats['versions'])
-            : $conversionRates;
+            : $rates;
 
         // Each variant against the original
         $comparisons = [];
@@ -305,10 +306,7 @@ class StatsService extends Component
                 $converted[$key]
             );
             $comparisons[$key] = $significance + [
-                'improvement' => $this->calculateImprovement(
-                    $conversionRates[Test::VARIANT_CONTROL],
-                    $conversionRates[$key]
-                ),
+                'improvement' => $this->calculateImprovement($rates[Test::VARIANT_CONTROL], $rates[$key]),
                 'active' => in_array($key, $activeVariants, true),
             ];
         }
@@ -323,17 +321,21 @@ class StatsService extends Component
 
         // The planned sample, at the level corrected for the number of comparisons
         $comparisonsCount = max(1, count($activeVariants));
-        $sampleSizeNeeded = $judgeOnRevenue
-            ? $revenueStats['sampleSizeNeeded']
+        // Worked out from the original's numbers, or DEFAULT_SAMPLE_SIZE when it can't be (no conversions or
+        // revenue in the original yet, or a rate too close to 100% to plan for)
+        $plannedSample = $judgeOnRevenue
+            ? $revenueStats['sampleSizeFromData']
             : $this->calculateSampleSizeNeeded(
-                $conversionRates[Test::VARIANT_CONTROL],
+                $rates[Test::VARIANT_CONTROL],
                 1 - (1 - $settings->significanceThreshold) / $comparisonsCount
             );
+        $sampleSizeNeeded = $plannedSample ?? self::DEFAULT_SAMPLE_SIZE;
         $daysRunning = $this->getDaysRunning($test);
         $minimumDays = $settings->minimumTestDays;
         $activeVisitors = array_intersect_key($visitors, array_flip($active));
-        $sampleReached = min($activeVisitors) >= $sampleSizeNeeded
-            && (!$judgeOnRevenue || $revenueStats['buyersReached']);
+        // The visitors part of the planned sample; judged on revenue, the buyers are needed too
+        $visitorsReached = min($activeVisitors) >= $sampleSizeNeeded;
+        $sampleReached = $visitorsReached && (!$judgeOnRevenue || $revenueStats['buyersReached']);
         $durationReached = $daysRunning >= $minimumDays;
         $verdictReady = $sampleReached && $durationReached;
 
@@ -426,6 +428,8 @@ class StatsService extends Component
             // The variant the headline numbers (improvement, confidence) are about
             'headlineVariant' => $headline,
             'confidence' => $headlineComparison['confidence'] ?? 0.0,
+            // For display: a percentage rounded down to 0.1 (never up to the threshold) and at most 99.9
+            'confidencePercent' => self::confidencePercent($headlineComparison['adjustedPValue'] ?? 1.0),
             'threshold' => $settings->significanceThreshold,
             'pValue' => $headlineComparison['adjustedPValue'] ?? 1.0,
             'chiSquared' => $headlineComparison['chiSquared'] ?? 0.0,
@@ -437,6 +441,10 @@ class StatsService extends Component
             'sampleReached' => $sampleReached,
             'durationReached' => $durationReached,
             'sampleSizeNeeded' => $sampleSizeNeeded,
+            // False while the planned sample is the fallback (DEFAULT_SAMPLE_SIZE): nothing to plan from yet
+            'sampleSizeFromData' => $plannedSample !== null,
+            // Every version still in the test has the planned visitors (judged on revenue, buyers are needed too)
+            'visitorsReached' => $visitorsReached,
             'daysRunning' => $daysRunning,
             'minimumDays' => $minimumDays,
             'progressPercent' => $sampleSizeNeeded > 0
@@ -611,6 +619,8 @@ class StatsService extends Component
             'comparisons' => $comparisons,
             'between' => $between,
             'sampleSizeNeeded' => $sampleSize ?? self::DEFAULT_SAMPLE_SIZE,
+            // Null when the original has no spread to plan from yet (no revenue)
+            'sampleSizeFromData' => $sampleSize,
             'minBuyers' => self::MIN_BUYERS,
             'buyersReached' => $buyersReached,
         ];
@@ -970,7 +980,7 @@ class StatsService extends Component
     private function getDaysRunning(Test $test): int
     {
         // Days actually running: time paused doesn't count toward the minimum duration
-        return intdiv($test->getActiveSeconds() ?? 0, 86400);
+        return $test->getActiveDays() ?? 0;
     }
 
     /**
@@ -1141,22 +1151,33 @@ class StatsService extends Component
     }
 
     /**
-     * 95% confidence interval for a conversion rate, in percent
+     * 95% confidence interval for a conversion rate (given as a proportion), in percent with the rates' two
+     * decimals: with one, a low rate's range (0.12% ± 0.015%) showed as "0.1% to 0.1%" with no line
      */
     private function calculateConfidenceInterval(float $rate, int $n): array
     {
         $interval = Statistics::proportionInterval($rate, $n);
 
         return [
-            'lower' => round($interval['lower'] * 100, 1),
-            'upper' => round($interval['upper'] * 100, 1),
-            'margin' => round($interval['margin'] * 100, 1),
+            'lower' => round($interval['lower'] * 100, 2),
+            'upper' => round($interval['upper'] * 100, 2),
+            'margin' => round($interval['margin'] * 100, 2),
         ];
     }
 
     /**
-     * Relative improvement of the variant over the control, in percent.
-     * Null when the control rate is 0 (no baseline to compare with).
+     * A confidence for display, from its p-value: a percentage rounded down to 0.1 and at most 99.9, so a
+     * result just short of the threshold (p = 0.05004) never shows as "95.0%" beside "no significant difference"
+     */
+    public static function confidencePercent(float $pValue): float
+    {
+        return min(99.9, floor((1 - $pValue) * 1000 + 1e-9) / 10);
+    }
+
+    /**
+     * Relative improvement of the variant over the control, in percent, from
+     * the unrounded rates. Null when the control rate is 0 (no baseline to
+     * compare with).
      */
     private function calculateImprovement(float $controlRate, float $variantRate): ?float
     {
@@ -1168,27 +1189,28 @@ class StatsService extends Component
 
     /**
      * Visitors needed in each version to detect the configured minimum
-     * detectable effect at the configured confidence level, with 80% power
+     * detectable effect at the configured confidence level, with 80% power.
+     * Null when there's nothing to plan from (no conversions yet, or a rate
+     * so close to 100% that the change can't be measured).
      *
-     * @param float $baselineRate Control conversion rate in percent
+     * @param float $baselineRate Control conversion rate as a proportion (0-1)
      */
-    private function calculateSampleSizeNeeded(float $baselineRate, ?float $confidence = null): int
+    private function calculateSampleSizeNeeded(float $baselineRate, ?float $confidence = null): ?int
     {
         if ($baselineRate <= 0) {
-            return self::DEFAULT_SAMPLE_SIZE;
+            return null;
         }
 
         $settings = ABTestCraft::getInstance()->getSettings();
 
         try {
             return Statistics::sampleSizePerGroup(
-                $baselineRate / 100,
+                $baselineRate,
                 $settings->minimumDetectableEffect,
                 $confidence ?? $settings->significanceThreshold
             );
         } catch (\InvalidArgumentException) {
-            // A rate so close to 100% that the effect can't be measured
-            return self::DEFAULT_SAMPLE_SIZE;
+            return null;
         }
     }
 

@@ -137,8 +137,109 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->addStats($test, 16000, 1920, 16000, 1600);
 
         $html = $this->results($test);
-        $this->assertStringStartsWith('The original converts better', $this->headline($html));
+        // The variant's change (1,600 against 1,920 is 16.67% worse), not the original's lead (20%)
+        $this->assertSame('The original converts better: the variant converts 16.67% worse', $this->headline($html));
         $this->assertStringContainsString('End test, original wins', $html);
+    }
+
+    public function testResultsWhenTheOriginalHasNoConversions(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days']);
+        $this->addStats($test, 3000, 0, 3000, 25);
+
+        $html = $this->results($test);
+        // There's no "0% better" to give: the two rates instead
+        $this->assertSame('The variant converts better: 0.83% against 0%', $this->headline($html));
+        $this->assertStringContainsString('it has no conversions yet', $html);
+        $this->assertStringContainsString('the test waits for at least 1,000 visitors per version', $html);
+        $this->assertStringNotContainsString('enough to reliably catch a change', $html);
+    }
+
+    public function testResultsTooEarlyWithNoConversionsInTheOriginal(): void
+    {
+        $test = $this->createTest(['startedAt' => '-2 days']);
+        $this->addStats($test, 300, 0, 300, 4);
+
+        $html = $this->results($test);
+        $days = ABTestCraft::getInstance()->getSettings()->minimumTestDays;
+        $this->assertSame('Too early to call', $this->headline($html));
+        $this->assertStringContainsString("so far: 1.33% against the original's 0%.", $html);
+        $this->assertStringNotContainsString('converting about the same', $html);
+        $this->assertStringContainsString("reaches at least 1,000 visitors per version and at least {$days} days.", $html);
+    }
+
+    public function testResultsTooEarlyWithTheOriginalAhead(): void
+    {
+        $test = $this->createTest(['startedAt' => '-2 days']);
+        $this->addStats($test, 1000, 100, 1000, 80);
+
+        $html = $this->results($test);
+        // The variant is 20% behind; the original is 25% ahead
+        $this->assertStringContainsString('The variant is 20% behind the original on', $html);
+        $this->assertStringNotContainsString('The original is ahead', $html);
+    }
+
+    /**
+     * p = 0.05004: not significant, so not "95.0%" either
+     */
+    public function testResultsJustShortOfTheThreshold(): void
+    {
+        $test = $this->createTest(['startedAt' => '-30 days']);
+        $this->addStats($test, 16090, 1609, 16090, 1716);
+
+        $html = $this->results($test);
+        $this->assertSame('No significant difference', $this->headline($html));
+        $this->assertStringContainsString('<strong>94.9%</strong>', $html);
+        $this->assertStringNotContainsString('95.0%', $html);
+    }
+
+    /**
+     * Judged on revenue with no buyers yet: the visitors are there, the buyers
+     * aren't, and that's what it says it's waiting for
+     */
+    public function testWaitingForBuyers(): void
+    {
+        $test = $this->createTest([
+            'name' => 'No buyers ' . StringHelper::randomString(4),
+            'startedAt' => '-10 days',
+            'goals' => [Goal::TYPE_PURCHASE],
+            'primaryGoalType' => Goal::TYPE_PURCHASE,
+        ]);
+        $this->addStats($test, 3000, 0, 3000, 0, Goal::TYPE_PURCHASE);
+
+        $html = $this->results($test);
+        $this->assertSame('Too early to call', $this->headline($html));
+        $this->assertStringContainsString('wait until the test reaches at least 50 buyers in each version.', $html);
+        $this->assertStringNotContainsString('planned sample of 1,000', $html);
+        $this->assertStringContainsString('it has no revenue yet', $html);
+
+        $list = $this->page('tests/index', ['status' => 'all']);
+        foreach (explode('<tr>', $list) as $row) {
+            if (str_contains($row, '>' . htmlspecialchars($test->name, ENT_QUOTES) . '</a>')) {
+                $this->assertStringContainsString('Waiting for buyers', $row);
+                $this->assertStringNotContainsString('% of sample', $row);
+                return;
+            }
+        }
+        $this->fail('No row for the test');
+    }
+
+    /**
+     * Paused: no estimate in the weekly summary, as nothing is being collected
+     */
+    public function testTheWeeklySummaryForAPausedTest(): void
+    {
+        $paused = $this->createTest(['name' => 'Paused summary ' . StringHelper::randomString(4), 'status' => Test::STATUS_PAUSED, 'startedAt' => '-3 days']);
+        $this->addStats($paused, 1, 0, 1500, 15);
+
+        $summary = (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary();
+        preg_match('/^- ' . preg_quote($paused->name, '/') . ' .*(?:\n  .*)*/m', $summary, $match);
+        $this->assertNotEmpty($match, 'The paused test is in the summary');
+        $this->assertStringContainsString('(paused, day', $match[0]);
+        $this->assertStringContainsString('too early to call.', $match[0]);
+        $this->assertStringNotContainsString('more day', $match[0]);
+        $this->assertStringContainsString('of 1 visitor,', $match[0], 'Singular');
+        $this->assertStringContainsString('of 1,500', $match[0], 'With a thousands separator');
     }
 
     public function testResultsWithNoSignificantDifference(): void

@@ -233,12 +233,6 @@ class TestsService extends Component
             return false;
         }
 
-        // A page can only be in one running test at a time
-        if ($test->isRunning() && ($overlapping = $this->getOverlappingRunningTest($test))) {
-            $test->addError('controlEntryId', $this->overlapMessage($overlapping));
-            return false;
-        }
-
         if ($test->id) {
             $record = TestRecord::findOne($test->id);
             if (!$record) {
@@ -253,6 +247,20 @@ class TestsService extends Component
         $previouslyHeld = $previous?->getHeldDraftIds() ?? [];
         $previousLabels = $previous?->getVariantDraftLabels() ?? [];
         $previousPages = $previous ? self::variantPages($previous) : [];
+
+        // A page can only be in one running test at a time. Checked when this save starts the test or changes
+        // its pages: a running test's other saves (the guardrail switching off a variant, new learnings) must
+        // still work after its page is moved above or below another running test's page
+        $startsOrMoves = $record->getIsNewRecord()
+            || $record->status !== Test::STATUS_RUNNING
+            || $record->dateDeleted !== null
+            || (int) $record->controlEntryId !== (int) $test->controlEntryId
+            || (int) $record->siteId !== (int) ($test->siteId ?? $record->siteId)
+            || $previousPages !== self::variantPages($test);
+        if ($test->isRunning() && $startsOrMoves && ($overlapping = $this->getOverlappingRunningTest($test))) {
+            $test->addError('controlEntryId', $this->overlapMessage($overlapping));
+            return false;
+        }
 
         // "Change this page": a variant's draft is created when someone chooses to (a new test or
         // variant, or a new draft for one that hasn't ended), never as a side effect of saving a test

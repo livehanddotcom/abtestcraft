@@ -741,9 +741,30 @@ class Test extends Model
      */
     public function getDurationDays(): ?int
     {
-        $seconds = $this->getActiveSeconds();
+        $days = $this->getActiveDays();
 
-        return $seconds === null ? null : max(1, intdiv($seconds, 86400));
+        return $days === null ? null : max(1, $days);
+    }
+
+    /**
+     * Whole days the test has run, not counting time paused, by the site's
+     * clock: started at 10:00 the day before the clocks go forward, it has run
+     * 7 days at 10:00 a week later, though that week is an hour short. Null if
+     * it hasn't started.
+     */
+    public function getActiveDays(?DateTime $now = null): ?int
+    {
+        $seconds = $this->getActiveSeconds($now);
+        if ($seconds === null || $this->startedAt === null) {
+            return null;
+        }
+
+        $end = $this->pausedAt ?? $this->endedAt ?? $now ?? new DateTime();
+        // The site's time zone (what Craft::$app->getTimeZone() returns), without needing the app
+        $timeZone = new \DateTimeZone(date_default_timezone_get());
+        $clockChange = $timeZone->getOffset($end) - $timeZone->getOffset($this->startedAt);
+
+        return intdiv(max(0, $seconds + $clockChange), 86400);
     }
 
     /**

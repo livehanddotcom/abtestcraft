@@ -35,36 +35,32 @@ class StatsServiceIntegrationTest extends Unit
         $method = new \ReflectionMethod(StatsService::class, 'calculateSampleSizeNeeded');
         $method->setAccessible(true);
 
-        // With 0 baseline rate, should return default of 1000
-        $result = $method->invoke($this->service, 0.0);
-        $this->assertEquals(1000, $result, 'Zero baseline should return default 1000');
+        // Nothing to plan from: null, and the caller falls back to the placeholder sample
+        // (StatsService::DEFAULT_SAMPLE_SIZE) and says so
+        $this->assertNull($method->invoke($this->service, 0.0), 'No conversions yet');
+        $this->assertNull($method->invoke($this->service, -0.05), 'Negative baseline');
+        $this->assertNull($method->invoke($this->service, 0.99995), 'Too close to 100% to measure a change');
 
-        // With negative baseline rate, should return default of 1000
-        $result = $method->invoke($this->service, -5.0);
-        $this->assertEquals(1000, $result, 'Negative baseline should return default 1000');
-
-        // With 5% baseline rate (common e-commerce conversion rate)
-        // Expected sample size depends on MDE setting (default 10%)
-        $result = $method->invoke($this->service, 5.0);
+        // The baseline is a proportion (0.05 is 5%), unrounded
+        $result = $method->invoke($this->service, 0.05);
         $this->assertIsInt($result, 'Result should be an integer');
-        $this->assertGreaterThan(0, $result, 'Sample size should be positive');
-        // With 5% baseline and 10% MDE (0.5% absolute change),
-        // typical sample size is around 3000-4000 per variation
+        // With 5% baseline and 10% MDE (0.5% absolute change), about 31,000 per version
         $this->assertGreaterThan(100, $result, 'Sample size for 5% baseline should be substantial');
         $this->assertLessThan(100000, $result, 'Sample size should be reasonable');
 
         // With 50% baseline rate (like a coin flip test)
-        $result = $method->invoke($this->service, 50.0);
+        $result = $method->invoke($this->service, 0.5);
         $this->assertIsInt($result, 'Result should be an integer');
         $this->assertGreaterThan(0, $result, 'Sample size should be positive');
 
-        // With 1% baseline rate (low conversion)
         // Lower conversion rates need larger sample sizes
-        $lowResult = $method->invoke($this->service, 1.0);
-        $highResult = $method->invoke($this->service, 10.0);
-        // Lower baseline should generally require more samples for same MDE
+        $lowResult = $method->invoke($this->service, 0.01);
+        $highResult = $method->invoke($this->service, 0.10);
         $this->assertGreaterThan($highResult, $lowResult,
             'Lower baseline rate should require larger sample size');
+
+        // 0.125% isn't planned as if it were its rounded 0.13%
+        $this->assertGreaterThan($method->invoke($this->service, 0.0013), $method->invoke($this->service, 0.00125));
     }
 
     /**
@@ -76,8 +72,8 @@ class StatsServiceIntegrationTest extends Unit
         $method->setAccessible(true);
 
         // Same input should always produce same output
-        $result1 = $method->invoke($this->service, 5.0);
-        $result2 = $method->invoke($this->service, 5.0);
+        $result1 = $method->invoke($this->service, 0.05);
+        $result2 = $method->invoke($this->service, 0.05);
         $this->assertEquals($result1, $result2, 'Same baseline should produce same sample size');
     }
 
