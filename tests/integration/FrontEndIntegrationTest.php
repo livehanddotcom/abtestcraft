@@ -378,7 +378,7 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(200, $js['status']);
         $this->assertStringContainsString('javascript', $js['headers']['content-type'] ?? '');
         $this->assertStringContainsString('immutable', $js['headers']['cache-control'] ?? '');
-        $this->assertStringContainsString('ABTestCraft Tracking Script', $js['body']);
+        $this->assertStringContainsString('A.trackConversion = function', $js['body'], 'The tracking script');
 
         // A click goal reported from that page counts
         $click = $this->post('/actions/abtestcraft/track/convert', ['testHandle' => $test->handle, 'conversionType' => 'phone'], $page['cookies']);

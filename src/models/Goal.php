@@ -97,7 +97,8 @@ class Goal extends Model
             self::TYPE_PAGE => trim((string) ($config['pageUrl'] ?? '')) === ''
                 ? 'Enter the URL path the Page Visits goal counts, or switch the goal off.'
                 : null,
-            self::TYPE_CUSTOM => (new self(['goalType' => self::TYPE_CUSTOM, 'config' => $config]))->getEventNames() === []
+            self::TYPE_CUSTOM => (new self(['goalType' => self::TYPE_CUSTOM, 'config' => $config]))
+                ->getEventNames() === []
                 ? 'Enter at least one event name for the Custom Event goal, or switch the goal off.'
                 : null,
             default => null,
