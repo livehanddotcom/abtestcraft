@@ -394,7 +394,8 @@ class TestsService extends Component
         // Its variant entries leave or rejoin SEOmatic's sitemaps
         $keptOut = SeoService::keepsVariantsOutOfSitemaps($test);
         $wasKeptOut = $previous !== null && SeoService::keepsVariantsOutOfSitemaps($previous);
-        if ($keptOut !== $wasKeptOut || ($pagesChanged && ($keptOut || $wasKeptOut))) {
+        // (When the state is unchanged, a change of pages matters only while they're kept out)
+        if ($keptOut !== $wasKeptOut || ($pagesChanged && $keptOut)) {
             ABTestCraft::getInstance()->seo->clearSitemaps(...array_filter([$test, $previous]));
         }
 
