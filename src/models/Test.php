@@ -951,12 +951,32 @@ class Test extends Model
     }
 
     /**
+     * Goals from a form that didn't save, shown again in place of the stored ones
+     *
+     * @var Goal[]|null
+     */
+    private ?array $postedGoals = null;
+
+    /**
+     * Show these goals (from a form that didn't save) in place of the stored ones
+     *
+     * @param Goal[] $goals
+     */
+    public function setPostedGoals(array $goals): void
+    {
+        $this->postedGoals = $goals;
+    }
+
+    /**
      * Get all goals for this test
      *
      * @return Goal[]
      */
     public function getGoals(): array
     {
+        if ($this->postedGoals !== null) {
+            return $this->postedGoals;
+        }
         if (!$this->id) {
             return [];
         }

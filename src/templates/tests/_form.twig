@@ -630,12 +630,11 @@
     }) }}
 
     {# Prepare goals data from existing test #}
+    {# (after a failed save, the goals as they were posted) #}
     {% set existingGoals = {} %}
-    {% if not isNew and test.id %}
-        {% for goal in test.getGoals() %}
-            {% set existingGoals = existingGoals|merge({(goal.goalType): goal}) %}
-        {% endfor %}
-    {% endif %}
+    {% for goal in test.getGoals() %}
+        {% set existingGoals = existingGoals|merge({(goal.goalType): goal}) %}
+    {% endfor %}
 
     {# Craft Commerce goals (1.9.0). Listed with Commerce installed, and kept on a test that has
        them if Commerce goes away, so saving the form doesn't delete them. #}
@@ -1005,6 +1004,7 @@
                 name: 'goals[page][config][pageUrl]',
                 value: pageGoal ? pageGoal.getPageUrl() : '',
                 placeholder: '/thank-you',
+                errors: test.getErrors('goals.page'),
             }) }}
 
             {{ forms.selectField({
@@ -1060,6 +1060,7 @@
                            value="{{ customGoal ? customGoal.getEventName()|e('html_attr') : '' }}"
                            placeholder="purchase_complete, add_to_cart">
                 </div>
+                {{ forms.errorList(test.getErrors('goals.custom')) }}
             </div>
 
             {# Help Modal for Custom Event #}

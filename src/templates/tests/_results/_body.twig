@@ -673,6 +673,8 @@
                 </div>
             </div>
         {% elseif test.isCompleted and variantWon %}
+            {# Another test uses the winning draft now: it can't be shown from here #}
+            {% set winnerHeldBy = not test.isServingWinner() and test.isDraftVariant() ? test.getOtherTestHoldingDraft(test.winnerVariant) : null %}
             <div class="abtc-note" style="margin: 0 24px 22px; {{ test.isServingWinner() ? 'background: #f0fdf4; border-color: #bbf7d0; color: #14532d;' }}">
                 <span class="status {{ test.isServingWinner() ? 'green' : 'disabled' }}" aria-hidden="true"></span>
                 <div style="flex: 1;">
@@ -681,6 +683,9 @@
                         {% set controlUrl = test.controlEntry ? test.controlEntry.url : null %}
                         {% if controlUrl %}<a href="{{ controlUrl }}" target="_blank">the original page</a>{% else %}the original page{% endif %},
                         with no cookies or tracking.{% if test.isServingWinnerToGroup() %} Everyone else sees the original, and the page can't be cached while this is on.{% endif %}{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry, then stop showing it.{% endif %}{% endif %}
+                        {% elseif winnerHeldBy %}
+                            {# The note on the draft below says which test uses it #}
+                            Everyone sees the original page. Another test uses {{ isMulti ? winnerName ~ "'s draft" : 'the variant draft' }} now, so it can't be shown from here.
                         {% else %}
                             Everyone sees the original page.{% if not isReport %} You can show the winning variant to everyone instead{{ groupPhrase ? ', or only to ' ~ groupPhrase }}.{% endif %}
                         {% endif %}
@@ -688,7 +693,7 @@
                             <div style="margin-top: 6px;">This test only included {{ groupPhrase }}. The result may not hold for everyone else.</div>
                         {% endif %}
                 </div>
-                {% if not isReport and canManage %}
+                {% if not isReport and canManage and not winnerHeldBy %}
                     <div style="display: flex; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end;">
                         {% set serveOptions = test.isServingWinner()
                             ? [{ serve: '0', group: '0', label: 'Stop showing the variant' }]

@@ -380,6 +380,9 @@ class RoutingService extends Component
 
         $pageCache = ABTestCraft::getInstance()->pageCache;
         $pageCache->excludeCurrentRequest();
+        if (($test->targeting['device'] ?? VisitorGroups::ALL) !== VisitorGroups::ALL) {
+            $pageCache->varyByDevice();
+        }
         if ($pageCache->isCacheGeneratorRequest()) {
             return false;
         }

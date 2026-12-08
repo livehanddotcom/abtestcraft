@@ -104,7 +104,7 @@ Uninstalling ABTestCraft leaves variant drafts as regular drafts.
 
 ### Use a different entry
 
-The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs, and child pages of the original follow the visitor's version.
+The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs (replacing the robots and canonical tags and headers from SEO plugins such as SEOmatic), and child pages of the original follow the visitor's version. With SEOmatic, the variant entry is also left out of its sitemaps while the test runs or is paused, and while its winner is shown.
 
 ## Several Variants (A/B/n)
 
@@ -312,6 +312,8 @@ Only real visitors take part in tests. These see the control, get no cookies and
 - **Bots**: search engine crawlers, link previews (Slack, Facebook and the like), uptime monitors, headless browsers and HTTP libraries such as curl. Bots don't keep cookies, so otherwise each request would count as a new visitor. Turn off with **Exclude Bots**.
 - **Control panel users**: anyone logged in with control panel access, so editors checking their own pages don't skew results. Turn off with **Exclude Control Panel Users**.
 - **Previews**: Live Preview and shared preview links.
+
+Visitors whose browser blocks cookies are counted too, but the plugin can't remember them: each page view gets a version at random and counts as a new visitor. Few browsers block first-party cookies, so this rarely moves results.
 
 To see a variant on the real page while logged in, add `?abtestcraft=variant` (or `?abtestcraft=control`) to the tested page's URL. Those views are never counted, and the parameter is ignored for visitors who aren't logged in.
 
@@ -569,7 +571,7 @@ When a newer version of ABTestCraft is out, the Tests page shows admins a note w
 
 Variant assignment happens on the server when a page renders, so a page must not be served from a shared full-page cache while it's being tested. ABTestCraft handles this automatically:
 
-- **All setups**: pages with a running test (the control entry and its descendants) are sent with `Cache-Control: private, no-cache`, so CDNs and reverse proxies won't share one visitor's variant with everyone.
+- **All setups**: pages with a running test (the control entry and its descendants) are sent with `Cache-Control: private, no-cache` (or Craft's own `no-store`, when Craft has already sent that, for example on a page that sets a cookie), so CDNs and reverse proxies won't share one visitor's variant with everyone. A winner shown only to phones or only to computers is sent with `Vary: User-Agent, Sec-CH-UA-Mobile`.
 - **Blitz**: detected automatically, no configuration needed. ABTestCraft tells Blitz not to cache tested pages (the control entry, its child pages, and the variant entry's own URL while it carries the test's `noindex`/canonical tags). Whenever a running test is started or saved, it clears their existing Blitz cache, including query-string and paginated versions, and purges them through any configured purger such as Cloudflare. Blitz's cache generator is never assigned a variant or counted as an impression.
 - **Craft Cloud**: no configuration needed. Cloud's static cache keeps serving a page it cached before a test started, without the test ever running. So whenever a test is started, its pages change while it runs, or you start or stop showing a winner, ABTestCraft invalidates Craft's caches for the tested page, its child pages and the variant entry, the same way saving those entries does, and Cloud drops its copies. This also clears Craft's `{% cache %}` blocks for them, and works for any other page cache that follows Craft's cache invalidation.
 

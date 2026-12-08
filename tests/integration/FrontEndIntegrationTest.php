@@ -203,7 +203,10 @@ class FrontEndIntegrationTest extends Unit
         $response = $this->get('/pages/variant-page');
         $this->assertSame(200, $response['status']);
         $this->assertMatchesRegularExpression('/<meta name="robots" content="noindex,follow">/', $response['body']);
-        $this->assertMatchesRegularExpression('#<link href="[^"]*/pages/original-page" rel="canonical">#', $response['body']);
+        $this->assertMatchesRegularExpression('#<link rel="canonical" href="[^"]*/pages/original-page">#', $response['body']);
+        $this->assertSame(1, substr_count($response['body'], 'rel="canonical"'));
+        $this->assertSame('noindex, follow', $response['headers']['x-robots-tag'] ?? null);
+        $this->assertMatchesRegularExpression('#<[^>]*/pages/original-page>; rel="canonical"#', $response['headers']['link'] ?? '');
         $this->assertPrivate($response);
     }
 
@@ -342,10 +345,20 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame('Variant page', $this->title($phone));
         $this->assertSame([], $this->abtestcraftCookies($phone));
         $this->assertPrivate($phone);
+        // Phones and computers get different pages at this address
+        $this->assertVariesByDevice($phone);
 
         $desktop = $this->get('/pages/original-page');
         $this->assertSame('Original page', $this->title($desktop));
         $this->assertPrivate($desktop);
+        $this->assertVariesByDevice($desktop);
+    }
+
+    private function assertVariesByDevice(array $response): void
+    {
+        $vary = array_map('strtolower', array_map('trim', explode(',', $response['headers']['vary'] ?? '')));
+        $this->assertContains('user-agent', $vary);
+        $this->assertContains('sec-ch-ua-mobile', $vary);
     }
 
     public function testGoalsCanCountOnAnyPage(): void
@@ -365,7 +378,7 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(200, $js['status']);
         $this->assertStringContainsString('javascript', $js['headers']['content-type'] ?? '');
         $this->assertStringContainsString('immutable', $js['headers']['cache-control'] ?? '');
-        $this->assertStringContainsString('ABTestCraft Tracking Script', $js['body']);
+        $this->assertStringContainsString('A.trackConversion = function', $js['body'], 'The tracking script');
 
         // A click goal reported from that page counts
         $click = $this->post('/actions/abtestcraft/track/convert', ['testHandle' => $test->handle, 'conversionType' => 'phone'], $page['cookies']);
@@ -858,7 +871,8 @@ class FrontEndIntegrationTest extends Unit
                         $removed = preg_match('/max-age=0|expires=[^;]*19[67]0/i', $value) === 1;
                         $setCookies[urldecode($cookieName)] = $removed ? '' : urldecode($cookieValue);
                     } else {
-                        $headers[$name] = $value;
+                        // A header sent more than once (Vary, Link), as one list
+                        $headers[$name] = isset($headers[$name]) ? $headers[$name] . ', ' . $value : $value;
                     }
                 }
 

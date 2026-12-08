@@ -72,6 +72,50 @@ class PageCacheService extends Component
 
     private bool $enforcingPrivateResponse = false;
 
+    private bool $varyingByDevice = false;
+
+    /**
+     * Say the response depends on the visitor's device (a winner shown only to phones or only to computers), so
+     * caches and search engines know phones and computers can get different pages at this address
+     */
+    public function varyByDevice(): void
+    {
+        if ($this->varyingByDevice) {
+            return;
+        }
+        $this->varyingByDevice = true;
+        Event::on(Response::class, Response::EVENT_AFTER_PREPARE, function (Event $event) {
+            if ($event->sender instanceof Response) {
+                self::addVary($event->sender, ['User-Agent', 'Sec-CH-UA-Mobile']);
+            }
+        });
+    }
+
+    /**
+     * Add request headers to the response's Vary header, keeping the ones it already has
+     *
+     * @param string[] $names
+     */
+    public static function addVary(Response $response, array $names): void
+    {
+        $headers = $response->getHeaders();
+        $current = array_values(array_filter(array_map(
+            'trim',
+            explode(',', implode(',', (array) $headers->get('Vary', [], false)))
+        )));
+        // Already varies on everything
+        if (in_array('*', $current, true)) {
+            return;
+        }
+        $lower = array_map('strtolower', $current);
+        foreach ($names as $name) {
+            if (!in_array(strtolower($name), $lower, true)) {
+                $current[] = $name;
+            }
+        }
+        $headers->set('Vary', implode(', ', $current));
+    }
+
     /**
      * Prevent the current response from being stored by any shared cache.
      * Called during render when the requested page has a running test.

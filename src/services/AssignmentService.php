@@ -311,16 +311,17 @@ class AssignmentService extends Component
         if (!Craft::$app->getRequest()->getIsConsoleRequest()) {
             $cookies = Craft::$app->getRequest()->getCookies();
             $cookie = $cookies->get($name);
-            if ($cookie !== null) {
+            if ($cookie !== null && is_string($cookie->value)) {
                 return $this->validateCookieValue($name, $cookie->value);
             }
         }
 
         // Fallback to $_COOKIE for newly set cookies in same request
-        // (Craft's cookie collection doesn't include cookies set via setcookie())
+        // (Craft's cookie collection doesn't include cookies set via setcookie()).
+        // A cookie named like `name[]` arrives as an array: ignore it, as if unset
         $value = $_COOKIE[$name] ?? null;
 
-        return $value !== null ? $this->validateCookieValue($name, $value) : null;
+        return is_string($value) ? $this->validateCookieValue($name, $value) : null;
     }
 
     /**

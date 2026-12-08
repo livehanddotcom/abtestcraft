@@ -7,6 +7,10 @@
  * (configuration in window.ABTestCraftConfig), and on any other page for the
  * visitor's tests whose goals count on any page (configurations handed over
  * by the page-visit script, which loads this file when it needs it).
+ *
+ * Sent with comment lines, blank lines and indentation removed
+ * (ABTestCraft::compactJs()): no multi-line strings or template literals,
+ * and a block comment only on lines of its own.
  */
 (function() {
     'use strict';

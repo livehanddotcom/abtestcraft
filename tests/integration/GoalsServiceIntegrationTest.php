@@ -220,6 +220,7 @@ class GoalsServiceIntegrationTest extends Unit
         $goal3->testId = $testRecord->id;
         $goal3->goalType = Goal::TYPE_PAGE;
         $goal3->isEnabled = true;
+        $goal3->config = ['pageUrl' => '/thank-you'];
         $goal3->sortOrder = 2;
         $this->service->saveGoal($goal3);
 
@@ -408,6 +409,38 @@ class GoalsServiceIntegrationTest extends Unit
     }
 
     /**
+     * A Page Visits goal without its URL, or a Custom Event goal without an event name, could never count a
+     * conversion: refused, and the test keeps the goals it had
+     */
+    public function testSaveGoalsForTestRefusesGoalsMissingWhatTheyCount(): void
+    {
+        $testRecord = $this->createTestRecord();
+        $test = new Test();
+        $test->id = $testRecord->id;
+        $this->assertTrue($this->service->saveGoalsForTest($test, [
+            ['goalType' => Goal::TYPE_PHONE, 'isEnabled' => true],
+        ]));
+
+        foreach ([
+            ['goalType' => Goal::TYPE_PAGE, 'isEnabled' => true, 'config' => ['pageUrl' => '  ', 'matchType' => 'contains']],
+            ['goalType' => Goal::TYPE_CUSTOM, 'isEnabled' => true, 'config' => ['eventName' => ' , ']],
+            ['goalType' => Goal::TYPE_PAGE, 'isEnabled' => true],
+        ] as $goalData) {
+            $this->assertFalse($this->service->saveGoalsForTest($test, [$goalData]), $goalData['goalType']);
+            $goals = $this->service->getGoalsByTestId($testRecord->id);
+            $this->assertSame([Goal::TYPE_PHONE], array_map(fn(Goal $goal) => $goal->goalType, $goals));
+        }
+
+        // Switched off, it's simply not saved; filled in, it is
+        $this->assertTrue($this->service->saveGoalsForTest($test, [
+            ['goalType' => Goal::TYPE_PAGE, 'isEnabled' => false],
+            ['goalType' => Goal::TYPE_PAGE, 'isEnabled' => true, 'config' => ['pageUrl' => '/thank-you']],
+            ['goalType' => Goal::TYPE_CUSTOM, 'isEnabled' => true, 'config' => ['eventName' => 'signup']],
+        ]));
+        $this->assertCount(2, $this->service->getGoalsByTestId($testRecord->id));
+    }
+
+    /**
      * Test saveGoalsForTest assigns correct sortOrder
      */
     public function testSaveGoalsForTestAssignsSortOrder(): void
@@ -418,7 +451,7 @@ class GoalsServiceIntegrationTest extends Unit
 
         $goalsData = [
             ['goalType' => Goal::TYPE_FORM, 'isEnabled' => true],
-            ['goalType' => Goal::TYPE_PAGE, 'isEnabled' => true],
+            ['goalType' => Goal::TYPE_PAGE, 'isEnabled' => true, 'config' => ['pageUrl' => '/thank-you']],
             ['goalType' => Goal::TYPE_DOWNLOAD, 'isEnabled' => true],
         ];
 

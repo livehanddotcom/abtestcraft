@@ -127,6 +127,10 @@ class AssignmentServiceIntegrationTest extends Unit
             $_COOKIE['_abtestcraft_vid'] = 'not-a-uuid';
             $this->assertNull($this->service->getVisitorId(), 'Invalid IDs are ignored');
 
+            // A cookie named `_abtestcraft_vid[]` reaches PHP as an array
+            $_COOKIE['_abtestcraft_vid'] = ['12345678-1234-1234-1234-123456789abc'];
+            $this->assertNull($this->service->getVisitorId(), 'Array cookies are ignored');
+
             $_COOKIE['_abtestcraft_vid'] = '12345678-1234-1234-1234-123456789abc';
             $this->assertSame('12345678-1234-1234-1234-123456789abc', $this->service->getVisitorId());
         } finally {
