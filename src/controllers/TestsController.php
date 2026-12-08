@@ -56,14 +56,28 @@ class TestsController extends Controller
             ? []
             : ABTestCraft::getInstance()->stats->getBatchTestStats($tests);
 
+        // Tests still collecting data whose Purchases or Added to cart goal stopped counting when Commerce went
+        $missingCommerce = $statusFilter === 'trashed'
+            ? []
+            : ABTestCraft::getInstance()->commerce->testsMissingCommerce(array_map(
+                fn(Test $test) => (int) $test->id,
+                array_filter($tests, fn(Test $test) => !$test->isCompleted())
+            ));
+
         $testsWithStats = [];
         foreach ($tests as $test) {
             $stats = $batchStats[$test->id] ?? [];
+            $commerceMissing = in_array((int) $test->id, $missingCommerce, true);
             $testsWithStats[] = [
                 'test' => $test,
                 'stats' => $stats,
-                // Time to a callable result, for running tests
-                'timeEstimate' => $test->isRunning() ? ($stats['timeEstimate'] ?? null) : null,
+                // Time to a callable result, for running tests. None for a test judged on purchases
+                // that can't be counted: it would never arrive.
+                'timeEstimate' => $test->isRunning()
+                    && !($commerceMissing && $test->primaryGoalType === Goal::TYPE_PURCHASE)
+                    ? ($stats['timeEstimate'] ?? null)
+                    : null,
+                'commerceMissing' => $commerceMissing,
             ];
         }
 

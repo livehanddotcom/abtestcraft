@@ -19,6 +19,7 @@ use livehand\abtestcraft\helpers\Statistics;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use yii\base\Event;
 use yii\db\Expression;
@@ -73,6 +74,27 @@ class CommerceService extends Component
     public function isCommerceInstalled(): bool
     {
         return class_exists(self::ORDER) && Craft::$app->getPlugins()->isPluginEnabled('commerce');
+    }
+
+    /**
+     * Of these tests, the ones with a Purchases or Added to cart goal switched
+     * on while Commerce isn't installed, so those goals aren't being counted.
+     * One query, and none at all with Commerce installed (Tests list, weekly summary).
+     *
+     * @param int[] $testIds
+     * @return int[]
+     */
+    public function testsMissingCommerce(array $testIds): array
+    {
+        if ($testIds === [] || $this->isCommerceInstalled()) {
+            return [];
+        }
+
+        return array_map('intval', GoalRecord::find()
+            ->select('testId')
+            ->distinct()
+            ->where(['testId' => $testIds, 'isEnabled' => true, 'goalType' => Goal::SERVER_SIDE_TYPES])
+            ->column());
     }
 
     /**

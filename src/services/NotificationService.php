@@ -11,6 +11,7 @@ use craft\helpers\UrlHelper;
 use DateTime;
 use DateTimeZone;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestRecord;
@@ -348,8 +349,15 @@ class NotificationService extends Component
 
         if ($active !== []) {
             $body .= "\nRUNNING, PAUSED AND SCHEDULED\n";
+            $missingCommerce = ABTestCraft::getInstance()->commerce->testsMissingCommerce(
+                array_map(fn(Test $test) => (int) $test->id, array_values($active))
+            );
             foreach ($active as $test) {
-                $body .= "\n" . $this->summariseTest($test, $stats->getSummaryStats($test));
+                $body .= "\n" . $this->summariseTest(
+                    $test,
+                    $stats->getSummaryStats($test),
+                    in_array((int) $test->id, $missingCommerce, true)
+                );
             }
         }
 
@@ -435,14 +443,23 @@ class NotificationService extends Component
         return $body;
     }
 
-    private function summariseTest(Test $test, array $stats): string
+    /**
+     * @param bool $commerceMissing The test's Purchases or Added to cart goal isn't counted: Commerce is gone
+     */
+    private function summariseTest(Test $test, array $stats, bool $commerceMissing = false): string
     {
+        $commerceNote = $commerceMissing
+            ? "\n  Craft Commerce isn't installed, so purchases and carts aren't being counted."
+            : '';
         if ($test->status === Test::STATUS_DRAFT) {
             $start = $test->scheduledStartAt
                 ? (clone $test->scheduledStartAt)->setTimezone(new DateTimeZone(Craft::$app->getTimeZone()))
                 : null;
-            return "- {$test->name}: scheduled to start " . ($start?->format('M j, g:i a') ?? '') . "\n";
+            return "- {$test->name}: scheduled to start " . ($start?->format('M j, g:i a') ?? '')
+                . $commerceNote . "\n";
         }
+        // Judged on purchases that can't be counted: no time estimate, as it would never arrive
+        $estimate = $commerceMissing && $test->primaryGoalType === Goal::TYPE_PURCHASE ? null : $stats['timeEstimate'];
 
         $line = "- {$test->name} (" . ($test->status === Test::STATUS_PAUSED ? 'paused' : 'running')
             . ", day {$stats['daysRunning']}): ";
@@ -451,8 +468,8 @@ class NotificationService extends Component
             $line .= self::label($stats, (string) $stats['winner']) . ' is winning, and the result can be called.';
         } elseif ($stats['verdictReady']) {
             $line .= 'no significant difference.';
-        } elseif ($stats['timeEstimate'] && !$stats['timeEstimate']['reached']) {
-            $line .= "collecting data, about {$stats['timeEstimate']['daysRemaining']} more days.";
+        } elseif ($estimate && !$estimate['reached']) {
+            $line .= "collecting data, about {$estimate['daysRemaining']} more days.";
         } else {
             $line .= 'collecting data.';
         }
@@ -480,7 +497,7 @@ class NotificationService extends Component
             $line .= "\n  Warning: visitors aren't split as configured, so results may be unreliable.";
         }
 
-        return $line . "\n";
+        return $line . $commerceNote . "\n";
     }
 
     private function formatRates(array $stats): string

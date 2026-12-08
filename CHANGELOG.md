@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- If Craft Commerce is removed, or switched off, while a test has its Purchases or Added to cart goal on, the Tests list and the weekly summary now say purchases and carts aren't being counted, as the results page and the test form already did. A test judged on purchases no longer shows a time estimate there, since it would never arrive.
+- The results page's "Craft Commerce isn't installed" notice no longer shows for a test whose Purchases and Added to cart goals are both switched off.
+- The results page says "1 page per visitor", not "1 pages per visitor".
+
 ## [1.9.0] - 2026-12-07
 
 ### Added
