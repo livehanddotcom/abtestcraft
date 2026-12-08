@@ -127,6 +127,8 @@ Tests with one variant look and work exactly as before, and every test from befo
 - **Any page of the site** (the default): a visitor who sees the tested page, browses on and taps the phone number in another page's footer is counted. This works on cached pages too: the small script on every page loads the click tracking for visitors in such a test.
 - **Only the tested page**: only conversions on the tested page itself (and, for **Use a different entry** tests, its child pages and the variant entry's own page) count. Use this when the test is about something on that page, such as a bigger "Call now" button, and calls from elsewhere would blur the result.
 
+Clicks inside an embedded frame from another site (a map, a booking widget, a video player) happen in that site's page, which ABTestCraft can't see, so they aren't counted. Clicks that open a link in a new tab (middle click, or Ctrl/Cmd-click) are.
+
 Page-visit goals always count on the page you choose. The Craft Commerce goals (Purchases and Added to cart) always count on any page, since checkout is rarely the tested page. Tests created before 1.7.0 keep counting as they always did (clicks, downloads and custom events on the tested page; Easy-mode form entries as described below) until you choose an option; changing it on a running test only affects conversions from then on.
 
 ### Phone Click

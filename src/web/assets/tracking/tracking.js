@@ -734,6 +734,10 @@
 
         // Add click listener for phone, email, download, and page goals
         document.addEventListener('click', handleClick, true);
+        // A middle click (open in a new tab) fires auxclick, not click
+        document.addEventListener('auxclick', function(event) {
+            if (event.button === 1) handleClick(event);
+        }, true);
 
         // Add form submit listeners (capture for advanced mode; bubble on
         // window for smart mode so cancelled submits can be skipped)

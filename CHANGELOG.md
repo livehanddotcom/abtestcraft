@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a test can't be saved, the form keeps the goals you entered instead of going back to the saved ones.
 - A completed test's results page no longer offers to show the winning variant when another test is using its draft (the button only gave an error); it says the draft is in use.
 - Phone and email links written in capitals (`TEL:`, `MAILTO:`) or with spaces around the link, and links inside SVG graphics, now count for the Phone Clicks and Email Clicks goals.
+- A middle click on a link (opening it in a new tab) now counts for the Phone Clicks, Email Clicks and File Downloads goals, as a normal click does.
 - File Downloads extensions saved in capitals or with a dot (`PDF`, `.docx`) now match downloaded files. A File Downloads goal with every extension removed can no longer be saved, since it could never count.
 - Page Visits goals, and goals that count on any page, are no longer missed for visitors who view more than about ten pages a minute. The page-visit beacon has its own limit of 120 a minute; the conversion limit setting still applies to everything else.
 - With **All conversions** counting, repeated clicks and custom events on the same page now each count. They were counted once per page, as in the other modes.

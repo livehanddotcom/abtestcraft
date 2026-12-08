@@ -44,4 +44,18 @@ class TrackingScriptTest extends Unit
         );
         $this->assertSame($code($source), $code($compact));
     }
+
+    /**
+     * Links are tracked on left clicks and on middle clicks (open in a new tab), which browsers send as auxclick
+     */
+    public function testMiddleClicksOnLinksAreTracked(): void
+    {
+        $source = (string) file_get_contents(dirname(__DIR__, 2) . '/src/web/assets/tracking/tracking.js');
+
+        $this->assertStringContainsString("document.addEventListener('click', handleClick, true);", $source);
+        $this->assertMatchesRegularExpression(
+            "/addEventListener\('auxclick', function\(event\) \{\s*if \(event\.button === 1\) handleClick\(event\);/",
+            $source
+        );
+    }
 }
