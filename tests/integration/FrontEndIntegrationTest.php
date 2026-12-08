@@ -196,6 +196,43 @@ class FrontEndIntegrationTest extends Unit
         $this->assertTrue($other['json']['success'] ?? null);
     }
 
+    /**
+     * The page-visit beacon is sent on every page view, so it has its own, higher limit: someone reading more
+     * than ten pages a minute still has the goal page counted. Conversions keep the conversion limit.
+     */
+    public function testPageVisitsHaveTheirOwnRateLimit(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $cookies = $this->get('/pages/original-page')['cookies'];
+
+        for ($i = 0; $i < 12; $i++) {
+            $this->post('/actions/abtestcraft/track/page', ['url' => $this->baseUrl . '/pages/variant-page'], $cookies);
+        }
+        $result = $this->post('/actions/abtestcraft/track/page', ['url' => $this->baseUrl . '/pages/contact'], $cookies);
+        $this->assertTrue($result['json']['success'] ?? null, (string) json_encode($result['json']));
+        $this->assertSame(1, $this->convertedVisitors($test, 'page'), 'The 13th page view of the minute still counts');
+
+        // The conversion limit (10 a minute by default) is separate and unchanged
+        $conversion = ['testHandle' => $test->handle, 'conversionType' => 'phone'];
+        for ($i = 0; $i < 10; $i++) {
+            $this->assertTrue($this->post('/actions/abtestcraft/track/convert', $conversion, $cookies)['json']['success'] ?? null);
+        }
+        $limited = $this->post('/actions/abtestcraft/track/convert', $conversion, $cookies);
+        $this->assertSame('Rate limited', $limited['json']['error'] ?? null);
+    }
+
+    /**
+     * With every conversion counted, the page script is told to send repeats on the same page too
+     */
+    public function testTheScriptSendsRepeatsOnlyWhenEveryConversionCounts(): void
+    {
+        $this->createTest(['trafficSplit' => 100]);
+        $this->assertStringContainsString('"countEveryConversion":false', $this->get('/pages/original-page')['body']);
+
+        $this->useSiteConfig(['conversionCountingMode' => 'unlimited']);
+        $this->assertStringContainsString('"countEveryConversion":true', $this->get('/pages/original-page')['body']);
+    }
+
     public function testTheVariantsOwnUrlIsNotIndexed(): void
     {
         $this->createTest(['trafficSplit' => 100]);

@@ -127,6 +127,8 @@ Tests with one variant look and work exactly as before, and every test from befo
 - **Any page of the site** (the default): a visitor who sees the tested page, browses on and taps the phone number in another page's footer is counted. This works on cached pages too: the small script on every page loads the click tracking for visitors in such a test.
 - **Only the tested page**: only conversions on the tested page itself (and, for **Use a different entry** tests, its child pages and the variant entry's own page) count. Use this when the test is about something on that page, such as a bigger "Call now" button, and calls from elsewhere would blur the result.
 
+Clicks inside an embedded frame from another site (a map, a booking widget, a video player) happen in that site's page, which ABTestCraft can't see, so they aren't counted. Clicks that open a link in a new tab (middle click, or Ctrl/Cmd-click) are.
+
 Page-visit goals always count on the page you choose. The Craft Commerce goals (Purchases and Added to cart) always count on any page, since checkout is rarely the tested page. Tests created before 1.7.0 keep counting as they always did (clicks, downloads and custom events on the tested page; Easy-mode form entries as described below) until you choose an option; changing it on a running test only affects conversions from then on.
 
 ### Phone Click
@@ -177,7 +179,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Track Email Clicks | On | Automatically track mailto: links |
 | Track Form Submissions | On | Automatically track form submits |
 | Track File Downloads | On | Automatically track file downloads |
-| Conversion Rate Limit | 10/min | Max conversions per IP per test per minute |
+| Conversion Rate Limit | 10/min | Max conversions per IP per test per minute (the page-visit beacon has its own limit of 120 page views per visitor per minute) |
 | Conversion Counting | Per Goal Type | How to count multiple conversions |
 | Significance Threshold | 95% | Confidence level to declare significance |
 | Minimum Test Duration | 7 days | Days a test must run before a winner is called |
@@ -491,6 +493,8 @@ When enabled, the plugin pushes events to `window.dataLayer` (creating it if you
 2. Create Custom Event triggers for `abtestcraft_conversion` and `experience_impression`
 3. Create a GA4 Event tag for each, with the same event name and those variables as parameters
 4. Create event-scoped Custom Dimensions in GA4 for `abtestcraft_name`, `abtestcraft_variant_label` and `exp_variant_string`
+
+`abtestcraft_conversion` is pushed once per page each time a goal is reached, even when ABTestCraft has already counted that visitor for it (clicking the phone number again on another page, or visiting the goal page again). In GA4, compare the users who converted, not the event count.
 
 GA4 counts visitors its own way and may not see visitors who decline cookies, so its numbers won't match ABTestCraft's exactly. Decide tests on ABTestCraft's results.
 

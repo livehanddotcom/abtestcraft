@@ -31,11 +31,27 @@ class GoalModelTest extends Unit
         $this->assertSame(['signup', 'demo'], $typed->getEventNames());
         $this->assertNull(Goal::configProblem(Goal::TYPE_PHONE, []));
 
+        $this->assertNotNull(Goal::configProblem(Goal::TYPE_DOWNLOAD, ['extensions' => '']));
+        $this->assertNotNull(Goal::configProblem(Goal::TYPE_DOWNLOAD, ['extensions' => [' ', '.']]));
+        $this->assertNull(Goal::configProblem(Goal::TYPE_DOWNLOAD, ['extensions' => ['pdf']]));
+        $this->assertNull(Goal::configProblem(Goal::TYPE_DOWNLOAD, []), 'No list: the default extensions');
+
         // Only an enabled goal needs it
         $goal = new Goal(['testId' => 1, 'goalType' => Goal::TYPE_PAGE, 'isEnabled' => true, 'config' => []]);
         $this->assertFalse($goal->validate());
         $goal->isEnabled = false;
         $this->assertTrue($goal->validate());
+    }
+
+    public function testDownloadExtensionsAreComparedLowercaseWithoutDots(): void
+    {
+        $this->assertSame(['pdf', 'docx', 'zip'], Goal::normalizeExtensions('PDF, .docx, *.zip, , pdf'));
+        $this->assertSame(['pdf'], Goal::normalizeExtensions([' .PDF ']));
+
+        // Saved before this: the script still gets them lowercase
+        $goal = new Goal(['goalType' => Goal::TYPE_DOWNLOAD, 'config' => ['extensions' => ['PDF', '.Zip']]]);
+        $this->assertSame(['pdf', 'zip'], $goal->toJsConfig()['config']['extensions']);
+        $this->assertSame(Goal::DEFAULT_EXTENSIONS, (new Goal(['goalType' => Goal::TYPE_DOWNLOAD]))->getFileExtensions());
     }
 
     public function testCoversFormWithSelectedForms(): void
