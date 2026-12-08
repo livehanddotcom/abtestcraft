@@ -755,12 +755,11 @@ class TestsController extends Controller
                     : Goal::JUDGE_REVENUE];
             } elseif ($goalType === Goal::TYPE_ADD_TO_CART) {
                 $config = [];
-            } elseif ($goalType === 'download' && isset($config['extensions'])) {
-                // Convert comma-separated string to array
-                $extensions = $config['extensions'];
-                if (is_string($extensions)) {
-                    $config['extensions'] = array_map('trim', explode(',', $extensions));
-                }
+            } elseif ($goalType === Goal::TYPE_DOWNLOAD && isset($config['extensions'])) {
+                // "PDF, .docx" is saved as ["pdf", "docx"]
+                $config['extensions'] = Goal::normalizeExtensions(
+                    is_array($config['extensions']) ? $config['extensions'] : (string) $config['extensions']
+                );
             }
 
             $goalsToSave[] = [

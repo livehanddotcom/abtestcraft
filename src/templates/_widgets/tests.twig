@@ -72,7 +72,7 @@
                 {% endif %}
 
                 <div class="abtc-w-meta">
-                    {%- if test.startedAt %}Day {{ max(1, stats.daysRunning ?? 1) }}{% endif %}
+                    {%- if test.startedAt %}Day {{ stats.daysRunning ?? 0 }}{% endif %}
                     {%- if metricName %}, judged on revenue per visitor{% endif %}
                     {%- if visitors %}, {{ visitors|number }} visitor{{ visitors != 1 ? 's' }}
                         {{- ready ? ', planned sample reached' : ', ' ~ progress ~ '% of planned sample' }}

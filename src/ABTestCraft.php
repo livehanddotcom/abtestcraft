@@ -556,6 +556,7 @@ class ABTestCraft extends BasePlugin
             'trackFormSubmissions' => $settings->trackFormSubmissions,
             'trackFileDownloads' => $settings->trackFileDownloads,
             'enableDataLayer' => $settings->enableDataLayer,
+            'countEveryConversion' => $settings->conversionCountingMode === Settings::COUNTING_UNLIMITED,
             // For analytics tools: "Original", "Variant" or "Variant B"; the test's name only when the dataLayer is
             // on (it's in the page source); and GA4's experience string, "ABTestCraft-<handle>-VariantB"
             'variantLabel' => $test->getVersionLabel($variant),

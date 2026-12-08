@@ -177,7 +177,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Track Email Clicks | On | Automatically track mailto: links |
 | Track Form Submissions | On | Automatically track form submits |
 | Track File Downloads | On | Automatically track file downloads |
-| Conversion Rate Limit | 10/min | Max conversions per IP per test per minute |
+| Conversion Rate Limit | 10/min | Max conversions per IP per test per minute (the page-visit beacon has its own limit of 120 page views per visitor per minute) |
 | Conversion Counting | Per Goal Type | How to count multiple conversions |
 | Significance Threshold | 95% | Confidence level to declare significance |
 | Minimum Test Duration | 7 days | Days a test must run before a winner is called |
@@ -491,6 +491,8 @@ When enabled, the plugin pushes events to `window.dataLayer` (creating it if you
 2. Create Custom Event triggers for `abtestcraft_conversion` and `experience_impression`
 3. Create a GA4 Event tag for each, with the same event name and those variables as parameters
 4. Create event-scoped Custom Dimensions in GA4 for `abtestcraft_name`, `abtestcraft_variant_label` and `exp_variant_string`
+
+`abtestcraft_conversion` is pushed once per page each time a goal is reached, even when ABTestCraft has already counted that visitor for it (clicking the phone number again on another page, or visiting the goal page again). In GA4, compare the users who converted, not the event count.
 
 GA4 counts visitors its own way and may not see visitors who decline cookies, so its numbers won't match ABTestCraft's exactly. Decide tests on ABTestCraft's results.
 

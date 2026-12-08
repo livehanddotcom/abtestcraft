@@ -18,6 +18,13 @@ use yii\web\Response;
 class TrackController extends Controller
 {
     /**
+     * Page views a visitor's beacon may report per minute. Every page view calls in (not only conversions), so the
+     * conversion limit would stop page-visit goals, and goals on other pages, for anyone viewing more than about ten
+     * pages a minute (skimming, or opening several links in tabs)
+     */
+    public const PAGE_VISIT_RATE_LIMIT = 120;
+
+    /**
      * Allow anonymous access to tracking endpoints
      */
     protected array|int|bool $allowAnonymous = ['convert', 'page', 'script'];
@@ -135,7 +142,7 @@ class TrackController extends Controller
         }
 
         $ip = $request->getHeaders()->get('CF-Connecting-IP') ?: $request->getUserIP();
-        if (!$this->checkRateLimit((string) $ip, $visitorId, '__page__')) {
+        if (!$this->checkRateLimit((string) $ip, $visitorId, '__page__', self::PAGE_VISIT_RATE_LIMIT)) {
             return $this->asJson(['success' => false, 'error' => 'Rate limited']);
         }
 
@@ -199,12 +206,13 @@ class TrackController extends Controller
      * @param string $ip Client IP address
      * @param string $visitorId Visitor ID from cookie
      * @param string $testHandle Test handle
+     * @param int|null $limit Requests per minute (default: the Conversion Rate Limit setting)
      * @return bool True if request is allowed, false if rate limited
      */
-    private function checkRateLimit(string $ip, string $visitorId, string $testHandle): bool
+    private function checkRateLimit(string $ip, string $visitorId, string $testHandle, ?int $limit = null): bool
     {
         $settings = ABTestCraft::getInstance()->getSettings();
-        $rateLimit = $settings->conversionRateLimit ?? 10;
+        $rateLimit = $limit ?? $settings->conversionRateLimit ?? 10;
 
         // Build cache key
         $cacheKey = "abtestcraft_rate_{$ip}_{$visitorId}_{$testHandle}";

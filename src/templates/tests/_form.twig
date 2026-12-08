@@ -973,6 +973,7 @@
                 name: 'goals[download][config][extensions]',
                 value: downloadGoal ? downloadGoal.getFileExtensions()|join(', ') : 'pdf, doc, docx, xls, xlsx, zip',
                 placeholder: 'pdf, doc, docx, zip',
+                errors: test.getErrors('goals.download'),
             }) }}
         </div>
     </div>

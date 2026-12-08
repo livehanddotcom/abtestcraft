@@ -36,6 +36,8 @@
     var variant = config.variant || '';
     var trackingEndpoint = config.trackingEndpoint || '/actions/abtestcraft/track/convert';
     var enableDataLayer = config.enableDataLayer || false;
+    // "All conversions (unlimited)" counting: repeats on the same page are sent too
+    var countEveryConversion = config.countEveryConversion || false;
     // For analytics tools: the version's name ("Variant B"), the test's name
     // (only sent when the dataLayer is on) and GA4's experience string
     var variantLabel = config.variantLabel || variant;
@@ -88,10 +90,12 @@
      * accepts the submission, so the browser only pushes the dataLayer event.
      */
     function sendConversion(goalType, goalId, countOnServer) {
-        // Prevent duplicate conversions for the same goal type
+        // Once per goal type per page, or with every conversion counted, at most every 250 ms (one click can reach
+        // more than one listener)
         var key = goalType + '-' + (goalId || 'default');
-        if (firedGoals[key]) return;
-        firedGoals[key] = true;
+        var now = new Date().getTime();
+        if (firedGoals[key] && (!countEveryConversion || now - firedGoals[key] < 250)) return;
+        firedGoals[key] = now;
 
         if (countOnServer !== false) {
             postConversion(goalType, goalId);
@@ -357,7 +361,7 @@
         if (!phoneGoal || !phoneGoal.enabled) return false;
         if (!trackPhoneClicks) return false;
 
-        if (href.indexOf('tel:') === 0) {
+        if (href.toLowerCase().indexOf('tel:') === 0) {
             sendConversion('phone', phoneGoal.id);
             return true;
         }
@@ -372,7 +376,7 @@
         if (!emailGoal || !emailGoal.enabled) return false;
         if (!trackEmailClicks) return false;
 
-        if (href.indexOf('mailto:') === 0) {
+        if (href.toLowerCase().indexOf('mailto:') === 0) {
             sendConversion('email', emailGoal.id);
             return true;
         }
@@ -426,15 +430,17 @@
     function handleClick(event) {
         var target = event.target;
 
-        // Walk up the DOM to find the link
-        while (target && target.tagName !== 'A') {
+        // Walk up the DOM to find the link (an SVG link's tag name is lowercase)
+        while (target && String(target.tagName).toUpperCase() !== 'A') {
             target = target.parentElement;
         }
 
-        if (!target || target.tagName !== 'A') return;
+        if (!target) return;
 
-        var href = target.getAttribute('href');
+        // Browsers ignore spaces around a link's address, and its scheme's case ("Mailto:" pasted from Word)
+        var href = target.getAttribute('href') || target.getAttribute('xlink:href');
         if (!href) return;
+        href = href.replace(/^\s+|\s+$/g, '');
 
         // Check each goal type
         handlePhoneClick(href);

@@ -425,6 +425,7 @@ class GoalsServiceIntegrationTest extends Unit
             ['goalType' => Goal::TYPE_PAGE, 'isEnabled' => true, 'config' => ['pageUrl' => '  ', 'matchType' => 'contains']],
             ['goalType' => Goal::TYPE_CUSTOM, 'isEnabled' => true, 'config' => ['eventName' => ' , ']],
             ['goalType' => Goal::TYPE_PAGE, 'isEnabled' => true],
+            ['goalType' => Goal::TYPE_DOWNLOAD, 'isEnabled' => true, 'config' => ['extensions' => [' ', '.']]],
         ] as $goalData) {
             $this->assertFalse($this->service->saveGoalsForTest($test, [$goalData]), $goalData['goalType']);
             $goals = $this->service->getGoalsByTestId($testRecord->id);

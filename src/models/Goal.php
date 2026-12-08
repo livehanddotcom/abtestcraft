@@ -53,6 +53,9 @@ class Goal extends Model
     public const MODE_SMART = 'smart';
     public const MODE_ADVANCED = 'advanced';
 
+    /** File Downloads goal: the extensions counted unless the goal lists its own */
+    public const DEFAULT_EXTENSIONS = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'zip'];
+
     // Page match types
     public const MATCH_EXACT = 'exact';
     public const MATCH_STARTS_WITH = 'startsWith';
@@ -96,6 +99,9 @@ class Goal extends Model
         return match ($goalType) {
             self::TYPE_PAGE => trim((string) ($config['pageUrl'] ?? '')) === ''
                 ? 'Enter the URL path the Page Visits goal counts, or switch the goal off.'
+                : null,
+            self::TYPE_DOWNLOAD => self::normalizeExtensions($config['extensions'] ?? self::DEFAULT_EXTENSIONS) === []
+                ? 'Enter at least one file extension for the File Downloads goal, or switch the goal off.'
                 : null,
             self::TYPE_CUSTOM => (new self(['goalType' => self::TYPE_CUSTOM, 'config' => $config]))
                 ->getEventNames() === []
@@ -262,11 +268,26 @@ class Goal extends Model
      */
     public function getFileExtensions(): array
     {
-        $extensions = $this->config['extensions'] ?? ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'zip'];
-        if (is_string($extensions)) {
-            $extensions = array_map('trim', explode(',', $extensions));
+        if (!isset($this->config['extensions'])) {
+            return self::DEFAULT_EXTENSIONS;
         }
-        return $extensions;
+
+        return self::normalizeExtensions($this->config['extensions']);
+    }
+
+    /**
+     * File extensions as the tracking script compares them: lowercase, without dots ("PDF", ".pdf" and "*.pdf"
+     * are all "pdf"), no blanks or repeats
+     *
+     * @param string[]|string $extensions A list, or comma-separated
+     * @return string[]
+     */
+    public static function normalizeExtensions(array|string $extensions): array
+    {
+        $list = is_array($extensions) ? $extensions : explode(',', $extensions);
+        $clean = array_map(fn($ext) => ltrim(strtolower(trim((string) $ext)), '*.'), $list);
+
+        return array_values(array_unique(array_filter($clean, fn(string $ext) => $ext !== '')));
     }
 
     /**
@@ -412,6 +433,11 @@ class Goal extends Model
         // For custom events, add eventNames array for JavaScript to use
         if ($this->goalType === self::TYPE_CUSTOM) {
             $config['eventNames'] = $this->getEventNames();
+        }
+
+        // Downloads: the extensions as the script compares them (lowercase, no dots)
+        if ($this->goalType === self::TYPE_DOWNLOAD) {
+            $config['extensions'] = $this->getFileExtensions();
         }
 
         // For form goals in smart mode, build parsedForms array for JavaScript
