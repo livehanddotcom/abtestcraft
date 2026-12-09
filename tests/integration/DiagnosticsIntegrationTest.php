@@ -136,6 +136,44 @@ class DiagnosticsIntegrationTest extends Unit
         }
     }
 
+    public function testSecretsInALogLineAreHidden(): void
+    {
+        // Environment variables named like secrets (the test app has no security key)
+        $securityKey = StringHelper::randomString(32);
+        $token = StringHelper::randomString(24);
+        putenv("ABTC_TEST_SIGNING_KEY={$securityKey}");
+        putenv("ABTC_TEST_API_TOKEN={$token}");
+        $forget = fn() => (new \ReflectionProperty(\livehand\abtestcraft\services\DiagnosticsService::class, 'secrets'))->setValue(null, null);
+        $forget();
+
+        try {
+            ABTestCraft::getInstance()->state->set(RecentProblemsTarget::STATE_KEY, '[]');
+            $this->log([
+                ["Mailer failed with key {$securityKey} and token {$token}", Logger::LEVEL_ERROR, 'abtestcraft'],
+                ['Craft CMS said the craft was fine', Logger::LEVEL_WARNING, 'abtestcraft'],
+            ]);
+
+            // Hidden when the line is kept...
+            $messages = implode("\n", array_column(RecentProblemsTarget::read(), 'message'));
+            $this->assertStringNotContainsString($securityKey, $messages);
+            $this->assertStringNotContainsString($token, $messages);
+            $this->assertStringContainsString('Mailer failed with key [hidden] and token [hidden]', $messages);
+            $this->assertStringContainsString('Craft CMS said the craft was fine', $messages, 'Short values like "craft" aren\'t hidden');
+
+            // ...and again in diagnostics, for a line kept before this release
+            ABTestCraft::getInstance()->state->set(RecentProblemsTarget::STATE_KEY, json_encode([[
+                'time' => gmdate('Y-m-d H:i:s') . ' UTC', 'level' => 'error', 'category' => 'abtestcraft', 'message' => "Old line with {$token}",
+            ]]));
+            $text = ABTestCraft::getInstance()->diagnostics->build(null, false);
+            $this->assertStringNotContainsString($token, $text);
+            $this->assertStringContainsString('Old line with [hidden]', $text);
+        } finally {
+            putenv('ABTC_TEST_SIGNING_KEY');
+            putenv('ABTC_TEST_API_TOKEN');
+            $forget();
+        }
+    }
+
     public function testThePluginKeepsItsRecentProblems(): void
     {
         ABTestCraft::getInstance()->state->set(RecentProblemsTarget::STATE_KEY, '[]');

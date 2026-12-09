@@ -354,7 +354,13 @@ class TestsController extends Controller
         }
         // Only pages this user may edit can be tested, and only entries they can see used as variants
         $entryProblems = $this->entryAccessProblems($test);
-        $refused = $primaryGoalDisabled || $draftProblem !== null || $goalProblems !== [] || $entryProblems !== [];
+        // Saved by someone else since this form was opened: saving would undo their changes (the form sends
+        // every setting as it was then). Refused until the page is reloaded.
+        $openedAt = $request->getBodyParam('savedAt');
+        $savedSince = $testId && is_numeric($openedAt) && $test->dateUpdated !== null
+            && $test->dateUpdated->getTimestamp() > (int) $openedAt;
+        $refused = $primaryGoalDisabled || $draftProblem !== null || $goalProblems !== [] || $entryProblems !== []
+            || $savedSince;
 
         if ($refused || !ABTestCraft::getInstance()->tests->saveTest($test)) {
             if ($refused) {
@@ -371,6 +377,12 @@ class TestsController extends Controller
             }
             foreach ($entryProblems as $field => $problem) {
                 $test->addError($field, $problem);
+            }
+            if ($savedSince) {
+                $test->addError('savedAt', 'Someone else saved this test after you opened it, so saving would undo '
+                    . 'their changes. Reload the page to see them, then make your changes again.');
+                // The form keeps the time it was opened, so saving again is refused too
+                $test->dateUpdated = (new \DateTime())->setTimestamp((int) $openedAt);
             }
             // The form shows the goals as they were posted, not as they're stored
             $test->setPostedGoals(array_map(fn(array $goalData) => new Goal([
@@ -495,7 +507,8 @@ class TestsController extends Controller
         $test->learnings = Craft::$app->getRequest()->getBodyParam('learnings');
 
         if (!ABTestCraft::getInstance()->tests->saveTest($test)) {
-            Craft::$app->getSession()->setError('Could not save learnings.');
+            $reason = $test->getFirstError('learnings') ?? '';
+            Craft::$app->getSession()->setError(trim('Could not save learnings. ' . $reason));
             return null;
         }
 
@@ -578,6 +591,9 @@ class TestsController extends Controller
         if (!is_string($text) || trim($text) === '') {
             return $this->asFailure(Craft::t('abtestcraft', 'Write a note first.'));
         }
+        if (mb_strlen($text) > Test::MAX_TEXT_LENGTH) {
+            return $this->asFailure(self::noteTooLong());
+        }
 
         $activityId = $request->getBodyParam('activityId');
         if ($activityId !== null && $activityId !== '') {
@@ -602,11 +618,21 @@ class TestsController extends Controller
         $test = $this->getPostedTest();
         $activity = $this->getPostedActivity($test);
         $text = Craft::$app->getRequest()->getBodyParam('note');
+        if (is_string($text) && mb_strlen($text) > Test::MAX_TEXT_LENGTH) {
+            return $this->asFailure(self::noteTooLong());
+        }
         ABTestCraft::getInstance()->activity->saveNote($activity, is_string($text) ? $text : null);
 
         return $this->asSuccess(is_string($text) && trim($text) !== ''
             ? Craft::t('abtestcraft', 'Note saved.')
             : Craft::t('abtestcraft', 'Note removed.'));
+    }
+
+    private static function noteTooLong(): string
+    {
+        return Craft::t('abtestcraft', 'A note can be at most {max} characters.', [
+            'max' => number_format(Test::MAX_TEXT_LENGTH),
+        ]);
     }
 
     /**
@@ -1025,7 +1051,7 @@ class TestsController extends Controller
         }
 
         if (!ABTestCraft::getInstance()->tests->completeTest($test, $winner, $serveWinner, $serveToGroup)) {
-            Craft::$app->getSession()->setError('Could not complete test.');
+            Craft::$app->getSession()->setError($test->getFirstError('status') ?? 'Could not complete test.');
             return $this->redirectToPostedUrl($test);
         }
 

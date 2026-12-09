@@ -20,6 +20,8 @@
 
     {% if test.id %}
         <input type="hidden" name="testId" value="{{ test.id }}">
+        {# When the test was last saved, so a save can't undo someone else's since #}
+        <input type="hidden" name="savedAt" value="{{ test.dateUpdated ? test.dateUpdated.getTimestamp() }}">
     {% endif %}
 
     {{ forms.textField({
@@ -54,6 +56,7 @@
         name: 'hypothesis',
         value: test.hypothesis,
         rows: 3,
+        maxlength: constant('livehand\\abtestcraft\\models\\Test::MAX_TEXT_LENGTH'),
         errors: test.getErrors('hypothesis'),
     }) }}
 
@@ -64,6 +67,7 @@
         name: 'variantDescription',
         value: test.variantDescription,
         rows: 4,
+        maxlength: constant('livehand\\abtestcraft\\models\\Test::MAX_TEXT_LENGTH'),
         errors: test.getErrors('variantDescription'),
     }) }}
 

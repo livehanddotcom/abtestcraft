@@ -11,6 +11,7 @@ use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\VisitorGroups;
+use livehand\abtestcraft\helpers\SiteTime;
 
 /**
  * Test model
@@ -88,6 +89,12 @@ class Test extends Model
     /** Most variants a test can have (1.8.0) */
     public const MAX_VARIANTS = 3;
 
+    /**
+     * The most characters in the hypothesis, variant changes and learnings (and
+     * a History note): fits MySQL's text column (64 KB) whatever the characters
+     */
+    public const MAX_TEXT_LENGTH = 16000;
+
     /** @var Variant[]|null Loaded on demand (see getVariants()) */
     private ?array $variants = null;
 
@@ -162,6 +169,7 @@ class Test extends Model
             // under variantDraftIds and the split's under trafficShares
             [['variantDraftIds'], 'validateVariantDraft', 'skipOnEmpty' => false],
             [['name', 'handle'], 'string', 'max' => 255],
+            [['hypothesis', 'variantDescription', 'learnings'], 'string', 'max' => self::MAX_TEXT_LENGTH],
             [
                 ['status'],
                 'in',
@@ -765,8 +773,8 @@ class Test extends Model
         }
 
         $end = $this->pausedAt ?? $this->endedAt ?? $now ?? new DateTime();
-        // The site's time zone (what Craft::$app->getTimeZone() returns), without needing the app
-        $timeZone = new \DateTimeZone(date_default_timezone_get());
+        // The site's clock, whoever is looking (PHP's own time zone without the app, in unit tests)
+        $timeZone = SiteTime::zone();
         $clockChange = $timeZone->getOffset($end) - $timeZone->getOffset($this->startedAt);
 
         return intdiv(max(0, $seconds + $clockChange), 86400);

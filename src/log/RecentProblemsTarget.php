@@ -61,9 +61,9 @@ class RecentProblemsTarget extends Target
                     'category' => (string) $category,
                     // Masked before shortening, so a cut can't leave part of an address
                     'message' => mb_substr(
-                        DiagnosticsService::maskVisitorIds(
+                        DiagnosticsService::maskSecrets(DiagnosticsService::maskVisitorIds(
                             DiagnosticsService::maskEmailAddresses(DiagnosticsService::maskIpAddresses(trim($text)))
-                        ),
+                        )),
                         0,
                         self::MAX_LENGTH
                     ),

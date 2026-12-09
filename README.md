@@ -471,6 +471,8 @@ The plugin registers four permissions:
 
 Users who aren't admins also need Craft's own **Access ABTestCraft** permission (under "Access the control panel"), or every plugin page shows "403 Forbidden". Someone who can only view results sees the Results buttons but not Edit, New Test, Pause or End test. Only admins see the plugin's Settings, as Craft allows only admins to change plugin settings.
 
+These permissions cover tests on every site: on a multi-site install there's no per-site version of them. Craft's own entry permissions decide which pages someone can test. Saving or starting a test, or serving its winner, needs permission to edit the tested page on the test's site, and to view any entry used as a variant. Pausing, ending, deleting and viewing results don't check entries, so someone who can manage tests can pause or end any site's tests.
+
 ## GA4/GTM Integration
 
 When enabled, the plugin pushes events to `window.dataLayer` (creating it if your tag manager hasn't yet):

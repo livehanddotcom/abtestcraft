@@ -331,18 +331,24 @@ class TestsService extends Component
 
         // The test and its variants are saved together, or not at all
         $transaction = Craft::$app->getDb()->beginTransaction();
+        $savingVariants = false;
         try {
             $saved = $record->save();
             if ($saved) {
                 $test->id = (int) $record->id;
+                $savingVariants = true;
                 ABTestCraft::getInstance()->variants->saveForTest($test);
             }
         } catch (\Throwable $e) {
             Craft::error("Couldn't save test '{$test->handle}': " . $e->getMessage(), __METHOD__);
-            $test->addError(
-                'variantEntries_' . Variant::KEY_FIRST,
-                'Couldn’t save the test’s variants. Check that each variant’s entry still exists.'
-            );
+            if ($savingVariants) {
+                $test->addError(
+                    'variantEntries_' . Variant::KEY_FIRST,
+                    'Couldn’t save the test’s variants. Check that each variant’s entry still exists.'
+                );
+            } else {
+                $test->addError('name', 'Couldn’t save the test. The error is in Craft’s logs.');
+            }
             $saved = false;
         }
 
@@ -795,6 +801,9 @@ class TestsService extends Component
     /**
      * Complete a test with a winner. A winning variant can be shown to
      * everyone, or (for a targeted test) only to the visitors it was tested on.
+     * A test that has already ended is left as it is (someone clicked End test
+     * as its scheduled end came, or on a page opened before it ended): false,
+     * with the reason on the test's status.
      */
     public function completeTest(
         Test $test,
@@ -802,6 +811,41 @@ class TestsService extends Component
         bool $serveWinner = false,
         bool $toGroup = false,
     ): bool {
+        if ($test->id === null) {
+            return $this->endTest($test, $winner, $serveWinner, $toGroup);
+        }
+
+        // One ending at a time, then check it hasn't ended meanwhile
+        $mutex = Craft::$app->getMutex();
+        $lock = "abtestcraft-complete-{$test->id}";
+        if (!$mutex->acquire($lock, 10)) {
+            $test->addError('status', Craft::t(
+                'abtestcraft',
+                'The test is being ended already. Reload the page to see how it ended.'
+            ));
+            return false;
+        }
+        try {
+            $stored = TestRecord::find()->select(['status'])->where(['id' => $test->id])->scalar();
+            if ($stored === Test::STATUS_COMPLETED) {
+                $test->addError('status', Craft::t(
+                    'abtestcraft',
+                    'This test has already ended. Reload the page to see how it ended.'
+                ));
+                return false;
+            }
+
+            return $this->endTest($test, $winner, $serveWinner, $toGroup);
+        } finally {
+            $mutex->release($lock);
+        }
+    }
+
+    /**
+     * Ending itself (see completeTest)
+     */
+    private function endTest(Test $test, ?string $winner, bool $serveWinner, bool $toGroup): bool
+    {
         $test->status = Test::STATUS_COMPLETED;
         $test->endedAt = new DateTime();
         // Ended while paused: the pause counts as paused up to the end

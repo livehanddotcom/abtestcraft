@@ -246,6 +246,32 @@ class FrontEndIntegrationTest extends Unit
     /**
      * With every conversion counted, the page script is told to send repeats on the same page too
      */
+    /**
+     * The conversion limit can't be dodged with a made-up CF-Connecting-IP
+     * header (a new one each time, or one too long to store), and still
+     * applies to a test with a very long handle
+     */
+    public function testTheConversionLimitHoldsWhateverTheRequestSays(): void
+    {
+        foreach ([
+            [null, fn(int $i) => ["CF-Connecting-IP: 203.0.113.{$i}"]],
+            [null, fn() => ['CF-Connecting-IP: ' . str_repeat('1', 250)]],
+            ['long' . str_repeat('h', 246), fn() => []],
+        ] as [$handle, $headers]) {
+            // One running test on the page at a time
+            $test = $this->createTest(array_filter(['trafficSplit' => 100, 'handle' => $handle]));
+            $cookies = $this->get('/pages/original-page')['cookies'];
+            $conversion = ['testHandle' => $test->handle, 'conversionType' => 'phone'];
+            for ($i = 0; $i < 10; $i++) {
+                $result = $this->post('/actions/abtestcraft/track/convert', $conversion, $cookies, $headers($i));
+                $this->assertTrue($result['json']['success'] ?? null, (string) json_encode($result['json']));
+            }
+            $limited = $this->post('/actions/abtestcraft/track/convert', $conversion, $cookies, $headers(10));
+            $this->assertSame('Rate limited', $limited['json']['error'] ?? null, strlen($test->handle) . '-character handle');
+            Db::update('{{%abtestcraft_tests}}', ['status' => Test::STATUS_COMPLETED], ['id' => $test->id]);
+        }
+    }
+
     public function testTheScriptSendsRepeatsOnlyWhenEveryConversionCounts(): void
     {
         $this->createTest(['trafficSplit' => 100]);
@@ -771,7 +797,7 @@ class FrontEndIntegrationTest extends Unit
         $record = new TestRecord();
         $record->siteId = (int) $this->pages['original-page']->siteId;
         $record->name = 'Front-end test';
-        $record->handle = 'frontEnd' . StringHelper::randomString(8);
+        $record->handle = $attributes['handle'] ?? 'frontEnd' . StringHelper::randomString(8);
         $record->status = $attributes['status'] ?? Test::STATUS_RUNNING;
         $record->controlEntryId = $this->pages['original-page']->id;
         $record->variantType = isset($attributes['variantDraftId']) ? Test::VARIANT_TYPE_DRAFT : Test::VARIANT_TYPE_ENTRY;
@@ -898,9 +924,9 @@ class FrontEndIntegrationTest extends Unit
      * @param array<string, string> $cookies
      * @return array{status: int, headers: array<string, string>, cookies: array<string, string>, newCookies: array<string, string>, body: string, json: mixed}
      */
-    private function post(string $path, array $data, array $cookies = []): array
+    private function post(string $path, array $data, array $cookies = [], array $headers = []): array
     {
-        return $this->request('POST', $path, $data, $cookies, self::BROWSER);
+        return $this->request('POST', $path, $data, $cookies, self::BROWSER, $headers);
     }
 
     /**
@@ -908,7 +934,7 @@ class FrontEndIntegrationTest extends Unit
      * @param array<string, string> $cookies
      * @return array{status: int, headers: array<string, string>, cookies: array<string, string>, newCookies: array<string, string>, body: string, json: mixed}
      */
-    private function request(string $method, string $path, array $data, array $cookies, string $userAgent): array
+    private function request(string $method, string $path, array $data, array $cookies, string $userAgent, array $extraHeaders = []): array
     {
         $headers = [];
         $setCookies = [];
@@ -917,7 +943,7 @@ class FrontEndIntegrationTest extends Unit
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT => 30,
             CURLOPT_USERAGENT => $userAgent,
-            CURLOPT_HTTPHEADER => ['Accept: text/html,application/json'],
+            CURLOPT_HTTPHEADER => ['Accept: text/html,application/json', ...$extraHeaders],
             CURLOPT_HEADERFUNCTION => function($curl, string $line) use (&$headers, &$setCookies): int {
                 $parts = explode(':', $line, 2);
                 if (count($parts) === 2) {

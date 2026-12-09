@@ -15,7 +15,7 @@
         {{ hiddenInput('testId', test.id) }}
         {% if item %}{{ hiddenInput('activityId', item.id) }}{% endif %}
         <label class="visually-hidden" for="abtc-note-{{ item.id ?? 'new' }}">{{ label }}</label>
-        <textarea id="abtc-note-{{ item.id ?? 'new' }}" name="note" rows="3" class="text fullwidth" required>{{ value }}</textarea>
+        <textarea id="abtc-note-{{ item.id ?? 'new' }}" name="note" rows="3" class="text fullwidth" maxlength="{{ constant('livehand\\abtestcraft\\models\\Test::MAX_TEXT_LENGTH') }}" required>{{ value }}</textarea>
         <div class="abtc-tl-form-actions">
             <button type="submit" class="btn submit small">Save note</button>
         </div>
@@ -155,6 +155,7 @@
                         id: 'abtc-history-note',
                         name: 'note',
                         rows: 3,
+                        maxlength: constant('livehand\\abtestcraft\\models\\Test::MAX_TEXT_LENGTH'),
                         required: true,
                         placeholder: 'e.g. Ran a newsletter promoting the exhibition today'|t('abtestcraft'),
                     }) }}
