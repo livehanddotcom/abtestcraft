@@ -598,7 +598,8 @@ class ControlPanelPagesIntegrationTest extends Unit
         $row = function (string $html, Test $test): string {
             foreach (explode('<tr>', $html) as $row) {
                 if (str_contains($row, '>' . htmlspecialchars($test->name, ENT_QUOTES) . '</a>')) {
-                    return $row;
+                    // As read in a browser (the note's apostrophes are escaped)
+                    return html_entity_decode($row, ENT_QUOTES | ENT_HTML5);
                 }
             }
             $this->fail("No row for {$test->name}");
@@ -638,6 +639,23 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringContainsString('so purchases aren', $this->results($carts));
             $this->assertStringNotContainsString('so purchases aren', $this->results($switchedOff));
 
+            // Installed but switched off: says so, rather than "isn't installed"
+            $plugin->set('commerce', new class extends CommerceService {
+                public function isCommerceInstalled(): bool
+                {
+                    return false;
+                }
+
+                protected function isSwitchedOff(): bool
+                {
+                    return true;
+                }
+            });
+            $off = 'Craft Commerce is switched off, so purchases and carts aren\'t being counted.';
+            $this->assertStringContainsString($off, $row($this->page('tests/index', ['status' => 'all']), $purchases));
+            $this->assertStringContainsString($off, $summaryLine((string) $plugin->notifications->buildWeeklySummary(), $purchases));
+            $this->assertStringContainsString('Craft Commerce is switched off, so purchases aren', $this->results($carts));
+
             // With Commerce: no notes
             $plugin->set('commerce', new class extends CommerceService {
                 public function isCommerceInstalled(): bool
@@ -646,7 +664,8 @@ class ControlPanelPagesIntegrationTest extends Unit
                 }
             });
             $html = $this->page('tests/index', ['status' => 'all']);
-            $this->assertStringNotContainsString($note, $html);
+            $this->assertStringNotContainsString($note, html_entity_decode($html, ENT_QUOTES | ENT_HTML5));
+            $this->assertStringNotContainsString('class="abtc-sub abtc-no-commerce"', $html);
             $this->assertStringNotContainsString($note, (string) $plugin->notifications->buildWeeklySummary());
         } finally {
             $plugin->set('commerce', $real);

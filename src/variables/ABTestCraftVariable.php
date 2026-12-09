@@ -144,6 +144,14 @@ class ABTestCraftVariable
     }
 
     /**
+     * "Craft Commerce is switched off" or "Craft Commerce isn't installed"
+     */
+    public function commerceMissingReason(): string
+    {
+        return ABTestCraft::getInstance()->commerce->missingReason();
+    }
+
+    /**
      * For the form's estimate: what the site's store's buyers spent over the
      * last 90 days (see CommerceService::getBuyerSpend)
      *

@@ -53,7 +53,8 @@ return GeneralConfig::create()
     ->omitScriptNameInUrls(true)
     ->aliases(['@webroot' => dirname(__DIR__) . '/web']);
 PHP
-# The template for the seeded pages (the front-end tests read the title)
+# The template for the seeded pages (the front-end tests read the title, and its copy in a
+# {% cache %} block)
 cat > templates/_page.twig <<'TWIG'
 <!DOCTYPE html>
 <html lang="en">
@@ -66,6 +67,7 @@ cat > templates/_page.twig <<'TWIG'
     {{ beginBody() }}
     <h1 id="page-title">{{ entry.title }}</h1>
     {% if entry.parent %}<p id="page-parent">{{ entry.parent.title }}</p>{% endif %}
+    {% cache %}<p id="page-cached">{{ entry.title }}</p>{% endcache %}
     <p><a href="tel:+15555550100">Call us</a></p>
     {{ endBody() }}
 </body>

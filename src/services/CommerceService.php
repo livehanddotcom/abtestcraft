@@ -77,6 +77,25 @@ class CommerceService extends Component
     }
 
     /**
+     * Why Commerce's goals aren't being counted, to start a sentence: it's
+     * installed but switched off, or it isn't installed (or its files are gone)
+     */
+    public function missingReason(): string
+    {
+        return $this->isSwitchedOff() ? 'Craft Commerce is switched off' : "Craft Commerce isn't installed";
+    }
+
+    /**
+     * Installed, with its files, but switched off in Settings → Plugins
+     */
+    protected function isSwitchedOff(): bool
+    {
+        return class_exists(self::ORDER)
+            && Craft::$app->getPlugins()->isPluginInstalled('commerce')
+            && !Craft::$app->getPlugins()->isPluginEnabled('commerce');
+    }
+
+    /**
      * Of these tests, the ones with a Purchases or Added to cart goal switched
      * on while Commerce isn't installed, so those goals aren't being counted.
      * One query, and none at all with Commerce installed (Tests list, weekly summary).
@@ -732,7 +751,8 @@ class CommerceService extends Component
     {
         if (!$this->isCommerceInstalled()) {
             $orders = (int) (new Query())->from(self::ORDERS_TABLE)->count();
-            return ['- not installed' . ($orders ? " ({$orders} orders kept in test results)" : '')];
+            $state = $this->isSwitchedOff() ? 'installed, switched off' : 'not installed';
+            return ["- {$state}" . ($orders ? " ({$orders} orders kept in test results)" : '')];
         }
 
         $commerce = Commerce::getInstance();

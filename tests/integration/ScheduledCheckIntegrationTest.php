@@ -69,6 +69,58 @@ class ScheduledCheckIntegrationTest extends Unit
     }
 
     /**
+     * During a web request the check runs when the action finishes: before
+     * Craft's after-request callbacks, where Craft Cloud sends the cache
+     * purges for pages a scheduled start invalidated. Once per request.
+     */
+    public function testTheCheckRunsBeforeAfterRequestCallbacks(): void
+    {
+        $plugin = \livehand\abtestcraft\ABTestCraft::getInstance();
+        $rulesBefore = $plugin->rules;
+        $ran = new \ReflectionProperty($plugin, 'requestChecksRan');
+        $order = new \ArrayObject();
+        $plugin->set('rules', new class ($order) extends TestRulesService {
+            public function __construct(private \ArrayObject $order)
+            {
+                parent::__construct();
+            }
+
+            public function maybeTick(): void
+            {
+                $this->order[] = 'check';
+            }
+        });
+        $app = Craft::$app;
+        $stateBefore = $app->state;
+        try {
+            $ran->setValue($plugin, false);
+            $plugin->registerRequestChecks();
+            $app->state = \yii\base\Application::STATE_HANDLING_REQUEST;
+            $app->onAfterRequest(function () use ($order) {
+                $order[] = 'after-request callback';
+            });
+
+            $app->trigger(\yii\base\Application::EVENT_AFTER_ACTION);
+            $app->state = \yii\base\Application::STATE_AFTER_REQUEST;
+            $app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+
+            $this->assertSame(['check', 'after-request callback'], $order->getArrayCopy());
+
+            // A request that ends without its action finishing still gets the check
+            $ran->setValue($plugin, false);
+            $order->exchangeArray([]);
+            $app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            $this->assertSame(['check'], $order->getArrayCopy());
+        } finally {
+            $app->off(\yii\base\Application::EVENT_AFTER_ACTION, [$plugin, 'runRequestChecks']);
+            $app->off(\yii\base\Application::EVENT_AFTER_REQUEST, [$plugin, 'runRequestChecks']);
+            $app->state = $stateBefore;
+            $ran->setValue($plugin, false);
+            $plugin->set('rules', $rulesBefore);
+        }
+    }
+
+    /**
      * Two requests at once don't both run it
      */
     public function testOneCheckAtATime(): void

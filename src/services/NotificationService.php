@@ -511,7 +511,8 @@ class NotificationService extends Component
     private function summariseTest(Test $test, array $stats, bool $commerceMissing = false): string
     {
         $commerceNote = $commerceMissing
-            ? "\n  Craft Commerce isn't installed, so purchases and carts aren't being counted."
+            ? "\n  " . ABTestCraft::getInstance()->commerce->missingReason()
+                . ", so purchases and carts aren't being counted."
             : '';
         if ($test->status === Test::STATUS_DRAFT) {
             $start = $test->scheduledStartAt

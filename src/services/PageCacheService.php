@@ -126,6 +126,11 @@ class PageCacheService extends Component
         // makes the browser revalidate so a stopped test takes effect promptly
         Craft::$app->getResponse()->getHeaders()->set('Cache-Control', 'private, no-cache');
 
+        // Craft's `{% cache %}` blocks are stored by URL, and every version of
+        // a tested page has the same URL: one visitor's version would be
+        // shown to everyone. Render them fresh on this page.
+        Craft::$app->getConfig()->getGeneral()->enableTemplateCaching = false;
+
         // Templates (`{% header %}`) or other plugins can still replace that
         // header later in the request, e.g. with `public, max-age=3600`, which
         // would let a CDN serve one visitor's variant to everyone. So enforce

@@ -162,6 +162,8 @@ class m261126_000001_per_visitor_stats extends Migration
             }
         }
 
+        $this->addConversionsWithoutSlots($testId, $counts);
+
         // Replace (not add to) the counts, so running this again is harmless
         $this->update(self::STATS, ['visitors' => 0, 'convertedVisitors' => 0], ['testId' => $testId], [], false);
 
@@ -170,6 +172,57 @@ class m261126_000001_per_visitor_stats extends Migration
                 foreach ($goals as $goalKey => $values) {
                     $goalType = $goalKey === self::ANY ? null : (string) $goalKey;
                     $this->writeCounts($testId, $date, $variant, $goalType, $values, $now);
+                }
+            }
+        }
+    }
+
+    /**
+     * Conversions recorded by 1.0.0, which kept one conversion type per
+     * visitor (the last) and no goal slots: a visitor who tapped the phone
+     * link, then the email link, shows only the email conversion. Its daily
+     * per-goal conversion counts still have the phone one. In the per goal
+     * type and first conversion modes those counts are one per visitor and
+     * goal, so a goal's day count is raised to them where the visitor records
+     * fall short. Not in unlimited mode, which counted every repeat; nor where
+     * a goal would then count more visitors than converted at all.
+     *
+     * @param array<string, array<string, array<string, array<string, int>>>> $counts
+     */
+    private function addConversionsWithoutSlots(int $testId, array &$counts): void
+    {
+        $mode = Craft::$app->getProjectConfig()->get('plugins.abtestcraft.settings.conversionCountingMode');
+        if ($mode === 'unlimited') {
+            return;
+        }
+
+        $rows = (new Query())
+            ->select(['date', 'variant', 'goalType', 'conversions'])
+            ->from(self::STATS)
+            ->where(['testId' => $testId])
+            ->andWhere(['not', ['goalType' => null]])
+            ->andWhere(['>', 'conversions', 0])
+            ->all($this->db);
+
+        // [variant][goalType][date] => the higher of the two counts
+        $raised = [];
+        foreach ($rows as $row) {
+            $date = substr((string) $row['date'], 0, 10);
+            $fromVisitors = $counts[$date][$row['variant']][$row['goalType']]['convertedVisitors'] ?? 0;
+            $raised[$row['variant']][$row['goalType']][$date] = max($fromVisitors, (int) $row['conversions']);
+        }
+
+        foreach ($raised as $variant => $goals) {
+            $converted = 0;
+            foreach ($counts as $variants) {
+                $converted += $variants[$variant][self::ANY]['convertedVisitors'] ?? 0;
+            }
+            foreach ($goals as $goalType => $days) {
+                if (array_sum($days) > $converted) {
+                    continue;
+                }
+                foreach ($days as $date => $count) {
+                    $counts[$date][$variant][$goalType]['convertedVisitors'] = $count;
                 }
             }
         }

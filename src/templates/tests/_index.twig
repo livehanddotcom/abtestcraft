@@ -218,7 +218,7 @@
                                 <div class="abtc-sub"><code>{{ test.handle }}</code>{% if test.targetingLabel %} <span class="abtc-target" title="{{ test.targetingDescription }}">{{ test.targetingLabel }}</span>{% endif %}</div>
                                 {% if item.commerceMissing %}
                                     {# Commerce removed (1.9.1): the results page and the test form say the same #}
-                                    <div class="abtc-sub abtc-no-commerce"><span class="status orange" aria-hidden="true"></span><span>Craft Commerce isn't installed, so purchases and carts aren't being counted.</span></div>
+                                    <div class="abtc-sub abtc-no-commerce"><span class="status orange" aria-hidden="true"></span><span>{{ craft.abtestcraft.commerceMissingReason() }}, so purchases and carts aren't being counted.</span></div>
                                 {% endif %}
                             </td>
                             <td>

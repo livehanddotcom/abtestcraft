@@ -861,7 +861,7 @@
         {% if not craft.abtestcraft.isCommerceInstalled() %}
             <div class="abtc-note" role="status">
                 <span class="status orange" aria-hidden="true"></span>
-                <div>Craft Commerce isn't installed, so purchases aren't being counted. The results recorded so far are kept.</div>
+                <div>{{ craft.abtestcraft.commerceMissingReason() }}, so purchases aren't being counted. The results recorded so far are kept.</div>
             </div>
         {% elseif rev and test.isRunning and stats.daysRunning >= 1 and versions|filter(v => rev.versions[v].orders > 0)|length == 0 %}
             {% set storeOrders = craft.abtestcraft.countStoreOrdersSince(test.siteId, test.startedAt) %}
