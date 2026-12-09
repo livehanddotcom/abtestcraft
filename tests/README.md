@@ -29,6 +29,24 @@ it on a site with real tests.
   - MySQL, PHP 8.2, Craft 5.0.0 (the oldest supported)
   - Upgrade from 1.0.0 on Postgres, and on MySQL
   - Upgrade from 1.1.0 (Postgres) and from 1.2.0 (MySQL)
+- **Browser check** (in the Postgres/newest and MySQL/5.0.0 jobs): the tracking
+  script in headless Chrome, see below.
+
+## Browser check
+
+`tests/browser/chrome-check.js` drives Chrome over the DevTools protocol (Node 22
+or later, no packages) against a site built by `tests/ci/setup-site.sh`.
+`tests/browser/fixture.php` creates its own pages and running test, and reads the
+counts from the database. It checks that a visitor is assigned and counted once,
+keeps their version, has a phone click and a Page Visits goal counted, can go Back
+without being counted again, and that a speculation-rules prefetch of the tested
+page counts nobody until the page is opened.
+
+```bash
+CHROME_BIN=google-chrome node tests/browser/chrome-check.js http://127.0.0.1:8080 /tmp/abtc-site
+# Or CHROME_PORT=<port> for a Chrome already running with --remote-debugging-port;
+# BROWSER_PHP and FIXTURE when PHP runs somewhere else (a container)
+```
 
 The scripts in `tests/ci`:
 
