@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After the guardrail switches off all but one variant, the Breakdown by group no longer corrects for the switched-off variants, and the explainer no longer describes several comparisons.
 - Days are counted by the site's clock, so a test that ran a week across a daylight saving change shows 7 days, not 6.
 - Singular and plural wording ("About 1 day left", "1 visitor"), and thousands separators in emails.
-- Revenue lift ranges that round to a single value ("likely -100% to -100%") are no longer shown, and the conversion-rate chart's scale no longer goes past 100%.
+- Revenue lift ranges whose two ends round to the same value ("likely -100% to -100%", for a variant with visitors but no buyers yet) are no longer shown: on the results page, in its revenue table, or in emails. The conversion-rate chart's scale no longer goes past 100%.
 - People who can manage tests can now open the Tests list and results pages; they needed **View results** as well, and got a 403 without it. They also get the dashboard widget and **Email me**. The permission screen says so.
 - The **Settings** link under ABTestCraft is only shown to admins. Craft only lets admins open plugin settings, so everyone else got a 403.
 - Starting a paused test says "Test resumed.", not "Test started."
