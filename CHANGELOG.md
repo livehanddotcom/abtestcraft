@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Reverting a page to one of its revisions while a **Change this page** test is running on it no longer turns the page into a draft (it disappeared from the site and the entries list). Craft records the revert as a change to the page's ID, and merging that into the variant draft saved the draft over the page.
+- A Matrix block added to a page in the same second as a **Change this page** test is created now reaches the variant draft. Craft only merges blocks newer than the draft, to the second, so the block was missing from the variant, and publishing the variant removed it from the page.
+- Publishing a variant twice at once (a double click, or two people) now publishes it once. The second request waits, then says the draft was just published, instead of showing a database error or applying the draft a second time.
 - If Craft Commerce is removed, or switched off, while a test has its Purchases or Added to cart goal on, the Tests list and the weekly summary now say purchases and carts aren't being counted, as the results page and the test form already did. A test judged on purchases no longer shows a time estimate there, since it would never arrive.
 - The results page's "Craft Commerce isn't installed" notice no longer shows for a test whose Purchases and Added to cart goals are both switched off.
 - The results page says "1 page per visitor", not "1 pages per visitor".

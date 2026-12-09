@@ -47,6 +47,9 @@ class VariantDraftsService extends Component
 {
     public const LOCKED_NOTES = 'Used by an A/B test. Don’t apply or delete this draft: end the test to publish it.';
 
+    /** How long a publish waits for another publish of the same test to finish */
+    public int $publishWaitSeconds = 30;
+
     /** Set while the plugin itself applies or deletes a variant draft */
     private bool $pluginChange = false;
 
@@ -128,6 +131,14 @@ class VariantDraftsService extends Component
             );
             return null;
         }
+
+        // Craft merges a nested entry (a Matrix block) added to the page into a draft only if it's newer than
+        // the draft, to the second. Waiting out the second the draft was made in means a block added to the page
+        // next (an import or script that creates the test, then edits the page) is newer, so it reaches the
+        // variant, rather than being missing from it and removed from the page when the variant is published.
+        // (The draft's own date isn't moved instead: blocks made just before it could then come back after the
+        // variant removed them.)
+        usleep(1_000_000 - (int) (fmod(microtime(true), 1) * 1_000_000) + 1_000);
 
         return $draft;
     }
@@ -412,11 +423,31 @@ class VariantDraftsService extends Component
      */
     public function publish(Test $test, ?User $user = null, ?string $key = null): bool|string
     {
+        // One publish of a test at a time (a double click, two people): the second waits, then finds the draft gone
+        $mutex = Craft::$app->getMutex();
+        $lockName = 'abtestcraft:publish:' . $test->id;
+        if (!$mutex->acquire($lockName, $this->publishWaitSeconds)) {
+            return 'The variant is being published in another request. Reload the page in a moment.';
+        }
+        try {
+            return $this->publishLocked($test, $user, $key);
+        } finally {
+            $mutex->release($lockName);
+        }
+    }
+
+    private function publishLocked(Test $test, ?User $user, ?string $key): bool|string
+    {
+        // (publishProblem() looks the draft up again, so one published while this request waited is gone)
         $key = $this->resolveKey($test, $key);
         if (($problem = $this->publishProblem($test, $user, $key)) !== null) {
             return $problem;
         }
         $draft = $test->getVariantEntry($key);
+        if (!$draft) {
+            // (gone since the check above: published or deleted by another request)
+            return 'The variant draft no longer exists.';
+        }
 
         // Becomes the revision note on the page
         $behavior = self::draftBehavior($draft);
@@ -432,6 +463,12 @@ class VariantDraftsService extends Component
                 "ABTestCraft: Couldn't publish the variant of '{$test->handle}': " . $e->getMessage(),
                 __METHOD__
             );
+            // Another request applied or deleted it meanwhile (a double click, two people): say so, rather than
+            // show the database error that lost the race
+            $stillThere = Entry::find()->draftId((int) $draft->draftId)->siteId($draft->siteId)->status(null)->exists();
+            if (!$stillThere) {
+                return 'The variant draft no longer exists: it was just published or deleted, maybe in another tab.';
+            }
             return 'Couldn’t publish the variant: ' . $e->getMessage();
         } finally {
             $this->pluginChange = false;
@@ -643,8 +680,19 @@ class VariantDraftsService extends Component
      */
     public function mergeIntoVariantDrafts(Entry $original): void
     {
+        $tests = $this->testsUsingDraftsOf((int) $original->id);
+        if ($tests === []) {
+            return;
+        }
+
+        // Reverting a page to a revision makes Craft record `id` among the page's changed attributes (the
+        // revision's ID differed), and its merge copies changed attributes onto drafts: the draft would take the
+        // page's ID and be saved over the page, turning it into a draft. An element's ID never changes, so that
+        // record is dropped before merging.
+        Db::delete(Table::CHANGEDATTRIBUTES, ['elementId' => $original->id, 'attribute' => 'id']);
+
         // (Merging again is harmless: Craft only merges what changed since the last merge)
-        foreach ($this->testsUsingDraftsOf((int) $original->id) as $test) {
+        foreach ($tests as $test) {
             $merged = false;
             foreach ($test->getHeldDraftIds() as $draftId) {
                 $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
