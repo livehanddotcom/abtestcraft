@@ -160,6 +160,28 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(30, $this->visitorCount($test));
     }
 
+    /**
+     * Craft's `{% cache %}` blocks are stored by URL, and both versions share
+     * the original's URL: on a tested page they're rendered for each visitor
+     * (the template's #page-cached copy of the title is in one)
+     */
+    public function testCacheBlocksShowEachVisitorTheirOwnVersion(): void
+    {
+        $this->createTest(['trafficSplit' => 50]);
+
+        $seen = [];
+        for ($i = 0; $i < 20; $i++) {
+            $response = $this->get('/pages/original-page');
+            $this->assertMatchesRegularExpression('#<p id="page-cached">(.*?)</p>#', $response['body']);
+            preg_match('#<p id="page-cached">(.*?)</p>#', $response['body'], $match);
+            $title = $this->title($response);
+            $this->assertSame($title, html_entity_decode($match[1]), 'The cached block shows the visitor\'s own version');
+            $seen[$title] = true;
+        }
+        // All 20 the same by chance: about 1 in 500,000
+        $this->assertCount(2, $seen, 'Both versions were shown');
+    }
+
     public function testConversionsAreCountedOncePerVisitor(): void
     {
         $test = $this->createTest(['trafficSplit' => 100]);
