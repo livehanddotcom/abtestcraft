@@ -31,6 +31,12 @@ class AgencyWorkflowIntegrationTest extends Unit
     private array $originalSettings = [];
     private array $originalCookies = [];
 
+    /** @var array{callback: callable|null, testTo: mixed}|null The mailer before emails were captured */
+    private ?array $mailerBefore = null;
+
+    /** @var array<int, string> The bodies of the emails captured */
+    private array $sentBodies = [];
+
     protected function _before(): void
     {
         $settings = ABTestCraft::getInstance()->getSettings();
@@ -57,6 +63,11 @@ class AgencyWorkflowIntegrationTest extends Unit
         }
         $this->testIds = [];
         $_COOKIE = $this->originalCookies;
+        if ($this->mailerBefore !== null) {
+            Craft::$app->getMailer()->callback = $this->mailerBefore['callback'];
+            Craft::$app->getConfig()->getGeneral()->testToEmailAddress = $this->mailerBefore['testTo'];
+            $this->mailerBefore = null;
+        }
 
         $settings = ABTestCraft::getInstance()->getSettings();
         foreach ($this->originalSettings as $name => $value) {
@@ -585,6 +596,66 @@ class AgencyWorkflowIntegrationTest extends Unit
     }
 
     // ========================================
+    // What emails say
+    // ========================================
+
+    /**
+     * Visitor counts in the guardrail's message have thousands separators
+     */
+    public function testGuardrailMessageSeparatesThousands(): void
+    {
+        $test = $this->createTest(['guardrail' => ['enabled' => true]]);
+        $this->addStats($test, 20000, 2000, 20000, 1200);
+
+        ABTestCraft::getInstance()->rules->checkTest($test);
+
+        $message = (string) ABTestCraft::getInstance()->tests->getTestById($test->id)->guardrailMessage;
+        $this->assertStringContainsString('of 20,000 visitors, against 10% of 20,000)', $message);
+    }
+
+    /**
+     * A test ended on schedule before its planned sample says how big that
+     * sample was, with thousands separators
+     */
+    public function testScheduledEndEmailSeparatesThousands(): void
+    {
+        $this->captureEmails();
+        $test = $this->createTest(['scheduledEndAt' => '-1 minute', 'startedAt' => '-2 days']);
+        $this->addStats($test, 300, 30, 300, 39);
+
+        ABTestCraft::getInstance()->rules->runSchedules();
+
+        $this->assertNotEmpty($this->sentBodies);
+        $this->assertMatchesRegularExpression(
+            '/its planned sample \(\d{1,3}(,\d{3})+ visitors per version\)/',
+            $this->sentBodies[0]
+        );
+    }
+
+    /**
+     * The weekly summary gives a scheduled start's time zone, as people read
+     * it wherever they are
+     */
+    public function testWeeklySummaryGivesTheScheduledStartsTimeZone(): void
+    {
+        $test = $this->createTest([
+            'name' => 'Summary scheduled test',
+            'status' => Test::STATUS_DRAFT,
+            'startedAt' => null,
+            'scheduledStartAt' => '+3 days',
+        ]);
+
+        $summary = (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary();
+
+        $start = (clone $test->scheduledStartAt)->setTimezone(new \DateTimeZone(Craft::$app->getTimeZone()));
+        $this->assertStringContainsString(
+            'Summary scheduled test: scheduled to start ' . $start->format('M j, g:i a T'),
+            $summary
+        );
+        $this->assertMatchesRegularExpression('/scheduled to start \w{3} \d{1,2}, \d{1,2}:\d\d [ap]m [A-Z+\-0-9]+/', $summary);
+    }
+
+    // ========================================
     // Helpers
     // ========================================
 
@@ -621,6 +692,22 @@ class AgencyWorkflowIntegrationTest extends Unit
         }
 
         return ABTestCraft::getInstance()->tests->getTestById((int) $record->id);
+    }
+
+    /**
+     * Send ABTestCraft's emails to one address and keep their bodies
+     */
+    private function captureEmails(): void
+    {
+        $mailer = Craft::$app->getMailer();
+        $this->assertInstanceOf(\craft\test\TestMailer::class, $mailer);
+        $general = Craft::$app->getConfig()->getGeneral();
+        $this->mailerBefore = ['callback' => $mailer->callback, 'testTo' => $general->testToEmailAddress];
+        $general->testToEmailAddress = null;
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = 'qa@example.com';
+        $mailer->callback = function($message): void {
+            $this->sentBodies[] = (string) $message->getSymfonyEmail()->getTextBody();
+        };
     }
 
     private function addStats(Test $test, int $controlVisitors, int $controlConverted, int $variantVisitors, int $variantConverted): void

@@ -51,6 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Diagnostics now hide IP addresses (IPv4 and IPv6) and UUIDs in log lines wherever they appear, including next to underscores. Times with seconds are no longer mangled.
 - Accessibility: the **Start test** button is disabled for keyboard and screen reader users too when the test has no goals, and says why. The Start, Pause and Delete buttons work with the Space key. The Breakdown tabs support Home and End. Tables that scroll sideways (the Tests list, the trash, the Revenue table) can be scrolled with the keyboard and are labelled. History's "Add a note" buttons say which event they belong to. The trash table's headers are marked up as headers, and the link on the Emails settings note is underlined.
 - The dashboard widget sorts tests by name ignoring case, and writes the days left with a thousands separator.
+- When Craft's email settings can't deliver ABTestCraft's emails to anyone (as with Sendmail on Craft Cloud, which has no mail server), ABTestCraft's pages now warn admins and people who manage its emails, with a link to the email settings for admins. Diagnostics say whether the last email got through. The warning goes once an email is delivered.
+- Amounts in emails are formatted the English way, to match their text. An email sent during a visit to a French site gave "2,90 $US".
+- The scheduled-end email's planned sample, the guardrail's visitor counts and the number of days in emails have thousands separators.
+- The weekly summary gives a scheduled start's time zone ("Dec 20, 9:00 am PST").
+- Diagnostics name SMTP as "SMTP" (it said "Esmtp"), and say when the **Send Weekly Summary** setting isn't used because the Emails page's switch has been saved.
 
 ### Security
 - Only pages a person may edit can be tested. Someone with **Manage tests** but no permission to edit an entry (or its site) can no longer save a test on that page, start or resume it, or show its winner to everyone. Nor can they choose an entry they can't view as a variant. Pausing and ending without showing a winner are still allowed, since they stop visitors seeing the variant. A new test can no longer be saved to a site the person can't edit.

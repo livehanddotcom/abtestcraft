@@ -402,6 +402,8 @@ ABTestCraft emails go to:
 - **The Emails page** (ABTestCraft → Emails), for people with the "Choose who gets ABTestCraft emails" permission: add any address, with or without an account (a client, an agency), and remove people. It's kept in the database, so it can be changed on a live site where admin changes are off. Anyone who can view results can add or remove themselves with **Email me** on the Tests list and results pages; they're emailed at their account's current address while their account is active and can view results.
 - **Notification Emails** in the plugin's settings: addresses that get every email on every environment, set by a developer in project config. It can be an environment variable, such as `$ABTESTCRAFT_EMAILS`, to email different people on each environment.
 
+Emails are plain text, sent with Craft's email settings (**Settings → Email**). **On Craft Cloud, set up a mail adapter** such as SMTP or an email service's own: Cloud has no mail service, so its default Sendmail doesn't work. When an email can't be delivered to anyone, ABTestCraft's pages say so (to admins and people who choose who gets emails) until one gets through.
+
 Each address gets one copy. Every email says why its recipient gets it, and people on the list get a link to stop (on the site's front end, so it works when the control panel is behind an IP allowlist; it asks first). If no one gets emails, nothing is sent, and the control panel warns you on ABTestCraft's pages.
 
 **Development and staging sites don't email the list**, since it's copied with the database, unless it's switched on there on the Emails page. Addresses in the settings are emailed everywhere. A site counts as development or staging when dev mode is on, or `CRAFT_ENVIRONMENT` is set and doesn't start with production, prod, prd or live. If that's wrong, set it in `config/abtestcraft.php`:
@@ -419,6 +421,7 @@ The weekly summary is switched on or off on the Emails page. `'sendWeeklySummary
 | A test has a winner | Once per test, when a winner can be called (switch off with **Send Significance Email**) |
 | Winner applied | When **When a Winner Is Found** ends a test |
 | Safety guardrail | When the guardrail pauses or ends a test |
+| Variant switched off | When the guardrail switches off one variant of a test with several (the rest of the test carries on) |
 | Scheduled start, end or failed start | When a schedule acts |
 | Weekly summary | Monday mornings from 8am site time, when switched on (off by default) |
 

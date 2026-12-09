@@ -332,16 +332,16 @@ class TestRulesService extends Component
         $confidence = rtrim(rtrim(number_format($guardrail['confidence'] * 100, 1), '0'), '.');
 
         return sprintf(
-            '%s converted %s%% worse than the original on %s (%s%% of %d visitors, against %s%% of %d), '
+            '%s converted %s%% worse than the original on %s (%s%% of %s visitors, against %s%% of %s), '
             . 'past the %d%% limit. A drop this large is very unlikely to be chance (%s%% confidence, on a test '
             . 'that stays reliable when checked continuously).',
             $label,
             $guardrail['observedDrop'],
             $guardrail['goalLabel'],
             $guardrail['variantRate'],
-            $guardrail['visitors'][Test::VARIANT_VARIANT],
+            number_format((int) $guardrail['visitors'][Test::VARIANT_VARIANT]),
             $guardrail['controlRate'],
-            $guardrail['visitors'][Test::VARIANT_CONTROL],
+            number_format((int) $guardrail['visitors'][Test::VARIANT_CONTROL]),
             $guardrail['drop'],
             $confidence
         );
