@@ -25,11 +25,17 @@
 {% set headlineName = isMulti ? labels[headline] : 'The variant' %}
 {% set winnerName = variantWon ? (isMulti ? labels[test.winnerVariant] : 'The variant') : null %}
 {% set lift = variantWon ? (stats.comparisons[test.winnerVariant].improvement ?? 0) : (stats.improvement ?? 0) %}
+{# The original had no conversions (or revenue): there's no relative change, so the two values are given instead #}
+{% set liftKey = variantWon ? test.winnerVariant : headline %}
+{% set aheadOfNothing = (stats.comparisons[liftKey].improvement ?? null) is null and (stats.comparisons[liftKey].better ?? false) %}
+{% set headlineValue = isRevenue ? macros.money(rev.versions[liftKey].revenuePerVisitor ?? 0, currency)|trim : (stats.conversionRates[liftKey] ?? 0) ~ '%' %}
+{% set controlValue = isRevenue ? macros.money(rev.versions.control.revenuePerVisitor ?? 0, currency)|trim : (stats.conversionRates.control ?? 0) ~ '%' %}
 {% set liftDecided = stats.isSignificant or (test.isCompleted and test.winnerVariant) %}
 {% set daysRunning = test.startedAt ? max(1, stats.daysRunning) : 0 %}
 {% set ci = stats.confidenceIntervals %}
 {# Never "100%": a result is never certain (99.96% would round up) #}
-{% set confidencePct = min(stats.confidence * 100, 99.9)|number_format(1) %}
+{# Rounded down, so a result just short of the threshold never shows it #}
+{% set confidencePct = (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) %}
 {% set thresholdPct = (stats.threshold * 100)|number_format(0) %}
 {# Who a targeted test is for, as a phrase ("mobile visitors from the spring-sale campaign") #}
 {% set groupPhrase = test.isTargeted() ? test.getTargetingDescription()|lcfirst : null %}
@@ -468,7 +474,7 @@
             <div>
                 {% if test.isCompleted %}
                     {% if variantWon %}
-                        <h2 id="abtc-verdict-title">{{ winnerName }} won{% if lift > 0 %}, {{ isRevenue ? 'earning ' ~ lift ~ '% more per visitor' : 'converting ' ~ lift ~ '% better' }}{% endif %}</h2>
+                        <h2 id="abtc-verdict-title">{{ winnerName }} won{% if lift > 0 %}, {{ isRevenue ? 'earning ' ~ lift ~ '% more per visitor' : 'converting ' ~ lift ~ '% better' }}{% elseif aheadOfNothing %}: {{ headlineValue }} against the original's {{ controlValue }}{% endif %}</h2>
                     {% elseif test.winnerVariant == 'control' %}
                         <h2 id="abtc-verdict-title">The original won{% if isMulti %}{% if stats.winner == 'control' %}: every variant {{ isRevenue ? 'earned less per visitor' : 'converted worse' }}{% endif %}{% elseif lift < 0 %}: the variant {{ isRevenue ? 'earned ' ~ lift|abs ~ '% less per visitor' : 'converted ' ~ lift|abs ~ '% worse' }}{% endif %}</h2>
                     {% else %}
@@ -501,11 +507,16 @@
                     </p>
                 {% elseif stats.isSignificant %}
                     {% if statsVariantWins %}
-                        <h2 id="abtc-verdict-title">{{ headlineName }} {{ isRevenue ? 'earns ' ~ lift ~ '% more per visitor' : 'converts ' ~ lift ~ '% better' }}{{ isMulti ? ' than the original' }}</h2>
+                        {% if aheadOfNothing %}
+                            <h2 id="abtc-verdict-title">{{ headlineName }} {{ isRevenue ? 'earns more per visitor' : 'converts better' }}{{ isMulti ? ' than the original' }}: {{ headlineValue }} against {{ controlValue }}</h2>
+                        {% else %}
+                            <h2 id="abtc-verdict-title">{{ headlineName }} {{ isRevenue ? 'earns ' ~ lift ~ '% more per visitor' : 'converts ' ~ lift ~ '% better' }}{{ isMulti ? ' than the original' }}</h2>
+                        {% endif %}
                     {% elseif isMulti %}
                         <h2 id="abtc-verdict-title">The original {{ isRevenue ? 'earns more per visitor' : 'converts better' }} than every variant</h2>
                     {% else %}
-                        <h2 id="abtc-verdict-title">The original {{ isRevenue ? 'earns more per visitor' : 'converts better' }}, by {{ lift|abs }}%</h2>
+                        {# The change is the variant's (13.7% worse), not the original's lead over it (15.9%) #}
+                        <h2 id="abtc-verdict-title">The original {{ isRevenue ? 'earns more per visitor: the variant earns ' ~ lift|abs ~ '% less' : 'converts better: the variant converts ' ~ lift|abs ~ '% worse' }}</h2>
                     {% endif %}
                     <p>
                         On {{ goalName }}, at {{ confidencePct }}% confidence after {{ daysRunning }} day{{ daysRunning != 1 ? 's' }}
@@ -514,7 +525,7 @@
                     {% if isRevenue and statsVariantWins %}
                         {% set range = rev.comparisons[stats.winner].liftRange ?? null %}
                         <p>
-                            {{ macros.money(rev.versions[stats.winner].revenuePerVisitor, currency) }} per visitor against the original's {{ macros.money(rev.versions.control.revenuePerVisitor, currency) }}{% if range %}: likely between {{ range.lower > 0 ? '+' }}{{ range.lower|round }}% and {{ range.upper > 0 ? '+' }}{{ range.upper|round }}%{% endif %}.
+                            {{ macros.money(rev.versions[stats.winner].revenuePerVisitor, currency) }} per visitor against the original's {{ macros.money(rev.versions.control.revenuePerVisitor, currency) }}{% if range and range.upper > range.lower %}: likely between {{ range.lower > 0 ? '+' }}{{ range.lower|round }}% and {{ range.upper > 0 ? '+' }}{{ range.upper|round }}%{% endif %}.
                         </p>
                     {% endif %}
                     {% if stats.runnerUp ?? null %}
@@ -531,15 +542,25 @@
                     <p>
                         {% if lift > 0 %}
                             {{ headlineName }} is {{ lift }}% ahead on {{ goalName }} so far.
+                        {% elseif aheadOfNothing %}
+                            {{ headlineName }} is ahead on {{ goalName }} so far: {{ headlineValue }} against the original's {{ controlValue }}.
                         {% elseif lift < 0 %}
-                            The original is ahead on {{ goalName }} so far, by {{ lift|abs }}%.
+                            {{ isMulti ? 'Every variant is behind the original on ' ~ goalName ~ ' so far; the closest, ' ~ headlineName ~ ', by ' ~ lift|abs ~ '%.' : 'The variant is ' ~ lift|abs ~ '% behind the original on ' ~ goalName ~ ' so far.' }}
                         {% else %}
                             {{ isMulti ? 'All versions are' : 'Both versions are' }} {{ isRevenue ? 'earning about the same per visitor' : 'converting about the same' }} so far.
                         {% endif %}
-                        Early differences often disappear, so wait until the test reaches
-                        {% if not stats.sampleReached %}its planned sample of {{ stats.sampleSizeNeeded|number }} visitors per version{% if isRevenue and not rev.buyersReached %}, with at least {{ rev.minBuyers }} buyers in each{% endif %}{% endif %}
-                        {%- if not stats.sampleReached and not stats.durationReached %} and {% endif %}
-                        {%- if not stats.durationReached %} at least {{ stats.minimumDays }} days{% endif %}.
+                        {# What's still missing: visitors, buyers (judged on revenue), days #}
+                        {% set needBuyers = isRevenue and not rev.buyersReached %}
+                        {% set waitFor = [] %}
+                        {% if not (stats.visitorsReached ?? stats.sampleReached) %}
+                            {% set waitFor = waitFor|merge([((stats.sampleSizeFromData ?? true) ? 'its planned sample of ' : 'at least ') ~ stats.sampleSizeNeeded|number ~ ' visitors per version' ~ (needBuyers ? ', with at least ' ~ rev.minBuyers ~ ' buyers in each')]) %}
+                        {% elseif needBuyers %}
+                            {% set waitFor = waitFor|merge(['at least ' ~ rev.minBuyers ~ ' buyers in each version']) %}
+                        {% endif %}
+                        {% if not stats.durationReached %}
+                            {% set waitFor = waitFor|merge(['at least ' ~ stats.minimumDays ~ ' day' ~ (stats.minimumDays != 1 ? 's')]) %}
+                        {% endif %}
+                        Early differences often disappear, so wait until the test reaches {{ waitFor|join(' and ') }}.
                     </p>
                     {% if test.isRunning and timeEstimate and not timeEstimate.reached %}
                         <p>That's about <strong>{{ timeEstimate.daysRemaining }} more day{{ timeEstimate.daysRemaining != 1 ? 's' }}</strong> at the current traffic.</p>
@@ -554,7 +575,7 @@
                         <strong>{{ confidencePct }}%</strong>
                     </div>
                     <div class="abtc-meter" role="img" aria-label="{{ confidencePct }}% confidence, threshold {{ thresholdPct }}%">
-                        <div class="abtc-meter-fill" style="width: {{ min(100, stats.confidence * 100) }}%;{% if not stats.verdictReady %} background: #cbd5e1;{% endif %}"></div>
+                        <div class="abtc-meter-fill" style="width: {{ min(100, stats.confidencePercent ?? stats.confidence * 100) }}%;{% if not stats.verdictReady %} background: #cbd5e1;{% endif %}"></div>
                         <div class="abtc-meter-tick" style="left: calc({{ stats.threshold * 100 }}% - 1px);"></div>
                     </div>
                     <div class="abtc-meter-note">A winner needs {{ thresholdPct }}%</div>
@@ -582,8 +603,9 @@
             {# Shared scale for both versions, a little past the highest range #}
             {% set top = max(versions|map(v => ranges[v].upper)|merge(versions|map(v => values[v]))|merge([isRevenue ? 0.01 : 1])) %}
             {% set steps = isRevenue ? [1000, 500, 200, 100, 50, 20, 10, 5, 2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01] : [20, 10, 5, 2, 1, 0.5, 0.2] %}
-            {% set step = steps|filter(c => (top * 1.1 / c)|round(0, 'ceil') <= 5)|last ?: steps|first %}
-            {% set ticks = (top * 1.1 / step)|round(0, 'ceil') %}
+            {% set reach = isRevenue ? top * 1.1 : min(top * 1.1, 100) %}
+            {% set step = steps|filter(c => (reach / c)|round(0, 'ceil') <= 5)|last ?: steps|first %}
+            {% set ticks = (reach / step)|round(0, 'ceil') %}
             {% set axisMax = ticks * step %}
             {# Long amounts (over 7 characters, e.g. "$1,234.56") get a smaller figure #}
             {% set longest = isRevenue ? max(versions|map(v => (macros.money(values[v], currency)|trim)|length)) : 0 %}
@@ -616,9 +638,9 @@
                         </div>
                         <div class="abtc-row-meta" role="cell">
                             {% if isRevenue %}
-                                <strong>{{ rev.versions[version].buyers|number }}</strong> buyer{{ rev.versions[version].buyers != 1 ? 's' }} of {{ stats.visitors[version]|number }} visitors
+                                <strong>{{ rev.versions[version].buyers|number }}</strong> buyer{{ rev.versions[version].buyers != 1 ? 's' }} of {{ stats.visitors[version]|number }} visitor{{ stats.visitors[version] != 1 ? 's' }}
                             {% else %}
-                                <strong>{{ stats.convertedVisitors[version]|number }}</strong> of {{ stats.visitors[version]|number }} visitors
+                                <strong>{{ stats.convertedVisitors[version]|number }}</strong> of {{ stats.visitors[version]|number }} visitor{{ stats.visitors[version] != 1 ? 's' }}
                             {% endif %}
                             <br>
                             {% set rowLift = comparison.improvement ?? 0 %}
@@ -626,7 +648,7 @@
                             {% if version != 'control' and rowLift != 0 %}
                                 <span class="{{ rowDecided ? (rowLift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}">{{ rowLift > 0 ? '+' }}{{ rowLift }}%</span> vs. original
                                 {% set liftRange = isRevenue ? (rev.comparisons[version].liftRange ?? null) : null %}
-                                {% if liftRange %}<br><span class="light">likely {{ liftRange.lower > 0 ? '+' }}{{ liftRange.lower|round }}% to {{ liftRange.upper > 0 ? '+' }}{{ liftRange.upper|round }}%</span>{% endif %}
+                                {% if liftRange and liftRange.upper > liftRange.lower %}<br><span class="light">likely {{ liftRange.lower > 0 ? '+' }}{{ liftRange.lower|round }}% to {{ liftRange.upper > 0 ? '+' }}{{ liftRange.upper|round }}%</span>{% endif %}
                                 {% if isMulti and stats.verdictReady and not switchedOff %}
                                     <br><span class="light">{{ comparison.significant ? (comparison.better ? 'Better than the original' : 'Worse than the original') : 'No clear difference' }}</span>
                                 {% endif %}

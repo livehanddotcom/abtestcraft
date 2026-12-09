@@ -166,6 +166,25 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertSame(8, $stats['timeEstimate']['daysRemaining']);
     }
 
+    /**
+     * No buyers yet: nothing to plan the sample from, so it waits for the
+     * placeholder's visitors (reached here) and the buyer floor (not)
+     */
+    public function testNoBuyersYetWaitsForBuyersNotVisitors(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 3000, 'variant' => 3000]);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+        $this->assertFalse($stats['sampleSizeFromData']);
+        $this->assertSame(StatsService::DEFAULT_SAMPLE_SIZE, $stats['sampleSizeNeeded']);
+        $this->assertTrue($stats['visitorsReached']);
+        $this->assertFalse($stats['revenue']['buyersReached']);
+        $this->assertFalse($stats['sampleReached']);
+        $this->assertNull($stats['improvement']);
+    }
+
     public function testTheChartAndBreakdownCapExactlyAsTheVerdict(): void
     {
         $test = $this->createTest();
@@ -282,10 +301,10 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertStringContainsString('Relative lift: +20.0% (likely between', $body);
         $this->assertMatchesRegularExpression('/Absolute lift: \+\D*0\.50 per visitor/', $body);
         $this->assertStringContainsString('REVENUE (revenue per visitor, buyers, orders, revenue)', $body);
-        $this->assertMatchesRegularExpression('/Variant: \D*3\.00 per visitor \(2000 buyers, 2000 orders/', $body);
+        $this->assertMatchesRegularExpression('/Variant: \D*3\.00 per visitor \(2,000 buyers, 2,000 orders/', $body);
 
         $line = (new \ReflectionMethod($notifications, 'summariseTest'))->invoke($notifications, $test, $stats);
-        $this->assertStringContainsString('per visitor from 40000 visitors', $line);
+        $this->assertStringContainsString('per visitor from 40,000 visitors', $line);
         $this->assertStringContainsString('on revenue per visitor', $line);
 
         $diagnostics = $plugin->diagnostics->build($test);

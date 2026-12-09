@@ -205,6 +205,41 @@ class TestModelTest extends Unit
     }
 
     /**
+     * A week by the site's clock is 7 days, though the week the clocks go
+     * forward is an hour short and the week they go back an hour long
+     *
+     * @dataProvider clockChangeWeeks
+     */
+    public function testDaysCountByTheSiteClockAcrossClockChanges(string $start, string $end, int $expected): void
+    {
+        $zone = date_default_timezone_get();
+        date_default_timezone_set('America/Los_Angeles');
+        try {
+            $site = new \DateTimeZone('America/Los_Angeles');
+            $test = new Test();
+            $test->status = Test::STATUS_COMPLETED;
+            $test->startedAt = new \DateTime($start, $site);
+            $test->endedAt = new \DateTime($end, $site);
+
+            $this->assertSame($expected, $test->getActiveDays());
+            $this->assertSame(max(1, $expected), $test->getDurationDays());
+        } finally {
+            date_default_timezone_set($zone);
+        }
+    }
+
+    public static function clockChangeWeeks(): array
+    {
+        return [
+            'clocks go forward' => ['2026-03-07 10:00', '2026-03-14 10:00', 7],
+            'a minute short of the week' => ['2026-03-07 10:00', '2026-03-14 09:59', 6],
+            'clocks go back' => ['2026-10-31 10:00', '2026-11-07 10:00', 7],
+            'a minute short, clocks go back' => ['2026-10-31 10:00', '2026-11-07 09:59', 6],
+            'no clock change' => ['2026-06-01 10:00', '2026-06-08 10:00', 7],
+        ];
+    }
+
+    /**
      * Test generateHandle from name
      */
     public function testGenerateHandle(): void

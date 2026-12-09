@@ -315,7 +315,8 @@ class SegmentsService extends Component
                 $counts[$dimension] ?? [],
                 $test->getVersionKeys(),
                 $test->getVersionLabels(),
-                $revenue !== null
+                $revenue !== null,
+                $test->getActiveVersionKeys()
             );
         }
 
@@ -326,8 +327,13 @@ class SegmentsService extends Component
      * One tab of the breakdown: a row per group value, with every version's
      * numbers, and what each row means
      *
+     * Like the whole test's result, only the variants still in it are
+     * compared: a variant the guardrail switched off keeps its numbers in
+     * each row, but isn't counted in the correction and gets no verdict.
+     *
      * @param array<string, array<string, array{visitors: int, converted: int}>> $values
      * @param string[] $versions "control" first, then the variants
+     * @param string[]|null $activeVersions The versions still in the test (default: all)
      */
     private function buildDimension(
         string $dimension,
@@ -335,10 +341,14 @@ class SegmentsService extends Component
         array $versions,
         array $labels,
         bool $byRevenue = false,
+        ?array $activeVersions = null,
     ): array {
         $empty = ['visitors' => 0, 'converted' => 0, 'spend' => []];
         $isTag = in_array($dimension, [VisitorGroups::DIMENSION_CAMPAIGN, VisitorGroups::DIMENSION_SOURCE], true);
-        $variants = array_values(array_diff($versions, [Test::VARIANT_CONTROL]));
+        $variants = array_values(array_intersect(
+            array_diff($versions, [Test::VARIANT_CONTROL]),
+            $activeVersions ?? $versions
+        ));
 
         // Fixed groups always appear, in a fixed order
         if ($dimension === VisitorGroups::DIMENSION_DEVICE) {

@@ -34,7 +34,12 @@
     <h3>Why it needs so many visitors</h3>
     <p>
         A small difference between small rates is hard to tell from noise: 10 conversions against 12 means nothing, while 1,000 against 1,200 is clear.
-        {% if stats.sampleSizeNeeded ?? false %}
+        {% if not (stats.sampleSizeFromData ?? true) %}
+            {# The fallback: nothing to plan from yet #}
+            The planned sample is worked out from the original's {{ isRevenue ? 'revenue per visitor' : 'conversion rate' }},
+            {{- isRevenue or baseRate <= 0 ? ' and it has no ' ~ (isRevenue ? 'revenue' : 'conversions') ~ ' yet' : ' which is too close to 100% to plan from' }}.
+            Until it can be, the test waits for at least {{ stats.sampleSizeNeeded|number }} visitors per version.
+        {% elseif stats.sampleSizeNeeded ?? false %}
             This test plans for {{ stats.sampleSizeNeeded|number }} visitors per version: enough to reliably catch a change of {{ mdePct }}% or more{% if isRevenue %}{% if rev.versions.control.revenuePerVisitor > 0 %} from the original's {{ macros.money(rev.versions.control.revenuePerVisitor, rev.currency) }} per visitor{% endif %}{% elseif baseRate > 0 %} from the original's {{ baseRate }}%{% endif %}.
         {% endif %}
         Catching half that change would take about four times the visitors, and a page that converts less needs more.
@@ -55,7 +60,10 @@
     <h3>Why it doesn't stop early</h3>
     <p>Early leads often shrink or disappear as more visitors arrive. Running to the planned sample, and for at least {{ stats.minimumDays }} day{{ stats.minimumDays != 1 ? 's' }}{{ stats.minimumDays >= 7 ? ' so every day of the week is included' }}, keeps false winners rare. The only early stop is the safety guardrail, and only for big drops.</p>
 
-    {% if isMulti %}
+    {% if isMulti and compared == 1 %}
+        <h3>With several variants</h3>
+        <p>The safety guardrail switched off every variant but one, so the one left is compared with the original on its own, at the usual {{ thresholdPct }}%. Switched-off variants keep their numbers, but can't win.</p>
+    {% elseif isMulti and compared > 1 %}
         <h3>With several variants</h3>
         <p>Each variant is compared with the original. Making {{ compared }} comparison{{ compared != 1 ? 's' }} gives luck {{ compared }} chance{{ compared != 1 ? 's' }} to produce a winner, so each one has to clear a higher bar (a correction called Holm–Bonferroni). That keeps the chance of any false winner near 1 in {{ falseOneIn }}, and it's why each version needs more visitors than in a test with one variant. The winner is the best variant that clearly beats the original; when another variant also beats it by a similar margin, the results say so.</p>
     {% endif %}

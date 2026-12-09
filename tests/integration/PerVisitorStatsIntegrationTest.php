@@ -19,6 +19,7 @@ use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
+use livehand\abtestcraft\services\StatsService;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -151,10 +152,84 @@ class PerVisitorStatsIntegrationTest extends Unit
 
         $this->assertStringContainsString('WINNER: Variant', $body);
         $this->assertStringContainsString('Primary goal: Any goal', $body);
-        $this->assertStringContainsString('Original: 10% (300/3000)', $body);
-        $this->assertStringContainsString('Variant: 13% (390/3000)', $body);
+        $this->assertStringContainsString('Original: 10% (300/3,000)', $body);
+        $this->assertStringContainsString('Variant: 13% (390/3,000)', $body);
+        $this->assertStringContainsString('Relative lift: +30.0%', $body);
+        $this->assertStringContainsString('Confidence: 99.9%', $body);
         $this->assertStringContainsString('has run for 10 days', $body);
         $this->assertStringContainsString("abtestcraft/tests/{$test->id}/results", $body);
+    }
+
+    /**
+     * Low rates are compared unrounded: 0.125% against 0.129% is +3.2%, though
+     * both show as 0.13% (it was +0%, and S19's 0.12% against 0.13% was +8.33%
+     * for a true +3.25%)
+     */
+    public function testLowRatesAreComparedUnrounded(): void
+    {
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 100000, converted: 125);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 100000, converted: 129);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+        $this->assertSame(0.13, $stats['conversionRates']['control']);
+        $this->assertSame(0.13, $stats['conversionRates']['variant']);
+        $this->assertSame(3.2, $stats['improvement']);
+        // A range with two decimals, not "0.1% to 0.1%"
+        $interval = $stats['confidenceIntervals']['control'];
+        $this->assertSame(0.1, $interval['lower']);
+        $this->assertSame(0.15, $interval['upper']);
+        // Planned from 0.125%, not 0.13%
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $this->assertSame(
+            \livehand\abtestcraft\helpers\Statistics::sampleSizePerGroup(0.00125, $settings->minimumDetectableEffect, $settings->significanceThreshold),
+            $stats['sampleSizeNeeded']
+        );
+        $this->assertTrue($stats['sampleSizeFromData']);
+    }
+
+    /**
+     * With no conversions in the original there's no relative change and
+     * nothing to plan the sample from: the result says so instead of "+0%"
+     */
+    public function testAnOriginalWithNoConversions(): void
+    {
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 3000, converted: 0);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 3000, converted: 25);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+        $this->assertNull($stats['improvement']);
+        $this->assertFalse($stats['sampleSizeFromData'], 'The placeholder sample');
+        $this->assertSame(StatsService::DEFAULT_SAMPLE_SIZE, $stats['sampleSizeNeeded']);
+        $this->assertTrue($stats['isSignificant']);
+        $this->assertSame(Test::VARIANT_VARIANT, $stats['winner']);
+
+        $body = (new \ReflectionMethod(ABTestCraft::getInstance()->notifications, 'buildSignificanceEmailBody'))
+            ->invoke(ABTestCraft::getInstance()->notifications, $test, $stats, 'Variant');
+        $this->assertStringContainsString('Relative lift: not available (the original had no conversions)', $body);
+        $this->assertStringContainsString('+0.83 pp', $body);
+        $this->assertStringContainsString('planned sample of 1,000 visitors per version', $body);
+    }
+
+    /**
+     * p = 0.05004 isn't significant at 95%, so it can't show as "95.0%"
+     */
+    public function testJustShortOfTheThresholdReadsAsShortOfIt(): void
+    {
+        $test = $this->createTest(['startedAt' => '-30 days']);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 16090, converted: 1609);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 16090, converted: 1716);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+        $this->assertTrue($stats['verdictReady']);
+        $this->assertFalse($stats['isSignificant']);
+        $this->assertGreaterThan(0.05, $stats['pValue']);
+        $this->assertGreaterThan(0.9495, $stats['confidence'], 'Would round up to 95.0');
+        $this->assertSame(94.9, $stats['confidencePercent']);
     }
 
     public function testNoWinnerBeforeTheMinimumDuration(): void

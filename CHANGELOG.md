@@ -26,6 +26,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Page Visits goals, and goals that count on any page, are no longer missed for visitors who view more than about ten pages a minute. The page-visit beacon has its own limit of 120 a minute; the conversion limit setting still applies to everything else.
 - With **All conversions** counting, repeated clicks and custom events on the same page now each count. They were counted once per page, as in the other modes.
 - The dashboard widget counts a test's days the same way as the results page (a test started today is on day 0, not day 1).
+- Low conversion rates are compared unrounded. The improvement, confidence ranges, best variant and planned sample used the rates rounded to two decimals, so 0.125% against 0.129% showed as +0% (and 0.12% against 0.13% as +8.33% for a true +3.25%). Confidence ranges show two decimals, so a low rate's range no longer reads "0.1% to 0.1%".
+- When the original has no conversions (or no revenue) yet, the results page, the Tests list, the dashboard widget and the winner email no longer give a "0%" or "+0.0%" change: they show both versions' rates, or "—". The explainer says the planned sample can't be worked out yet and the test waits for at least 1,000 visitors per version, instead of calling that number "enough to reliably catch a change".
+- Confidence is rounded down for display, so a result just short of the threshold (94.996%) shows as 94.9%, not 95.0% beside "No significant difference". The CSV export and the `stats` console command also stop at 99.9%.
+- The safety guardrail can switch off a variant when another running test shares one of the test's pages (after a page moves in the structure, for example). Saving was refused by the one-test-per-page check, and the error was logged every minute. Starting, resuming or moving a test onto another test's page is still refused.
+- "The original converts better" now gives the variant's change ("the variant converts 13.7% worse"), not that figure as the original's lead. The same applies before the result is called ("The variant is 30% behind the original").
+- A test judged on revenue with no buyers yet now says it is waiting for at least 50 buyers in each version, and the Tests list says "Waiting for buyers" instead of "100% of sample".
+- The weekly summary no longer gives a paused test an estimate ("too early to call"), and marks a variant the guardrail switched off.
+- After the guardrail switches off all but one variant, the Breakdown by group no longer corrects for the switched-off variants, and the explainer no longer describes several comparisons.
+- Days are counted by the site's clock, so a test that ran a week across a daylight saving change shows 7 days, not 6.
+- Singular and plural wording ("About 1 day left", "1 visitor"), and thousands separators in emails.
+- Revenue lift ranges that round to a single value ("likely -100% to -100%") are no longer shown, and the conversion-rate chart's scale no longer goes past 100%.
 
 ## [1.9.0] - 2026-12-07
 

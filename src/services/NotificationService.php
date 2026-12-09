@@ -400,24 +400,26 @@ class NotificationService extends Component
             $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '-')
                 . self::money(abs($absoluteDiff), $revenue['currency']) . ' per visitor';
         } else {
-            $controlRate = (float) $stats['conversionRates']['control'];
-            $variantRate = (float) ($stats['conversionRates'][$compared] ?? 0);
+            // From the unrounded rates, as the results page shows them
+            $rate = fn(string $version) => ($stats['visitors'][$version] ?? 0) > 0
+                ? $stats['convertedVisitors'][$version] / $stats['visitors'][$version] * 100
+                : 0.0;
+            $improvement = $stats['comparisons'][$compared]['improvement'] ?? null;
+            // The original had no conversions: there's no relative lift to give
+            $relativeLiftFormatted = $improvement !== null
+                ? ($improvement >= 0 ? '+' : '') . number_format((float) $improvement, 1) . '%'
+                : 'not available (the original had no conversions)';
 
-            // Calculate relative lift (percentage improvement)
-            $relativeLift = $controlRate > 0
-                ? (($variantRate - $controlRate) / $controlRate) * 100
-                : 0;
-            $relativeLiftFormatted = ($relativeLift >= 0 ? '+' : '') . number_format($relativeLift, 1) . '%';
-
-            // Calculate absolute difference (percentage points)
-            $absoluteDiff = $variantRate - $controlRate;
+            // Absolute difference (percentage points)
+            $absoluteDiff = $rate($compared) - $rate(Test::VARIANT_CONTROL);
             $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '') . number_format($absoluteDiff, 2) . ' pp';
         }
 
         $body = "Your A/B test '{$test->name}' has a result you can act on.\n\n";
 
         $body .= "WINNER: {$winner}\n";
-        $body .= 'Confidence: ' . number_format(min($stats['confidence'] * 100, 99.9), 1) . "%\n";
+        $body .= 'Confidence: '
+            . number_format($stats['confidencePercent'] ?? min($stats['confidence'] * 100, 99.9), 1) . "%\n";
         $body .= "Primary goal: {$stats['primaryGoalLabel']}"
             . ($byRevenue ? ', judged on revenue per visitor' : '') . "\n\n";
 
@@ -435,8 +437,8 @@ class NotificationService extends Component
 
         $body .= $this->formatRates($stats) . "\n";
 
-        $body .= "The test has reached its planned sample of {$stats['sampleSizeNeeded']} visitors per version ";
-        $body .= "and has run for {$stats['daysRunning']} days.\n\n";
+        $body .= 'The test has reached its planned sample of ' . number_format((int) $stats['sampleSizeNeeded'])
+            . ' visitors per version and has run for ' . self::days((int) $stats['daysRunning']) . ".\n\n";
 
         $body .= 'View full results: ' . $this->resultsUrl($test);
 
@@ -468,8 +470,11 @@ class NotificationService extends Component
             $line .= self::label($stats, (string) $stats['winner']) . ' is winning, and the result can be called.';
         } elseif ($stats['verdictReady']) {
             $line .= 'no significant difference.';
+        } elseif ($test->status === Test::STATUS_PAUSED) {
+            // Not collecting anything while paused, so no estimate either
+            $line .= 'too early to call.';
         } elseif ($estimate && !$estimate['reached']) {
-            $line .= "collecting data, about {$estimate['daysRemaining']} more days.";
+            $line .= 'collecting data, about ' . self::days((int) $estimate['daysRemaining'], 'more ') . '.';
         } else {
             $line .= 'collecting data.';
         }
@@ -482,8 +487,12 @@ class NotificationService extends Component
             $value = $byRevenue
                 ? self::money($perVisitor, $stats['revenue']['currency']) . ' per visitor from '
                 : "{$stats['conversionRates'][$version]}% of ";
-            $parts[] = ($i === 0 ? $label : lcfirst($label)) . " {$value}"
-                . "{$stats['visitors'][$version]}" . ($i === 0 ? ' visitors' : '');
+            $visitors = (int) $stats['visitors'][$version];
+            $switchedOff = $version !== Test::VARIANT_CONTROL
+                && !in_array($version, $stats['activeVersions'] ?? [$version], true);
+            $parts[] = ($i === 0 ? $label : lcfirst($label)) . " {$value}" . number_format($visitors)
+                . ($i === 0 ? ' visitor' . ($visitors !== 1 ? 's' : '') : '')
+                . ($switchedOff ? ' (switched off by the guardrail)' : '');
         }
         $line .= "\n  " . implode(', ', $parts) . ', on '
             . ($byRevenue ? 'revenue per visitor' : strtolower($stats['primaryGoalLabel']));
@@ -504,8 +513,9 @@ class NotificationService extends Component
     {
         $text = "CONVERSION RATES (visitors who converted / visitors)\n";
         foreach ($stats['versions'] ?? ['control', 'variant'] as $version) {
-            $text .= self::label($stats, $version) . ": {$stats['conversionRates'][$version]}% "
-                . "({$stats['convertedVisitors'][$version]}/{$stats['visitors'][$version]})\n";
+            $text .= self::label($stats, $version) . ": {$stats['conversionRates'][$version]}% ("
+                . number_format((int) $stats['convertedVisitors'][$version]) . '/'
+                . number_format((int) $stats['visitors'][$version]) . ")\n";
         }
 
         // Purchases (1.9.0)
@@ -516,7 +526,8 @@ class NotificationService extends Component
                 $row = $revenue['versions'][$version];
                 $text .= self::label($stats, $version) . ': '
                     . self::money($row['revenuePerVisitor'], $revenue['currency'])
-                    . " per visitor ({$row['buyers']} buyers, {$row['orders']} orders, "
+                    . ' per visitor (' . number_format((int) $row['buyers']) . ' buyers, '
+                    . number_format((int) $row['orders']) . ' orders, '
                     . self::money($row['revenue'], $revenue['currency']) . ")\n";
             }
         }
@@ -530,6 +541,14 @@ class NotificationService extends Component
     private static function money(float $value, ?string $currency): string
     {
         return $currency ? Craft::$app->getFormatter()->asCurrency($value, $currency) : number_format($value, 2);
+    }
+
+    /**
+     * "1 day", "12 days" ("1 more day" with $more = 'more ')
+     */
+    private static function days(int $days, string $more = ''): string
+    {
+        return "{$days} {$more}day" . ($days !== 1 ? 's' : '');
     }
 
     private static function signed(float $percent): string
