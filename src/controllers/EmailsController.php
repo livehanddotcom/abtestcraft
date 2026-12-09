@@ -9,7 +9,10 @@ use craft\elements\User;
 use craft\web\Controller;
 use craft\web\View;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\PluginLanguage;
+use livehand\abtestcraft\helpers\PrivatePage;
 use livehand\abtestcraft\services\NotificationService;
+use yii\web\ForbiddenHttpException;
 use yii\web\Response;
 
 /**
@@ -109,7 +112,7 @@ class EmailsController extends Controller
     public function actionEmailMe(): ?Response
     {
         $this->requirePostRequest();
-        $this->requirePermission('abtestcraft:viewResults');
+        $this->requireViewResults();
         $recipients = ABTestCraft::getInstance()->recipients;
         $user = Craft::$app->getUser()->getIdentity();
         if (!$user instanceof User) {
@@ -163,6 +166,8 @@ class EmailsController extends Controller
         $headers->set('Cache-Control', 'private, no-store');
         $headers->set('X-Robots-Tag', 'noindex, nofollow');
         $headers->set('Referrer-Policy', 'no-referrer');
+        PrivatePage::protect(true);
+        PluginLanguage::apply();
 
         $token = $this->request->getParam(NotificationService::UNSUBSCRIBE_PARAM);
         $token = is_string($token) ? $token : null;
@@ -189,7 +194,17 @@ class EmailsController extends Controller
      */
     private function requireManageEmails(): void
     {
-        $this->requirePermission('abtestcraft:viewResults');
+        $this->requireViewResults();
         $this->requirePermission('abtestcraft:manageEmails');
+    }
+
+    /**
+     * Results access: "View test results", or "Manage A/B tests"
+     */
+    private function requireViewResults(): void
+    {
+        if (!ABTestCraft::canViewResults(Craft::$app->getUser()->getIdentity())) {
+            throw new ForbiddenHttpException('User is not authorized to perform this action.');
+        }
     }
 }

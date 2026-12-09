@@ -11,6 +11,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\RateLimitRecord;
 use livehand\abtestcraft\ABTestCraft;
 use yii\web\Response;
+use yii\db\IntegrityException;
 
 /**
  * Track controller - handles conversion tracking from frontend
@@ -249,9 +250,8 @@ class TrackController extends Controller
                     return false;
                 }
 
-                // Increment counter
-                $record->requestCount++;
-                $record->save();
+                // Increment counter (in the database, so requests at the same moment each count)
+                RateLimitRecord::updateAllCounters(['requestCount' => 1], ['id' => $record->id]);
                 return true;
             }
 
@@ -260,7 +260,12 @@ class TrackController extends Controller
             $record->cacheKey = $cacheKey;
             $record->requestCount = 1;
             $record->windowStart = $now->format('Y-m-d H:i:s');
-            $record->save();
+            try {
+                $record->save();
+            } catch (IntegrityException) {
+                // Another request from this visitor created it at the same moment: count this one there
+                RateLimitRecord::updateAllCounters(['requestCount' => 1], ['cacheKey' => $cacheKey]);
+            }
 
             return true;
         } catch (\Throwable $e) {

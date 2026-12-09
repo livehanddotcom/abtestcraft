@@ -19,6 +19,7 @@ use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\PrivatePage;
 
 /**
  * Routing service - handles template/content swapping for split tests
@@ -208,6 +209,7 @@ class RoutingService extends Component
                     ->set('Referrer-Policy', 'no-referrer');
             }
         });
+        PrivatePage::protect(false);
 
         $token = $request->getQueryParam(ShareLinksService::PREVIEW_PARAM);
         [$link, $test] = $plugin->shareLinks->findValid($token, ShareLink::TYPE_PREVIEW) ?? [null, null];

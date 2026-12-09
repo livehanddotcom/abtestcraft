@@ -2,7 +2,7 @@
  # "Email me": anyone who can view results adds or removes themselves from
  # the email list (emailed at their account's address). In a page's header.
  #}
-{% if currentUser and currentUser.can('abtestcraft:viewResults') %}
+{% if currentUser and (currentUser.can('abtestcraft:viewResults') or currentUser.can('abtestcraft:manageTests')) %}
     {% set status = craft.abtestcraft.emailMeStatus() %}
     {% if status == 'settings' %}
         {# Only a developer can take an address out of the plugin's settings #}

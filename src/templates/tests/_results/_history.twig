@@ -116,8 +116,8 @@
         {% if canManage %}
             <div class="abtc-tl-tools{{ not item.note ? ' is-empty' }}">
                 <details class="abtc-tl-edit">
-                    <summary class="abtc-tl-link">{{ item.note ? 'Edit note' : 'Add a note' }}</summary>
-                    {{ m.noteForm(test, redirect, item, item.note, item.note ? 'Edit note' : 'Add a note') }}
+                    <summary class="abtc-tl-link">{{ item.note ? 'Edit note' : 'Add a note' }}<span class="visually-hidden"> to “{{ item.summary }}”</span></summary>
+                    {{ m.noteForm(test, redirect, item, item.note, (item.note ? 'Edit note' : 'Add a note') ~ ' to “' ~ item.summary ~ '”') }}
                 </details>
                 {% if item.note %}
                     {{ m.removeForm(test, redirect, item, item.isNote ? 'Delete note' : 'Remove note', item.isNote ? 'Delete this note?' : 'Remove this note?') }}

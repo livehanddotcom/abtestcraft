@@ -118,6 +118,8 @@ class DiagnosticsIntegrationTest extends Unit
             ['Rate limit exceeded: IP 203.0.113.7 for test homeHero', Logger::LEVEL_WARNING, 'abtestcraft'],
             ['Rate limit exceeded: IP 2001:db8:85a3::8a2e:370:7334 for test homeHero', Logger::LEVEL_WARNING, 'abtestcraft'],
             ['Scheduled start at 10:30 went fine', Logger::LEVEL_WARNING, 'abtestcraft'],
+            // A database error's SQL: the address and visitor ID sit between underscores in the key
+            ["Rate limit check failed: Key (cacheKey)=(abtestcraft_rate_198.51.100.4_1b4e28ba-2fa1-41d2-883f-0016d3cca427_homeHero) already exists. VALUES ('k', 1, '2026-12-07 23:59:09')", Logger::LEVEL_ERROR, 'abtestcraft'],
         ]);
 
         // Hidden or not
@@ -127,6 +129,10 @@ class DiagnosticsIntegrationTest extends Unit
             $this->assertStringNotContainsString('2001:db8', $text);
             $this->assertStringContainsString('Rate limit exceeded: IP [ip] for test', $text);
             $this->assertStringContainsString('at 10:30 went fine', $text, 'Times stay');
+            $this->assertStringNotContainsString('198.51.100.4', $text, 'Between underscores too');
+            $this->assertStringNotContainsString('1b4e28ba-2fa1', $text, 'Visitor IDs between underscores too');
+            $this->assertStringContainsString('abtestcraft_rate_[ip]_[id]_', $text);
+            $this->assertStringContainsString("'2026-12-07 23:59:09'", $text, 'Times with seconds stay');
         }
     }
 

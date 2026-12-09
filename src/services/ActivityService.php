@@ -166,7 +166,7 @@ class ActivityService extends Component
     /**
      * A test's settings as people read them, to compare before and after a save
      *
-     * @return array<string, array{label: string, value: string, detail?: bool}>
+     * @return array<string, array{label: string, value: string, detail?: bool, keptOnly?: bool}>
      */
     public function describeSettings(Test $test): array
     {
@@ -211,18 +211,22 @@ class ActivityService extends Component
                 'value' => implode(', ', array_map(fn(Goal $goal) => self::goalLabel($goal->goalType), $goals))
                     ?: 'None',
             ],
-            // Goal details (forms, URLs, file types...) are said to have changed, without listing them
+            // Goal details (forms, URLs, file types...) are said to have changed, without listing them.
+            // Only for goals kept: adding or removing a goal is on the Goals line already.
             'goalSettings' => [
                 'label' => 'Goal settings',
-                'value' => Json::encode(array_map(
+                'value' => Json::encode((object) array_combine(
+                    array_map(fn(Goal $goal) => $goal->goalType, $goals),
                     // Purchases' only setting has its own line (judgeOn, below)
-                    fn(Goal $goal) => [
-                        $goal->goalType,
-                        $goal->goalType === Goal::TYPE_PURCHASE ? [] : self::normalizeConfig($goal->config ?? []),
-                    ],
-                    $goals,
+                    array_map(
+                        fn(Goal $goal) => $goal->goalType === Goal::TYPE_PURCHASE
+                            ? []
+                            : self::normalizeConfig($goal->config ?? []),
+                        $goals,
+                    ),
                 )),
                 'detail' => false,
+                'keptOnly' => true,
             ],
             'goalScope' => [
                 'label' => 'Count goals on',
@@ -278,14 +282,16 @@ class ActivityService extends Component
     /**
      * Record what a save of the test's settings changed, if anything
      *
-     * @param array<string, array{label: string, value: string, detail?: bool}> $before From describeSettings()
+     * @param array<string, array{label: string, value: string, detail?: bool, keptOnly?: bool}> $before
+     *        From describeSettings()
      */
     public function recordSettingsChanges(Test $test, array $before): ?Activity
     {
         $changes = [];
         foreach ($this->describeSettings($test) as $key => $after) {
             $old = $before[$key]['value'] ?? '';
-            if ($old === $after['value']) {
+            $keptOnly = $after['keptOnly'] ?? false;
+            if ($old === $after['value'] || ($keptOnly && self::sameForKept($old, $after['value']))) {
                 continue;
             }
             $changes[] = ($after['detail'] ?? true)
@@ -294,6 +300,25 @@ class ActivityService extends Component
         }
 
         return $changes ? $this->record($test, Activity::TYPE_SETTINGS, ['changes' => $changes]) : null;
+    }
+
+    /**
+     * Whether two JSON maps (goal type => settings) agree on every key they share
+     */
+    private static function sameForKept(string $before, string $after): bool
+    {
+        $old = Json::decodeIfJson($before);
+        $new = Json::decodeIfJson($after);
+        if (!is_array($old) || !is_array($new)) {
+            return false;
+        }
+        foreach (array_intersect_key($new, $old) as $type => $settings) {
+            if ($old[$type] !== $settings) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // ========================================

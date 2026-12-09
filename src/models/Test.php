@@ -238,7 +238,8 @@ class Test extends Model
             'hypothesis' => 'Hypothesis',
             'variantDescription' => 'Variant Changes',
             'learnings' => 'Learnings',
-            'controlEntryId' => 'Control Entry (Original)',
+            // As the form labels it, so "Original Page cannot be blank." names the field you see
+            'controlEntryId' => 'Original Page',
             'goalType' => 'Goal Type',
             'goalValue' => 'Goal Value',
             'primaryGoalType' => 'Primary Goal',
@@ -320,7 +321,11 @@ class Test extends Model
                     ->status(null)
                     ->exists();
                 if ($isDescendant) {
-                    $this->addError($field, "{$label} can't be a child page of the original.");
+                    // Only before it starts (variants are fixed then): a variant page moved under the
+                    // original later mustn't stop the test being paused (by the guardrail too) or ended
+                    if ($this->status === self::STATUS_DRAFT) {
+                        $this->addError($field, "{$label} can't be a child page of the original.");
+                    }
                     continue;
                 }
                 $taken = [$this->controlEntryId, ...$seen];

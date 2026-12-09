@@ -1356,18 +1356,19 @@ ABTestCraft.trackConversion('your-event-name');</code>
                 {% set hasEnabledGoals = test.hasEnabledGoals() %}
 
                 {% if not hasEnabledGoals %}
-                    <div style="flex-basis: 100%; padding: 8px 12px; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 6px; color: #9a3412; font-size: 13px;">
+                    <div id="abtc-start-needs-goal" style="flex-basis: 100%; padding: 8px 12px; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 6px; color: #9a3412; font-size: 13px;">
                         Enable at least one conversion goal to start the test.
                     </div>
                 {% endif %}
 
                 {# Use a link styled as button to avoid nested form issues #}
-                <a href="#" class="btn submit start-test-btn" data-test-id="{{ test.id }}" {{ not hasEnabledGoals ? 'style="pointer-events: none; opacity: 0.5;"' : '' }}>Start test</a>
+                {# Without a goal: shown as unavailable to everyone, keyboard and screen reader users included #}
+                <a href="#" role="button" class="btn submit start-test-btn" data-test-id="{{ test.id }}" {{ not hasEnabledGoals ? 'aria-disabled="true" aria-describedby="abtc-start-needs-goal" style="opacity: 0.5; cursor: not-allowed;"' : '' }}>Start test</a>
             {% endif %}
 
             {% if test.canPause %}
                 {# Use a link styled as button to avoid nested form issues #}
-                <a href="#" class="btn pause-test-btn" data-test-id="{{ test.id }}">Pause test</a>
+                <a href="#" role="button" class="btn pause-test-btn" data-test-id="{{ test.id }}">Pause test</a>
             {% endif %}
 
             {% if test.isRunning %}
@@ -1379,7 +1380,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
         <div class="meta" style="padding: 14px var(--m, 18px);">
             {# A link styled as a button, like Start/Pause, to avoid nesting a form in the page form #}
-            <a href="#" class="error delete-test-btn" data-test-id="{{ test.id }}"
+            <a href="#" role="button" class="error delete-test-btn" data-test-id="{{ test.id }}"
                data-confirm="{{ (test.isRunning
                    ? 'Move “{name}” to the trash? It’s running, so it stops and visitors see the original page. You can restore it from the Trash tab.'
                    : 'Move “{name}” to the trash? You can restore it from the Trash tab.')|t('abtestcraft', { name: test.name }) }}">Delete test</a>
@@ -1579,8 +1580,19 @@ ABTestCraft.trackConversion('your-event-name');</code>
         var $startBtn = $('.start-test-btn');
         var $pauseBtn = $('.pause-test-btn');
 
+        // Links acting as buttons: Space presses them too, as it does a button
+        $('.start-test-btn, .pause-test-btn, .delete-test-btn').on('keydown', function(e) {
+            if (e.key === ' ') {
+                e.preventDefault();
+                this.click();
+            }
+        });
+
         $startBtn.on('click', function(e) {
             e.preventDefault();
+            if ($(this).attr('aria-disabled') === 'true') {
+                return;
+            }
             var testId = $(this).data('test-id');
 
             Craft.sendActionRequest('POST', 'abtestcraft/tests/start', {

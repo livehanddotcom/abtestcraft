@@ -754,11 +754,44 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringContainsString('Save as PDF', $report['html'], $state);
             $this->assertStringContainsString('noindex', (string) $report['headers']->get('X-Robots-Tag'), $state);
             $this->assertStringContainsString('no-store', (string) $report['headers']->get('Cache-Control'), $state);
+            // The link's token mustn't leave in the Referer header, whatever meta an SEO plugin adds
+            $this->assertSame(1, substr_count($report['html'], 'name="referrer"'), "{$state}: one referrer policy");
+            $this->assertStringContainsString('<meta name="referrer" content="no-referrer">', $report['html'], $state);
             if ($attributes['learnings'] ?? null) {
                 $this->assertStringContainsString($attributes['learnings'], $report['html'], "{$state}: learnings, read-only");
             }
             foreach (['End test', 'Edit test', '>Pause<', '>Resume<', 'Save learnings', 'Share with clients', 'CRAFT_CSRF_TOKEN', 'abtestcraft/tests/', 'copy the variant'] as $admin) {
                 $this->assertStringNotContainsString($admin, $report['html'], "{$state}: no admin controls ({$admin})");
+            }
+        }
+    }
+
+    public function testResultsLinkOnAFrenchSiteIsInEnglishThroughout(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days']);
+        $this->addStats($test, 16000, 1600, 16000, 1920);
+        $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
+
+        $app = Craft::$app;
+        $language = $app->language;
+        $components = ['locale' => $app->getLocale(), 'formattingLocale' => $app->getFormattingLocale(), 'formatter' => $app->getFormatter()];
+        try {
+            // As on a French site: the page's words are English, so its numbers and lang are too
+            $french = $app->getI18n()->getLocaleById('fr-FR');
+            $app->language = 'fr-FR';
+            $app->set('locale', $french);
+            $app->set('formattingLocale', $french);
+            $app->set('formatter', $french->getFormatter());
+
+            $html = $this->report($link->token)['html'];
+            $this->assertStringContainsString('<html lang="' . $app->sourceLanguage . '">', $html);
+            $this->assertStringContainsString('16,000', $html, 'Thousands with a comma, as in English');
+            $this->assertStringNotContainsString("16\u{202F}000", $html);
+            $this->assertStringNotContainsString("16\u{00A0}000", $html);
+        } finally {
+            $app->language = $language;
+            foreach ($components as $id => $component) {
+                $app->set($id, $component);
             }
         }
     }
@@ -930,6 +963,8 @@ class ControlPanelPagesIntegrationTest extends Unit
 
         $tooEarly = $this->createTest(['name' => '000 Widget too early', 'startedAt' => '-2 days']);
         $this->addStats($tooEarly, 120, 12, 118, 13);
+        $lowercase = $this->createTest(['name' => '000 widget apple', 'startedAt' => '-2 days']);
+        $this->addStats($lowercase, 120, 12, 118, 13);
         $winner = $this->createTest(['name' => '000 Widget winner', 'startedAt' => '-20 days']);
         $this->addStats($winner, 16000, 1600, 16000, 1920);
         $guardrail = $this->createTest([
@@ -952,6 +987,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('data-tone="alert"', $html);
         $this->assertStringNotContainsString('000 Widget draft', $html, 'Drafts left out');
         $this->assertLessThan(strpos($html, '000 Widget too early'), strpos($html, '000 Widget winner'), 'Winners first');
+        $this->assertLessThan(strpos($html, '000 Widget too early'), strpos($html, '000 widget apple'), 'Then by name, ignoring case');
         $this->assertStringContainsString('abtestcraft/tests/' . $winner->id . '/results', $html, 'Links to the results');
         $this->assertNotNull($guardrail->id);
         $this->assertNotNull($draft->id);

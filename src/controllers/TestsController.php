@@ -19,6 +19,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\ABTestCraft;
 use yii\web\BadRequestHttpException;
+use yii\web\ForbiddenHttpException;
 use yii\web\NotFoundHttpException;
 use yii\web\Response;
 
@@ -32,7 +33,7 @@ class TestsController extends Controller
      */
     public function actionIndex(): Response
     {
-        $this->requirePermission('abtestcraft:viewResults');
+        $this->requireViewResults();
 
         $request = Craft::$app->getRequest();
         $site = $this->getSelectedSite();
@@ -175,7 +176,7 @@ class TestsController extends Controller
      */
     public function actionResults(int $testId): Response
     {
-        $this->requirePermission('abtestcraft:viewResults');
+        $this->requireViewResults();
 
         $test = ABTestCraft::getInstance()->tests->getTestById($testId);
 
@@ -231,13 +232,20 @@ class TestsController extends Controller
             // the site selected in the control panel). Re-saving an existing
             // test with the site switcher on another site mustn't move it.
             $postedSiteId = (int) $request->getBodyParam('siteId');
-            $test->siteId = in_array($postedSiteId, Craft::$app->getSites()->getEditableSiteIds(), true)
-                ? $postedSiteId
-                : $this->getSelectedSite()->id;
+            // A site this user can't edit is refused, not swapped for another (the test would end up on
+            // a different site from the one asked for)
+            if ($postedSiteId && !in_array($postedSiteId, Craft::$app->getSites()->getEditableSiteIds(), true)) {
+                throw new ForbiddenHttpException('You can’t edit that site.');
+            }
+            $test->siteId = $postedSiteId ?: $this->getSelectedSite()->id;
         }
 
-        $test->name = $request->getBodyParam('name');
-        $test->handle = $request->getBodyParam('handle');
+        // A field left out of the request (or sent as an array) is treated as empty, so it gets a
+        // validation message rather than a type error
+        $name = $request->getBodyParam('name');
+        $handle = $request->getBodyParam('handle');
+        $test->name = is_string($name) ? $name : '';
+        $test->handle = is_string($handle) ? $handle : '';
 
         // Auto-generate handle from name if empty or still matches a previous auto-generation
         $test->generateHandle();
@@ -344,7 +352,9 @@ class TestsController extends Controller
                 $goalProblems[$goalData['goalType']] = $problem;
             }
         }
-        $refused = $primaryGoalDisabled || $draftProblem !== null || $goalProblems !== [];
+        // Only pages this user may edit can be tested, and only entries they can see used as variants
+        $entryProblems = $this->entryAccessProblems($test);
+        $refused = $primaryGoalDisabled || $draftProblem !== null || $goalProblems !== [] || $entryProblems !== [];
 
         if ($refused || !ABTestCraft::getInstance()->tests->saveTest($test)) {
             if ($refused) {
@@ -358,6 +368,9 @@ class TestsController extends Controller
             }
             foreach ($goalProblems as $goalType => $problem) {
                 $test->addError('goals.' . $goalType, $problem);
+            }
+            foreach ($entryProblems as $field => $problem) {
+                $test->addError($field, $problem);
             }
             // The form shows the goals as they were posted, not as they're stored
             $test->setPostedGoals(array_map(fn(array $goalData) => new Goal([
@@ -495,7 +508,7 @@ class TestsController extends Controller
      * Create a link for people without control panel access: a preview of
      * the test's versions, or its read-only results
      */
-    public function actionCreateShareLink(): Response
+    public function actionCreateShareLink(): ?Response
     {
         $this->requirePostRequest();
         $this->requirePermission('abtestcraft:shareTests');
@@ -554,7 +567,7 @@ class TestsController extends Controller
      * Add a note to a test's history: on its own (now or on an earlier date),
      * or on an item in it
      */
-    public function actionAddNote(): Response
+    public function actionAddNote(): ?Response
     {
         $this->requirePostRequest();
         $this->requirePermission('abtestcraft:manageTests');
@@ -904,8 +917,14 @@ class TestsController extends Controller
         $this->requirePermission('abtestcraft:manageTests');
 
         $test = $this->getPostedTest();
+        // Starting a paused test resumes it
+        $resuming = $test->status === Test::STATUS_PAUSED;
 
-        $result = ABTestCraft::getInstance()->tests->startTest($test);
+        // Visitors would see the variant on a page this user can't edit (pausing is always allowed)
+        $entryProblems = $this->entryAccessProblems($test);
+        $result = $entryProblems !== []
+            ? implode(' ', array_unique($entryProblems))
+            : ABTestCraft::getInstance()->tests->startTest($test);
 
         if ($result !== true) {
             // $result is an error message string
@@ -916,11 +935,12 @@ class TestsController extends Controller
             return $this->redirectToPostedUrl($test);
         }
 
+        $message = $resuming ? 'Test resumed.' : 'Test started.';
         if (Craft::$app->getRequest()->getAcceptsJson()) {
-            return $this->asSuccess('Test started.');
+            return $this->asSuccess($message);
         }
 
-        Craft::$app->getSession()->setNotice('Test started.');
+        Craft::$app->getSession()->setNotice($message);
         return $this->redirectToPostedUrl($test);
     }
 
@@ -996,6 +1016,14 @@ class TestsController extends Controller
             $serveWinner = false;
         }
 
+        // Showing the winner puts the variant on the page for everyone: like starting, only on pages
+        // this user can edit (ending without showing a winner is always allowed)
+        $entryProblems = $serveWinner ? $this->entryAccessProblems($test) : [];
+        if ($entryProblems !== []) {
+            Craft::$app->getSession()->setError(implode(' ', array_unique($entryProblems)));
+            return $this->redirectToPostedUrl($test);
+        }
+
         if (!ABTestCraft::getInstance()->tests->completeTest($test, $winner, $serveWinner, $serveToGroup)) {
             Craft::$app->getSession()->setError('Could not complete test.');
             return $this->redirectToPostedUrl($test);
@@ -1035,7 +1063,11 @@ class TestsController extends Controller
         $serve = (bool) Craft::$app->getRequest()->getBodyParam('serve');
         $toGroup = (bool) Craft::$app->getRequest()->getBodyParam('toGroup');
 
-        $result = ABTestCraft::getInstance()->tests->setServeWinner($test, $serve, $toGroup);
+        // Stopping is always allowed; showing the winner only on pages this user can edit
+        $entryProblems = $serve ? $this->entryAccessProblems($test) : [];
+        $result = $entryProblems !== []
+            ? implode(' ', array_unique($entryProblems))
+            : ABTestCraft::getInstance()->tests->setServeWinner($test, $serve, $toGroup);
         if ($result !== true) {
             Craft::$app->getSession()->setError($result);
             return $this->redirectToPostedUrl($test);
@@ -1174,5 +1206,60 @@ class TestsController extends Controller
         $name = $option['name'] !== '' ? $option['name'] : 'Untitled draft';
 
         return $name . ($parts ? ' (' . implode(', ', $parts) . ')' : '');
+    }
+
+    /**
+     * Results access: "View test results", or "Manage A/B tests"
+     */
+    private function requireViewResults(): void
+    {
+        if (!ABTestCraft::canViewResults(Craft::$app->getUser()->getIdentity())) {
+            throw new ForbiddenHttpException('User is not authorized to perform this action.');
+        }
+    }
+
+    /**
+     * What stops the current user testing this page, keyed by the form field
+     * it's shown under: the plugin's permission covers every test, so Craft's
+     * own entry permissions decide which pages. The original page needs
+     * editing rights (drafts, or saving) on the test's site; an entry used as
+     * a variant needs viewing rights. Admins can do anything.
+     *
+     * @return array<string, string>
+     */
+    private function entryAccessProblems(Test $test): array
+    {
+        $user = static::currentUser();
+        if (!$user || $user->admin) {
+            return [];
+        }
+
+        $elements = Craft::$app->getElements();
+        $problems = [];
+        $page = $test->controlEntryId
+            ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()
+            : null;
+        if ($page) {
+            $canEdit = method_exists($elements, 'canCreateDrafts')
+                ? $elements->canCreateDrafts($page, $user)
+                : $elements->canSave($page, $user);
+            if (!$elements->canView($page, $user) || !$canEdit) {
+                $problems['controlEntryId'] = 'You can’t edit this page (on this site), so you can’t test it.';
+            }
+        }
+
+        if (!$test->isDraftVariant()) {
+            foreach ($test->getVariants() as $variant) {
+                $entry = $variant->entryId
+                    ? Entry::find()->id($variant->entryId)->siteId($test->siteId)->status(null)->one()
+                    : null;
+                if ($entry && !$elements->canView($entry, $user)) {
+                    $problems['variantEntries_' . $variant->key] = $test->getVersionLabel($variant->key)
+                        . ' is an entry you can’t view, so it can’t be used as a variant.';
+                }
+            }
+        }
+
+        return $problems;
     }
 }

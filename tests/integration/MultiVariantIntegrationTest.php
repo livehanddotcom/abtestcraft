@@ -224,6 +224,35 @@ class MultiVariantIntegrationTest extends Unit
         }
     }
 
+    public function testARunningTestWhoseVariantPageMovesUnderTheOriginalCanStillBePausedAndEnded(): void
+    {
+        $page = $this->makePage();
+        $structureId = $page->getSection()?->structureId;
+        if (!$structureId) {
+            $this->markTestSkipped('Needs a structure section');
+        }
+        $variant = $this->makePage();
+        $test = $this->newEntryTest($page, [$variant]);
+        $test->status = Test::STATUS_RUNNING;
+        $test->startedAt = new \DateTime('-2 days');
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+
+        // Moved under the original after the test started
+        Craft::$app->getStructures()->append($structureId, $variant, $page, 'auto');
+
+        $tests = ABTestCraft::getInstance()->tests;
+        $test = $tests->getTestById((int) $test->id);
+        $this->assertTrue($tests->pauseTest($test), json_encode($test->getErrors()));
+        $test = $tests->getTestById((int) $test->id);
+        $this->assertTrue($tests->completeTest($test), json_encode($test->getErrors()));
+
+        // Still refused before a test starts
+        $draft = $this->newEntryTest($page, [$variant]);
+        $this->assertFalse($draft->validate());
+        $this->assertSame(["Variant can't be a child page of the original."], $draft->getErrors('variantEntries_variant'));
+    }
+
     // ========================================
     // Statistics
     // ========================================

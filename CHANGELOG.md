@@ -37,6 +37,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Days are counted by the site's clock, so a test that ran a week across a daylight saving change shows 7 days, not 6.
 - Singular and plural wording ("About 1 day left", "1 visitor"), and thousands separators in emails.
 - Revenue lift ranges that round to a single value ("likely -100% to -100%") are no longer shown, and the conversion-rate chart's scale no longer goes past 100%.
+- People who can manage tests can now open the Tests list and results pages; they needed **View results** as well, and got a 403 without it. They also get the dashboard widget and **Email me**. The permission screen says so.
+- The **Settings** link under ABTestCraft is only shown to admins. Craft only lets admins open plugin settings, so everyone else got a 403.
+- Starting a paused test says "Test resumed.", not "Test started."
+- Adding or removing a goal is no longer also recorded in the test's History as "Goal settings changed". That line is now kept for changes to a kept goal's settings.
+- A **Use a different entry** variant that's moved under the original page in the structure no longer stops a running test being paused or ended. That check now applies only to draft tests.
+- A test that can't be saved because the original page is missing now says "Original Page cannot be blank", matching the form's label.
+- Saving a test from a request without a name or handle gives a validation message, not an error page.
+- Adding a note to the History or creating a share link no longer gives an error page when it fails outside the results page's own buttons.
+- On a French (or other non-English) site, a shared results page and the unsubscribe page now show numbers and currency formatted the English way, to match their English text, and say `lang="en-US"`. They mixed "60,75 €" and "1 000" with "33.8%".
+- A shared results page and the unsubscribe page no longer get SEOmatic's title, social and hreflang tags. Tables in a printed results page no longer run off the edge of the page.
+- Two visitors converting at the same moment no longer occasionally log a database error from the conversion rate limit, and the limit's count no longer misses one of them.
+- Diagnostics now hide IP addresses (IPv4 and IPv6) and UUIDs in log lines wherever they appear, including next to underscores. Times with seconds are no longer mangled.
+- Accessibility: the **Start test** button is disabled for keyboard and screen reader users too when the test has no goals, and says why. The Start, Pause and Delete buttons work with the Space key. The Breakdown tabs support Home and End. Tables that scroll sideways (the Tests list, the trash, the Revenue table) can be scrolled with the keyboard and are labelled. History's "Add a note" buttons say which event they belong to. The trash table's headers are marked up as headers, and the link on the Emails settings note is underlined.
+- The dashboard widget sorts tests by name ignoring case, and writes the days left with a thousands separator.
+
+### Security
+- Only pages a person may edit can be tested. Someone with **Manage tests** but no permission to edit an entry (or its site) can no longer save a test on that page, start or resume it, or show its winner to everyone. Nor can they choose an entry they can't view as a variant. Pausing and ending without showing a winner are still allowed, since they stop visitors seeing the variant. A new test can no longer be saved to a site the person can't edit.
+- A shared results page, a client preview and the unsubscribe page always send `<meta name="referrer" content="no-referrer">`, and any other referrer meta tag is removed. SEOmatic's own tag (`no-referrer-when-downgrade`) took priority over the `Referrer-Policy` header and sent the secret link to other HTTPS sites.
 
 ## [1.9.0] - 2026-12-07
 
