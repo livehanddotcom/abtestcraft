@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Reverting a page to one of its revisions while a **Change this page** test is running on it no longer turns the page into a draft (it disappeared from the site and the entries list). For a page first created by code (an import or a script), Craft's revert records a change to the page's ID, and merging that into the variant draft saved the draft over the page.
+- A Matrix block added to a page in the same second as a **Change this page** test is created now reaches the variant draft. Craft only merges blocks newer than the draft, to the second, so the block was missing from the variant, and publishing the variant removed it from the page.
+- Publishing a variant twice at once (a double click, or two people) now publishes it once. The second request waits, then says the draft was just published, instead of showing a database error or applying the draft a second time.
 - If Craft Commerce is removed, or switched off, while a test has its Purchases or Added to cart goal on, the Tests list and the weekly summary now say purchases and carts aren't being counted, as the results page and the test form already did. A test judged on purchases no longer shows a time estimate there, since it would never arrive.
 - The results page's "Craft Commerce isn't installed" notice no longer shows for a test whose Purchases and Added to cart goals are both switched off.
 - The results page says "1 page per visitor", not "1 pages per visitor".
@@ -36,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After the guardrail switches off all but one variant, the Breakdown by group no longer corrects for the switched-off variants, and the explainer no longer describes several comparisons.
 - Days are counted by the site's clock, so a test that ran a week across a daylight saving change shows 7 days, not 6.
 - Singular and plural wording ("About 1 day left", "1 visitor"), and thousands separators in emails.
-- Revenue lift ranges that round to a single value ("likely -100% to -100%") are no longer shown, and the conversion-rate chart's scale no longer goes past 100%.
+- Revenue lift ranges whose two ends round to the same value ("likely -100% to -100%", for a variant with visitors but no buyers yet) are no longer shown: on the results page, in its revenue table, or in emails. The conversion-rate chart's scale no longer goes past 100%.
 - People who can manage tests can now open the Tests list and results pages; they needed **View results** as well, and got a 403 without it. They also get the dashboard widget and **Email me**. The permission screen says so.
 - The **Settings** link under ABTestCraft is only shown to admins. Craft only lets admins open plugin settings, so everyone else got a 403.
 - Starting a paused test says "Test resumed.", not "Test started."

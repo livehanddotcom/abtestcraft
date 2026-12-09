@@ -100,6 +100,13 @@ A draft is its own element, so in templates `entry.id` is the draft's ID for var
 
 Drafts exist in every site of their page, and fields that aren't translatable are shared between sites, as with any Craft draft. Publishing the variant applies it to every site that shares that content.
 
+**Editing the page during a test.** Changes to the page reach the variant draft as soon as the page is saved, except in the fields the draft changed itself: there the draft keeps its own version, as Craft does when it merges a draft. Craft's merge has a few limits with Matrix blocks (and other nested entries):
+- **Their order.** Reordering the page's blocks doesn't reach the draft (blocks added or edited on the page do), so publishing the variant puts them back in the draft's order.
+- **A block added to the page during the test and then removed from the draft** comes back in the draft the next time the page is saved.
+- **A block removed from the page** is removed from the draft too, unless the draft edited it.
+
+For bigger changes to the page, end the test first, or make the same change in the variant draft.
+
 Uninstalling ABTestCraft leaves variant drafts as regular drafts.
 
 ### Use a different entry
