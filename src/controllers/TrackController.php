@@ -95,10 +95,11 @@ class TrackController extends Controller
             return $this->asJson(['success' => false]);
         }
 
-        // Rate limiting, per visitor (and IP) and test, in the database (works across servers). The IP is
-        // Craft's, which follows the site's trusted proxy settings: not a header any visitor could send.
-        $ip = (string) $request->getUserIP();
-        if (!$this->checkRateLimit($ip, $visitorId, $testHandle)) {
+        // Rate limiting, per visitor and test, in the database (works across servers). Not by IP: Craft
+        // trusts proxy headers from any host unless trustedHosts is set, so a visitor could send a new
+        // X-Forwarded-For with each request.
+        if (!$this->checkRateLimit($visitorId, $testHandle)) {
+            $ip = (string) $request->getUserIP();
             Craft::warning("Rate limit exceeded: IP {$ip} for test {$testHandle}", 'abtestcraft');
             return $this->asJson(['success' => false, 'error' => 'Rate limited']);
         }
@@ -137,8 +138,7 @@ class TrackController extends Controller
             return $this->asJson(['success' => false]);
         }
 
-        $ip = (string) $request->getUserIP();
-        if (!$this->checkRateLimit($ip, $visitorId, '__page__', self::PAGE_VISIT_RATE_LIMIT)) {
+        if (!$this->checkRateLimit($visitorId, '__page__', self::PAGE_VISIT_RATE_LIMIT)) {
             return $this->asJson(['success' => false, 'error' => 'Rate limited']);
         }
 
@@ -199,20 +199,19 @@ class TrackController extends Controller
      * Uses database for multi-server compatibility. Falls back gracefully
      * if database is unavailable (allows request through).
      *
-     * @param string $ip Client IP address
      * @param string $visitorId Visitor ID from cookie
      * @param string $testHandle Test handle
      * @param int|null $limit Requests per minute (default: the Conversion Rate Limit setting)
      * @return bool True if request is allowed, false if rate limited
      */
-    private function checkRateLimit(string $ip, string $visitorId, string $testHandle, ?int $limit = null): bool
+    private function checkRateLimit(string $visitorId, string $testHandle, ?int $limit = null): bool
     {
         $settings = ABTestCraft::getInstance()->getSettings();
         $rateLimit = $limit ?? $settings->conversionRateLimit ?? 10;
 
         // Hashed, so it always fits the column (a long test handle made the key too long to save, and
         // every conversion then got through)
-        $cacheKey = 'abtestcraft_rate_' . hash('sha256', "{$ip}|{$visitorId}|{$testHandle}");
+        $cacheKey = 'abtestcraft_rate_' . hash('sha256', "{$visitorId}|{$testHandle}");
 
         // Use 60 second sliding window
         $windowDuration = 60;

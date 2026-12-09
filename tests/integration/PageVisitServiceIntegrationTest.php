@@ -121,6 +121,28 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertDoesNotMatchRegularExpression('#fetch\("https?:#', $script, 'Endpoint is root-relative');
     }
 
+    public function testConversionsPostToTheSitesOwnActionUrl(): void
+    {
+        $test = ABTestCraft::getInstance()->tests->getTestById($this->createTest('/thank-you'));
+        $this->assertNotNull($test);
+        $general = Craft::$app->getConfig()->getGeneral();
+        $triggerBefore = $general->actionTrigger;
+        try {
+            $endpoint = ABTestCraft::getInstance()->getTrackingConfig($test, 'control')['trackingEndpoint'];
+            // ("index.php?p=actions/..." where the script name isn't left out of URLs)
+            $this->assertStringContainsString('actions/abtestcraft/track/convert', $endpoint);
+            $this->assertStringStartsWith('/', $endpoint, 'Root-relative, for pages cached under another host name');
+
+            // A site with its own action trigger: "/actions/..." would be a 404, and no click would count
+            $general->actionTrigger = 'do';
+            $endpoint = ABTestCraft::getInstance()->getTrackingConfig($test, 'control')['trackingEndpoint'];
+            $this->assertStringContainsString('do/abtestcraft/track/convert', $endpoint);
+            $this->assertStringNotContainsString('actions/', $endpoint);
+        } finally {
+            $general->actionTrigger = $triggerBefore;
+        }
+    }
+
     // ========================================
     // Helpers
     // ========================================

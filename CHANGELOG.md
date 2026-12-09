@@ -21,14 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a test can't be saved, the form keeps the goals you entered instead of going back to the saved ones.
 - A completed test's results page no longer offers to show the winning variant when another test is using its draft (the button only gave an error); it says the draft is in use.
 - Phone and email links written in capitals (`TEL:`, `MAILTO:`) or with spaces around the link, and links inside SVG graphics, now count for the Phone Clicks and Email Clicks goals.
-- A middle click on a link (opening it in a new tab) now counts for the Phone Clicks, Email Clicks and File Downloads goals, as a normal click does.
+- A middle click on a link (opening it in a new tab) now counts for the Phone Clicks, Email Clicks and File Downloads goals, and for Page Visits goals on links to other sites, as a normal click does.
 - File Downloads extensions saved in capitals or with a dot (`PDF`, `.docx`) now match downloaded files. A File Downloads goal with every extension removed can no longer be saved, since it could never count.
 - Page Visits goals, and goals that count on any page, are no longer missed for visitors who view more than about ten pages a minute. The page-visit beacon has its own limit of 120 a minute; the conversion limit setting still applies to everything else.
 - With **All conversions** counting, repeated clicks and custom events on the same page now each count. They were counted once per page, as in the other modes.
 - The dashboard widget counts a test's days the same way as the results page (a test started today is on day 0, not day 1).
 - Low conversion rates are compared unrounded. The improvement, confidence ranges, best variant and planned sample used the rates rounded to two decimals, so 0.125% against 0.129% showed as +0% (and 0.12% against 0.13% as +8.33% for a true +3.25%). Confidence ranges show two decimals, so a low rate's range no longer reads "0.1% to 0.1%".
-- When the original has no conversions (or no revenue) yet, the results page, the Tests list, the dashboard widget and the winner email no longer give a "0%" or "+0.0%" change: they show both versions' rates, or "—". The explainer says the planned sample can't be worked out yet and the test waits for at least 1,000 visitors per version, instead of calling that number "enough to reliably catch a change".
-- Confidence is rounded down for display, so a result just short of the threshold (94.996%) shows as 94.9%, not 95.0% beside "No significant difference". The CSV export and the `stats` console command also stop at 99.9%.
+- When the original has no conversions (or no revenue) yet, the results page, the dashboard widget and the winner email no longer give a "0%" or "+0.0%" change: they show both versions' rates, "—", or (in the email) "not available". The explainer says the planned sample can't be worked out yet and the test waits for at least 1,000 visitors per version, instead of calling that number "enough to reliably catch a change".
+- Confidence is rounded down for display, so a result just short of the threshold (94.996%) shows as 94.9%, not 95.0% beside "No significant difference". The CSV export now stops at 99.9% too, and both it and the `stats` console command round down.
 - The safety guardrail can switch off a variant when another running test shares one of the test's pages (after a page moves in the structure, for example). Saving was refused by the one-test-per-page check, and the error was logged every minute. Starting, resuming or moving a test onto another test's page is still refused.
 - "The original converts better" now gives the variant's change ("the variant converts 13.7% worse"), not that figure as the original's lead. The same applies before the result is called ("The variant is 30% behind the original").
 - A test judged on revenue with no buyers yet now says it is waiting for at least 50 buyers in each version, and the Tests list says "Waiting for buyers" instead of "100% of sample".
@@ -50,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two visitors converting at the same moment no longer occasionally log a database error from the conversion rate limit, and the limit's count no longer misses one of them.
 - Diagnostics now hide IP addresses (IPv4 and IPv6) and UUIDs in log lines wherever they appear, including next to underscores. Times with seconds are no longer mangled.
 - Accessibility: the **Start test** button is disabled for keyboard and screen reader users too when the test has no goals, and says why. The Start, Pause and Delete buttons work with the Space key. The Breakdown tabs support Home and End. Tables that scroll sideways (the Tests list, the trash, the Revenue table) can be scrolled with the keyboard and are labelled. History's "Add a note" buttons say which event they belong to. The trash table's headers are marked up as headers, and the link on the Emails settings note is underlined.
-- The dashboard widget sorts tests by name ignoring case, and writes the days left with a thousands separator.
+- The dashboard widget sorts tests by name ignoring case, and writes the day count with a thousands separator.
 - When Craft's email settings can't deliver ABTestCraft's emails to anyone (as with Sendmail on Craft Cloud, which has no mail server), ABTestCraft's pages now warn admins and people who manage its emails, with a link to the email settings for admins. Diagnostics say whether the last email got through. The warning goes once an email is delivered.
 - Amounts in emails are formatted the English way, to match their text. An email sent during a visit to a French site gave "2,90 $US".
 - The scheduled-end email's planned sample, the guardrail's visitor counts and the number of days in emails have thousands separators.
@@ -67,18 +67,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a test's settings from a page opened before someone else saved them is refused, with a message to reload: it used to undo their changes without a word, since the form sends every setting as it was when opened.
 - For someone who has chosen their own time zone in their Craft account, the results page's daily revenue chart counted orders by their date instead of the site's, and the weekly summary could go on the wrong day when the scheduled check ran during their visit to the control panel. Cancelling an order or changing its status in the control panel now takes it off the site's date it counted on, and diagnostics name the site's time zone (and theirs, if different). The update from before 1.2.0, run from the control panel, rebuilds daily stats by the site's dates too.
 - A hypothesis, variant description, learnings or note longer than 16,000 characters is refused with a message under the field (the boxes stop there too). On MySQL a test or its learnings gave "Couldn't save" with nothing to say why, and a note gave a database error. A test that can't be saved for another reason now says the error is in Craft's logs.
+- Phone, email, form, download and custom-event conversions are counted on sites with their own `actionTrigger` or installed in a subfolder. The page script posted them to `/actions/abtestcraft/track/convert` whatever the site's action URL, so on those sites they were never counted. It now uses the address Craft gives, as page-visit goals already did.
+- The test form's Safety guardrail section says its email goes to everyone who gets ABTestCraft emails, with a link to the Emails page. It said only the Notification Emails in the settings got it, as before 1.9.0.
 
 ### Security
 - Only pages a person may edit can be tested. Someone with **Manage tests** but no permission to edit an entry (or its site) can no longer save a test on that page, start or resume it, or show its winner to everyone. Nor can they choose an entry they can't view as a variant. Pausing and ending without showing a winner are still allowed, since they stop visitors seeing the variant. A new test can no longer be saved to a site the person can't edit.
 - A shared results page, a client preview and the unsubscribe page always send `<meta name="referrer" content="no-referrer">`, and any other referrer meta tag is removed. SEOmatic's own tag (`no-referrer-when-downgrade`) took priority over the `Referrer-Policy` header and sent the secret link to other HTTPS sites.
-- The conversion rate limit can no longer be dodged by sending a different `CF-Connecting-IP` header with each request: the visitor's IP address now comes from Craft (which reads proxy headers only from proxies you trust). The limit applies per visitor per test, as the setting now says. A very long header or test handle no longer fills the error log with database errors.
+- The conversion rate limit can no longer be dodged by sending a different `CF-Connecting-IP`, `X-Forwarded-For` or other proxy header with each request: it now applies per visitor per test, whatever IP address the request claims, as the setting now says. (Craft trusts proxy headers from any host unless its `trustedHosts` setting lists your proxies.) A very long header or test handle no longer fills the error log with database errors.
 - Diagnostics and the plugin's list of recent problems hide secrets that a logged error might quote: Craft's security key, the database password, the mail transport's passwords and API keys, license keys, and environment variables named like passwords, secrets, keys or tokens.
 
 ## [1.9.0] - 2026-12-07
 
 ### Added
 - **Purchases and Added to cart goals** for Craft Commerce 5 stores. Purchases counts completed orders from visitors in the test, from any page of the site (checkout is rarely the page being tested). Added to cart counts visitors who add something to their cart. Carts are linked to visitors, so an order a payment gateway completes later still counts.
-- **Tests judged on revenue.** A test with Purchases as its primary goal can be judged on revenue per visitor (recommended) or on the purchase rate, and its results show both. Revenue per visitor counts everyone in the test, buyers or not; each visitor's spend is capped at the 99th percentile, so one very large order can't decide the test. A verdict needs at least 50 buyers in each version, and the planned sample uses the store's own spread of order values.
+- **Tests judged on revenue.** A test with Purchases as its primary goal can be judged on revenue per visitor (recommended) or on the purchase rate, and its results show both. Revenue per visitor counts everyone in the test, buyers or not; each visitor's spend is capped at the 99th percentile, so one very large order can't decide the test. A verdict needs at least 50 buyers in each version, and the planned sample uses the spread of the original's revenue per visitor (the new-test form's estimate uses the store's orders from the last 90 days). Orders paid with Commerce's Dummy gateway are test purchases and never count.
 - **Revenue that stays right after checkout:** refunds come off (never more than the order's value), orders that move into an excluded status such as Cancelled stop counting (and count again if they move out), and orders edited in the control panel after they complete count at their new value.
 - Revenue on the results page (a table, a chart and the Breakdown by group), the Tests list, emails, console stats, the CSV export and diagnostics. The new-test form's "How long will this take?" switches to revenue when Purchases judges the test.
 - A **Commerce** section in the plugin's settings: whether revenue is products after discounts or the order total, and which order statuses don't count.
@@ -90,10 +92,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The safety guardrail, "When a winner is found" and the winner email run in a queue job after orders and carts change a test's results, so checkout doesn't wait for them.
-- The tests table's old variant columns (`variantEntryId`, `variantDraftId`, `trafficSplit`) are removed, as planned in 1.8.0. Any test without a variant row gets one from them first. **Going back to 1.8.0 after updating isn't supported.** The test model keeps read-only (deprecated) properties for them; code that sets them now gets an error. Restart any long-running queue workers after updating, as they still expect the old columns.
+- The tests table's old variant columns (`variantEntryId`, `variantDraftId`, `trafficSplit`) are removed. Any test without a variant row gets one from them first. **Going back to 1.8.0 after updating isn't supported.** The test model keeps read-only (deprecated) properties for them; code that sets them now gets an error. Restart any long-running queue workers after updating, as they still expect the old columns.
 - The weekly summary's on/off switch moved from the plugin's settings to the Emails page. Updating keeps it on where it was on. `sendWeeklySummary` in `config/abtestcraft.php` still wins, so a per-environment value keeps working on a copy of the live database.
 - The "no notification address" warning in the control panel now links to the Emails page, or suggests "Email me" to people who can't change the list.
 - Diagnostics count who gets emails (never the addresses): the Notification Emails setting after resolving an environment variable, the list, whether this site counts as live, and the weekly summary (on or off, and when it was last due and whether it was sent).
+
+### Removed
+- For developers: `TestRecord::getVariantEntry()`, `Test::haveVariantsChanged()`, `Test::prepareVariantsForSave()` and `Test::validateNotDescendantOfControl()`. Use `Test::getVariantEntry()` and the test's variants instead.
 
 ### Fixed
 - On sites using Craft's database cache (as Craft Cloud does without Valkey), the check during normal traffic (scheduled starts and ends, the safety guardrail, "When a winner is found" and the weekly summary) ran once and then almost never again, as expired cache rows stopped it. It now runs once a minute with any cache. Running `abtestcraft/tests/run-scheduled` from cron wasn't affected. Diagnostics name the cache.
@@ -104,7 +109,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A variant page in the trash stopped a running test from being paused or ended.
 - Headline figures could wrap in the middle of a number on narrow screens and in print.
 - The results line chart was invisible on a test's first day.
-- The shared results link's help line had too little contrast, and its share field had no label.
+- The results page's Get help line had too little contrast, and the share link field had no label.
 - Accessibility: the test's Status, Started and Ended details are a description list, as in Craft's own details, instead of out-of-order headings.
 
 ## [1.8.0] - 2026-12-05
@@ -151,7 +156,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.6.3] - 2026-12-04
 
 ### Changed
-- The control panel, permissions, settings and notification emails now say "A/B test" throughout. Some places still used "split test", the plugin's old name: the Tests page heading and breadcrumbs, the "Manage A/B tests" permission, the Google Analytics settings, and every email subject (for example "A/B test 'Pricing headline' has a winner"). If you filter these emails by subject, update the filter. Log messages and browser console warnings now start with "ABTestCraft:".
+- The control panel, permissions, settings and notification emails now say "A/B test" throughout. Some places still used "split test", the plugin's old name: the Tests page heading and breadcrumbs, the "Manage A/B tests" permission, the Google Analytics settings, and every email subject (for example "A/B test 'Pricing headline' has a winner"). If you filter these emails by subject, update the filter. Log messages no longer say "split test", and warnings in the log and the browser console start with "ABTestCraft:".
 
 ## [1.6.2] - 2026-12-04
 

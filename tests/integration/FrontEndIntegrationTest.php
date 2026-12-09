@@ -247,15 +247,17 @@ class FrontEndIntegrationTest extends Unit
      * With every conversion counted, the page script is told to send repeats on the same page too
      */
     /**
-     * The conversion limit can't be dodged with a made-up CF-Connecting-IP
-     * header (a new one each time, or one too long to store), and still
-     * applies to a test with a very long handle
+     * The conversion limit can't be dodged with made-up proxy headers
+     * (CF-Connecting-IP, or X-Forwarded-For and Client-IP, which Craft trusts
+     * from any host by default: a new one each time, or one too long to
+     * store), and still applies to a test with a very long handle
      */
     public function testTheConversionLimitHoldsWhateverTheRequestSays(): void
     {
         foreach ([
             [null, fn(int $i) => ["CF-Connecting-IP: 203.0.113.{$i}"]],
             [null, fn() => ['CF-Connecting-IP: ' . str_repeat('1', 250)]],
+            [null, fn(int $i) => ["X-Forwarded-For: 198.51.100.{$i}", "Client-IP: 192.0.2.{$i}"]],
             ['long' . str_repeat('h', 246), fn() => []],
         ] as [$handle, $headers]) {
             // One running test on the page at a time
