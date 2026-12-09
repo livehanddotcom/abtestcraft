@@ -283,6 +283,26 @@ class FrontEndIntegrationTest extends Unit
         $this->assertStringContainsString('"countEveryConversion":true', $this->get('/pages/original-page')['body']);
     }
 
+    /**
+     * The tracking script on a tested page is the compacted one (it's sent inline on every tested page)
+     */
+    public function testTheScriptOnATestedPageIsCompacted(): void
+    {
+        $this->createTest(['trafficSplit' => 100]);
+        $body = $this->get('/pages/original-page')['body'];
+
+        preg_match_all('#<script[^>]*>([\s\S]*?)</script>#', $body, $scripts);
+        $tracking = array_values(array_filter($scripts[1], fn(string $s) => str_contains($s, 'trackConversion')
+            && str_contains($s, 'trackingEndpoint')));
+        $this->assertNotEmpty($tracking, 'The tracking script is on the page');
+        $script = $tracking[0];
+        $source = (string) file_get_contents(dirname(__DIR__, 2) . '/src/web/assets/tracking/tracking.js');
+
+        $this->assertDoesNotMatchRegularExpression('#^\s*(//|/\*|\*)#m', $script, 'No comment lines');
+        $this->assertDoesNotMatchRegularExpression('#^[ \t]+\S#m', $script, 'No indentation');
+        $this->assertLessThan(strlen($source) * 0.7, strlen($script), 'Much smaller than the source');
+    }
+
     public function testTheVariantsOwnUrlIsNotIndexed(): void
     {
         $this->createTest(['trafficSplit' => 100]);
