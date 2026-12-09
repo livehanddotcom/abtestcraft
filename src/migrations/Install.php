@@ -22,6 +22,7 @@ class Install extends Migration
 {
     public function safeUp(): bool
     {
+        $this->clearLeftoverTables();
         $this->createTables();
         $this->createIndexes();
         $this->addForeignKeys();
@@ -32,10 +33,86 @@ class Install extends Migration
     public function safeDown(): bool
     {
         $this->releaseVariantDrafts();
+        $this->removeWidgets();
+        $this->releaseQueuedJobs();
         $this->dropForeignKeys();
         $this->dropTables();
 
         return true;
+    }
+
+    /**
+     * Tables left by an earlier install. An install that failed part way on
+     * MySQL (which can't roll back creating tables) leaves them empty: they're
+     * dropped, so installing again works. Tables with tests in them (the
+     * plugin removed without uninstalling it) are never dropped: installing
+     * stops and says so.
+     */
+    protected function clearLeftoverTables(): void
+    {
+        $prefix = $this->db->tablePrefix . 'abtestcraft_';
+        $leftover = array_filter(
+            $this->db->getSchema()->getTableNames('', true),
+            fn(string $table) => str_starts_with($table, $prefix)
+        );
+        if ($leftover === []) {
+            return;
+        }
+
+        $tests = $this->db->tableExists('{{%abtestcraft_tests}}')
+            ? (int) (new \craft\db\Query())->from('{{%abtestcraft_tests}}')->count('*', $this->db)
+            : 0;
+        if ($tests > 0) {
+            throw new \RuntimeException(
+                "ABTestCraft's tables from an earlier install are still in the database, with {$tests} test(s) "
+                . 'in them (the plugin was probably removed without being uninstalled). Installing would replace '
+                . 'them, so it has stopped. To keep those tests, restore a database backup from before the plugin '
+                . 'was removed. To start fresh, delete the tables whose names start with "' . $prefix . '", then '
+                . 'install again.'
+            );
+        }
+
+        Craft::warning(
+            'Dropping empty ABTestCraft tables left by an earlier install: ' . implode(', ', $leftover),
+            __METHOD__
+        );
+        $this->dropForeignKeys();
+        $this->dropTables();
+    }
+
+    /**
+     * Remove the A/B Tests dashboard widget from everyone's dashboard: once
+     * the plugin is gone it would show as a "missing widget"
+     */
+    protected function removeWidgets(): void
+    {
+        $this->delete('{{%widgets}}', ['type' => 'livehand\abtestcraft\widgets\TestsWidget']);
+    }
+
+    /**
+     * Remove ABTestCraft's jobs still waiting in the queue: once the plugin is
+     * gone they can only fail. Never stops the uninstall.
+     */
+    protected function releaseQueuedJobs(): void
+    {
+        try {
+            $queue = Craft::$app->getQueue();
+            if (!$queue instanceof \craft\queue\QueueInterface) {
+                return;
+            }
+            foreach ($queue->getJobInfo() as $info) {
+                try {
+                    $job = $queue->getJobDetails((string) $info['id'])['job'] ?? null;
+                } catch (\Throwable) {
+                    continue;
+                }
+                if (is_object($job) && str_starts_with(get_class($job), 'livehand\abtestcraft\\')) {
+                    $queue->release((string) $info['id']);
+                }
+            }
+        } catch (\Throwable $e) {
+            Craft::warning('Could not remove ABTestCraft\'s queued jobs: ' . $e->getMessage(), __METHOD__);
+        }
     }
 
     /**

@@ -139,9 +139,25 @@ $check = function(bool $ok, string $what) use (&$failures): void {
 $check($tables() === $expected, 'Installed: ' . implode(', ', $tables()));
 $before = $schema();
 
+// The dashboard widget on the admin's dashboard, and a job waiting in the queue
+$admin = craft\elements\User::find()->admin()->status(null)->one();
+Craft::$app->getUser()->setIdentity($admin);
+$widget = Craft::$app->getDashboard()->createWidget(['type' => livehand\abtestcraft\widgets\TestsWidget::class]);
+$check(Craft::$app->getDashboard()->saveWidget($widget), 'Added the A/B Tests widget to the dashboard');
+Craft::$app->getQueue()->push(new livehand\abtestcraft\jobs\RebuildCascadeJob(['testId' => 1]));
+$widgets = fn(): int => (int) (new craft\db\Query())->from('{{%widgets}}')
+    ->where(['type' => 'livehand\abtestcraft\widgets\TestsWidget'])->count();
+$jobs = fn(): int => count(array_filter(
+    Craft::$app->getQueue()->getJobInfo(),
+    fn(array $info) => str_contains((string) $info['description'], 'cascade')
+));
+$check($widgets() >= 1 && $jobs() >= 1, 'A widget and a queued job to begin with');
+
 $craft('plugin/uninstall', 'abtestcraft');
 $check($tables() === [], 'Uninstalling removes every table' . ($tables() ? ' (left: ' . implode(', ', $tables()) . ')' : ''));
 $check(!$installed(), 'Uninstalling removes the plugin record');
+$check($widgets() === 0, 'Uninstalling removes the dashboard widget (it would show as a missing widget)');
+$check($jobs() === 0, 'Uninstalling removes the plugin\'s queued jobs (they could only fail)');
 
 $craft('plugin/install', 'abtestcraft');
 $check($tables() === $expected, 'Installing again creates every table');
@@ -151,6 +167,36 @@ $check($changes === [], 'Installing again gives the same columns, indexes and fo
 foreach ($changes as $change) {
     echo "          {$change}\n";
 }
+
+// Tables left by an earlier install (one that failed part way on MySQL, which
+// can't roll back creating tables, or the plugin removed without uninstalling it)
+$forget = fn() => Craft::$app->getDb()->createCommand()->delete('{{%plugins}}', ['handle' => 'abtestcraft'])->execute();
+$forget();
+$craft('plugin/install', 'abtestcraft');
+$check($installed() && $tables() === $expected && $differences($before, $schema()) === [], 'Installing over empty leftover tables works');
+
+$now = craft\helpers\Db::prepareDateForDb(new DateTime());
+Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_tests}}', [
+    'siteId' => Craft::$app->getSites()->getPrimarySite()->id, 'name' => 'Left behind', 'handle' => 'leftbehind',
+    'status' => 'completed', 'controlEntryId' => (int) (new craft\db\Query())->select(['id'])->from('{{%entries}}')->scalar(),
+    'goalType' => 'phone', 'dateCreated' => $now, 'dateUpdated' => $now, 'uid' => craft\helpers\StringHelper::UUID(),
+])->execute();
+$forget();
+$command = array_map('escapeshellarg', [PHP_BINARY, $siteDir . '/craft', 'plugin/install', 'abtestcraft', '--interactive=0']);
+exec(implode(' ', $command) . ' 2>&1', $output, $code);
+$output = implode("\n", $output);
+$check(
+    !$installed() && str_contains($output, 'still in the database, with 1 test(s)'),
+    'Installing over leftover tables with tests in them stops and says why'
+);
+$check(
+    $tables() === $expected && (new craft\db\Query())->from('{{%abtestcraft_tests}}')->where(['handle' => 'leftbehind'])->exists(),
+    'Those tables and their test are kept'
+);
+// Back to installed, for anything after this
+Craft::$app->getDb()->createCommand()->delete('{{%abtestcraft_tests}}', ['handle' => 'leftbehind'])->execute();
+$craft('plugin/install', 'abtestcraft');
+$check($installed(), 'Installed again after removing the leftover test');
 
 if ($failures) {
     fwrite(STDERR, "{$failures} uninstall check(s) failed\n");

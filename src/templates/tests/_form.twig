@@ -644,7 +644,7 @@
     {% if hasCommerce or purchaseGoal or cartGoal %}
         {% if not hasCommerce %}
             <div class="abtc-commerce-missing" role="status">
-                {{ "Craft Commerce isn't installed, so purchases and carts aren't being counted. The results recorded so far are kept."|t('abtestcraft') }}
+                {{ craft.abtestcraft.commerceMissingReason() }}, so purchases and carts aren't being counted. The results recorded so far are kept.
             </div>
         {% endif %}
 

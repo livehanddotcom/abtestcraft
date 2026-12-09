@@ -484,6 +484,68 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->assertSame(['control' => 2, 'variant' => 1], ABTestCraft::getInstance()->stats->getTestStats($test)['visitors']);
     }
 
+    /**
+     * 1.0.0 kept one conversion type per visitor (the last) and no goal
+     * slots, so a visitor who converted on two goals shows only the second.
+     * Its daily per-goal conversion counts still have the first: the backfill
+     * uses them, except in unlimited mode (which counted repeats) and where a
+     * goal would count more visitors than converted at all.
+     */
+    public function testBackfillKeepsConversionsOnEarlierGoalsFrom100(): void
+    {
+        $projectConfig = Craft::$app->getProjectConfig();
+        $modeBefore = $projectConfig->get('plugins.abtestcraft.settings.conversionCountingMode');
+        $backfill = function(Test $test, ?string $mode, array $phoneConversions) use ($projectConfig): array {
+            $db = Craft::$app->getDb();
+            $now = Db::prepareDateForDb(new DateTime());
+            $today = (new DateTime('now', new \DateTimeZone(Craft::$app->getTimeZone())))->format('Y-m-d');
+            // Visitor 1: phone, then email (the row says email). Visitor 2: email. Visitor 3: nothing
+            foreach (['email', 'email', null] as $type) {
+                $db->createCommand()->insert('{{%abtestcraft_visitors}}', [
+                    'testId' => $test->id, 'visitorId' => StringHelper::UUID(), 'variant' => Test::VARIANT_VARIANT,
+                    'converted' => $type !== null, 'conversionType' => $type, 'dateConverted' => $type ? $now : null,
+                    'dateCreated' => $now, 'dateUpdated' => $now, 'uid' => StringHelper::UUID(),
+                ])->execute();
+            }
+            foreach (['phone' => $phoneConversions['variant'], 'email' => 2] as $goalType => $conversions) {
+                $db->createCommand()->insert('{{%abtestcraft_daily_stats}}', [
+                    'testId' => $test->id, 'date' => $today, 'variant' => Test::VARIANT_VARIANT, 'goalType' => $goalType,
+                    'impressions' => 0, 'conversions' => $conversions, 'dateCreated' => $now, 'dateUpdated' => $now,
+                    'uid' => StringHelper::UUID(),
+                ])->execute();
+            }
+
+            $projectConfig->set('plugins.abtestcraft.settings.conversionCountingMode', $mode);
+            $migration = new m261126_000001_per_visitor_stats();
+            foreach (['utc' => 'UTC', 'siteZone' => Craft::$app->getTimeZone()] as $property => $zone) {
+                (new \ReflectionProperty($migration, $property))->setValue($migration, new \DateTimeZone($zone));
+            }
+            (new \ReflectionMethod($migration, 'backfillTest'))->invoke($migration, (int) $test->id);
+            ABTestCraft::getInstance()->stats->invalidateStatsCache((int) $test->id);
+
+            return ABTestCraft::getInstance()->stats->getTestStats($test);
+        };
+
+        try {
+            // Per goal type (the default): visitor 1's phone conversion is kept
+            $stats = $backfill($this->createTest(), null, ['variant' => 1]);
+            $this->assertSame(2, $stats['convertedVisitors']['variant']);
+            $this->assertSame(1, $stats['goalStats']['phone']['variant']['convertedVisitors']);
+            $this->assertSame(2, $stats['goalStats']['email']['variant']['convertedVisitors']);
+
+            // Unlimited: the counts include repeats, so only the visitor records count
+            $stats = $backfill($this->createTest(), 'unlimited', ['variant' => 1]);
+            $this->assertSame(0, $stats['goalStats']['phone']['variant']['convertedVisitors'] ?? 0);
+
+            // More phone conversions than converted visitors: not used
+            $stats = $backfill($this->createTest(), 'per_goal_type', ['variant' => 5]);
+            $this->assertSame(0, $stats['goalStats']['phone']['variant']['convertedVisitors'] ?? 0);
+            $this->assertSame(2, $stats['goalStats']['email']['variant']['convertedVisitors']);
+        } finally {
+            $projectConfig->set('plugins.abtestcraft.settings.conversionCountingMode', $modeBefore);
+        }
+    }
+
     // ========================================
     // Helpers
     // ========================================
