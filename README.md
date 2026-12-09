@@ -34,6 +34,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 - Craft CMS 5.0.0 or later
 - PHP 8.2 or later
 - Optional: Craft Commerce 5, for the Purchases and Added to cart goals and revenue results
+- Pages rendered by Craft's own templates. Visitors are assigned a version when Craft renders the page, so a headless front end (one that reads content over GraphQL or the Element API, or a site in `headlessMode`) isn't tested: it always gets the original content.
 
 ## Installation
 
@@ -322,11 +323,13 @@ Only real visitors take part in tests. These see the control, get no cookies and
 
 - **Bots**: search engine crawlers, link previews (Slack, Facebook, Bluesky, Mastodon and the like), uptime monitors, headless browsers and HTTP libraries such as curl. Bots don't keep cookies, so otherwise each request would count as a new visitor. Turn off with **Exclude Bots**.
 - **Prefetches and prerenders**: a browser loading a tested page ahead of time, in case the visitor opens it (Chrome's speculation rules, `<link rel="prefetch">`, Firefox's link prefetching). The request gets a `503` with `Cache-Control: no-store`, which browsers drop, and the page is loaded normally if the visitor does open it. A goal page that's prerendered is only counted once the visitor actually sees it.
-- **`HEAD` requests**: link checkers and monitors that only ask for the headers.
+- **`HEAD` requests**: link checkers and monitors that only ask for the headers. A CDN or caching proxy may turn a `HEAD` request into a normal one before it reaches your site (nginx's cache does by default), and then it counts like a visit unless it's recognized as a bot, as most monitors and link checkers are.
 - **Control panel users**: anyone logged in with control panel access, so editors checking their own pages don't skew results. Turn off with **Exclude Control Panel Users**.
 - **Previews**: Live Preview and shared preview links.
 
-Visitors whose browser blocks cookies are counted too, but the plugin can't remember them: each page view gets a version at random and counts as a new visitor. Few browsers block first-party cookies, so this rarely moves results.
+Visitors whose browser blocks cookies are counted too, but the plugin can't remember them: each page view gets a version at random and counts as a new visitor. Few browsers block first-party cookies, so this rarely moves results. A private window, or clearing cookies, also makes a returning visitor new.
+
+Visitors with JavaScript turned off see their version and are counted, since that happens on the server. Click goals (phone, email, downloads, custom events) and Page Visits goals are counted by small scripts, so those visitors can't convert through them. Ad blockers don't get in the way: everything the plugin loads and sends comes from your own site, and uBlock Origin and AdGuard with their default lists, and the lists Brave Shields uses (EasyList, EasyPrivacy and Brave's own), block none of it (checked December 2026).
 
 To see a variant on the real page while logged in, add `?abtestcraft=variant` (or `variant2`, `variant3` or `control`) to the tested page's URL. Those views are never counted, and the parameter is ignored for visitors without control panel access.
 
