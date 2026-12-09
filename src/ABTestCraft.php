@@ -104,6 +104,9 @@ class ABTestCraft extends BasePlugin
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
+    /** Whether this request's once-a-minute checks have run (runRequestChecks) */
+    private bool $requestChecksRan = false;
+
     public static function config(): array
     {
         return [
@@ -350,15 +353,15 @@ class ABTestCraft extends BasePlugin
         }
 
         // Scheduled starts/ends, guardrails, auto-stop and the weekly summary:
-        // checked at most once a minute after web requests (or from cron with
-        // `./craft abtestcraft/tests/run-scheduled`)
+        // checked at most once a minute during web requests (or from cron with
+        // `./craft abtestcraft/tests/run-scheduled`). Run when the request's
+        // action finishes, not after the request: Craft runs its after-request
+        // callbacks before any after-request handler, and Craft Cloud sends
+        // its cache purges from one, so pages a scheduled start invalidated
+        // after that stayed in Cloud's cache. After the request only for one
+        // that ended without its action finishing.
         if (!Craft::$app->getRequest()->getIsConsoleRequest()) {
-            Craft::$app->on(\yii\base\Application::EVENT_AFTER_REQUEST, function () {
-                // The site's address for the links in emails, from signed-in control panel users' requests
-                // (first, so this request's checks already use it)
-                $this->notifications->rememberWebUrl();
-                $this->rules->maybeTick();
-            });
+            $this->registerRequestChecks();
         }
 
         // Count smart-mode form goals when Freeform/Formie accept a submission
@@ -707,6 +710,32 @@ class ABTestCraft extends BasePlugin
             $alert .= ' ' . Craft::t('abtestcraft', 'Use “Email me” on the Tests page to get them yourself.');
         }
         $event->alerts[] = $alert;
+    }
+
+    /**
+     * Run the once-a-minute checks when this request's action finishes, or
+     * after the request if it ends without one finishing (see attachEventHandlers)
+     */
+    public function registerRequestChecks(): void
+    {
+        Craft::$app->on(\yii\base\Application::EVENT_AFTER_ACTION, [$this, 'runRequestChecks']);
+        Craft::$app->on(\yii\base\Application::EVENT_AFTER_REQUEST, [$this, 'runRequestChecks']);
+    }
+
+    /**
+     * The once-a-minute checks, for a web request (once per request, however
+     * many actions it runs)
+     */
+    public function runRequestChecks(): void
+    {
+        if ($this->requestChecksRan) {
+            return;
+        }
+        $this->requestChecksRan = true;
+        // The site's address for the links in emails, from signed-in control panel users' requests
+        // (first, so this request's checks already use it)
+        $this->notifications->rememberWebUrl();
+        $this->rules->maybeTick();
     }
 
     /**

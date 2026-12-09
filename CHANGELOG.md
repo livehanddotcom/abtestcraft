@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updating from 1.0.x keeps each goal's conversions. 1.0.0 recorded only a visitor's last conversion, so a visitor who tapped the phone link and then the email link was counted for the email goal only, and the update's per-visitor rebuild dropped the phone conversion from that goal's results. The update now uses 1.0.0's daily counts for each goal where they're higher (except with **All conversions** counting, where those counts include repeats).
 - Uninstalling ABTestCraft removes its dashboard widget (left behind, it showed as a missing widget) and its jobs waiting in the queue (which could only fail).
 - Installing ABTestCraft where its tables are left from an earlier install (one that stopped part way on MySQL, or the plugin removed without uninstalling) no longer fails with "table already exists". Empty tables are replaced. If they still hold tests, installing stops and says how to keep or remove them.
+- On Craft Cloud without a cron job, a test that started on schedule during normal traffic left its page in Cloud's cache, so it ran without anyone being assigned until the cache expired (up to a day). The check during traffic now runs before Craft Cloud sends the request's cache purges. Starting from the control panel, or from `abtestcraft/tests/run-scheduled` on cron, wasn't affected.
 - When Craft Commerce is installed but switched off, ABTestCraft's notices, the weekly summary and diagnostics say "Craft Commerce is switched off", not "isn't installed".
 
 ### Security
