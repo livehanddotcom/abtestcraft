@@ -556,8 +556,9 @@ class ABTestCraft extends BasePlugin
             'testHandle' => $test->handle,
             'variant' => $variant,
             // No CSRF token: a token baked into the page goes stale under any
-            // page cache, and the endpoint doesn't need one (see TrackController)
-            'trackingEndpoint' => '/actions/abtestcraft/track/convert',
+            // page cache, and the endpoint doesn't need one (see TrackController).
+            // Built by Craft: "/actions/..." misses a subfolder install or a custom actionTrigger
+            'trackingEndpoint' => $this->pageVisits->actionPath('abtestcraft/track/convert'),
             'trackPhoneClicks' => $settings->trackPhoneClicks,
             'trackEmailClicks' => $settings->trackEmailClicks,
             'trackFormSubmissions' => $settings->trackFormSubmissions,

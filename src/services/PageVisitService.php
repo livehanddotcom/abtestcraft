@@ -186,6 +186,16 @@ var s=document.createElement('script');s.src=j.script;s.async=true;document.head
 JS;
     }
 
+    /**
+     * A controller action's URL, root-relative so a page cached under one host
+     * name still posts to the host it was loaded from. Built by Craft, so it
+     * keeps a subfolder install's path and a custom actionTrigger.
+     */
+    public function actionPath(string $action): string
+    {
+        return $this->rootRelative(UrlHelper::actionUrl($action));
+    }
+
     private function rootRelative(string $url): string
     {
         $path = (string) parse_url($url, PHP_URL_PATH);

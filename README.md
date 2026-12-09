@@ -20,7 +20,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 - **GA4/GTM Integration**: Push events to dataLayer for analytics tracking
 - **SEO Protection**: Automatic noindex/canonical tags on variant entries
 - **Cascade Support**: Child pages inherit parent's variant assignment
-- **Privacy-Friendly**: First-party cookies only, no external trackers, and an optional consent mode (Google Consent Mode, Cookiebot, CookieYes, Complianz, OneTrust)
+- **Privacy-Friendly**: First-party cookies only, no external trackers, and an optional consent mode (Google Consent Mode, Cookiebot, CookieYes, Complianz, OneTrust, CookieConsent)
 - **Scheduling**: Start and end tests automatically
 - **Apply the Winner**: Show a winning variant to everyone on the original page, by hand or automatically when a winner is found
 - **Safety Guardrail**: Optionally pause a test whose variant is clearly doing much worse, built to avoid false alarms
@@ -67,7 +67,7 @@ For **Change this page**, click **Edit the draft** on the test's settings page a
 
 ### 3. Start the Test
 
-Click **Start Test** when ready.
+Click **Start test** when ready.
 
 ### 4. View Results
 
@@ -165,8 +165,10 @@ Track custom conversions via JavaScript:
 
 ```javascript
 // In your template or JavaScript
-window.ABTestCraft.trackConversion('purchase_complete');
+window.ABTestCraft.trackConversion('newsletter_signup');
 ```
+
+The name must match one entered in the test's Custom Event goal; other names aren't counted.
 
 ## Configuration
 
@@ -179,7 +181,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Track Email Clicks | On | Automatically track mailto: links |
 | Track Form Submissions | On | Automatically track form submits |
 | Track File Downloads | On | Automatically track file downloads |
-| Conversion Rate Limit | 10/min | Max conversions per IP per test per minute (the page-visit beacon has its own limit of 120 page views per visitor per minute) |
+| Conversion Rate Limit | 10/min | Max conversions per visitor per test per minute (the page-visit beacon has its own limit of 120 page views per visitor per minute) |
 | Conversion Counting | Per Goal Type | How to count multiple conversions |
 | Significance Threshold | 95% | Confidence level to declare significance |
 | Minimum Test Duration | 7 days | Days a test must run before a winner is called |
@@ -246,7 +248,7 @@ Results show both either way. For revenue per visitor:
 - **Refunds** made in Commerce come off the order's revenue while its test runs (never more than the order's value). The visitor still counts as a buyer. Refunds recorded outside Commerce (by editing a transaction directly) aren't seen.
 - **Don't count orders with these statuses** (in the settings): an order that moves into one of these, say Cancelled, stops counting, both as revenue and as a purchase, and counts again if it moves out.
 - **Orders edited in the control panel** after they're completed count at their new value.
-- Once a test ends, its results are final: later refunds and changes don't alter them.
+- Once a test ends, its results are final: later refunds and order changes don't alter them. Changing **Revenue counts** in the settings does recalculate them.
 
 ### Orders that aren't counted
 
@@ -267,7 +269,7 @@ Pages that aren't under test stay cached. For **Added to cart** to count from a 
 
 ### Comparing revenue in GA4
 
-ABTestCraft doesn't send a purchase event of its own, since your store's GA4 `purchase` event would be counted twice. Every impression also sends GA4's `experience_impression` event, so GA4 can split your existing purchase events by version (see [GA4/GTM Integration](#ga4gtm-integration)). As with conversions, GA4's numbers won't match ABTestCraft's exactly; decide tests on ABTestCraft's results.
+ABTestCraft doesn't send a purchase event of its own, since your store's GA4 `purchase` event would be counted twice. With the dataLayer setting on, every impression also sends GA4's `experience_impression` event, so GA4 can split your existing purchase events by version (see [GA4/GTM Integration](#ga4gtm-integration)). As with conversions, GA4's numbers won't match ABTestCraft's exactly; decide tests on ABTestCraft's results.
 
 ### If Commerce is removed
 
@@ -289,11 +291,11 @@ A visitor's groups are recorded once, when they're first assigned, and their lat
 
 With several groups, one will often look like a winner by chance, so:
 
-- A row says **Too few visitors to tell** until both versions in that group reach the planned sample size for the group's own conversion rate (the same calculation the whole test uses).
+- A row says **Too few visitors to tell** until every version in that group reaches the planned sample size for the group's own conversion rate (the same calculation the whole test uses).
 - Otherwise it says **Variant likely better** or **Variant likely worse** only when the difference holds after correcting for the number of groups compared (Holm–Bonferroni), and **No clear difference** when it doesn't.
 - Groups never call a winner. Decide on the whole test's result, or run a new test aimed at the group.
 
-The breakdown is also on the shared results link, in its PDF, and in the CSV export. Tests that were already running when a site updated to 1.7.0 have groups from the update onwards, and say so.
+The breakdown is also on the shared results link, in its PDF, and in the CSV export (`./craft abtestcraft/tests/export`). Tests that were already running when a site updated to 1.7.0 have groups from the update onwards, and say so.
 
 ## Who's in the Test
 
@@ -317,7 +319,7 @@ Only real visitors take part in tests. These see the control, get no cookies and
 
 Visitors whose browser blocks cookies are counted too, but the plugin can't remember them: each page view gets a version at random and counts as a new visitor. Few browsers block first-party cookies, so this rarely moves results.
 
-To see a variant on the real page while logged in, add `?abtestcraft=variant` (or `?abtestcraft=control`) to the tested page's URL. Those views are never counted, and the parameter is ignored for visitors who aren't logged in.
+To see a variant on the real page while logged in, add `?abtestcraft=variant` (or `variant2`, `variant3` or `control`) to the tested page's URL. Those views are never counted, and the parameter is ignored for visitors without control panel access.
 
 ## Scheduling
 
@@ -345,7 +347,7 @@ The original entry still supplies anything that SEO plugins build from the page'
 
 People without a control panel account, such as a client or a manager, can see a test through a link. Create links in the **Share with clients** panel at the bottom of a test's results page:
 
-- **Preview links** open the original page, with a small bar to switch between the original and the variant. They work for a test in any status, so a client can approve a variant before the test starts. Views through a preview link are never assigned, tracked or counted. The link shows the version on the original page itself; child pages don't follow it.
+- **Preview links** open the original page, with a small bar to switch between the original and each variant. They work for a test in any status, so a client can approve a variant before the test starts. Views through a preview link are never assigned, tracked or counted. The link shows the version on the original page itself; child pages don't follow it.
 - **Results links** open a read-only copy of the results page: the verdict, conversion rates, confidence, charts, results by goal, the hypothesis, what the variant changes, and the learnings. It has no admin actions, and **Save as PDF** prints a clean copy.
 
 Each link expires after 1, 7, 30 or 90 days, or never, and can be revoked at any time, which stops it working at once. The panel shows when each link was last opened. Links are long random tokens, sent with `noindex` and `Referrer-Policy: no-referrer` and never cached. Creating and revoking links needs the **Share tests with clients** permission.
@@ -390,10 +392,10 @@ When it triggers, every visitor sees the original again, the test's data is kept
 With **Require Consent** switched on, only visitors who've given consent take part. Everyone else sees the original page, gets no cookies and isn't counted. Visitors who withdraw consent are taken out of tests and lose ABTestCraft's cookies. Consent comes from any of:
 
 - **Google Consent Mode**, which most consent banners send. ABTestCraft watches the `analytics_storage` signal by default (A/B testing measures behaviour, the "analytics" or "statistics" choice in most banners); you can choose `personalization_storage` or `functionality_storage` instead. Whether A/B testing counts as analytics or personalization is a legal call for each site.
-- **A consent banner's own cookie**: Cookiebot, CookieYes, Complianz or OneTrust (detected automatically), or a custom cookie name and value.
+- **A consent banner's own cookie**: Cookiebot, CookieYes, Complianz, OneTrust or CookieConsent (detected automatically), or a custom cookie name and value.
 - **JavaScript**: call `ABTestCraft.setConsent(true)` (or `false`) when the visitor chooses.
 
-Results then only reflect visitors who consented. Visitors join tests from the page view after they consent, so a conversion on the page where someone first consents isn't counted. Changing these settings changes the small script on every page; saving them in the control panel refreshes the Blitz cache, but if you set them in `config/abtestcraft.php`, refresh your Blitz cache (or purge your CDN) yourself.
+Results then only reflect visitors who consented. Visitors join tests from the page view after they consent, so a conversion on the page where someone first consents isn't counted. Changing these settings changes the small script on every page; saving them in the control panel refreshes the Blitz cache at once, and if you set them in `config/abtestcraft.php`, Blitz's cache is cleared and purged within a minute (see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns)). Purge any other CDN yourself.
 
 ## Emails
 
@@ -505,6 +507,8 @@ GA4 counts visitors its own way and may not see visitors who decline cookies, so
 
 ## API Endpoints
 
+The paths below use Craft's default action trigger (`actions`). With your own `actionTrigger`, or Craft in a subfolder, use the site's action URL (`{{ actionUrl('abtestcraft/track/convert') }}` in Twig); the page script does this itself.
+
 ### Record Conversion
 
 ```
@@ -527,7 +531,7 @@ POST /actions/abtestcraft/track/page
 Parameters:
 - `url` (string, required): The page URL
 
-Sent by the page-visit beacon. Records page-visit goals for the requesting visitor's running tests and returns `{"success": true, "events": [...]}`, where `events` holds the dataLayer events to push when the dataLayer is enabled. For running tests whose goals count on any page, it also returns `tests` (their tracking settings) and `script` (the tracking script's URL). Same CSRF, cookie and rate-limit rules as above.
+Sent by the page-visit beacon. Records page-visit goals for the requesting visitor's running tests and returns `{"success": true, "events": [...]}`, where `events` holds the dataLayer events to push when the dataLayer is enabled. For running tests whose goals count on any page, it also returns `tests` (their tracking settings) and `script` (the tracking script's URL). Same CSRF and cookie rules as above; it's rate limited to 120 page views per visitor per minute.
 
 ## Console Commands
 
@@ -561,12 +565,12 @@ Test IDs are shown by `abtestcraft/tests/list`. Before 1.0.2 the commands were `
 2. **Assignment**: Visitor is assigned to control or variant (persisted in cookie)
 3. **Template swap**: If assigned to variant, the variant draft (or the variant entry, with its template) is rendered instead
 4. **Tracking**: JavaScript tracks click goals (phone, email, downloads, custom events) on the tested page, and on other pages for tests whose goals count on any page; Easy-mode form goals are counted on the server when the form plugin accepts a submission, and page-visit goals by a small beacon on every page
+5. **Statistics**: per-visitor conversion rates on the primary goal, with a chi-squared test once the planned sample and minimum duration are reached (see [How Results Are Calculated](#how-results-are-calculated))
+6. **Notification**: Email sent when a test has a winner
 
 ### How page-visit goals are counted
 
-When a visitor is assigned to a test, they also get a `_abtestcraft_on=1` cookie. It holds no data and is readable by JavaScript. Every front-end page includes a small beacon script that's identical for every visitor, so it's safe on cached pages. For visitors with that cookie, the beacon sends the page URL to `/actions/abtestcraft/track/page`, and the server records any page-visit goal it matches for the tests that visitor is in. That's one extra small request per page view, only for visitors who've been in a test. Pages are matched on their path; the query string is ignored. For the visitor's tests whose goals count on any page, the response also includes their tracking settings, and the beacon loads the tracking script (`/actions/abtestcraft/track/script`, versioned and cacheable) to count click goals on that page. The same script sets the first-visit cookie used for "new or returning".
-5. **Statistics**: per-visitor conversion rates on the primary goal, with a chi-squared test once the planned sample and minimum duration are reached (see [How Results Are Calculated](#how-results-are-calculated))
-6. **Notification**: Email sent when a test has a winner
+When a visitor is assigned to a test, they also get a `_abtestcraft_on=1` cookie. It holds no data and is readable by JavaScript. Every front-end page includes a small beacon script that's identical for every visitor, so it's safe on cached pages. For visitors with that cookie, the beacon sends the page URL to `/actions/abtestcraft/track/page`, and the server records any page-visit goal it matches for the tests that visitor is in. That's one extra small request per page view, only for visitors who've been in a test. Pages are matched on their path; the query string is ignored. For the visitor's tests whose goals count on any page, the response also includes their tracking settings, and the beacon loads the tracking script (`/actions/abtestcraft/track/script`, versioned and cacheable) to count click goals on that page. The beacon also sets the first-visit cookie used for "new or returning".
 
 ## Trial and Licensing
 
@@ -580,10 +584,10 @@ When a newer version of ABTestCraft is out, the Tests page shows admins a note w
 
 Variant assignment happens on the server when a page renders, so a page must not be served from a shared full-page cache while it's being tested. ABTestCraft handles this automatically:
 
-- **All setups**: pages with a running test (the control entry and its descendants) are sent with `Cache-Control: private, no-cache` (or Craft's own `no-store`, when Craft has already sent that, for example on a page that sets a cookie), so CDNs and reverse proxies won't share one visitor's variant with everyone. A winner shown only to phones or only to computers is sent with `Vary: User-Agent, Sec-CH-UA-Mobile`.
+- **All setups**: pages with a running test (the tested page, and for **Use a different entry** tests its child pages) are sent with `Cache-Control: private, no-cache` (or Craft's own `no-store`, when Craft has already sent that, for example on a page that sets a cookie), so CDNs and reverse proxies won't share one visitor's variant with everyone. A winner shown only to phones or only to computers is sent with `Vary: User-Agent, Sec-CH-UA-Mobile`.
 - **Craft's `{% cache %}` tag**: blocks are stored by URL, and every version of a tested page has the original's URL, so on a page with a running test they're rendered fresh for each visitor instead of read from the cache. Other pages keep their caches.
-- **Blitz**: detected automatically, no configuration needed. ABTestCraft tells Blitz not to cache tested pages (the control entry, its child pages, and the variant entry's own URL while it carries the test's `noindex`/canonical tags). Whenever a running test is started or saved, it clears their existing Blitz cache, including query-string and paginated versions, and purges them through any configured purger such as Cloudflare. Blitz's cache generator is never assigned a variant or counted as an impression.
-- **Craft Cloud**: no configuration needed. Cloud's static cache keeps serving a page it cached before a test started, without the test ever running. So whenever a test is started, its pages change while it runs, or you start or stop showing a winner, ABTestCraft invalidates Craft's caches for the tested page, its child pages and the variant entry, the same way saving those entries does, and Cloud drops its copies. This also clears Craft's `{% cache %}` blocks for them, and works for any other page cache that follows Craft's cache invalidation.
+- **Blitz**: detected automatically, no configuration needed. ABTestCraft tells Blitz not to cache tested pages (the tested page, its child pages for **Use a different entry** tests, and the variant entry's own URL while it carries the test's `noindex`/canonical tags). Whenever a running test is started or saved, it clears their existing Blitz cache, including query-string and paginated versions, and purges them through any configured purger such as Cloudflare. Blitz's cache generator is never assigned a variant or counted as an impression.
+- **Craft Cloud**: no configuration needed. Cloud's static cache keeps serving a page it cached before a test started, without the test ever running. So whenever a test is started, its pages change while it runs, or you start or stop showing a winner, ABTestCraft invalidates Craft's caches for the tested page, the variant entry and (for **Use a different entry** tests) the tested page's child pages, the same way saving those entries does, and Cloud drops its copies. This also clears Craft's `{% cache %}` blocks for them, and works for any other page cache that follows Craft's cache invalidation.
 
 When the small script ABTestCraft adds to every page changes (after an update that changes it, or when consent settings change, including in `config/abtestcraft.php`), Blitz's whole cache is cleared and purged once, within a minute, so cached pages get the new script.
 
@@ -609,7 +613,7 @@ The plugin creates the following tables that should be included in your backup s
 | `abtestcraft_goals` | Goal configurations | Low (tied to tests) |
 | `abtestcraft_variants` | Each test's variants: entry or draft, traffic share, switched off by the guardrail | Low (up to three per test) |
 | `abtestcraft_visitors` | Visitor assignments | Medium (one per unique visitor per test) |
-| `abtestcraft_visitor_goals` | Which goal types each visitor has converted on (prevents double counting) | Medium (at most one per visitor per goal type per test) |
+| `abtestcraft_visitor_goals` | Which goal types each visitor has converted on (prevents double counting) | Medium (at most one per visitor per goal type per test, plus one for any goal) |
 | `abtestcraft_daily_stats` | Aggregated statistics | Low (one row per day/variant/goal) |
 | `abtestcraft_segment_stats` | Results by group (device, new or returning, campaign, source) | Low to medium (one row per day/variant/group/goal) |
 | `abtestcraft_test_descendants` | Child pages of each tested page (cascade support) | Low (rebuilt automatically) |
