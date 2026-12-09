@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The weekly summary no longer gives a paused test an estimate ("too early to call"), and marks a variant the guardrail switched off.
 - After the guardrail switches off all but one variant, the Breakdown by group no longer corrects for the switched-off variants, and the explainer no longer describes several comparisons.
 - Days are counted by the site's clock, so a test that ran a week across a daylight saving change shows 7 days, not 6.
+- In a **Use a different entry** test, a grandchild of the tested page (or a page further down) no longer shows the variant entry as its own parent for variant visitors. Only the tested page's direct children get the variant as their parent; deeper pages keep their real parent, whose parent is the variant. The same applies while a winner is shown.
+- A browser prefetching or prerendering a tested page (Chrome's speculation rules, `<link rel="prefetch">`, Firefox's link prefetching) no longer assigns a version or counts the visitor before they've opened the page. It gets a `503` with `Cache-Control: no-store`, which browsers drop, and the page is loaded normally when the visitor opens it. A prerendered page also no longer reports a Page Visits goal until it's shown.
+- `HEAD` requests (link checkers, monitors) to a tested page are no longer assigned a version or counted.
+- Bluesky's and Mastodon's link previews, Iframely and Google's page renderer are now treated as bots.
 - Singular and plural wording ("About 1 day left", "1 visitor"), and thousands separators in emails.
 - Revenue lift ranges whose two ends round to the same value ("likely -100% to -100%", for a variant with visitors but no buyers yet) are no longer shown: on the results page, in its revenue table, or in emails. The conversion-rate chart's scale no longer goes past 100%.
 - People who can manage tests can now open the Tests list and results pages; they needed **View results** as well, and got a 403 without it. They also get the dashboard widget and **Email me**. The permission screen says so.

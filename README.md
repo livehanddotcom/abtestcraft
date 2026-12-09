@@ -111,7 +111,7 @@ Uninstalling ABTestCraft leaves variant drafts as regular drafts.
 
 ### Use a different entry
 
-The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs (replacing the robots and canonical tags and headers from SEO plugins such as SEOmatic), and child pages of the original follow the visitor's version. With SEOmatic, the variant entry is also left out of its sitemaps while the test runs or is paused, and while its winner is shown.
+The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs (replacing the robots and canonical tags and headers from SEO plugins such as SEOmatic), and child pages of the original, at every level, follow the visitor's version. With SEOmatic, the variant entry is also left out of its sitemaps while the test runs or is paused, and while its winner is shown.
 
 ## Several Variants (A/B/n)
 
@@ -320,7 +320,9 @@ The results page, the shared results link and the Tests list say who a targeted 
 
 Only real visitors take part in tests. These see the control, get no cookies and aren't counted:
 
-- **Bots**: search engine crawlers, link previews (Slack, Facebook and the like), uptime monitors, headless browsers and HTTP libraries such as curl. Bots don't keep cookies, so otherwise each request would count as a new visitor. Turn off with **Exclude Bots**.
+- **Bots**: search engine crawlers, link previews (Slack, Facebook, Bluesky, Mastodon and the like), uptime monitors, headless browsers and HTTP libraries such as curl. Bots don't keep cookies, so otherwise each request would count as a new visitor. Turn off with **Exclude Bots**.
+- **Prefetches and prerenders**: a browser loading a tested page ahead of time, in case the visitor opens it (Chrome's speculation rules, `<link rel="prefetch">`, Firefox's link prefetching). The request gets a `503` with `Cache-Control: no-store`, which browsers drop, and the page is loaded normally if the visitor does open it. A goal page that's prerendered is only counted once the visitor actually sees it.
+- **`HEAD` requests**: link checkers and monitors that only ask for the headers.
 - **Control panel users**: anyone logged in with control panel access, so editors checking their own pages don't skew results. Turn off with **Exclude Control Panel Users**.
 - **Previews**: Live Preview and shared preview links.
 

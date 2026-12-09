@@ -121,6 +121,19 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertDoesNotMatchRegularExpression('#fetch\("https?:#', $script, 'Endpoint is root-relative');
     }
 
+    public function testThePageIsntReportedWhileTheBrowserPrerendersIt(): void
+    {
+        // A page prerendered ahead of a possible visit (speculation rules, the address bar) runs its scripts at
+        // once; the beacon waits until it's shown, so a goal page the visitor never opens isn't counted
+        // (checked in Chrome in the 1.9.1 test round: counted once on opening, not before)
+        $script = $this->service->getBeaconScript();
+        $this->assertStringContainsString(
+            "if(document.prerendering){document.addEventListener('prerenderingchange',go,{once:true});}else{go();}",
+            $script
+        );
+        $this->assertLessThan(strpos($script, 'document.prerendering'), strpos($script, 'fetch('), 'The report is inside go()');
+    }
+
     public function testConversionsPostToTheSitesOwnActionUrl(): void
     {
         $test = ABTestCraft::getInstance()->tests->getTestById($this->createTest('/thank-you'));
