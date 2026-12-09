@@ -198,6 +198,8 @@
     .abtc-print-only { display: none; }
     @media print {
         .abtc-table-scroll { overflow: visible; }
+        /* Narrower cells, so the nine-column revenue table fits a Letter or A4 page */
+        .abtc-goals th, .abtc-goals td { padding-left: 6px; padding-right: 6px; }
         .abtc-breakdown .abtc-verdict-cell { white-space: normal; }
         .abtc-tabs { display: none; }
         .abtc-breakdown-table[hidden] { display: block !important; }
@@ -563,7 +565,7 @@
                         Early differences often disappear, so wait until the test reaches {{ waitFor|join(' and ') }}.
                     </p>
                     {% if test.isRunning and timeEstimate and not timeEstimate.reached %}
-                        <p>That's about <strong>{{ timeEstimate.daysRemaining }} more day{{ timeEstimate.daysRemaining != 1 ? 's' }}</strong> at the current traffic.</p>
+                        <p>That's about <strong>{{ timeEstimate.daysRemaining|number }} more day{{ timeEstimate.daysRemaining != 1 ? 's' }}</strong> at the current traffic.</p>
                     {% endif %}
                 {% endif %}
             </div>
@@ -968,7 +970,7 @@
                     {% if isRevenue %}The result above is judged on revenue per visitor.{% else %}The result above is judged on the purchase rate; revenue is shown to explain it.{% endif %}
                     {% if currency %}Amounts in {{ currency }}.{% endif %}
                 </div>
-                <div class="abtc-table-scroll">
+                <div class="abtc-table-scroll" tabindex="0" role="region" aria-label="Revenue table (scrolls sideways)">
                     <table class="abtc-goals">
                         <thead>
                             <tr>
@@ -1204,7 +1206,9 @@
                 tabs.forEach(function (tab, i) {
                     tab.addEventListener('click', function () { select(tab); });
                     tab.addEventListener('keydown', function (e) {
-                        var next = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : null;
+                        // Arrows move between tabs; Home and End jump to the first and last
+                        var next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+                        if (next === undefined) next = null;
                         if (next === null) return;
                         var target = tabs[(next + tabs.length) % tabs.length];
                         select(target);

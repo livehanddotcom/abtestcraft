@@ -224,6 +224,32 @@ class MultiVariantIntegrationTest extends Unit
         }
     }
 
+    public function testARunningTestWhoseVariantPageMovesUnderTheOriginalCanStillBePausedAndEnded(): void
+    {
+        $page = $this->makeStructurePage();
+        $structureId = (int) $page->getSection()->structureId;
+        $variant = $this->makeStructurePage();
+        $test = $this->newEntryTest($page, [$variant]);
+        $test->status = Test::STATUS_RUNNING;
+        $test->startedAt = new \DateTime('-2 days');
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+
+        // Moved under the original after the test started
+        Craft::$app->getStructures()->append($structureId, $variant, $page, 'auto');
+
+        $tests = ABTestCraft::getInstance()->tests;
+        $test = $tests->getTestById((int) $test->id);
+        $this->assertTrue($tests->pauseTest($test), json_encode($test->getErrors()));
+        $test = $tests->getTestById((int) $test->id);
+        $this->assertTrue($tests->completeTest($test), json_encode($test->getErrors()));
+
+        // Still refused before a test starts
+        $draft = $this->newEntryTest($page, [$variant]);
+        $this->assertFalse($draft->validate());
+        $this->assertSame(["Variant can't be a child page of the original."], $draft->getErrors('variantEntries_variant'));
+    }
+
     // ========================================
     // Statistics
     // ========================================
@@ -852,6 +878,39 @@ class MultiVariantIntegrationTest extends Unit
         $test->setVariants($variants);
 
         return $test;
+    }
+
+    /**
+     * A new page in a structure section (on the CI site, the empty Guides structure from tests/ci/seed.php)
+     */
+    private function makeStructurePage(): Entry
+    {
+        $siteId = Craft::$app->getSites()->getPrimarySite()->id;
+        foreach (Craft::$app->getEntries()->getAllSections() as $section) {
+            $siteSettings = $section->getSiteSettings()[$siteId] ?? null;
+            if ($section->type !== \craft\models\Section::TYPE_STRUCTURE || !$siteSettings?->hasUrls) {
+                continue;
+            }
+            foreach ($section->getEntryTypes() as $entryType) {
+                if (!$entryType->hasTitleField) {
+                    continue;
+                }
+                $page = new Entry();
+                $page->sectionId = $section->id;
+                $page->typeId = $entryType->id;
+                $page->siteId = $siteId;
+                $page->title = 'Structure page ' . StringHelper::randomString(6);
+                $page->slug = 'structure-page-' . strtolower(StringHelper::randomString(8));
+                $page->setAuthorIds([(int) $this->admin->id]);
+                if (!Craft::$app->getElements()->saveElement($page)) {
+                    $this->fail('Couldn\'t save a page: ' . json_encode($page->getErrors()));
+                }
+                $this->pageIds[] = (int) $page->id;
+
+                return $page;
+            }
+        }
+        $this->markTestSkipped('Needs a structure section with URLs and a title field');
     }
 
     private function makePage(?Entry $parent = null): Entry

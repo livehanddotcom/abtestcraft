@@ -18,6 +18,14 @@ class TestModelTest extends Unit
     /**
      * Test status constants are defined
      */
+    public function testTheOriginalPageIsNamedAsTheFormNamesIt(): void
+    {
+        $test = new Test();
+        $test->validate(['controlEntryId']);
+        $this->assertSame('Original Page', $test->getAttributeLabel('controlEntryId'));
+        $this->assertStringStartsWith('Original Page ', (string) $test->getFirstError('controlEntryId'));
+    }
+
     public function testStatusConstantsExist(): void
     {
         $this->assertEquals('draft', Test::STATUS_DRAFT);

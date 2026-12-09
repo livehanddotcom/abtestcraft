@@ -30,12 +30,12 @@ class TestsWidget extends Widget
 
     public static function isSelectable(): bool
     {
-        return parent::isSelectable() && Craft::$app->getUser()->checkPermission('abtestcraft:viewResults');
+        return parent::isSelectable() && ABTestCraft::canViewResults(Craft::$app->getUser()->getIdentity());
     }
 
     public function getBodyHtml(): ?string
     {
-        if (!Craft::$app->getUser()->checkPermission('abtestcraft:viewResults')) {
+        if (!ABTestCraft::canViewResults(Craft::$app->getUser()->getIdentity())) {
             return null;
         }
 
@@ -47,8 +47,9 @@ class TestsWidget extends Widget
         $stats = $plugin->stats->getBatchTestStats($tests);
 
         $rows = array_map(fn(Test $test) => ['test' => $test, 'stats' => $stats[$test->id] ?? []], $tests);
-        usort($rows, fn(array $a, array $b) => [self::rank($a), $a['test']->name]
-            <=> [self::rank($b), $b['test']->name]);
+        // Then by name, ignoring case ("apple" before "Zebra")
+        usort($rows, fn(array $a, array $b) => (self::rank($a) <=> self::rank($b))
+            ?: strnatcasecmp((string) $a['test']->name, (string) $b['test']->name));
 
         return Craft::$app->getView()->renderTemplate('abtestcraft/_widgets/tests', [
             'rows' => array_slice($rows, 0, self::LIMIT),

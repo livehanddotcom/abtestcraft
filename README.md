@@ -462,11 +462,11 @@ Access A/B test information in your templates via `craft.abtestcraft`:
 The plugin registers four permissions:
 
 - **Manage A/B tests** (`abtestcraft:manageTests`): Create, edit, start, pause, resume, complete, and delete tests, and save learnings
-- **View test results** (`abtestcraft:viewResults`): View test statistics and results, and the dashboard widget
+- **View test results** (`abtestcraft:viewResults`): View test statistics and results, and the dashboard widget (people who can manage tests can do this too)
   - **Share tests with clients** (`abtestcraft:shareTests`): Create and revoke preview and results links
   - **Choose who gets ABTestCraft emails** (`abtestcraft:manageEmails`): Add and remove people on the Emails page, and switch the weekly summary on or off
 
-Users who aren't admins also need Craft's own **Access ABTestCraft** permission (under "Access the control panel"), or every plugin page shows "403 Forbidden". Someone who can only view results sees the Results buttons but not Edit, New Test, Pause or End test.
+Users who aren't admins also need Craft's own **Access ABTestCraft** permission (under "Access the control panel"), or every plugin page shows "403 Forbidden". Someone who can only view results sees the Results buttons but not Edit, New Test, Pause or End test. Only admins see the plugin's Settings, as Craft allows only admins to change plugin settings.
 
 ## GA4/GTM Integration
 

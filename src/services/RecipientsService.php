@@ -417,7 +417,9 @@ class RecipientsService extends Component
             return true;
         }
 
-        return $permissions->doesUserHavePermission((int) $user->id, 'abtestcraft:viewResults');
+        // Managing tests includes seeing their results
+        return $permissions->doesUserHavePermission((int) $user->id, 'abtestcraft:viewResults')
+            || $permissions->doesUserHavePermission((int) $user->id, 'abtestcraft:manageTests');
     }
 
     /**

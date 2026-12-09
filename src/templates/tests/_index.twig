@@ -25,6 +25,7 @@
 
     <style>
         .abtc-index { font-variant-numeric: tabular-nums; }
+        .abtc-list-scroll { overflow-x: auto; }
         .abtc-tabs { display: flex; gap: 4px; margin: -4px 0 20px; border-bottom: 1px solid #e2e8f0; }
         .abtc-tabs a {
             display: inline-flex; align-items: center; gap: 8px; padding: 10px 14px; margin-bottom: -1px;
@@ -130,48 +131,51 @@
     {% if statusFilter == 'trashed' %}
         {% if tests|length %}
             <p class="light">Tests in the trash don't run and can't be edited. Restore a test to use it again, or delete it permanently to remove it and all its results.</p>
-            <table class="data fullwidth">
-                <thead>
-                    <tr>
-                        <th>Name</th>
-                        <th>Status before deleting</th>
-                        <th>Deleted</th>
-                        <th></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for item in tests %}
-                        {% set test = item.test %}
+            {# Scrolls sideways when the window is too narrow for every column #}
+            <div class="abtc-list-scroll" tabindex="0" role="region" aria-label="Trashed tests (scrolls sideways)">
+                <table class="data fullwidth">
+                    <thead>
                         <tr>
-                            <td>
-                                <strong>{{ test.name }}</strong>
-                                <div class="light">{{ test.handle }}</div>
-                            </td>
-                            <td>{{ test.status|capitalize }}</td>
-                            <td>{{ test.dateDeleted|date('short') }}</td>
-                            <td class="thin" style="white-space: nowrap;">
-                                {% if canManageTests %}
-                                    <form method="post" style="display: inline;">
-                                        {{ csrfInput() }}
-                                        {{ actionInput('abtestcraft/tests/restore') }}
-                                        {{ redirectInput('abtestcraft/tests?status=trashed') }}
-                                        <input type="hidden" name="testId" value="{{ test.id }}">
-                                        <button type="submit" class="btn small">Restore</button>
-                                    </form>
-                                    <form method="post" style="display: inline;" class="abtestcraft-confirm"
-                                          data-confirm="{{ 'Permanently delete “{name}” and all its results? This can’t be undone.'|t('abtestcraft', { name: test.name }) }}">
-                                        {{ csrfInput() }}
-                                        {{ actionInput('abtestcraft/tests/delete-permanently') }}
-                                        {{ redirectInput('abtestcraft/tests?status=trashed') }}
-                                        <input type="hidden" name="testId" value="{{ test.id }}">
-                                        <button type="submit" class="btn small caution">Delete permanently</button>
-                                    </form>
-                                {% endif %}
-                            </td>
+                            <th scope="col">Name</th>
+                            <th scope="col">Status before deleting</th>
+                            <th scope="col">Deleted</th>
+                            <th scope="col"><span class="visually-hidden">Actions</span></th>
                         </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
+                    </thead>
+                    <tbody>
+                        {% for item in tests %}
+                            {% set test = item.test %}
+                            <tr>
+                                <td>
+                                    <strong>{{ test.name }}</strong>
+                                    <div class="light">{{ test.handle }}</div>
+                                </td>
+                                <td>{{ test.status|capitalize }}</td>
+                                <td>{{ test.dateDeleted|date('short') }}</td>
+                                <td class="thin" style="white-space: nowrap;">
+                                    {% if canManageTests %}
+                                        <form method="post" style="display: inline;">
+                                            {{ csrfInput() }}
+                                            {{ actionInput('abtestcraft/tests/restore') }}
+                                            {{ redirectInput('abtestcraft/tests?status=trashed') }}
+                                            <input type="hidden" name="testId" value="{{ test.id }}">
+                                            <button type="submit" class="btn small">Restore</button>
+                                        </form>
+                                        <form method="post" style="display: inline;" class="abtestcraft-confirm"
+                                              data-confirm="{{ 'Permanently delete “{name}” and all its results? This can’t be undone.'|t('abtestcraft', { name: test.name }) }}">
+                                            {{ csrfInput() }}
+                                            {{ actionInput('abtestcraft/tests/delete-permanently') }}
+                                            {{ redirectInput('abtestcraft/tests?status=trashed') }}
+                                            <input type="hidden" name="testId" value="{{ test.id }}">
+                                            <button type="submit" class="btn small caution">Delete permanently</button>
+                                        </form>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
 
             {% js %}
                 document.querySelectorAll('form.abtestcraft-confirm').forEach(function(form) {
@@ -188,128 +192,131 @@
             </div>
         {% endif %}
     {% elseif tests|length %}
-        <table class="data fullwidth">
-            <thead>
-                <tr>
-                    <th scope="col">Test</th>
-                    <th scope="col">Status</th>
-                    <th scope="col">Original</th>
-                    <th scope="col">Variant</th>
-                    <th scope="col">Difference</th>
-                    <th scope="col">Progress</th>
-                    <th scope="col"><span class="visually-hidden">Actions</span></th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for item in tests %}
-                    {% set test = item.test %}
-                    {% set stats = item.stats %}
-                    {% set timeEstimate = item.timeEstimate %}
-                    {% set hasData = test.status != 'draft' and stats.totalVisitors > 0 %}
+        {# Scrolls sideways when the window is too narrow for every column #}
+        <div class="abtc-list-scroll" tabindex="0" role="region" aria-label="Tests (scrolls sideways)">
+            <table class="data fullwidth">
+                <thead>
                     <tr>
-                        <td>
-                            <a class="abtc-name" href="{{ url('abtestcraft/tests/' ~ test.id ~ (test.status == 'draft' ? '' : '/results')) }}">{{ test.name }}</a>
-                            <div class="abtc-sub"><code>{{ test.handle }}</code>{% if test.targetingLabel %} <span class="abtc-target" title="{{ test.targetingDescription }}">{{ test.targetingLabel }}</span>{% endif %}</div>
-                            {% if item.commerceMissing %}
-                                {# Commerce removed (1.9.1): the results page and the test form say the same #}
-                                <div class="abtc-sub abtc-no-commerce"><span class="status orange" aria-hidden="true"></span><span>Craft Commerce isn't installed, so purchases and carts aren't being counted.</span></div>
-                            {% endif %}
-                        </td>
-                        <td>
-                            <span class="abtc-state">
-                                {%- switch test.status -%}
-                                    {%- case 'running' -%}<span class="status live" aria-hidden="true"></span>Running
-                                    {%- case 'paused' -%}<span class="status orange" aria-hidden="true"></span>Paused
-                                    {%- case 'completed' -%}<span class="status blue" aria-hidden="true"></span>Completed
-                                    {%- default -%}<span class="status disabled" aria-hidden="true"></span>Draft
-                                {%- endswitch -%}
-                            </span>
-                            {% if test.status == 'paused' and test.guardrailTriggeredAt %}
-                                <div class="abtc-sub">By its safety guardrail</div>
-                            {% elseif test.status == 'completed' %}
-                                <div class="abtc-sub">
-                                    {%- set winnerLabel = test.winnerVariant ? test.getVersionLabel(test.winnerVariant) : null -%}
-                                    {%- if test.isServingWinnerToGroup() -%}{{ winnerLabel }} shown to {{ test.getTargetingDescription()|lcfirst }}
-                                    {%- elseif test.isServingWinner() -%}{{ winnerLabel }} shown to everyone
-                                    {%- elseif test.winnerVariant -%}{{ winnerLabel }} won
-                                    {%- else -%}No winner{%- endif -%}
-                                </div>
-                            {% endif %}
-                            {% if test.status in ['draft', 'paused'] and test.scheduledStartAt %}
-                                <div class="abtc-sub">Starts {{ test.scheduledStartAt|datetime('short') }}</div>
-                            {% elseif test.status == 'running' and test.scheduledEndAt %}
-                                <div class="abtc-sub">Ends {{ test.scheduledEndAt|datetime('short') }}</div>
-                            {% endif %}
-                        </td>
-                        {# Several variants: the Variant column shows the winner, or the best so far #}
-                        {% set shownVariant = test.winnerVariant and test.winnerVariant != 'control' ? test.winnerVariant : (stats.winner and stats.winner != 'control' ? stats.winner : (stats.bestVariant ?? 'variant')) %}
-                        {% set isMulti = (stats.versions ?? [])|length > 2 %}
-                        {% for version in ['control', shownVariant] %}
+                        <th scope="col">Test</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Original</th>
+                        <th scope="col">Variant</th>
+                        <th scope="col">Difference</th>
+                        <th scope="col">Progress</th>
+                        <th scope="col"><span class="visually-hidden">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in tests %}
+                        {% set test = item.test %}
+                        {% set stats = item.stats %}
+                        {% set timeEstimate = item.timeEstimate %}
+                        {% set hasData = test.status != 'draft' and stats.totalVisitors > 0 %}
+                        <tr>
                             <td>
-                                {% set revenueRow = (stats.judgedOn ?? 'rate') == 'revenue' ? (stats.revenue.versions[version] ?? null) : null %}
-                                {% if hasData and revenueRow %}
-                                    {# Judged on revenue (1.9.0): revenue per visitor, and buyers #}
-                                    <span class="abtc-rate">{% if isMulti and version != 'control' %}{{ stats.versionLabels[version]|replace({'Variant ': ''}) }}: {% endif %}{{ macros.money(revenueRow.revenuePerVisitor, stats.revenue.currency) }}/visitor</span>
-                                    <div class="abtc-sub">{{ revenueRow.buyers|number }} buyer{{ revenueRow.buyers != 1 ? 's' }} of {{ stats.visitors[version]|number }}{% if isMulti and version != 'control' %} · {{ test.winnerVariant == version ? 'winner' : (stats.winner == version ? 'winning' : 'best of ' ~ (stats.versions|length - 1) ~ ' so far') }}{% endif %}</div>
-                                {% elseif hasData %}
-                                    <span class="abtc-rate">{% if isMulti and version != 'control' %}{{ stats.versionLabels[version]|replace({'Variant ': ''}) }}: {% endif %}{{ stats.conversionRates[version] }}%</span>
-                                    <div class="abtc-sub">{{ stats.convertedVisitors[version]|number }} of {{ stats.visitors[version]|number }}{% if isMulti and version != 'control' %} · {{ test.winnerVariant == version ? 'winner' : (stats.winner == version ? 'winning' : 'best of ' ~ (stats.versions|length - 1) ~ ' so far') }}{% endif %}</div>
+                                <a class="abtc-name" href="{{ url('abtestcraft/tests/' ~ test.id ~ (test.status == 'draft' ? '' : '/results')) }}">{{ test.name }}</a>
+                                <div class="abtc-sub"><code>{{ test.handle }}</code>{% if test.targetingLabel %} <span class="abtc-target" title="{{ test.targetingDescription }}">{{ test.targetingLabel }}</span>{% endif %}</div>
+                                {% if item.commerceMissing %}
+                                    {# Commerce removed (1.9.1): the results page and the test form say the same #}
+                                    <div class="abtc-sub abtc-no-commerce"><span class="status orange" aria-hidden="true"></span><span>Craft Commerce isn't installed, so purchases and carts aren't being counted.</span></div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <span class="abtc-state">
+                                    {%- switch test.status -%}
+                                        {%- case 'running' -%}<span class="status live" aria-hidden="true"></span>Running
+                                        {%- case 'paused' -%}<span class="status orange" aria-hidden="true"></span>Paused
+                                        {%- case 'completed' -%}<span class="status blue" aria-hidden="true"></span>Completed
+                                        {%- default -%}<span class="status disabled" aria-hidden="true"></span>Draft
+                                    {%- endswitch -%}
+                                </span>
+                                {% if test.status == 'paused' and test.guardrailTriggeredAt %}
+                                    <div class="abtc-sub">By its safety guardrail</div>
+                                {% elseif test.status == 'completed' %}
+                                    <div class="abtc-sub">
+                                        {%- set winnerLabel = test.winnerVariant ? test.getVersionLabel(test.winnerVariant) : null -%}
+                                        {%- if test.isServingWinnerToGroup() -%}{{ winnerLabel }} shown to {{ test.getTargetingDescription()|lcfirst }}
+                                        {%- elseif test.isServingWinner() -%}{{ winnerLabel }} shown to everyone
+                                        {%- elseif test.winnerVariant -%}{{ winnerLabel }} won
+                                        {%- else -%}No winner{%- endif -%}
+                                    </div>
+                                {% endif %}
+                                {% if test.status in ['draft', 'paused'] and test.scheduledStartAt %}
+                                    <div class="abtc-sub">Starts {{ test.scheduledStartAt|datetime('short') }}</div>
+                                {% elseif test.status == 'running' and test.scheduledEndAt %}
+                                    <div class="abtc-sub">Ends {{ test.scheduledEndAt|datetime('short') }}</div>
+                                {% endif %}
+                            </td>
+                            {# Several variants: the Variant column shows the winner, or the best so far #}
+                            {% set shownVariant = test.winnerVariant and test.winnerVariant != 'control' ? test.winnerVariant : (stats.winner and stats.winner != 'control' ? stats.winner : (stats.bestVariant ?? 'variant')) %}
+                            {% set isMulti = (stats.versions ?? [])|length > 2 %}
+                            {% for version in ['control', shownVariant] %}
+                                <td>
+                                    {% set revenueRow = (stats.judgedOn ?? 'rate') == 'revenue' ? (stats.revenue.versions[version] ?? null) : null %}
+                                    {% if hasData and revenueRow %}
+                                        {# Judged on revenue (1.9.0): revenue per visitor, and buyers #}
+                                        <span class="abtc-rate">{% if isMulti and version != 'control' %}{{ stats.versionLabels[version]|replace({'Variant ': ''}) }}: {% endif %}{{ macros.money(revenueRow.revenuePerVisitor, stats.revenue.currency) }}/visitor</span>
+                                        <div class="abtc-sub">{{ revenueRow.buyers|number }} buyer{{ revenueRow.buyers != 1 ? 's' }} of {{ stats.visitors[version]|number }}{% if isMulti and version != 'control' %} · {{ test.winnerVariant == version ? 'winner' : (stats.winner == version ? 'winning' : 'best of ' ~ (stats.versions|length - 1) ~ ' so far') }}{% endif %}</div>
+                                    {% elseif hasData %}
+                                        <span class="abtc-rate">{% if isMulti and version != 'control' %}{{ stats.versionLabels[version]|replace({'Variant ': ''}) }}: {% endif %}{{ stats.conversionRates[version] }}%</span>
+                                        <div class="abtc-sub">{{ stats.convertedVisitors[version]|number }} of {{ stats.visitors[version]|number }}{% if isMulti and version != 'control' %} · {{ test.winnerVariant == version ? 'winner' : (stats.winner == version ? 'winning' : 'best of ' ~ (stats.versions|length - 1) ~ ' so far') }}{% endif %}</div>
+                                    {% else %}
+                                        <span class="abtc-muted">&mdash;</span>
+                                    {% endif %}
+                                </td>
+                            {% endfor %}
+                            <td>
+                                {% set decided = stats.isSignificant or (test.status == 'completed' and test.winnerVariant) %}
+                                {% if hasData and stats.improvement is not null %}
+                                    <span class="{{ decided ? (stats.improvement > 0 ? 'abtc-up' : (stats.improvement < 0 ? 'abtc-down')) : 'abtc-muted' }}">
+                                        {{ stats.improvement > 0 ? '+' }}{{ stats.improvement }}%
+                                    </span>
+                                    <div class="abtc-sub">
+                                        {%- if stats.isSignificant -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence
+                                        {%- elseif stats.verdictReady -%}No significant difference
+                                        {%- elseif test.status != 'completed' -%}Too early to call
+                                        {%- else -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence{%- endif -%}
+                                    </div>
                                 {% else %}
                                     <span class="abtc-muted">&mdash;</span>
                                 {% endif %}
                             </td>
-                        {% endfor %}
-                        <td>
-                            {% set decided = stats.isSignificant or (test.status == 'completed' and test.winnerVariant) %}
-                            {% if hasData and stats.improvement is not null %}
-                                <span class="{{ decided ? (stats.improvement > 0 ? 'abtc-up' : (stats.improvement < 0 ? 'abtc-down')) : 'abtc-muted' }}">
-                                    {{ stats.improvement > 0 ? '+' }}{{ stats.improvement }}%
-                                </span>
-                                <div class="abtc-sub">
-                                    {%- if stats.isSignificant -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence
-                                    {%- elseif stats.verdictReady -%}No significant difference
-                                    {%- elseif test.status != 'completed' -%}Too early to call
-                                    {%- else -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence{%- endif -%}
-                                </div>
-                            {% else %}
-                                <span class="abtc-muted">&mdash;</span>
-                            {% endif %}
-                        </td>
-                        <td>
-                            {% if test.status in ['running', 'paused'] and hasData %}
-                                {% set progress = min(100, stats.progressPercent|default(0)) %}
-                                <div class="abtc-progress {{ stats.verdictReady ? 'is-done' }}" role="img" aria-label="{{ progress }}% of the planned sample">
-                                    <div style="width: {{ max(progress, 3) }}%;"></div>
-                                </div>
-                                <div class="abtc-sub">
-                                    {%- if stats.isSignificant -%}Winner found
-                                    {%- elseif stats.verdictReady -%}Sample reached
-                                    {%- elseif test.status == 'running' and timeEstimate and not timeEstimate.reached -%}About {{ timeEstimate.daysRemaining }} day{{ timeEstimate.daysRemaining != 1 ? 's' }} left
-                                    {%- elseif progress >= 100 and (stats.judgedOn ?? 'rate') == 'revenue' and not (stats.revenue.buyersReached ?? true) -%}Waiting for buyers
-                                    {%- else -%}{{ progress }}% of sample{%- endif -%}
-                                </div>
-                            {% elseif test.status == 'completed' %}
-                                {% set duration = test.getDurationDays() %}
-                                {% if duration %}
-                                    <span>{{ duration }} day{{ duration != 1 ? 's' }}</span>
-                                    <div class="abtc-sub">{{ stats.totalVisitors|number }} visitors</div>
+                            <td>
+                                {% if test.status in ['running', 'paused'] and hasData %}
+                                    {% set progress = min(100, stats.progressPercent|default(0)) %}
+                                    <div class="abtc-progress {{ stats.verdictReady ? 'is-done' }}" role="img" aria-label="{{ progress }}% of the planned sample">
+                                        <div style="width: {{ max(progress, 3) }}%;"></div>
+                                    </div>
+                                    <div class="abtc-sub">
+                                        {%- if stats.isSignificant -%}Winner found
+                                        {%- elseif stats.verdictReady -%}Sample reached
+                                        {%- elseif test.status == 'running' and timeEstimate and not timeEstimate.reached -%}About {{ timeEstimate.daysRemaining }} day{{ timeEstimate.daysRemaining != 1 ? 's' }} left
+                                        {%- elseif progress >= 100 and (stats.judgedOn ?? 'rate') == 'revenue' and not (stats.revenue.buyersReached ?? true) -%}Waiting for buyers
+                                        {%- else -%}{{ progress }}% of sample{%- endif -%}
+                                    </div>
+                                {% elseif test.status == 'completed' %}
+                                    {% set duration = test.getDurationDays() %}
+                                    {% if duration %}
+                                        <span>{{ duration }} day{{ duration != 1 ? 's' }}</span>
+                                        <div class="abtc-sub">{{ stats.totalVisitors|number }} visitors</div>
+                                    {% endif %}
+                                {% else %}
+                                    <span class="abtc-muted">&mdash;</span>
                                 {% endif %}
-                            {% else %}
-                                <span class="abtc-muted">&mdash;</span>
-                            {% endif %}
-                        </td>
-                        <td class="thin" style="white-space: nowrap;">
-                            {% if test.status != 'draft' %}
-                                <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}" class="btn small">Results</a>
-                            {% endif %}
-                            {% if currentUser.can('abtestcraft:manageTests') %}
-                                <a href="{{ url('abtestcraft/tests/' ~ test.id) }}" class="btn small">Edit</a>
-                            {% endif %}
-                        </td>
-                    </tr>
-                {% endfor %}
-            </tbody>
-        </table>
+                            </td>
+                            <td class="thin" style="white-space: nowrap;">
+                                {% if test.status != 'draft' %}
+                                    <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}" class="btn small">Results</a>
+                                {% endif %}
+                                {% if currentUser.can('abtestcraft:manageTests') %}
+                                    <a href="{{ url('abtestcraft/tests/' ~ test.id) }}" class="btn small">Edit</a>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
     {% else %}
         <div class="zilch">
             {% if statusFilter == 'active' %}

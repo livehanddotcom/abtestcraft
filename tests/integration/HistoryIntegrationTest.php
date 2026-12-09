@@ -164,6 +164,42 @@ class HistoryIntegrationTest extends Unit
         $this->assertCount(3, $changes);
     }
 
+    public function testAddingOrRemovingAGoalIsOnlyTheGoalsLine(): void
+    {
+        $activity = ABTestCraft::getInstance()->activity;
+        $tests = ABTestCraft::getInstance()->tests;
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING, 'goals' => [Goal::TYPE_FORM]]);
+        $before = $activity->describeSettings($test);
+
+        // Add a goal: the Goals line changes, but no goal that was kept has new settings
+        $goal = new GoalRecord();
+        $goal->testId = $test->id;
+        $goal->goalType = Goal::TYPE_PHONE;
+        $goal->isEnabled = true;
+        $goal->config = [];
+        $goal->sortOrder = 1;
+        $goal->save(false);
+        $item = $activity->recordSettingsChanges($tests->getTestById((int) $test->id), $before);
+        $this->assertNotNull($item);
+        $this->assertSame(['Goals'], array_column($item->getChanges(), 'label'));
+
+        // Remove it again
+        $before = $activity->describeSettings($tests->getTestById((int) $test->id));
+        GoalRecord::deleteAll(['testId' => $test->id, 'goalType' => Goal::TYPE_PHONE]);
+        $item = $activity->recordSettingsChanges($tests->getTestById((int) $test->id), $before);
+        $this->assertNotNull($item);
+        $this->assertSame(['Goals'], array_column($item->getChanges(), 'label'));
+
+        // Changing a kept goal's settings is a "Goal settings" change
+        $before = $activity->describeSettings($tests->getTestById((int) $test->id));
+        $form = GoalRecord::findOne(['testId' => $test->id, 'goalType' => Goal::TYPE_FORM]);
+        $form->config = ['mode' => 'specific'];
+        $form->save(false);
+        $item = $activity->recordSettingsChanges($tests->getTestById((int) $test->id), $before);
+        $this->assertNotNull($item);
+        $this->assertSame(['Goal settings'], array_column($item->getChanges(), 'label'));
+    }
+
     // ========================================
     // Page edits
     // ========================================

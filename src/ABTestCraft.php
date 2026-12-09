@@ -233,7 +233,10 @@ class ABTestCraft extends BasePlugin
         if (self::canManageEmails($user)) {
             $item['subnav']['emails'] = ['label' => 'Emails', 'url' => 'abtestcraft/emails'];
         }
-        $item['subnav']['settings'] = ['label' => 'Settings', 'url' => 'settings/plugins/abtestcraft'];
+        // Craft only lets admins open plugin settings: others would get a 403
+        if ($user instanceof \craft\elements\User && $user->admin) {
+            $item['subnav']['settings'] = ['label' => 'Settings', 'url' => 'settings/plugins/abtestcraft'];
+        }
         return $item;
     }
 
@@ -264,6 +267,7 @@ class ABTestCraft extends BasePlugin
                         ],
                         'abtestcraft:viewResults' => [
                             'label' => 'View test results',
+                            'info' => 'People who can manage A/B tests can view results too.',
                             'nested' => [
                                 // Nested: the emails carry results, so choosing who gets
                                 // them needs results access too
@@ -695,7 +699,7 @@ class ABTestCraft extends BasePlugin
         if (self::canManageEmails($user)) {
             $alert .= ' <a class="go" href="' . UrlHelper::cpUrl('abtestcraft/emails') . '">'
                 . Craft::t('abtestcraft', 'Choose who gets them') . '</a>';
-        } elseif ($user?->can('abtestcraft:viewResults')) {
+        } elseif (self::canViewResults($user)) {
             $alert .= ' ' . Craft::t('abtestcraft', 'Use “Email me” on the Tests page to get them yourself.');
         }
         $event->alerts[] = $alert;
@@ -738,8 +742,17 @@ class ABTestCraft extends BasePlugin
      */
     public static function canManageEmails(?\yii\web\IdentityInterface $user): bool
     {
-        return $user instanceof \craft\elements\User
-            && $user->can('abtestcraft:viewResults')
+        return self::canViewResults($user) && $user instanceof \craft\elements\User
             && $user->can('abtestcraft:manageEmails');
+    }
+
+    /**
+     * Whether a user can see results: with "View test results", or "Manage
+     * A/B tests" (someone who runs tests needs to see how they're doing)
+     */
+    public static function canViewResults(?\yii\web\IdentityInterface $user): bool
+    {
+        return $user instanceof \craft\elements\User
+            && ($user->can('abtestcraft:viewResults') || $user->can('abtestcraft:manageTests'));
     }
 }

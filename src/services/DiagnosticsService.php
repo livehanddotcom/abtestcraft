@@ -290,7 +290,8 @@ class DiagnosticsService extends Component
     public static function maskVisitorIds(string $text): string
     {
         // Visitor IDs are UUIDs (in a database error's SQL, say)
-        $uuid = '/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i';
+        // (not \b, which misses one between underscores, as in a rate limit key)
+        $uuid = '/(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/i';
 
         return (string) preg_replace($uuid, '[id]', $text);
     }
@@ -337,12 +338,15 @@ class DiagnosticsService extends Component
      */
     public static function maskIpAddresses(string $text): string
     {
-        $text = (string) preg_replace('/\b(?:\d{1,3}\.){3}\d{1,3}\b/', '[ip]', $text);
+        // Not \b: that misses an address between underscores, as in a rate limit key (abtestcraft_rate_1.2.3.4_…)
+        $text = (string) preg_replace('/(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)/', '[ip]', $text);
 
-        // IPv6: at least two colon-separated groups of hex, with an optional :: (not times like 10:30)
-        $ipv6 = '/(?<![\w:])(?:[0-9a-f]{1,4}:){2,7}(?::|[0-9a-f]{1,4})(?:[0-9a-f:]*)(?![\w:])/i';
-
-        return (string) preg_replace($ipv6, '[ip]', $text);
+        // IPv6: anything shaped like one that PHP accepts as one (so not a time like 10:30:59)
+        return (string) preg_replace_callback(
+            '/(?<![0-9a-f:])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?![0-9a-f:])/i',
+            fn(array $m) => filter_var($m[0], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false ? '[ip]' : $m[0],
+            $text,
+        );
     }
 
     private function editionName(): string

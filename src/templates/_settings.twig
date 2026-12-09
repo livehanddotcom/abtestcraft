@@ -293,7 +293,9 @@
     on: settings.sendSignificanceEmail,
 }) }}
 
-<p class="light">{{ "Add more people, and switch the weekly summary on or off, on the [Emails page]({url}). It can be changed on a live site."|t('abtestcraft', { url: url('abtestcraft/emails') })|md(inlineOnly=true) }}</p>
+{# Underlined: a link inside grey text is otherwise told apart by colour alone #}
+<style>.abtc-settings-note a { text-decoration: underline; }</style>
+<p class="light abtc-settings-note">{{ "Add more people, and switch the weekly summary on or off, on the [Emails page]({url}). It can be changed on a live site."|t('abtestcraft', { url: url('abtestcraft/emails') })|md(inlineOnly=true) }}</p>
 
 {{ forms.autosuggestField({
     label: "Notification Emails"|t('abtestcraft'),

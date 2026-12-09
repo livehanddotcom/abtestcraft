@@ -8,6 +8,8 @@ use Craft;
 use craft\web\Controller;
 use craft\web\View;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\PluginLanguage;
+use livehand\abtestcraft\helpers\PrivatePage;
 use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\services\ShareLinksService;
 use yii\web\Response;
@@ -32,6 +34,8 @@ class ReportController extends Controller
         $headers->set('Cache-Control', 'private, no-store');
         $headers->set('X-Robots-Tag', 'noindex, nofollow');
         $headers->set('Referrer-Policy', 'no-referrer');
+        PrivatePage::protect(true);
+        PluginLanguage::apply();
 
         $token = $this->request->getQueryParam(ShareLinksService::REPORT_PARAM);
         $found = $plugin->shareLinks->findValid($token, ShareLink::TYPE_REPORT);

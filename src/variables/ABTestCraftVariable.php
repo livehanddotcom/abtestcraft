@@ -218,7 +218,7 @@ class ABTestCraftVariable
     public function getDiagnostics(?\livehand\abtestcraft\models\Test $test = null, bool $hideNames = false): string
     {
         $user = \Craft::$app->getUser()->getIdentity();
-        if (!$user || !($user->can('abtestcraft:viewResults') || $user->can('abtestcraft:manageTests'))) {
+        if (!ABTestCraft::canViewResults($user)) {
             return '';
         }
 
