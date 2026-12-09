@@ -11,6 +11,7 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use DateTimeZone;
+use livehand\abtestcraft\helpers\SiteTime;
 
 /**
  * Per-visitor results (1.2.0).
@@ -62,7 +63,8 @@ class m261126_000001_per_visitor_stats extends Migration
 
         // Craft stores dates in UTC; daily stats are bucketed by the site's date
         $this->utc = new DateTimeZone('UTC');
-        $this->siteZone = new DateTimeZone(Craft::$app->getTimeZone());
+        // The site's clock, not the time zone of whoever runs the update in the control panel
+        $this->siteZone = SiteTime::zone();
 
         // Postgres plans the per-batch visitor goal lookups below from table
         // statistics. Upgrading from 1.0, the visitor goals table was created

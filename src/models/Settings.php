@@ -52,7 +52,7 @@ class Settings extends Model
     /** @var bool Enable GA4 dataLayer integration */
     public bool $enableDataLayer = false;
 
-    /** @var int Maximum conversions per minute per IP per test */
+    /** @var int Maximum conversions per minute from one visitor in one test */
     public int $conversionRateLimit = 10;
 
     /** @var bool Known bots and crawlers see the control and aren't counted */

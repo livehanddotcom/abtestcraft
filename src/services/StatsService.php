@@ -50,6 +50,15 @@ class StatsService extends Component
     public const MIN_BUYERS = 50;
 
     /**
+     * Full stats already built in this web request, by test ID: the results
+     * page's own and its Get help panel's (twice) would otherwise each read
+     * every order and visitor group again
+     *
+     * @var array<int, array{fingerprint: string, stats: array<string, mixed>}>
+     */
+    private array $built = [];
+
+    /**
      * Each visitor's revenue counts up to this percentile of buyers' revenue,
      * all versions together (blind to version). Null: no cap. Not a setting:
      * the simulation turns it off to compare.
@@ -94,6 +103,14 @@ class StatsService extends Component
         $cacheKey = self::CACHE_PREFIX . $test->id;
         $fingerprint = $this->getFingerprint($test);
 
+        // Only in web requests: a console process (a queue worker) can run for hours
+        $remember = $test->id !== null && !Craft::$app->getRequest()->getIsConsoleRequest();
+        // ...and only while the test's status and paused time are as they were
+        $builtKey = implode('|', [$fingerprint, $test->status, $test->pausedAt?->getTimestamp(), $test->pausedSeconds]);
+        if ($remember && ($this->built[$test->id]['fingerprint'] ?? null) === $builtKey) {
+            return $this->built[$test->id]['stats'];
+        }
+
         if ($test->isCompleted() && $test->id !== null) {
             $cached = Craft::$app->getCache()->get($cacheKey);
             if (is_array($cached) && ($cached['fingerprint'] ?? null) === $fingerprint) {
@@ -120,6 +137,9 @@ class StatsService extends Component
         if ($test->isCompleted() && $test->id !== null) {
             Craft::$app->getCache()->set($cacheKey, ['fingerprint' => $fingerprint, 'stats' => $stats], 0);
         }
+        if ($remember) {
+            $this->built[(int) $test->id] = ['fingerprint' => $builtKey, 'stats' => $stats];
+        }
 
         return $stats;
     }
@@ -142,6 +162,7 @@ class StatsService extends Component
     public function invalidateStatsCache(int $testId): void
     {
         Craft::$app->getCache()->delete(self::CACHE_PREFIX . $testId);
+        unset($this->built[$testId]);
     }
 
     /**

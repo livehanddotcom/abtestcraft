@@ -12,6 +12,7 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use yii\db\Expression;
 use yii\db\IntegrityException;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\jobs\CheckTestRulesJob;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
@@ -454,11 +455,8 @@ class TrackingService extends Component
      */
     public static function statsDate(?DateTime $date = null): string
     {
-        if ($date === null) {
-            return (new DateTime())->format('Y-m-d');
-        }
-
-        return (clone $date)->setTimezone(new \DateTimeZone(Craft::$app->getTimeZone()))->format('Y-m-d');
+        // Not Craft::$app->getTimeZone(): in the control panel that's the person's own time zone
+        return SiteTime::date($date);
     }
 
     /**

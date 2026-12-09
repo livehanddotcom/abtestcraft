@@ -8,6 +8,7 @@ use Craft;
 use craft\base\Component;
 use craft\helpers\App;
 use DateTime;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\log\RecentProblemsTarget;
 use livehand\abtestcraft\models\Goal;
@@ -52,7 +53,10 @@ class DiagnosticsService extends Component
             fn($site) => $site->handle . ' ' . $site->language,
             $sites
         )) . ')');
-        $lines[] = '- Time zone: ' . Craft::$app->getTimeZone();
+        // The site's, and the person's own if they've chosen another in their account
+        $siteZone = SiteTime::zone()->getName();
+        $ownZone = Craft::$app->getTimeZone();
+        $lines[] = '- Time zone: ' . $siteZone . ($ownZone !== $siteZone ? " (yours: {$ownZone})" : '');
         $lines[] = '- Dev mode: ' . (Craft::$app->getConfig()->getGeneral()->devMode ? 'on' : 'off')
             . ', environment: ' . (App::env('CRAFT_ENVIRONMENT') ?: 'not set');
         $lines[] = '- Logs: ' . (App::parseBooleanEnv('$CRAFT_STREAM_LOG')
@@ -138,9 +142,10 @@ class DiagnosticsService extends Component
         foreach ($problems as $problem) {
             // Visitors' IP addresses (in rate limit warnings, say) are visitor data: never included
             // Email addresses (of people who get emails) never either
-            $message = self::maskVisitorIds(
+            // Secrets too, whatever a message quotes
+            $message = self::maskSecrets(self::maskVisitorIds(
                 self::maskEmailAddresses(self::maskIpAddresses((string) $problem['message']))
-            );
+            ));
             $lines[] = "- {$problem['time']} {$problem['level']} [{$problem['category']}] {$message}";
         }
 
@@ -341,6 +346,76 @@ class DiagnosticsService extends Component
         } catch (\Throwable) {
             return 'unknown';
         }
+    }
+
+    /**
+     * Replace the site's secrets with [hidden], wherever a log line includes
+     * one (an error message quoting a password, say): Craft's security key,
+     * the database password, the mail transport's passwords and API keys,
+     * license keys, and environment variables named like secrets
+     */
+    public static function maskSecrets(string $text): string
+    {
+        $secrets = self::secrets();
+
+        return $secrets === [] ? $text : strtr($text, array_fill_keys($secrets, '[hidden]'));
+    }
+
+    /** @var string[]|null */
+    private static ?array $secrets = null;
+
+    /**
+     * The values maskSecrets hides, longest first (8 characters or more, so a
+     * short value like "craft" doesn't blank out ordinary words)
+     *
+     * @return string[]
+     */
+    private static function secrets(): array
+    {
+        if (self::$secrets !== null) {
+            return self::$secrets;
+        }
+        $values = [];
+        $add = function (mixed $value) use (&$values): void {
+            if (is_string($value) && mb_strlen($value) >= 8) {
+                $values[] = $value;
+            }
+        };
+        $collect = [
+            fn() => $add(Craft::$app->getConfig()->getGeneral()->securityKey),
+            fn() => $add(Craft::$app->getConfig()->getDb()->password),
+            function () use ($add) {
+                foreach ((array) (App::mailSettings()->transportSettings ?? []) as $key => $value) {
+                    if (preg_match('/pass|secret|key|token/i', (string) $key) && is_string($value)) {
+                        $add(App::parseEnv($value));
+                    }
+                }
+            },
+            fn() => $add(App::licenseKey()),
+            function () use ($add) {
+                foreach (Craft::$app->getPlugins()->getAllPluginInfo() as $handle => $info) {
+                    $add(Craft::$app->getPlugins()->getPluginLicenseKey($handle));
+                }
+            },
+            function () use ($add) {
+                foreach (array_merge($_SERVER, $_ENV, getenv()) as $name => $value) {
+                    if (is_string($name) && preg_match('/PASSWORD|SECRET|_KEY$|TOKEN/i', $name)) {
+                        $add($value);
+                    }
+                }
+            },
+        ];
+        foreach ($collect as $step) {
+            try {
+                $step();
+            } catch (\Throwable) {
+                // A value that can't be read can't be in a log line either
+            }
+        }
+        $values = array_values(array_unique($values));
+        usort($values, fn($a, $b) => mb_strlen($b) <=> mb_strlen($a));
+
+        return self::$secrets = $values;
     }
 
     /**

@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\db\Query;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\helpers\Db;
@@ -162,6 +163,96 @@ class PermissionsIntegrationTest extends Unit
         $result = $this->post('start', ['testId' => $test->id]);
         $this->assertTrue($result['success'], $result['message']);
         $this->assertSame('Test resumed.', $result['message']);
+    }
+
+    /**
+     * Text over 16,000 characters (MySQL's text column holds 64 KB) is refused
+     * with a message saying so, not a database error
+     */
+    public function testLongTextIsRefusedWithAMessage(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $tooLong = str_repeat('🧪', Test::MAX_TEXT_LENGTH + 1);
+
+        $this->post('save', [
+            'name' => 'Long hypothesis', 'handle' => 'longHypothesis' . StringHelper::randomString(4), 'hypothesis' => $tooLong,
+            'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
+            'goalType' => Goal::TYPE_FORM, 'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+        ], false);
+        $refused = Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
+        $this->assertInstanceOf(Test::class, $refused);
+        $this->assertNull($refused->id);
+        $this->assertSame(['Hypothesis should contain at most 16,000 characters.'], $refused->getErrors('hypothesis'));
+        $this->assertSame([], $refused->getErrors('variantEntries_variant'), 'Not blamed on the variants');
+
+        // The most allowed fits, in 4-byte characters
+        $test = $this->createTest([]);
+        $test->hypothesis = str_repeat('🧪', Test::MAX_TEXT_LENGTH);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+
+        $this->post('save-learnings', ['testId' => $test->id, 'learnings' => $tooLong], false);
+        $this->assertSame('Could not save learnings. Learnings should contain at most 16,000 characters.',
+            Craft::$app->getSession()->getFlash('error', null, true));
+
+        $note = $this->post('add-note', ['testId' => $test->id, 'note' => $tooLong]);
+        $this->assertFalse($note['success']);
+        $this->assertSame('A note can be at most 16,000 characters.', $note['message']);
+        $note = $this->post('add-note', ['testId' => $test->id, 'note' => str_repeat('🧪', Test::MAX_TEXT_LENGTH)]);
+        $this->assertTrue($note['success'], $note['message']);
+    }
+
+    public function testASaveCantUndoSomeoneElsesChanges(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        $stored = fn() => ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $fields = fn(string $name, ?int $savedAt) => array_filter([
+            'testId' => $test->id, 'savedAt' => $savedAt, 'name' => $name, 'handle' => $test->handle,
+            'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
+            'goalType' => Goal::TYPE_FORM, 'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+        ], fn($value) => $value !== null);
+        $savedAt = $stored()->dateUpdated->getTimestamp();
+
+        // Someone else saved a minute after this form was opened
+        $this->post('save', $fields('Opened before', $savedAt - 60), false);
+        $refused = Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
+        $this->assertInstanceOf(Test::class, $refused);
+        $this->assertStringStartsWith('Someone else saved this test after you opened it', (string) $refused->getFirstError('savedAt'));
+        $this->assertSame($savedAt - 60, $refused->dateUpdated->getTimestamp(), 'The form keeps the time it was opened');
+        $this->assertSame($test->name, $stored()->name, 'Nothing saved');
+
+        // Opened after the last save, or a form from before this check: saved
+        $this->post('save', $fields('Opened after', $savedAt), false);
+        $this->assertSame('Opened after', $stored()->name);
+        $this->post('save', $fields('No time sent', null), false);
+        $this->assertSame('No time sent', $stored()->name);
+    }
+
+    public function testEndingAnEndedTestIsRefused(): void
+    {
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $test = $this->createTest([]);
+        // Opened before the scheduled end, which comes first
+        $stale = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest(
+            ABTestCraft::getInstance()->tests->getTestById((int) $test->id)
+        ));
+        $endedAt = ABTestCraft::getInstance()->tests->getTestById((int) $test->id)->endedAt;
+
+        $this->assertFalse(ABTestCraft::getInstance()->tests->completeTest($stale, Test::VARIANT_VARIANT, true));
+        $this->assertStringStartsWith('This test has already ended.', (string) $stale->getFirstError('status'));
+
+        $this->post('complete', ['testId' => $test->id, 'winner' => Test::VARIANT_VARIANT, 'serveWinner' => '1'], false);
+        $this->assertStringStartsWith('This test has already ended.', (string) Craft::$app->getSession()->getFlash('error', null, true));
+
+        $after = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertNull($after->winnerVariant, 'The first ending stands');
+        $this->assertFalse($after->serveWinner);
+        $this->assertEquals($endedAt, $after->endedAt);
+        $this->assertSame(1, (int) (new Query())->from('{{%abtestcraft_activity}}')
+            ->where(['testId' => $test->id, 'type' => 'completed'])->count(), 'One "Ended" in the history');
     }
 
     public function testSavingWithoutAHandleIsAValidationMessage(): void

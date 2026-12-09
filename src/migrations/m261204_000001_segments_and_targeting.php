@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\migrations;
 
 use craft\db\Migration;
-use DateTime;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\services\SegmentsService;
 
@@ -84,7 +84,7 @@ class m261204_000001_segments_and_targeting extends Migration
 
         $plugin = ABTestCraft::getInstance();
         if ($plugin !== null && $plugin->state->get(SegmentsService::SINCE_STATE_KEY) === null) {
-            $plugin->state->set(SegmentsService::SINCE_STATE_KEY, (new DateTime())->format('Y-m-d'));
+            $plugin->state->set(SegmentsService::SINCE_STATE_KEY, SiteTime::date());
         }
 
         // The script on every page changed (first-visit cookie, goals on any page): pages Blitz cached

@@ -12,6 +12,7 @@ use craft\i18n\Formatter;
 use craft\i18n\Locale;
 use DateTime;
 use DateTimeZone;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -343,7 +344,8 @@ class NotificationService extends Component
             return false;
         }
 
-        $now = (clone ($now ?? new DateTime()))->setTimezone(new DateTimeZone(Craft::$app->getTimeZone()));
+        // Monday on the site's clock, whoever's request runs the check
+        $now = SiteTime::at($now);
         $today = $now->format('Y-m-d');
         if ($now->format('N') !== '1' || (int) $now->format('G') < self::WEEKLY_SUMMARY_HOUR) {
             return false;
@@ -516,7 +518,7 @@ class NotificationService extends Component
             : '';
         if ($test->status === Test::STATUS_DRAFT) {
             $start = $test->scheduledStartAt
-                ? (clone $test->scheduledStartAt)->setTimezone(new DateTimeZone(Craft::$app->getTimeZone()))
+                ? SiteTime::at($test->scheduledStartAt)
                 : null;
             // With the time zone: people read it wherever they are ("Dec 20, 9:00 am PST")
             return "- {$test->name}: scheduled to start " . ($start?->format('M j, g:i a T') ?? '')

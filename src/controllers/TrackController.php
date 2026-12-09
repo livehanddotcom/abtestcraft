@@ -95,16 +95,11 @@ class TrackController extends Controller
             return $this->asJson(['success' => false]);
         }
 
-        // Rate limiting - combine IP + visitor ID for stronger protection
-        $ip = $request->getUserIP();
-
-        // Support Cloudflare's CF-Connecting-IP header
-        $cfIp = $request->getHeaders()->get('CF-Connecting-IP');
-        $effectiveIp = $cfIp ?: $ip;
-
-        // Check rate limit using database-based approach (multi-server compatible)
-        if (!$this->checkRateLimit($effectiveIp, $visitorId, $testHandle)) {
-            Craft::warning("Rate limit exceeded: IP {$effectiveIp} for test {$testHandle}", 'abtestcraft');
+        // Rate limiting, per visitor (and IP) and test, in the database (works across servers). The IP is
+        // Craft's, which follows the site's trusted proxy settings: not a header any visitor could send.
+        $ip = (string) $request->getUserIP();
+        if (!$this->checkRateLimit($ip, $visitorId, $testHandle)) {
+            Craft::warning("Rate limit exceeded: IP {$ip} for test {$testHandle}", 'abtestcraft');
             return $this->asJson(['success' => false, 'error' => 'Rate limited']);
         }
 
@@ -142,8 +137,8 @@ class TrackController extends Controller
             return $this->asJson(['success' => false]);
         }
 
-        $ip = $request->getHeaders()->get('CF-Connecting-IP') ?: $request->getUserIP();
-        if (!$this->checkRateLimit((string) $ip, $visitorId, '__page__', self::PAGE_VISIT_RATE_LIMIT)) {
+        $ip = (string) $request->getUserIP();
+        if (!$this->checkRateLimit($ip, $visitorId, '__page__', self::PAGE_VISIT_RATE_LIMIT)) {
             return $this->asJson(['success' => false, 'error' => 'Rate limited']);
         }
 
@@ -215,8 +210,9 @@ class TrackController extends Controller
         $settings = ABTestCraft::getInstance()->getSettings();
         $rateLimit = $limit ?? $settings->conversionRateLimit ?? 10;
 
-        // Build cache key
-        $cacheKey = "abtestcraft_rate_{$ip}_{$visitorId}_{$testHandle}";
+        // Hashed, so it always fits the column (a long test handle made the key too long to save, and
+        // every conversion then got through)
+        $cacheKey = 'abtestcraft_rate_' . hash('sha256', "{$ip}|{$visitorId}|{$testHandle}");
 
         // Use 60 second sliding window
         $windowDuration = 60;

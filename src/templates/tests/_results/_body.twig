@@ -1259,7 +1259,7 @@
                         {{ actionInput('abtestcraft/tests/save-learnings') }}
                         {{ hiddenInput('testId', test.id) }}
                         {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
-                        <textarea name="learnings" id="learnings" rows="4"
+                        <textarea name="learnings" id="learnings" rows="4" maxlength="{{ constant('livehand\\abtestcraft\\models\\Test::MAX_TEXT_LENGTH') }}"
                             placeholder="For example: large images won on mobile most of all. Try them on the homepage next.">{{ test.learnings }}</textarea>
                         <div style="margin-top: 10px; text-align: right;">
                             <button type="submit" class="btn">Save learnings</button>

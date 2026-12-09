@@ -11,12 +11,14 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\ConsentService;
+use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -490,6 +492,53 @@ class AgencyWorkflowIntegrationTest extends Unit
             $this->assertFalse($notifications->sendWeeklySummaryIfDue($monday9), 'Once that day');
         } finally {
             $settings->sendWeeklySummary = $originalWeekly;
+            $state->set('weeklySummarySentOn', $originalState ?? '');
+            if ($originalSwitch !== null) {
+                $state->set('emailWeeklySummary', $originalSwitch);
+            }
+        }
+    }
+
+    /**
+     * Someone whose account is set to a far-away time zone (Craft uses it for
+     * their control panel requests): the weekly summary's Monday, the stats
+     * days and diagnostics still follow the site's clock
+     */
+    public function testTheSitesClockWhateverThePersonsTimeZone(): void
+    {
+        $siteZone = SiteTime::zone();
+        $own = $siteZone->getOffset(new DateTime()) >= 0 ? 'Pacific/Pago_Pago' : 'Pacific/Kiritimati'; // -11 or +14
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $notifications = ABTestCraft::getInstance()->notifications;
+        $state = ABTestCraft::getInstance()->state;
+        $originalWeekly = $settings->sendWeeklySummary;
+        $originalEmails = $settings->notificationEmails;
+        $originalState = $state->get('weeklySummarySentOn');
+        $originalSwitch = $state->get('emailWeeklySummary');
+        Db::delete('{{%abtestcraft_state}}', ['key' => 'emailWeeklySummary']);
+        $this->createTest(['name' => 'Time zone test']);
+        $originalZone = Craft::$app->getTimeZone();
+
+        try {
+            Craft::$app->setTimeZone($own);
+            $this->assertSame($siteZone->getName(), SiteTime::zone()->getName());
+
+            // Late on the site's Sunday is already Monday (or still Sunday) elsewhere: the site's date counts
+            $lateSunday = new DateTime('2030-01-06 23:30', $siteZone);
+            $this->assertSame('2030-01-06', TrackingService::statsDate($lateSunday));
+
+            $settings->sendWeeklySummary = true;
+            $settings->notificationEmails = 'qa@example.com';
+            $state->set('weeklySummarySentOn', '2000-01-01');
+            $this->assertFalse($notifications->sendWeeklySummaryIfDue($lateSunday), 'Sunday on the site');
+            $this->assertTrue($notifications->sendWeeklySummaryIfDue(new DateTime('2030-01-07 09:00', $siteZone)), 'Monday 9am on the site');
+            $this->assertSame('2030-01-07', $state->get('weeklySummarySentOn'));
+
+            $this->assertStringContainsString("- Time zone: {$siteZone->getName()} (yours: {$own})", ABTestCraft::getInstance()->diagnostics->build());
+        } finally {
+            Craft::$app->setTimeZone($originalZone);
+            $settings->sendWeeklySummary = $originalWeekly;
+            $settings->notificationEmails = $originalEmails;
             $state->set('weeklySummarySentOn', $originalState ?? '');
             if ($originalSwitch !== null) {
                 $state->set('emailWeeklySummary', $originalSwitch);
