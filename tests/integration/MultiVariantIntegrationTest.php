@@ -226,12 +226,9 @@ class MultiVariantIntegrationTest extends Unit
 
     public function testARunningTestWhoseVariantPageMovesUnderTheOriginalCanStillBePausedAndEnded(): void
     {
-        $page = $this->makePage();
-        $structureId = $page->getSection()?->structureId;
-        if (!$structureId) {
-            $this->markTestSkipped('Needs a structure section');
-        }
-        $variant = $this->makePage();
+        $page = $this->makeStructurePage();
+        $structureId = (int) $page->getSection()->structureId;
+        $variant = $this->makeStructurePage();
         $test = $this->newEntryTest($page, [$variant]);
         $test->status = Test::STATUS_RUNNING;
         $test->startedAt = new \DateTime('-2 days');
@@ -881,6 +878,39 @@ class MultiVariantIntegrationTest extends Unit
         $test->setVariants($variants);
 
         return $test;
+    }
+
+    /**
+     * A new page in a structure section (on the CI site, the empty Guides structure from tests/ci/seed.php)
+     */
+    private function makeStructurePage(): Entry
+    {
+        $siteId = Craft::$app->getSites()->getPrimarySite()->id;
+        foreach (Craft::$app->getEntries()->getAllSections() as $section) {
+            $siteSettings = $section->getSiteSettings()[$siteId] ?? null;
+            if ($section->type !== \craft\models\Section::TYPE_STRUCTURE || !$siteSettings?->hasUrls) {
+                continue;
+            }
+            foreach ($section->getEntryTypes() as $entryType) {
+                if (!$entryType->hasTitleField) {
+                    continue;
+                }
+                $page = new Entry();
+                $page->sectionId = $section->id;
+                $page->typeId = $entryType->id;
+                $page->siteId = $siteId;
+                $page->title = 'Structure page ' . StringHelper::randomString(6);
+                $page->slug = 'structure-page-' . strtolower(StringHelper::randomString(8));
+                $page->setAuthorIds([(int) $this->admin->id]);
+                if (!Craft::$app->getElements()->saveElement($page)) {
+                    $this->fail('Couldn\'t save a page: ' . json_encode($page->getErrors()));
+                }
+                $this->pageIds[] = (int) $page->id;
+
+                return $page;
+            }
+        }
+        $this->markTestSkipped('Needs a structure section with URLs and a title field');
     }
 
     private function makePage(?Entry $parent = null): Entry
