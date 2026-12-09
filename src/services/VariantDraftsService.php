@@ -685,9 +685,10 @@ class VariantDraftsService extends Component
             return;
         }
 
-        // Reverting a page to a revision makes Craft record `id` among the page's changed attributes (the
-        // revision's ID differed), and its merge copies changed attributes onto drafts: the draft would take the
-        // page's ID and be saved over the page, turning it into a draft. An element's ID never changes, so that
+        // A page first saved by code (an import, a script) gets a first revision that lists `id` among its changed
+        // attributes; reverting to that revision copies the record onto the page, and Craft's merge copies changed
+        // attributes onto drafts: the draft would take the page's ID and be saved over the page, turning it into a
+        // draft (plain Craft does the same when such a draft is opened). An element's ID never changes, so that
         // record is dropped before merging.
         Db::delete(Table::CHANGEDATTRIBUTES, ['elementId' => $original->id, 'attribute' => 'id']);
 
