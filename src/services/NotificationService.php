@@ -8,6 +8,8 @@ use Craft;
 use craft\base\Component;
 use craft\helpers\Db;
 use craft\helpers\UrlHelper;
+use craft\i18n\Formatter;
+use craft\i18n\Locale;
 use DateTime;
 use DateTimeZone;
 use livehand\abtestcraft\ABTestCraft;
@@ -55,6 +57,12 @@ class NotificationService extends Component
     /** The weekly summary goes out on Monday mornings (site time), from this hour */
     private const WEEKLY_SUMMARY_HOUR = 8;
 
+    /** The last time no one could be emailed because Craft's email settings failed (state key, JSON or '') */
+    private const DELIVERY_FAILURE_KEY = 'emailDeliveryFailure';
+
+    /** For amounts in emails, which are in English whichever site's request sends them */
+    private static ?Formatter $englishFormatter = null;
+
     /**
      * Whether any notification address is set
      */
@@ -72,7 +80,8 @@ class NotificationService extends Component
     public function send(string $subject, string $body, string $context): bool
     {
         $sent = 0;
-        foreach (ABTestCraft::getInstance()->recipients->getRecipients() as $recipient) {
+        $recipients = ABTestCraft::getInstance()->recipients->getRecipients();
+        foreach ($recipients as $recipient) {
             $email = $recipient['email'];
             try {
                 // Craft's mailer logs a delivery failure (to Craft's own log) and
@@ -99,8 +108,58 @@ class NotificationService extends Component
         if ($sent > 0) {
             Craft::info("ABTestCraft {$context} email sent to {$sent} recipient(s)", 'abtestcraft');
         }
+        if ($recipients !== []) {
+            $this->recordDelivery($sent > 0, $context);
+        }
 
         return $sent > 0;
+    }
+
+    /**
+     * When Craft's email settings last failed to deliver an email to anyone,
+     * and which email it was, or null if the last email went out. Shown in the
+     * control panel: otherwise nobody notices that no one gets the emails (as
+     * on Craft Cloud, whose default Sendmail adapter doesn't work).
+     *
+     * @return array{at: DateTime, email: string}|null
+     */
+    public function lastDeliveryFailure(): ?array
+    {
+        $stored = ABTestCraft::getInstance()->state->get(self::DELIVERY_FAILURE_KEY);
+        $data = $stored ? json_decode($stored, true) : null;
+        if (!is_array($data) || !is_string($data['at'] ?? null)) {
+            return null;
+        }
+
+        try {
+            return ['at' => new DateTime($data['at']), 'email' => (string) ($data['email'] ?? '')];
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Remember a failed delivery, or forget it once an email gets through
+     * (written only when that changes)
+     */
+    private function recordDelivery(bool $delivered, string $context): void
+    {
+        try {
+            $state = ABTestCraft::getInstance()->state;
+            $stored = (string) $state->get(self::DELIVERY_FAILURE_KEY);
+            if ($delivered) {
+                if ($stored !== '') {
+                    $state->set(self::DELIVERY_FAILURE_KEY, '');
+                }
+                return;
+            }
+            $state->set(self::DELIVERY_FAILURE_KEY, (string) json_encode([
+                'at' => (new DateTime('now', new DateTimeZone('UTC')))->format(DATE_ATOM),
+                'email' => $context,
+            ]));
+        } catch (\Throwable $e) {
+            Craft::warning('Could not record how the last email went: ' . $e->getMessage(), __METHOD__);
+        }
     }
 
     /**
@@ -256,7 +315,8 @@ class NotificationService extends Component
         } else {
             $missing = [];
             if (!$stats['sampleReached']) {
-                $missing[] = "its planned sample ({$stats['sampleSizeNeeded']} visitors per version)";
+                $missing[] = 'its planned sample (' . number_format((int) $stats['sampleSizeNeeded'])
+                    . ' visitors per version)';
             }
             if (!$stats['durationReached']) {
                 $missing[] = "the minimum duration ({$stats['minimumDays']} days)";
@@ -457,7 +517,8 @@ class NotificationService extends Component
             $start = $test->scheduledStartAt
                 ? (clone $test->scheduledStartAt)->setTimezone(new DateTimeZone(Craft::$app->getTimeZone()))
                 : null;
-            return "- {$test->name}: scheduled to start " . ($start?->format('M j, g:i a') ?? '')
+            // With the time zone: people read it wherever they are ("Dec 20, 9:00 am PST")
+            return "- {$test->name}: scheduled to start " . ($start?->format('M j, g:i a T') ?? '')
                 . $commerceNote . "\n";
         }
         // Judged on purchases that can't be counted: no time estimate, as it would never arrive
@@ -540,7 +601,13 @@ class NotificationService extends Component
      */
     private static function money(float $value, ?string $currency): string
     {
-        return $currency ? Craft::$app->getFormatter()->asCurrency($value, $currency) : number_format($value, 2);
+        if (!$currency) {
+            return number_format($value, 2);
+        }
+        // Not the request's formatter: after a visit to a French site that would give "2,90 $US"
+        self::$englishFormatter ??= (new Locale(Craft::$app->sourceLanguage))->getFormatter();
+
+        return self::$englishFormatter->asCurrency($value, $currency);
     }
 
     /**
@@ -548,7 +615,7 @@ class NotificationService extends Component
      */
     private static function days(int $days, string $more = ''): string
     {
-        return "{$days} {$more}day" . ($days !== 1 ? 's' : '');
+        return number_format($days) . " {$more}day" . ($days !== 1 ? 's' : '');
     }
 
     private static function signed(float $percent): string

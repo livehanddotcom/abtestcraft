@@ -79,7 +79,11 @@ class DiagnosticsService extends Component
                     . ($settings->usesEnvironmentVariable() ? ' (from an environment variable)' : '');
                 continue;
             }
-            $lines[] = "- {$key}: " . $this->value($value);
+            $lines[] = "- {$key}: " . $this->value($value)
+                // Only a default once the Emails page's switch is saved (see "Weekly summary" below)
+                . ($key === 'sendWeeklySummary' && $plugin->recipients->weeklySummarySwitchDecides()
+                    ? ' (not used: the Emails page\'s switch decides)'
+                    : '');
         }
         $lines[] = '';
 
@@ -100,6 +104,10 @@ class DiagnosticsService extends Component
         $count = count($recipients->getRecipients());
         $lines[] = "- Emails go to: {$count} address" . ($count === 1 ? '' : 'es');
         $lines[] = '- Sent with: ' . $this->mailTransportName();
+        $failure = $plugin->notifications->lastDeliveryFailure();
+        $lines[] = '- Last email: ' . ($failure !== null
+            ? "couldn't be delivered to anyone ({$failure['email']}, " . $failure['at']->format('Y-m-d H:i') . ' UTC)'
+            : 'delivered, or none sent yet');
         $lines[] = '';
 
         // All tests, by status
@@ -320,8 +328,10 @@ class DiagnosticsService extends Component
             $transport = $method->invoke($mailer);
             if (is_object($transport)) {
                 $name = (new \ReflectionClass($transport))->getShortName();
+                $name = (string) preg_replace('/Transport$/', '', $name) ?: $name;
 
-                return (string) preg_replace('/Transport$/', '', $name) ?: $name;
+                // Symfony's SMTP transport is EsmtpTransport (Craft's SMTP and Gmail settings both use it)
+                return in_array($name, ['Esmtp', 'Smtp'], true) ? 'SMTP' : $name;
             }
         } catch (\Throwable) {
         }

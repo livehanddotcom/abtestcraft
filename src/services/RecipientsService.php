@@ -389,6 +389,16 @@ class RecipientsService extends Component
     }
 
     /**
+     * Whether the Emails page's saved switch (or the config file) decides,
+     * rather than the Send Weekly Summary setting
+     */
+    public function weeklySummarySwitchDecides(): bool
+    {
+        return $this->weeklySummaryFromConfigFile() === null
+            && ABTestCraft::getInstance()->state->get(self::WEEKLY_SUMMARY_KEY) !== null;
+    }
+
+    /**
      * `sendWeeklySummary` in config/abtestcraft.php, which wins over the Emails
      * page's switch (so a per-environment value still works on a copy of the
      * live database), or null when the file doesn't set it

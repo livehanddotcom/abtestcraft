@@ -672,7 +672,11 @@ class ABTestCraft extends BasePlugin
      */
     private function registerEmailAlert(RegisterCpAlertsEvent $event): void
     {
-        if (!$this->isPluginCpPage() || $this->notifications->hasRecipients()) {
+        if (!$this->isPluginCpPage()) {
+            return;
+        }
+        $this->registerDeliveryAlert($event);
+        if ($this->notifications->hasRecipients()) {
             return;
         }
 
@@ -701,6 +705,34 @@ class ABTestCraft extends BasePlugin
                 . Craft::t('abtestcraft', 'Choose who gets them') . '</a>';
         } elseif (self::canViewResults($user)) {
             $alert .= ' ' . Craft::t('abtestcraft', 'Use “Email me” on the Tests page to get them yourself.');
+        }
+        $event->alerts[] = $alert;
+    }
+
+    /**
+     * The last email couldn't be delivered to anyone (Craft's email settings
+     * failed): for the people who can fix that or choose who gets emails
+     */
+    private function registerDeliveryAlert(RegisterCpAlertsEvent $event): void
+    {
+        $failure = $this->notifications->lastDeliveryFailure();
+        $user = Craft::$app->getUser()->getIdentity();
+        $isAdmin = $user instanceof \craft\elements\User && $user->admin;
+        if ($failure === null || (!$isAdmin && !self::canManageEmails($user))) {
+            return;
+        }
+
+        $when = Craft::$app->getFormatter()->asDate($failure['at'], 'short');
+        $alert = Craft::t(
+            'abtestcraft',
+            'ABTestCraft couldn’t send its last email (the {email} email, on {date}): Craft’s email settings '
+            . 'couldn’t deliver it, so no one is getting ABTestCraft emails. Craft Cloud needs a mail adapter '
+            . 'such as SMTP: its default Sendmail doesn’t work there.',
+            ['email' => $failure['email'], 'date' => $when]
+        );
+        if ($isAdmin) {
+            $alert .= ' <a class="go" href="' . UrlHelper::cpUrl('settings/email') . '">'
+                . Craft::t('abtestcraft', 'Check the email settings') . '</a>';
         }
         $event->alerts[] = $alert;
     }
