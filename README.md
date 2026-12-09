@@ -157,7 +157,7 @@ Spam checks that Freeform runs later in the queue (such as AI-based spam checks)
 Tracks downloads by file extension (PDF, DOC, XLS, ZIP, etc.).
 
 ### Page Visit
-Tracks visits to a specific URL. Match types: exact, starts with, contains.
+Tracks visits to a specific URL. Match types: exact, starts with, contains. Only the path is compared, in any case: the host, query string and fragment are ignored. Craft's addresses with `index.php` (`/index.php?p=thank-you` or `/index.php/thank-you`, when `omitScriptNameInUrls` is off) are the same page as `/thank-you`, and so, for an exact match, is `/thank-you/`.
 
 Counted when a visitor who has seen the test reaches the page, on any page of the site, including after a redirect (such as a form's thank-you page). A small beacon script on every page reports the visit for visitors in a test (see [How page-visit goals are counted](#how-page-visit-goals-are-counted)). A click on a tested page through to a matching URL on **another** site also counts.
 

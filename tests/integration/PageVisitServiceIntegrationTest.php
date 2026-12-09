@@ -68,6 +68,20 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertSame(1, $this->conversions($testId, 'variant'));
     }
 
+    /**
+     * With omitScriptNameInUrls off, Craft's links (and so the visitor's address) are /index.php?p=thank-you
+     */
+    public function testCraftsIndexPhpUrlsCount(): void
+    {
+        $testId = $this->createTest('/thank-you');
+        $this->assignVisitor($testId, Test::VARIANT_VARIANT);
+
+        $counted = $this->service->recordPageVisit('https://example.com/index.php?p=thank-you');
+
+        $this->assertSame([['testHandle' => $this->handle($testId), 'variant' => 'variant']], $counted);
+        $this->assertSame(1, $this->conversions($testId, 'variant'));
+    }
+
     public function testOtherPagesAreNotCounted(): void
     {
         $testId = $this->createTest('/thank-you');

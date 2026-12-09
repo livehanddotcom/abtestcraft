@@ -88,6 +88,25 @@ class GoalModelTest extends Unit
         $this->assertFalse($goal->matchesPageUrl('https://example.com/contact'));
     }
 
+    /**
+     * Craft's own URLs with omitScriptNameInUrls off, and with addTrailingSlashesToUrls on, are the same page
+     */
+    public function testCraftsScriptNameAndTrailingSlashUrlsMatch(): void
+    {
+        $goal = $this->pageGoal('/thank-you', Goal::MATCH_EXACT);
+
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/index.php?p=thank-you'));
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/index.php?ref=x&p=thank-you'));
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/index.php/thank-you'));
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/thank-you/'));
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/fr/index.php?p=thank-you', '/fr/'));
+        $this->assertTrue($this->pageGoal('/thank-you/', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/thank-you'));
+        $this->assertFalse($goal->matchesPageUrl('https://example.com/index.php?p=contact'));
+        $this->assertFalse($goal->matchesPageUrl('https://example.com/index.php'));
+        $this->assertTrue($this->pageGoal('/', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/index.php'));
+        $this->assertTrue($this->pageGoal('/shop/checkout', Goal::MATCH_STARTS_WITH)->matchesPageUrl('https://example.com/index.php?p=shop/checkout/complete'));
+    }
+
     public function testMatchesPageUrlStartsWithAndContains(): void
     {
         $startsWith = $this->pageGoal('/shop/checkout', Goal::MATCH_STARTS_WITH);
