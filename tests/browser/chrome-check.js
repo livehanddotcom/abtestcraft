@@ -37,11 +37,17 @@ async function startChrome() {
   const chrome = spawn(process.env.CHROME_BIN || 'google-chrome', [
     '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run',
     '--no-default-browser-check', '--no-sandbox', '--disable-gpu', 'about:blank',
-  ], { stdio: 'ignore' });
-  for (let i = 0; i < 50; i++) {
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  // Chrome's own messages, shown if it doesn't start
+  let stderr = '', exited = null;
+  chrome.stderr.on('data', d => { stderr = (stderr + d).slice(-4000); });
+  chrome.on('exit', code => { exited = code; });
+  // A cold start on a CI runner can take well over 10 s
+  for (let i = 0; i < 150 && exited === null; i++) {
     try { await fetch(`http://127.0.0.1:${port}/json/version`); return { port, stop: () => chrome.kill() }; } catch (e) { await sleep(200); }
   }
-  throw new Error('Chrome did not start');
+  chrome.kill();
+  throw new Error(`Chrome did not start (${exited === null ? 'no answer in 30 s' : `exited with ${exited}`}):\n${stderr}`);
 }
 
 // A tab in its own browser context (its own cookies, like a new visitor), over the DevTools protocol
