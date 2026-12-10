@@ -204,6 +204,29 @@ Configure global settings in **ABTestCraft > Settings**:
 | Exclude Control Panel Users | On | People logged in with control panel access see the control and aren't counted |
 | Require Consent | Off | Only include visitors who've given consent (see [Consent Mode](#consent-mode)) |
 
+### Settings in `config/abtestcraft.php`
+
+Any of these settings can be set in `config/abtestcraft.php` instead, using its name (`cookieDuration`, `significanceThreshold`, `notificationEmails` and so on; see `src/models/Settings.php`). A setting set there wins over the control panel. Its field on the settings page is greyed out and says it's set in the file, and saving the page leaves it alone. The file can use environment variables, and can differ per environment:
+
+```php
+<?php
+
+use craft\helpers\App;
+
+return [
+    '*' => [
+        'cookieDuration' => 60,
+    ],
+    'production' => [
+        'notificationEmails' => App::env('ABTESTCRAFT_EMAILS'),
+    ],
+];
+```
+
+**When a value can't work, the default is used.** For the cookie duration, significance threshold, minimum detectable effect, conversion rate limit, minimum test duration, conversion counting, revenue counting and the consent settings, a value that's out of range or misspelt (`'cookieDuration' => 0`, `'significanceThreshold' => 95` instead of `0.95`) is replaced by the default rather than used. So is a setting set to an environment variable that isn't set on that server. The field says so, **Utilities → ABTestCraft Diagnostics** lists it, and a warning is logged. The same applies to a value in the project config that the settings page wouldn't accept (one edited by hand, say), until the settings are saved again.
+
+**With `allowAdminChanges` off** (as on most production sites), the settings page opens read-only, as for any Craft plugin: change settings on a development environment and deploy the project config, or set them in `config/abtestcraft.php`. The **Emails** page (who gets ABTestCraft's emails and the weekly summary) isn't project config, so it can be changed on any environment.
+
 Each test also has, on its settings page:
 
 - **Primary Goal**: the goal its result is judged on. "Any goal" (the default) counts a visitor who completed any of the test's enabled goals.

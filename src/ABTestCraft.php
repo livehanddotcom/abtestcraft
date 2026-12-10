@@ -149,6 +149,10 @@ class ABTestCraft extends BasePlugin
         parent::init();
 
         $this->registerLogTargets();
+        $settings = $this->getSettings();
+        if ($settings instanceof Settings) {
+            $settings->useDefaultsForInvalidValues();
+        }
 
         // Register console commands
         if (Craft::$app->getRequest()->getIsConsoleRequest()) {
@@ -209,13 +213,55 @@ class ABTestCraft extends BasePlugin
     }
 
     /**
+     * The saved settings before the settings page saves, see afterSaveSettings()
+     *
+     * @var array<string, mixed>|null
+     */
+    private ?array $settingsBeforeSave = null;
+
+    public function beforeSaveSettings(): bool
+    {
+        $saved = Craft::$app->getProjectConfig()->get("plugins.{$this->handle}.settings");
+        $this->settingsBeforeSave = is_array($saved) ? $saved : [];
+
+        return parent::beforeSaveSettings();
+    }
+
+    /**
      * Consent settings change the script on every page: refresh Blitz's
      * cache so cached pages get it
      */
     public function afterSaveSettings(): void
     {
         parent::afterSaveSettings();
+        $this->keepSavedValuesOfFileSettings();
         $this->pageCache->clearAllIfPageScriptChanged();
+    }
+
+    /**
+     * Craft saves only the settings the page sent, replacing the rest. A
+     * setting set in config/abtestcraft.php can't be changed on the page, so
+     * it isn't sent: put back its saved value, which other environments
+     * (where the file doesn't set it) still use.
+     */
+    private function keepSavedValuesOfFileSettings(): void
+    {
+        $before = $this->settingsBeforeSave;
+        $this->settingsBeforeSave = null;
+        $settings = $this->getSettings();
+        if ($before === null || $before === [] || !$settings instanceof Settings) {
+            return;
+        }
+
+        $projectConfig = Craft::$app->getProjectConfig();
+        $path = "plugins.{$this->handle}.settings";
+        $now = $projectConfig->get($path);
+        $now = is_array($now) ? $now : [];
+        $restore = array_diff_key(array_intersect_key($before, array_flip($settings->configFileSettings())), $now);
+        if ($restore !== []) {
+            $message = "Keep settings for plugin “{$this->handle}” set in its config file";
+            $projectConfig->set($path, $now + $restore, $message);
+        }
     }
 
     protected function settingsHtml(): ?string

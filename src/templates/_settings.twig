@@ -22,6 +22,14 @@
 
 {% import "_includes/forms" as forms %}
 
+{# For the fields built by hand: the note Craft's field macros show for a setting config/abtestcraft.php sets #}
+{% macro settingWarning(settings, name) %}
+    {%- set message = settings.settingWarning(name) %}
+    {%- if message %}
+        <p id="{{ name }}-warning" class="warning has-icon"><span class="icon" aria-hidden="true"></span><span class="visually-hidden">{{ 'Warning:'|t('app') }} </span><span>{{ message|md(inlineOnly=true) }}</span></p>
+    {%- endif %}
+{% endmacro %}
+
 {{ forms.textField({
     label: "Cookie Duration (Days)"|t('abtestcraft'),
     instructions: "How long visitor assignments persist."|t('abtestcraft'),
@@ -32,6 +40,8 @@
     max: 365,
     value: settings.cookieDuration,
     errors: settings.getErrors('cookieDuration'),
+    disabled: settings.isSetInConfigFile('cookieDuration'),
+    warning: settings.settingWarning('cookieDuration'),
 }) }}
 
 <hr>
@@ -45,6 +55,8 @@
     name: 'trackPhoneClicks',
     on: settings.trackPhoneClicks,
     errors: settings.getErrors('trackPhoneClicks'),
+    disabled: settings.isSetInConfigFile('trackPhoneClicks'),
+    warning: settings.settingWarning('trackPhoneClicks'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -54,6 +66,8 @@
     name: 'trackEmailClicks',
     on: settings.trackEmailClicks,
     errors: settings.getErrors('trackEmailClicks'),
+    disabled: settings.isSetInConfigFile('trackEmailClicks'),
+    warning: settings.settingWarning('trackEmailClicks'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -63,6 +77,8 @@
     name: 'trackFormSubmissions',
     on: settings.trackFormSubmissions,
     errors: settings.getErrors('trackFormSubmissions'),
+    disabled: settings.isSetInConfigFile('trackFormSubmissions'),
+    warning: settings.settingWarning('trackFormSubmissions'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -72,6 +88,8 @@
     name: 'trackFileDownloads',
     on: settings.trackFileDownloads,
     errors: settings.getErrors('trackFileDownloads'),
+    disabled: settings.isSetInConfigFile('trackFileDownloads'),
+    warning: settings.settingWarning('trackFileDownloads'),
 }) }}
 
 <hr>
@@ -85,6 +103,8 @@
     name: 'excludeBots',
     on: settings.excludeBots,
     errors: settings.getErrors('excludeBots'),
+    disabled: settings.isSetInConfigFile('excludeBots'),
+    warning: settings.settingWarning('excludeBots'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -94,6 +114,8 @@
     name: 'excludeControlPanelUsers',
     on: settings.excludeControlPanelUsers,
     errors: settings.getErrors('excludeControlPanelUsers'),
+    disabled: settings.isSetInConfigFile('excludeControlPanelUsers'),
+    warning: settings.settingWarning('excludeControlPanelUsers'),
 }) }}
 
 <hr>
@@ -108,6 +130,8 @@
     on: settings.requireConsent,
     toggle: 'consent-settings',
     errors: settings.getErrors('requireConsent'),
+    disabled: settings.isSetInConfigFile('requireConsent'),
+    warning: settings.settingWarning('requireConsent'),
 }) }}
 
 <div id="consent-settings" class="{{ settings.requireConsent ? '' : 'hidden' }}">
@@ -124,6 +148,8 @@
         ],
         value: settings.consentModeSignal,
         errors: settings.getErrors('consentModeSignal'),
+        disabled: settings.isSetInConfigFile('consentModeSignal'),
+        warning: settings.settingWarning('consentModeSignal'),
     }) }}
 
     {{ forms.selectField({
@@ -143,6 +169,8 @@
         ],
         value: settings.consentCookie,
         errors: settings.getErrors('consentCookie'),
+        disabled: settings.isSetInConfigFile('consentCookie'),
+        warning: settings.settingWarning('consentCookie'),
     }) }}
 
     {{ forms.textField({
@@ -152,6 +180,8 @@
         name: 'consentOneTrustGroup',
         value: settings.consentOneTrustGroup,
         errors: settings.getErrors('consentOneTrustGroup'),
+        disabled: settings.isSetInConfigFile('consentOneTrustGroup'),
+        warning: settings.settingWarning('consentOneTrustGroup'),
     }) }}
 
     {{ forms.textField({
@@ -161,6 +191,8 @@
         name: 'consentCookieName',
         value: settings.consentCookieName,
         errors: settings.getErrors('consentCookieName'),
+        disabled: settings.isSetInConfigFile('consentCookieName'),
+        warning: settings.settingWarning('consentCookieName'),
     }) }}
 
     {{ forms.textField({
@@ -170,6 +202,8 @@
         name: 'consentCookieValue',
         value: settings.consentCookieValue,
         errors: settings.getErrors('consentCookieValue'),
+        disabled: settings.isSetInConfigFile('consentCookieValue'),
+        warning: settings.settingWarning('consentCookieValue'),
     }) }}
 
     <div class="field">
@@ -193,6 +227,8 @@
     max: 100,
     value: settings.conversionRateLimit,
     errors: settings.getErrors('conversionRateLimit'),
+    disabled: settings.isSetInConfigFile('conversionRateLimit'),
+    warning: settings.settingWarning('conversionRateLimit'),
 }) }}
 
 <hr>
@@ -211,6 +247,8 @@
     ],
     value: settings.conversionCountingMode,
     errors: settings.getErrors('conversionCountingMode'),
+    disabled: settings.isSetInConfigFile('conversionCountingMode'),
+    warning: settings.settingWarning('conversionCountingMode'),
 }) }}
 
 <div class="field">
@@ -251,13 +289,15 @@
         ],
         value: settings.revenueCounts,
         errors: settings.getErrors('revenueCounts'),
+        disabled: settings.isSetInConfigFile('revenueCounts'),
+        warning: settings.settingWarning('revenueCounts'),
     }) }}
 
     <div class="field" id="excludedOrderStatuses-field">
         <div class="heading"><label id="excludedOrderStatuses-label">{{ "Don't count orders with these statuses"|t('abtestcraft') }}</label></div>
         <div class="instructions"><p>{{ "For example Cancelled, or Awaiting payment. An order that moves into one of these while its test runs stops counting, and counts again if it moves out. Applies to orders placed or changing status from now on."|t('abtestcraft') }}</p></div>
         <div class="input" role="group" aria-labelledby="excludedOrderStatuses-label">
-            {{ hiddenInput('excludedOrderStatuses', '') }}
+            {% if not settings.isSetInConfigFile('excludedOrderStatuses') %}{{ hiddenInput('excludedOrderStatuses', '') }}{% endif %}
             {% for store in commerceStores %}
                 <fieldset class="abtc-store-statuses">
                     {% if commerceStores|length > 1 %}<legend>{{ store.name }}</legend>{% endif %}
@@ -268,6 +308,7 @@
                                 value: status.uid,
                                 label: status.name,
                                 checked: status.uid in settings.excludedOrderStatuses,
+                                disabled: settings.isSetInConfigFile('excludedOrderStatuses'),
                             }) }}
                         </div>
                     {% else %}
@@ -276,6 +317,7 @@
                 </fieldset>
             {% endfor %}
         </div>
+        {{ _self.settingWarning(settings, 'excludedOrderStatuses') }}
         {% if settings.getErrors('excludedOrderStatuses') %}
             <ul class="errors">{% for error in settings.getErrors('excludedOrderStatuses') %}<li>{{ error }}</li>{% endfor %}</ul>
         {% endif %}
@@ -299,6 +341,8 @@
     name: 'sendSignificanceEmail',
     on: settings.sendSignificanceEmail,
     errors: settings.getErrors('sendSignificanceEmail'),
+    disabled: settings.isSetInConfigFile('sendSignificanceEmail'),
+    warning: settings.settingWarning('sendSignificanceEmail'),
 }) }}
 
 {# Underlined: a link inside grey text is otherwise told apart by colour alone #}
@@ -313,6 +357,8 @@
     suggestEnvVars: true,
     value: settings.notificationEmails,
     errors: settings.getErrors('notificationEmails'),
+    disabled: settings.isSetInConfigFile('notificationEmails'),
+    warning: settings.settingWarning('notificationEmails'),
 }) }}
 
 {{ forms.textField({
@@ -326,6 +372,8 @@
     max: 0.99,
     value: settings.significanceThreshold,
     errors: settings.getErrors('significanceThreshold'),
+    disabled: settings.isSetInConfigFile('significanceThreshold'),
+    warning: settings.settingWarning('significanceThreshold'),
 }) }}
 
 {{ forms.textField({
@@ -338,6 +386,8 @@
     max: 90,
     value: settings.minimumTestDays,
     errors: settings.getErrors('minimumTestDays'),
+    disabled: settings.isSetInConfigFile('minimumTestDays'),
+    warning: settings.settingWarning('minimumTestDays'),
 }) }}
 
 <div class="field">
@@ -364,8 +414,10 @@
                 { label: '25% - Quick validation', value: '0.25' },
             ],
             value: settings.minimumDetectableEffect,
+            disabled: settings.isSetInConfigFile('minimumDetectableEffect'),
         }) }}
     </div>
+    {{ _self.settingWarning(settings, 'minimumDetectableEffect') }}
     {{ forms.errorList(settings.getErrors('minimumDetectableEffect')) }}
 </div>
 
@@ -425,8 +477,10 @@
             id: 'enableDataLayer',
             name: 'enableDataLayer',
             on: settings.enableDataLayer,
+            disabled: settings.isSetInConfigFile('enableDataLayer'),
         }) }}
     </div>
+    {{ _self.settingWarning(settings, 'enableDataLayer') }}
     {{ forms.errorList(settings.getErrors('enableDataLayer')) }}
 </div>
 

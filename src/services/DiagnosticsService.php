@@ -75,15 +75,31 @@ class DiagnosticsService extends Component
         // Settings
         $lines[] = '## Settings';
         $settings = $plugin->getSettings();
+        $invalid = $settings->getInvalidSettings();
+        // Where a value comes from when it isn't the settings page (config/abtestcraft.php), and any that
+        // couldn't be used
+        $fromFile = function (string $key) use ($settings, $invalid): string {
+            $why = rtrim($invalid[$key]['reason'] ?? '', '.');
+
+            return match (true) {
+                $why === 'no value' => ' (config/abtestcraft.php gives no value, so the default is used: '
+                    . 'is its environment variable set?)',
+                ($invalid[$key]['source'] ?? null) === 'file' => ' (config/abtestcraft.php gives an invalid value: '
+                    . "{$why}; the default is used)",
+                isset($invalid[$key]) => " (the saved value isn't valid: {$why}; the default is used)",
+                $settings->isSetInConfigFile($key) => ' (from config/abtestcraft.php)',
+                default => '',
+            };
+        };
         foreach ($settings->toArray() as $key => $value) {
             if (in_array($key, self::PRIVATE_SETTINGS, true)) {
                 // The addresses that get email (an environment variable is resolved), never the addresses
                 $count = count($settings->getNotificationEmailsArray());
                 $lines[] = "- {$key}: {$count} address" . ($count === 1 ? '' : 'es')
-                    . ($settings->usesEnvironmentVariable() ? ' (from an environment variable)' : '');
+                    . ($settings->usesEnvironmentVariable() ? ' (from an environment variable)' : '') . $fromFile($key);
                 continue;
             }
-            $lines[] = "- {$key}: " . $this->value($value)
+            $lines[] = "- {$key}: " . $this->value($value) . $fromFile($key)
                 // Only a default once the Emails page's switch is saved (see "Weekly summary" below)
                 . ($key === 'sendWeeklySummary' && $plugin->recipients->weeklySummarySwitchDecides()
                     ? ' (not used: the Emails page\'s switch decides)'

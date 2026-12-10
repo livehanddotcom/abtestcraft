@@ -764,6 +764,111 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertSame($hasCommerce, str_contains($html, 'name="settings[excludedOrderStatuses][]"'));
     }
 
+    public function testSettingsSetInTheConfigFileCantBeChangedHere(): void
+    {
+        $config = Craft::$app->getConfig();
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $before = $settings->toArray();
+        $dirBefore = $config->configDir;
+        // A new folder, so opcache can't serve an earlier file
+        $dir = Craft::$app->getPath()->getTempPath() . '/abtc-config-' . StringHelper::randomString(8);
+        mkdir($dir);
+        $file = [
+            'cookieDuration' => 60,
+            'enableDataLayer' => true,
+            'minimumDetectableEffect' => 0.2,
+            'significanceThreshold' => 95, // meant 95%: invalid (0.5 to 0.99)
+            'minimumTestDays' => null, // App::env() of a variable that isn't set
+            'consentOneTrustGroup' => 'C0002 C0004', // fails a newer check, but works: kept
+        ];
+        file_put_contents("{$dir}/abtestcraft.php", '<?php return ' . var_export($file, true) . ';');
+        try {
+            // As Craft loads it: the file over the saved settings, then the plugin's check
+            $config->configDir = $dir;
+            $settings->setAttributes($file, false);
+            $settings->conversionRateLimit = 500; // saved in project.yaml by hand: out of range
+            $settings->useDefaultsForInvalidValues();
+            $this->assertSame(60, $settings->cookieDuration);
+            $this->assertSame(0.95, $settings->significanceThreshold, 'An invalid value: the default');
+            $this->assertSame(7, $settings->minimumTestDays, 'Not set: the default, not 0');
+            $this->assertSame(10, $settings->conversionRateLimit, 'An invalid saved value: the default');
+            $this->assertSame('C0002 C0004', $settings->consentOneTrustGroup, 'Kept: only values that can\'t work fall back');
+            $this->assertSame(['significanceThreshold', 'minimumTestDays', 'conversionRateLimit'], array_keys($settings->getInvalidSettings()));
+
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+            $tag = function(string $name) use ($html): string {
+                $this->assertSame(1, preg_match('/<(?:input|select)\b[^>]*name="settings\[' . $name . '\]"[^>]*>/', $html, $m), $name);
+
+                return $m[0];
+            };
+            // Set in the file: disabled (so saving the page doesn't copy the file's values into project config), and why
+            foreach (['cookieDuration', 'enableDataLayer', 'minimumDetectableEffect', 'significanceThreshold', 'minimumTestDays'] as $name) {
+                $this->assertStringContainsString('disabled', $tag($name), "{$name} can't be changed here");
+            }
+            foreach (['trackPhoneClicks', 'conversionRateLimit', 'conversionCountingMode'] as $name) {
+                // (conversionRateLimit's saved value was replaced: it can be saved again here)
+                $this->assertStringNotContainsString('disabled', $tag($name), "{$name} isn't in the file");
+            }
+            $this->assertSame(4, substr_count($html, 'on this environment, so it can’t be changed here.'));
+            $this->assertStringContainsString('The saved value isn’t valid (Conversion Rate Limit must be no greater than 100), so the default is used until you save the settings.', $html);
+            $this->assertStringContainsString('to a value that isn’t valid (Significance Threshold must be no greater than 0.99), so the default is used.', $html);
+            $this->assertStringContainsString('<code>config/abtestcraft.php</code>', $html);
+
+            $this->assertStringContainsString('without a value (is its environment variable set?), so the default is used.', $html);
+
+            $text = ABTestCraft::getInstance()->diagnostics->build();
+            $this->assertStringContainsString('- cookieDuration: 60 (from config/abtestcraft.php)', $text);
+            $this->assertStringContainsString('- significanceThreshold: 0.95 (config/abtestcraft.php gives an invalid value: Significance Threshold must be no greater than 0.99; the default is used)', $text);
+            $this->assertStringContainsString('- minimumTestDays: 7 (config/abtestcraft.php gives no value, so the default is used: is its environment variable set?)', $text);
+            $this->assertStringContainsString("- conversionRateLimit: 10 (the saved value isn't valid: Conversion Rate Limit must be no greater than 100; the default is used)", $text);
+            $this->assertStringContainsString("- trackPhoneClicks: " . ($settings->trackPhoneClicks ? 'yes' : 'no') . "\n", $text);
+        } finally {
+            $config->configDir = $dirBefore;
+            $settings->setAttributes($before, false);
+            $settings->useDefaultsForInvalidValues();
+            unlink("{$dir}/abtestcraft.php");
+            rmdir($dir);
+        }
+    }
+
+    public function testSavingTheSettingsPageKeepsSavedValuesOfSettingsSetInTheConfigFile(): void
+    {
+        $config = Craft::$app->getConfig();
+        $projectConfig = Craft::$app->getProjectConfig();
+        $plugin = ABTestCraft::getInstance();
+        $settings = $plugin->getSettings();
+        $before = $settings->toArray();
+        $savedBefore = $projectConfig->get('plugins.abtestcraft.settings');
+        $dirBefore = $config->configDir;
+        $dir = Craft::$app->getPath()->getTempPath() . '/abtc-config-' . StringHelper::randomString(8);
+        mkdir($dir);
+        file_put_contents("{$dir}/abtestcraft.php", '<?php return ' . var_export(['cookieDuration' => 60], true) . ';');
+        try {
+            // Saved for every environment: 45 days. This environment's file says 60.
+            $projectConfig->set('plugins.abtestcraft.settings', array_merge(is_array($savedBefore) ? $savedBefore : [], ['cookieDuration' => 45, 'trackPhoneClicks' => true]));
+            $config->configDir = $dir;
+            $settings->setAttributes(['cookieDuration' => 60], false);
+
+            // The page doesn't send a setting set in the file (its field is disabled)
+            $posted = $settings->toArray();
+            unset($posted['cookieDuration'], $posted['productionSite'], $posted['sendWeeklySummary']);
+            $posted['trackPhoneClicks'] = false;
+            $this->assertTrue(Craft::$app->getPlugins()->savePluginSettings($plugin, $posted));
+
+            $saved = $projectConfig->get('plugins.abtestcraft.settings');
+            $this->assertSame(45, (int) ($saved['cookieDuration'] ?? 0), 'Other environments keep their 45 days');
+            $this->assertFalse((bool) $saved['trackPhoneClicks'], 'What was changed is saved');
+            $this->assertSame(60, $settings->cookieDuration, 'Here, the file still wins');
+        } finally {
+            $config->configDir = $dirBefore;
+            $projectConfig->set('plugins.abtestcraft.settings', $savedBefore);
+            $settings->setAttributes($before, false);
+            $settings->useDefaultsForInvalidValues();
+            unlink("{$dir}/abtestcraft.php");
+            rmdir($dir);
+        }
+    }
+
     public function testPausedTestsCanBeResumedFromTheResults(): void
     {
         $paused = $this->createTest(['status' => Test::STATUS_PAUSED, 'startedAt' => '-5 days']);
