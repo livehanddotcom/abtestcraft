@@ -1,0 +1,9 @@
+# Left out of the zip Composer and the Plugin Store download (GitHub's archive of the release tag)
+/.github export-ignore
+/tests export-ignore
+/.editorconfig export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/codeception.yml export-ignore
+/phpcs.xml export-ignore
+/phpstan.neon export-ignore
