@@ -239,17 +239,19 @@ class ABTestCraft extends BasePlugin
     }
 
     /**
-     * Craft saves only the settings the page sent, replacing the rest. A
-     * setting set in config/abtestcraft.php can't be changed on the page, so
-     * it isn't sent: put back its saved value, which other environments
-     * (where the file doesn't set it) still use.
+     * A setting set in config/abtestcraft.php can't be changed on the page,
+     * so saving must leave its saved value (which other environments, where
+     * the file doesn't set it, still use) as it was. Craft doesn't: newer
+     * Craft saves only the settings the page sent and drops the rest; older
+     * Craft 5 saves every setting, so the file's value was saved for all
+     * environments.
      */
     private function keepSavedValuesOfFileSettings(): void
     {
         $before = $this->settingsBeforeSave;
         $this->settingsBeforeSave = null;
         $settings = $this->getSettings();
-        if ($before === null || $before === [] || !$settings instanceof Settings) {
+        if ($before === null || !$settings instanceof Settings) {
             return;
         }
 
@@ -257,10 +259,17 @@ class ABTestCraft extends BasePlugin
         $path = "plugins.{$this->handle}.settings";
         $now = $projectConfig->get($path);
         $now = is_array($now) ? $now : [];
-        $restore = array_diff_key(array_intersect_key($before, array_flip($settings->configFileSettings())), $now);
-        if ($restore !== []) {
+        $kept = $now;
+        foreach ($settings->configFileSettings() as $name) {
+            if (array_key_exists($name, $before)) {
+                $kept[$name] = $before[$name];
+            } else {
+                unset($kept[$name]);
+            }
+        }
+        if ($kept !== $now) {
             $message = "Keep settings for plugin “{$this->handle}” set in its config file";
-            $projectConfig->set($path, $now + $restore, $message);
+            $projectConfig->set($path, $kept, $message);
         }
     }
 

@@ -881,6 +881,17 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertSame(45, (int) ($saved['cookieDuration'] ?? 0), 'Other environments keep their 45 days');
             $this->assertFalse((bool) $saved['trackPhoneClicks'], 'What was changed is saved');
             $this->assertSame(60, $settings->cookieDuration, 'Here, the file still wins');
+
+            // Never saved: the file's value isn't saved for every environment either (older Craft 5 saves
+            // every setting, not just the ones the page sent)
+            $savedNow = $projectConfig->get('plugins.abtestcraft.settings');
+            unset($savedNow['cookieDuration']);
+            $projectConfig->set('plugins.abtestcraft.settings', $savedNow);
+            $this->assertTrue(Craft::$app->getPlugins()->savePluginSettings($plugin, $posted));
+            $this->assertArrayNotHasKey('cookieDuration', $projectConfig->get('plugins.abtestcraft.settings'));
+            // (what older Craft 5 sends to the project config: every setting, the file's value included)
+            $this->assertTrue(Craft::$app->getPlugins()->savePluginSettings($plugin, $settings->toArray()));
+            $this->assertArrayNotHasKey('cookieDuration', $projectConfig->get('plugins.abtestcraft.settings'), "The file's 60 days stay out of the project config");
         } finally {
             $config->configDir = $dirBefore;
             $projectConfig->set('plugins.abtestcraft.settings', $savedBefore);
