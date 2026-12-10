@@ -1,5 +1,6 @@
 {# License Status Banner #}
-{% if licenseInfo is defined %}
+{# Only once Craft knows the license's status: "Unknown" (Craft hasn't asked craftcms.com yet, or couldn't) tells nobody anything #}
+{% if licenseInfo is defined and licenseInfo.status.value != 'unknown' %}
 <div class="license-status" style="margin-bottom: 24px; padding: 16px; border-radius: 6px;
     {% if licenseInfo.color == 'green' %}background: #d4edda; border: 1px solid #c3e6cb; color: #155724;
     {% elseif licenseInfo.color == 'orange' %}background: #fff3cd; border: 1px solid #ffeeba; color: #856404;

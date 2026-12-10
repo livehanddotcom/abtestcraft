@@ -470,6 +470,28 @@ class ControlPanelPagesIntegrationTest extends Unit
         }
     }
 
+    public function testTheLicenseStatusShowsOnceCraftKnowsIt(): void
+    {
+        $cache = Craft::$app->getCache();
+        try {
+            $cache->set('licenseInfo', ['plugin-abtestcraft' => [
+                'id' => 1, 'edition' => 'standard', 'status' => 'trial', 'timestamp' => time(),
+            ]]);
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+            $this->assertStringContainsString('License Status', $html);
+            $this->assertStringContainsString('in trial mode', $html);
+
+            // Before Craft has asked craftcms.com (or when it couldn't), as on a new Craft Cloud environment
+            $cache->delete('licenseInfo');
+            $this->assertSame('unknown', ABTestCraft::getInstance()->license->getStatus()->value);
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+            $this->assertStringNotContainsString('License Status', $html, '"Unknown" tells nobody anything');
+            $this->assertStringContainsString('name="settings[cookieDuration]"', $html, 'The settings are all there');
+        } finally {
+            $cache->delete('licenseInfo');
+        }
+    }
+
     public function testEditFormForEachStatus(): void
     {
         foreach ([Test::STATUS_DRAFT, Test::STATUS_RUNNING, Test::STATUS_PAUSED, Test::STATUS_COMPLETED] as $status) {

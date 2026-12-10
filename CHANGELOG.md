@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The package Composer and the Plugin Store download no longer includes the plugin's own test suite and development files, so it's about a third smaller.
+
 ### Fixed
+- The settings page no longer shows "License Status: Unknown" before Craft has checked the license with craftcms.com (on a new Craft Cloud environment, for example). It shows the status once Craft knows it.
 - The settings page now respects `config/abtestcraft.php`. A setting set there is greyed out on the page and says so, instead of looking editable while the file won. Saving the page used to copy the file's values into the project config, so a value meant for one environment (a development cookie duration, say) reached every environment with the next deploy. Saving now keeps the saved values of settings the file sets.
 - A setting that can't work is no longer used as it is. A cookie duration, significance threshold, minimum detectable effect, conversion rate limit, minimum test duration, conversion counting, revenue counting or consent setting that's out of range or misspelt in `config/abtestcraft.php` (or in the project config, edited by hand), or set there to an environment variable that isn't set, now gets its default. A cookie duration of 0 made every page view a new visitor. The settings page and **Utilities → ABTestCraft Diagnostics** say which settings fell back, and a warning is logged.
 - ABTestCraft's emails no longer hold up the visitor whose page view runs the once-a-minute check. With a mail server that doesn't answer (outgoing SMTP blocked by the host, say), each address added a minute, so a scheduled start and a winner email kept one visitor's page loading for two minutes. Emails decided during a page view now go into Craft's queue and are sent once the page has been sent (or by your queue worker); from cron and queue workers they're sent at once.
