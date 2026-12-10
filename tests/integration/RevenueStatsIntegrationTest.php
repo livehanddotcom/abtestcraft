@@ -285,6 +285,23 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertArrayNotHasKey('revenuePerVisitor', $rows['mobile']);
     }
 
+    /**
+     * A variant with visitors but no buyers: its change is -100%, with no "between -100% and -100%"
+     */
+    public function testNoRangeInEmailsWhenItsEndsAreTheSame(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 3000, 'variant' => 3000], ['control' => 60, 'variant' => 0]);
+        $this->buyers($test, 'control', array_fill(0, 60, 50.0));
+        $notifications = ABTestCraft::getInstance()->notifications;
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+        $body = (new \ReflectionMethod($notifications, 'buildSignificanceEmailBody'))
+            ->invoke($notifications, $test, $stats, 'Original');
+        $this->assertStringContainsString('Relative lift: -100.0%', $body);
+        $this->assertDoesNotMatchRegularExpression('/between ([+-]?\d+)% and \1%/', $body);
+    }
+
     public function testEmailsAndDiagnosticsTalkAboutRevenue(): void
     {
         $test = $this->createTest();

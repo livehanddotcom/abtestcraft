@@ -223,6 +223,21 @@ jobs:
             exit 1
           fi
 
+      # The tracking script in a real browser (Chrome is on GitHub's runners): a visitor is assigned and
+      # counted once, a phone click and a Page Visits goal count, Back counts nobody again, and a
+      # speculation-rules prefetch of a tested page counts nobody (tests/browser/chrome-check.js)
+      - uses: actions/setup-node@v7
+        if: matrix.label == 'Postgres, PHP 8.4, newest Craft' || matrix.label == 'MySQL, PHP 8.2, Craft 5.0.0'
+        with:
+          node-version: '22'
+
+      - name: Browser check (Chrome)
+        if: matrix.label == 'Postgres, PHP 8.4, newest Craft' || matrix.label == 'MySQL, PHP 8.2, Craft 5.0.0'
+        shell: bash
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v chromium)" \
+            node tests/browser/chrome-check.js http://127.0.0.1:8080 "$RUNNER_TEMP/site"
+
       # A site that had Commerce and lost it: the plugin keeps working and keeps the revenue results
       - name: Remove Commerce
         if: matrix.commerce

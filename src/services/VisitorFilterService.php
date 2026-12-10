@@ -40,7 +40,7 @@ class VisitorFilterService extends Component
         . '|lighthouse|pagespeed|gtmetrix|pingdom|uptime|monitor|statuscake|site24x7|datadog|newrelic'
         . '|health.?check|kube-probe|siteimprove|sitebulb|prerender|google-read-aloud|google favicon'
         . '|facebookexternalhit|facebookcatalog|embedly|quora link preview|outbrain|vkshare'
-        . '|whatsapp\/|skypeuripreview|bingpreview|preview'
+        . '|whatsapp\/|skypeuripreview|bingpreview|preview|cardyb|iframely|google-pagerenderer|mastodon\/'
         . '|validator|w3c_|feedfetcher|feedly|rss|curl\/|wget|python|httpclient|http_client|go-http'
         . '|java\/|okhttp|axios|node-fetch|undici|guzzle|libwww|perl|ruby|php\/|postman|insomnia'
         . '|gptbot|chatgpt|claude|anthropic|perplexity|bytespider|ccbot|cohere|amazonbot|applebot'
@@ -56,6 +56,7 @@ class VisitorFilterService extends Component
     public function shouldExcludeRequest(): bool
     {
         return $this->excluded ??= $this->isPreviewRequest()
+            || $this->isHeadRequest()
             || $this->isBot()
             || $this->isExcludedControlPanelUser()
             || !ABTestCraft::getInstance()->consent->hasConsent();
@@ -72,6 +73,40 @@ class VisitorFilterService extends Component
         }
 
         return $request->getIsPreview() || $request->getToken() !== null;
+    }
+
+    /**
+     * A HEAD request (link checkers, monitors, some link previews): it asks
+     * for the headers only, so nobody sees the page
+     */
+    public function isHeadRequest(): bool
+    {
+        $request = Craft::$app->getRequest();
+
+        return $request instanceof Request && $request->getIsHead();
+    }
+
+    /**
+     * A browser fetching or rendering the page ahead of a possible visit:
+     * speculation rules (prefetch and prerender), `<link rel="prefetch">`,
+     * the address bar's prerender, and older browsers' prefetch headers. The
+     * visitor may never open the page.
+     */
+    public function isPrefetchRequest(): bool
+    {
+        $request = Craft::$app->getRequest();
+        if (!$request instanceof Request) {
+            return false;
+        }
+        $headers = $request->getHeaders();
+        foreach (['Sec-Purpose', 'Purpose', 'X-Purpose', 'X-Moz'] as $name) {
+            $value = strtolower((string) $headers->get($name, ''));
+            if (str_contains($value, 'prefetch') || str_contains($value, 'prerender') || $value === 'preview') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

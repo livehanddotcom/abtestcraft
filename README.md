@@ -34,6 +34,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 - Craft CMS 5.0.0 or later
 - PHP 8.2 or later
 - Optional: Craft Commerce 5, for the Purchases and Added to cart goals and revenue results
+- Pages rendered by Craft's own templates. Visitors are assigned a version when Craft renders the page, so a headless front end (one that reads content over GraphQL or the Element API, or a site in `headlessMode`) isn't tested: it always gets the original content.
 
 ## Installation
 
@@ -100,11 +101,18 @@ A draft is its own element, so in templates `entry.id` is the draft's ID for var
 
 Drafts exist in every site of their page, and fields that aren't translatable are shared between sites, as with any Craft draft. Publishing the variant applies it to every site that shares that content.
 
+**Editing the page during a test.** Changes to the page reach the variant draft as soon as the page is saved, except in the fields the draft changed itself: there the draft keeps its own version, as Craft does when it merges a draft. Craft's merge has a few limits with Matrix blocks (and other nested entries):
+- **Their order.** Reordering the page's blocks doesn't reach the draft (blocks added or edited on the page do), so publishing the variant puts them back in the draft's order.
+- **A block added to the page during the test and then removed from the draft** comes back in the draft the next time the page is saved.
+- **A block removed from the page** is removed from the draft too, unless the draft edited it.
+
+For bigger changes to the page, end the test first, or make the same change in the variant draft.
+
 Uninstalling ABTestCraft leaves variant drafts as regular drafts.
 
 ### Use a different entry
 
-The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs (replacing the robots and canonical tags and headers from SEO plugins such as SEOmatic), and child pages of the original follow the visitor's version. With SEOmatic, the variant entry is also left out of its sitemaps while the test runs or is paused, and while its winner is shown.
+The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs (replacing the robots and canonical tags and headers from SEO plugins such as SEOmatic), and child pages of the original, at every level, follow the visitor's version. With SEOmatic, the variant entry is also left out of its sitemaps while the test runs or is paused, and while its winner is shown.
 
 ## Several Variants (A/B/n)
 
@@ -142,7 +150,10 @@ Tracks form submissions with smart detection:
 - **Easy (Smart) Mode**: Counts successful submissions of the Freeform or Formie forms you select (Freeform 5; Formie 3 and 4). Submissions are counted on the server when the form plugin accepts them, so AJAX and page-reload forms both work, and a redirect to a thank-you page doesn't matter. Failed validation, intermediate pages of multi-page forms, submissions the form plugin flags as spam, and unselected forms don't count.
   - Selected forms count where **Count goals on** says: on any page of the site, or only on the tested page. With **no forms selected**, any Freeform or Formie form counts, in the same places.
   - Tests from before 1.7.0 that haven't chosen an option: a selected form counts wherever it's submitted, and with no forms selected, any form counts only when it's submitted on the tested page.
-- **Advanced Mode**: Configure CSS selectors for custom forms. Detected in the browser, where **Count goals on** says.
+- **Advanced Mode**: Configure CSS selectors for custom forms. Detected in the browser, where **Count goals on** says. Success is detected in one of three ways:
+  - **Success Message Appears** (AJAX forms): counted when an element matching the selector is shown after the form is sent, whether it's added to the page, unhidden (`hidden`, `class` or `style`), or a fixed-position toast.
+  - **Thank You Page Redirect** (forms that load a new page): counted when the visitor reaches the thank-you page after sending the form, so a submission the server turns down (the form shown again with errors) or one the page's own script stops doesn't count. The thank-you page must be a page of your Craft site.
+  - **Any Submission**: counted when the form is sent, whether or not it succeeds.
 
 Spam checks that Freeform runs later in the queue (such as AI-based spam checks) can't be taken into account, because the conversion is recorded when the form is submitted.
 
@@ -150,9 +161,9 @@ Spam checks that Freeform runs later in the queue (such as AI-based spam checks)
 Tracks downloads by file extension (PDF, DOC, XLS, ZIP, etc.).
 
 ### Page Visit
-Tracks visits to a specific URL. Match types: exact, starts with, contains.
+Tracks visits to a specific URL. Match types: exact, starts with, contains. Only the path is compared, in any case: the host, query string and fragment are ignored. Craft's addresses with `index.php` (`/index.php?p=thank-you` or `/index.php/thank-you`, when `omitScriptNameInUrls` is off) are the same page as `/thank-you`, and so, for an exact match, is `/thank-you/`. For a test on a site under a path (`/fr/`), a goal can be the site's own path: `/thank-you` matches `/fr/thank-you`, and also the primary site's `/thank-you`. To count only the French page, enter `/fr/thank-you`.
 
-Counted when a visitor who has seen the test reaches the page, on any page of the site, including after a redirect (such as a form's thank-you page). A small beacon script on every page reports the visit for visitors in a test (see [How page-visit goals are counted](#how-page-visit-goals-are-counted)). A click on a tested page through to a matching URL on **another** site also counts.
+Counted when a visitor who has seen the test reaches the page, on any page of the site, including after a redirect (such as a form's thank-you page). A small beacon script on every page reports the visit for visitors in a test (see [How page-visit goals are counted](#how-page-visit-goals-are-counted)). A click through to a page on **another** site counts too, when the goal is that page's full address (`https://partner.example/landing`); a goal that's only a path (`/landing`) is a page on your own site, so links to other sites never match it.
 
 ### Purchases (Craft Commerce)
 Counts visitors in the test who complete an order, anywhere in the store. As the primary goal, the test can be judged on revenue per visitor or on the purchase rate. See [Craft Commerce](#craft-commerce).
@@ -182,7 +193,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Track Form Submissions | On | Automatically track form submits |
 | Track File Downloads | On | Automatically track file downloads |
 | Conversion Rate Limit | 10/min | Max conversions per visitor per test per minute (the page-visit beacon has its own limit of 120 page views per visitor per minute) |
-| Conversion Counting | Per Goal Type | How to count multiple conversions |
+| Conversion Counting | Per Goal Type | How to count multiple conversions: the first conversion only, one per goal type, or every conversion (the same goal again within a quarter of a second counts once, since one click can reach the script more than once) |
 | Significance Threshold | 95% | Confidence level to declare significance |
 | Minimum Test Duration | 7 days | Days a test must run before a winner is called |
 | Send Significance Email | On | Email when a test reaches significance |
@@ -245,7 +256,7 @@ Results show both either way. For revenue per visitor:
 
 ### After checkout
 
-- **Refunds** made in Commerce come off the order's revenue while its test runs (never more than the order's value). The visitor still counts as a buyer. Refunds recorded outside Commerce (by editing a transaction directly) aren't seen.
+- **Refunds** made in Commerce come off the order's revenue while its test runs (never more than the order's value). The visitor still counts as a buyer. Refunds recorded outside Commerce aren't seen: one made only in the payment provider's dashboard never reaches Commerce (Stripe for Craft Commerce 5.2 records only refunds made in Craft), so the order stays fully paid there and in the results. Refund from the order in Craft's control panel, which also refunds the payment at the provider.
 - **Don't count orders with these statuses** (in the settings): an order that moves into one of these, say Cancelled, stops counting, both as revenue and as a purchase, and counts again if it moves out.
 - **Orders edited in the control panel** after they're completed count at their new value.
 - Once a test ends, its results are final: later refunds and order changes don't alter them. Changing **Revenue counts** in the settings does recalculate them.
@@ -313,11 +324,15 @@ The results page, the shared results link and the Tests list say who a targeted 
 
 Only real visitors take part in tests. These see the control, get no cookies and aren't counted:
 
-- **Bots**: search engine crawlers, link previews (Slack, Facebook and the like), uptime monitors, headless browsers and HTTP libraries such as curl. Bots don't keep cookies, so otherwise each request would count as a new visitor. Turn off with **Exclude Bots**.
+- **Bots**: search engine crawlers, link previews (Slack, Facebook, Bluesky, Mastodon and the like), uptime monitors, headless browsers and HTTP libraries such as curl. Bots don't keep cookies, so otherwise each request would count as a new visitor. Turn off with **Exclude Bots**.
+- **Prefetches and prerenders**: a browser loading a tested page ahead of time, in case the visitor opens it (Chrome's speculation rules, `<link rel="prefetch">`, Firefox's link prefetching). The request gets a `503` with `Cache-Control: no-store`, which browsers drop, and the page is loaded normally if the visitor does open it. A goal page that's prerendered is only counted once the visitor actually sees it.
+- **`HEAD` requests**: link checkers and monitors that only ask for the headers. A CDN or caching proxy may turn a `HEAD` request into a normal one before it reaches your site (nginx's cache does by default), and then it counts like a visit unless it's recognized as a bot, as most monitors and link checkers are.
 - **Control panel users**: anyone logged in with control panel access, so editors checking their own pages don't skew results. Turn off with **Exclude Control Panel Users**.
 - **Previews**: Live Preview and shared preview links.
 
-Visitors whose browser blocks cookies are counted too, but the plugin can't remember them: each page view gets a version at random and counts as a new visitor. Few browsers block first-party cookies, so this rarely moves results.
+Visitors whose browser blocks cookies are counted too, but the plugin can't remember them: each page view gets a version at random and counts as a new visitor. Few browsers block first-party cookies, so this rarely moves results. A private window, or clearing cookies, also makes a returning visitor new.
+
+Visitors with JavaScript turned off see their version and are counted, since that happens on the server. Click goals (phone, email, downloads, custom events) and Page Visits goals are counted by small scripts, so those visitors can't convert through them. Ad blockers don't get in the way: everything the plugin loads and sends comes from your own site, and uBlock Origin and AdGuard with their default lists, and the lists Brave Shields uses (EasyList, EasyPrivacy and Brave's own), block none of it (checked December 2026).
 
 To see a variant on the real page while logged in, add `?abtestcraft=variant` (or `variant2`, `variant3` or `control`) to the tested page's URL. Those views are never counted, and the parameter is ignored for visitors without control panel access.
 
