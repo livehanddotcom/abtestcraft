@@ -160,7 +160,7 @@ Tracks downloads by file extension (PDF, DOC, XLS, ZIP, etc.).
 ### Page Visit
 Tracks visits to a specific URL. Match types: exact, starts with, contains. Only the path is compared, in any case: the host, query string and fragment are ignored. Craft's addresses with `index.php` (`/index.php?p=thank-you` or `/index.php/thank-you`, when `omitScriptNameInUrls` is off) are the same page as `/thank-you`, and so, for an exact match, is `/thank-you/`.
 
-Counted when a visitor who has seen the test reaches the page, on any page of the site, including after a redirect (such as a form's thank-you page). A small beacon script on every page reports the visit for visitors in a test (see [How page-visit goals are counted](#how-page-visit-goals-are-counted)). A click on a tested page through to a matching URL on **another** site also counts.
+Counted when a visitor who has seen the test reaches the page, on any page of the site, including after a redirect (such as a form's thank-you page). A small beacon script on every page reports the visit for visitors in a test (see [How page-visit goals are counted](#how-page-visit-goals-are-counted)). A click through to a page on **another** site counts too, when the goal is that page's full address (`https://partner.example/landing`); a goal that's only a path (`/landing`) is a page on your own site, so links to other sites never match it.
 
 ### Purchases (Craft Commerce)
 Counts visitors in the test who complete an order, anywhere in the store. As the primary goal, the test can be judged on revenue per visitor or on the purchase rate. See [Craft Commerce](#craft-commerce).

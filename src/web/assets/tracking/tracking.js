@@ -425,7 +425,10 @@
      * Page visit goal, links to other sites only. Visits to pages on this
      * site are counted by the page-visit beacon on every page (see
      * PageVisitService), including after redirects, so only clicks through
-     * to an external URL matching the goal are counted here.
+     * to an external URL matching the goal are counted here: the goal must
+     * name that site ("https://partner.example/landing"). A goal that's only
+     * a path is a page on this site, so a link to another site's home page
+     * isn't a visit to a goal of "/".
      */
     function handlePageLinkClick(href) {
         var pageGoal = goals.page;
@@ -435,6 +438,9 @@
         var goalConfig = pageGoal.config || {};
         var pageUrl = goalConfig.pageUrl;
         var matchType = goalConfig.matchType || 'exact';
+
+        var goalHost = hostOf(pageUrl);
+        if (!goalHost || goalHost !== hostOf(href)) return false;
 
         if (urlMatchesPath(href, pageUrl, matchType)) {
             sendConversion('page', pageGoal.id);
@@ -601,6 +607,20 @@
                 activeObservers[i].timeout = timeout;
                 break;
             }
+        }
+    }
+
+    /**
+     * The host a full address names ("https://www.Partner.example/x" and
+     * "//partner.example/x" give "partner.example"), or null for a path
+     */
+    function hostOf(value) {
+        var s = String(value || '').trim();
+        if (!/^(https?:)?\/\//i.test(s)) return null;
+        try {
+            return new URL(s, window.location.href).host.toLowerCase().replace(/^www\./, '');
+        } catch (e) {
+            return null;
         }
     }
 

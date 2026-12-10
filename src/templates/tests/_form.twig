@@ -1004,7 +1004,7 @@
 
             {{ forms.textField({
                 label: "URL Path"|t('abtestcraft'),
-                instructions: "The page URL path to track as a conversion."|t('abtestcraft'),
+                instructions: "The page URL path to track as a conversion. For a page on another site, enter its full address (https://partner.example/landing): clicks through to it count."|t('abtestcraft'),
                 id: 'goals-page-url',
                 name: 'goals[page][config][pageUrl]',
                 value: pageGoal ? pageGoal.getPageUrl() : '',
