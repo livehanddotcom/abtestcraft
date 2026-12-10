@@ -160,8 +160,8 @@ class TestsService extends Component
     private function endTimeIsAhead(Test $test, ?DateTime $stored): bool
     {
         $end = $test->scheduledEndAt;
-        if ($end === null || $test->isCompleted() || $end > new DateTime()
-            || ($stored !== null && $stored->getTimestamp() === $end->getTimestamp())) {
+        $unchanged = $end !== null && $stored !== null && $stored->getTimestamp() === $end->getTimestamp();
+        if ($end === null || $test->isCompleted() || $end > new DateTime() || $unchanged) {
             return true;
         }
         $test->addError('scheduledEndAt', Craft::t(
