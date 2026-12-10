@@ -9,9 +9,11 @@ use Craft;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\events\InvalidateElementCachesEvent;
+use craft\events\PluginEvent;
 use craft\helpers\StringHelper;
 use craft\models\Section;
 use craft\services\Elements;
+use craft\services\Plugins;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -107,6 +109,38 @@ class PageCacheIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT, true));
 
         $this->assertContains("element::{$parent->id}", $this->invalidatedTags);
+    }
+
+    /**
+     * While ABTestCraft is switched off its pages are cached as the original (and a winner shown to everyone
+     * stays cached as the winner); switched on or off, those copies are cleared, or a running test would assign
+     * nobody on a page served from the cache
+     */
+    public function testSwitchingThePluginOnOrOffInvalidatesRunningAndShownWinnerPages(): void
+    {
+        [$running] = $this->makeParentAndChild();
+        $runningVariant = $this->makePage($running->sectionId, $running->typeId, $running->siteId);
+        $runningTest = $this->createTest($running, $runningVariant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($runningTest));
+        [$won] = $this->makeParentAndChild();
+        $wonVariant = $this->makePage($won->sectionId, $won->typeId, $won->siteId);
+        $wonTest = $this->createTest($won, $wonVariant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($wonTest));
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($wonTest, Test::VARIANT_VARIANT, true));
+
+        foreach ([Plugins::EVENT_AFTER_ENABLE_PLUGIN, Plugins::EVENT_BEFORE_DISABLE_PLUGIN] as $eventName) {
+            $this->invalidatedTags = [];
+            Event::trigger(Plugins::class, $eventName, new PluginEvent(['plugin' => ABTestCraft::getInstance()]));
+
+            $this->assertContains("element::{$running->id}", $this->invalidatedTags, $eventName);
+            $this->assertContains("element::{$won->id}", $this->invalidatedTags, $eventName);
+        }
+
+        // Another plugin switched on: nothing to do
+        $this->invalidatedTags = [];
+        $other = clone ABTestCraft::getInstance();
+        Event::trigger(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, new PluginEvent(['plugin' => $other]));
+        $this->assertNotContains("element::{$running->id}", $this->invalidatedTags);
     }
 
     /**

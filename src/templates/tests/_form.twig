@@ -74,8 +74,11 @@
     <hr>
 
     <h2>Test Pages</h2>
-    {% if craft.app.isMultiSite and test.siteId %}
-        <p class="light" style="margin-top: -8px;">On the {{ craft.app.sites.getSiteById(test.siteId).name|t('site') }} site. Every entry in the test is chosen from that site.</p>
+    {% if test.siteId and not testSite %}
+        {# Its site was deleted (Craft keeps the test, and its results) #}
+        <p class="warning with-icon" style="margin-top: -8px;">{{ "This test's site has been deleted, so its pages can't be shown to visitors."|t('abtestcraft') }}</p>
+    {% elseif craft.app.isMultiSite and testSite %}
+        <p class="light" style="margin-top: -8px;">On the {{ testSite.name|t('site') }} site. Every entry in the test is chosen from that site.</p>
     {% endif %}
 
     {{ forms.elementSelectField({

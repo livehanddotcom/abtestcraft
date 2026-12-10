@@ -245,6 +245,23 @@ class TestsService extends Component
     }
 
     /**
+     * Completed tests showing their winning variant to everyone (or to a group)
+     *
+     * @return Test[]
+     */
+    public function getServingTests(): array
+    {
+        $query = TestRecord::find()->where([
+            'status' => Test::STATUS_COMPLETED,
+            'serveWinner' => true,
+            'winnerVariant' => Variant::KEYS,
+            'dateDeleted' => null,
+        ]);
+
+        return array_map(fn($record) => $this->createModelFromRecord($record), $query->all());
+    }
+
+    /**
      * Get tests filtered by status category
      *
      * @param string $filter 'active' (draft/running/paused), 'completed', 'trashed', or 'all'
