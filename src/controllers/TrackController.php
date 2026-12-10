@@ -100,8 +100,9 @@ class TrackController extends Controller
         // trusts proxy headers from any host unless trustedHosts is set, so a visitor could send a new
         // X-Forwarded-For with each request.
         if (!$this->checkRateLimit($visitorId, $testHandle)) {
-            $ip = (string) $request->getUserIP();
-            Craft::warning("Rate limit exceeded: IP {$ip} for test {$testHandle}", 'abtestcraft');
+            // Info, not a warning: anyone can cause it, and warnings go into the plugin's recent
+            // problems (Diagnostics), where they'd push out real ones. No IP: it's personal data.
+            Craft::info("Rate limit exceeded for test {$testHandle}", 'abtestcraft');
             return $this->asJson(['success' => false, 'error' => 'Rate limited']);
         }
 
