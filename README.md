@@ -402,7 +402,9 @@ People without a control panel account, such as a client or a manager, can see a
 - **Preview links** open the original page, with a small bar to switch between the original and each variant. They work for a test in any status, so a client can approve a variant before the test starts. Views through a preview link are never assigned, tracked or counted. The link shows the version on the original page itself; child pages don't follow it.
 - **Results links** open a read-only copy of the results page: the verdict, conversion rates, confidence, charts, results by goal, the hypothesis, what the variant changes, and the learnings. It has no admin actions, and **Save as PDF** prints a clean copy.
 
-Each link expires after 1, 7, 30 or 90 days, or never, and can be revoked at any time, which stops it working at once. The panel shows when each link was last opened. Links are long random tokens, sent with `noindex` and `Referrer-Policy: no-referrer` and never cached. Creating and revoking links needs the **Share tests with clients** permission.
+Each link expires after 1, 7, 30 or 90 days, or never, and can be revoked at any time, which stops it working at once. The panel shows when each link was last opened. Links are long random tokens, sent with `noindex` and `Referrer-Policy: no-referrer` and never cached. A test's links stop working while it's in the trash and work again if it's restored; deleting it permanently deletes them. Creating and revoking links needs the **Share tests with clients** permission (with results access), and a preview link also needs permission to view the test's page and its variants (drafts included), since it shows them to anyone who has it.
+
+A preview link opens your own page, so analytics or session-recording scripts on that page (Google Analytics, Hotjar and so on) can record its address, link included. Anyone who can see those reports could open the preview. Give preview links an expiry, and revoke them once the client has seen the variant.
 
 Preview links work with Blitz whatever its query string setting: ABTestCraft tells Blitz not to serve a cached page for them. The one exception is a server rewrite that serves Blitz's cached files for URLs with any query string (only possible with **Query String Caching** set to cache them as the same page). Exclude URLs containing `abtestcraft-preview=` from that rule. A CDN that caches pages regardless of query strings needs the same exception.
 
@@ -449,6 +451,18 @@ With **Require Consent** switched on, only visitors who've given consent take pa
 
 Results then only reflect visitors who consented. Visitors join tests from the page view after they consent, so a conversion on the page where someone first consents isn't counted. Changing these settings changes the small script on every page; saving them in the control panel refreshes the Blitz cache at once, and if you set them in `config/abtestcraft.php`, Blitz's cache is cleared and purged within a minute (see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns)). Purge any other CDN yourself.
 
+### Cookies
+
+ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS. "Cookie Duration" is the setting (30 days by default). With **Require Consent** on, none is set before consent, and withdrawing consent removes them all except the record of the choice.
+
+| Cookie | Holds | Lasts | Set |
+|--------|-------|-------|-----|
+| `_abtestcraft_vid` | A random visitor ID (no personal data) | Cookie Duration | When a visitor is first assigned to a test. `HttpOnly` |
+| `_abtestcraft_{siteId}_{testHandle}` | The version the visitor sees, such as `variant` | Cookie Duration | For each test the visitor is in. `HttpOnly` |
+| `_abtestcraft_on` | `1` | Cookie Duration | With the first assignment, so the page-visit beacon knows whether to call in. Readable by JavaScript |
+| `_abtestcraft_first` | The time of the visitor's first page view (no ID) | Cookie Duration | On every front-end page, for "New vs returning". Set by JavaScript |
+| `_abtestcraft_consent` | `1` or `0`: the visitor's choice | Cookie Duration | With Require Consent on, when Google Consent Mode or `ABTestCraft.setConsent()` reports a choice. Kept when consent is withdrawn (as `0`), so the refusal is remembered |
+
 ## Emails
 
 ABTestCraft emails go to:
@@ -467,6 +481,8 @@ return [
     'productionSite' => true,
 ];
 ```
+
+**Links in emails** use the site's address. Emails are often sent from the queue or cron, or after a visitor's page view, where the address isn't certain, so ABTestCraft uses the one an admin last saw in the control panel. If your site doesn't define `@web` (Craft takes it from each request otherwise), an admin should open the control panel once after installing: until then, links in an email sent after a visitor's page view take that request's address, which a visitor could fake. Defining `@web` in `config/general.php`, as Craft recommends, avoids this.
 
 The weekly summary is switched on or off on the Emails page. `'sendWeeklySummary' => false` in `config/abtestcraft.php` wins over the switch, for example to keep a staging copy of the live database from sending it.
 
@@ -520,7 +536,7 @@ The plugin registers four permissions:
 
 - **Manage A/B tests** (`abtestcraft:manageTests`): Create, edit, start, pause, resume, complete, and delete tests, and save learnings
 - **View test results** (`abtestcraft:viewResults`): View test statistics and results, and the dashboard widget (people who can manage tests can do this too)
-  - **Share tests with clients** (`abtestcraft:shareTests`): Create and revoke preview and results links
+  - **Share tests with clients** (`abtestcraft:shareTests`): Create and revoke preview and results links (a preview link also needs permission to view the test's page and variants)
   - **Choose who gets ABTestCraft emails** (`abtestcraft:manageEmails`): Add and remove people on the Emails page, and switch the weekly summary on or off
 
 Users who aren't admins also need Craft's own **Access the control panel** and **Access ABTestCraft** permissions (the second is under the first). Without both, the plugin's permissions do nothing: its pages show "403 Forbidden", its actions are refused however they're sent, the dashboard widget and the entry editor's ABTestCraft notice aren't shown, and ABTestCraft's emails stop going to that person. Someone who can only view results sees the Results buttons but not Edit, New Test, Pause or End test. Only admins see the plugin's Settings, as Craft allows only admins to change plugin settings.
