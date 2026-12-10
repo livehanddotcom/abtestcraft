@@ -458,7 +458,7 @@ class NotificationService extends Component
             if ($range !== null && round($range['upper']) <= round($range['lower'])) {
                 $range = null;
             }
-            $relativeLiftFormatted = ($relativeLift >= 0 ? '+' : '') . number_format($relativeLift, 1) . '%'
+            $relativeLiftFormatted = self::lift($relativeLift)
                 . ($range !== null ? ' (likely between ' . self::signed($range['lower']) . ' and '
                     . self::signed($range['upper']) . ')' : '');
             $absoluteDiff = $revenue['versions'][$compared]['revenuePerVisitor']
@@ -473,7 +473,7 @@ class NotificationService extends Component
             $improvement = $stats['comparisons'][$compared]['improvement'] ?? null;
             // The original had no conversions: there's no relative lift to give
             $relativeLiftFormatted = $improvement !== null
-                ? ($improvement >= 0 ? '+' : '') . number_format((float) $improvement, 1) . '%'
+                ? self::lift((float) $improvement)
                 : 'not available (the original had no conversions)';
 
             // Absolute difference (percentage points)
@@ -623,6 +623,16 @@ class NotificationService extends Component
     private static function days(int $days, string $more = ''): string
     {
         return number_format($days) . " {$more}day" . ($days !== 1 ? 's' : '');
+    }
+
+    /**
+     * A change in percent as the results page shows it: up to two decimals ("+24.69%", "+31%", "-23.2%")
+     */
+    private static function lift(float $percent): string
+    {
+        $shown = rtrim(rtrim(number_format(round($percent, 2), 2, '.', ''), '0'), '.');
+
+        return ($percent > 0 ? '+' : '') . ($shown === '-0' ? '0' : $shown) . '%';
     }
 
     private static function signed(float $percent): string

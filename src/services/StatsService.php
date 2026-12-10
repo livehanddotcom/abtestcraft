@@ -430,6 +430,10 @@ class StatsService extends Component
             }
         }
         $headlineComparison = $headline !== null ? $comparisons[$headline] : null;
+        // Its p-value: corrected across the variants still in the test, or, once every variant has been switched
+        // off, across all of them as each switched-off variant's own confidence is (it showed 0.0% beside a
+        // variant converting 50% worse)
+        $headlinePValue = $headline !== null ? ($adjusted[$headline] ?? $adjustedAll[$headline] ?? 1.0) : 1.0;
         $totalVisitors = array_sum($visitors);
 
         $stats = [
@@ -454,9 +458,9 @@ class StatsService extends Component
             'headlineVariant' => $headline,
             'confidence' => $headlineComparison['confidence'] ?? 0.0,
             // For display: a percentage rounded down to 0.1 (never up to the threshold) and at most 99.9
-            'confidencePercent' => self::confidencePercent($headlineComparison['adjustedPValue'] ?? 1.0),
+            'confidencePercent' => self::confidencePercent($headlinePValue),
             'threshold' => $settings->significanceThreshold,
-            'pValue' => $headlineComparison['adjustedPValue'] ?? 1.0,
+            'pValue' => $headlinePValue,
             'chiSquared' => $headlineComparison['chiSquared'] ?? 0.0,
             'isSignificant' => $winner !== null,
             'improvement' => $headlineComparison['improvement'] ?? null,
@@ -765,8 +769,24 @@ class StatsService extends Component
         }
 
         $empty = ['convertedVisitors' => 0, 'rate' => 0.0, 'conversions' => 0];
+        $rate = fn(string $version, int $converted) => $visitors[$version] > 0 ? $converted / $visitors[$version] : 0.0;
         foreach ($goalStats as $goalKey => $byVersion) {
             $goalStats[$goalKey] += array_fill_keys($versions, $empty);
+            // Each variant's change on this goal, from the unrounded rates and rounded as the results' (it was
+            // worked out in the template from rates already rounded to 0.01%: +24.6% beside the result's +24.69%)
+            $controlRate = $rate(
+                Test::VARIANT_CONTROL,
+                $goalStats[$goalKey][Test::VARIANT_CONTROL]['convertedVisitors']
+            );
+            foreach ($versions as $version) {
+                $goalStats[$goalKey][$version]['lift'] = $version === Test::VARIANT_CONTROL
+                    ? null
+                    : $this->calculateImprovement(
+                        $controlRate,
+                        $rate($version, $goalStats[$goalKey][$version]['convertedVisitors']),
+                        $visitors[$version],
+                    );
+            }
         }
 
         return $goalStats;

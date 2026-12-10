@@ -298,7 +298,7 @@ class RevenueStatsIntegrationTest extends Unit
 
         $body = (new \ReflectionMethod($notifications, 'buildSignificanceEmailBody'))
             ->invoke($notifications, $test, $stats, 'Original');
-        $this->assertStringContainsString('Relative lift: -100.0%', $body);
+        $this->assertStringContainsString('Relative lift: -100%', $body);
         $this->assertDoesNotMatchRegularExpression('/between ([+-]?\d+)% and \1%/', $body);
     }
 
@@ -315,7 +315,7 @@ class RevenueStatsIntegrationTest extends Unit
         $body = (new \ReflectionMethod($notifications, 'buildSignificanceEmailBody'))
             ->invoke($notifications, $test, $stats, 'Variant');
         $this->assertStringContainsString('judged on revenue per visitor', $body);
-        $this->assertStringContainsString('Relative lift: +20.0% (likely between', $body);
+        $this->assertStringContainsString('Relative lift: +20% (likely between', $body);
         $this->assertMatchesRegularExpression('/Absolute lift: \+\D*0\.50 per visitor/', $body);
         $this->assertStringContainsString('REVENUE (revenue per visitor, buyers, orders, revenue)', $body);
         $this->assertMatchesRegularExpression('/Variant: \D*3\.00 per visitor \(2,000 buyers, 2,000 orders/', $body);
