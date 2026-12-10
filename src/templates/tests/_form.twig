@@ -1339,14 +1339,14 @@ ABTestCraft.trackConversion('your-event-name');</code>
             {% if test.startedAt %}
                 <div class="data">
                     <dt class="heading">Started</dt>
-                    <dd class="value">{{ test.startedAt|date('short') }}</dd>
+                    <dd class="value">{{ test.startedAt|date('short', craft.abtestcraft.siteTimeZone) }}</dd>
                 </div>
             {% endif %}
 
             {% if test.endedAt %}
                 <div class="data">
                     <dt class="heading">Ended</dt>
-                    <dd class="value">{{ test.endedAt|date('short') }}</dd>
+                    <dd class="value">{{ test.endedAt|date('short', craft.abtestcraft.siteTimeZone) }}</dd>
                 </div>
             {% endif %}
         {% endif %}

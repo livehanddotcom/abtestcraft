@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\helpers\Db;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\Statistics;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
@@ -235,7 +236,8 @@ class SegmentsService extends Component
             return null;
         }
 
-        $sinceDate = DateTime::createFromFormat('!Y-m-d', $since) ?: null;
+        // A date on the site's clock (see the migration), whoever is looking
+        $sinceDate = DateTime::createFromFormat('!Y-m-d', $since, SiteTime::zone()) ?: null;
 
         return $sinceDate !== null && $test->startedAt < $sinceDate ? $sinceDate : null;
     }

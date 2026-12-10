@@ -254,8 +254,10 @@
                 </strong>
                 {% if test.isCompleted %}
                     {% set duration = test.getDurationDays() %}
+                    {# The days the test ran by the site's clock, like the day count and the chart #}
+                    {% set siteTimeZone = craft.abtestcraft.siteTimeZone %}
                     {% if duration %}
-                        <span>Ran {{ duration }} day{{ duration != 1 ? 's' }}{% if test.startedAt and test.endedAt %}, {{ test.startedAt|date('M j') }} to {{ test.endedAt|date('M j, Y') }}{% endif %}{% if test.pausedLabel %} (not counting {{ test.pausedLabel }} paused){% endif %}</span>
+                        <span>Ran {{ duration }} day{{ duration != 1 ? 's' }}{% if test.startedAt and test.endedAt %}, {{ test.startedAt|date('M j', siteTimeZone) }} to {{ test.endedAt|date('M j, Y', siteTimeZone) }}{% endif %}{% if test.pausedLabel %} (not counting {{ test.pausedLabel }} paused){% endif %}</span>
                     {% endif %}
                 {% elseif test.startedAt %}
                     <span>Day {{ stats.daysRunning }}{% if not stats.durationReached %} of at least {{ stats.minimumDays }}{% endif %}{% if test.pausedLabel %} ({{ test.pausedLabel }} paused, not counted){% endif %}</span>
@@ -1118,7 +1120,7 @@
                 <div class="light" style="font-size: 13px;">
                     {{ isRevenue ? 'Revenue per visitor' : 'Conversion rate on ' ~ goalName }} for each group of visitors, by the group they were in when they first saw the page.
                     Groups are for spotting where a change works best: decide on the whole test's result, or run a new test aimed at the group.
-                    {% if stats.breakdownSince %}Groups are counted from {{ stats.breakdownSince|date('M j, Y') }}, when this site upgraded, so they cover fewer visitors than the whole test.{% endif %}
+                    {% if stats.breakdownSince %}Groups are counted from {{ stats.breakdownSince|date('M j, Y', craft.abtestcraft.siteTimeZone) }}, when this site upgraded, so they cover fewer visitors than the whole test.{% endif %}
                 </div>
                 {% for key, dimension in tabs %}
                     <div class="abtc-breakdown-table" role="tabpanel" id="abtc-breakdown-{{ key }}" aria-labelledby="abtc-tab-{{ key }}"{% if not loop.first %} hidden{% endif %}>

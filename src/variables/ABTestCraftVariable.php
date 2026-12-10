@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\variables;
 
 use craft\elements\Entry;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\Statistics;
 
 /**
@@ -132,6 +133,15 @@ class ABTestCraftVariable
             'zBeta' => Statistics::normalQuantile(0.80),
             'zAlpha' => $zAlpha,
         ];
+    }
+
+    /**
+     * The site's time zone name, for dates that go with the day count and the
+     * chart's days: those follow the site's clock, not the person's own zone
+     */
+    public function getSiteTimeZone(): string
+    {
+        return SiteTime::zone()->getName();
     }
 
     /**

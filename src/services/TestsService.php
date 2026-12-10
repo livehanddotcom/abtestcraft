@@ -737,7 +737,7 @@ class TestsService extends Component
         // paused, so the day count, the minimum duration and the time estimate
         // count only time the test was running
         $test->startedAt ??= $now;
-        $pausedFor = $test->pausedAt !== null ? max(0, $now->getTimestamp() - $test->pausedAt->getTimestamp()) : null;
+        $pausedFor = $test->pausedAt !== null ? Test::siteClockSeconds($test->pausedAt, $now) : null;
         $test->pausedSeconds += $pausedFor ?? 0;
         $test->pausedAt = null;
         // Starting clears a pending scheduled start, and a guardrail that
@@ -850,7 +850,7 @@ class TestsService extends Component
         $test->endedAt = new DateTime();
         // Ended while paused: the pause counts as paused up to the end
         if ($test->pausedAt !== null) {
-            $test->pausedSeconds += max(0, $test->endedAt->getTimestamp() - $test->pausedAt->getTimestamp());
+            $test->pausedSeconds += Test::siteClockSeconds($test->pausedAt, $test->endedAt);
             $test->pausedAt = null;
         }
         $test->winnerVariant = $winner;

@@ -228,6 +228,7 @@ Each test also has, on its settings page:
 - **The headline confidence** is the winner's. Before there's a winner, it's the leading variant's: the one with the highest rate (or revenue per visitor) among those still in the test, or of them all once the guardrail has switched every variant off. It's rounded down to 0.1% and shown as at most 99.9%, so a result just short of the threshold never shows as reaching it.
 - **Switched-off variants** leave the correction. With several variants, the confidence level is corrected for the variants still in the test, and so is the planned sample. When the guardrail switches one off, the rest are compared as if the test had one variant fewer.
 - **Paused time doesn't count.** A paused test shows everyone the original and counts nothing. Its day count, the Minimum Test Duration and the time estimate count only the time it was running, so a pause doesn't let a test reach a verdict on fewer days of data. Resuming keeps the original start date. Time in the trash counts as paused.
+- **Days follow the site's clock**, the time zone in **Settings → General**, even for someone whose account is set to another time zone. That covers the day count, the chart's days, the dates in "Ran 8 days, Dec 1 to Dec 9", and the weekly summary's Monday. A week the clocks change in is still 7 days, and so is a pause over a clock change. Exact times, such as in a test's history, show in your own time zone.
 
 ## Craft Commerce
 
