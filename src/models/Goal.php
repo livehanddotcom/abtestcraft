@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\models;
 
+use Craft;
 use craft\base\Model;
 use DateTime;
 
@@ -309,7 +310,10 @@ class Goal extends Model
     /**
      * Whether a URL matches this page-visit goal. Same rules as the tracking
      * script's urlMatchesPath(): case-insensitive, compares paths only
-     * (scheme, host, query string and fragment are ignored).
+     * (scheme, host, query string and fragment are ignored). Craft's URLs
+     * with the script name (omitScriptNameInUrls off: /index.php?p=thank-you,
+     * or /index.php/thank-you) are compared as the page's path, and an exact
+     * match ignores a trailing slash (addTrailingSlashesToUrls).
      */
     public function matchesPageUrl(string $url, ?string $sitePath = null): bool
     {
@@ -318,11 +322,26 @@ class Goal extends Model
             return false;
         }
 
-        $normalize = static function (string $value): string {
-            $value = strtolower($value);
-            $value = explode('#', explode('?', $value, 2)[0], 2)[0];
+        // Craft's path parameter ("p" unless configured); unit tests run without Craft
+        $app = class_exists(Craft::class, false) ? Craft::$app : null;
+        $pathParam = strtolower((string) ($app?->getConfig()->getGeneral()->pathParam ?: 'p'));
+        $normalize = static function (string $value) use ($pathParam): string {
+            $value = strtolower(trim($value));
+            $value = explode('#', $value, 2)[0];
+            [$path, $query] = array_pad(explode('?', $value, 2), 2, '');
+            $path = (string) preg_replace('#^https?://[^/]+#', '', $path);
 
-            return (string) preg_replace('#^https?://[^/]+#', '', $value);
+            if (preg_match('#^(.*?)/index\.php(/.*)?$#', $path, $m)) {
+                if (isset($m[2])) {
+                    $path = $m[1] . $m[2];
+                } else {
+                    parse_str($query, $params);
+                    $page = $params[$pathParam] ?? '';
+                    $path = $m[1] . '/' . (is_string($page) ? ltrim($page, '/') : '');
+                }
+            }
+
+            return $path;
         };
 
         $path = $normalize($url);
@@ -342,7 +361,7 @@ class Goal extends Model
             $matches = match ($this->getMatchType()) {
                 self::MATCH_STARTS_WITH => str_starts_with($candidate, $goal),
                 self::MATCH_CONTAINS => str_contains($candidate, $goal),
-                default => $candidate === $goal,
+                default => (rtrim($candidate, '/') ?: '/') === (rtrim($goal, '/') ?: '/'),
             };
             if ($matches) {
                 return true;

@@ -454,6 +454,10 @@ class NotificationService extends Component
             $comparison = $revenue['comparisons'][$compared] ?? [];
             $relativeLift = (float) ($comparison['lift'] ?? 0);
             $range = $comparison['liftRange'] ?? null;
+            // Only a range whose ends differ as shown ("between -100% and -100%" says nothing)
+            if ($range !== null && round($range['upper']) <= round($range['lower'])) {
+                $range = null;
+            }
             $relativeLiftFormatted = ($relativeLift >= 0 ? '+' : '') . number_format($relativeLift, 1) . '%'
                 . ($range !== null ? ' (likely between ' . self::signed($range['lower']) . ' and '
                     . self::signed($range['upper']) . ')' : '');

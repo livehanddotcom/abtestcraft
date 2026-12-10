@@ -527,7 +527,7 @@
                     {% if isRevenue and statsVariantWins %}
                         {% set range = rev.comparisons[stats.winner].liftRange ?? null %}
                         <p>
-                            {{ macros.money(rev.versions[stats.winner].revenuePerVisitor, currency) }} per visitor against the original's {{ macros.money(rev.versions.control.revenuePerVisitor, currency) }}{% if range and range.upper > range.lower %}: likely between {{ range.lower > 0 ? '+' }}{{ range.lower|round }}% and {{ range.upper > 0 ? '+' }}{{ range.upper|round }}%{% endif %}.
+                            {{ macros.money(rev.versions[stats.winner].revenuePerVisitor, currency) }} per visitor against the original's {{ macros.money(rev.versions.control.revenuePerVisitor, currency) }}{% if range and range.upper|round > range.lower|round %}: likely between {{ range.lower > 0 ? '+' }}{{ range.lower|round }}% and {{ range.upper > 0 ? '+' }}{{ range.upper|round }}%{% endif %}.
                         </p>
                     {% endif %}
                     {% if stats.runnerUp ?? null %}
@@ -650,7 +650,7 @@
                             {% if version != 'control' and rowLift != 0 %}
                                 <span class="{{ rowDecided ? (rowLift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}">{{ rowLift > 0 ? '+' }}{{ rowLift }}%</span> vs. original
                                 {% set liftRange = isRevenue ? (rev.comparisons[version].liftRange ?? null) : null %}
-                                {% if liftRange and liftRange.upper > liftRange.lower %}<br><span class="light">likely {{ liftRange.lower > 0 ? '+' }}{{ liftRange.lower|round }}% to {{ liftRange.upper > 0 ? '+' }}{{ liftRange.upper|round }}%</span>{% endif %}
+                                {% if liftRange and liftRange.upper|round > liftRange.lower|round %}<br><span class="light">likely {{ liftRange.lower > 0 ? '+' }}{{ liftRange.lower|round }}% to {{ liftRange.upper > 0 ? '+' }}{{ liftRange.upper|round }}%</span>{% endif %}
                                 {% if isMulti and stats.verdictReady and not switchedOff %}
                                     <br><span class="light">{{ comparison.significant ? (comparison.better ? 'Better than the original' : 'Worse than the original') : 'No clear difference' }}</span>
                                 {% endif %}
@@ -1004,7 +1004,7 @@
                                             <span class="light">—</span>
                                         {% else %}
                                             <span class="{{ decided ? (comparison.lift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}">{{ comparison.lift > 0 ? '+' }}{{ comparison.lift|round }}%</span>
-                                            {% if comparison.liftRange %}<br><span class="light" style="white-space: nowrap;">{{ comparison.liftRange.lower > 0 ? '+' }}{{ comparison.liftRange.lower|round }}% to {{ comparison.liftRange.upper > 0 ? '+' }}{{ comparison.liftRange.upper|round }}%</span>{% endif %}
+                                            {% if comparison.liftRange and comparison.liftRange.upper|round > comparison.liftRange.lower|round %}<br><span class="light" style="white-space: nowrap;">{{ comparison.liftRange.lower > 0 ? '+' }}{{ comparison.liftRange.lower|round }}% to {{ comparison.liftRange.upper > 0 ? '+' }}{{ comparison.liftRange.upper|round }}%</span>{% endif %}
                                             {% if isRevenue and stats.verdictReady %}<br><span class="light">{{ decided ? (comparison.lift > 0 ? 'Better than the original' : 'Worse than the original') : 'No clear difference' }}</span>{% endif %}
                                         {% endif %}
                                     </td>

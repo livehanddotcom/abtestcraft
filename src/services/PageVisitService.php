@@ -147,6 +147,9 @@ class PageVisitService extends Component
      *   any page
      * - queues ABTestCraft.trackConversion() calls until the tracking script
      *   is ready
+     * A page the browser prerenders ahead of a possible visit (speculation
+     * rules, the address bar) waits until it's actually shown, so a goal page
+     * the visitor never opens isn't counted.
      */
     public function getBeaconScript(): string
     {
@@ -166,6 +169,7 @@ class PageVisitService extends Component
 <script>(function(){
 var A=window.ABTestCraft=window.ABTestCraft||{};
 A.trackConversion=A.trackConversion||function(n){(A._q=A._q||[]).push(n);};
+function go(){
 if((!A.hasConsent||A.hasConsent())&&!/(?:^|;\\s*){$first}=/.test(document.cookie)){
 document.cookie='{$first}='+Math.floor(Date.now()/1000)+';path=/;max-age={$maxAge};SameSite=Lax'
 +(location.protocol==='https:'?';Secure':'');}
@@ -182,6 +186,8 @@ A._pending=(A._pending||[]).concat(t);
 if(A._startPending){A._startPending();}else if(j.script&&!A._loading){A._loading=1;
 var s=document.createElement('script');s.src=j.script;s.async=true;document.head.appendChild(s);}})
 .catch(function(){});
+}
+if(document.prerendering){document.addEventListener('prerenderingchange',go,{once:true});}else{go();}
 })();</script>
 JS;
     }

@@ -155,6 +155,93 @@ class PermissionsIntegrationTest extends Unit
         $this->assertSame(Test::STATUS_PAUSED, $this->reload($test)->status);
     }
 
+    /**
+     * Resuming, ending with the winner shown, and showing a winner afterwards all put the variant on the
+     * page: like starting, only for people who can edit it. Ending without showing it, and going back to
+     * the original, stay allowed.
+     */
+    public function testShowingTheVariantNeedsThePagesPermissions(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $pages = ['controlEntryId' => $page->id, 'variantEntryId' => $other->id];
+        $manager = $this->createUser(['abtestcraft:managetests']);
+        Craft::$app->getUser()->setIdentity($manager);
+
+        $paused = $this->createTest($pages + ['status' => Test::STATUS_PAUSED, 'pausedAt' => '-1 day']);
+        $result = $this->post('start', ['testId' => $paused->id]);
+        $this->assertFalse($result['success'], 'Resumed a test on a page they can’t edit');
+        $this->assertStringContainsString('You can’t edit this page', $result['message']);
+        $this->assertSame(Test::STATUS_PAUSED, $this->reload($paused)->status);
+
+        $test = $this->createTest($pages);
+        $this->post('complete', ['testId' => $test->id, 'winner' => Test::VARIANT_VARIANT, 'serveWinner' => '1'], false);
+        $this->assertSame(Test::STATUS_RUNNING, $this->reload($test)->status, 'Ended showing the winner on a page they can’t edit');
+        $this->assertFalse($this->reload($test)->isServingWinner());
+
+        $this->post('complete', ['testId' => $test->id, 'winner' => Test::VARIANT_VARIANT], false);
+        $this->assertSame(Test::STATUS_COMPLETED, $this->reload($test)->status, 'Ending without showing the winner is allowed');
+        $this->assertFalse($this->reload($test)->isServingWinner());
+
+        $this->post('serve-winner', ['testId' => $test->id, 'serve' => '1'], false);
+        $this->assertFalse($this->reload($test)->isServingWinner(), 'Showed the winner on a page they can’t edit');
+
+        $this->grantSection($manager, $page);
+        $this->post('serve-winner', ['testId' => $test->id, 'serve' => '1'], false);
+        $this->assertTrue($this->reload($test)->isServingWinner());
+
+        $this->grantSection($manager, null);
+        $this->post('serve-winner', ['testId' => $test->id, 'serve' => '0'], false);
+        $this->assertFalse($this->reload($test)->isServingWinner(), 'Going back to the original is always allowed');
+    }
+
+    /**
+     * A new test for a site the person can't edit is refused, not moved to another site
+     */
+    public function testANewTestForASiteYouCantEditIsRefused(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->createUser(['abtestcraft:managetests']));
+        $handle = 'perm' . StringHelper::randomString(8);
+
+        try {
+            $this->post('save', [
+                'siteId' => 999999, 'name' => 'Another site', 'handle' => $handle,
+                'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
+            ], false);
+            $this->fail('Saved a test for a site they can’t edit');
+        } catch (ForbiddenHttpException) {
+        }
+        $this->assertFalse((new Query())->from('{{%abtestcraft_tests}}')->where(['handle' => $handle])->exists());
+    }
+
+    /**
+     * Refusals from the history and share panels without JavaScript (no JSON) come back as a page, not
+     * a 500 from an action typed to always return a response
+     */
+    public function testRefusalsWithoutJsonArentErrors(): void
+    {
+        $test = $this->createTest();
+        Craft::$app->getUser()->setIdentity($this->admin());
+
+        $this->post('add-note', ['testId' => $test->id, 'note' => ''], false);
+        $this->post('add-note', ['testId' => $test->id, 'note' => str_repeat('a', Test::MAX_TEXT_LENGTH + 1)], false);
+        $this->assertFalse((new Query())->from('{{%abtestcraft_activity}}')->where(['testId' => $test->id, 'type' => 'note'])->exists());
+
+        // A preview needs the page's URL: without one, the link is refused
+        $db = Craft::$app->getDb();
+        $uris = (new Query())->select(['id', 'uri'])->from('{{%elements_sites}}')
+            ->where(['elementId' => $test->controlEntryId])->pairs();
+        $db->createCommand()->update('{{%elements_sites}}', ['uri' => null], ['elementId' => $test->controlEntryId])->execute();
+        try {
+            $this->post('create-share-link', ['testId' => $test->id, 'type' => 'preview', 'expiry' => 'never'], false);
+        } finally {
+            foreach ($uris as $id => $uri) {
+                $db->createCommand()->update('{{%elements_sites}}', ['uri' => $uri], ['id' => $id])->execute();
+            }
+        }
+        $this->assertFalse((new Query())->from('{{%abtestcraft_share_links}}')->where(['testId' => $test->id])->exists());
+    }
+
     public function testStartingAPausedTestSaysItResumed(): void
     {
         $test = $this->createTest(['status' => Test::STATUS_PAUSED, 'pausedAt' => '-1 day']);
@@ -293,6 +380,8 @@ class PermissionsIntegrationTest extends Unit
         } else {
             $request->getHeaders()->remove('Accept');
         }
+        // (Yii keeps the Accept header it read first)
+        $request->setAcceptableContentTypes(null);
         Craft::$app->getUrlManager()->setRouteParams([], false);
         Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
         // One response object serves every action here: a refusal's 400 would otherwise stay

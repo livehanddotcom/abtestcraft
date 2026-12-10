@@ -317,17 +317,8 @@
     function urlMatchesPath(url, goalPath, matchType) {
         if (!goalPath) return false;
 
-        // Normalize URLs
-        var currentPath = (url || window.location.pathname).toLowerCase();
-        var goal = goalPath.toLowerCase();
-
-        // Remove query strings and hashes
-        currentPath = currentPath.split('?')[0].split('#')[0];
-        goal = goal.split('?')[0].split('#')[0];
-
-        // Remove protocol and domain if present
-        currentPath = currentPath.replace(/^https?:\/\/[^\/]+/, '');
-        goal = goal.replace(/^https?:\/\/[^\/]+/, '');
+        var currentPath = pathOf(url || window.location.href);
+        var goal = pathOf(goalPath);
 
         switch (matchType) {
             case 'startsWith':
@@ -336,8 +327,32 @@
                 return currentPath.indexOf(goal) !== -1;
             case 'exact':
             default:
-                return currentPath === goal;
+                // A trailing slash is the same page
+                return (currentPath.replace(/\/+$/, '') || '/') === (goal.replace(/\/+$/, '') || '/');
         }
+    }
+
+    /**
+     * A URL's path, lowercase, without host, query string or fragment. Craft's
+     * URLs with the script name (/index.php?p=page, /index.php/page) give the
+     * page's path (Craft's default path parameter). Same rules as
+     * Goal::matchesPageUrl().
+     */
+    function pathOf(value) {
+        var parts = String(value).toLowerCase().trim().split('#')[0].split('?');
+        var path = parts[0].replace(/^https?:\/\/[^\/]+/, '');
+        var m = path.match(/^(.*?)\/index\.php(\/.*)?$/);
+        if (m) {
+            if (m[2]) {
+                path = m[1] + m[2];
+            } else {
+                var page = (parts[1] || '').split('&').filter(function(kv) { return kv.indexOf('p=') === 0; })[0];
+                page = page ? page.slice(2).replace(/\+/g, ' ') : '';
+                try { page = decodeURIComponent(page); } catch (e) { /* keep it encoded */ }
+                path = m[1] + '/' + page.replace(/^\/+/, '');
+            }
+        }
+        return path;
     }
 
     /**
