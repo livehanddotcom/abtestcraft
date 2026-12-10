@@ -6,6 +6,8 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use yii\base\Event;
+use craft\events\TemplateEvent;
 use craft\db\Query;
 use craft\elements\Entry;
 use craft\elements\User;
@@ -285,6 +287,84 @@ class PermissionsIntegrationTest extends Unit
         $this->assertFalse((new Query())->from('{{%abtestcraft_share_links}}')->where(['testId' => $test->id])->exists());
     }
 
+    /**
+     * A preview link shows the variants' content (drafts included) to anyone who has it: only someone who
+     * can view the test's entries can make one. A results link shows results only.
+     */
+    public function testPreviewLinksNeedToSeeTheTestsEntries(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        $sharer = $this->createUser(['abtestcraft:viewresults', 'abtestcraft:sharetests']);
+        Craft::$app->getUser()->setIdentity($sharer);
+        $links = fn() => (int) (new Query())->from('{{%abtestcraft_share_links}}')->where(['testId' => $test->id])->count();
+
+        $result = $this->post('create-share-link', ['testId' => $test->id, 'type' => 'preview', 'expiry' => '7']);
+        $this->assertFalse($result['success'], 'Made a preview of entries they can’t view');
+        $this->assertStringContainsString('you can’t share a preview', $result['message']);
+        $this->assertSame(0, $links());
+
+        $result = $this->post('create-share-link', ['testId' => $test->id, 'type' => 'report', 'expiry' => '7']);
+        $this->assertTrue($result['success'], $result['message']);
+        $this->assertSame(1, $links());
+
+        $this->grantSection($sharer, $page, ['abtestcraft:viewresults', 'abtestcraft:sharetests']);
+        $result = $this->post('create-share-link', ['testId' => $test->id, 'type' => 'preview', 'expiry' => '7']);
+        $this->assertTrue($result['success'], $result['message']);
+        $this->assertSame(2, $links());
+    }
+
+    /**
+     * "Share tests with clients" without results access (granted some other way than the permissions
+     * page, which nests it under "View test results") doesn't let anyone make a results link
+     */
+    public function testShareLinksNeedResultsAccess(): void
+    {
+        $test = $this->createTest();
+        Craft::$app->getUser()->setIdentity($this->createUser(['abtestcraft:sharetests']));
+
+        foreach (['create-share-link' => ['testId' => $test->id, 'type' => 'report', 'expiry' => '7'], 'revoke-share-link' => ['linkId' => 1]] as $action => $params) {
+            try {
+                $this->post($action, $params);
+                $this->fail("{$action} worked without results access");
+            } catch (ForbiddenHttpException) {
+            }
+        }
+        $this->assertFalse((new Query())->from('{{%abtestcraft_share_links}}')->where(['testId' => $test->id])->exists());
+    }
+
+    /**
+     * "Create A/B test" passes the page's ID: the form only fills it in for someone who can see that
+     * page, or any entry's title could be read by its ID
+     */
+    public function testTheNewTestFormOnlyFillsInAPageYouCanSee(): void
+    {
+        [$page] = $this->twoPagesInOneSection();
+        $manager = $this->createUser(['abtestcraft:managetests']);
+        Craft::$app->getUser()->setIdentity($manager);
+        // The page the form is given (read before rendering: the entry's thumbnail needs a filesystem)
+        $chosen = function () use ($page): bool {
+            $given = null;
+            $listener = function (TemplateEvent $event) use (&$given) {
+                $given = $event->variables['test']->controlEntryId ?? null;
+                throw new \RuntimeException('rendered');
+            };
+            Event::on(View::class, View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, $listener);
+            try {
+                $this->runPage('new', ['controlEntryId' => $page->id]);
+            } catch (\Throwable) {
+            } finally {
+                Event::off(View::class, View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, $listener);
+            }
+
+            return (int) $given === (int) $page->id;
+        };
+
+        $this->assertFalse($chosen(), 'Showed an entry they can’t view');
+        $this->grantSection($manager, $page);
+        $this->assertTrue($chosen());
+    }
+
     public function testStartingAPausedTestSaysItResumed(): void
     {
         $test = $this->createTest(['status' => Test::STATUS_PAUSED, 'pausedAt' => '-1 day']);
@@ -509,10 +589,12 @@ class PermissionsIntegrationTest extends Unit
 
     /**
      * The page's section permissions, as the entry editor needs them (null takes them away again)
+     *
+     * @param string[] $plugin The plugin's permissions to keep
      */
-    private function grantSection(User $user, ?Entry $page): void
+    private function grantSection(User $user, ?Entry $page, array $plugin = ['abtestcraft:managetests']): void
     {
-        $permissions = ['abtestcraft:managetests', 'accesscp', 'accessplugin-abtestcraft'];
+        $permissions = [...$plugin, 'accesscp', 'accessplugin-abtestcraft'];
         if ($page) {
             $uid = $page->getSection()->uid;
             $permissions = array_merge($permissions, [

@@ -883,6 +883,17 @@ class ABTestCraft extends BasePlugin
     }
 
     /**
+     * Whether a user can create and revoke preview and results links. A
+     * results link shows the results, so like the emails it takes results
+     * access as well as the permission nested under it.
+     */
+    public static function canShareTests(?\yii\web\IdentityInterface $user): bool
+    {
+        return self::canViewResults($user) && $user instanceof \craft\elements\User
+            && $user->can('abtestcraft:shareTests');
+    }
+
+    /**
      * Whether a user can see results: with "View test results", or "Manage
      * A/B tests" (someone who runs tests needs to see how they're doing)
      */

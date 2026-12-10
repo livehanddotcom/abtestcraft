@@ -119,6 +119,11 @@ class TestsController extends Controller
             $controlId = (int) $request->getQueryParam('controlEntryId');
             if ($controlId) {
                 $controlEntry = Entry::find()->id($controlId)->siteId($test->siteId)->status(null)->one();
+                // Only a page they can see: the form would otherwise show any entry's title by its ID
+                $user = static::currentUser();
+                if ($controlEntry && (!$user || !Craft::$app->getElements()->canView($controlEntry, $user))) {
+                    $controlEntry = null;
+                }
                 $test->controlEntryId = $controlEntry ? (int) $controlEntry->id : null;
             }
             if ($request->getQueryParam('variantType') === Test::VARIANT_TYPE_ENTRY) {
@@ -195,7 +200,7 @@ class TestsController extends Controller
 
         // Links shared with people without control panel access, with their URLs
         $shareLinks = [];
-        if (Craft::$app->getUser()->checkPermission('abtestcraft:shareTests')) {
+        if (ABTestCraft::canShareTests(static::currentUser())) {
             $service = ABTestCraft::getInstance()->shareLinks;
             foreach ($service->getLinksForTest((int) $test->id) as $link) {
                 $shareLinks[] = ['link' => $link, 'url' => $service->getUrl($link, $test)];
@@ -532,7 +537,7 @@ class TestsController extends Controller
     public function actionCreateShareLink(): ?Response
     {
         $this->requirePostRequest();
-        $this->requirePermission('abtestcraft:shareTests');
+        $this->requireShareTests();
 
         $test = $this->getPostedTest();
         $request = Craft::$app->getRequest();
@@ -552,6 +557,13 @@ class TestsController extends Controller
                 Craft::t('abtestcraft', 'The original page has no URL, so it can\'t be previewed.')
             );
         }
+        // A preview link shows the variants' content, drafts included: only to someone who can see it
+        if ($type === ShareLink::TYPE_PREVIEW && !$this->canViewTestEntries($test)) {
+            return $this->asFailure(Craft::t(
+                'abtestcraft',
+                'You can’t view this test’s page or one of its variants, so you can’t share a preview of them.'
+            ));
+        }
 
         $label = $request->getBodyParam('label');
         $link = ABTestCraft::getInstance()->shareLinks->create($test, $type, $days, is_string($label) ? $label : null);
@@ -570,7 +582,7 @@ class TestsController extends Controller
     public function actionRevokeShareLink(): Response
     {
         $this->requirePostRequest();
-        $this->requirePermission('abtestcraft:shareTests');
+        $this->requireShareTests();
 
         $id = Craft::$app->getRequest()->getRequiredBodyParam('linkId');
         $shareLinks = ABTestCraft::getInstance()->shareLinks;
@@ -1294,6 +1306,45 @@ class TestsController extends Controller
         $problems = array_unique($this->entryAccessProblems($test));
 
         return $problems === [] ? null : implode(' ', $problems);
+    }
+
+    /**
+     * "Share tests with clients", with results access (see ABTestCraft::canShareTests())
+     */
+    private function requireShareTests(): void
+    {
+        if (!ABTestCraft::canShareTests(static::currentUser())) {
+            throw new ForbiddenHttpException('User is not authorized to perform this action.');
+        }
+    }
+
+    /**
+     * Whether the current user can view the test's page and every variant
+     * (its drafts, for a "Change this page" test) on the test's site, as a
+     * preview link shows them to anyone who has it. Admins can.
+     */
+    private function canViewTestEntries(Test $test): bool
+    {
+        $user = static::currentUser();
+        if (!$user) {
+            return false;
+        }
+        if ($user->admin) {
+            return true;
+        }
+
+        $elements = Craft::$app->getElements();
+        $entries = [$test->getControlEntry()];
+        foreach ($test->getVariantKeys() as $key) {
+            $entries[] = $test->getVariantEntry($key);
+        }
+        foreach (array_filter($entries) as $entry) {
+            if (!$elements->canView($entry, $user)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
