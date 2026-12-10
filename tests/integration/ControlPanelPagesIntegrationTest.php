@@ -120,6 +120,23 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('Copy diagnostics', $html);
     }
 
+    /**
+     * A canvas chart has nothing for a screen reader: each chart is hidden from it and told in words instead
+     */
+    public function testResultsChartsAreToldInWords(): void
+    {
+        $test = $this->createTest(['startedAt' => '-2 days']);
+        $this->addStats($test, 120, 12, 118, 13);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('<canvas id="conversionRateChart" aria-hidden="true">', $html);
+        $this->assertStringContainsString('<canvas id="trafficChart" aria-hidden="true">', $html);
+        $text = preg_replace('/\s+/', ' ', strip_tags($html));
+        $this->assertMatchesRegularExpression('/the cumulative conversion rate went from [\d.]+% to [\d.]+% for the original, and from [\d.]+% to [\d.]+% for the variant\./', $text);
+        $this->assertStringContainsString('new visitors: 120 to the original, 118 to the variant.', $text);
+        $this->assertStringContainsString("Every day's figures are in Daily figures, further down.", html_entity_decode($text, ENT_QUOTES));
+    }
+
     public function testResultsWhenTheVariantIsWinning(): void
     {
         $test = $this->createTest(['startedAt' => '-20 days']);

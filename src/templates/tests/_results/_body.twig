@@ -948,6 +948,9 @@
 
     {# Charts, once there's daily data #}
     {% if stats.dailyStats|length > 0 %}
+        {% set chartDays = stats.dailyStats|filter(d => not (d.missing ?? false)) %}
+        {% set chartFirst = chartDays|first %}
+        {% set chartLast = chartDays|last %}
         <div class="abtc-charts">
             <section class="abtc-panel">
                 <div class="abtc-panel-body">
@@ -960,8 +963,16 @@
                     </div>
                     <div class="light" style="font-size: 12px;">{{ isRevenue ? 'Cumulative, with each visitor\'s spend capped as above' : 'Cumulative, on ' ~ goalName }}</div>
                     <div class="abtc-chart">
-                        <canvas id="conversionRateChart" role="img" aria-label="Cumulative {{ isRevenue ? 'revenue per visitor' : 'conversion rate' }} per day for {{ versions|map(v => labels[v][:1]|lower ~ labels[v][1:])|join(', ') }}"></canvas>
+                        {# A canvas has nothing for a screen reader to read: the chart's numbers are told in words below #}
+                        <canvas id="conversionRateChart" aria-hidden="true"></canvas>
                     </div>
+                    <p class="visually-hidden">
+                        {%- if chartFirst -%}
+                            From {{ chartFirst.date }} to {{ chartLast.date }}, the cumulative {{ isRevenue ? 'revenue per visitor' : 'conversion rate' }} went
+                            {%- for version in versions %} {{ not loop.first and loop.last ? 'and ' }}from {{ isRevenue ? macros.money(chartFirst[version].revenuePerVisitor ?? 0, currency)|trim : chartFirst[version].rate ~ '%' }} to {{ isRevenue ? macros.money(chartLast[version].revenuePerVisitor ?? 0, currency)|trim : chartLast[version].rate ~ '%' }} for the {{ labels[version][:1]|lower ~ labels[version][1:] }}{{ loop.last ? '.' : ',' }}{% endfor %}
+                        {%- endif %}
+                        {{- stats.dailyStats|length > 1 ? ' Every day\'s figures are in Daily figures, further down.' -}}
+                    </p>
                 </div>
             </section>
             <section class="abtc-panel">
@@ -975,8 +986,15 @@
                     </div>
                     <div class="light" style="font-size: 12px;">{{ test.getTrafficShares()|join('/') }} split</div>
                     <div class="abtc-chart">
-                        <canvas id="trafficChart" role="img" aria-label="New visitors per day for {{ versions|map(v => labels[v][:1]|lower ~ labels[v][1:])|join(', ') }}"></canvas>
+                        <canvas id="trafficChart" aria-hidden="true"></canvas>
                     </div>
+                    <p class="visually-hidden">
+                        {%- if chartFirst -%}
+                            From {{ chartFirst.date }} to {{ chartLast.date }}, new visitors:
+                            {%- for version in versions %} {{ stats.dailyStats|reduce((sum, d) => sum + (d[version].visitors ?? 0), 0)|number_format }} to the {{ labels[version][:1]|lower ~ labels[version][1:] }}{{ loop.last ? '.' : ',' }}{% endfor %}
+                        {%- endif %}
+                        {{- stats.dailyStats|length > 1 ? ' Every day\'s figures are in Daily figures, further down.' -}}
+                    </p>
                 </div>
             </section>
         </div>
