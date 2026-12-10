@@ -460,6 +460,11 @@ class TestsService extends Component
         $wasRunning = !$record->getIsNewRecord()
             && $record->status === Test::STATUS_RUNNING
             && $record->dateDeleted === null;
+        $wasServing = !$record->getIsNewRecord()
+            && $record->status === Test::STATUS_COMPLETED
+            && $record->serveWinner
+            && Variant::isVariantKey($record->winnerVariant)
+            && $record->dateDeleted === null;
         $pagesChanged = $record->getIsNewRecord()
             || (int) $record->controlEntryId !== (int) $test->controlEntryId
             || $previousPages !== self::variantPages($test)
@@ -556,11 +561,16 @@ class TestsService extends Component
         // starting a test and pointing a running one at different entries.
         $clearPageCache = $test->isRunning() && (!$wasRunning || $pagesChanged);
 
-        // Rebuild cascade descendant mappings for this test. If that's queued
-        // (large structures), the job clears the page cache again once child
-        // pages are mapped, as some may be cached in the meantime.
+        // Rebuild cascade descendant mappings for this test. They're only read
+        // for a running test or one showing its winner, so they're rebuilt when
+        // it becomes one or its pages change, not on every save: with a large
+        // structure each rebuild is a queue job. If it's queued, the job clears
+        // the page cache again once child pages are mapped, as some may be
+        // cached in the meantime.
         if ($test->controlEntryId && !$test->isDraftVariant() && $test->getFirstVariant()->entryId) {
-            ABTestCraft::getInstance()->cascade->rebuildDescendants($test, $clearPageCache);
+            if (($test->isRunning() || $test->isServingWinner()) && (!($wasRunning || $wasServing) || $pagesChanged)) {
+                ABTestCraft::getInstance()->cascade->rebuildDescendants($test, $clearPageCache);
+            }
         } elseif ($test->isDraftVariant() && $pagesChanged) {
             // Child pages aren't part of a "Change this page" test: drop mappings from a former variant entry
             ABTestCraft::getInstance()->cascade->clearDescendants((int) $test->id);

@@ -226,6 +226,33 @@ class AgencyWorkflowIntegrationTest extends Unit
     }
 
     /**
+     * The winner email is recorded before it's sent: a request stopped while
+     * the mail server doesn't answer (a host's time limit) doesn't leave it to
+     * be tried again, and stopped again, at every check
+     */
+    public function testAWinnerEmailIsRecordedBeforeItsSent(): void
+    {
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = 'qa@example.com';
+        ABTestCraft::getInstance()->getSettings()->sendSignificanceEmail = true;
+        $mailer = Craft::$app->getMailer();
+        $this->assertInstanceOf(\craft\test\TestMailer::class, $mailer);
+        $callbackBefore = $mailer->callback;
+        $test = $this->createTest();
+        $this->addStats($test, 3000, 300, 3000, 390);
+        $recordedWhenSent = null;
+        $mailer->callback = function() use ($test, &$recordedWhenSent): void {
+            $recordedWhenSent = (new Query())->select(['significanceNotifiedAt'])
+                ->from('{{%abtestcraft_tests}}')->where(['id' => $test->id])->scalar();
+        };
+        try {
+            ABTestCraft::getInstance()->rules->checkTest($test);
+        } finally {
+            $mailer->callback = $callbackBefore;
+        }
+        $this->assertNotEmpty($recordedWhenSent, 'Recorded before the mail server was asked');
+    }
+
+    /**
      * With no one to email, the winner email waits: someone added to the list
      * later still gets it
      */

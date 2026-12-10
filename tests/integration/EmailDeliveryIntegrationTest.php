@@ -271,6 +271,83 @@ class EmailDeliveryIntegrationTest extends Unit
         return $event->alerts;
     }
 
+    /**
+     * An email decided during a web request is queued, so the visitor whose
+     * request ran the check doesn't wait for the mail server (a minute per
+     * address when it doesn't answer). The job has time for every address, so
+     * the queue doesn't run it again; it sends and records as sending now does.
+     */
+    public function testEmailsDecidedDuringAWebRequestAreQueued(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $before = $plugin->notifications;
+        $plugin->set('notifications', new class extends NotificationService {
+            protected function sendsLater(): bool
+            {
+                return true;
+            }
+        });
+        $queueIds = [];
+        try {
+            $addresses = array_map(fn(int $i) => "person{$i}@example.com", range(1, 6));
+            $plugin->getSettings()->notificationEmails = implode(', ', $addresses);
+            $lastId = (int) (new \craft\db\Query())->from('{{%queue}}')->max('id');
+
+            $this->assertTrue($plugin->notifications->send('Subject', 'Body', 'scheduled start'));
+            $this->assertSame([], $this->sent, 'Nothing sent during the request');
+            $rows = (new \craft\db\Query())->select(['id', 'job', 'ttr', 'description'])->from('{{%queue}}')
+                ->where(['>', 'id', $lastId])->all();
+            $queueIds = array_column($rows, 'id');
+            $this->assertCount(1, $rows);
+            $this->assertSame('Sending an ABTestCraft email', $rows[0]['description']);
+            $this->assertSame(70 * 6 + 60, (int) $rows[0]['ttr'], 'A minute and more for each address');
+
+            // The job sends it to everyone, as sending at once does
+            $job = Craft::$app->getQueue()->serializer->unserialize(
+                is_resource($rows[0]['job']) ? stream_get_contents($rows[0]['job']) : $rows[0]['job']
+            );
+            $this->assertInstanceOf(\livehand\abtestcraft\jobs\SendEmailJob::class, $job);
+            $job->execute(Craft::$app->getQueue());
+            $this->assertSame($addresses, $this->sent);
+
+            // A job that can't deliver is remembered for the control panel's alert
+            $this->failDelivery();
+            $job->execute(Craft::$app->getQueue());
+            $this->assertSame('scheduled start', $plugin->notifications->lastDeliveryFailure()['email'] ?? null);
+        } finally {
+            Db::delete('{{%queue}}', ['id' => $queueIds]);
+            $plugin->set('notifications', $before);
+        }
+    }
+
+    /**
+     * A queue worker started before the update still has 1.9.0's email service
+     * loaded, which has no deliver(): the job sends with its send() instead
+     */
+    public function testAQueuedEmailIsSentByAWorkerStartedBeforeTheUpdate(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $before = $plugin->notifications;
+        $old = new class extends \yii\base\Component {
+            /** @var array<int, string> */
+            public array $sent = [];
+
+            public function send(string $subject, string $body, string $context): bool
+            {
+                $this->sent[] = "{$context}: {$subject}";
+                return true;
+            }
+        };
+        $plugin->set('notifications', $old);
+        try {
+            (new \livehand\abtestcraft\jobs\SendEmailJob(['subject' => 'Subject', 'body' => 'Body', 'context' => 'guardrail']))
+                ->execute(Craft::$app->getQueue());
+            $this->assertSame(['guardrail: Subject'], $old->sent);
+        } finally {
+            $plugin->set('notifications', $before);
+        }
+    }
+
     private function failDelivery(): void
     {
         Craft::$app->getMailer()->callback = function(): void {

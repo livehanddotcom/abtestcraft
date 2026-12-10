@@ -98,6 +98,34 @@ class PageCacheIntegrationTest extends Unit
         $this->assertFalse($cache->get($cacheKey), 'Data cached against a child page should be invalidated');
     }
 
+    /**
+     * Child-page mappings are only read for a running test (or one showing its
+     * winner): they're built when it starts, not on every save, since with a
+     * large structure each rebuild is a queue job
+     */
+    public function testChildPagesAreMappedWhenATestStartsNotOnEverySave(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $tests = ABTestCraft::getInstance()->tests;
+        $mapped = fn(int $testId) => (new \craft\db\Query())->from('{{%abtestcraft_test_descendants}}')
+            ->where(['testId' => $testId])->column();
+
+        $test = $this->createTest($parent, $variant);
+        $this->assertSame([], $mapped((int) $test->id), 'A draft needs no mappings');
+
+        $this->assertTrue($tests->startTest($test));
+        $this->assertContains($child->id, array_map('intval', (new \craft\db\Query())->select(['descendantEntryId'])
+            ->from('{{%abtestcraft_test_descendants}}')->where(['testId' => $test->id])->column()));
+        $before = $mapped((int) $test->id);
+
+        // Saving learnings on the running test doesn't rebuild them
+        $test = $tests->getTestById((int) $test->id);
+        $test->learnings = 'Noted';
+        $this->assertTrue($tests->saveTest($test));
+        $this->assertSame($before, $mapped((int) $test->id), 'Same rows, not rebuilt');
+    }
+
     public function testShowingTheWinnerToEveryoneInvalidatesItsPage(): void
     {
         [$parent] = $this->makeParentAndChild();
