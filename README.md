@@ -193,7 +193,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Track Form Submissions | On | Automatically track form submits |
 | Track File Downloads | On | Automatically track file downloads |
 | Conversion Rate Limit | 10/min | Max conversions per visitor per test per minute (the page-visit beacon has its own limit of 120 page views per visitor per minute) |
-| Conversion Counting | Per Goal Type | How to count multiple conversions |
+| Conversion Counting | Per Goal Type | How to count multiple conversions: the first conversion only, one per goal type, or every conversion (the same goal again within a quarter of a second counts once, since one click can reach the script more than once) |
 | Significance Threshold | 95% | Confidence level to declare significance |
 | Minimum Test Duration | 7 days | Days a test must run before a winner is called |
 | Send Significance Email | On | Email when a test reaches significance |
