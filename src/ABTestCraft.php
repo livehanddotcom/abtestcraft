@@ -14,8 +14,10 @@ use craft\events\TemplateEvent;
 use craft\events\ElementEvent;
 use craft\events\MoveElementEvent;
 use craft\events\ModelEvent;
+use craft\events\PluginEvent;
 use craft\base\Element;
 use craft\services\Elements;
+use craft\services\Plugins;
 use craft\services\Structures;
 use craft\services\UserPermissions;
 use craft\web\UrlManager;
@@ -147,6 +149,10 @@ class ABTestCraft extends BasePlugin
         parent::init();
 
         $this->registerLogTargets();
+        $settings = $this->getSettings();
+        if ($settings instanceof Settings) {
+            $settings->useDefaultsForInvalidValues();
+        }
 
         // Register console commands
         if (Craft::$app->getRequest()->getIsConsoleRequest()) {
@@ -207,13 +213,64 @@ class ABTestCraft extends BasePlugin
     }
 
     /**
+     * The saved settings before the settings page saves, see afterSaveSettings()
+     *
+     * @var array<string, mixed>|null
+     */
+    private ?array $settingsBeforeSave = null;
+
+    public function beforeSaveSettings(): bool
+    {
+        $saved = Craft::$app->getProjectConfig()->get("plugins.{$this->handle}.settings");
+        $this->settingsBeforeSave = is_array($saved) ? $saved : [];
+
+        return parent::beforeSaveSettings();
+    }
+
+    /**
      * Consent settings change the script on every page: refresh Blitz's
      * cache so cached pages get it
      */
     public function afterSaveSettings(): void
     {
         parent::afterSaveSettings();
+        $this->keepSavedValuesOfFileSettings();
         $this->pageCache->clearAllIfPageScriptChanged();
+    }
+
+    /**
+     * A setting set in config/abtestcraft.php can't be changed on the page,
+     * so saving must leave its saved value (which other environments, where
+     * the file doesn't set it, still use) as it was. Craft doesn't: newer
+     * Craft saves only the settings the page sent and drops the rest; older
+     * Craft 5 saves every setting, so the file's value was saved for all
+     * environments.
+     */
+    private function keepSavedValuesOfFileSettings(): void
+    {
+        $before = $this->settingsBeforeSave;
+        $this->settingsBeforeSave = null;
+        $settings = $this->getSettings();
+        if ($before === null || !$settings instanceof Settings) {
+            return;
+        }
+
+        $projectConfig = Craft::$app->getProjectConfig();
+        $path = "plugins.{$this->handle}.settings";
+        $now = $projectConfig->get($path);
+        $now = is_array($now) ? $now : [];
+        $kept = $now;
+        foreach ($settings->configFileSettings() as $name) {
+            if (array_key_exists($name, $before)) {
+                $kept[$name] = $before[$name];
+            } else {
+                unset($kept[$name]);
+            }
+        }
+        if ($kept !== $now) {
+            $message = "Keep settings for plugin “{$this->handle}” set in its config file";
+            $projectConfig->set($path, $kept, $message);
+        }
     }
 
     protected function settingsHtml(): ?string
@@ -227,12 +284,17 @@ class ABTestCraft extends BasePlugin
 
     public function getCpNavItem(): ?array
     {
+        // "Access ABTestCraft" alone (neither results nor managing tests): every page would be a 403
+        $user = Craft::$app->getUser()->getIdentity();
+        if (!self::canViewResults($user)) {
+            return null;
+        }
+
         $item = parent::getCpNavItem();
         $item['label'] = 'ABTestCraft';
         $item['subnav'] = [
             'tests' => ['label' => 'Tests', 'url' => 'abtestcraft/tests'],
         ];
-        $user = Craft::$app->getUser()->getIdentity();
         if (self::canManageEmails($user)) {
             $item['subnav']['emails'] = ['label' => 'Emails', 'url' => 'abtestcraft/emails'];
         }
@@ -245,6 +307,16 @@ class ABTestCraft extends BasePlugin
 
     private function attachEventHandlers(): void
     {
+        // Switched on or off: its pages' cached copies would be served as they were cached (see
+        // PageCacheService::clearLiveTestPages())
+        $clearLivePages = function (PluginEvent $event): void {
+            if ($event->plugin === $this) {
+                $this->pageCache->clearLiveTestPages();
+            }
+        };
+        Event::on(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, $clearLivePages);
+        Event::on(Plugins::class, Plugins::EVENT_BEFORE_DISABLE_PLUGIN, $clearLivePages);
+
         // Register license alerts in CP
         if (Craft::$app->getRequest()->getIsCpRequest()) {
             Event::on(
@@ -411,10 +483,13 @@ class ABTestCraft extends BasePlugin
                 if ($context === null) {
                     return;
                 }
+                $user = Craft::$app->getUser()->getIdentity();
                 $notice = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
                     'kind' => $context['kind'],
                     'test' => $context['test'],
                     'variantLabel' => $context['variantLabel'] ?? null,
+                    'canView' => self::canViewResults($user),
+                    'canManage' => self::canManageTests($user),
                 ], View::TEMPLATE_MODE_CP);
                 $event->html = $notice . $event->html;
             } catch (\Throwable $e) {
@@ -425,14 +500,13 @@ class ABTestCraft extends BasePlugin
         Event::on(Entry::class, Element::EVENT_DEFINE_ACTION_MENU_ITEMS, function (DefineMenuItemsEvent $event) {
             /** @var Entry $entry */
             $entry = $event->sender;
-            $user = Craft::$app->getUser();
             // Pages only (entries with a URL), in the editor of the page itself
             if (
                 $entry->getIsRevision()
                 || ($entry->getIsDraft() && !$entry->isProvisionalDraft)
                 || !$entry->id
                 || $entry->getUrl() === null
-                || !$user->checkPermission('abtestcraft:manageTests')
+                || !self::canManageTests(Craft::$app->getUser()->getIdentity())
             ) {
                 return;
             }
@@ -814,7 +888,31 @@ class ABTestCraft extends BasePlugin
      */
     public static function canViewResults(?\yii\web\IdentityInterface $user): bool
     {
-        return $user instanceof \craft\elements\User
+        return $user instanceof \craft\elements\User && self::canAccessPlugin($user)
             && ($user->can('abtestcraft:viewResults') || $user->can('abtestcraft:manageTests'));
+    }
+
+    /**
+     * Whether a user can manage tests (and has the plugin's control panel
+     * section to do it in)
+     */
+    public static function canManageTests(?\yii\web\IdentityInterface $user): bool
+    {
+        return $user instanceof \craft\elements\User && self::canAccessPlugin($user)
+            && $user->can('abtestcraft:manageTests');
+    }
+
+    /**
+     * Whether a user can open ABTestCraft at all: an admin, or someone with
+     * Craft's "Access the control panel" and "Access ABTestCraft". The
+     * plugin's own permissions count only with these: Craft checks them on
+     * the plugin's pages but not on action requests, so taking away someone's
+     * control panel access must also stop them using the plugin's actions,
+     * widget and emails.
+     */
+    public static function canAccessPlugin(?\yii\web\IdentityInterface $user): bool
+    {
+        return $user instanceof \craft\elements\User
+            && ($user->admin || ($user->can('accessCp') && $user->can('accessPlugin-abtestcraft')));
     }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\models;
 
+use Craft;
 use craft\base\Model;
 use craft\helpers\App;
 
@@ -145,9 +146,42 @@ class Settings extends Model
     public const COUNTING_UNLIMITED = 'unlimited';
 
     /**
-     * The settings form posts an empty string when no order status is
-     * ticked, which the array property can't take
+     * Settings sent as a list where a single value belongs (only a hand-made request does that). They're
+     * left unchanged and reported by validation, instead of failing with a type error.
+     *
+     * @var string[]
      */
+    private array $listsSent = [];
+
+    /**
+     * Settings whose value can't be used (from config/abtestcraft.php, or saved in project config by hand), with
+     * why and where it came from ('file' or 'saved'). The default is used for them instead.
+     *
+     * @var array<string, array{reason: string, source: string}>
+     */
+    private array $invalidSettings = [];
+
+    /** Why, for a setting config/abtestcraft.php gives no value */
+    private const NO_VALUE = 'no value';
+
+    /**
+     * Settings that can't work with an invalid value (a number out of range, or a choice that doesn't exist),
+     * so the default is used instead. Their rules haven't changed since they were added, so a value an earlier
+     * release saved is still valid. (Not the consent cookie name or OneTrust group, whose checks are newer:
+     * those keep their value.)
+     */
+    private const FALLBACK_SETTINGS = [
+        'cookieDuration',
+        'significanceThreshold',
+        'minimumDetectableEffect',
+        'conversionRateLimit',
+        'minimumTestDays',
+        'consentModeSignal',
+        'consentCookie',
+        'revenueCounts',
+        'conversionCountingMode',
+    ];
+
     public function setAttributes($values, $safeOnly = true): void
     {
         if (is_array($values) && array_key_exists('excludedOrderStatuses', $values)) {
@@ -156,8 +190,40 @@ class Settings extends Model
                 ? array_values(array_filter($statuses, fn($uid) => is_string($uid) && $uid !== ''))
                 : [];
         }
+        $this->listsSent = [];
+        if (is_array($values)) {
+            foreach ($values as $name => $value) {
+                if (is_array($value) && is_string($name) && $this->takesSingleValue($name)) {
+                    $this->listsSent[] = $name;
+                    unset($values[$name]);
+                }
+            }
+        }
 
         parent::setAttributes($values, $safeOnly);
+    }
+
+    public function afterValidate(): void
+    {
+        foreach (array_unique($this->listsSent) as $name) {
+            $this->addError($name, Craft::t('abtestcraft', '{attribute} must be a single value.', [
+                'attribute' => $this->getAttributeLabel($name),
+            ]));
+        }
+
+        parent::afterValidate();
+    }
+
+    /** Whether a setting holds one value (text, a number or on/off) rather than a list */
+    private function takesSingleValue(string $name): bool
+    {
+        if (!property_exists($this, $name)) {
+            return false;
+        }
+        $type = (new \ReflectionProperty($this, $name))->getType();
+
+        return $type instanceof \ReflectionNamedType
+            && in_array($type->getName(), ['int', 'float', 'bool', 'string'], true);
     }
 
     public function defineRules(): array
@@ -239,6 +305,113 @@ class Settings extends Model
                 return;
             }
         }
+    }
+
+    /**
+     * The settings config/abtestcraft.php sets on this environment. The settings page can't change them.
+     *
+     * @return string[]
+     */
+    public function configFileSettings(): array
+    {
+        $file = Craft::$app->getConfig()->getConfigFromFile('abtestcraft');
+
+        return is_array($file) ? array_values(array_intersect(array_keys($file), $this->attributes())) : [];
+    }
+
+    public function isSetInConfigFile(string $name): bool
+    {
+        return in_array($name, $this->configFileSettings(), true);
+    }
+
+    /**
+     * Use the default for a setting whose value can't be used. Craft applies config/abtestcraft.php and project
+     * config without checking them, so a typo, an environment variable that isn't set (`App::env()` gives null)
+     * or a hand-edited project.yaml was used as it was: a cookie duration of 0 made every page view a new
+     * visitor. The settings page shows which, and so does Diagnostics.
+     */
+    public function useDefaultsForInvalidValues(): void
+    {
+        $this->invalidSettings = [];
+        $file = Craft::$app->getConfig()->getConfigFromFile('abtestcraft');
+        $fromFile = $this->configFileSettings();
+        $defaults = null;
+        foreach (array_unique([...$fromFile, ...self::FALLBACK_SETTINGS]) as $name) {
+            // Empty in the file for a setting that can't be: an environment variable that isn't set, almost
+            // always (Craft would make it 0, false or '', which can be valid but isn't what was meant)
+            $type = (new \ReflectionProperty($this, $name))->getType();
+            $empty = in_array($name, $fromFile, true) && is_array($file) && $file[$name] === null
+                && $type !== null && !$type->allowsNull();
+            if (!$empty) {
+                if (!in_array($name, self::FALLBACK_SETTINGS, true)) {
+                    continue;
+                }
+                $this->validate([$name]);
+                if (!$this->hasErrors($name)) {
+                    continue;
+                }
+            }
+            $defaults ??= new self();
+            $source = in_array($name, $fromFile, true) ? 'file' : 'saved';
+            $reason = $empty ? self::NO_VALUE : (string) $this->getFirstError($name);
+            $this->invalidSettings[$name] = ['reason' => $reason, 'source' => $source];
+            $this->$name = $defaults->$name;
+            Craft::warning(match (true) {
+                $empty => "config/abtestcraft.php gives {$name} no value (is its environment variable set?); "
+                    . 'the default is used',
+                $source === 'file' => "config/abtestcraft.php sets {$name} to a value that isn't valid ({$reason}); "
+                    . 'the default is used',
+                default => "The saved {$name} isn't valid ({$reason}); the default is used until the settings "
+                    . 'are saved',
+            }, __METHOD__);
+        }
+        $this->clearErrors();
+    }
+
+    /** @return array<string, array{reason: string, source: string}> Settings whose value couldn't be used */
+    public function getInvalidSettings(): array
+    {
+        return $this->invalidSettings;
+    }
+
+    /**
+     * What the settings page says under a setting set in config/abtestcraft.php, or whose value couldn't be used
+     */
+    public function settingWarning(string $name): ?string
+    {
+        $invalid = $this->invalidSettings[$name] ?? null;
+        $file = '`config/abtestcraft.php`';
+        if ($invalid && $invalid['reason'] === self::NO_VALUE) {
+            return Craft::t(
+                'abtestcraft',
+                'Set in {file} without a value (is its environment variable set?), so the default is used.',
+                ['file' => $file]
+            );
+        }
+        if ($invalid && $invalid['source'] === 'file') {
+            $message = 'Set in {file} to a value that isn’t valid ({error}), so the default is used.';
+
+            return Craft::t('abtestcraft', $message, [
+                'file' => $file,
+                'error' => rtrim($invalid['reason'], '.'),
+            ]);
+        }
+        if ($invalid) {
+            $message = 'The saved value isn’t valid ({error}), so the default is used until you save the settings.';
+
+            return Craft::t('abtestcraft', $message, [
+                'error' => rtrim($invalid['reason'], '.'),
+            ]);
+        }
+        if ($this->isSetInConfigFile($name)) {
+            return Craft::t(
+                'abtestcraft',
+                'Set in {file} on this environment, so it can’t be changed here.',
+                ['file' => $file]
+            );
+        }
+
+        return null;
     }
 
     /**

@@ -68,6 +68,20 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertSame(1, $this->conversions($testId, 'variant'));
     }
 
+    /**
+     * With omitScriptNameInUrls off, Craft's links (and so the visitor's address) are /index.php?p=thank-you
+     */
+    public function testCraftsIndexPhpUrlsCount(): void
+    {
+        $testId = $this->createTest('/thank-you');
+        $this->assignVisitor($testId, Test::VARIANT_VARIANT);
+
+        $counted = $this->service->recordPageVisit('https://example.com/index.php?p=thank-you');
+
+        $this->assertSame([['testHandle' => $this->handle($testId), 'variant' => 'variant']], $counted);
+        $this->assertSame(1, $this->conversions($testId, 'variant'));
+    }
+
     public function testOtherPagesAreNotCounted(): void
     {
         $testId = $this->createTest('/thank-you');
@@ -121,6 +135,19 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertDoesNotMatchRegularExpression('#fetch\("https?:#', $script, 'Endpoint is root-relative');
     }
 
+    public function testThePageIsntReportedWhileTheBrowserPrerendersIt(): void
+    {
+        // A page prerendered ahead of a possible visit (speculation rules, the address bar) runs its scripts at
+        // once; the beacon waits until it's shown, so a goal page the visitor never opens isn't counted
+        // (checked in Chrome in the 1.9.1 test round: counted once on opening, not before)
+        $script = $this->service->getBeaconScript();
+        $this->assertStringContainsString(
+            "if(document.prerendering){document.addEventListener('prerenderingchange',go,{once:true});}else{go();}",
+            $script
+        );
+        $this->assertLessThan(strpos($script, 'document.prerendering'), strpos($script, 'fetch('), 'The report is inside go()');
+    }
+
     public function testConversionsPostToTheSitesOwnActionUrl(): void
     {
         $test = ABTestCraft::getInstance()->tests->getTestById($this->createTest('/thank-you'));
@@ -146,6 +173,79 @@ class PageVisitServiceIntegrationTest extends Unit
     // ========================================
     // Helpers
     // ========================================
+
+    // ========================================
+    // Forms with "Thank You Page Redirect" (advanced mode), reported by the beacon on the next page
+    // ========================================
+
+    public function testAFormSentOnThePreviousPageCountsOnItsThankYouPage(): void
+    {
+        $testId = $this->createFormTest(Goal::SUCCESS_REDIRECT, '/thank-you');
+        $this->assignVisitor($testId, Test::VARIANT_VARIANT);
+
+        $counted = $this->service->recordFormRedirects('https://example.com/thank-you/?ref=form', $this->remembered($testId));
+
+        $this->assertSame([['testHandle' => $this->handle($testId), 'variant' => 'variant']], $counted);
+        $this->assertSame(1, $this->conversions($testId, 'variant', Goal::TYPE_FORM));
+    }
+
+    public function testAFormTheServerTurnedDownDoesntCount(): void
+    {
+        // The form posted back to its own page, which shows it again with errors
+        $testId = $this->createFormTest(Goal::SUCCESS_REDIRECT, '/thank-you');
+        $this->assignVisitor($testId);
+
+        $this->assertSame([], $this->service->recordFormRedirects('https://example.com/contact?error=1', $this->remembered($testId)));
+        $this->assertSame(0, $this->conversions($testId, null, Goal::TYPE_FORM));
+    }
+
+    public function testOnlyRedirectFormGoalsOfTheVisitorsRunningTestsCount(): void
+    {
+        $element = $this->createFormTest(Goal::SUCCESS_ELEMENT, '.thanks');
+        $this->assignVisitor($element);
+        $notAssigned = $this->createFormTest(Goal::SUCCESS_REDIRECT, '/thank-you');
+        $paused = $this->createFormTest(Goal::SUCCESS_REDIRECT, '/thank-you', Test::STATUS_PAUSED);
+        $this->assignVisitor($paused);
+
+        foreach ([$element, $notAssigned, $paused] as $testId) {
+            $this->assertSame([], $this->service->recordFormRedirects('https://example.com/thank-you', $this->remembered($testId)));
+        }
+        $this->assertSame([], $this->service->recordFormRedirects('https://example.com/thank-you', 'not json'));
+        $this->assertSame([], $this->service->recordFormRedirects('https://example.com/thank-you', '[{"t":["x"]}]'));
+    }
+
+    public function testTheBeaconReportsAndForgetsRememberedForms(): void
+    {
+        $script = $this->service->getBeaconScript();
+
+        $this->assertStringContainsString("sessionStorage.removeItem(F)", $script);
+        $this->assertStringContainsString("d.append('formRedirect',f)", $script);
+    }
+
+    private function createFormTest(string $successMethod, string $successSelector, string $status = Test::STATUS_RUNNING): int
+    {
+        $testId = $this->createTest('/unused', $status);
+        GoalRecord::deleteAll(['testId' => $testId]);
+        $goal = new GoalRecord();
+        $goal->testId = $testId;
+        $goal->goalType = Goal::TYPE_FORM;
+        $goal->isEnabled = true;
+        $goal->config = ['mode' => Goal::MODE_ADVANCED, 'formSelector' => 'form.contact', 'successMethod' => $successMethod, 'successSelector' => $successSelector];
+        $goal->sortOrder = 0;
+        $goal->save(false);
+
+        return $testId;
+    }
+
+    /**
+     * What the tracking script remembers for the next page
+     */
+    private function remembered(int $testId): string
+    {
+        $goalId = (int) GoalRecord::find()->select(['id'])->where(['testId' => $testId, 'goalType' => Goal::TYPE_FORM])->scalar();
+
+        return json_encode([['t' => $this->handle($testId), 'g' => $goalId]]);
+    }
 
     private function createTest(string $pageUrl, string $status = Test::STATUS_RUNNING, bool $goalEnabled = true): int
     {
@@ -183,11 +283,11 @@ class PageVisitServiceIntegrationTest extends Unit
         $visitor->save(false);
     }
 
-    private function conversions(int $testId, ?string $variant = null): int
+    private function conversions(int $testId, ?string $variant = null, string $goalType = Goal::TYPE_PAGE): int
     {
         $query = (new Query())
             ->from('{{%abtestcraft_daily_stats}}')
-            ->where(['testId' => $testId, 'goalType' => Goal::TYPE_PAGE]);
+            ->where(['testId' => $testId, 'goalType' => $goalType]);
         if ($variant !== null) {
             $query->andWhere(['variant' => $variant]);
         }

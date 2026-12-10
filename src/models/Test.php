@@ -727,12 +727,26 @@ class Test extends Model
     }
 
     /**
+     * Seconds from one time to another by the site's clock, for time paused:
+     * paused from noon to noon over a clock change is 2 days, not an hour more
+     * or less, so the day count doesn't take the clock change off a second time
+     */
+    public static function siteClockSeconds(DateTime $from, DateTime $to): int
+    {
+        // PHP's own time zone without the app, in unit tests
+        $timeZone = SiteTime::zone();
+        $clockChange = $timeZone->getOffset($to) - $timeZone->getOffset($from);
+
+        return max(0, $to->getTimestamp() - $from->getTimestamp() + $clockChange);
+    }
+
+    /**
      * Time spent paused so far, including a pause still going on
      */
     public function getPausedSecondsTotal(?DateTime $now = null): int
     {
         $current = $this->pausedAt !== null
-            ? max(0, ($now ?? new DateTime())->getTimestamp() - $this->pausedAt->getTimestamp())
+            ? self::siteClockSeconds($this->pausedAt, $now ?? new DateTime())
             : 0;
 
         return $this->pausedSeconds + $current;
@@ -762,7 +776,8 @@ class Test extends Model
     /**
      * Whole days the test has run, not counting time paused, by the site's
      * clock: started at 10:00 the day before the clocks go forward, it has run
-     * 7 days at 10:00 a week later, though that week is an hour short. Null if
+     * 7 days at 10:00 a week later, though that week is an hour short. Time
+     * paused is kept by the site's clock too (see siteClockSeconds). Null if
      * it hasn't started.
      */
     public function getActiveDays(?DateTime $now = null): ?int

@@ -3,8 +3,9 @@
 /**
  * Adds the content the integration tests need to a fresh Craft install: a
  * "Pages" section with URLs and a few entries (tests use the first ones as the
- * original, variant and child pages), and an empty "Guides" structure for tests
- * that create their own parent and child pages.
+ * original, variant and child pages), an empty "Guides" structure for tests
+ * that create their own parent and child pages, and an empty "Articles" section
+ * (revisions on, a Matrix field) for content tests that make their own pages.
  *
  *   php seed.php <site-dir>
  */
@@ -12,7 +13,9 @@
 declare(strict_types=1);
 
 use craft\elements\Entry;
+use craft\fieldlayoutelements\CustomField;
 use craft\fieldlayoutelements\entries\EntryTitleField;
+use craft\fields\Matrix;
 use craft\helpers\ElementHelper;
 use craft\models\EntryType;
 use craft\models\FieldLayout;
@@ -114,4 +117,49 @@ if (!$entriesService->saveSection($structure)) {
     $fail('the Guides section', $structure->getErrors());
 }
 
-echo "Seeded the Pages section with " . count($titles) . " entries, and an empty Guides structure\n";
+// Empty too: for content tests that need revisions and nested entries (pages with a Matrix field, made by
+// the tests themselves)
+$blockType = new EntryType(['name' => 'Block', 'handle' => 'block', 'hasTitleField' => true]);
+$blockLayout = new FieldLayout(['type' => Entry::class]);
+$blockTab = new FieldLayoutTab(['layout' => $blockLayout, 'name' => 'Content']);
+$blockTab->setElements([new EntryTitleField()]);
+$blockLayout->setTabs([$blockTab]);
+$blockType->setFieldLayout($blockLayout);
+if (!$entriesService->saveEntryType($blockType)) {
+    $fail('the block entry type', $blockType->getErrors());
+}
+$matrix = new Matrix(['name' => 'Blocks', 'handle' => 'blocks']);
+$matrix->setEntryTypes([$blockType]);
+if (!Craft::$app->getFields()->saveField($matrix)) {
+    $fail('the Blocks field', $matrix->getErrors());
+}
+$articleType = new EntryType(['name' => 'Article', 'handle' => 'article', 'hasTitleField' => true]);
+$articleLayout = new FieldLayout(['type' => Entry::class]);
+$articleTab = new FieldLayoutTab(['layout' => $articleLayout, 'name' => 'Content']);
+$articleTab->setElements([new EntryTitleField(), new CustomField($matrix)]);
+$articleLayout->setTabs([$articleTab]);
+$articleType->setFieldLayout($articleLayout);
+if (!$entriesService->saveEntryType($articleType)) {
+    $fail('the article entry type', $articleType->getErrors());
+}
+$articles = new Section([
+    'name' => 'Articles',
+    'handle' => 'articles',
+    'type' => Section::TYPE_CHANNEL,
+    'enableVersioning' => true,
+    'siteSettings' => [
+        new Section_SiteSettings([
+            'siteId' => $site->id,
+            'enabledByDefault' => true,
+            'hasUrls' => true,
+            'uriFormat' => 'articles/{slug}',
+            'template' => '_page',
+        ]),
+    ],
+]);
+$articles->setEntryTypes([$articleType]);
+if (!$entriesService->saveSection($articles)) {
+    $fail('the Articles section', $articles->getErrors());
+}
+
+echo "Seeded the Pages section with " . count($titles) . " entries, and empty Guides and Articles sections\n";
