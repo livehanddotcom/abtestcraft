@@ -68,6 +68,25 @@ class PageVisitService extends Component
     }
 
     /**
+     * A URL without its query string and fragment, keeping Craft's path
+     * parameter for addresses with the script name (/index.php?p=thank-you),
+     * where it is the page
+     */
+    public static function withoutQueryString(string $url, string $pathParam = 'p'): string
+    {
+        [$base, $query] = array_pad(explode('?', explode('#', $url, 2)[0], 2), 2, '');
+        if ($query !== '' && preg_match('#/index\.php$#i', $base)) {
+            parse_str($query, $params);
+            $page = $params[$pathParam] ?? null;
+            if (is_string($page)) {
+                return $base . '?' . http_build_query([$pathParam => $page]);
+            }
+        }
+
+        return $base;
+    }
+
+    /**
      * The path a site lives under ("fr" for https://example.com/fr/), or null
      */
     private function getSitePath(int $siteId): ?string

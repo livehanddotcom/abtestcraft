@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\unit;
 
 use Codeception\Test\Unit;
 use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\services\PageVisitService;
 
 /**
  * Goal matching used by server-side counting (form and page-visit goals)
@@ -116,6 +117,36 @@ class GoalModelTest extends Unit
         $contains = $this->pageGoal('confirmed', Goal::MATCH_CONTAINS);
         $this->assertTrue($contains->matchesPageUrl('https://example.com/booking/confirmed/123'));
         $this->assertFalse($contains->matchesPageUrl('https://example.com/booking?status=confirmed'));
+    }
+
+    public function testMatchesPageUrlWithCharactersOutsideAscii(): void
+    {
+        // Typed, or copied from Craft (which shows the address unencoded)
+        $typed = $this->pageGoal('/über-uns', Goal::MATCH_EXACT);
+        $this->assertTrue($typed->matchesPageUrl('https://example.com/%C3%BCber-uns'));
+        $this->assertTrue($typed->matchesPageUrl('https://example.com/über-uns/'));
+        $this->assertTrue($typed->matchesPageUrl('https://example.com/%C3%9Cber-uns'), 'Ü is ü, as A is a');
+        // Copied from the browser's address bar
+        $copied = $this->pageGoal('/%C3%BCber-uns', Goal::MATCH_EXACT);
+        $this->assertTrue($copied->matchesPageUrl('https://example.com/%c3%bcber-uns'));
+        $this->assertTrue($copied->matchesPageUrl('https://example.com/über-uns'));
+        $this->assertFalse($copied->matchesPageUrl('https://example.com/uber-uns'));
+        $this->assertTrue($this->pageGoal('/café', Goal::MATCH_STARTS_WITH)->matchesPageUrl('https://example.com/caf%C3%A9/menu'));
+        $this->assertTrue($this->pageGoal('/a b', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/index.php?p=a%20b'));
+    }
+
+    public function testLongPageVisitAddressesKeepTheirPage(): void
+    {
+        $this->assertSame(
+            'https://example.com/thank-you',
+            PageVisitService::withoutQueryString('https://example.com/thank-you?utm_source=' . str_repeat('x', 3000) . '#top')
+        );
+        $this->assertSame(
+            'https://example.com/index.php?p=thank-you',
+            PageVisitService::withoutQueryString('https://example.com/index.php?ref=' . str_repeat('x', 3000) . '&p=thank-you')
+        );
+        $this->assertSame('/index.php?path=a%2Fb', PageVisitService::withoutQueryString('/index.php?x=1&path=a/b', 'path'));
+        $this->assertSame('https://example.com/', PageVisitService::withoutQueryString('https://example.com/'));
     }
 
     public function testGoalUrlWithHostIsComparedByPath(): void

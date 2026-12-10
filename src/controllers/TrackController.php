@@ -9,6 +9,7 @@ use craft\web\Controller;
 use DateTime;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\RateLimitRecord;
+use livehand\abtestcraft\services\PageVisitService;
 use livehand\abtestcraft\ABTestCraft;
 use yii\web\Response;
 use yii\db\IntegrityException;
@@ -125,6 +126,12 @@ class TrackController extends Controller
 
         $request = Craft::$app->getRequest();
         $url = $request->getBodyParam('url');
+        if (is_string($url) && strlen($url) > 2048) {
+            // Only the path is compared: a long query string (an ad platform's or a mailing's tracking
+            // parameters) mustn't lose the visit, or this page's goals for tests counted on any page
+            $pathParam = (string) (Craft::$app->getConfig()->getGeneral()->pathParam ?: 'p');
+            $url = PageVisitService::withoutQueryString($url, $pathParam);
+        }
         if (!is_string($url) || $url === '' || strlen($url) > 2048) {
             return $this->asJson(['success' => false]);
         }

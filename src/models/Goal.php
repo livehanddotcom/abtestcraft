@@ -341,7 +341,8 @@ class Goal extends Model
                 }
             }
 
-            return $path;
+            // Browsers send /%C3%BCber-uns where the goal may say /über-uns (as typed, or copied from Craft)
+            return mb_strtolower(rawurldecode($path));
         };
 
         $path = $normalize($url);

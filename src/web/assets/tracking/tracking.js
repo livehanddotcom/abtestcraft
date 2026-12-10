@@ -354,7 +354,9 @@
                 path = m[1] + '/' + page.replace(/^\/+/, '');
             }
         }
-        return path;
+        // /%C3%BCber-uns and /über-uns are the same page
+        try { path = decodeURIComponent(path); } catch (e) { /* keep it encoded */ }
+        return path.toLowerCase();
     }
 
     /**
