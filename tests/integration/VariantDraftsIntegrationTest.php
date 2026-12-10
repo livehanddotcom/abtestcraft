@@ -837,7 +837,8 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertStringContainsString('uses this draft', (string) $drafts->publishProblem($first));
         $this->assertStringContainsString('uses this draft', (string) $drafts->publish($first));
         $this->assertStringContainsString('uses this draft', (string) $drafts->delete($first));
-        $first->winnerVariant = Test::VARIANT_VARIANT;
+        // The variant won (stored: showing it acts on the test as it's saved)
+        TestRecord::updateAll(['winnerVariant' => Test::VARIANT_VARIANT], ['id' => $first->id]);
         $this->assertIsString($tests->setServeWinner($first, true));
         $this->assertNotNull($second->getVariantEntry(), 'Still the new test\'s');
 

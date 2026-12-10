@@ -132,7 +132,8 @@ class PageCacheIntegrationTest extends Unit
         $this->assertTrue($tests->completeTest($test, Test::VARIANT_CONTROL));
         $this->assertTrue($this->sitemapIncludes($variant), 'Listed again once the test ends');
 
-        $test->winnerVariant = Test::VARIANT_VARIANT;
+        // The variant won (stored: showing it acts on the test as it's saved)
+        TestRecord::updateAll(['winnerVariant' => Test::VARIANT_VARIANT], ['id' => $test->id]);
         $this->assertTrue($tests->setServeWinner($test, true));
         $this->assertFalse($this->sitemapIncludes($variant), 'Left out while its winner is shown');
 
