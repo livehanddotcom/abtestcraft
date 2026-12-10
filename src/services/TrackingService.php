@@ -85,7 +85,8 @@ class TrackingService extends Component
         $visitorRecord = ABTestCraft::getInstance()->assignment->getVisitorRecord($test);
 
         if (!$visitorRecord) {
-            Craft::warning(
+            // Info: any request with a made-up visitor ID gets here (see TrackController)
+            Craft::info(
                 "ABTestCraft: Cannot record conversion - visitor not found for test '{$test->handle}'",
                 __METHOD__
             );
@@ -477,6 +478,9 @@ class TrackingService extends Component
 
     /**
      * Record conversion by test handle (used by tracking endpoint)
+     *
+     * @param int|null $goalId The goal ID the page sent: no longer used (the goal's current ID is
+     *                         recorded), kept so existing callers still work
      */
     public function recordConversionByHandle(string $testHandle, string $conversionType, ?int $goalId = null): bool
     {
@@ -486,18 +490,26 @@ class TrackingService extends Component
             return false;
         }
 
+        // Only a goal the test has, turned on, and counted in the browser: the
+        // endpoint is open to anyone, so a made-up report of another type
+        // mustn't count (towards "any goal", say, on a test whose goals are
+        // all counted on the server).
+        $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, $conversionType);
+        if (!$goal || !$goal->isEnabled || $goal->isServerSide()) {
+            return false;
+        }
+
         // Smart-mode form goals are counted on the server when the form plugin
         // accepts the submission (FormSubmissionService). Refuse browser reports
         // of them, including from pages cached with an older tracking script,
         // so a submission is never counted twice.
-        if ($conversionType === Goal::TYPE_FORM) {
-            $formGoal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, Goal::TYPE_FORM);
-            if ($formGoal && $formGoal->isSmartMode()) {
-                return false;
-            }
+        if ($conversionType === Goal::TYPE_FORM && $goal->isSmartMode()) {
+            return false;
         }
 
-        return $this->recordConversion($test, $conversionType, $goalId);
+        // The goal's current ID, not the posted one: saving a test recreates its
+        // goals, so a page cached before then sends an older ID
+        return $this->recordConversion($test, $conversionType, (int) $goal->id);
     }
 
     /**
