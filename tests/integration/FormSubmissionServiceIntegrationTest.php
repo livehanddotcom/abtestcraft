@@ -204,10 +204,46 @@ class FormSubmissionServiceIntegrationTest extends Unit
 
         $this->assertFalse($tracking->recordConversionByHandle($this->handle($smart), Goal::TYPE_FORM));
         $this->assertSame(0, $this->conversions($smart));
+        // Other goal types still count from the browser, once the test has them
+        $this->assertFalse($tracking->recordConversionByHandle($this->handle($smart), Goal::TYPE_PHONE));
+        $phone = new GoalRecord();
+        $phone->testId = $smart;
+        $phone->goalType = Goal::TYPE_PHONE;
+        $phone->isEnabled = true;
+        $phone->sortOrder = 1;
+        $phone->save(false);
         $this->assertTrue($tracking->recordConversionByHandle($this->handle($smart), Goal::TYPE_PHONE));
 
         $this->assertTrue($tracking->recordConversionByHandle($this->handle($advanced), Goal::TYPE_FORM));
         $this->assertSame(1, $this->conversions($advanced, Goal::TYPE_FORM));
+    }
+
+    /**
+     * The endpoint is open to anyone: a report of a goal type the test doesn't have, or has turned off,
+     * doesn't count (not even towards "any goal"), and a page cached before the goals were saved again
+     * (which gives them new IDs) still counts, under the goal's current ID
+     */
+    public function testEndpointOnlyCountsGoalsTheTestHas(): void
+    {
+        $test = $this->createRunningTest(null);
+        $this->assignVisitor($test);
+        $tracking = ABTestCraft::getInstance()->tracking;
+        $handle = $this->handle($test);
+
+        foreach ([Goal::TYPE_CUSTOM, Goal::TYPE_PHONE, Goal::TYPE_DOWNLOAD, Goal::TYPE_PAGE] as $type) {
+            $this->assertFalse($tracking->recordConversionByHandle($handle, $type), "Counted a {$type} report");
+        }
+        $this->assertSame(0, $this->conversions($test));
+
+        $this->assertTrue($tracking->recordConversionByHandle($handle, Goal::TYPE_FORM, 999999));
+        $this->assertSame(1, $this->conversions($test, Goal::TYPE_FORM));
+        $goalId = (int) GoalRecord::findOne(['testId' => $test, 'goalType' => Goal::TYPE_FORM])->id;
+        $this->assertSame($goalId, (int) VisitorRecord::findOne(['testId' => $test])->goalId);
+
+        $disabled = $this->createRunningTest(null, goalEnabled: false);
+        $this->assignVisitor($disabled);
+        $this->assertFalse($tracking->recordConversionByHandle($this->handle($disabled), Goal::TYPE_FORM));
+        $this->assertSame(0, $this->conversions($disabled));
     }
 
     // ========================================

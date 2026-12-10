@@ -3,8 +3,9 @@
  # kind: variantDraft (this draft is a test's variant), variantEntry (this entry is a test's variant),
  # original (this page is in a running or paused test), otherDraft (another draft of such a page)
  #}
-{% set canView = currentUser and (currentUser.can('abtestcraft:viewResults') or currentUser.can('abtestcraft:manageTests')) %}
-{% set canManage = currentUser and currentUser.can('abtestcraft:manageTests') %}
+{# From ABTestCraft::canViewResults() and canManageTests(): the plugin's permissions count only for someone who can open ABTestCraft #}
+{% set canView = canView ?? false %}
+{% set canManage = canManage ?? false %}
 {% set resultsUrl = url('abtestcraft/tests/' ~ test.id ~ '/results') %}
 {% set statusLabel = test.isServingWinner() ? 'ended, shown to everyone' : {
     draft: 'not started', running: 'running', paused: 'paused', completed: 'ended',

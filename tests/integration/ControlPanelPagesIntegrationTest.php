@@ -120,6 +120,23 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('Copy diagnostics', $html);
     }
 
+    /**
+     * A canvas chart has nothing for a screen reader: each chart is hidden from it and told in words instead
+     */
+    public function testResultsChartsAreToldInWords(): void
+    {
+        $test = $this->createTest(['startedAt' => '-2 days']);
+        $this->addStats($test, 120, 12, 118, 13);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('<canvas id="conversionRateChart" aria-hidden="true">', $html);
+        $this->assertStringContainsString('<canvas id="trafficChart" aria-hidden="true">', $html);
+        $text = preg_replace('/\s+/', ' ', strip_tags($html));
+        $this->assertMatchesRegularExpression('/the cumulative conversion rate went from [\d.]+% to [\d.]+% for the original, and from [\d.]+% to [\d.]+% for the variant\./', $text);
+        $this->assertStringContainsString('new visitors: 120 to the original, 118 to the variant.', $text);
+        $this->assertStringContainsString("Every day's figures are in Daily figures, further down.", html_entity_decode($text, ENT_QUOTES));
+    }
+
     public function testResultsWhenTheVariantIsWinning(): void
     {
         $test = $this->createTest(['startedAt' => '-20 days']);
@@ -403,6 +420,30 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertSame($hasCommerce, str_contains($html, '<option value="purchase"'), 'Purchases can be the primary goal');
         $this->assertSame($hasCommerce, str_contains($html, 'id="abtc-est-revenue-note"'), 'The revenue estimate');
         $this->assertStringNotContainsString('class="abtc-commerce-missing"', $html);
+
+        // The guardrail's email goes to everyone on the Emails page (1.9.0), not only the old setting's addresses
+        $this->assertMatchesRegularExpression('#When it triggers, an email goes to everyone who gets ABTestCraft emails \(see the <a href="[^"]*abtestcraft/emails"#', $html);
+        $this->assertStringNotContainsString('Notification Emails in the settings', $html);
+    }
+
+    /**
+     * Without an enabled goal, the Start link says it can't be used, to screen readers and the keyboard too
+     */
+    public function testTheStartLinkWithoutGoals(): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null]);
+        Db::update('{{%abtestcraft_goals}}', ['isEnabled' => false], ['testId' => $test->id]);
+
+        $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertMatchesRegularExpression('/<a [^>]*role="button"[^>]*class="[^"]*start-test-btn[^>]*aria-disabled="true"[^>]*aria-describedby="abtc-start-needs-goal"/', $html);
+        $this->assertStringContainsString('id="abtc-start-needs-goal"', $html, 'The reason it points to is on the page');
+        // Space presses it, as it would a button, and a disabled one does nothing
+        $this->assertMatchesRegularExpression("/\\.start-test-btn[^;]*\\.on\\('keydown'[\\s\\S]{0,200}e\\.key === ' '/", $html);
+        $this->assertMatchesRegularExpression("/\\\$startBtn\\.on\\('click'[\\s\\S]{0,150}aria-disabled'\\) === 'true'\\) \\{\\s*return;/", $html);
+
+        Db::update('{{%abtestcraft_goals}}', ['isEnabled' => true], ['testId' => $test->id]);
+        $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertDoesNotMatchRegularExpression('/<a [^>]*start-test-btn[^>]*aria-disabled/', $html);
     }
 
     /**
@@ -429,6 +470,28 @@ class ControlPanelPagesIntegrationTest extends Unit
         }
     }
 
+    public function testTheLicenseStatusShowsOnceCraftKnowsIt(): void
+    {
+        $cache = Craft::$app->getCache();
+        try {
+            $cache->set('licenseInfo', ['plugin-abtestcraft' => [
+                'id' => 1, 'edition' => 'standard', 'status' => 'trial', 'timestamp' => time(),
+            ]]);
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+            $this->assertStringContainsString('License Status', $html);
+            $this->assertStringContainsString('in trial mode', $html);
+
+            // Before Craft has asked craftcms.com (or when it couldn't), as on a new Craft Cloud environment
+            $cache->delete('licenseInfo');
+            $this->assertSame('unknown', ABTestCraft::getInstance()->license->getStatus()->value);
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+            $this->assertStringNotContainsString('License Status', $html, '"Unknown" tells nobody anything');
+            $this->assertStringContainsString('name="settings[cookieDuration]"', $html, 'The settings are all there');
+        } finally {
+            $cache->delete('licenseInfo');
+        }
+    }
+
     public function testEditFormForEachStatus(): void
     {
         foreach ([Test::STATUS_DRAFT, Test::STATUS_RUNNING, Test::STATUS_PAUSED, Test::STATUS_COMPLETED] as $status) {
@@ -444,6 +507,26 @@ class ControlPanelPagesIntegrationTest extends Unit
     // ========================================
     // Revenue (1.9.0): Purchases goals
     // ========================================
+
+    /**
+     * A range whose two ends are the same ("-100% to -100%": a variant with visitors but no buyers) isn't
+     * shown, in the summary or in the revenue table
+     */
+    public function testNoRangeWhoseEndsAreTheSame(): void
+    {
+        $test = $this->createTest([
+            'startedAt' => '-14 days',
+            'goals' => [Goal::TYPE_PURCHASE],
+            'primaryGoalType' => Goal::TYPE_PURCHASE,
+        ]);
+        $this->addStats($test, 3000, 60, 3000, 0, Goal::TYPE_PURCHASE);
+        $this->addOrders($test, Test::VARIANT_CONTROL, 60);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('id="abtc-revenue-title"', $html, 'The revenue table');
+        $this->assertStringContainsString('-100%', $html, 'The variant earned nothing');
+        $this->assertDoesNotMatchRegularExpression('/(?:likely (?:between )?)?([+-]?\d+)% (?:to|and) \1%/', $html);
+    }
 
     public function testResultsJudgedOnRevenue(): void
     {
@@ -701,6 +784,122 @@ class ControlPanelPagesIntegrationTest extends Unit
         $hasCommerce = ABTestCraft::getInstance()->commerce->isCommerceInstalled();
         $this->assertSame($hasCommerce, str_contains($html, 'name="settings[revenueCounts]"'));
         $this->assertSame($hasCommerce, str_contains($html, 'name="settings[excludedOrderStatuses][]"'));
+    }
+
+    public function testSettingsSetInTheConfigFileCantBeChangedHere(): void
+    {
+        $config = Craft::$app->getConfig();
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $before = $settings->toArray();
+        $dirBefore = $config->configDir;
+        // A new folder, so opcache can't serve an earlier file
+        $dir = Craft::$app->getPath()->getTempPath() . '/abtc-config-' . StringHelper::randomString(8);
+        mkdir($dir);
+        $file = [
+            'cookieDuration' => 60,
+            'enableDataLayer' => true,
+            'minimumDetectableEffect' => 0.2,
+            'significanceThreshold' => 95, // meant 95%: invalid (0.5 to 0.99)
+            'minimumTestDays' => null, // App::env() of a variable that isn't set
+            'consentOneTrustGroup' => 'C0002 C0004', // fails a newer check, but works: kept
+        ];
+        file_put_contents("{$dir}/abtestcraft.php", '<?php return ' . var_export($file, true) . ';');
+        try {
+            // As Craft loads it: the file over the saved settings, then the plugin's check
+            $config->configDir = $dir;
+            $settings->setAttributes($file, false);
+            $settings->conversionRateLimit = 500; // saved in project.yaml by hand: out of range
+            $settings->useDefaultsForInvalidValues();
+            $this->assertSame(60, $settings->cookieDuration);
+            $this->assertSame(0.95, $settings->significanceThreshold, 'An invalid value: the default');
+            $this->assertSame(7, $settings->minimumTestDays, 'Not set: the default, not 0');
+            $this->assertSame(10, $settings->conversionRateLimit, 'An invalid saved value: the default');
+            $this->assertSame('C0002 C0004', $settings->consentOneTrustGroup, 'Kept: only values that can\'t work fall back');
+            $this->assertSame(['significanceThreshold', 'minimumTestDays', 'conversionRateLimit'], array_keys($settings->getInvalidSettings()));
+
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+            $tag = function(string $name) use ($html): string {
+                $this->assertSame(1, preg_match('/<(?:input|select)\b[^>]*name="settings\[' . $name . '\]"[^>]*>/', $html, $m), $name);
+
+                return $m[0];
+            };
+            // Set in the file: disabled (so saving the page doesn't copy the file's values into project config), and why
+            foreach (['cookieDuration', 'enableDataLayer', 'minimumDetectableEffect', 'significanceThreshold', 'minimumTestDays'] as $name) {
+                $this->assertStringContainsString('disabled', $tag($name), "{$name} can't be changed here");
+            }
+            foreach (['trackPhoneClicks', 'conversionRateLimit', 'conversionCountingMode'] as $name) {
+                // (conversionRateLimit's saved value was replaced: it can be saved again here)
+                $this->assertStringNotContainsString('disabled', $tag($name), "{$name} isn't in the file");
+            }
+            $this->assertSame(4, substr_count($html, 'on this environment, so it can’t be changed here.'));
+            $this->assertStringContainsString('The saved value isn’t valid (Conversion Rate Limit must be no greater than 100), so the default is used until you save the settings.', $html);
+            $this->assertStringContainsString('to a value that isn’t valid (Significance Threshold must be no greater than 0.99), so the default is used.', $html);
+            $this->assertStringContainsString('<code>config/abtestcraft.php</code>', $html);
+
+            $this->assertStringContainsString('without a value (is its environment variable set?), so the default is used.', $html);
+
+            $text = ABTestCraft::getInstance()->diagnostics->build();
+            $this->assertStringContainsString('- cookieDuration: 60 (from config/abtestcraft.php)', $text);
+            $this->assertStringContainsString('- significanceThreshold: 0.95 (config/abtestcraft.php gives an invalid value: Significance Threshold must be no greater than 0.99; the default is used)', $text);
+            $this->assertStringContainsString('- minimumTestDays: 7 (config/abtestcraft.php gives no value, so the default is used: is its environment variable set?)', $text);
+            $this->assertStringContainsString("- conversionRateLimit: 10 (the saved value isn't valid: Conversion Rate Limit must be no greater than 100; the default is used)", $text);
+            $this->assertStringContainsString("- trackPhoneClicks: " . ($settings->trackPhoneClicks ? 'yes' : 'no') . "\n", $text);
+        } finally {
+            $config->configDir = $dirBefore;
+            $settings->setAttributes($before, false);
+            $settings->useDefaultsForInvalidValues();
+            unlink("{$dir}/abtestcraft.php");
+            rmdir($dir);
+        }
+    }
+
+    public function testSavingTheSettingsPageKeepsSavedValuesOfSettingsSetInTheConfigFile(): void
+    {
+        $config = Craft::$app->getConfig();
+        $projectConfig = Craft::$app->getProjectConfig();
+        $plugin = ABTestCraft::getInstance();
+        $settings = $plugin->getSettings();
+        $before = $settings->toArray();
+        $savedBefore = $projectConfig->get('plugins.abtestcraft.settings');
+        $dirBefore = $config->configDir;
+        $dir = Craft::$app->getPath()->getTempPath() . '/abtc-config-' . StringHelper::randomString(8);
+        mkdir($dir);
+        file_put_contents("{$dir}/abtestcraft.php", '<?php return ' . var_export(['cookieDuration' => 60], true) . ';');
+        try {
+            // Saved for every environment: 45 days. This environment's file says 60.
+            $projectConfig->set('plugins.abtestcraft.settings', array_merge(is_array($savedBefore) ? $savedBefore : [], ['cookieDuration' => 45, 'trackPhoneClicks' => true]));
+            $config->configDir = $dir;
+            $settings->setAttributes(['cookieDuration' => 60], false);
+
+            // The page doesn't send a setting set in the file (its field is disabled)
+            $posted = $settings->toArray();
+            unset($posted['cookieDuration'], $posted['productionSite'], $posted['sendWeeklySummary']);
+            $posted['trackPhoneClicks'] = false;
+            $this->assertTrue(Craft::$app->getPlugins()->savePluginSettings($plugin, $posted));
+
+            $saved = $projectConfig->get('plugins.abtestcraft.settings');
+            $this->assertSame(45, (int) ($saved['cookieDuration'] ?? 0), 'Other environments keep their 45 days');
+            $this->assertFalse((bool) $saved['trackPhoneClicks'], 'What was changed is saved');
+            $this->assertSame(60, $settings->cookieDuration, 'Here, the file still wins');
+
+            // Never saved: the file's value isn't saved for every environment either (older Craft 5 saves
+            // every setting, not just the ones the page sent)
+            $savedNow = $projectConfig->get('plugins.abtestcraft.settings');
+            unset($savedNow['cookieDuration']);
+            $projectConfig->set('plugins.abtestcraft.settings', $savedNow);
+            $this->assertTrue(Craft::$app->getPlugins()->savePluginSettings($plugin, $posted));
+            $this->assertArrayNotHasKey('cookieDuration', $projectConfig->get('plugins.abtestcraft.settings'));
+            // (what older Craft 5 sends to the project config: every setting, the file's value included)
+            $this->assertTrue(Craft::$app->getPlugins()->savePluginSettings($plugin, $settings->toArray()));
+            $this->assertArrayNotHasKey('cookieDuration', $projectConfig->get('plugins.abtestcraft.settings'), "The file's 60 days stay out of the project config");
+        } finally {
+            $config->configDir = $dirBefore;
+            $projectConfig->set('plugins.abtestcraft.settings', $savedBefore);
+            $settings->setAttributes($before, false);
+            $settings->useDefaultsForInvalidValues();
+            unlink("{$dir}/abtestcraft.php");
+            rmdir($dir);
+        }
     }
 
     public function testPausedTestsCanBeResumedFromTheResults(): void
@@ -1010,6 +1209,14 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('abtestcraft/tests/' . $winner->id . '/results', $html, 'Links to the results');
         $this->assertNotNull($guardrail->id);
         $this->assertNotNull($draft->id);
+
+        // A test started today: the widget counts its days as the results page does
+        $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => '-1 hour']);
+        $widget = (string) (new TestsWidget())->getBodyHtml();
+        $this->assertMatchesRegularExpression('/000 Widget today[\s\S]*?Day (\d+)/', $widget);
+        preg_match('/000 Widget today[\s\S]*?Day (\d+)/', $widget, $widgetDay);
+        preg_match('/<span>Day (\d+)/', $this->results($today), $resultsDay);
+        $this->assertSame($resultsDay[1] ?? null, $widgetDay[1], 'Same day number as the results page');
     }
 
     public function testTestsListUpdateNote(): void

@@ -333,7 +333,8 @@ class AssignmentService extends Component
         if ($name === self::VISITOR_ID_COOKIE) {
             // UUID format: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (36 chars)
             if (!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i', $value)) {
-                Craft::warning("Invalid visitor ID cookie format detected", __METHOD__);
+                // Info, as anyone can send any cookie (see TrackController)
+                Craft::info('Invalid visitor ID cookie format detected', __METHOD__);
                 return null;
             }
             return $value;
@@ -346,7 +347,8 @@ class AssignmentService extends Component
         // Validate variant cookies (must be 'control' or 'variant')
         if (str_starts_with($name, self::VISITOR_COOKIE_PREFIX)) {
             if (!in_array($value, [Test::VARIANT_CONTROL, ...Variant::KEYS], true)) {
-                Craft::warning("Invalid variant cookie value detected: {$value}", __METHOD__);
+                // Info, and without the value: it's whatever the request sent
+                Craft::info('Invalid variant cookie value detected', __METHOD__);
                 return null;
             }
             return $value;
