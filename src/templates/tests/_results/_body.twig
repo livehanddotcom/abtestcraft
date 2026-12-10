@@ -254,8 +254,10 @@
                 </strong>
                 {% if test.isCompleted %}
                     {% set duration = test.getDurationDays() %}
+                    {# The days the test ran by the site's clock, like the day count and the chart #}
+                    {% set siteTimeZone = craft.abtestcraft.siteTimeZone %}
                     {% if duration %}
-                        <span>Ran {{ duration }} day{{ duration != 1 ? 's' }}{% if test.startedAt and test.endedAt %}, {{ test.startedAt|date('M j') }} to {{ test.endedAt|date('M j, Y') }}{% endif %}{% if test.pausedLabel %} (not counting {{ test.pausedLabel }} paused){% endif %}</span>
+                        <span>Ran {{ duration }} day{{ duration != 1 ? 's' }}{% if test.startedAt and test.endedAt %}, {{ test.startedAt|date('M j', siteTimeZone) }} to {{ test.endedAt|date('M j, Y', siteTimeZone) }}{% endif %}{% if test.pausedLabel %} (not counting {{ test.pausedLabel }} paused){% endif %}</span>
                     {% endif %}
                 {% elseif test.startedAt %}
                     <span>Day {{ stats.daysRunning }}{% if not stats.durationReached %} of at least {{ stats.minimumDays }}{% endif %}{% if test.pausedLabel %} ({{ test.pausedLabel }} paused, not counted){% endif %}</span>
@@ -527,7 +529,7 @@
                     {% if isRevenue and statsVariantWins %}
                         {% set range = rev.comparisons[stats.winner].liftRange ?? null %}
                         <p>
-                            {{ macros.money(rev.versions[stats.winner].revenuePerVisitor, currency) }} per visitor against the original's {{ macros.money(rev.versions.control.revenuePerVisitor, currency) }}{% if range and range.upper > range.lower %}: likely between {{ range.lower > 0 ? '+' }}{{ range.lower|round }}% and {{ range.upper > 0 ? '+' }}{{ range.upper|round }}%{% endif %}.
+                            {{ macros.money(rev.versions[stats.winner].revenuePerVisitor, currency) }} per visitor against the original's {{ macros.money(rev.versions.control.revenuePerVisitor, currency) }}{% if range and range.upper|round > range.lower|round %}: likely between {{ range.lower > 0 ? '+' }}{{ range.lower|round }}% and {{ range.upper > 0 ? '+' }}{{ range.upper|round }}%{% endif %}.
                         </p>
                     {% endif %}
                     {% if stats.runnerUp ?? null %}
@@ -548,6 +550,8 @@
                             {{ headlineName }} is ahead on {{ goalName }} so far: {{ headlineValue }} against the original's {{ controlValue }}.
                         {% elseif lift < 0 %}
                             {{ isMulti ? 'Every variant is behind the original on ' ~ goalName ~ ' so far; the closest, ' ~ headlineName ~ ', by ' ~ lift|abs ~ '%.' : 'The variant is ' ~ lift|abs ~ '% behind the original on ' ~ goalName ~ ' so far.' }}
+                        {% elseif stats.totalVisitors > 0 and (stats.visitors[liftKey] ?? 0) == 0 %}
+                            {{ isMulti ? headlineName ~ ' has' : 'The variant has' }} no visitors yet, so there's nothing to compare.
                         {% else %}
                             {{ isMulti ? 'All versions are' : 'Both versions are' }} {{ isRevenue ? 'earning about the same per visitor' : 'converting about the same' }} so far.
                         {% endif %}
@@ -650,7 +654,7 @@
                             {% if version != 'control' and rowLift != 0 %}
                                 <span class="{{ rowDecided ? (rowLift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}">{{ rowLift > 0 ? '+' }}{{ rowLift }}%</span> vs. original
                                 {% set liftRange = isRevenue ? (rev.comparisons[version].liftRange ?? null) : null %}
-                                {% if liftRange and liftRange.upper > liftRange.lower %}<br><span class="light">likely {{ liftRange.lower > 0 ? '+' }}{{ liftRange.lower|round }}% to {{ liftRange.upper > 0 ? '+' }}{{ liftRange.upper|round }}%</span>{% endif %}
+                                {% if liftRange and liftRange.upper|round > liftRange.lower|round %}<br><span class="light">likely {{ liftRange.lower > 0 ? '+' }}{{ liftRange.lower|round }}% to {{ liftRange.upper > 0 ? '+' }}{{ liftRange.upper|round }}%</span>{% endif %}
                                 {% if isMulti and stats.verdictReady and not switchedOff %}
                                     <br><span class="light">{{ comparison.significant ? (comparison.better ? 'Better than the original' : 'Worse than the original') : 'No clear difference' }}</span>
                                 {% endif %}
@@ -1004,7 +1008,7 @@
                                             <span class="light">—</span>
                                         {% else %}
                                             <span class="{{ decided ? (comparison.lift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}">{{ comparison.lift > 0 ? '+' }}{{ comparison.lift|round }}%</span>
-                                            {% if comparison.liftRange %}<br><span class="light" style="white-space: nowrap;">{{ comparison.liftRange.lower > 0 ? '+' }}{{ comparison.liftRange.lower|round }}% to {{ comparison.liftRange.upper > 0 ? '+' }}{{ comparison.liftRange.upper|round }}%</span>{% endif %}
+                                            {% if comparison.liftRange and comparison.liftRange.upper|round > comparison.liftRange.lower|round %}<br><span class="light" style="white-space: nowrap;">{{ comparison.liftRange.lower > 0 ? '+' }}{{ comparison.liftRange.lower|round }}% to {{ comparison.liftRange.upper > 0 ? '+' }}{{ comparison.liftRange.upper|round }}%</span>{% endif %}
                                             {% if isRevenue and stats.verdictReady %}<br><span class="light">{{ decided ? (comparison.lift > 0 ? 'Better than the original' : 'Worse than the original') : 'No clear difference' }}</span>{% endif %}
                                         {% endif %}
                                     </td>
@@ -1059,9 +1063,7 @@
                     <tbody>
                         {% for goal in goals %}
                             {% set goalStats = stats.goalStats[goal.goalType] ?? null %}
-                            {% set controlRate = goalStats.control.rate ?? 0 %}
-                            {% set variantRate = goalStats.variant.rate ?? 0 %}
-                            {% set goalLift = controlRate > 0 ? ((variantRate - controlRate) / controlRate * 100)|round(1) : null %}
+                            {% set goalLift = goalStats.variant.lift ?? null %}
                             <tr>
                                 <td>
                                     {{ macros.goalLabel(goal.goalType) }}
@@ -1071,7 +1073,7 @@
                                 </td>
                                 {% for version in versions %}
                                     {% set versionRate = goalStats[version].rate ?? 0 %}
-                                    {% set versionLift = version != 'control' and controlRate > 0 ? ((versionRate - controlRate) / controlRate * 100)|round(1) : null %}
+                                    {% set versionLift = goalStats[version].lift ?? null %}
                                     <td>
                                         {{ versionRate }}% <span class="light">({{ (goalStats[version].convertedVisitors ?? 0)|number }})</span>
                                         {% if isMulti and versionLift is not null %}<br><span class="{{ versionLift > 0 ? 'abtc-lift-up' : (versionLift < 0 ? 'abtc-lift-down') }}" style="font-weight: 400;">{{ versionLift > 0 ? '+' }}{{ versionLift }}%</span>{% endif %}
@@ -1118,7 +1120,7 @@
                 <div class="light" style="font-size: 13px;">
                     {{ isRevenue ? 'Revenue per visitor' : 'Conversion rate on ' ~ goalName }} for each group of visitors, by the group they were in when they first saw the page.
                     Groups are for spotting where a change works best: decide on the whole test's result, or run a new test aimed at the group.
-                    {% if stats.breakdownSince %}Groups are counted from {{ stats.breakdownSince|date('M j, Y') }}, when this site upgraded, so they cover fewer visitors than the whole test.{% endif %}
+                    {% if stats.breakdownSince %}Groups are counted from {{ stats.breakdownSince|date('M j, Y', craft.abtestcraft.siteTimeZone) }}, when this site upgraded, so they cover fewer visitors than the whole test.{% endif %}
                 </div>
                 {% for key, dimension in tabs %}
                     <div class="abtc-breakdown-table" role="tabpanel" id="abtc-breakdown-{{ key }}" aria-labelledby="abtc-tab-{{ key }}"{% if not loop.first %} hidden{% endif %}>

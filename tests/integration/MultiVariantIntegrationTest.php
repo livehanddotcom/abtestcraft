@@ -574,6 +574,25 @@ class MultiVariantIntegrationTest extends Unit
         $this->assertStringContainsString('20,000 visitors', $line);
     }
 
+    /**
+     * R4: once every variant is switched off, the headline confidence is the switched-off variants' own (it
+     * showed 0.0% beside a variant converting 50% worse, while diagnostics said 100%)
+     */
+    public function testTheHeadlineConfidenceOnceEveryVariantIsSwitchedOff(): void
+    {
+        $test = $this->createDraftTest($this->makePage(), 2, null, Test::STATUS_PAUSED);
+        foreach ($test->getVariants() as $variant) {
+            $variant->disabledAt = new DateTime('-1 day');
+        }
+
+        $stats = $this->stats($test, ['control' => [6000, 360], 'variant' => [6000, 180], 'variant2' => [6000, 200]]);
+
+        $this->assertSame('variant2', $stats['headlineVariant'], 'The better of the two');
+        $this->assertSame(99.9, $stats['confidencePercent']);
+        $this->assertSame($stats['comparisons']['variant2']['confidence'], round(1 - $stats['pValue'], 4));
+        $this->assertNull($stats['winner'], 'Still never a winner');
+    }
+
     public function testTheLastVariantGoingPausesTheTestWithOneEmail(): void
     {
         $settings = ABTestCraft::getInstance()->getSettings();

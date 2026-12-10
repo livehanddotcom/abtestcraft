@@ -89,13 +89,39 @@ class StatisticsTest extends Unit
 
     public function testProportionInterval(): void
     {
+        // Wilson score interval: not centred on the rate
         $interval = Statistics::proportionInterval(0.05, 1000);
-        $this->assertEqualsWithDelta(0.0135, $interval['margin'], 0.0001);
-        $this->assertEqualsWithDelta(0.0365, $interval['lower'], 0.0001);
-        $this->assertEqualsWithDelta(0.0635, $interval['upper'], 0.0001);
+        $this->assertEqualsWithDelta(0.0381, $interval['lower'], 0.0001);
+        $this->assertEqualsWithDelta(0.0653, $interval['upper'], 0.0001);
+        $this->assertEqualsWithDelta(0.0136, $interval['margin'], 0.0001, 'Half the width');
 
         $this->assertSame(['lower' => 0.0, 'upper' => 0.0, 'margin' => 0.0], Statistics::proportionInterval(0.05, 0));
-        $this->assertSame(0.0, Statistics::proportionInterval(0.0, 10)['lower']);
+    }
+
+    /**
+     * R4-1: the plain normal approximation gave "0% to 0%" for 0 of 500 visitors and "100% to 100%" for
+     * 3 of 3, as if the rate were known exactly, and drew no range at all
+     */
+    public function testProportionIntervalAtZeroAndOneHundredPercent(): void
+    {
+        $none = Statistics::proportionInterval(0.0, 500);
+        $this->assertSame(0.0, $none['lower']);
+        $this->assertEqualsWithDelta(0.0076, $none['upper'], 0.0001);
+        $this->assertGreaterThan(0.0, $none['margin']);
+
+        $all = Statistics::proportionInterval(1.0, 3);
+        $this->assertEqualsWithDelta(0.4385, $all['lower'], 0.0001);
+        $this->assertSame(1.0, $all['upper']);
+    }
+
+    /**
+     * Small samples: 1 of 11 is "1.6% to 37.7%" (the normal approximation said 0% to 26.1%)
+     */
+    public function testProportionIntervalOnASmallSample(): void
+    {
+        $interval = Statistics::proportionInterval(1 / 11, 11);
+        $this->assertEqualsWithDelta(0.0162, $interval['lower'], 0.0001);
+        $this->assertEqualsWithDelta(0.3774, $interval['upper'], 0.0001);
     }
 
     /**

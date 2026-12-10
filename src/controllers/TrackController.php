@@ -9,6 +9,7 @@ use craft\web\Controller;
 use DateTime;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\RateLimitRecord;
+use livehand\abtestcraft\services\PageVisitService;
 use livehand\abtestcraft\ABTestCraft;
 use yii\web\Response;
 use yii\db\IntegrityException;
@@ -125,6 +126,12 @@ class TrackController extends Controller
 
         $request = Craft::$app->getRequest();
         $url = $request->getBodyParam('url');
+        if (is_string($url) && strlen($url) > 2048) {
+            // Only the path is compared: a long query string (an ad platform's or a mailing's tracking
+            // parameters) mustn't lose the visit, or this page's goals for tests counted on any page
+            $pathParam = (string) (Craft::$app->getConfig()->getGeneral()->pathParam ?: 'p');
+            $url = PageVisitService::withoutQueryString($url, $pathParam);
+        }
         if (!is_string($url) || $url === '' || strlen($url) > 2048) {
             return $this->asJson(['success' => false]);
         }
@@ -142,20 +149,27 @@ class TrackController extends Controller
             return $this->asJson(['success' => false, 'error' => 'Rate limited']);
         }
 
-        $counted = ABTestCraft::getInstance()->pageVisits->recordPageVisit($url);
+        $counted = ['page' => ABTestCraft::getInstance()->pageVisits->recordPageVisit($url)];
+        // Forms sent on the previous page, counted if this is their thank-you page
+        $remembered = $request->getBodyParam('formRedirect');
+        if (is_string($remembered) && $remembered !== '' && strlen($remembered) <= 4096) {
+            $counted['form'] = ABTestCraft::getInstance()->pageVisits->recordFormRedirects($url, $remembered);
+        }
 
         $events = [];
         if (ABTestCraft::getInstance()->getSettings()->enableDataLayer) {
-            foreach ($counted as $conversion) {
-                $test = ABTestCraft::getInstance()->tests->getTestByHandle((string) $conversion['testHandle']);
-                $events[] = array_filter([
-                    'event' => 'abtestcraft_conversion',
-                    'abtestcraft_name' => $conversion['testHandle'],
-                    'abtestcraft_variant' => $conversion['variant'],
-                    'abtestcraft_variant_label' => $test?->getVersionLabel((string) $conversion['variant']),
-                    'abtestcraft_test_name' => $test?->name,
-                    'conversion_type' => 'page',
-                ], fn($value) => $value !== null);
+            foreach ($counted as $type => $conversions) {
+                foreach ($conversions as $conversion) {
+                    $test = ABTestCraft::getInstance()->tests->getTestByHandle((string) $conversion['testHandle']);
+                    $events[] = array_filter([
+                        'event' => 'abtestcraft_conversion',
+                        'abtestcraft_name' => $conversion['testHandle'],
+                        'abtestcraft_variant' => $conversion['variant'],
+                        'abtestcraft_variant_label' => $test?->getVersionLabel((string) $conversion['variant']),
+                        'abtestcraft_test_name' => $test?->name,
+                        'conversion_type' => $type,
+                    ], fn($value) => $value !== null);
+                }
             }
         }
 

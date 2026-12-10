@@ -1004,7 +1004,7 @@
 
             {{ forms.textField({
                 label: "URL Path"|t('abtestcraft'),
-                instructions: "The page URL path to track as a conversion."|t('abtestcraft'),
+                instructions: "The page URL path to track as a conversion. For a page on another site, enter its full address (https://partner.example/landing): clicks through to it count."|t('abtestcraft'),
                 id: 'goals-page-url',
                 name: 'goals[page][config][pageUrl]',
                 value: pageGoal ? pageGoal.getPageUrl() : '',
@@ -1339,14 +1339,14 @@ ABTestCraft.trackConversion('your-event-name');</code>
             {% if test.startedAt %}
                 <div class="data">
                     <dt class="heading">Started</dt>
-                    <dd class="value">{{ test.startedAt|date('short') }}</dd>
+                    <dd class="value">{{ test.startedAt|date('short', craft.abtestcraft.siteTimeZone) }}</dd>
                 </div>
             {% endif %}
 
             {% if test.endedAt %}
                 <div class="data">
                     <dt class="heading">Ended</dt>
-                    <dd class="value">{{ test.endedAt|date('short') }}</dd>
+                    <dd class="value">{{ test.endedAt|date('short', craft.abtestcraft.siteTimeZone) }}</dd>
                 </div>
             {% endif %}
         {% endif %}

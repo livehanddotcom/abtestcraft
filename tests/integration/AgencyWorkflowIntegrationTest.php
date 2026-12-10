@@ -535,6 +535,30 @@ class AgencyWorkflowIntegrationTest extends Unit
             $this->assertSame('2030-01-07', $state->get('weeklySummarySentOn'));
 
             $this->assertStringContainsString("- Time zone: {$siteZone->getName()} (yours: {$own})", ABTestCraft::getInstance()->diagnostics->build());
+
+            // The dates beside the day count ("Ran 8 days, Dec 1 to Dec 9") are the site's days too
+            $this->assertSame($siteZone->getName(), (new \livehand\abtestcraft\variables\ABTestCraftVariable())->getSiteTimeZone());
+            $lateStart = new DateTime('2030-01-06 23:30', $siteZone);
+            $this->assertSame('Jan 6', trim(Craft::$app->getView()->renderString(
+                "{{ d|date('M j', craft.abtestcraft.siteTimeZone) }}",
+                ['d' => $lateStart],
+            )));
+            // As is the day the breakdown's groups are counted from
+            $since = $state->get(\livehand\abtestcraft\services\SegmentsService::SINCE_STATE_KEY);
+            try {
+                $state->set(\livehand\abtestcraft\services\SegmentsService::SINCE_STATE_KEY, '2030-01-07');
+                $test = $this->createTest(['name' => 'Breakdown since']);
+                $test->startedAt = $lateStart;
+                $breakdownSince = ABTestCraft::getInstance()->segments->getBreakdownSince($test);
+                $this->assertNotNull($breakdownSince);
+                $this->assertSame('2030-01-07 00:00', SiteTime::at($breakdownSince)->format('Y-m-d H:i'));
+            } finally {
+                if ($since !== null) {
+                    $state->set(\livehand\abtestcraft\services\SegmentsService::SINCE_STATE_KEY, $since);
+                } else {
+                    Db::delete('{{%abtestcraft_state}}', ['key' => \livehand\abtestcraft\services\SegmentsService::SINCE_STATE_KEY]);
+                }
+            }
         } finally {
             Craft::$app->setTimeZone($originalZone);
             $settings->sendWeeklySummary = $originalWeekly;

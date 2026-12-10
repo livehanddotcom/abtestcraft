@@ -226,7 +226,7 @@ class DiagnosticsService extends Component
                 . ($stats['progressPercent'] ?? 0) . '% reached, day ' . ($stats['daysRunning'] ?? 0)
                 . ' (minimum ' . ($stats['minimumDays'] ?? '?') . ')';
             $lines[] = '- Winner by the numbers: ' . ($stats['winner'] ?? 'none') . ', confidence '
-                . round(($stats['confidence'] ?? 0) * 100, 1) . '%'
+                . number_format((float) ($stats['confidencePercent'] ?? 0), 1) . '%'
                 . (($stats['verdictReady'] ?? false) ? '' : ' (provisional)');
             if (!empty($stats['srm']['detected'])) {
                 $lines[] = '- Visitors are NOT split as configured (sample ratio check failed)';
