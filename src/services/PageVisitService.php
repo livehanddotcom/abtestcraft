@@ -68,6 +68,54 @@ class PageVisitService extends Component
     }
 
     /**
+     * Count advanced-mode form goals set to "Thank You Page Redirect": the
+     * tracking script remembers a submission (one its page didn't cancel), and
+     * the beacon on the next page reports it here. It counts when that page is
+     * the goal's thank-you page, so a submission the server turns down (the
+     * form shown again with errors) doesn't.
+     *
+     * @param string $remembered JSON from the tracking script: [{t: test handle, g: goal ID}, …]
+     * @return array<int, array{testHandle: string, variant: string}> The tests that counted it
+     */
+    public function recordFormRedirects(string $url, string $remembered): array
+    {
+        $visitorId = ABTestCraft::getInstance()->assignment->getVisitorId();
+        $items = json_decode($remembered, true);
+        if ($visitorId === null || $url === '' || !is_array($items)) {
+            return [];
+        }
+
+        $counted = [];
+        foreach (array_slice($items, 0, 10) as $item) {
+            if (!is_array($item) || !is_string($item['t'] ?? null)) {
+                continue;
+            }
+            $test = ABTestCraft::getInstance()->tests->getTestByHandle($item['t']);
+            if (!$test || !$test->isRunning() || isset($counted[$test->id])) {
+                continue;
+            }
+            $variant = (new Query())->select('variant')->from('{{%abtestcraft_visitors}}')
+                ->where(['testId' => $test->id, 'visitorId' => $visitorId])->scalar();
+            if (!is_string($variant)) {
+                continue;
+            }
+
+            $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, Goal::TYPE_FORM);
+            $isRedirectGoal = $goal && $goal->isEnabled && !$goal->isSmartMode()
+                && $goal->getSuccessMethod() === Goal::SUCCESS_REDIRECT;
+            if (!$isRedirectGoal || !$goal->matchesThankYouPage($url, $this->getSitePath((int) $test->siteId))) {
+                continue;
+            }
+
+            if (ABTestCraft::getInstance()->tracking->recordConversion($test, Goal::TYPE_FORM, $goal->id)) {
+                $counted[$test->id] = ['testHandle' => (string) $test->handle, 'variant' => $variant];
+            }
+        }
+
+        return array_values($counted);
+    }
+
+    /**
      * A URL without its query string and fragment, keeping Craft's path
      * parameter for addresses with the script name (/index.php?p=thank-you),
      * where it is the page
@@ -192,8 +240,9 @@ function go(){
 if((!A.hasConsent||A.hasConsent())&&!/(?:^|;\\s*){$first}=/.test(document.cookie)){
 document.cookie='{$first}='+Math.floor(Date.now()/1000)+';path=/;max-age={$maxAge};SameSite=Lax'
 +(location.protocol==='https:'?';Secure':'');}
+var F='abtestcraft_form_redirect',f=null;try{f=sessionStorage.getItem(F);sessionStorage.removeItem(F);}catch(e){}
 if(!/(?:^|;\\s*){$marker}=1(?:;|$)/.test(document.cookie)||!window.fetch)return;
-var d=new FormData();d.append('url',location.href);
+var d=new FormData();d.append('url',location.href);if(f){d.append('formRedirect',f);}
 fetch({$endpointJson},{method:'POST',body:d,credentials:'same-origin',keepalive:true})
 .then(function(r){return r.json();})
 .then(function(j){if(!j){return;}

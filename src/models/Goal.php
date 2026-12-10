@@ -308,6 +308,26 @@ class Goal extends Model
     }
 
     /**
+     * Whether a URL is this form goal's thank-you page (advanced mode,
+     * "Thank You Page Redirect"), by the same rules as a Page Visits goal
+     */
+    public function matchesThankYouPage(string $url, ?string $sitePath = null): bool
+    {
+        $thankYou = trim((string) $this->getSuccessSelector());
+        if ($thankYou === '') {
+            return false;
+        }
+
+        // The same rules as a Page Visits goal for that page, exact match
+        $page = new self([
+            'goalType' => self::TYPE_PAGE,
+            'config' => ['pageUrl' => $thankYou, 'matchType' => self::MATCH_EXACT],
+        ]);
+
+        return $page->matchesPageUrl($url, $sitePath);
+    }
+
+    /**
      * Whether a URL matches this page-visit goal. Same rules as the tracking
      * script's urlMatchesPath(): case-insensitive, compares paths only
      * (scheme, host, query string and fragment are ignored). Craft's URLs

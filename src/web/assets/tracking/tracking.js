@@ -503,8 +503,18 @@
             // Track immediately (not recommended)
             sendConversion('form', formGoal.id);
         } else if (successMethod === 'redirect') {
-            // Track immediately - the redirect to thank you page confirms success
-            sendConversion('form', formGoal.id);
+            // Counted on the thank-you page, if the visitor gets there: the submission is remembered for the next
+            // page, whose page-visit beacon reports it, and the server counts it when that page is the thank-you
+            // page. A submit the page's own script cancels (failed validation) isn't remembered. Without a
+            // thank-you page, or without sessionStorage, it's counted now as before.
+            if (!successSelector) {
+                sendConversion('form', formGoal.id);
+                return;
+            }
+            setTimeout(function() {
+                if (event.defaultPrevented) return;
+                if (!rememberFormRedirect(formGoal.id)) sendConversion('form', formGoal.id);
+            }, 0);
         } else if (successMethod === 'element') {
             // Wait for success element to appear (AJAX forms)
             observeSuccessElement(form, successSelector, function() {
@@ -528,6 +538,23 @@
         if (!event.target || event.target.nodeType !== 1) return;
 
         trackSmartPageReloadSubmit(event.target, formGoal);
+    }
+
+    /**
+     * Remember a form submission for the next page (see handleFormSubmit).
+     * Read and cleared by the page-visit beacon (PageVisitService).
+     */
+    function rememberFormRedirect(goalId) {
+        try {
+            var key = 'abtestcraft_form_redirect';
+            var list = JSON.parse(window.sessionStorage.getItem(key) || '[]');
+            if (!Array.isArray(list)) list = [];
+            list.push({ t: testHandle, g: goalId });
+            window.sessionStorage.setItem(key, JSON.stringify(list.slice(-10)));
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
 
     /**

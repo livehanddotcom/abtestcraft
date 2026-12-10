@@ -149,20 +149,27 @@ class TrackController extends Controller
             return $this->asJson(['success' => false, 'error' => 'Rate limited']);
         }
 
-        $counted = ABTestCraft::getInstance()->pageVisits->recordPageVisit($url);
+        $counted = ['page' => ABTestCraft::getInstance()->pageVisits->recordPageVisit($url)];
+        // Forms sent on the previous page, counted if this is their thank-you page
+        $remembered = $request->getBodyParam('formRedirect');
+        if (is_string($remembered) && $remembered !== '' && strlen($remembered) <= 4096) {
+            $counted['form'] = ABTestCraft::getInstance()->pageVisits->recordFormRedirects($url, $remembered);
+        }
 
         $events = [];
         if (ABTestCraft::getInstance()->getSettings()->enableDataLayer) {
-            foreach ($counted as $conversion) {
-                $test = ABTestCraft::getInstance()->tests->getTestByHandle((string) $conversion['testHandle']);
-                $events[] = array_filter([
-                    'event' => 'abtestcraft_conversion',
-                    'abtestcraft_name' => $conversion['testHandle'],
-                    'abtestcraft_variant' => $conversion['variant'],
-                    'abtestcraft_variant_label' => $test?->getVersionLabel((string) $conversion['variant']),
-                    'abtestcraft_test_name' => $test?->name,
-                    'conversion_type' => 'page',
-                ], fn($value) => $value !== null);
+            foreach ($counted as $type => $conversions) {
+                foreach ($conversions as $conversion) {
+                    $test = ABTestCraft::getInstance()->tests->getTestByHandle((string) $conversion['testHandle']);
+                    $events[] = array_filter([
+                        'event' => 'abtestcraft_conversion',
+                        'abtestcraft_name' => $conversion['testHandle'],
+                        'abtestcraft_variant' => $conversion['variant'],
+                        'abtestcraft_variant_label' => $test?->getVersionLabel((string) $conversion['variant']),
+                        'abtestcraft_test_name' => $test?->name,
+                        'conversion_type' => $type,
+                    ], fn($value) => $value !== null);
+                }
             }
         }
 
