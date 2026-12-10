@@ -256,7 +256,7 @@ Results show both either way. For revenue per visitor:
 
 ### After checkout
 
-- **Refunds** made in Commerce come off the order's revenue while its test runs (never more than the order's value). The visitor still counts as a buyer. Refunds recorded outside Commerce (by editing a transaction directly) aren't seen.
+- **Refunds** made in Commerce come off the order's revenue while its test runs (never more than the order's value). The visitor still counts as a buyer. Refunds recorded outside Commerce aren't seen: one made only in the payment provider's dashboard never reaches Commerce (Stripe for Craft Commerce 5.2 records only refunds made in Craft), so the order stays fully paid there and in the results. Refund from the order in Craft's control panel, which also refunds the payment at the provider.
 - **Don't count orders with these statuses** (in the settings): an order that moves into one of these, say Cancelled, stops counting, both as revenue and as a purchase, and counts again if it moves out.
 - **Orders edited in the control panel** after they're completed count at their new value.
 - Once a test ends, its results are final: later refunds and order changes don't alter them. Changing **Revenue counts** in the settings does recalculate them.
