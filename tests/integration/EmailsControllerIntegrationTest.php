@@ -120,6 +120,15 @@ class EmailsControllerIntegrationTest extends Unit
         $this->assertContains('kept@example.com', $emails);
         $this->assertNotContains('sneaky@example.com', $emails);
 
+        // Every permission, but no access to the control panel or to ABTestCraft (R6): Craft doesn't check those
+        // on action requests, so the plugin does
+        foreach ([[], ['accesscp']] as $access) {
+            Craft::$app->getUser()->setIdentity($this->createUser([...$access, 'abtestcraft:viewresults', 'abtestcraft:manageemails', 'abtestcraft:managetests'], false));
+            $this->assertRefused('add', 'POST', ['email' => 'sneaky@example.com'], 'no access: add');
+            $this->assertRefused('email-me', 'POST', ['on' => '1'], 'no access: email me');
+            $this->assertRefused('index', 'GET', [], 'no access: the Emails page');
+        }
+
         // "Email me" without results access
         Craft::$app->getUser()->setIdentity($this->createUser(['accessplugin-abtestcraft', 'abtestcraft:manageemails']));
         $this->assertRefused('email-me', 'POST', ['on' => '1'], 'manage emails only');
@@ -139,9 +148,10 @@ class EmailsControllerIntegrationTest extends Unit
         $this->assertSame('client@example.com gets ABTestCraft emails now.', $result['message']);
         $this->assertContains('client@example.com', $this->listedEmails());
 
-        foreach (['not an address', '', 'client@example.com'] as $bad) {
+        // (a list comes only from a hand-made request: refused like an empty box, not an error page)
+        foreach (['not an address', '', 'client@example.com', ['a@example.com']] as $bad) {
             $result = $this->post('add', ['email' => $bad]);
-            $this->assertFalse($result['success'], "Added \"{$bad}\"");
+            $this->assertFalse($result['success'], 'Added ' . json_encode($bad));
             $this->assertSame('Couldn’t add the address.', $result['message']);
             $this->assertNotEmpty($result['data']['errors']['email'][0] ?? null, 'Says why');
         }
@@ -336,8 +346,10 @@ class EmailsControllerIntegrationTest extends Unit
 
     /**
      * @param string[] $permissions
+     * @param bool $canOpenPlugin With Craft's "Access the control panel" and "Access ABTestCraft", without which the
+     * plugin's own permissions don't count (ABTestCraft::canAccessPlugin())
      */
-    private function createUser(array $permissions): User
+    private function createUser(array $permissions, bool $canOpenPlugin = true): User
     {
         $user = new User([
             'username' => 'emails-' . strtolower(StringHelper::randomString(8)),
@@ -346,7 +358,10 @@ class EmailsControllerIntegrationTest extends Unit
         ]);
         $this->assertTrue(Craft::$app->getElements()->saveElement($user, false));
         $this->userIds[] = (int) $user->id;
-        Craft::$app->getUserPermissions()->saveUserPermissions($user->id, $permissions);
+        Craft::$app->getUserPermissions()->saveUserPermissions(
+            $user->id,
+            $canOpenPlugin ? array_values(array_unique([...$permissions, 'accesscp', 'accessplugin-abtestcraft'])) : $permissions
+        );
 
         return User::find()->id($user->id)->status(null)->one();
     }

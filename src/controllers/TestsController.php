@@ -28,6 +28,8 @@ use yii\web\Response;
  */
 class TestsController extends Controller
 {
+    use RequiresPluginAccess;
+
     /**
      * List all tests
      */
@@ -202,6 +204,7 @@ class TestsController extends Controller
 
         return $this->renderTemplate('abtestcraft/tests/_results', [
             'test' => $test,
+            'pageProblem' => ABTestCraft::canManageTests(static::currentUser()) ? $this->pageProblem($test) : null,
             'stats' => $stats,
             'timeEstimate' => $timeEstimate,
             'shareLinks' => $shareLinks,
@@ -250,8 +253,8 @@ class TestsController extends Controller
         // Auto-generate handle from name if empty or still matches a previous auto-generation
         $test->generateHandle();
 
-        $test->hypothesis = $request->getBodyParam('hypothesis');
-        $test->variantDescription = $request->getBodyParam('variantDescription');
+        $test->hypothesis = self::text($request->getBodyParam('hypothesis'));
+        $test->variantDescription = self::text($request->getBodyParam('variantDescription'));
 
         // Element select returns an array of IDs, get the first one and cast to int
         $controlEntryIds = $request->getBodyParam('controlEntryId');
@@ -293,13 +296,13 @@ class TestsController extends Controller
 
         // Keep legacy fields for backward compatibility
         // (the form always sends them; a request without them keeps the test's own)
-        $test->goalType = (string) ($request->getBodyParam('goalType') ?? $test->goalType);
-        $test->goalValue = $request->getBodyParam('goalValue') ?? $test->goalValue;
+        $test->goalType = self::text($request->getBodyParam('goalType')) ?? $test->goalType;
+        $test->goalValue = self::text($request->getBodyParam('goalValue')) ?? $test->goalValue;
 
         // The goal results are judged on (empty = any goal). It has to be one
         // of the goals enabled in this same form.
         $goalsData = (array) $request->getBodyParam('goals', []);
-        $primaryGoalType = (string) $request->getBodyParam('primaryGoalType', '');
+        $primaryGoalType = self::text($request->getBodyParam('primaryGoalType')) ?? '';
         $test->primaryGoalType = $primaryGoalType !== '' ? $primaryGoalType : null;
         $primaryGoalDisabled = $test->primaryGoalType !== null
             && empty($goalsData[$test->primaryGoalType]['isEnabled']);
@@ -309,10 +312,10 @@ class TestsController extends Controller
         // if it were paused later.
         $test->scheduledStartAt = $test->isRunning()
             ? null
-            : (DateTimeHelper::toDateTime($request->getBodyParam('scheduledStartAt')) ?: null);
-        $test->scheduledEndAt = DateTimeHelper::toDateTime($request->getBodyParam('scheduledEndAt')) ?: null;
+            : self::postedDate($request->getBodyParam('scheduledStartAt'));
+        $test->scheduledEndAt = self::postedDate($request->getBodyParam('scheduledEndAt'));
 
-        $test->whenWinnerFound = (string) $request->getBodyParam('whenWinnerFound', Test::WINNER_NOTIFY);
+        $test->whenWinnerFound = self::text($request->getBodyParam('whenWinnerFound')) ?? Test::WINNER_NOTIFY;
 
         // Who's in the test (null: everyone)
         $test->targeting = VisitorGroups::normalizeTargeting($request->getBodyParam('targeting'));
@@ -326,14 +329,15 @@ class TestsController extends Controller
 
         // Safety guardrail
         $guardrail = (array) $request->getBodyParam('guardrail', []);
+        $guardrailGoal = self::text($guardrail['goalType'] ?? null) ?? '';
         $test->guardrail = [
             'enabled' => !empty($guardrail['enabled']),
             'drop' => (int) ($guardrail['drop'] ?? Test::GUARDRAIL_DEFAULTS['drop']),
-            'goalType' => ($guardrail['goalType'] ?? '') !== '' ? (string) $guardrail['goalType'] : null,
+            'goalType' => $guardrailGoal !== '' ? $guardrailGoal : null,
             'confidence' => (float) ($guardrail['confidence'] ?? Test::GUARDRAIL_DEFAULTS['confidence']),
             'minVisitors' => (int) ($guardrail['minVisitors'] ?? Test::GUARDRAIL_DEFAULTS['minVisitors']),
             'minConversions' => (int) ($guardrail['minConversions'] ?? Test::GUARDRAIL_DEFAULTS['minConversions']),
-            'action' => (string) ($guardrail['action'] ?? Test::GUARDRAIL_DEFAULTS['action']),
+            'action' => self::text($guardrail['action'] ?? null) ?? Test::GUARDRAIL_DEFAULTS['action'],
         ];
 
         // Creating or choosing the variant draft follows Craft's draft permissions
@@ -508,7 +512,7 @@ class TestsController extends Controller
         $this->requirePermission('abtestcraft:manageTests');
 
         $test = $this->getPostedTest();
-        $test->learnings = Craft::$app->getRequest()->getBodyParam('learnings');
+        $test->learnings = self::text(Craft::$app->getRequest()->getBodyParam('learnings'));
 
         if (!ABTestCraft::getInstance()->tests->saveSettings($test)) {
             $reason = $test->getFirstError('learnings') ?? '';
@@ -604,7 +608,7 @@ class TestsController extends Controller
             $activity = $this->getPostedActivity($test);
             ABTestCraft::getInstance()->activity->saveNote($activity, $text);
         } else {
-            $date = DateTimeHelper::toDateTime($request->getBodyParam('date')) ?: null;
+            $date = self::postedDate($request->getBodyParam('date'));
             ABTestCraft::getInstance()->activity->addNote($test, $text, $date);
         }
 
@@ -1014,7 +1018,7 @@ class TestsController extends Controller
         $this->requirePermission('abtestcraft:manageTests');
 
         $test = $this->getPostedTest();
-        $winner = Craft::$app->getRequest()->getBodyParam('winner') ?: null;
+        $winner = self::text(Craft::$app->getRequest()->getBodyParam('winner')) ?: null;
         $serveWinner = (bool) Craft::$app->getRequest()->getBodyParam('serveWinner');
         $serveToGroup = (bool) Craft::$app->getRequest()->getBodyParam('serveToGroup');
         $publish = (bool) Craft::$app->getRequest()->getBodyParam('publishVariant');
@@ -1132,7 +1136,7 @@ class TestsController extends Controller
         }
 
         // The variant asked for, else the winner (or the only variant)
-        $key = Craft::$app->getRequest()->getBodyParam('variant') ?: null;
+        $key = self::text(Craft::$app->getRequest()->getBodyParam('variant')) ?: null;
         $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser(), $key);
         $key ??= Variant::isVariantKey((string) $test->winnerVariant)
             ? (string) $test->winnerVariant
@@ -1161,7 +1165,7 @@ class TestsController extends Controller
         }
 
         // The variant asked for, else the winner (or the only variant)
-        $key = Craft::$app->getRequest()->getBodyParam('variant') ?: null;
+        $key = self::text(Craft::$app->getRequest()->getBodyParam('variant')) ?: null;
         $result = ABTestCraft::getInstance()->variantDrafts->delete($test, static::currentUser(), $key);
         $key ??= Variant::isVariantKey((string) $test->winnerVariant)
             ? (string) $test->winnerVariant
@@ -1220,6 +1224,7 @@ class TestsController extends Controller
 
         return [
             'test' => $test,
+            'pageProblem' => $test->controlEntryId ? $this->pageProblem($test) : null,
             'isNew' => $isNew,
             'controlEntry' => $controlEntry,
             'variantEntry' => $test->isDraftVariant() ? null : $variantEntry,
@@ -1251,6 +1256,44 @@ class TestsController extends Controller
         if (!ABTestCraft::canViewResults(Craft::$app->getUser()->getIdentity())) {
             throw new ForbiddenHttpException('User is not authorized to perform this action.');
         }
+    }
+
+    /**
+     * Why this user can't start the test, or show or publish its variant (not
+     * allowed to edit its page on its site), for the pages to say up front
+     * rather than offer buttons that are refused
+     */
+    /**
+     * A posted value as text. A list (only a hand-made request sends one for these fields) counts as empty, so
+     * it gets a validation message rather than a type error.
+     */
+    private static function text(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        return is_scalar($value) ? (string) $value : '';
+    }
+
+    /**
+     * A posted date and time field, or null when it's empty or not a date (a list where the date or time
+     * should be counts as empty, as in text())
+     */
+    private static function postedDate(mixed $value): ?\DateTime
+    {
+        if (is_array($value) && array_filter($value, fn($part) => $part !== null && !is_scalar($part))) {
+            return null;
+        }
+
+        return DateTimeHelper::toDateTime($value) ?: null;
+    }
+
+    private function pageProblem(Test $test): ?string
+    {
+        $problems = array_unique($this->entryAccessProblems($test));
+
+        return $problems === [] ? null : implode(' ', $problems);
     }
 
     /**

@@ -393,6 +393,25 @@ class MultiVariantIntegrationTest extends Unit
         }
     }
 
+    public function testTheSettingsPageExamplesSurviveARefusedConfidence(): void
+    {
+        // A refused save shows the page again with what was typed: the examples use the default confidence
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $saved = $settings->significanceThreshold;
+        $variable = new \livehand\abtestcraft\variables\ABTestCraftVariable();
+        $atDefault = null;
+        try {
+            $settings->significanceThreshold = 0.95;
+            $atDefault = $variable->getSampleSizeExamples(0.05, 1000);
+            foreach ([-1e9, 5.0, 0.5] as $typed) {
+                $settings->significanceThreshold = $typed;
+                $this->assertSame($atDefault, $variable->getSampleSizeExamples(0.05, 1000), "Confidence {$typed}");
+            }
+        } finally {
+            $settings->significanceThreshold = $saved;
+        }
+    }
+
     public function testAVariantEntryShowsANoticeInTheEntryEditor(): void
     {
         $page = $this->makePage();

@@ -98,7 +98,8 @@ class DiagnosticsService extends Component
         $notSent = count(array_filter($entries, fn($entry) => !$entry['sends']));
         $lines[] = '## Emails';
         $lines[] = '- Email list: ' . (count($entries) - $people) . ' typed, ' . $people . ' "Email me"'
-            . ($notSent ? ", {$notSent} not emailed (account deleted or not active, or can't view results)" : '');
+            . ($notSent ? ", {$notSent} not emailed (account deleted or not active, or can't open ABTestCraft"
+                . ' or view results)' : '');
         $lines[] = '- This site: ' . ($recipients->isProductionSite() ? 'live' : 'development or staging')
             . ' (' . $recipients->siteKindReason() . '); the list is '
             . ($recipients->usesListHere() ? 'emailed' : 'not emailed') . ' from here';

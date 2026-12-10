@@ -16,6 +16,7 @@ use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\controllers\TestsController;
 use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
@@ -85,6 +86,48 @@ class PermissionsIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::canViewResults($this->createUser(['abtestcraft:viewresults'])));
         $this->assertTrue(ABTestCraft::canViewResults($this->createUser(['abtestcraft:managetests'])));
         $this->assertTrue(ABTestCraft::canViewResults($this->admin()));
+    }
+
+    /**
+     * Craft checks "Access the control panel" and "Access ABTestCraft" on the plugin's pages, not on action
+     * requests: without them the plugin's own permissions mustn't count, or someone whose control panel access
+     * was taken away could still pause or end tests by posting to the site's /actions/ URL (R6)
+     */
+    public function testThePluginsPermissionsNeedAccessToTheControlPanelAndThePlugin(): void
+    {
+        $all = ['abtestcraft:managetests', 'abtestcraft:viewresults', 'abtestcraft:sharetests', 'abtestcraft:manageemails'];
+        $test = $this->createTest();
+        foreach (['no control panel access' => $all, 'no access to ABTestCraft' => [...$all, 'accesscp']] as $who => $permissions) {
+            $user = $this->createUser($permissions, false);
+            $this->assertFalse(ABTestCraft::canAccessPlugin($user), $who);
+            $this->assertFalse(ABTestCraft::canViewResults($user), $who);
+            $this->assertFalse(ABTestCraft::canManageTests($user), $who);
+            $this->assertFalse(ABTestCraft::canManageEmails($user), $who);
+
+            Craft::$app->getUser()->setIdentity($user);
+            $this->assertFalse(\livehand\abtestcraft\widgets\TestsWidget::isSelectable(), "{$who}: the widget");
+            foreach (['pause' => ['testId' => $test->id], 'complete' => ['testId' => $test->id], 'add-note' => ['testId' => $test->id, 'note' => 'x']] as $action => $params) {
+                try {
+                    $this->post($action, $params);
+                    $this->fail("{$who}: {$action} was allowed");
+                } catch (ForbiddenHttpException) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+            $this->assertSame(Test::STATUS_RUNNING, $this->reload($test)->status, $who);
+        }
+
+        // "Access ABTestCraft" alone: no nav item leading to a 403 page
+        Craft::$app->getUser()->setIdentity($this->createUser([]));
+        $this->assertNull(ABTestCraft::getInstance()->getCpNavItem());
+
+        // With both, the plugin's permissions count again (and admins need neither)
+        $user = $this->createUser($all);
+        $this->assertTrue(ABTestCraft::canAccessPlugin($user));
+        $this->assertTrue(ABTestCraft::canManageTests($user));
+        $this->assertTrue(ABTestCraft::canAccessPlugin($this->admin()));
+        Craft::$app->getUser()->setIdentity($user);
+        $this->assertTrue($this->post('pause', ['testId' => $test->id])['success']);
     }
 
     public function testOnlyAdminsSeeTheSettingsLink(): void
@@ -360,6 +403,46 @@ class PermissionsIntegrationTest extends Unit
         }
     }
 
+    public function testAListWhereOneValueBelongsIsAMessageNotAnErrorPage(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+
+        // Every single-value field of the test form sent as a list (only a hand-made request does that)
+        $this->post('save', [
+            'name' => 'Lists ' . StringHelper::randomString(4), 'controlEntryId' => $page->id,
+            'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
+            'hypothesis' => ['a'], 'variantDescription' => ['a'], 'goalType' => ['a'], 'goalValue' => ['a'],
+            'primaryGoalType' => ['a'], 'whenWinnerFound' => ['a'],
+            'scheduledStartAt' => ['date' => ['a'], 'time' => ['b']], 'scheduledEndAt' => ['date' => ['a']],
+            'guardrail' => ['goalType' => ['a'], 'action' => ['a']],
+            'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+        ], false);
+        $refused = Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
+        $this->assertInstanceOf(Test::class, $refused);
+        $this->assertNull($refused->id);
+        $this->assertSame(['Goal Type cannot be blank.'], $refused->getErrors('goalType'));
+        $this->assertNull($refused->scheduledStartAt);
+
+        // The results page's actions
+        $test = $this->createTest();
+        $this->post('save-learnings', ['testId' => $test->id, 'learnings' => ['a']], false);
+        $this->post('add-note', ['testId' => $test->id, 'note' => 'A note', 'date' => ['date' => ['a']]], false);
+        $this->post('complete', ['testId' => $test->id, 'winner' => ['a']], false);
+        $this->assertSame(Test::STATUS_COMPLETED, $this->reload((int) $test->id)->status);
+        $this->assertNull($this->reload((int) $test->id)->winnerVariant);
+
+        // Plugin settings (saved by Craft's own controller): reported, and the setting is left as it was
+        $settings = new Settings();
+        $settings->setAttributes(['cookieDuration' => ['a'], 'trackPhoneClicks' => ['a'], 'consentCookie' => ['a']]);
+        $this->assertFalse($settings->validate());
+        $this->assertSame('Cookie Duration must be a single value.', $settings->getFirstError('cookieDuration'));
+        $this->assertNotEmpty($settings->getErrors('trackPhoneClicks'));
+        $this->assertSame(30, $settings->cookieDuration);
+        $settings->setAttributes(['cookieDuration' => '45']);
+        $this->assertTrue($settings->validate(), 'A later, proper save is not refused');
+    }
+
     // ========================================
     // Helpers
     // ========================================
@@ -429,7 +512,7 @@ class PermissionsIntegrationTest extends Unit
      */
     private function grantSection(User $user, ?Entry $page): void
     {
-        $permissions = ['abtestcraft:managetests'];
+        $permissions = ['abtestcraft:managetests', 'accesscp', 'accessplugin-abtestcraft'];
         if ($page) {
             $uid = $page->getSection()->uid;
             $permissions = array_merge($permissions, [
@@ -485,8 +568,10 @@ class PermissionsIntegrationTest extends Unit
 
     /**
      * @param string[] $permissions
+     * @param bool $canOpenPlugin With Craft's "Access the control panel" and "Access ABTestCraft", without which the
+     * plugin's own permissions don't count (ABTestCraft::canAccessPlugin())
      */
-    private function createUser(array $permissions): User
+    private function createUser(array $permissions, bool $canOpenPlugin = true): User
     {
         $user = new User([
             'username' => 'perm-' . strtolower(StringHelper::randomString(8)),
@@ -495,7 +580,10 @@ class PermissionsIntegrationTest extends Unit
         ]);
         $this->assertTrue(Craft::$app->getElements()->saveElement($user, false));
         $this->userIds[] = (int) $user->id;
-        Craft::$app->getUserPermissions()->saveUserPermissions($user->id, $permissions);
+        Craft::$app->getUserPermissions()->saveUserPermissions(
+            $user->id,
+            $canOpenPlugin ? array_values(array_unique([...$permissions, 'accesscp', 'accessplugin-abtestcraft'])) : $permissions
+        );
 
         return User::find()->id($user->id)->status(null)->one();
     }

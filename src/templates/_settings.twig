@@ -44,6 +44,7 @@
     id: 'trackPhoneClicks',
     name: 'trackPhoneClicks',
     on: settings.trackPhoneClicks,
+    errors: settings.getErrors('trackPhoneClicks'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -52,6 +53,7 @@
     id: 'trackEmailClicks',
     name: 'trackEmailClicks',
     on: settings.trackEmailClicks,
+    errors: settings.getErrors('trackEmailClicks'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -60,6 +62,7 @@
     id: 'trackFormSubmissions',
     name: 'trackFormSubmissions',
     on: settings.trackFormSubmissions,
+    errors: settings.getErrors('trackFormSubmissions'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -68,6 +71,7 @@
     id: 'trackFileDownloads',
     name: 'trackFileDownloads',
     on: settings.trackFileDownloads,
+    errors: settings.getErrors('trackFileDownloads'),
 }) }}
 
 <hr>
@@ -80,6 +84,7 @@
     id: 'excludeBots',
     name: 'excludeBots',
     on: settings.excludeBots,
+    errors: settings.getErrors('excludeBots'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -88,6 +93,7 @@
     id: 'excludeControlPanelUsers',
     name: 'excludeControlPanelUsers',
     on: settings.excludeControlPanelUsers,
+    errors: settings.getErrors('excludeControlPanelUsers'),
 }) }}
 
 <hr>
@@ -101,6 +107,7 @@
     name: 'requireConsent',
     on: settings.requireConsent,
     toggle: 'consent-settings',
+    errors: settings.getErrors('requireConsent'),
 }) }}
 
 <div id="consent-settings" class="{{ settings.requireConsent ? '' : 'hidden' }}">
@@ -291,6 +298,7 @@
     id: 'sendSignificanceEmail',
     name: 'sendSignificanceEmail',
     on: settings.sendSignificanceEmail,
+    errors: settings.getErrors('sendSignificanceEmail'),
 }) }}
 
 {# Underlined: a link inside grey text is otherwise told apart by colour alone #}
@@ -358,6 +366,7 @@
             value: settings.minimumDetectableEffect,
         }) }}
     </div>
+    {{ forms.errorList(settings.getErrors('minimumDetectableEffect')) }}
 </div>
 
 {# What each choice means in visitors and time, for a typical page #}
@@ -366,7 +375,8 @@
     <div class="instructions" style="margin-top: -16px;">
         <p style="font-size: 13px; margin-bottom: 6px;">{{ "For example, a page with 1,000 visitors a day converting at 5%, at your confidence setting:"|t('abtestcraft') }}</p>
     </div>
-    <table class="data" style="font-size: 13px; font-variant-numeric: tabular-nums; max-width: 640px;">
+    <div style="overflow-x: auto; max-width: 640px;" tabindex="0" role="region" aria-label="{{ 'Example test lengths (scrolls sideways)'|t('abtestcraft') }}">
+    <table class="data" style="font-size: 13px; font-variant-numeric: tabular-nums;">
         <thead>
             <tr>
                 <th scope="col">{{ "Smallest change"|t('abtestcraft') }}</th>
@@ -380,14 +390,15 @@
             {% for row in examples %}
                 <tr{% if (row.mde - settings.minimumDetectableEffect)|abs < 0.001 %} style="font-weight: 600;"{% endif %}>
                     <td>{{ (row.mde * 100)|round }}% (5% → {{ (5 * (1 + row.mde))|round(2) }}%)</td>
-                    <td>{{ row.perVersion[1]|number }}</td>
+                    <td>{{ row.perVersion[1]|number_format }}</td>
                     <td>{{ row.time[1] }}</td>
-                    <td>{{ row.perVersion[3]|number }}</td>
+                    <td>{{ row.perVersion[3]|number_format }}</td>
                     <td>{{ row.time[3] }}</td>
                 </tr>
             {% endfor %}
         </tbody>
     </table>
+    </div>
     <div class="instructions">
         <p style="font-size: 12px; color: #606d7b; margin-top: 6px;">{{ "Halving the change roughly quadruples the visitors. A test doesn't end sooner when a version pulls ahead early: it runs to its planned sample, so an early lucky streak can't pick the winner. Each new test page's form estimates its own run time from its traffic."|t('abtestcraft') }}</p>
     </div>
@@ -416,6 +427,7 @@
             on: settings.enableDataLayer,
         }) }}
     </div>
+    {{ forms.errorList(settings.getErrors('enableDataLayer')) }}
 </div>
 
 <hr>
@@ -457,8 +469,8 @@
                     {% set pct = (row.mde * 100)|round %}
                     <tr>
                         <td>{{ pct }}%</td>
-                        <td>{{ row.time[1] }} <span class="light">({{ row.perVersion[1]|number }} per version)</span></td>
-                        <td>{{ row.time[3] }} <span class="light">({{ row.perVersion[3]|number }} per version)</span></td>
+                        <td>{{ row.time[1] }} <span class="light">({{ row.perVersion[1]|number_format }} per version)</span></td>
+                        <td>{{ row.time[3] }} <span class="light">({{ row.perVersion[3]|number_format }} per version)</span></td>
                         <td>{{ goodFor[pct] ?? '' }}</td>
                     </tr>
                 {% endfor %}

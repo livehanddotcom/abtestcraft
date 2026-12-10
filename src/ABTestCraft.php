@@ -229,12 +229,17 @@ class ABTestCraft extends BasePlugin
 
     public function getCpNavItem(): ?array
     {
+        // "Access ABTestCraft" alone (neither results nor managing tests): every page would be a 403
+        $user = Craft::$app->getUser()->getIdentity();
+        if (!self::canViewResults($user)) {
+            return null;
+        }
+
         $item = parent::getCpNavItem();
         $item['label'] = 'ABTestCraft';
         $item['subnav'] = [
             'tests' => ['label' => 'Tests', 'url' => 'abtestcraft/tests'],
         ];
-        $user = Craft::$app->getUser()->getIdentity();
         if (self::canManageEmails($user)) {
             $item['subnav']['emails'] = ['label' => 'Emails', 'url' => 'abtestcraft/emails'];
         }
@@ -423,10 +428,13 @@ class ABTestCraft extends BasePlugin
                 if ($context === null) {
                     return;
                 }
+                $user = Craft::$app->getUser()->getIdentity();
                 $notice = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
                     'kind' => $context['kind'],
                     'test' => $context['test'],
                     'variantLabel' => $context['variantLabel'] ?? null,
+                    'canView' => self::canViewResults($user),
+                    'canManage' => self::canManageTests($user),
                 ], View::TEMPLATE_MODE_CP);
                 $event->html = $notice . $event->html;
             } catch (\Throwable $e) {
@@ -437,14 +445,13 @@ class ABTestCraft extends BasePlugin
         Event::on(Entry::class, Element::EVENT_DEFINE_ACTION_MENU_ITEMS, function (DefineMenuItemsEvent $event) {
             /** @var Entry $entry */
             $entry = $event->sender;
-            $user = Craft::$app->getUser();
             // Pages only (entries with a URL), in the editor of the page itself
             if (
                 $entry->getIsRevision()
                 || ($entry->getIsDraft() && !$entry->isProvisionalDraft)
                 || !$entry->id
                 || $entry->getUrl() === null
-                || !$user->checkPermission('abtestcraft:manageTests')
+                || !self::canManageTests(Craft::$app->getUser()->getIdentity())
             ) {
                 return;
             }
@@ -826,7 +833,31 @@ class ABTestCraft extends BasePlugin
      */
     public static function canViewResults(?\yii\web\IdentityInterface $user): bool
     {
-        return $user instanceof \craft\elements\User
+        return $user instanceof \craft\elements\User && self::canAccessPlugin($user)
             && ($user->can('abtestcraft:viewResults') || $user->can('abtestcraft:manageTests'));
+    }
+
+    /**
+     * Whether a user can manage tests (and has the plugin's control panel
+     * section to do it in)
+     */
+    public static function canManageTests(?\yii\web\IdentityInterface $user): bool
+    {
+        return $user instanceof \craft\elements\User && self::canAccessPlugin($user)
+            && $user->can('abtestcraft:manageTests');
+    }
+
+    /**
+     * Whether a user can open ABTestCraft at all: an admin, or someone with
+     * Craft's "Access the control panel" and "Access ABTestCraft". The
+     * plugin's own permissions count only with these: Craft checks them on
+     * the plugin's pages but not on action requests, so taking away someone's
+     * control panel access must also stop them using the plugin's actions,
+     * widget and emails.
+     */
+    public static function canAccessPlugin(?\yii\web\IdentityInterface $user): bool
+    {
+        return $user instanceof \craft\elements\User
+            && ($user->admin || ($user->can('accessCp') && $user->can('accessPlugin-abtestcraft')));
     }
 }

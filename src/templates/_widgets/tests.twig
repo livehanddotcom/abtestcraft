@@ -73,9 +73,9 @@
                 {% endif %}
 
                 <div class="abtc-w-meta">
-                    {%- if test.startedAt %}Day {{ (stats.daysRunning ?? 0)|number }}{% endif %}
+                    {%- if test.startedAt %}Day {{ (stats.daysRunning ?? 0)|number_format }}{% endif %}
                     {%- if metricName %}, judged on revenue per visitor{% endif %}
-                    {%- if visitors %}, {{ visitors|number }} visitor{{ visitors != 1 ? 's' }}
+                    {%- if visitors %}, {{ visitors|number_format }} visitor{{ visitors != 1 ? 's' }}
                         {{- ready ? ', planned sample reached' : ', ' ~ progress ~ '% of planned sample' }}
                     {%- endif %}
                     {%- if showSite %}, {{ craft.app.sites.getSiteById(test.siteId).name ?? '' }}{% endif %}

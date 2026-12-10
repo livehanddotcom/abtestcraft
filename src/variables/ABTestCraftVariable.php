@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\variables;
 
+use Craft;
 use craft\elements\Entry;
+use craft\i18n\Locale;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\Statistics;
 
@@ -194,6 +197,19 @@ class ABTestCraftVariable
     }
 
     /**
+     * An amount in a currency, formatted the English way like the plugin's pages and emails (whose words
+     * are English), not in the person's or site's locale: "$1,234.50" rather than "1 234,50 $US" beside
+     * "35.84%".
+     */
+    public function money(float|int|string $value, string $currency, bool $whole = false): string
+    {
+        $formatter = (new Locale(Craft::$app->sourceLanguage))->getFormatter();
+        $options = $whole ? [\NumberFormatter::MAX_FRACTION_DIGITS => 0] : [];
+
+        return $formatter->asCurrency((float) $value, $currency, $options);
+    }
+
+    /**
      * Worked examples for the settings page: for each "smallest change worth
      * detecting", the visitors each version needs and the time it takes, with
      * one and three variants, for a page with this conversion rate and daily
@@ -209,11 +225,17 @@ class ABTestCraftVariable
     public function getSampleSizeExamples(float $conversionRate = 0.05, int $dailyVisitors = 1000): array
     {
         $settings = ABTestCraft::getInstance()->getSettings();
+        // After a refused save the page is shown again with what was typed: a confidence the settings refuse
+        // (outside 80% to 99%) gives the examples at the default instead
+        $threshold = $settings->significanceThreshold;
+        if ($settings->hasErrors('significanceThreshold') || $threshold < 0.8 || $threshold > 0.99) {
+            $threshold = (new Settings())->significanceThreshold;
+        }
         $rows = [];
         foreach ([0.05, 0.10, 0.15, 0.20, 0.25] as $mde) {
             $row = ['mde' => $mde, 'perVersion' => [], 'days' => [], 'time' => []];
             foreach ([1, 3] as $variants) {
-                $confidence = 1 - (1 - $settings->significanceThreshold) / $variants;
+                $confidence = 1 - (1 - $threshold) / $variants;
                 $need = Statistics::sampleSizePerGroup($conversionRate, $mde, $confidence);
                 $row['perVersion'][$variants] = $need;
                 $days = max($settings->minimumTestDays, (int) ceil($need * ($variants + 1) / $dailyVisitors));

@@ -141,6 +141,8 @@ class RecipientsService extends Component
                     $reason = 'account deleted';
                 } elseif ($user->getStatus() !== User::STATUS_ACTIVE) {
                     $reason = 'account not active';
+                } elseif (!$this->canOpenPlugin($user, $permissions)) {
+                    $reason = "can't open ABTestCraft";
                 } elseif (!$this->canViewResults($user, $permissions)) {
                     $reason = "can't view results";
                 }
@@ -428,8 +430,21 @@ class RecipientsService extends Component
         }
 
         // Managing tests includes seeing their results
-        return $permissions->doesUserHavePermission((int) $user->id, 'abtestcraft:viewResults')
-            || $permissions->doesUserHavePermission((int) $user->id, 'abtestcraft:manageTests');
+        return $this->canOpenPlugin($user, $permissions)
+            && ($permissions->doesUserHavePermission((int) $user->id, 'abtestcraft:viewResults')
+                || $permissions->doesUserHavePermission((int) $user->id, 'abtestcraft:manageTests'));
+    }
+
+    /**
+     * Craft's "Access the control panel" and "Access ABTestCraft" (as
+     * ABTestCraft::canAccessPlugin(), from fresh permissions): someone whose
+     * control panel access was taken away stops getting results by email too
+     */
+    private function canOpenPlugin(User $user, UserPermissions $permissions): bool
+    {
+        return $user->admin || Craft::$app->edition === CmsEdition::Solo
+            || ($permissions->doesUserHavePermission((int) $user->id, 'accessCp')
+                && $permissions->doesUserHavePermission((int) $user->id, 'accessPlugin-abtestcraft'));
     }
 
     /**
