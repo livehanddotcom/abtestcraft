@@ -6,6 +6,11 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Nightly on main: everything again against the newest Craft (a Craft release can break the plugin
+  # between pull requests), plus the upgrade from every other release (the upgrades job)
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -247,6 +252,113 @@ jobs:
           cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
           ../../vendor/bin/codecept run integration --no-colors --skip-group needs-sites-and-revisions --skip-group commerce | tee after-commerce.log
           grep -qE '^(OK \([1-9][0-9]* tests|Tests: [1-9])' after-commerce.log
+
+      - name: Uninstall and reinstall
+        shell: bash
+        run: php "$RUNNER_TEMP/site/local/craft-abtestcraft/tests/ci/uninstall-check.php" "$RUNNER_TEMP/site"
+
+      - name: Web server log
+        if: failure()
+        shell: bash
+        run: tail -n 200 "$RUNNER_TEMP/server.log" || true
+
+  # Nightly (and on demand): the upgrade from every release the integration job doesn't start from, with
+  # traffic recorded by that release (tests/ci/upgrade-check.php), then the integration tests. Each on one
+  # database, alternating; 1.9.0, the release most sites upgrade from, on both.
+  upgrades:
+    name: Upgrade from ${{ matrix.from }} (${{ matrix.db }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { from: '1.0.1', db: mysql, port: 3306 }
+          - { from: '1.0.2', db: pgsql, port: 5432 }
+          - { from: '1.3.0', db: mysql, port: 3306 }
+          - { from: '1.3.1', db: pgsql, port: 5432 }
+          - { from: '1.3.2', db: mysql, port: 3306 }
+          - { from: '1.4.0', db: pgsql, port: 5432 }
+          - { from: '1.5.0', db: mysql, port: 3306 }
+          - { from: '1.6.0', db: pgsql, port: 5432 }
+          - { from: '1.6.1', db: mysql, port: 3306 }
+          - { from: '1.6.2', db: pgsql, port: 5432 }
+          - { from: '1.6.3', db: mysql, port: 3306 }
+          - { from: '1.7.0', db: pgsql, port: 5432 }
+          - { from: '1.9.0', db: mysql, port: 3306 }
+          - { from: '1.9.0', db: pgsql, port: 5432 }
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: craft
+          POSTGRES_PASSWORD: craft
+          POSTGRES_DB: craft
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U craft"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: craft
+          MYSQL_DATABASE: craft
+          MYSQL_USER: craft
+          MYSQL_PASSWORD: craft
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ucraft -pcraft"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: bcmath, curl, dom, gd, intl, mbstring, pdo, pdo_mysql, pdo_pgsql, zip
+          coverage: none
+          tools: composer:v2
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/composer
+          key: composer-integration-8.3--${{ hashFiles('composer.json') }}
+          restore-keys: composer-integration-8.3--
+
+      - name: Build a Craft site on ${{ matrix.from }} and upgrade it
+        shell: bash
+        env:
+          DB_DRIVER: ${{ matrix.db }}
+          DB_HOST: 127.0.0.1
+          DB_PORT: ${{ matrix.port }}
+          DB_NAME: craft
+          DB_USER: craft
+          DB_PASSWORD: craft
+          UPGRADE_FROM: ${{ matrix.from }}
+        run: tests/ci/setup-site.sh "$RUNNER_TEMP/site"
+
+      - name: Start a web server for the site
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/site"
+          php -d opcache.enable_cli=0 -S 127.0.0.1:8080 -t web > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 50); do
+            curl -s -o /dev/null http://127.0.0.1:8080/ && exit 0
+            sleep 0.2
+          done
+          cat "$RUNNER_TEMP/server.log"
+          exit 1
+
+      - name: Integration tests
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
+          ../../vendor/bin/codecept run integration --no-colors --skip-group needs-sites-and-revisions --skip-group commerce | tee integration-tests.log
+          grep -qE '^(OK \([1-9][0-9]* tests|Tests: [1-9])' integration-tests.log
 
       - name: Uninstall and reinstall
         shell: bash
