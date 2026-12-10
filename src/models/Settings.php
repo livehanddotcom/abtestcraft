@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\models;
 
+use Craft;
 use craft\base\Model;
 use craft\helpers\App;
 
@@ -145,6 +146,14 @@ class Settings extends Model
     public const COUNTING_UNLIMITED = 'unlimited';
 
     /**
+     * Settings sent as a list where a single value belongs (only a hand-made request does that). They're
+     * left unchanged and reported by validation, instead of failing with a type error.
+     *
+     * @var string[]
+     */
+    private array $listsSent = [];
+
+    /**
      * The settings form posts an empty string when no order status is
      * ticked, which the array property can't take
      */
@@ -156,8 +165,40 @@ class Settings extends Model
                 ? array_values(array_filter($statuses, fn($uid) => is_string($uid) && $uid !== ''))
                 : [];
         }
+        $this->listsSent = [];
+        if (is_array($values)) {
+            foreach ($values as $name => $value) {
+                if (is_array($value) && is_string($name) && $this->takesSingleValue($name)) {
+                    $this->listsSent[] = $name;
+                    unset($values[$name]);
+                }
+            }
+        }
 
         parent::setAttributes($values, $safeOnly);
+    }
+
+    public function afterValidate(): void
+    {
+        foreach (array_unique($this->listsSent) as $name) {
+            $this->addError($name, Craft::t('abtestcraft', '{attribute} must be a single value.', [
+                'attribute' => $this->getAttributeLabel($name),
+            ]));
+        }
+
+        parent::afterValidate();
+    }
+
+    /** Whether a setting holds one value (text, a number or on/off) rather than a list */
+    private function takesSingleValue(string $name): bool
+    {
+        if (!property_exists($this, $name)) {
+            return false;
+        }
+        $type = (new \ReflectionProperty($this, $name))->getType();
+
+        return $type instanceof \ReflectionNamedType
+            && in_array($type->getName(), ['int', 'float', 'bool', 'string'], true);
     }
 
     public function defineRules(): array

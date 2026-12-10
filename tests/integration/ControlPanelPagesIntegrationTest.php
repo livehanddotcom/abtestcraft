@@ -120,6 +120,23 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('Copy diagnostics', $html);
     }
 
+    /**
+     * A canvas chart has nothing for a screen reader: each chart is hidden from it and told in words instead
+     */
+    public function testResultsChartsAreToldInWords(): void
+    {
+        $test = $this->createTest(['startedAt' => '-2 days']);
+        $this->addStats($test, 120, 12, 118, 13);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('<canvas id="conversionRateChart" aria-hidden="true">', $html);
+        $this->assertStringContainsString('<canvas id="trafficChart" aria-hidden="true">', $html);
+        $text = preg_replace('/\s+/', ' ', strip_tags($html));
+        $this->assertMatchesRegularExpression('/the cumulative conversion rate went from [\d.]+% to [\d.]+% for the original, and from [\d.]+% to [\d.]+% for the variant\./', $text);
+        $this->assertStringContainsString('new visitors: 120 to the original, 118 to the variant.', $text);
+        $this->assertStringContainsString("Every day's figures are in Daily figures, further down.", html_entity_decode($text, ENT_QUOTES));
+    }
+
     public function testResultsWhenTheVariantIsWinning(): void
     {
         $test = $this->createTest(['startedAt' => '-20 days']);
@@ -403,6 +420,30 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertSame($hasCommerce, str_contains($html, '<option value="purchase"'), 'Purchases can be the primary goal');
         $this->assertSame($hasCommerce, str_contains($html, 'id="abtc-est-revenue-note"'), 'The revenue estimate');
         $this->assertStringNotContainsString('class="abtc-commerce-missing"', $html);
+
+        // The guardrail's email goes to everyone on the Emails page (1.9.0), not only the old setting's addresses
+        $this->assertMatchesRegularExpression('#When it triggers, an email goes to everyone who gets ABTestCraft emails \(see the <a href="[^"]*abtestcraft/emails"#', $html);
+        $this->assertStringNotContainsString('Notification Emails in the settings', $html);
+    }
+
+    /**
+     * Without an enabled goal, the Start link says it can't be used, to screen readers and the keyboard too
+     */
+    public function testTheStartLinkWithoutGoals(): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null]);
+        Db::update('{{%abtestcraft_goals}}', ['isEnabled' => false], ['testId' => $test->id]);
+
+        $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertMatchesRegularExpression('/<a [^>]*role="button"[^>]*class="[^"]*start-test-btn[^>]*aria-disabled="true"[^>]*aria-describedby="abtc-start-needs-goal"/', $html);
+        $this->assertStringContainsString('id="abtc-start-needs-goal"', $html, 'The reason it points to is on the page');
+        // Space presses it, as it would a button, and a disabled one does nothing
+        $this->assertMatchesRegularExpression("/\\.start-test-btn[^;]*\\.on\\('keydown'[\\s\\S]{0,200}e\\.key === ' '/", $html);
+        $this->assertMatchesRegularExpression("/\\\$startBtn\\.on\\('click'[\\s\\S]{0,150}aria-disabled'\\) === 'true'\\) \\{\\s*return;/", $html);
+
+        Db::update('{{%abtestcraft_goals}}', ['isEnabled' => true], ['testId' => $test->id]);
+        $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertDoesNotMatchRegularExpression('/<a [^>]*start-test-btn[^>]*aria-disabled/', $html);
     }
 
     /**
@@ -444,6 +485,26 @@ class ControlPanelPagesIntegrationTest extends Unit
     // ========================================
     // Revenue (1.9.0): Purchases goals
     // ========================================
+
+    /**
+     * A range whose two ends are the same ("-100% to -100%": a variant with visitors but no buyers) isn't
+     * shown, in the summary or in the revenue table
+     */
+    public function testNoRangeWhoseEndsAreTheSame(): void
+    {
+        $test = $this->createTest([
+            'startedAt' => '-14 days',
+            'goals' => [Goal::TYPE_PURCHASE],
+            'primaryGoalType' => Goal::TYPE_PURCHASE,
+        ]);
+        $this->addStats($test, 3000, 60, 3000, 0, Goal::TYPE_PURCHASE);
+        $this->addOrders($test, Test::VARIANT_CONTROL, 60);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('id="abtc-revenue-title"', $html, 'The revenue table');
+        $this->assertStringContainsString('-100%', $html, 'The variant earned nothing');
+        $this->assertDoesNotMatchRegularExpression('/(?:likely (?:between )?)?([+-]?\d+)% (?:to|and) \1%/', $html);
+    }
 
     public function testResultsJudgedOnRevenue(): void
     {
@@ -1010,6 +1071,14 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('abtestcraft/tests/' . $winner->id . '/results', $html, 'Links to the results');
         $this->assertNotNull($guardrail->id);
         $this->assertNotNull($draft->id);
+
+        // A test started today: the widget counts its days as the results page does
+        $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => '-1 hour']);
+        $widget = (string) (new TestsWidget())->getBodyHtml();
+        $this->assertMatchesRegularExpression('/000 Widget today[\s\S]*?Day (\d+)/', $widget);
+        preg_match('/000 Widget today[\s\S]*?Day (\d+)/', $widget, $widgetDay);
+        preg_match('/<span>Day (\d+)/', $this->results($today), $resultsDay);
+        $this->assertSame($resultsDay[1] ?? null, $widgetDay[1], 'Same day number as the results page');
     }
 
     public function testTestsListUpdateNote(): void

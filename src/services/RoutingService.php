@@ -127,6 +127,17 @@ class RoutingService extends Component
         }
 
         $filter = ABTestCraft::getInstance()->visitorFilter;
+
+        // A browser fetching the page ahead of a visit that may never come
+        // (speculation rules, prefetch links, the address bar's prerender):
+        // refuse it, so nobody is assigned or counted for a page they didn't
+        // see. Browsers drop a prefetch that isn't a success and load the page
+        // normally if the visitor does open it, and that visit counts.
+        if ($filter->isPrefetchRequest()) {
+            $this->refusePrefetch();
+            return;
+        }
+
         $previewVariant = $filter->getEditorPreviewVariant();
 
         if ($previewVariant !== null) {
@@ -171,7 +182,8 @@ class RoutingService extends Component
                 // Automatically override entry.parent to return variant parent
                 // This makes {{ entry.parent }} work without template changes
                 if ($this->variantParent) {
-                    $this->overrideEntryParent($element, $this->variantParent);
+                    $depth = (int) $this->cascadeInfo['depth'];
+                    $this->overrideTestedPageAsParent($element, $this->variantParent, $depth);
                 }
             } else {
                 // Direct test - swap to variant entry
@@ -362,10 +374,10 @@ class RoutingService extends Component
             return;
         }
 
-        // The winning variant's entry is the child page's parent
+        // The winning variant's entry takes the tested page's place among the page's ancestors
         $variantParent = $test->getVariantEntry((string) $test->winnerVariant);
         if ($variantParent) {
-            $this->overrideEntryParent($element, $variantParent);
+            $this->overrideTestedPageAsParent($element, $variantParent, (int) $cascadeInfo['depth']);
         }
     }
 
@@ -393,6 +405,39 @@ class RoutingService extends Component
     }
 
     /**
+     * Answer a prefetch of a page with a running test with 503 (the original
+     * page's content, which the browser discards), so the browser loads the
+     * page for real when the visitor opens it
+     */
+    private function refusePrefetch(): void
+    {
+        $response = Craft::$app->getResponse();
+        if ($response instanceof Response) {
+            $response->setStatusCode(503);
+            $response->getHeaders()->set('Cache-Control', 'no-store');
+        }
+    }
+
+    /**
+     * Put the variant entry in the tested page's place among a descendant's ancestors: as the parent of a child
+     * page ($depth 1), and as the grandparent of a grandchild page ($depth 2), whose own parent stays the child
+     * page, and so on down. (Overriding the descendant's own parent at every depth showed the variant as a
+     * grandchild's parent, so breadcrumbs and "back to" links skipped the child page.) The ancestors are the
+     * elements `entry.parent` returns, so `entry.parent.parent` reaches the variant too.
+     */
+    private function overrideTestedPageAsParent(Entry $descendant, Entry $variantEntry, int $depth): void
+    {
+        $childOfTestedPage = $descendant;
+        for ($level = 1; $level < $depth; $level++) {
+            $childOfTestedPage = $childOfTestedPage->getParent();
+            if (!$childOfTestedPage instanceof Entry) {
+                return;
+            }
+        }
+        $this->overrideEntryParent($childOfTestedPage, $variantEntry);
+    }
+
+    /**
      * Override entry's cached _parent property using Reflection
      * This makes {{ entry.parent }} automatically return the variant parent
      * without requiring any template changes
@@ -401,11 +446,19 @@ class RoutingService extends Component
     {
         try {
             // Use Reflection to access the private _parent property
-            // Craft's getParent() checks this cached property first
+            // Craft's getParent() checks this cached property first. (Not setParent(): that also
+            // changes the entry's level and parent ID, as if the page had been moved.)
             $reflection = new \ReflectionClass(\craft\base\Element::class);
             $parentProperty = $reflection->getProperty('_parent');
             $parentProperty->setAccessible(true);
             $parentProperty->setValue($entry, $newParent);
+            // Craft 5.12.6+ keeps the cached parent only for the site it was loaded for
+            // (_parentSiteId), and loads the real parent otherwise
+            if ($reflection->hasProperty('_parentSiteId')) {
+                $siteIdProperty = $reflection->getProperty('_parentSiteId');
+                $siteIdProperty->setAccessible(true);
+                $siteIdProperty->setValue($entry, $entry->siteId);
+            }
         } catch (\Throwable $e) {
             Craft::warning(
                 "ABTestCraft: Could not override entry parent via Reflection: " . $e->getMessage(),

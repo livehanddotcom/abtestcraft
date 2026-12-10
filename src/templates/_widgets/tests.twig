@@ -17,7 +17,7 @@
         {% for row in rows %}
             {% set test = row.test %}
             {% set stats = row.stats %}
-            {% set lift = (stats.improvement ?? 0)|round(1) %}
+            {% set lift = stats.improvement ?? 0 %}
             {% set visitors = stats.totalVisitors ?? 0 %}
             {% set ready = stats.verdictReady ?? false %}
             {% set significant = stats.isSignificant ?? false %}
@@ -43,7 +43,7 @@
                         {% set liftName = liftKey ? stats.versionLabels[liftKey] : 'Variant' %}
                         <span class="abtc-w-lift{{ significant ? (lift >= 0 ? ' is-up' : ' is-down') : (tone == 'alert' ? ' is-down') }}" title="{{ liftName }} vs. original{{ metricName }}">
                             <span class="visually-hidden">{{ liftName }} vs. original{{ metricName }}:</span>
-                            {%- if liftKey %}{{ liftName|replace({'Variant ': ''}) }}: {% endif -%}
+                            {%- if liftKey %}<span aria-hidden="true">{{ liftName|replace({'Variant ': ''}) }}: </span>{% endif -%}
                             {#- No relative change when the original has no conversions (or revenue) -#}
                             {{- stats.improvement is null ? '—' : (lift > 0 ? '+') ~ lift ~ '%' }}
                         </span>
@@ -73,9 +73,9 @@
                 {% endif %}
 
                 <div class="abtc-w-meta">
-                    {%- if test.startedAt %}Day {{ (stats.daysRunning ?? 0)|number }}{% endif %}
+                    {%- if test.startedAt %}Day {{ (stats.daysRunning ?? 0)|number_format }}{% endif %}
                     {%- if metricName %}, judged on revenue per visitor{% endif %}
-                    {%- if visitors %}, {{ visitors|number }} visitor{{ visitors != 1 ? 's' }}
+                    {%- if visitors %}, {{ visitors|number_format }} visitor{{ visitors != 1 ? 's' }}
                         {{- ready ? ', planned sample reached' : ', ' ~ progress ~ '% of planned sample' }}
                     {%- endif %}
                     {%- if showSite %}, {{ craft.app.sites.getSiteById(test.siteId).name ?? '' }}{% endif %}
