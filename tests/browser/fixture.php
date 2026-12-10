@@ -83,6 +83,17 @@ $plugin->goals->saveGoalsForTest($test, [
         'isEnabled' => true,
         'config' => ['pageUrl' => $path($goal), 'matchType' => Goal::MATCH_EXACT],
     ],
+    // Advanced mode: counted when the form's thank-you message appears (the check adds the form to the page)
+    [
+        'goalType' => Goal::TYPE_FORM,
+        'isEnabled' => true,
+        'config' => [
+            'mode' => 'advanced',
+            'formSelector' => 'form.abtc-check',
+            'successMethod' => 'element',
+            'successSelector' => '.abtc-thanks',
+        ],
+    ],
 ]);
 $test = $plugin->tests->getTestById($test->id);
 $draft = Entry::find()->draftId($test->getVariants()[0]->draftId)->status(null)->one() ?? $fail('no variant draft');

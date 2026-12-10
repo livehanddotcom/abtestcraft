@@ -303,11 +303,13 @@
     }
 
     /**
-     * Check if element is visible
+     * Whether an element is shown: it takes up space (not display:none, not
+     * inside a hidden parent) and isn't visibility:hidden. Measured by its
+     * boxes rather than offsetParent, which is also null for a position:fixed
+     * element such as a "Thanks!" toast.
      */
     function isVisible(el) {
-        return el && el.offsetParent !== null &&
-               getComputedStyle(el).display !== 'none' &&
+        return !!el && (el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0) &&
                getComputedStyle(el).visibility !== 'hidden';
     }
 
@@ -581,7 +583,8 @@
             childList: true,
             subtree: true,
             attributes: true,
-            attributeFilter: ['class', 'style']
+            // `hidden` (el.hidden = false) and `open` (a <dialog> or <details>) show an element too
+            attributeFilter: ['class', 'style', 'hidden', 'open']
         });
 
         // Track this observer for cleanup

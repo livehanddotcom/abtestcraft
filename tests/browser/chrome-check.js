@@ -1,5 +1,6 @@
 // Real-browser check of the tracking script: a visitor in headless Chrome is assigned and counted once,
-// keeps their version, has a phone click and a Page Visits goal counted, comes Back without being counted
+// keeps their version, has a phone click, a Page Visits goal and a form (once its thank-you message appears, shown by
+// removing `hidden` or as a fixed toast; never for a failed submission) counted, comes Back without being counted
 // again, and a speculation-rules prefetch of the tested page counts nobody. Counts are read from the
 // site's database (fixture.php). Uses Node's own fetch and WebSocket (Node 22+), no packages.
 //
@@ -95,8 +96,25 @@ async function newVisitor(port) {
   };
 }
 
+// Add a form to the page and submit it; it answers like an AJAX form: its thank-you message is shown by removing the
+// hidden attribute ('hidden'), as a fixed-position toast ('toast'), or never ('never', a failed submission).
+// Returns the counts from before the submission.
+async function submitForm(v, how) {
+  const before = JSON.parse(php('count', String(submitForm.testId)));
+  await v.js(`var f=document.createElement('form');f.className='abtc-check';f.innerHTML='<input name="email" value="a@example.com"><button>Send</button>';
+    var ok=document.createElement('p');ok.className='abtc-thanks';ok.hidden=true;ok.textContent='Thanks';
+    document.querySelectorAll('form.abtc-check,.abtc-thanks').forEach(function(e){e.remove();});document.body.append(f,ok);
+    f.addEventListener('submit',function(e){e.preventDefault();setTimeout(function(){
+      if(${JSON.stringify(how)}==='hidden'){ok.hidden=false;}
+      if(${JSON.stringify(how)}==='toast'){ok.remove();var t=document.createElement('div');t.className='abtc-thanks';t.style.cssText='position:fixed;right:8px;bottom:8px';t.textContent='Thanks';document.body.append(t);}
+    },300);});f.querySelector('button').click();return 1;`);
+  await sleep(1800);
+  return before;
+}
+
 (async () => {
   const fx = JSON.parse(php('setup'));
+  submitForm.testId = fx.testId;
   const counts = () => JSON.parse(php('count', String(fx.testId)));
   const chrome = await startChrome();
   let v;
@@ -131,6 +149,15 @@ async function newVisitor(port) {
     const c4 = counts();
     check('visiting the goal page counts the Page Visits goal', (c4.page || 0) === (c3.page || 0) + 1, JSON.stringify([c3, c4]));
 
+    // A form goal (advanced mode): counted when the thank-you message appears, however the page shows it
+    await v.go(fx.tested);
+    const c4f = await submitForm(v, 'never');
+    const c4g = counts();
+    check('a form whose thank-you message never appears is not counted', (c4g.form || 0) === (c4f.form || 0), JSON.stringify([c4f, c4g]));
+    await submitForm(v, 'hidden');
+    const c4h = counts();
+    check('…and is counted once its message appears (shown by removing the hidden attribute)', (c4h.form || 0) === (c4g.form || 0) + 1, JSON.stringify([c4g, c4h]));
+
     // Back to the tested page: no new visitor; restored from the back/forward cache means no new impression
     await v.go(fx.tested);
     await v.js('window.__abtcMark=1;return 1;');
@@ -143,6 +170,14 @@ async function newVisitor(port) {
     check('Back to the tested page shows the same version, with no new visitor', (await title()) === first && c6.visitors === c5.visitors, JSON.stringify([c5, c6]));
     check(restored ? '…restored from the back/forward cache: no new impression' : '…reloaded by the browser: one impression for that view',
       c6.impressions === c5.impressions + (restored ? 0 : 1), JSON.stringify([c5, c6]));
+    await v.close();
+
+    // Another visitor whose form says thanks in a fixed-position toast
+    v = await newVisitor(chrome.port);
+    await v.go(fx.tested);
+    const t0 = await submitForm(v, 'toast');
+    const t1 = counts();
+    check('a form whose thank-you message is a fixed-position toast is counted', (t1.form || 0) === (t0.form || 0) + 1, JSON.stringify([t0, t1]));
     await v.close();
 
     // A new visitor on a page that prefetches the tested page: nobody counted until they open it
