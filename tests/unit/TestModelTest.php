@@ -488,4 +488,20 @@ class TestModelTest extends Unit
         $test->winnerVariant = 'invalid';
         $this->assertFalse($test->validate(['winnerVariant']));
     }
+
+    /**
+     * Direction overrides would reverse the text after a test's name (the rest of an email's line);
+     * right-to-left names themselves, and the marks they may use, are kept
+     */
+    public function testNamesLoseDirectionOverrides(): void
+    {
+        $test = new Test();
+        $test->name = "Pricing \u{202E}txt.exe\u{202C} \u{2067}isolated\u{2069}";
+        $test->validate(['name']);
+        $this->assertSame('Pricing txt.exe isolated', $test->name);
+
+        $hebrew = "\u{05D1}\u{05D3}\u{05D9}\u{05E7}\u{05D4}\u{200F} 2";
+        $this->assertSame($hebrew, Test::withoutDirectionOverrides($hebrew));
+        $this->assertNull(Test::withoutDirectionOverrides(null));
+    }
 }

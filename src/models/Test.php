@@ -160,6 +160,21 @@ class Test extends Model
     public const GOAL_EMAIL = 'email';
     public const GOAL_DOWNLOAD = 'download';
 
+    /**
+     * The text without Unicode's direction embedding, override and isolate
+     * characters (U+202A–U+202E, U+2066–U+2069), which reverse or reorder the
+     * text after them, beyond the name itself (the rest of an email's line).
+     * Right-to-left names are unaffected: they don't need these.
+     */
+    public static function withoutDirectionOverrides(mixed $value): mixed
+    {
+        if (!is_string($value)) {
+            return $value;
+        }
+
+        return preg_replace('/[\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $value) ?? $value;
+    }
+
     public function defineRules(): array
     {
         return [
@@ -168,6 +183,8 @@ class Test extends Model
             // The variants' errors go under each variant's own field (variantEntries_<key>), the drafts'
             // under variantDraftIds and the split's under trafficShares
             [['variantDraftIds'], 'validateVariantDraft', 'skipOnEmpty' => false],
+            // Names show in lists and email subjects: an override character would reverse the text after it
+            [['name'], 'filter', 'filter' => [self::class, 'withoutDirectionOverrides'], 'skipOnEmpty' => true],
             [['name', 'handle'], 'string', 'max' => 255],
             [['hypothesis', 'variantDescription', 'learnings'], 'string', 'max' => self::MAX_TEXT_LENGTH],
             [

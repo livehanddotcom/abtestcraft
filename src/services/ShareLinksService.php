@@ -59,7 +59,7 @@ class ShareLinksService extends Component
         $record->type = $type;
         // 43 URL-safe characters, about 256 bits: can't be guessed
         $record->token = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
-        $label = $label !== null ? trim($label) : null;
+        $label = $label !== null ? trim((string) Test::withoutDirectionOverrides($label)) : null;
         $record->label = $label !== '' && $label !== null ? mb_substr($label, 0, 255) : null;
         $record->expiresAt = $days !== null ? Db::prepareDateForDb(new DateTime("+{$days} days")) : null;
         $record->createdById = Craft::$app->getUser()->getId();
