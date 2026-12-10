@@ -145,7 +145,10 @@ class GoalModelTest extends Unit
             'https://example.com/index.php?p=thank-you',
             PageVisitService::withoutQueryString('https://example.com/index.php?ref=' . str_repeat('x', 3000) . '&p=thank-you')
         );
-        $this->assertSame('/index.php?path=a%2Fb', PageVisitService::withoutQueryString('/index.php?x=1&path=a/b', 'path'));
+        $this->assertSame(
+            '/index.php?path=a%2Fb',
+            PageVisitService::withoutQueryString('/index.php?x=1&path=a/b', 'path')
+        );
         $this->assertSame('https://example.com/', PageVisitService::withoutQueryString('https://example.com/'));
     }
 
@@ -170,6 +173,11 @@ class GoalModelTest extends Unit
 
         $prefixed = $this->pageGoal('/fr/thank-you', Goal::MATCH_EXACT);
         $this->assertTrue($prefixed->matchesPageUrl('https://example.com/fr/thank-you', 'fr'), 'Full path still works');
+
+        // As the README says: the site's own path also matches the primary
+        // site's page of that path, and the full path matches only the site's
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/thank-you', 'fr'));
+        $this->assertFalse($prefixed->matchesPageUrl('https://example.com/thank-you', 'fr'));
 
         $home = $this->pageGoal('/', Goal::MATCH_EXACT);
         $this->assertTrue($home->matchesPageUrl('https://example.com/fr', 'fr'));
