@@ -433,7 +433,7 @@ ABTestCraft emails go to:
 - **The Emails page** (ABTestCraft → Emails), for people with the "Choose who gets ABTestCraft emails" permission: add any address, with or without an account (a client, an agency), and remove people. It's kept in the database, so it can be changed on a live site where admin changes are off. Anyone who can view results can add or remove themselves with **Email me** on the Tests list and results pages; they're emailed at their account's current address while their account is active and can view results.
 - **Notification Emails** in the plugin's settings: addresses that get every email on every environment, set by a developer in project config. It can be an environment variable, such as `$ABTESTCRAFT_EMAILS`, to email different people on each environment.
 
-Emails are plain text, sent with Craft's email settings (**Settings → Email**). **On Craft Cloud, set up a mail adapter** such as SMTP or an email service's own: Cloud has no mail service, so its default Sendmail doesn't work. When an email can't be delivered to anyone, ABTestCraft's pages say so (to admins and people who choose who gets emails) until one gets through.
+Emails are plain text, sent with Craft's email settings (**Settings → Email**). An email decided during a page view goes into Craft's queue, so the visitor doesn't wait for the mail server: Craft runs it once the page has been sent, or your queue worker does. From cron (`run-scheduled`) and queue workers it's sent at once. If `runQueueAutomatically` is off, run a queue worker, or these emails wait in the queue. **On Craft Cloud, set up a mail adapter** such as SMTP or an email service's own: Cloud has no mail service, so its default Sendmail doesn't work. When an email can't be delivered to anyone, ABTestCraft's pages say so (to admins and people who choose who gets emails) until one gets through.
 
 Each address gets one copy. Every email says why its recipient gets it, and people on the list get a link to stop (on the site's front end, so it works when the control panel is behind an IP allowlist; it asks first). If no one gets emails, nothing is sent, and the control panel warns you on ABTestCraft's pages.
 
@@ -454,7 +454,7 @@ The weekly summary is switched on or off on the Emails page. `'sendWeeklySummary
 | Safety guardrail | When the guardrail pauses or ends a test |
 | Variant switched off | When the guardrail switches off one variant of a test with several (the rest of the test carries on) |
 | Scheduled start, end or failed start | When a schedule acts |
-| Weekly summary | Monday mornings from 8am site time, when switched on (off by default) |
+| Weekly summary | Monday mornings from 8am site time, when switched on (off by default). It goes out with the first check that Monday; if nothing runs the check all Monday (no traffic and no cron), that week's summary is skipped |
 
 ## Microsoft Clarity
 

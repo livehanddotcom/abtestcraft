@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- ABTestCraft's emails no longer hold up the visitor whose page view runs the once-a-minute check. With a mail server that doesn't answer (outgoing SMTP blocked by the host, say), each address added a minute, so a scheduled start and a winner email kept one visitor's page loading for two minutes. Emails decided during a page view now go into Craft's queue and are sent once the page has been sent (or by your queue worker); from cron and queue workers they're sent at once.
+- A test's winner email is recorded before it's sent, so a request stopped while the mail server doesn't answer doesn't send it again at the next check.
+- A **Use a different entry** test's child pages are mapped when it starts, when its pages change, or when its winner is shown, not on every save. With more than 50 child pages each mapping is a queue job, so creating and starting a test queued two.
 - Reverting a page to one of its revisions while a **Change this page** test is running on it no longer turns the page into a draft (it disappeared from the site and the entries list). For a page first created by code (an import or a script), Craft's revert records a change to the page's ID, and merging that into the variant draft saved the draft over the page.
 - A Matrix block added to a page in the same second as a **Change this page** test is created now reaches the variant draft. Craft only merges blocks newer than the draft, to the second, so the block was missing from the variant, and publishing the variant removed it from the page.
 - Publishing a variant twice at once (a double click, or two people) now publishes it once. The second request waits, then says the draft was just published, instead of showing a database error or applying the draft a second time.
