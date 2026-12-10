@@ -446,11 +446,19 @@ class RoutingService extends Component
     {
         try {
             // Use Reflection to access the private _parent property
-            // Craft's getParent() checks this cached property first
+            // Craft's getParent() checks this cached property first. (Not setParent(): that also
+            // changes the entry's level and parent ID, as if the page had been moved.)
             $reflection = new \ReflectionClass(\craft\base\Element::class);
             $parentProperty = $reflection->getProperty('_parent');
             $parentProperty->setAccessible(true);
             $parentProperty->setValue($entry, $newParent);
+            // Craft 5.12.6+ keeps the cached parent only for the site it was loaded for
+            // (_parentSiteId), and loads the real parent otherwise
+            if ($reflection->hasProperty('_parentSiteId')) {
+                $siteIdProperty = $reflection->getProperty('_parentSiteId');
+                $siteIdProperty->setAccessible(true);
+                $siteIdProperty->setValue($entry, $entry->siteId);
+            }
         } catch (\Throwable $e) {
             Craft::warning(
                 "ABTestCraft: Could not override entry parent via Reflection: " . $e->getMessage(),
