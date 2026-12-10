@@ -38,6 +38,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The weekly summary no longer gives a paused test an estimate ("too early to call"), and marks a variant the guardrail switched off.
 - After the guardrail switches off all but one variant, the Breakdown by group no longer corrects for the switched-off variants, and the explainer no longer describes several comparisons.
 - Days are counted by the site's clock, so a test that ran a week across a daylight saving change shows 7 days, not 6.
+- Changes to a test are made one at a time. When two people, or a person and the scheduled check, the safety guardrail or "When a winner is found", changed a test at the same moment, each saved the test as their page had loaded it:
+  - Resuming a test on a page opened before it ended started it running again.
+  - Two tests on the same page could both start.
+  - A manual pause straight after the guardrail's dropped the guardrail's reason.
+  - A test moved to the trash could still be ended.
+  - Restoring a test someone had just deleted permanently showed an error page.
+  - Pausing or ending on an older page could switch back on a variant the guardrail had just switched off.
+
+  Each change is now checked against the test as it's saved. The second one says what happened ("This test has already ended", "This test is in the trash") and changes nothing.
+- Two people saving a test's settings at the same moment no longer both save: the second is told someone else saved it first. (Saving a form opened before someone else saved was already refused, but not when both saves arrived together.)
+- A test that never started (a draft, or one waiting for its start time) can no longer be ended; the control panel never offered it, but a forged request was accepted, and could publish or show the variant.
+- An end time that has already passed can no longer be saved. A draft saved that way started and ended in the same minute, with no visitors and two emails.
+- A test restored from the trash after its start time passed no longer starts by itself at the next check: the start time is cleared, as a restored running test comes back paused.
+- Switching ABTestCraft off and on again no longer stops running tests on pages cached by Blitz. While it was off, Blitz cached its pages as the original, and once it was back on, those copies were served without running Craft, so the test assigned and counted nobody on them until the cache was cleared. Running tests' pages, and pages showing a winner to everyone, are now cleared from the cache when ABTestCraft is switched on or off.
+- A test's settings page no longer shows an error after the test's site is deleted; it says the site has been deleted.
 - In a **Use a different entry** test, a grandchild of the tested page (or a page further down) no longer shows the variant entry as its own parent for variant visitors. Only the tested page's direct children get the variant as their parent; deeper pages keep their real parent, whose parent is the variant. The same applies while a winner is shown.
 - A browser prefetching or prerendering a tested page (Chrome's speculation rules, `<link rel="prefetch">`, Firefox's link prefetching) no longer assigns a version or counts the visitor before they've opened the page. It gets a `503` with `Cache-Control: no-store`, which browsers drop, and the page is loaded normally when the visitor opens it. A prerendered page also no longer reports a Page Visits goal until it's shown.
 - `HEAD` requests (link checkers, monitors) to a tested page are no longer assigned a version or counted.

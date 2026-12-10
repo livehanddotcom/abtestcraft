@@ -360,6 +360,10 @@ On Craft Cloud, add `abtestcraft/tests/run-scheduled` as a Scheduled Command on 
 
 If a scheduled test can't start (for example, its page is already in another running test), its schedule is cleared and you're emailed why.
 
+An end time must still be ahead when you save it; to end a test now, use **End test** on its results page. A start time in the past starts the test at the next check. A start time that passes while the test is in the trash is cleared when you restore it, so a restored test doesn't start by itself.
+
+Only one change is made to a test at a time. If two people (or one person and the scheduled check, the safety guardrail or "When a winner is found") change a test at the same moment, the first change is made and the second is checked against it: ending a test that has just ended, pausing a test that has just been paused, or starting a test that has just started on the same page as another says so and changes nothing. A settings form opened before someone else saved the test isn't saved, so it can't undo their changes; reload it and make your changes again.
+
 ## Applying the Winner
 
 When a test's variant wins, ABTestCraft can **show the variant to everyone** (or, for a test limited to some visitors, only to them: see [Who's in the Test](#whos-in-the-test)) on the original page's URL, with no cookies or tracking. Child pages follow, the variant's own URL keeps pointing search engines at the original (canonical), and the pages can be cached normally. Choose **Variant wins, show it to everyone** from the results page's **End test** menu (or **Show the variant to everyone** once the variant has won), use **Show the variant to everyone** on a completed test's results page, or set the test's **When a Winner Is Found** to do it automatically. **Stop showing the variant** puts the original back at any time. Blitz's and Craft Cloud's caches for the page are cleared (and purged, with a Blitz purger) whenever this changes. Any other CDN needs purging yourself, see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns).
@@ -655,7 +659,8 @@ The plugin creates the following tables that should be included in your backup s
 - **Visitor data**: Kept until you remove it. `./craft abtestcraft/tests/cleanup` deletes visitor assignment records from completed tests (older than 90 days by default). Results come from the aggregated daily statistics, so they don't change. Permanently deleting a test removes all of its visitor data and results.
 - **Statistics**: Aggregated daily, raw impressions not stored
 - **Completed tests**: Remain in database for historical reference
-- **Deleted tests**: **Delete test** (on a test's settings page) moves it to the **Trash** tab, where it stops running and its data is kept. From there you can **Restore** it (a test that was running comes back paused) or **Delete permanently**, which removes the test and all its results and can't be undone.
+- **Deleted pages and sites**: A test belongs to its original page and that page's site. If the page (or the site) is deleted, the test stays but can't show anything until the page is restored. Deleting the page for good deletes the test and all its results with it; Craft does this by itself once a deleted entry has been in its trash longer than the `softDeleteDuration` setting (30 days by default). Export a test's results first (`./craft abtestcraft/tests/export <testId>`) if you'll want them.
+- **Deleted tests**: **Delete test** (on a test's settings page) moves it to the **Trash** tab, where it stops running and its data is kept. From there you can **Restore** it (a test that was running comes back paused, and a start time that passed meanwhile is cleared) or **Delete permanently**, which removes the test and all its results and can't be undone.
 
 ### Archiving Old Data
 
