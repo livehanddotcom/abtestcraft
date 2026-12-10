@@ -303,11 +303,13 @@
     }
 
     /**
-     * Check if element is visible
+     * Whether an element is shown: it takes up space (not display:none, not
+     * inside a hidden parent) and isn't visibility:hidden. Measured by its
+     * boxes rather than offsetParent, which is also null for a position:fixed
+     * element such as a "Thanks!" toast.
      */
     function isVisible(el) {
-        return el && el.offsetParent !== null &&
-               getComputedStyle(el).display !== 'none' &&
+        return !!el && (el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0) &&
                getComputedStyle(el).visibility !== 'hidden';
     }
 
@@ -317,17 +319,8 @@
     function urlMatchesPath(url, goalPath, matchType) {
         if (!goalPath) return false;
 
-        // Normalize URLs
-        var currentPath = (url || window.location.pathname).toLowerCase();
-        var goal = goalPath.toLowerCase();
-
-        // Remove query strings and hashes
-        currentPath = currentPath.split('?')[0].split('#')[0];
-        goal = goal.split('?')[0].split('#')[0];
-
-        // Remove protocol and domain if present
-        currentPath = currentPath.replace(/^https?:\/\/[^\/]+/, '');
-        goal = goal.replace(/^https?:\/\/[^\/]+/, '');
+        var currentPath = pathOf(url || window.location.href);
+        var goal = pathOf(goalPath);
 
         switch (matchType) {
             case 'startsWith':
@@ -336,8 +329,34 @@
                 return currentPath.indexOf(goal) !== -1;
             case 'exact':
             default:
-                return currentPath === goal;
+                // A trailing slash is the same page
+                return (currentPath.replace(/\/+$/, '') || '/') === (goal.replace(/\/+$/, '') || '/');
         }
+    }
+
+    /**
+     * A URL's path, lowercase, without host, query string or fragment. Craft's
+     * URLs with the script name (/index.php?p=page, /index.php/page) give the
+     * page's path (Craft's default path parameter). Same rules as
+     * Goal::matchesPageUrl().
+     */
+    function pathOf(value) {
+        var parts = String(value).toLowerCase().trim().split('#')[0].split('?');
+        var path = parts[0].replace(/^https?:\/\/[^\/]+/, '');
+        var m = path.match(/^(.*?)\/index\.php(\/.*)?$/);
+        if (m) {
+            if (m[2]) {
+                path = m[1] + m[2];
+            } else {
+                var page = (parts[1] || '').split('&').filter(function(kv) { return kv.indexOf('p=') === 0; })[0];
+                page = page ? page.slice(2).replace(/\+/g, ' ') : '';
+                try { page = decodeURIComponent(page); } catch (e) { /* keep it encoded */ }
+                path = m[1] + '/' + page.replace(/^\/+/, '');
+            }
+        }
+        // /%C3%BCber-uns and /über-uns are the same page
+        try { path = decodeURIComponent(path); } catch (e) { /* keep it encoded */ }
+        return path.toLowerCase();
     }
 
     /**
@@ -406,7 +425,10 @@
      * Page visit goal, links to other sites only. Visits to pages on this
      * site are counted by the page-visit beacon on every page (see
      * PageVisitService), including after redirects, so only clicks through
-     * to an external URL matching the goal are counted here.
+     * to an external URL matching the goal are counted here: the goal must
+     * name that site ("https://partner.example/landing"). A goal that's only
+     * a path is a page on this site, so a link to another site's home page
+     * isn't a visit to a goal of "/".
      */
     function handlePageLinkClick(href) {
         var pageGoal = goals.page;
@@ -416,6 +438,9 @@
         var goalConfig = pageGoal.config || {};
         var pageUrl = goalConfig.pageUrl;
         var matchType = goalConfig.matchType || 'exact';
+
+        var goalHost = hostOf(pageUrl);
+        if (!goalHost || goalHost !== hostOf(href)) return false;
 
         if (urlMatchesPath(href, pageUrl, matchType)) {
             sendConversion('page', pageGoal.id);
@@ -478,8 +503,18 @@
             // Track immediately (not recommended)
             sendConversion('form', formGoal.id);
         } else if (successMethod === 'redirect') {
-            // Track immediately - the redirect to thank you page confirms success
-            sendConversion('form', formGoal.id);
+            // Counted on the thank-you page, if the visitor gets there: the submission is remembered for the next
+            // page, whose page-visit beacon reports it, and the server counts it when that page is the thank-you
+            // page. A submit the page's own script cancels (failed validation) isn't remembered. Without a
+            // thank-you page, or without sessionStorage, it's counted now as before.
+            if (!successSelector) {
+                sendConversion('form', formGoal.id);
+                return;
+            }
+            setTimeout(function() {
+                if (event.defaultPrevented) return;
+                if (!rememberFormRedirect(formGoal.id)) sendConversion('form', formGoal.id);
+            }, 0);
         } else if (successMethod === 'element') {
             // Wait for success element to appear (AJAX forms)
             observeSuccessElement(form, successSelector, function() {
@@ -503,6 +538,23 @@
         if (!event.target || event.target.nodeType !== 1) return;
 
         trackSmartPageReloadSubmit(event.target, formGoal);
+    }
+
+    /**
+     * Remember a form submission for the next page (see handleFormSubmit).
+     * Read and cleared by the page-visit beacon (PageVisitService).
+     */
+    function rememberFormRedirect(goalId) {
+        try {
+            var key = 'abtestcraft_form_redirect';
+            var list = JSON.parse(window.sessionStorage.getItem(key) || '[]');
+            if (!Array.isArray(list)) list = [];
+            list.push({ t: testHandle, g: goalId });
+            window.sessionStorage.setItem(key, JSON.stringify(list.slice(-10)));
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
 
     /**
@@ -566,7 +618,8 @@
             childList: true,
             subtree: true,
             attributes: true,
-            attributeFilter: ['class', 'style']
+            // `hidden` (el.hidden = false) and `open` (a <dialog> or <details>) show an element too
+            attributeFilter: ['class', 'style', 'hidden', 'open']
         });
 
         // Track this observer for cleanup
@@ -581,6 +634,20 @@
                 activeObservers[i].timeout = timeout;
                 break;
             }
+        }
+    }
+
+    /**
+     * The host a full address names ("https://www.Partner.example/x" and
+     * "//partner.example/x" give "partner.example"), or null for a path
+     */
+    function hostOf(value) {
+        var s = String(value || '').trim();
+        if (!/^(https?:)?\/\//i.test(s)) return null;
+        try {
+            return new URL(s, window.location.href).host.toLowerCase().replace(/^www\./, '');
+        } catch (e) {
+            return null;
         }
     }
 

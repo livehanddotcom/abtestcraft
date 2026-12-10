@@ -362,7 +362,9 @@ class TestsController extends Controller
         $refused = $primaryGoalDisabled || $draftProblem !== null || $goalProblems !== [] || $entryProblems !== []
             || $savedSince;
 
-        if ($refused || !ABTestCraft::getInstance()->tests->saveTest($test)) {
+        // Checked again as it's saved, under the test's lock: two people saving at once can't both win
+        $openedAtTime = $testId && is_numeric($openedAt) ? (int) $openedAt : null;
+        if ($refused || !ABTestCraft::getInstance()->tests->saveSettings($test, $openedAtTime)) {
             if ($refused) {
                 $test->validate();
             }
@@ -378,9 +380,11 @@ class TestsController extends Controller
             foreach ($entryProblems as $field => $problem) {
                 $test->addError($field, $problem);
             }
-            if ($savedSince) {
-                $test->addError('savedAt', 'Someone else saved this test after you opened it, so saving would undo '
-                    . 'their changes. Reload the page to see them, then make your changes again.');
+            if ($savedSince || $test->hasErrors('savedAt')) {
+                if (!$test->hasErrors('savedAt')) {
+                    $test->addError('savedAt', 'Someone else saved this test after you opened it, so saving would '
+                        . 'undo their changes. Reload the page to see them, then make your changes again.');
+                }
                 // The form keeps the time it was opened, so saving again is refused too
                 $test->dateUpdated = (new \DateTime())->setTimestamp((int) $openedAt);
             }
@@ -506,7 +510,7 @@ class TestsController extends Controller
         $test = $this->getPostedTest();
         $test->learnings = Craft::$app->getRequest()->getBodyParam('learnings');
 
-        if (!ABTestCraft::getInstance()->tests->saveTest($test)) {
+        if (!ABTestCraft::getInstance()->tests->saveSettings($test)) {
             $reason = $test->getFirstError('learnings') ?? '';
             Craft::$app->getSession()->setError(trim('Could not save learnings. ' . $reason));
             return null;
@@ -889,6 +893,7 @@ class TestsController extends Controller
         // The stored status, not isRunning(): that's always false in the trash
         $wasRunning = $test->status === Test::STATUS_RUNNING;
         $wasServing = $test->status === Test::STATUS_COMPLETED && $test->serveWinner;
+        $startPassed = $test->scheduledStartAt !== null && $test->scheduledStartAt <= new \DateTime();
 
         if (!ABTestCraft::getInstance()->tests->restoreTest($test)) {
             return $this->asFailure(Craft::t('abtestcraft', 'Could not restore test.'));
@@ -901,6 +906,10 @@ class TestsController extends Controller
             $wasServing => Craft::t(
                 'abtestcraft',
                 'Test restored. Its winner isn’t shown to everyone any more; show it again from its results page.'
+            ),
+            $startPassed => Craft::t(
+                'abtestcraft',
+                'Test restored. Its start time passed while it was in the trash, so start it, or give it a new one.'
             ),
             default => Craft::t('abtestcraft', 'Test restored.'),
         });

@@ -14,8 +14,10 @@ use craft\events\TemplateEvent;
 use craft\events\ElementEvent;
 use craft\events\MoveElementEvent;
 use craft\events\ModelEvent;
+use craft\events\PluginEvent;
 use craft\base\Element;
 use craft\services\Elements;
+use craft\services\Plugins;
 use craft\services\Structures;
 use craft\services\UserPermissions;
 use craft\web\UrlManager;
@@ -245,6 +247,16 @@ class ABTestCraft extends BasePlugin
 
     private function attachEventHandlers(): void
     {
+        // Switched on or off: its pages' cached copies would be served as they were cached (see
+        // PageCacheService::clearLiveTestPages())
+        $clearLivePages = function (PluginEvent $event): void {
+            if ($event->plugin === $this) {
+                $this->pageCache->clearLiveTestPages();
+            }
+        };
+        Event::on(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, $clearLivePages);
+        Event::on(Plugins::class, Plugins::EVENT_BEFORE_DISABLE_PLUGIN, $clearLivePages);
+
         // Register license alerts in CP
         if (Craft::$app->getRequest()->getIsCpRequest()) {
             Event::on(

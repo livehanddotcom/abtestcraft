@@ -96,6 +96,15 @@ class TestsController extends Controller
      *
      * @param string $test The test's ID or handle
      */
+    /**
+     * The winner as the results page shows it: an ended test's recorded winner (picked when it was ended, or
+     * the original when the guardrail ended it), otherwise the one the results call
+     */
+    private static function winner(Test $test, array $stats): ?string
+    {
+        return $test->isCompleted() && $test->winnerVariant !== null ? $test->winnerVariant : $stats['winner'];
+    }
+
     public function actionStats(string $test): int
     {
         $model = $this->findTest($test);
@@ -148,8 +157,9 @@ class TestsController extends Controller
             . ($stats['sampleReached'] ? ' (reached)' : '') . "\n");
         $this->stdout("  Days running: {$stats['daysRunning']} of at least {$stats['minimumDays']}\n");
 
-        if ($stats['winner']) {
-            $this->stdout("  Winner: " . $stats["versionLabels"][$stats["winner"]] . "\n", Console::FG_GREEN);
+        $winner = self::winner($model, $stats);
+        if ($winner) {
+            $this->stdout("  Winner: " . $stats["versionLabels"][$winner] . "\n", Console::FG_GREEN);
         }
 
         if ($stats['improvement'] !== null) {
@@ -363,7 +373,8 @@ class TestsController extends Controller
         $rows[] = ['Planned sample per version', $stats['sampleSizeNeeded']];
         $rows[] = ['Days running', $stats['daysRunning']];
         $rows[] = ['Significant', $stats['isSignificant'] ? 'Yes' : 'No'];
-        $rows[] = ['Winner', $stats['winner'] ? $stats['versionLabels'][$stats['winner']] : 'None'];
+        $winner = self::winner($model, $stats);
+        $rows[] = ['Winner', $winner ? $stats['versionLabels'][$winner] : 'None'];
         $rows[] = ['Improvement (%)', $stats['improvement'] ?? 'N/A'];
         $rows[] = ['Who\'s in the test', $model->getTargetingDescription() ?? 'Everyone'];
 

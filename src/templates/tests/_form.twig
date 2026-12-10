@@ -74,8 +74,11 @@
     <hr>
 
     <h2>Test Pages</h2>
-    {% if craft.app.isMultiSite and test.siteId %}
-        <p class="light" style="margin-top: -8px;">On the {{ craft.app.sites.getSiteById(test.siteId).name|t('site') }} site. Every entry in the test is chosen from that site.</p>
+    {% if test.siteId and not testSite %}
+        {# Its site was deleted (Craft keeps the test, and its results) #}
+        <p class="warning with-icon" style="margin-top: -8px;">{{ "This test's site has been deleted, so its pages can't be shown to visitors."|t('abtestcraft') }}</p>
+    {% elseif craft.app.isMultiSite and testSite %}
+        <p class="light" style="margin-top: -8px;">On the {{ testSite.name|t('site') }} site. Every entry in the test is chosen from that site.</p>
     {% endif %}
 
     {{ forms.elementSelectField({
@@ -1004,7 +1007,7 @@
 
             {{ forms.textField({
                 label: "URL Path"|t('abtestcraft'),
-                instructions: "The page URL path to track as a conversion."|t('abtestcraft'),
+                instructions: "The page URL path to track as a conversion. For a page on another site, enter its full address (https://partner.example/landing): clicks through to it count."|t('abtestcraft'),
                 id: 'goals-page-url',
                 name: 'goals[page][config][pageUrl]',
                 value: pageGoal ? pageGoal.getPageUrl() : '',
@@ -1339,14 +1342,14 @@ ABTestCraft.trackConversion('your-event-name');</code>
             {% if test.startedAt %}
                 <div class="data">
                     <dt class="heading">Started</dt>
-                    <dd class="value">{{ test.startedAt|date('short') }}</dd>
+                    <dd class="value">{{ test.startedAt|date('short', craft.abtestcraft.siteTimeZone) }}</dd>
                 </div>
             {% endif %}
 
             {% if test.endedAt %}
                 <div class="data">
                     <dt class="heading">Ended</dt>
-                    <dd class="value">{{ test.endedAt|date('short') }}</dd>
+                    <dd class="value">{{ test.endedAt|date('short', craft.abtestcraft.siteTimeZone) }}</dd>
                 </div>
             {% endif %}
         {% endif %}

@@ -948,4 +948,275 @@ class TestsServiceIntegrationTest extends Unit
             (clone $test->significanceNotifiedAt)->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s')
         );
     }
+
+    // ========================================
+    // One change at a time (R5): a page opened before someone else's change acts on the test as it's stored
+    // ========================================
+
+    /**
+     * Two copies of one test, as two admins' open pages have it
+     *
+     * @return array{Test, Test}
+     */
+    private function twoCopies(int $testId): array
+    {
+        $first = $this->service->getTestById($testId);
+        $second = $this->service->getTestById($testId);
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+
+        return [$first, $second];
+    }
+
+    private function activityCount(int $testId, string $type): int
+    {
+        return count(array_filter(
+            ABTestCraft::getInstance()->activity->getForTest($testId),
+            fn($activity) => $activity->type === $type,
+        ));
+    }
+
+    public function testPausingOnAPageOpenedBeforeTheTestEndedLeavesItEnded(): void
+    {
+        $record = $this->createTestRecord([
+            'status' => Test::STATUS_RUNNING,
+            'startedAt' => (new DateTime('-2 days'))->format('Y-m-d H:i:s'),
+        ]);
+        [$ending, $stale] = $this->twoCopies($record->id);
+
+        $this->assertTrue($this->service->completeTest($ending, null));
+        $this->assertFalse($this->service->pauseTest($stale));
+
+        $stored = $this->service->getTestById($record->id);
+        $this->assertSame(Test::STATUS_COMPLETED, $stored?->status);
+        $this->assertNull($stored?->pausedAt, 'An ended test has no pause left open');
+    }
+
+    public function testResumingOnAPageOpenedBeforeTheTestEndedLeavesItEnded(): void
+    {
+        $record = $this->createTestRecord([
+            'status' => Test::STATUS_PAUSED,
+            'startedAt' => (new DateTime('-2 days'))->format('Y-m-d H:i:s'),
+        ]);
+        $this->createEnabledGoal($record->id);
+        [$ending, $stale] = $this->twoCopies($record->id);
+
+        $this->assertTrue($this->service->completeTest($ending, null));
+        $this->assertIsString($this->service->startTest($stale));
+
+        $this->assertSame(Test::STATUS_COMPLETED, $this->service->getTestById($record->id)?->status);
+        $this->assertSame(0, $this->activityCount($record->id, 'resumed'));
+    }
+
+    public function testStartingTwiceFromTwoPagesStartsOnce(): void
+    {
+        $record = $this->createTestRecord(['status' => Test::STATUS_DRAFT]);
+        $this->createEnabledGoal($record->id);
+        [$first, $second] = $this->twoCopies($record->id);
+
+        $this->assertTrue($this->service->startTest($first));
+        $this->assertIsString($this->service->startTest($second));
+
+        $this->assertSame(1, $this->activityCount($record->id, 'started'));
+    }
+
+    public function testASecondTestOnTheSamePageDoesNotStartOnAPageOpenedBeforeTheFirstStarted(): void
+    {
+        [$controlEntryId, $variantEntryId] = $this->getValidEntryIds();
+        $one = $this->createTestRecord(['controlEntryId' => $controlEntryId, 'variantEntryId' => $variantEntryId]);
+        $two = $this->createTestRecord(['controlEntryId' => $controlEntryId, 'variantEntryId' => $variantEntryId]);
+        $this->createEnabledGoal($one->id);
+        $this->createEnabledGoal($two->id);
+        $first = $this->service->getTestById($one->id);
+        $second = $this->service->getTestById($two->id);
+
+        $this->assertTrue($this->service->startTest($first));
+        $this->assertIsString($this->service->startTest($second));
+
+        $this->assertSame(Test::STATUS_DRAFT, $this->service->getTestById($two->id)?->status);
+    }
+
+    public function testAManualPauseAfterTheGuardrailPausedKeepsTheGuardrailsReason(): void
+    {
+        $record = $this->createTestRecord([
+            'status' => Test::STATUS_RUNNING,
+            'startedAt' => (new DateTime('-2 days'))->format('Y-m-d H:i:s'),
+        ]);
+        [$guardrail, $stale] = $this->twoCopies($record->id);
+
+        $this->assertTrue($this->service->changeExclusively($guardrail, function () use ($guardrail) {
+            $guardrail->guardrailTriggeredAt = new DateTime();
+            $guardrail->guardrailMessage = 'The variant converted 40% worse.';
+            return $this->service->pauseTest($guardrail);
+        }));
+        $this->assertFalse($this->service->pauseTest($stale));
+
+        $stored = $this->service->getTestById($record->id);
+        $this->assertNotNull($stored?->guardrailTriggeredAt);
+        $this->assertSame('The variant converted 40% worse.', $stored?->guardrailMessage);
+        $this->assertSame(1, $this->activityCount($record->id, 'paused'));
+    }
+
+    public function testPausingOnAPageOpenedBeforeAVariantWasSwitchedOffKeepsItOff(): void
+    {
+        $record = $this->createTestRecord([
+            'status' => Test::STATUS_RUNNING,
+            'startedAt' => (new DateTime('-2 days'))->format('Y-m-d H:i:s'),
+        ]);
+        [$guardrail, $stale] = $this->twoCopies($record->id);
+        $stale->getVariants();
+
+        // As the guardrail switches a variant off
+        $variant = $guardrail->getVariants()[0];
+        $variant->disabledAt = new DateTime();
+        $variant->disabledReason = 'Converted 40% worse.';
+        $guardrail->setVariants([$variant]);
+        $this->assertTrue($this->service->saveSettings($guardrail));
+
+        $this->assertTrue($this->service->pauseTest($stale));
+
+        ABTestCraft::getInstance()->variants->forget($record->id);
+        $stored = $this->service->getTestById($record->id)?->getVariants()[0];
+        $this->assertNotNull($stored?->disabledAt, 'The pause saved the variant as its page had it');
+        $this->assertSame('Converted 40% worse.', $stored?->disabledReason);
+    }
+
+    public function testEndingOnAPageOpenedBeforeTheTestWentInTheTrashIsRefused(): void
+    {
+        $record = $this->createTestRecord([
+            'status' => Test::STATUS_RUNNING,
+            'startedAt' => (new DateTime('-2 days'))->format('Y-m-d H:i:s'),
+        ]);
+        [$trashing, $stale] = $this->twoCopies($record->id);
+
+        $this->assertTrue($this->service->deleteTest($trashing));
+        $this->assertFalse($this->service->completeTest($stale, Test::VARIANT_VARIANT, true));
+
+        $this->assertStringContainsString('trash', (string) $stale->getFirstError('status'));
+        $stored = $this->service->getTestById($record->id);
+        $this->assertSame(Test::STATUS_RUNNING, $stored?->status);
+        $this->assertFalse((bool) $stored?->serveWinner);
+    }
+
+    public function testATestThatNeverStartedCannotBeEnded(): void
+    {
+        // A draft, and one scheduled to start (a draft with a start time)
+        foreach (['draft' => null, 'scheduled' => '+1 day'] as $label => $startsIn) {
+            $record = $this->createTestRecord(['status' => Test::STATUS_DRAFT]);
+            if ($startsIn !== null) {
+                TestRecord::updateAll(
+                    ['scheduledStartAt' => (new DateTime($startsIn))->format('Y-m-d H:i:s')],
+                    ['id' => $record->id],
+                );
+            }
+            $test = $this->service->getTestById($record->id);
+
+            $this->assertFalse($this->service->completeTest($test, Test::VARIANT_VARIANT, true), $label);
+
+            $this->assertSame('Only a running or paused test can be ended.', $test?->getFirstError('status'), $label);
+            $stored = $this->service->getTestById($record->id);
+            $this->assertSame(Test::STATUS_DRAFT, $stored?->status, $label);
+            $this->assertFalse((bool) $stored?->serveWinner, $label);
+        }
+    }
+
+    public function testRestoringATestDeletedForGoodMeanwhileFailsCleanly(): void
+    {
+        $record = $this->createTestRecord(['dateDeleted' => (new DateTime())->format('Y-m-d H:i:s')]);
+        [$deleting, $stale] = $this->twoCopies($record->id);
+
+        $this->assertTrue($this->service->hardDeleteTest($deleting));
+        $this->assertFalse($this->service->restoreTest($stale));
+
+        $this->assertSame('This test no longer exists.', $stale->getFirstError('status'));
+        $this->assertNull(TestRecord::findOne($record->id));
+    }
+
+    public function testDeletingForGoodFromTheTrashLeavesATestRestoredMeanwhile(): void
+    {
+        $record = $this->createTestRecord(['dateDeleted' => (new DateTime())->format('Y-m-d H:i:s')]);
+        [$restoring, $stale] = $this->twoCopies($record->id);
+
+        $this->assertTrue($this->service->restoreTest($restoring));
+        $this->assertFalse($this->service->hardDeleteTest($stale));
+
+        $this->assertNotNull(TestRecord::findOne($record->id));
+    }
+
+    public function testSavingSettingsKeepsAPauseMadeSinceThePageOpened(): void
+    {
+        $record = $this->createTestRecord([
+            'status' => Test::STATUS_RUNNING,
+            'startedAt' => (new DateTime('-2 days'))->format('Y-m-d H:i:s'),
+        ]);
+        [$pausing, $editing] = $this->twoCopies($record->id);
+
+        $this->assertTrue($this->service->pauseTest($pausing));
+        $editing->name = 'Renamed while paused';
+        $this->assertTrue($this->service->saveSettings($editing));
+
+        $stored = $this->service->getTestById($record->id);
+        $this->assertSame(Test::STATUS_PAUSED, $stored?->status);
+        $this->assertNotNull($stored?->pausedAt);
+        $this->assertSame('Renamed while paused', $stored?->name);
+    }
+
+    public function testSavingSettingsOpenedBeforeSomeoneElseSavedIsRefused(): void
+    {
+        $record = $this->createTestRecord();
+        $test = $this->service->getTestById($record->id);
+        $openedAt = time() - 10;
+        TestRecord::updateAll(
+            ['dateUpdated' => (new DateTime('@' . time()))->format('Y-m-d H:i:s'), 'name' => 'Theirs'],
+            ['id' => $record->id],
+        );
+
+        $test->name = 'Mine';
+        $this->assertFalse($this->service->saveSettings($test, $openedAt));
+
+        $this->assertTrue($test->hasErrors('savedAt'));
+        $this->assertSame('Theirs', $this->service->getTestById($record->id)?->name);
+    }
+
+    public function testANewEndTimeThatHasPassedIsRefused(): void
+    {
+        $record = $this->createTestRecord();
+        $test = $this->service->getTestById($record->id);
+        $test->scheduledStartAt = new DateTime('-3 minutes');
+        $test->scheduledEndAt = new DateTime('-2 minutes');
+
+        $this->assertFalse($this->service->saveSettings($test));
+
+        $this->assertStringContainsString('already passed', (string) $test->getFirstError('scheduledEndAt'));
+        $this->assertNull($this->service->getTestById($record->id)?->scheduledEndAt);
+    }
+
+    public function testATestWhoseEndIsDueCanStillBeSaved(): void
+    {
+        $record = $this->createTestRecord([
+            'status' => Test::STATUS_RUNNING,
+            'startedAt' => (new DateTime('-2 days'))->format('Y-m-d H:i:s'),
+        ]);
+        TestRecord::updateAll(['scheduledEndAt' => (new DateTime('-1 minute'))->format('Y-m-d H:i:00')], ['id' => $record->id]);
+        $test = $this->service->getTestById($record->id);
+
+        $test->name = 'Renamed before the check ends it';
+        $this->assertTrue($this->service->saveSettings($test));
+
+        $this->assertSame('Renamed before the check ends it', $this->service->getTestById($record->id)?->name);
+    }
+
+    public function testAStartTimeThatPassedInTheTrashIsClearedOnRestore(): void
+    {
+        $passed = $this->createTestRecord(['dateDeleted' => (new DateTime())->format('Y-m-d H:i:s')]);
+        $ahead = $this->createTestRecord(['dateDeleted' => (new DateTime())->format('Y-m-d H:i:s')]);
+        TestRecord::updateAll(['scheduledStartAt' => (new DateTime('-1 hour'))->format('Y-m-d H:i:s')], ['id' => $passed->id]);
+        TestRecord::updateAll(['scheduledStartAt' => (new DateTime('+1 day'))->format('Y-m-d H:i:s')], ['id' => $ahead->id]);
+
+        $this->assertTrue($this->service->restoreTest($this->service->getTestById($passed->id)));
+        $this->assertTrue($this->service->restoreTest($this->service->getTestById($ahead->id)));
+
+        $this->assertNull($this->service->getTestById($passed->id)?->scheduledStartAt);
+        $this->assertNotNull($this->service->getTestById($ahead->id)?->scheduledStartAt);
+    }
 }
