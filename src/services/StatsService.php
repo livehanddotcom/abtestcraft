@@ -327,7 +327,11 @@ class StatsService extends Component
                 $converted[$key]
             );
             $comparisons[$key] = $significance + [
-                'improvement' => $this->calculateImprovement($rates[Test::VARIANT_CONTROL], $rates[$key]),
+                'improvement' => $this->calculateImprovement(
+                    $rates[Test::VARIANT_CONTROL],
+                    $rates[$key],
+                    $visitors[$key],
+                ),
                 'active' => in_array($key, $activeVariants, true),
             ];
         }
@@ -1172,7 +1176,7 @@ class StatsService extends Component
     }
 
     /**
-     * 95% confidence interval for a conversion rate (given as a proportion), in percent with the rates' two
+     * 95% confidence interval (Wilson) for a conversion rate (given as a proportion), in percent with the rates' two
      * decimals: with one, a low rate's range (0.12% ± 0.015%) showed as "0.1% to 0.1%" with no line
      */
     private function calculateConfidenceInterval(float $rate, int $n): array
@@ -1200,9 +1204,11 @@ class StatsService extends Component
      * the unrounded rates. Null when the control rate is 0 (no baseline to
      * compare with).
      */
-    private function calculateImprovement(float $controlRate, float $variantRate): ?float
+    private function calculateImprovement(float $controlRate, float $variantRate, ?int $variantVisitors = null): ?float
     {
-        if ($controlRate === 0.0) {
+        // Nothing to compare until both have a rate: the original has none to be relative to, and a
+        // variant without visitors yet has no rate at all (not 0%, which showed as "-100%")
+        if ($controlRate === 0.0 || $variantVisitors === 0) {
             return null;
         }
         return round((($variantRate - $controlRate) / $controlRate) * 100, 2);

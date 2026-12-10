@@ -417,10 +417,12 @@ class SegmentsService extends Component
                 if (empty($significant[$value . '|' . $key])) {
                     continue;
                 }
-                $difference = $row['differences'][$key] ?? 0;
-                if ($difference > 0 && ($better === null || $difference > $row['differences'][$better])) {
+                // By the unrounded gap, not the relative difference: a group whose original has no
+                // conversions has no relative difference, but a variant can still clearly be better there
+                $gap = $row['gaps'][$key] ?? 0;
+                if ($gap > 0 && ($better === null || $gap > $row['gaps'][$better])) {
                     $better = $key;
-                } elseif ($difference < 0 && ($worse === null || $difference < $row['differences'][$worse])) {
+                } elseif ($gap < 0 && ($worse === null || $gap < $row['gaps'][$worse])) {
                     $worse = $key;
                 }
             }
@@ -515,7 +517,7 @@ class SegmentsService extends Component
             }
         }
 
-        $visitors = $converted = $rates = $differences = $enough = $pValues = [];
+        $visitors = $converted = $rates = $differences = $gaps = $enough = $pValues = [];
         foreach ($versions as $version) {
             $counts = $group[$version];
             $rate = $counts['visitors'] > 0 ? $counts['converted'] / $counts['visitors'] : 0.0;
@@ -525,7 +527,12 @@ class SegmentsService extends Component
             if ($version === Test::VARIANT_CONTROL) {
                 continue;
             }
-            $differences[$version] = $controlRate > 0 ? round(($rate - $controlRate) / $controlRate * 100, 1) : null;
+            // Relative to the original: none when it has no rate to be relative to, or the variant no visitors
+            $differences[$version] = $controlRate > 0 && $counts['visitors'] > 0
+                ? round(($rate - $controlRate) / $controlRate * 100, 1)
+                : null;
+            // Which way the variant differs, also when the original has no conversions in the group
+            $gaps[$version] = $rate - $controlRate;
             $enough[$version] = min($control['visitors'], $counts['visitors']) >= $sampleNeeded;
             $chiSquared = Statistics::chiSquared2x2(
                 $control['visitors'],
@@ -543,6 +550,7 @@ class SegmentsService extends Component
             'converted' => $converted,
             'rates' => $rates,
             'differences' => $differences,
+            'gaps' => $gaps,
             'enough' => $enough,
             'pValues' => $pValues,
             'difference' => $first !== null ? $differences[$first] : null,
@@ -581,7 +589,7 @@ class SegmentsService extends Component
             1 - (1 - $settings->significanceThreshold) / max(1, $comparisons)
         ) ?? StatsService::DEFAULT_SAMPLE_SIZE;
 
-        $visitors = $converted = $rates = $perVisitor = $buyers = $differences = $enough = $pValues = [];
+        $visitors = $converted = $rates = $perVisitor = $buyers = $differences = $gaps = $enough = $pValues = [];
         $tooFewBuyers = false;
         foreach ($versions as $version) {
             $visitors[$version] = $group[$version]['visitors'];
@@ -592,9 +600,10 @@ class SegmentsService extends Component
             if ($version === Test::VARIANT_CONTROL) {
                 continue;
             }
-            $differences[$version] = $control['mean'] > 0
+            $differences[$version] = $control['mean'] > 0 && $sums[$version]['n'] > 0
                 ? round(($perVisitor[$version] - $control['mean']) / $control['mean'] * 100, 1)
                 : null;
+            $gaps[$version] = $perVisitor[$version] - $control['mean'];
             $enoughVisitors = min($visitors[Test::VARIANT_CONTROL], $visitors[$version]) >= $sampleNeeded;
             $enoughBuyers = min($buyers[Test::VARIANT_CONTROL], $buyers[$version]) >= StatsService::MIN_BUYERS;
             $enough[$version] = $enoughVisitors && $enoughBuyers;
@@ -612,6 +621,7 @@ class SegmentsService extends Component
             'revenuePerVisitor' => $perVisitor,
             'buyers' => $buyers,
             'differences' => $differences,
+            'gaps' => $gaps,
             'enough' => $enough,
             'pValues' => $pValues,
             'difference' => $first !== null ? $differences[$first] : null,
