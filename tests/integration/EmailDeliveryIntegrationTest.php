@@ -295,8 +295,10 @@ class EmailDeliveryIntegrationTest extends Unit
 
     /**
      * @param string[] $permissions
+     * @param bool $canOpenPlugin With Craft's "Access the control panel" and "Access ABTestCraft", without which the
+     * plugin's own permissions don't count (ABTestCraft::canAccessPlugin())
      */
-    private function createUser(array $permissions): User
+    private function createUser(array $permissions, bool $canOpenPlugin = true): User
     {
         $user = new User([
             'username' => 'delivery-' . strtolower(StringHelper::randomString(8)),
@@ -305,7 +307,10 @@ class EmailDeliveryIntegrationTest extends Unit
         ]);
         $this->assertTrue(Craft::$app->getElements()->saveElement($user, false));
         $this->userIds[] = (int) $user->id;
-        Craft::$app->getUserPermissions()->saveUserPermissions($user->id, $permissions);
+        Craft::$app->getUserPermissions()->saveUserPermissions(
+            $user->id,
+            $canOpenPlugin ? array_values(array_unique([...$permissions, 'accesscp', 'accessplugin-abtestcraft'])) : $permissions
+        );
 
         return User::find()->id($user->id)->status(null)->one();
     }

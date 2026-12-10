@@ -26,8 +26,8 @@
     // Judged on revenue (1.9.0): cumulative revenue per visitor instead of the conversion rate
     var byRevenue = {{ ((stats.judgedOn ?? 'rate') == 'revenue' and stats.revenue)|json_encode|raw }};
     var currency = {{ (stats.revenue.currency ?? null)|json_encode|raw }};
-    // Craft's formatting locale (the site's language on a shared report), as the tables use
-    var locale = {{ craft.app.formattingLocale.id|replace({'_': '-'})|json_encode|raw }};
+    // Amounts are formatted the English way, like the tables and the page's words
+    var locale = {{ craft.app.sourceLanguage|replace({'_': '-'})|json_encode|raw }};
     var money = function(v) {
         try {
             return currency ? new Intl.NumberFormat(locale, { style: 'currency', currency: currency }).format(v) : v.toFixed(2);

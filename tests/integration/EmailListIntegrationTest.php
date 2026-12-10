@@ -167,10 +167,17 @@ class EmailListIntegrationTest extends Unit
         $this->assertSame([$viewer->email], array_column($recipients->getRecipients(), 'email'));
 
         // Without permission to view results: kept, not emailed
-        Craft::$app->getUserPermissions()->saveUserPermissions($viewer->id, []);
+        Craft::$app->getUserPermissions()->saveUserPermissions($viewer->id, ['accesscp', 'accessplugin-abtestcraft']);
         $this->assertSame([], $recipients->getRecipients());
         $this->assertSame("can't view results", $recipients->getListEntries()[0]['reason']);
-        Craft::$app->getUserPermissions()->saveUserPermissions($viewer->id, ['abtestcraft:viewresults']);
+        Craft::$app->getUserPermissions()->saveUserPermissions($viewer->id, ['abtestcraft:viewresults', 'accesscp', 'accessplugin-abtestcraft']);
+        $this->assertCount(1, $recipients->getRecipients());
+
+        // Control panel access taken away (R6): the emails carry results, so they stop too
+        Craft::$app->getUserPermissions()->saveUserPermissions($viewer->id, ['abtestcraft:viewresults', 'accessplugin-abtestcraft']);
+        $this->assertSame([], $recipients->getRecipients());
+        $this->assertSame("can't open ABTestCraft", $recipients->getListEntries()[0]['reason']);
+        Craft::$app->getUserPermissions()->saveUserPermissions($viewer->id, ['abtestcraft:viewresults', 'accesscp', 'accessplugin-abtestcraft']);
         $this->assertCount(1, $recipients->getRecipients());
 
         // A suspended account isn't emailed
@@ -489,7 +496,7 @@ class EmailListIntegrationTest extends Unit
 
         $this->assertStringContainsString('## Emails', $text);
         $this->assertStringContainsString(
-            '- Email list: 1 typed, 2 "Email me", 1 not emailed (account deleted or not active, or can\'t view results)',
+            '- Email list: 1 typed, 2 "Email me", 1 not emailed (account deleted or not active, or can\'t open ABTestCraft or view results)',
             $text
         );
         $this->assertStringContainsString('- This site: live (set by productionSite in config/abtestcraft.php)', $text);
@@ -510,7 +517,12 @@ class EmailListIntegrationTest extends Unit
     /**
      * @param array<string> $permissions
      */
-    private function createUser(array $permissions): User
+    /**
+     * @param string[] $permissions
+     * @param bool $canOpenPlugin With Craft's "Access the control panel" and "Access ABTestCraft", without which the
+     * plugin's own permissions don't count (ABTestCraft::canAccessPlugin())
+     */
+    private function createUser(array $permissions, bool $canOpenPlugin = true): User
     {
         $user = new User([
             'username' => 'emails-' . strtolower(StringHelper::randomString(8)),
@@ -519,7 +531,10 @@ class EmailListIntegrationTest extends Unit
         ]);
         $this->assertTrue(Craft::$app->getElements()->saveElement($user, false));
         $this->userIds[] = (int) $user->id;
-        Craft::$app->getUserPermissions()->saveUserPermissions($user->id, $permissions);
+        Craft::$app->getUserPermissions()->saveUserPermissions(
+            $user->id,
+            $canOpenPlugin ? array_values(array_unique([...$permissions, 'accesscp', 'accessplugin-abtestcraft'])) : $permissions
+        );
 
         return User::find()->id($user->id)->status(null)->one();
     }

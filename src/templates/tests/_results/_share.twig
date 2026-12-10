@@ -85,15 +85,15 @@
                                     <span class="light">The original page has no URL</span>
                                 {% endif %}
                             </td>
-                            <td>{{ link.label ?: '—' }}</td>
-                            <td>
+                            <td data-label="For">{{ link.label ?: '—' }}</td>
+                            <td data-label="Expires">
                                 {% if link.expiresAt %}
                                     <span class="{{ link.isExpired ? 'error' }}">{{ link.expiresAt|datetime('short') }}</span>
                                 {% else %}
                                     Never
                                 {% endif %}
                             </td>
-                            <td>{{ link.lastUsedAt ? link.lastUsedAt|timestamp('short') : 'Not yet'|t('abtestcraft') }}</td>
+                            <td data-label="Last opened">{{ link.lastUsedAt ? link.lastUsedAt|timestamp('short') : 'Not yet'|t('abtestcraft') }}</td>
                             <td class="thin">
                                 <form method="post" style="margin: 0;">
                                     {{ csrfInput() }}
@@ -125,4 +125,13 @@
     .abtc-share-type { font-weight: 600; color: var(--abtc-ink); margin-bottom: 4px; }
     .abtc-share-links .copytext { display: flex; }
     .abtc-share-links .copytext input { flex: 1; min-width: 0; font-size: 12px; }
+    /* Phones: one link per block, so the link stays wide enough to read and Revoke stays on screen */
+    @media (max-width: 640px) {
+        .abtc-share-links thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+        .abtc-share-links, .abtc-share-links tbody, .abtc-share-links tr, .abtc-share-links td { display: block; width: auto !important; }
+        .abtc-share-links tr { padding: 10px 0; border-bottom: 1px solid #e2e8f0; }
+        .abtc-share-links td { padding: 3px 0 !important; border: 0 !important; }
+        .abtc-share-links td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; color: #475569; }
+        .abtc-share-links td.thin { padding-top: 8px !important; }
+    }
 {% endcss %}

@@ -219,6 +219,27 @@ class SegmentsIntegrationTest extends Unit
         $this->assertFalse($breakdown['campaign']['hasData']);
     }
 
+    /**
+     * R4-2: a group where the original has no conversions has no relative difference, but a variant can
+     * still clearly be better there (it always said "No clear difference")
+     */
+    public function testAVariantCanBeBetterWhereTheOriginalHasNoConversions(): void
+    {
+        $test = $this->createTest();
+        $this->addRow($test, 'device', 'mobile', 'control', 5000, 0);
+        $this->addRow($test, 'device', 'mobile', 'variant', 5000, 40);
+        // And a variant without visitors in a group has no difference either
+        $this->addRow($test, 'visitorType', 'new', 'control', 300, 30);
+
+        $breakdown = ABTestCraft::getInstance()->segments->getBreakdown($test);
+        $mobile = $breakdown['device']['rows'][0];
+
+        $this->assertSame('mobile', $mobile['value']);
+        $this->assertNull($mobile['difference'], 'No rate in the original to be relative to');
+        $this->assertSame('better', $mobile['verdict']);
+        $this->assertNull($breakdown['visitorType']['rows'][0]['differences']['variant'], 'Not -100%');
+    }
+
     public function testCorrectionForManyGroups(): void
     {
         $test = $this->createTest();

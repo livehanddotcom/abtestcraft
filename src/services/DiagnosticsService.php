@@ -98,7 +98,8 @@ class DiagnosticsService extends Component
         $notSent = count(array_filter($entries, fn($entry) => !$entry['sends']));
         $lines[] = '## Emails';
         $lines[] = '- Email list: ' . (count($entries) - $people) . ' typed, ' . $people . ' "Email me"'
-            . ($notSent ? ", {$notSent} not emailed (account deleted or not active, or can't view results)" : '');
+            . ($notSent ? ", {$notSent} not emailed (account deleted or not active, or can't open ABTestCraft"
+                . ' or view results)' : '');
         $lines[] = '- This site: ' . ($recipients->isProductionSite() ? 'live' : 'development or staging')
             . ' (' . $recipients->siteKindReason() . '); the list is '
             . ($recipients->usesListHere() ? 'emailed' : 'not emailed') . ' from here';
@@ -226,7 +227,7 @@ class DiagnosticsService extends Component
                 . ($stats['progressPercent'] ?? 0) . '% reached, day ' . ($stats['daysRunning'] ?? 0)
                 . ' (minimum ' . ($stats['minimumDays'] ?? '?') . ')';
             $lines[] = '- Winner by the numbers: ' . ($stats['winner'] ?? 'none') . ', confidence '
-                . round(($stats['confidence'] ?? 0) * 100, 1) . '%'
+                . number_format((float) ($stats['confidencePercent'] ?? 0), 1) . '%'
                 . (($stats['verdictReady'] ?? false) ? '' : ' (provisional)');
             if (!empty($stats['srm']['detected'])) {
                 $lines[] = '- Visitors are NOT split as configured (sample ratio check failed)';

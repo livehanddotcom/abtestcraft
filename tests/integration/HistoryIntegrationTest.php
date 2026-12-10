@@ -112,10 +112,13 @@ class HistoryIntegrationTest extends Unit
     {
         $tests = ABTestCraft::getInstance()->tests;
         $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
-        $test->guardrailTriggeredAt = new DateTime();
-        $test->guardrailMessage = 'The variant converted 40% worse.';
 
-        $this->assertTrue(ABTestCraft::getInstance()->activity->by(Activity::BY_GUARDRAIL, fn() => $tests->pauseTest($test)));
+        // As the guardrail does it: its reason set on the test as it's stored now, under the test's lock
+        $this->assertTrue($tests->changeExclusively($test, function () use ($test, $tests) {
+            $test->guardrailTriggeredAt = new DateTime();
+            $test->guardrailMessage = 'The variant converted 40% worse.';
+            return ABTestCraft::getInstance()->activity->by(Activity::BY_GUARDRAIL, fn() => $tests->pauseTest($test));
+        }));
 
         $paused = $this->history($test)[0];
         $this->assertSame(Activity::TYPE_PAUSED, $paused->type);
