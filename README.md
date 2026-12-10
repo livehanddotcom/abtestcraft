@@ -217,8 +217,16 @@ Each test also has, on its settings page:
 - **Primary goal.** With several goals, choose the one that matters most as the test's primary goal; the others are still reported in the goal breakdown. "Any goal" counts a visitor who completed any enabled goal.
 - **No early calls.** A winner is only called once each version has reached the planned sample size (worked out from the control's conversion rate, the Minimum Detectable Effect and the Significance Threshold, with 80% power) **and** the test has run the Minimum Test Duration. Until then the confidence is shown as provisional, and no significance email is sent. Checking results repeatedly and stopping the first time they look significant is the most common way A/B tests produce false winners.
 - **No significant difference** once the sample is reached means the change didn't make a measurable difference: either version is a reasonable choice.
-- **Split check.** If visitors split noticeably differently from the traffic split (for example 60/40 on a 50/50 test), the results page warns you: a page cache, redirect or bot traffic is usually affecting one version, which makes the comparison unreliable.
+- **Split check.** If visitors split noticeably differently from the traffic split (for example 60/40 on a 50/50 test), the results page warns you: a page cache, redirect or bot traffic is usually affecting one version, which makes the comparison unreliable. It warns only from 100 visitors and when the split is very unlikely to be chance (p < 0.001). Once the guardrail switches a variant off, new visitors are split between the versions still in the test in proportion to their shares, and the check compares those versions.
 - **Conversion Counting** (in the settings) only changes the raw conversion totals, not the result.
+- **Small and empty numbers.**
+  - A comparison needs at least 10 visitors in each version. Below that it shows no confidence.
+  - A variant with no visitors yet shows no improvement, rather than −100%.
+  - Until the original has a conversion (or, judged on revenue, some revenue), there's nothing to work out the planned sample from. Each version then needs 1,000 visitors.
+  - A Minimum Detectable Effect that would take the original's rate past 100% is planned as a rise to 99.99%.
+- **The 95% range** beside each rate is a Wilson score interval. It stays sensible on small samples and at 0% or 100%: 0 of 500 visitors is "0% to 0.77%", not "0% to 0%".
+- **The headline confidence** is the winner's. Before there's a winner, it's the leading variant's: the one with the highest rate (or revenue per visitor) among those still in the test. It's rounded down to 0.1% and shown as at most 99.9%, so a result just short of the threshold never shows as reaching it.
+- **Switched-off variants** leave the correction. With several variants, the confidence level is corrected for the variants still in the test, and so is the planned sample. When the guardrail switches one off, the rest are compared as if the test had one variant fewer.
 - **Paused time doesn't count.** A paused test shows everyone the original and counts nothing. Its day count, the Minimum Test Duration and the time estimate count only the time it was running, so a pause doesn't let a test reach a verdict on fewer days of data. Resuming keeps the original start date. Time in the trash counts as paused.
 
 ## Craft Commerce
@@ -302,7 +310,8 @@ A visitor's groups are recorded once, when they're first assigned, and their lat
 
 With several groups, one will often look like a winner by chance, so:
 
-- A row says **Too few visitors to tell** until every version in that group reaches the planned sample size for the group's own conversion rate (the same calculation the whole test uses).
+- Each variant is compared in a group once it and the original both reach the planned sample size for the group's own conversion rate. This is the same calculation the whole test uses, with 1,000 visitors when the original has no conversions in the group. Judged on revenue, each also needs 50 buyers there.
+- A row says **Too few visitors to tell** until at least one variant has.
 - Otherwise it says **Variant likely better** or **Variant likely worse** only when the difference holds after correcting for the number of groups compared (Holm–Bonferroni), and **No clear difference** when it doesn't.
 - Groups never call a winner. Decide on the whole test's result, or run a new test aimed at the group.
 
