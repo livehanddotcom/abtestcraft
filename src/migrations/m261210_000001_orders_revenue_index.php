@@ -8,7 +8,7 @@ use craft\db\Migration;
 use craft\helpers\Db;
 
 /**
- * An index for revenue (1.9.1): the results add up each buyer's orders by
+ * An index for revenue (1.10.0): the results add up each buyer's orders by
  * test, version and visitor. Without it, a test with 400,000 orders took
  * 2.7 s and the tests list 5.5 s with a million (R10); with it, 0.4 s and 0.9 s.
  *
