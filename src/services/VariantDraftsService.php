@@ -782,7 +782,8 @@ class VariantDraftsService extends Component
      * copy was saved more than once (its dates differ). A draft gets its own copy of a page's block when it edits
      * it, in one save, so a block the variant edited was removed from it (R13 J3). Whether the draft changed the
      * block is what Craft records against the copy, so the copy's dates are set from that: kept when the variant
-     * edited it, removed when it didn't (as the README says).
+     * edited it, removed when it didn't (as the README says). Also lets a copy merged in the same second as the
+     * page's block was saved get that save.
      */
     private function settleRemovedBlocks(Entry $draft): void
     {
@@ -797,8 +798,8 @@ class VariantDraftsService extends Component
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $rows = (new Query())
                 ->select([
-                    'd.id', 'd.dateCreated', 'd.dateUpdated',
-                    'canonicalDeleted' => 'c.dateDeleted', 'hasCanonical' => 'c.id',
+                    'd.id', 'd.dateCreated', 'd.dateUpdated', 'd.dateLastMerged',
+                    'canonicalDeleted' => 'c.dateDeleted', 'hasCanonical' => 'c.id', 'canonicalUpdated' => 'c.dateUpdated',
                 ])
                 ->from(['o' => Table::ELEMENTS_OWNERS])
                 ->innerJoin(['d' => Table::ELEMENTS], '[[d.id]] = [[o.elementId]]')
@@ -815,6 +816,15 @@ class VariantDraftsService extends Component
                 $owners[] = $id;
                 if ($row['hasCanonical'] !== null && $row['canonicalDeleted'] !== null) {
                     $copies[] = $row;
+                } elseif (
+                    $row['hasCanonical'] !== null && $row['dateLastMerged'] !== null
+                    && $row['dateLastMerged'] === $row['canonicalUpdated']
+                ) {
+                    // Merged in the same second as the page's block was last saved: Craft takes it as up to date,
+                    // and a second save of the page in that second never reached the copy (R15-M2). Merging again
+                    // is harmless: Craft only copies what the copy didn't change itself.
+                    $earlier = (new \DateTime((string) $row['dateLastMerged'], new \DateTimeZone('UTC')))->modify('-1 second');
+                    Db::update(Table::ELEMENTS, ['dateLastMerged' => $earlier->format('Y-m-d H:i:s')], ['id' => $id], [], false);
                 }
             }
         }
@@ -824,12 +834,49 @@ class VariantDraftsService extends Component
                 || (new Query())->from(Table::CHANGEDATTRIBUTES)->where(['elementId' => $id])->exists();
             $created = new \DateTime((string) $copy['dateCreated'], new \DateTimeZone('UTC'));
             $updated = new \DateTime((string) $copy['dateUpdated'], new \DateTimeZone('UTC'));
-            if ($edited === ($updated != $created)) {
-                continue;
+            if ($edited !== ($updated != $created)) {
+                $date = $edited ? (clone $created)->modify('+1 second') : $created;
+                Db::update(Table::ELEMENTS, ['dateUpdated' => $date->format('Y-m-d H:i:s')], ['id' => $id], [], false);
             }
-            $date = $edited ? (clone $created)->modify('+1 second') : $created;
-            Db::update(Table::ELEMENTS, ['dateUpdated' => $date->format('Y-m-d H:i:s')], ['id' => $id], [], false);
+            if ($edited) {
+                $this->keepBlocksInsideCopy($id);
+            }
         }
+    }
+
+    /**
+     * A copy the variant keeps shares the blocks inside it that the variant didn't edit with the page's block, and
+     * Craft deleted those with the page's block: they're brought back, owned by the copy, at any depth. Otherwise
+     * the variant kept an empty or partial group, and publishing put it on the page (R15-M1). Craft does the same
+     * for a revision's blocks when their owner is deleted.
+     */
+    private function keepBlocksInsideCopy(int $copyId): void
+    {
+        $owners = [$copyId];
+        for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
+            $rows = (new Query())
+                ->select(['o.elementId', 'o.ownerId', 'n.primaryOwnerId', 'primaryDeleted' => 'p.dateDeleted'])
+                ->from(['o' => Table::ELEMENTS_OWNERS])
+                ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+                ->innerJoin(['n' => Table::ENTRIES], '[[n.id]] = [[o.elementId]]')
+                ->leftJoin(['p' => Table::ELEMENTS], '[[p.id]] = [[n.primaryOwnerId]]')
+                ->where(['o.ownerId' => $owners, 'e.deletedWithOwner' => true])
+                ->andWhere(['not', ['e.dateDeleted' => null]])
+                ->all();
+            $owners = [];
+            foreach ($rows as $row) {
+                $id = (int) $row['elementId'];
+                // Its owner was the page's deleted block: the copy (or a block brought back inside it) owns it now
+                if ($row['primaryOwnerId'] === null || $row['primaryDeleted'] !== null) {
+                    Db::update(Table::ENTRIES, ['primaryOwnerId' => (int) $row['ownerId']], ['id' => $id], [], false);
+                }
+                $owners[] = $id;
+            }
+            if ($owners !== []) {
+                Db::update(Table::ELEMENTS, ['dateDeleted' => null, 'deletedWithOwner' => null], ['id' => $owners], [], false);
+            }
+        }
+        Craft::$app->getElements()->invalidateCachesForElementType(Entry::class);
     }
 
     /**

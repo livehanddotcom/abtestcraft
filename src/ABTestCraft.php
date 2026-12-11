@@ -936,6 +936,11 @@ class ABTestCraft extends BasePlugin
 
     private function chooseVersion(TemplateEvent $event): void
     {
+        // Craft's error page for a tested page that ended in an error (`{% exit 404 %}`): it renders as it is, and
+        // the visit was counted already (R15-A1)
+        if (Craft::$app->getErrorHandler()->exception !== null) {
+            return;
+        }
         $template = $event->template;
         $variables = $event->variables;
         try {

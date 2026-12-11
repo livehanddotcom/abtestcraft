@@ -76,6 +76,43 @@ class FailOpenIntegrationTest extends Unit
     }
 
     /**
+     * R15-A1: `{% exit 404 %}` in a tested page's template makes Craft render its error page as a page template
+     * too. The version was chosen again for it: variant visitors got the variant's template without its
+     * variables (an error in production), and every visitor was counted twice.
+     */
+    public function testCraftsErrorPageIsLeftAsItIs(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $calls = new \ArrayObject();
+        $this->swap('routing', new class($calls) extends RoutingService {
+            public function __construct(private \ArrayObject $calls)
+            {
+                parent::__construct();
+            }
+
+            public function handleBeforeRender(TemplateEvent $event, ?array $roles = null): void
+            {
+                $this->calls[] = $event->template;
+                $event->template = 'variant/_entry';
+            }
+        });
+        $errorHandler = Craft::$app->getErrorHandler();
+        $errorHandler->exception = new \yii\web\NotFoundHttpException();
+        try {
+            $error = new TemplateEvent(['template' => '404', 'variables' => ['statusCode' => 404]]);
+            $plugin->beforeRenderPage($error);
+        } finally {
+            $errorHandler->exception = null;
+        }
+        $this->assertSame('404', $error->template);
+        $this->assertSame([], $calls->getArrayCopy(), 'The version isn\'t chosen (or counted) again');
+
+        $page = new TemplateEvent(['template' => 'pages/_entry', 'variables' => []]);
+        $plugin->beforeRenderPage($page);
+        $this->assertSame('variant/_entry', $page->template, 'Pages are still handled');
+    }
+
+    /**
      * R14-F2: the template helpers the README suggests for navigation run during the render, outside the plugin's
      * render handlers. A failure in them gives the page Craft's own answer, not an error page, and keeps it out of
      * page caches.

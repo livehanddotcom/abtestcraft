@@ -123,11 +123,11 @@ A draft is its own element, so in templates `entry.id` is the draft's ID for var
 Drafts exist in every site of their page, and fields that aren't translatable are shared between sites, as with any Craft draft. Publishing the variant applies it to every site that shares that content.
 
 **Editing the page during a test.** Changes to the page reach the variant draft as soon as the page is saved, except in the fields the draft changed itself: there the draft keeps its own version, as Craft does when it merges a draft. Craft's merge has a few limits with Matrix blocks (and other nested entries):
-- **Their order.** Reordering the page's blocks reaches the draft only if the draft hasn't changed that field's blocks itself (from Craft 5.12.6; on earlier versions it never does). Otherwise publishing the variant puts them back in the draft's order.
-- **A block added to the page during the test and then removed from the draft** comes back in the draft the next time the page is saved.
+- **Their order.** Reordering the page's blocks reaches the draft only if the draft hasn't changed that field's blocks itself (from Craft 5.12.6; on earlier versions it never does). Otherwise publishing the variant puts them back in the draft's order. When the page and the draft each add a block at the end, publishing can put those two in the other order from the one variant visitors saw.
+- **A block added to the page during the test and then removed from the draft** comes back in the draft the next time the page is saved (on Craft 5.0 it stays removed).
 - **A block removed from the page** is removed from the draft too, unless the draft edited it (blocks inside blocks too).
-- **A block the draft edited** gets the page's later edits to its other fields from Craft 5.6.2. On earlier versions it keeps what it had when the draft edited it.
-- **Reverting the page** to an earlier revision counts as a page save: the draft gets the page's content back, except where the draft has its own edits. A block the revert brings back to the page doesn't come back to a draft that no longer has it, so publishing the variant would remove it from the page again.
+- **A block the draft edited** gets the page's later edits to its other fields from Craft 5.6.2. On earlier versions it keeps what it had in its fields when the draft edited it, though its title and the blocks inside it still get the page's edits.
+- **Reverting the page** to an earlier revision counts as a page save: the draft gets the page's content back, except where the draft has its own edits. A block the revert brings back to the page comes back to the draft too, unless the draft removed it itself: then publishing the variant would remove it from the page again.
 
 For bigger changes to the page, end the test first, or make the same change in the variant draft.
 
@@ -137,7 +137,7 @@ Uninstalling ABTestCraft leaves variant drafts as regular drafts.
 
 The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs (replacing the robots and canonical tags and headers from SEO plugins such as SEOmatic), and child pages of the original, at every level, follow the visitor's version. With SEOmatic, the variant entry is also left out of its sitemaps while the test runs or is paused, and while its winner is shown.
 
-At the original's address the variant takes the original page's place: in templates, `entry.url`, `entry.children`, `entry.parent`, `entry.level`, its siblings and `entry.localized` (a language switcher) are the original page's, and stay element queries, so `entry.children.limit(5)` works as usual.
+At the original's address the variant takes the original page's place: in templates, `entry.url`, `entry.children`, `entry.parent`, `entry.level`, its siblings and `entry.localized` (a language switcher) are the original page's, and stay element queries, so `entry.children.limit(5)` works as usual. Everything else is the variant entry's own, including `entry.slug`, `entry.section`, `entry.type`, its status and dates, and `entry.supportedSites`: a template that picks navigation or includes by slug, or lists the sites from `supportedSites`, sees the variant's.
 
 `entry.id` is still the variant entry's. Where a template looks the page up by its ID, or records something against it, use `craft.abtestcraft.page(entry)`, which is the original page for variant visitors and the entry itself everywhere else:
 
@@ -150,7 +150,7 @@ At the original's address the variant takes the original page's place: in templa
 {# Related entries, and comment or rating forms posting the page's ID #}
 {% set related = craft.entries.relatedTo(page).all() %}
 <input type="hidden" name="entryId" value="{{ page.id }}">
-``` On a child page, `entry.parent` is the visitor's variant, in the original's place (so `entry.parent.children` lists the original's child pages). `entry.ancestors` on a child page still lists the original page; use `entry.parent` (or `craft.abtestcraft.getParent(entry)`) for a breadcrumb that shows the variant.
+``` On a child page, `entry.parent` is the visitor's variant, in the original's place (so `entry.parent.children` lists the original's child pages). `entry.ancestors` on a child page still lists the original page; use `entry.parent` (or `craft.abtestcraft.getParent(entry)`) for a breadcrumb that shows the variant. A test can't start on a page above or below another running test's page. If a tested page is moved below another while both run, both keep running, and the moved page and the pages below it show only their own test: end one of them to go back to a single test.
 
 Whether a test changes the page or uses a different entry can't be changed once it has started.
 
@@ -498,13 +498,13 @@ When it triggers, every visitor sees the original again, the test's data is kept
 
 ## Consent Mode
 
-With **Require Consent** switched on, only visitors who've given consent take part. Everyone else sees the original page, gets no cookies and isn't counted. Visitors who withdraw consent are taken out of tests and lose ABTestCraft's cookies. That takes a "no": ABTestCraft's own record of one, or a banner cookie recording a choice without analytics. A visitor with no record of a choice either way (Safari deletes cookies set by JavaScript, including ABTestCraft's consent cookie and most banners', after 7 days) keeps their cookies, and isn't counted until their banner sends their choice again. Consent comes from any of:
+With **Require Consent** switched on, only visitors who've given consent take part. Everyone else sees the original page, gets no cookies and isn't counted. Visitors who withdraw consent are taken out of tests and lose ABTestCraft's cookies. That takes a "no": ABTestCraft's own record of one, or a banner cookie recording a choice without analytics (which also overrules an earlier "yes" from Consent Mode or `setConsent()`). A visitor with no record of a choice either way (Safari deletes cookies set by JavaScript, including ABTestCraft's consent cookie and most banners', after 7 days) keeps their cookies, and isn't counted until their banner sends their choice again. Consent comes from any of:
 
 - **Google Consent Mode**, which most consent banners send. A visitor's choice (`update`) always counts. A `default` of "granted" counts only when the visitor hasn't chosen yet, and only when the page sets no default for a region: with `denied` for the EU and `granted` elsewhere, ABTestCraft can't tell where the visitor is, so it waits for their choice. ABTestCraft watches the `analytics_storage` signal by default (A/B testing measures behaviour, the "analytics" or "statistics" choice in most banners); you can choose `personalization_storage` or `functionality_storage` instead. Whether A/B testing counts as analytics or personalization is a legal call for each site.
 - **A consent banner's own cookie**: Cookiebot, CookieYes, Complianz, OneTrust or CookieConsent (detected automatically), or a custom cookie name and value.
 - **JavaScript**: call `ABTestCraft.setConsent(true)` (or `false`) when the visitor chooses.
 
-Results then only reflect visitors who consented. Visitors join tests from the page view after they consent, so a conversion on the page where someone first consents isn't counted. Changing these settings changes the small script on every page; saving them in the control panel refreshes the Blitz cache at once, and if you set them in `config/abtestcraft.php`, Blitz's cache is cleared and purged within a minute (see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns)). Purge any other CDN yourself.
+Results then only reflect visitors who consented. Visitors join a test on their next view of a tested page after they consent, so a conversion on the page where someone first consents isn't counted. Changing these settings changes the small script on every page; saving them in the control panel refreshes the Blitz cache at once, and if you set them in `config/abtestcraft.php`, Blitz's cache is cleared and purged within a minute (see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns)). Purge any other CDN yourself.
 
 ### Cookies
 
@@ -516,7 +516,7 @@ ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS
 | `_abtestcraft_{siteId}_{testHandle}` | The version the visitor sees, then a dot and a short code for the test, such as `variant.0a1b2c3d4e5f` | Cookie Duration | For each test the visitor is in. `HttpOnly` |
 | `_abtestcraft_on` | `1` | Cookie Duration | With the first assignment, so the page-visit beacon knows whether to call in. Readable by JavaScript |
 | `_abtestcraft_first` | The time of the visitor's first page view (no ID) | Cookie Duration | On every front-end page, for "New vs returning". Set by JavaScript |
-| `_abtestcraft_consent` | `1` or `0`: the visitor's choice | Cookie Duration | With Require Consent on, when Google Consent Mode or `ABTestCraft.setConsent()` reports a choice. Kept when consent is withdrawn (as `0`), so the refusal is remembered |
+| `_abtestcraft_consent` | `1` or `0`: the visitor's choice | Cookie Duration | With Require Consent on, when Google Consent Mode or `ABTestCraft.setConsent()` reports a choice. Kept when consent is withdrawn (as `0`), so the refusal is remembered. A `1` is removed when a banner's cookie later records a "no" |
 
 ## Emails
 
