@@ -214,7 +214,7 @@ jobs:
           # Tests needing several sites and revisions, or Blitz, run on such dev sites, not on this fresh one.
           # The commerce group needs Craft Commerce: only the Commerce job has it.
           SKIP=(--skip-group needs-sites-and-revisions --skip-group needs-blitz)
-          if [ -z "$COMMERCE" ]; then SKIP+=(--skip-group commerce); else SKIP+=(--seed 591710745); fi # TEMP: replay a failing order
+          if [ -z "$COMMERCE" ]; then SKIP+=(--skip-group commerce); fi
           ../../vendor/bin/codecept run integration --no-colors "${SKIP[@]}" | tee integration-tests.log
           # Codeception can exit 0 when it fails before running anything, so
           # also require that tests actually ran
