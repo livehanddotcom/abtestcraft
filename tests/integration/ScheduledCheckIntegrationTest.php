@@ -112,6 +112,51 @@ class ScheduledCheckIntegrationTest extends Unit
         }
     }
 
+    /**
+     * The check after a conversion, and the one queued after an order, are once a minute per test too when the
+     * cache keeps nothing (R13 J4: they ran, or were queued, for every conversion and order)
+     */
+    public function testTheChecksAfterConversionsAndOrdersAreLimitedWhenTheCacheKeepsNothing(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $cacheBefore = Craft::$app->getCache();
+        $rulesBefore = $plugin->rules;
+        $test = new Test(['id' => 987654, 'handle' => 'cacheKeepsNothing', 'name' => 'Cache keeps nothing']);
+        try {
+            Craft::$app->set('cache', new DummyCache());
+            $rules = new class extends TestRulesService {
+                public int $checks = 0;
+
+                public function checkTest(Test $test): ?string
+                {
+                    $this->checks++;
+                    return null;
+                }
+            };
+            $plugin->set('rules', $rules);
+
+            $check = fn() => (fn() => $this->checkSignificance($test))->call($plugin->tracking);
+            $check();
+            $check();
+            $check();
+            $this->assertSame(1, $rules->checks, 'Once a minute, with nothing in the cache');
+
+            $jobs = fn() => (int) (new \craft\db\Query())->from(\craft\db\Table::QUEUE)
+                ->where(['like', 'description', 'Checking an A/B test after new orders'])->count();
+            $before = $jobs();
+            $plugin->tracking->queueRulesCheck($test);
+            $plugin->tracking->queueRulesCheck($test);
+            $this->assertSame($before + 1, $jobs(), 'One check queued for both orders');
+        } finally {
+            Craft::$app->set('cache', $cacheBefore);
+            $plugin->set('rules', $rulesBefore);
+            \craft\helpers\Db::delete('{{%abtestcraft_state}}', [
+                'key' => ['rulesAfterConversion.987654', 'rulesQueued.987654'],
+            ]);
+            \craft\helpers\Db::delete(\craft\db\Table::QUEUE, ['like', 'description', 'Checking an A/B test after new orders']);
+        }
+    }
+
     /** The check last ran over a minute ago, by the time kept in the database */
     private function minuteIsUp(): void
     {

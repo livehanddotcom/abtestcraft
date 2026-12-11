@@ -1055,6 +1055,10 @@ class TestsService extends Component
     private function pause(Test $test): bool
     {
         if (!$test->canPause()) {
+            // Say why (R13 J4: a second pause, or one sent alongside another, said only "Could not pause test.")
+            $test->addError('status', $test->status === Test::STATUS_PAUSED
+                ? 'This test is already paused.'
+                : 'Only a running test can be paused.');
             return false;
         }
 

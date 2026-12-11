@@ -373,6 +373,7 @@ class VariantDraftsService extends Component
             if ($draft && ElementHelper::isOutdated($draft)) {
                 // See mergeIntoVariantDrafts()
                 Db::delete(Table::CHANGEDATTRIBUTES, ['elementId' => $draft->getCanonicalId(), 'attribute' => 'id']);
+                $this->settleRemovedBlocks($draft);
                 Craft::$app->getElements()->mergeCanonicalChanges($draft);
             }
         }
@@ -761,6 +762,7 @@ class VariantDraftsService extends Component
                 $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
                 if ($draft) {
                     // Covers every site; Craft only does this itself when someone opens the draft
+                    $this->settleRemovedBlocks($draft);
                     Craft::$app->getElements()->mergeCanonicalChanges($draft);
                     $merged = true;
                 }
@@ -769,6 +771,40 @@ class VariantDraftsService extends Component
             if ($merged && $test->isServingWinner()) {
                 ABTestCraft::getInstance()->pageCache->clearTestPages($test);
             }
+        }
+    }
+
+    /**
+     * Blocks (nested entries) the page removed: Craft's merge removes the draft's own copy of one too, unless the
+     * copy was saved more than once (its dates differ). A draft gets its own copy of a page's block when it edits
+     * it, in one save, so a block the variant edited was removed from it (R13 J3). Whether the draft changed the
+     * block is what Craft records against the copy, so the copy's dates are set from that: kept when the variant
+     * edited it, removed when it didn't (as the README says).
+     */
+    private function settleRemovedBlocks(Entry $draft): void
+    {
+        if (!$draft->id) {
+            return;
+        }
+        $copies = (new Query())
+            ->select(['d.id', 'd.dateCreated', 'd.dateUpdated'])
+            ->from(['o' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['d' => Table::ELEMENTS], '[[d.id]] = [[o.elementId]]')
+            ->innerJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[d.canonicalId]]')
+            ->where(['o.ownerId' => $draft->id, 'd.dateDeleted' => null])
+            ->andWhere(['not', ['c.dateDeleted' => null]])
+            ->all();
+        foreach ($copies as $copy) {
+            $id = (int) $copy['id'];
+            $edited = (new Query())->from(Table::CHANGEDFIELDS)->where(['elementId' => $id])->exists()
+                || (new Query())->from(Table::CHANGEDATTRIBUTES)->where(['elementId' => $id])->exists();
+            $created = new \DateTime((string) $copy['dateCreated'], new \DateTimeZone('UTC'));
+            $updated = new \DateTime((string) $copy['dateUpdated'], new \DateTimeZone('UTC'));
+            if ($edited === ($updated != $created)) {
+                continue;
+            }
+            $date = $edited ? (clone $created)->modify('+1 second') : $created;
+            Db::update(Table::ELEMENTS, ['dateUpdated' => $date->format('Y-m-d H:i:s')], ['id' => $id], [], false);
         }
     }
 

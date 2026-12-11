@@ -8,6 +8,8 @@ use Craft;
 use craft\base\Component;
 use craft\elements\Entry;
 use craft\elements\db\EagerLoadPlan;
+use craft\elements\db\ElementQuery;
+use craft\elements\db\EntryQuery;
 use craft\events\TemplateEvent;
 use craft\helpers\Html;
 use craft\helpers\UrlHelper;
@@ -33,6 +35,8 @@ class RoutingService extends Component
     private ?Entry $controlEntry = null;
     private ?Entry $variantParent = null;
     private bool $isEditorPreview = false;
+    /** @var \WeakMap<Entry, int>|null variant entries shown in an original's place, with the original's ID */
+    private ?\WeakMap $inPlaceOf = null;
 
     /**
      * Set when the page was opened with a preview link: state 'ok' (with the
@@ -487,6 +491,7 @@ class RoutingService extends Component
             $variantEntry->lft = $original->lft;
             $variantEntry->rgt = $original->rgt;
             $variantEntry->level = $original->level;
+            $this->leaveOriginalOutOfSiblings($variantEntry, $original);
         }
         try {
             $variantEntry->setEagerLoadedElements(
@@ -500,6 +505,26 @@ class RoutingService extends Component
                 __METHOD__
             );
         }
+    }
+
+    /**
+     * `entry.siblings` on a variant in the original's place lists the original's siblings: Craft leaves out the
+     * entry it's asked about by its ID, which is the variant's, so the original itself would be listed
+     */
+    private function leaveOriginalOutOfSiblings(Entry $variantEntry, Entry $original): void
+    {
+        if ($this->inPlaceOf === null) {
+            $this->inPlaceOf = new \WeakMap();
+            Event::on(EntryQuery::class, ElementQuery::EVENT_AFTER_PREPARE, function (Event $event) {
+                /** @var EntryQuery $query */
+                $query = $event->sender;
+                $of = $query->siblingOf;
+                if ($of instanceof Entry && isset($this->inPlaceOf[$of]) && $query->subQuery !== null) {
+                    $query->subQuery->andWhere(['not', ['elements.id' => $this->inPlaceOf[$of]]]);
+                }
+            });
+        }
+        $this->inPlaceOf[$variantEntry] = (int) $original->id;
     }
 
     /**

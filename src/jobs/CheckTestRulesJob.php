@@ -24,10 +24,17 @@ class CheckTestRulesJob extends BaseJob
         return "abtestcraft-rules-queued-{$testId}";
     }
 
+    /** The same, in the plugin's state table, for a cache that keeps nothing */
+    public static function stateKey(int $testId): string
+    {
+        return "rulesQueued.{$testId}";
+    }
+
     public function execute($queue): void
     {
         // Orders arriving from now on queue another check
         Craft::$app->getCache()->delete(self::cacheKey($this->testId));
+        ABTestCraft::getInstance()->state->set(self::stateKey($this->testId), '0');
 
         $test = ABTestCraft::getInstance()->tests->getTestById($this->testId);
         if (!$test || !$test->isRunning()) {

@@ -195,6 +195,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An editor who logs in after adding to the cart, then completes the order somewhere their session isn't (a payment webhook, the control panel), isn't counted.
 - When a database error inside ABTestCraft is handled on PostgreSQL, the page's own transaction keeps working; it could fail with "current transaction is aborted".
 - Upgrading from 1.0.0 can run again after stopping partway on MySQL (its visitor-goals migration failed every retry).
+- A Matrix block the variant draft edited, in a single save, stays in the variant when the page removes it. It was removed from the variant too, so publishing the variant later dropped it from the page.
+- On a **Use a different entry** variant, `entry.siblings` lists the original page's siblings; it listed the original page itself too.
+- With a cache that keeps nothing, the rules check after a conversion runs at most once a minute per test, and one check is queued for a test's new orders. They ran, or were queued, for every conversion and order.
+- Diagnostics shows how many ABTestCraft emails are waiting in Craft's queue, and whether Craft runs the queue by itself.
+- Pausing a test that's already paused says so; it said only "Could not pause test."
+- A visitor's first page view sends the visitor ID cookie once; it was sent twice.
 
 ### Security
 - After a refused save (a forged request with any entry's ID), the test form showed that entry's title and address to someone who can't view it. The form now leaves out entries the person can't view.

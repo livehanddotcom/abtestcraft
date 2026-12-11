@@ -716,6 +716,17 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertNotNull($tests->getTestById($future->id)->scheduledStartAt, 'A planned resume');
     }
 
+    public function testASecondPauseSaysWhy(): void
+    {
+        // R13 J4: pausing a paused test (a double click, or two people at once) said only "Could not pause test."
+        $tests = ABTestCraft::getInstance()->tests;
+        $test = $this->createTest();
+        $this->assertTrue($tests->pauseTest($test));
+        $again = $tests->getTestById($test->id);
+        $this->assertFalse($tests->pauseTest($again));
+        $this->assertSame('This test is already paused.', $again->getFirstError('status'));
+    }
+
     public function testGuardrailSwitchedOnMidTestActsAtTheNextCheck(): void
     {
         $test = $this->createTest();

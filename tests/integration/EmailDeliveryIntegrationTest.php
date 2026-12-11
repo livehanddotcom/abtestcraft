@@ -436,4 +436,34 @@ class EmailDeliveryIntegrationTest extends Unit
 
         return User::find()->id($user->id)->status(null)->one();
     }
+
+    public function testDiagnosticsSaysHowManyEmailsWaitInTheQueue(): void
+    {
+        // R13 J4: with no queue runner, emails sent from a page view wait in the queue; Diagnostics said only
+        // "delivered, or none sent yet"
+        $queue = Craft::$app->getQueue();
+        if (!$queue instanceof \craft\queue\Queue) {
+            $this->markTestSkipped('Needs Craft\'s database queue');
+        }
+        $plugin = ABTestCraft::getInstance();
+        $before = $this->waitingLine($plugin->diagnostics->build(null, false));
+        $id = $queue->push(new \livehand\abtestcraft\jobs\SendEmailJob([
+            'subject' => 'Waiting',
+            'body' => 'Body',
+            'context' => 'winner',
+        ]));
+        try {
+            $after = $this->waitingLine($plugin->diagnostics->build(null, false));
+            $this->assertSame($before + 1, $after);
+        } finally {
+            \craft\helpers\Db::delete(\craft\db\Table::QUEUE, ['id' => $id]);
+        }
+    }
+
+    private function waitingLine(string $diagnostics): int
+    {
+        $this->assertMatchesRegularExpression('/- Waiting in the queue: \d+ emails?; /', $diagnostics);
+        preg_match('/- Waiting in the queue: (\d+) email/', $diagnostics, $m);
+        return (int) $m[1];
+    }
 }

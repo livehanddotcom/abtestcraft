@@ -129,6 +129,7 @@ class DiagnosticsService extends Component
         $lines[] = '- Last email: ' . ($failure !== null
             ? "couldn't be delivered to anyone ({$failure['email']}, " . $failure['at']->format('Y-m-d H:i') . ' UTC)'
             : 'delivered, or none sent yet');
+        $lines[] = '- Waiting in the queue: ' . $this->waitingEmails();
         $lines[] = '';
 
         // All tests, by status
@@ -339,6 +340,29 @@ class DiagnosticsService extends Component
      * The transport the mailer actually uses (Sendmail, Esmtp…), which
      * config/app.php can set apart from Settings → Email
      */
+    /**
+     * Emails sent from a page view wait in Craft's queue (R13 J4): with no queue runner they wait until one runs
+     */
+    private function waitingEmails(): string
+    {
+        $queue = Craft::$app->getQueue();
+        $runs = Craft::$app->getConfig()->getGeneral()->runQueueAutomatically
+            ? 'Craft runs the queue on control panel requests'
+            : 'runQueueAutomatically is off, so they wait for a queue runner';
+        if (!$queue instanceof \craft\queue\Queue) {
+            return 'unknown (not Craft\'s database queue); ' . $runs;
+        }
+        try {
+            $waiting = (int) (new \craft\db\Query())->from(\craft\db\Table::QUEUE)
+                ->where(['fail' => false])
+                ->andWhere(['like', 'description', 'ABTestCraft email'])
+                ->count();
+        } catch (\Throwable) {
+            return 'unknown; ' . $runs;
+        }
+        return ($waiting === 1 ? '1 email' : "{$waiting} emails") . '; ' . $runs;
+    }
+
     private function mailTransportName(): string
     {
         // The mailer's own transport, which follows a mailer replaced in

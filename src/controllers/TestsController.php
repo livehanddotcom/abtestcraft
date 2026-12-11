@@ -1026,10 +1026,11 @@ class TestsController extends Controller
         $test = $this->getPostedTest();
 
         if (!ABTestCraft::getInstance()->tests->pauseTest($test)) {
+            $message = $test->getFirstError('status') ?? 'Could not pause test.';
             if (Craft::$app->getRequest()->getAcceptsJson()) {
-                return $this->asFailure('Could not pause test.');
+                return $this->asFailure($message);
             }
-            Craft::$app->getSession()->setError('Could not pause test.');
+            Craft::$app->getSession()->setError($message);
             return $this->redirectToPostedUrl($test);
         }
 

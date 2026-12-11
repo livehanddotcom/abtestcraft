@@ -592,6 +592,13 @@ class PageCacheIntegrationTest extends Unit
             array_map(fn($e) => [(int) $e->id, (int) $e->siteId], $variant->getLocalized()->all()),
             'The page\'s other sites'
         );
+        // Its siblings are the page's: Craft leaves out the entry by the variant's ID, so the original must be too
+        $siblings = array_map('intval', $variant->getSiblings()->status(null)->ids());
+        $this->assertNotContains((int) $original->id, $siblings, 'The page isn\'t its own sibling');
+        $this->assertSame(
+            array_values(array_diff(array_map('intval', $original->getSiblings()->status(null)->ids()), [(int) $variant->id])),
+            $siblings
+        );
     }
 
     /** @return int[] */

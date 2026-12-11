@@ -21,6 +21,8 @@ class AssignmentService extends Component
 {
     private const VISITOR_COOKIE_PREFIX = '_abtestcraft_';
     public const VISITOR_ID_COOKIE = '_abtestcraft_vid';
+    /** @var array<string, bool> visitor IDs whose cookie this response already sets */
+    private array $visitorIdSent = [];
 
     /**
      * "In a test" marker for the page-visit beacon (see PageVisitService).
@@ -312,6 +314,11 @@ class AssignmentService extends Component
      */
     private function setVisitorIdCookie(string $visitorId): void
     {
+        // Once per web response (R13 J4: a first assignment sent the same Set-Cookie header twice)
+        if (isset($this->visitorIdSent[$visitorId]) && !Craft::$app->getRequest()->getIsConsoleRequest()) {
+            return;
+        }
+        $this->visitorIdSent[$visitorId] = true;
         $duration = $this->getCookieDuration();
         $expires = time() + ($duration * 24 * 60 * 60);
 

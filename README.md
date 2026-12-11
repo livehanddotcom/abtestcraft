@@ -112,7 +112,7 @@ The variant is a draft of the page: **A/B test variant: *test name*** in the pag
 
 - **Edit it like any draft.** Changes save automatically, and variant visitors see them right away (each editing session is noted in the test's History). For bigger changes, pause the test first.
 - **It stays in step with the page.** When someone saves the original page during the test, those changes also reach the variant, except in the parts the variant changed. A fixed typo or new opening hours on the original appear in the variant too.
-- **It's protected while the test is on.** The variant draft can't be applied or deleted in the entry editor (Craft says why), and its name and notes are kept. The entry editor shows a notice on the variant draft, on the original page, and on the page's other drafts.
+- **It's protected while the test is on.** The variant draft can't be applied in the entry editor (Craft says why), and its Delete button is hidden, and its name and notes are kept. The entry editor shows a notice on the variant draft, on the original page, and on the page's other drafts.
 - **Publish the winner with one click.** Choose **Variant wins, publish it** from the **End test** menu: the draft is applied to the page, with a revision note saying where it came from, so the page's revisions can undo it. Ending the test any other way leaves the variant as a regular draft, **Variant from A/B test “…” (ended)**, which the results page can still publish or delete.
 - **Your own drafts work too.** The test's settings can use an existing saved draft of the page instead of creating one.
 
@@ -126,6 +126,7 @@ Drafts exist in every site of their page, and fields that aren't translatable ar
 - **Their order.** Reordering the page's blocks doesn't reach the draft (blocks added or edited on the page do), so publishing the variant puts them back in the draft's order.
 - **A block added to the page during the test and then removed from the draft** comes back in the draft the next time the page is saved.
 - **A block removed from the page** is removed from the draft too, unless the draft edited it.
+- **Reverting the page** to an earlier revision counts as a page save: the draft gets the page's content back, except where the draft has its own edits. A block the revert brings back to the page doesn't come back to a draft that no longer has it, so publishing the variant would remove it from the page again.
 
 For bigger changes to the page, end the test first, or make the same change in the variant draft.
 
@@ -770,6 +771,8 @@ abtestcraft_carts
 
 The `abtestcraft_rate_limits` table is transient and doesn't need to be backed up.
 
+**Restoring a backup** puts tests and results back as they were when it was made. Visitors who first came after the backup are unknown to the restored database, so they're assigned again when they return (some to the other version) and counted as new. Emails waiting in Craft's queue at the backup are queued again, so one already sent since can be sent a second time.
+
 ## When Something Fails
 
 ABTestCraft is built so that its own failures don't stop your site:
@@ -778,9 +781,11 @@ ABTestCraft is built so that its own failures don't stop your site:
 - **Tracking requests fail quietly.** One that can't be recorded answers `503` with `{"success": false}`, which visitors don't see.
 - **Other work goes ahead without the plugin's part.** Checkouts, entry saves, draft applies, structure moves and form submissions aren't held up. The plugin's part runs in a savepoint inside their database transaction, so a failure in it can't undo their work. The order isn't counted, or the edit isn't added to the test's history. While the plugin can't read its tables, its safeguard that a test's variant draft can't be deleted or applied doesn't apply.
 - **The database or disk itself:** if the database can't be reached, or `storage` can't be written (a full disk), Craft shows its own error page, with or without the plugin.
-- **The cache:** with a cache that keeps nothing, the once-a-minute check reads when it last ran from the database (one small query). If the cache server is down, Craft itself fails on every page.
+- **The cache:** with a cache that keeps nothing, the once-a-minute check, the check after a conversion and the check queued after an order read when they last ran from the database (one small query). If the cache server is down, Craft itself fails on every page.
 - **Craft's queue table locked:** a buyer in a test waits at checkout until the lock is released, because the plugin queues the test's rules check. Commerce's own order status emails wait the same way. The order is completed either way.
 - **A mail server that doesn't answer:** emails decided during a page view are sent from the queue, so that visitor isn't held up.
+- **No queue runner:** with `runQueueAutomatically` off and no worker or cron running `craft queue/run`, those emails wait until the queue runs. Scheduled starts and ends still happen on time (at the next page view, or `craft abtestcraft/tests/run-scheduled`). Diagnostics shows how many ABTestCraft emails are waiting.
+- **The plugin switched off** (in Settings → Plugins, or by a deploy's project config): tested pages show the original, with no cookies or tracking. The test isn't paused, so those days count towards its running time. While it's off, tested pages are sent without ABTestCraft's `Cache-Control` header, so a CDN may cache the original: purge the tested pages from your CDN after switching it back on (Blitz and Craft Cloud are cleared for you). Switching it off isn't recorded in the test's history.
 
 ## Best Practices
 

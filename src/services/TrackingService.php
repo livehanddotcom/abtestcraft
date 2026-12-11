@@ -317,7 +317,14 @@ class TrackingService extends Component
             if ($cache->get($key)) {
                 return; // already queued
             }
+            // With a cache that keeps nothing, the database says whether a check is waiting (R13 J4)
+            $state = ABTestCraft::getInstance()->state;
+            $queuedAt = $state->get(CheckTestRulesJob::stateKey((int) $test->id));
+            if (is_numeric($queuedAt) && (int) $queuedAt > time() - 600) {
+                return;
+            }
             $cache->set($key, true, 600);
+            $state->set(CheckTestRulesJob::stateKey((int) $test->id), (string) time());
             Craft::$app->getQueue()->push(new CheckTestRulesJob(['testId' => (int) $test->id]));
         } catch (\Throwable $e) {
             Craft::error("Queueing the rules check for test '{$test->handle}' failed: " . $e->getMessage(), __METHOD__);
@@ -609,7 +616,16 @@ class TrackingService extends Component
             if (is_int($last) && $last > time() - 60) {
                 return;
             }
+            // A cache that keeps nothing would check on every conversion (R13 J4): the database has the time too,
+            // read only when the cache doesn't have it
+            $state = ABTestCraft::getInstance()->state;
+            $stateKey = "rulesAfterConversion.{$test->id}";
+            $stored = $last === false ? $state->get($stateKey) : null;
+            if (is_numeric($stored) && (int) $stored > time() - 60) {
+                return;
+            }
             $cache->set($key, time(), 60);
+            $state->set($stateKey, (string) time());
             ABTestCraft::getInstance()->rules->checkTest($test);
         } catch (\Throwable $e) {
             // The conversion is already counted

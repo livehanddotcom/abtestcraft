@@ -539,6 +539,51 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame(['Kept'], array_map(fn(Entry $b) => $b->title, $variant->getFieldValue($matrix)->status(null)->all()));
     }
 
+    public function testABlockTheVariantEditedStaysWhenThePageRemovesIt(): void
+    {
+        // R13 J3: Craft keeps a draft's own copy of a block the page deleted only if the copy was saved more than
+        // once, so a block the variant edited in one go was deleted from the variant (and publishing it later
+        // dropped the block from the page). A block the variant didn't edit still goes, as the README says.
+        [$page, $matrix, $blockType] = $this->makeVersionedPage(true);
+        $block = fn(string $title) => ['type' => $blockType, 'enabled' => true, 'title' => $title, 'fields' => []];
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1', 'new2', 'new3'], 'entries' => [
+            'new1' => $block('Kept'), 'new2' => $block('Edited in the variant'), 'new3' => $block('Not edited'),
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+        // The variant edits one block, in one save
+        $draft = $test->getVariantEntry();
+        $ids = [];
+        foreach ($draft->getFieldValue($matrix)->status(null)->all() as $b) {
+            $ids[$b->title] = (string) $b->id;
+        }
+        $draft->setFieldValue($matrix, ['sortOrder' => array_values($ids), 'entries' => [
+            $ids['Kept'] => $block('Kept'),
+            $ids['Edited in the variant'] => $block('Edited in the variant (variant)'),
+            $ids['Not edited'] => $block('Not edited'),
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+
+        // The page removes both other blocks
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $kept = array_values(array_filter(
+            $page->getFieldValue($matrix)->status(null)->all(),
+            fn(Entry $b) => $b->title === 'Kept'
+        ))[0];
+        $page->setFieldValue($matrix, [
+            'sortOrder' => [(string) $kept->id],
+            'entries' => [(string) $kept->id => $block('Kept')],
+        ]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+
+        $titles = array_map(
+            fn(Entry $b) => $b->title,
+            $test->getVariantEntry()->getFieldValue($matrix)->status(null)->all()
+        );
+        $this->assertSame(['Kept', 'Edited in the variant (variant)'], $titles);
+    }
+
     public function testOnePublishOfATestAtATime(): void
     {
         // A double click or two people publishing at once (R1-3): without a lock both could apply the draft (two
