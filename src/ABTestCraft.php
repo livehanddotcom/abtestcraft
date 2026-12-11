@@ -319,7 +319,11 @@ class ABTestCraft extends BasePlugin
         // PageCacheService::clearLiveTestPages())
         Event::on(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, function (PluginEvent $event): void {
             if ($event->plugin === $this) {
-                $this->pageCache->clearIfSwitchedBackOn() || $this->pageCache->clearLiveTestPages();
+                // Craft has switched it on already: a failure here mustn't show the admin an error (R14-F6)
+                FailOpen::run(
+                    'Clearing tested pages',
+                    fn() => $this->pageCache->clearIfSwitchedBackOn() || $this->pageCache->clearLiveTestPages()
+                );
             }
         });
         Event::on(Plugins::class, Plugins::EVENT_BEFORE_DISABLE_PLUGIN, function (PluginEvent $event): void {

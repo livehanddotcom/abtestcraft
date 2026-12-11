@@ -76,6 +76,11 @@ class PageCacheService extends Component
 
     private bool $enforcingPrivateResponse = false;
 
+    /** This request is a tested page: Blitz mustn't save it, whatever a template sets later (R14-P1) */
+    private bool $keptOutOfBlitz = false;
+
+    private bool $vetoingBlitzSaves = false;
+
     private bool $varyingByDevice = false;
 
     /**
@@ -156,6 +161,20 @@ class PageCacheService extends Component
         // Blitz saves the page after render only if this is still true
         // (CacheOptionsModel, available on generateCache since Blitz 3)
         $blitz->generateCache->options->cachingEnabled = false;
+
+        // A template can set it back (`craft.blitz.options({cachingEnabled: true})`, often worked out per page), and
+        // Blitz would then save one visitor's version for everyone (R14-P1). Blitz asks before saving, so say no.
+        $this->keptOutOfBlitz = true;
+        if (!$this->vetoingBlitzSaves) {
+            $this->vetoingBlitzSaves = true;
+            $veto = function (Event $event) {
+                if ($this->keptOutOfBlitz && property_exists($event, 'isValid')) {
+                    $event->isValid = false;
+                }
+            };
+            Event::on('putyourlightson\blitz\services\CacheRequestService', 'beforeSaveAndPrepareResponse', $veto);
+            Event::on('putyourlightson\blitz\services\GenerateCacheService', 'beforeSaveCache', $veto);
+        }
     }
 
     /**
@@ -281,6 +300,17 @@ class PageCacheService extends Component
         }
         $state->set(self::SWITCHED_OFF_KEY, '');
         $this->clearLiveTestPages();
+        // Every page cached while it was off was cached without the page script, so goals counted on any page (a
+        // thank-you page) and the first-visit cookie went missing there for good (R14-P3): all of them, as when
+        // the script changes, and Craft's own caches (Craft Cloud's static cache listens)
+        $this->clearAllIfPageScriptChanged(true);
+        try {
+            Craft::$app->getElements()->invalidateAllCaches();
+        } catch (\Throwable $e) {
+            Craft::warning('ABTestCraft: Could not invalidate Craft\'s caches: ' . $e->getMessage(), __METHOD__);
+        }
+        // Pages moved under or out from under a tested page while it was off (R14-P6)
+        ABTestCraft::getInstance()->cascade->rebuildAllLive();
 
         return true;
     }
