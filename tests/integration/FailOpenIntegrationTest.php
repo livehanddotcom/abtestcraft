@@ -283,6 +283,39 @@ class FailOpenIntegrationTest extends Unit
     }
 
     /**
+     * R15-F2: when reading the recent problems failed (the plugin's tables locked), saving went ahead and replaced
+     * the problems kept so far with this request's, losing the ones that explained the outage.
+     */
+    public function testRecentProblemsAreKeptWhenReadingThemFails(): void
+    {
+        $writes = new \ArrayObject();
+        $this->swap('state', new class($writes) extends StateService {
+            public function __construct(private \ArrayObject $writes)
+            {
+                parent::__construct();
+            }
+
+            public function get(string $key): ?string
+            {
+                if ($key === RecentProblemsTarget::STATE_KEY) {
+                    throw new \yii\db\Exception('R15 test: lock timeout');
+                }
+                return parent::get($key);
+            }
+
+            public function set(string $key, string $value): void
+            {
+                $this->writes[] = $key;
+            }
+        });
+        $target = new RecentProblemsTarget();
+        $target->messages = [['R15 test problem', \yii\log\Logger::LEVEL_ERROR, 'abtestcraft', time()]];
+        $target->export();
+
+        $this->assertNotContains(RecentProblemsTarget::STATE_KEY, $writes->getArrayCopy(), 'Not overwritten');
+    }
+
+    /**
      * R14-F3: the plugin's recent problems are saved whenever the logger flushes, usually in the middle of someone
      * else's transaction (an entry or order save). A failure saving them must leave that transaction working.
      */
@@ -347,23 +380,33 @@ class FailOpenIntegrationTest extends Unit
     /**
      * R14-J4: Postgres waits for a lock forever by default. A lock held on the plugin's tables (a long `craft up`, a
      * backup) made every page wait for it. The plugin's own work now gives up after a short wait and falls back, and
-     * the connection's own setting is back afterwards, so Craft's queries wait as before.
+     * the connection's own setting is back afterwards, so Craft's queries wait as before. R15-F1: MySQL too, where a
+     * table lock (LOCK TABLES, a backup, an ALTER TABLE) is waited for up to a year by default.
      */
     public function testALockOnThePluginsTablesEndsInAFallbackNotAWait(): void
     {
         $db = Craft::$app->getDb();
-        if (!$db->getIsPgsql()) {
-            // MySQL gives up after innodb_lock_wait_timeout on its own: the limit is Postgres only, and here the
-            // work just runs, with the connection's lock wait untouched
-            $before = $db->createCommand('SELECT @@innodb_lock_wait_timeout')->queryScalar();
-            $this->assertSame(3, LockWait::bounded(fn() => 3));
-            $this->assertSame($before, $db->createCommand('SELECT @@innodb_lock_wait_timeout')->queryScalar());
-            return;
-        }
-        $table = $db->getSchema()->getRawTableName('{{%abtestcraft_tests}}');
+        $settings = fn() => $db->getIsPgsql()
+            ? [(string) $db->createCommand('SHOW lock_timeout')->queryScalar()]
+            : array_values(array_map('strval', $db->createCommand(
+                'SELECT @@SESSION.lock_wait_timeout AS a, @@SESSION.innodb_lock_wait_timeout AS b'
+            )->queryOne()));
+        $before = $settings();
+        $this->assertSame(
+            $db->getIsPgsql() ? ['2s'] : ['2', '2'],
+            LockWait::bounded($settings),
+            'Limited during the plugin\'s work'
+        );
+        $this->assertSame($before, $settings(), 'and put back after it');
+
+        $table = $db->quoteTableName($db->getSchema()->getRawTableName('{{%abtestcraft_tests}}'));
         $other = new \PDO($db->dsn, $db->username, $db->password);
-        $other->exec('BEGIN');
-        $other->exec(sprintf('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', $db->quoteTableName($table)));
+        if ($db->getIsPgsql()) {
+            $other->exec('BEGIN');
+            $other->exec("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE");
+        } else {
+            $other->exec("LOCK TABLES $table WRITE");
+        }
         try {
             $started = microtime(true);
             $result = FailOpen::run('R14 test', fn() => (new Query())->from('{{%abtestcraft_tests}}')->count(), 'fallback');
@@ -379,10 +422,10 @@ class FailOpenIntegrationTest extends Unit
             $transaction->commit();
             $this->assertSame('the caller\'s work', ABTestCraft::getInstance()->state->get($key));
         } finally {
-            $other->exec('ROLLBACK');
+            $other->exec($db->getIsPgsql() ? 'ROLLBACK' : 'UNLOCK TABLES');
         }
 
-        $this->assertSame('0', (string) $db->createCommand('SHOW lock_timeout')->queryScalar(), 'Craft\'s own queries wait as before');
+        $this->assertSame($before, $settings(), 'Craft\'s own queries wait as before');
         $this->assertSame(3, LockWait::bounded(fn() => 3));
     }
 

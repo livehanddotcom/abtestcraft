@@ -695,7 +695,11 @@ class TestsService extends Component
             }
         }
 
-        // Another running test's page is a child page of this one
+        // Another running test's page is a child page of this one. Not for a "Change this page" test: its child
+        // pages aren't in it (R14-P8), so a test below it doesn't overlap, whichever starts first (R15-P2)
+        if ($test->isDraftVariant()) {
+            return null;
+        }
         $childIds = Entry::find()
             ->descendantOf($test->controlEntryId)
             ->id(array_keys($byControl))

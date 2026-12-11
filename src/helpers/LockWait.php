@@ -7,29 +7,36 @@ namespace livehand\abtestcraft\helpers;
 use Craft;
 
 /**
- * How long the plugin's own database work waits for a lock on Postgres.
+ * How long the plugin's own database work waits for a lock.
  *
- * Postgres waits for a lock forever by default (`lock_timeout` 0), unlike MySQL, which gives up after
- * `innodb_lock_wait_timeout`. A lock held on the plugin's tables (a long `craft up`, a backup, someone's open
- * transaction) would make every page wait for it, since the plugin checks every page for tests. With a limit the
- * wait ends in an error, and the plugin falls back as it does for any other failure: the page shows without it, a
- * tracking request answers 503 (R14-J4).
+ * Postgres waits for a lock forever by default (`lock_timeout` 0). MySQL waits 50 seconds for a row lock
+ * (`innodb_lock_wait_timeout`) and a year for a table or metadata lock (`lock_wait_timeout`: `LOCK TABLES`, a backup
+ * without `--single-transaction`, an `ALTER TABLE` in a migration). A lock held on the plugin's tables would make
+ * every page wait for it, since the plugin checks every page for tests. With a limit the wait ends in an error, and
+ * the plugin falls back as it does for any other failure: the page shows without it, a tracking request answers 503
+ * (R14-J4, R15-F1 for MySQL).
  *
- * Only on Postgres, and only when the site hasn't set a limit of its own. The connection's setting is put back
- * afterwards, so Craft's own queries wait as they always have.
+ * Only lowered, never raised: a site's own shorter limit stays. The connection's settings are put back afterwards,
+ * so Craft's own queries wait as they always have.
  */
 final class LockWait
 {
     /** Long enough for the plugin's own short transactions, short enough that a visitor barely notices */
     public const TIMEOUT = '2s';
 
-    /** How deep in bounded work we are: the setting is changed once, at the outermost call */
+    /** The same, in whole seconds (MySQL) */
+    private const SECONDS = 2;
+
+    /** How deep in bounded work we are: the settings are changed once, at the outermost call */
     private static int $depth = 0;
 
-    /** The connection's own setting, read once per connection ('0' = no limit) */
-    private static ?string $sessionValue = null;
+    /** @var array<string, string> The connection's own settings that were lowered, read once per connection */
+    private static array $sessionValues = [];
 
     private static ?int $sessionConnection = null;
+
+    /** @var array<string, string> The settings to put back after the current work */
+    private static array $changed = [];
 
     /**
      * @template T
@@ -51,23 +58,43 @@ final class LockWait
         }
     }
 
-    /** Set the limit; false when it isn't ours to set */
+    /** Set the limit; false when there's nothing of ours to set */
     private static function limit(): bool
     {
         try {
             $db = Craft::$app->getDb();
-            if (!$db->getIsPgsql() || $db->getMasterPdo() === null) {
+            if ($db->getMasterPdo() === null) {
                 return false;
             }
             $connection = spl_object_id($db->getMasterPdo());
             if (self::$sessionConnection !== $connection) {
-                self::$sessionValue = (string) $db->createCommand('SHOW lock_timeout')->queryScalar();
+                self::$sessionValues = $db->getIsPgsql()
+                    ? ['lock_timeout' => (string) $db->createCommand('SHOW lock_timeout')->queryScalar()]
+                    : array_map('strval', (array) $db->createCommand(
+                        'SELECT @@SESSION.lock_wait_timeout AS lock_wait_timeout, '
+                        . '@@SESSION.innodb_lock_wait_timeout AS innodb_lock_wait_timeout'
+                    )->queryOne());
                 self::$sessionConnection = $connection;
             }
-            if (self::$sessionValue !== '0') {
+
+            $changes = [];
+            foreach (self::$sessionValues as $name => $value) {
+                if ($db->getIsPgsql()) {
+                    // The site's own limit, if it has one, stays
+                    if ($value === '0') {
+                        $changes[$name] = sprintf("'%s'", self::TIMEOUT);
+                    }
+                } elseif ((int) $value > self::SECONDS) {
+                    $changes[$name] = (string) self::SECONDS;
+                }
+            }
+            if ($changes === []) {
                 return false;
             }
-            $db->createCommand(sprintf("SET lock_timeout = '%s'", self::TIMEOUT))->execute();
+            foreach ($changes as $name => $value) {
+                $db->createCommand("SET SESSION $name = $value")->execute();
+            }
+            self::$changed = array_intersect_key(self::$sessionValues, $changes);
 
             return true;
         } catch (\Throwable) {
@@ -78,10 +105,16 @@ final class LockWait
 
     private static function restore(): void
     {
-        try {
-            // In an aborted transaction this fails, and the transaction's rollback undoes the SET anyway
-            Craft::$app->getDb()->createCommand('SET lock_timeout = 0')->execute();
-        } catch (\Throwable) {
+        $db = Craft::$app->getDb();
+        foreach (self::$changed as $name => $value) {
+            try {
+                // In an aborted Postgres transaction this fails, and the transaction's rollback undoes the SET
+                // anyway. MySQL's SET isn't undone by a rollback, but always runs.
+                $value = $db->getIsPgsql() ? $db->quoteValue($value) : (string) (int) $value;
+                $db->createCommand("SET SESSION $name = $value")->execute();
+            } catch (\Throwable) {
+            }
         }
+        self::$changed = [];
     }
 }

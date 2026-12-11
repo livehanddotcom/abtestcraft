@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\migrations\m261125_000002_add_visitor_goals_table;
+use livehand\abtestcraft\migrations\m261210_000001_orders_revenue_index;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
@@ -61,6 +62,54 @@ class MigrationsIntegrationTest extends Unit
             $this->assertSame(['*', Goal::TYPE_PHONE], $slots);
         } finally {
             $transaction->rollBack();
+        }
+    }
+
+    /**
+     * R15-F3: on Postgres the revenue index was built in the update's transaction, which blocked writes to the
+     * orders table until the whole update committed: an order completed meanwhile wasn't recorded. It's now built
+     * without blocking, once that transaction is done.
+     */
+    public function testTheRevenueIndexIsBuiltAfterTheUpdatesTransaction(): void
+    {
+        $db = Craft::$app->getDb();
+        $table = '{{%abtestcraft_orders}}';
+        $columns = ['testId', 'excluded', 'variant', 'visitorId', 'currency', 'amountNet', 'refundedNet'];
+        $existing = Db::findIndex($table, $columns, false, $db);
+        $this->assertNotNull($existing, 'Installed with the index');
+        $db->createCommand()->dropIndex($existing, $table)->execute();
+
+        $transaction = $db->beginTransaction();
+        try {
+            $migration = new m261210_000001_orders_revenue_index(['db' => $db]);
+            $migration->compact = true;
+            $this->assertTrue($migration->safeUp());
+            if ($db->getIsPgsql()) {
+                $this->assertNull(Db::findIndex($table, $columns, false, $db), 'Not in the update\'s transaction');
+            }
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            if ($transaction->getIsActive()) {
+                $transaction->rollBack();
+            }
+            throw $e;
+        } finally {
+            if (!Db::findIndex($table, $columns, false, $db)) {
+                $db->createCommand()->createIndex($db->getIndexName(), $table, $columns)->execute();
+                $this->fail('The index wasn\'t built');
+            }
+        }
+
+        if ($db->getIsPgsql()) {
+            $valid = (new Query())->select(['i.indisvalid'])->from(['i' => 'pg_index'])
+                ->innerJoin(['c' => 'pg_class'], '[[c.oid]] = [[i.indexrelid]]')
+                ->where(['c.relname' => Db::findIndex($table, $columns, false, $db)])->scalar();
+            $this->assertTrue((bool) $valid, 'A valid index');
+            // Built once: a later commit doesn't build it again
+            $db->createCommand()->dropIndex(Db::findIndex($table, $columns, false, $db), $table)->execute();
+            $db->transaction(fn() => null);
+            $this->assertNull(Db::findIndex($table, $columns, false, $db));
+            $db->createCommand()->createIndex($db->getIndexName(), $table, $columns)->execute();
         }
     }
 }

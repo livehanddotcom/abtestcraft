@@ -799,7 +799,8 @@ class VariantDraftsService extends Component
             $rows = (new Query())
                 ->select([
                     'd.id', 'd.dateCreated', 'd.dateUpdated', 'd.dateLastMerged',
-                    'canonicalDeleted' => 'c.dateDeleted', 'hasCanonical' => 'c.id', 'canonicalUpdated' => 'c.dateUpdated',
+                    'canonicalDeleted' => 'c.dateDeleted', 'hasCanonical' => 'c.id',
+                    'canonicalUpdated' => 'c.dateUpdated',
                 ])
                 ->from(['o' => Table::ELEMENTS_OWNERS])
                 ->innerJoin(['d' => Table::ELEMENTS], '[[d.id]] = [[o.elementId]]')
@@ -823,8 +824,15 @@ class VariantDraftsService extends Component
                     // Merged in the same second as the page's block was last saved: Craft takes it as up to date,
                     // and a second save of the page in that second never reached the copy (R15-M2). Merging again
                     // is harmless: Craft only copies what the copy didn't change itself.
-                    $earlier = (new \DateTime((string) $row['dateLastMerged'], new \DateTimeZone('UTC')))->modify('-1 second');
-                    Db::update(Table::ELEMENTS, ['dateLastMerged' => $earlier->format('Y-m-d H:i:s')], ['id' => $id], [], false);
+                    $earlier = (new \DateTime((string) $row['dateLastMerged'], new \DateTimeZone('UTC')))
+                        ->modify('-1 second');
+                    Db::update(
+                        Table::ELEMENTS,
+                        ['dateLastMerged' => $earlier->format('Y-m-d H:i:s')],
+                        ['id' => $id],
+                        [],
+                        false
+                    );
                 }
             }
         }
@@ -873,7 +881,8 @@ class VariantDraftsService extends Component
                 $owners[] = $id;
             }
             if ($owners !== []) {
-                Db::update(Table::ELEMENTS, ['dateDeleted' => null, 'deletedWithOwner' => null], ['id' => $owners], [], false);
+                $restored = ['dateDeleted' => null, 'deletedWithOwner' => null];
+                Db::update(Table::ELEMENTS, $restored, ['id' => $owners], [], false);
             }
         }
         Craft::$app->getElements()->invalidateCachesForElementType(Entry::class);

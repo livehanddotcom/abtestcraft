@@ -397,7 +397,7 @@ By default, everyone who visits the tested page is in the test. Switch on **Only
 
 Visitors who don't match see the original page, get no cookies and aren't counted. Conditions are checked when a visitor would be assigned; once in, a visitor keeps their version on later visits even if those don't match (for example, they came from the campaign, then came back directly), so nobody sees both versions and their later conversions still count. Changing who's in a running test only affects who joins from then on, and is recorded in the test's history.
 
-The results page, the shared results link and the Tests list say who a targeted test was for, because a result for one group doesn't automatically hold for everyone. When the variant wins, **End test** offers **Variant wins, show it to everyone** and **Variant wins, show it only to** the test's visitors. Showing it only to the group means the page depends on the visitor, so it can't be cached while that's on. Publishing a draft always changes the page for everyone.
+The results page, the shared results link and the Tests list say who a targeted test was for, because a result for one group doesn't automatically hold for everyone. When the variant wins, **End test** offers **Variant wins, show it to everyone** and **Variant wins, show it only to** the test's visitors. Showing it only to the group means the page depends on the visitor, so it can't be cached while that's on. The group is checked on each visit, with no cookie: for a campaign or source, that means visits to the page by a link with that tag, so a visitor who comes back to the page directly sees the original. Publishing a draft always changes the page for everyone.
 
 ## Who's Counted
 
