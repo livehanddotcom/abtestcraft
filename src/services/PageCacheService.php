@@ -368,8 +368,14 @@ class PageCacheService extends Component
         $beacon = $plugin->pageVisits->getBeaconScript('/' . $trigger . '/abtestcraft/track/page');
         $fingerprint = md5($plugin->consent->getConsentScript() . $beacon);
         // Not recorded yet: before 1.3.0 pages had no consent script
-        $previous = $plugin->state->get('pageScriptFingerprint') ?? md5($beacon);
+        $recorded = $plugin->state->get('pageScriptFingerprint');
+        $previous = $recorded ?? md5($beacon);
         if ($previous === $fingerprint && !$force) {
+            // Recorded now, so a later change is compared with this script,
+            // not with the changed one (R13-B6)
+            if ($recorded === null) {
+                $plugin->state->set('pageScriptFingerprint', $fingerprint);
+            }
             return false;
         }
 

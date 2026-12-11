@@ -347,7 +347,11 @@ class PageCacheIntegrationTest extends Unit
             }
             $this->assertFalse($service->clearAllIfPageScriptChanged(), 'Back on the front end: left alone');
         } finally {
-            $state->set('pageScriptFingerprint', $saved ?? '');
+            if ($saved === null) {
+                \craft\helpers\Db::delete('{{%abtestcraft_state}}', ['key' => 'pageScriptFingerprint']);
+            } else {
+                $state->set('pageScriptFingerprint', $saved);
+            }
         }
     }
 
@@ -554,7 +558,10 @@ class PageCacheIntegrationTest extends Unit
         $trigger = $general->actionTrigger;
 
         try {
-            $service->clearAllIfPageScriptChanged();
+            // Never recorded, as on a new site: the first check records it, so the change below is seen
+            \craft\helpers\Db::delete('{{%abtestcraft_state}}', ['key' => 'pageScriptFingerprint']);
+            $this->assertFalse($service->clearAllIfPageScriptChanged(), 'Nothing changed yet');
+            $this->assertNotNull($state->get('pageScriptFingerprint'), 'Recorded');
             $this->assertFalse($service->clearAllIfPageScriptChanged());
 
             $general->actionTrigger = 'api';
@@ -565,7 +572,11 @@ class PageCacheIntegrationTest extends Unit
             $this->assertFalse($service->clearAllIfPageScriptChanged(), 'Then left alone');
         } finally {
             $general->actionTrigger = $trigger;
-            $state->set('pageScriptFingerprint', $saved ?? '');
+            if ($saved === null) {
+                \craft\helpers\Db::delete('{{%abtestcraft_state}}', ['key' => 'pageScriptFingerprint']);
+            } else {
+                $state->set('pageScriptFingerprint', $saved);
+            }
         }
     }
 
