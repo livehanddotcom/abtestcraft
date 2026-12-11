@@ -292,6 +292,10 @@ class PageCacheIntegrationTest extends Unit
      */
     public function testAChangeThisPageTestClearsOnlyItsOwnPage(): void
     {
+        // The pages to clear are Blitz's own SiteUriModel objects
+        if (!class_exists('putyourlightson\\blitz\\models\\SiteUriModel')) {
+            $this->markTestSkipped('Needs Blitz installed');
+        }
         [$parent, $child] = $this->makeParentAndChild();
         $test = new Test();
         $test->siteId = (int) $parent->siteId;

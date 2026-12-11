@@ -215,6 +215,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A block inside a block (Matrix in Matrix) that a variant draft edited is no longer removed from the variant when the page removes it, and publishing an ended test's draft keeps a block the variant edited.
 - A **Use a different entry** variant's `entry.localized` is an element query again (`entry.localized.siteId(2).one()` in a language switcher), and `craft.abtestcraft.page(entry)` gives the page an entry stands for, for templates that look the page up by its ID.
 - After restoring a database backup, visitors who first came after the backup keep the version they saw, and are counted again; about half were switched to the other version. Each test's cookie now holds the version, then a dot and a short code for the test (`variant.0a1b2c3d4e5f`), so the plugin can tell a restored test from a new test that reuses a deleted one's handle. Cookies set before 1.10.0 still work.
+- `ABTestCraft.setConsent()` called before ABTestCraft's script has loaded (a consent banner that answers first) is no longer lost; the choice is applied when the script loads.
+- A visitor whose visitor ID cookie is gone, but who still has a test's cookie, is put back in that version only if the cookie is for this test and the version still gets visitors. A cookie for a version that was stopped, or one left from another test, put the visitor in a version the test no longer shows.
+- Showing a paused test's winner now clears the child pages from Blitz and Craft Cloud once their queued mapping has run, so they don't keep the version cached before.
+- A **Change this page** test no longer clears or maps again the pages below its page when one is moved. Only a **Use a different entry** test reaches the pages below its page.
 
 ### Security
 - After a refused save (a forged request with any entry's ID), the test form showed that entry's title and address to someone who can't view it. The form now leaves out entries the person can't view.
