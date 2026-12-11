@@ -381,6 +381,8 @@ Schedules are checked during normal site traffic, at most once a minute. The sam
 
 On Craft Cloud, add `abtestcraft/tests/run-scheduled` as a Scheduled Command on the environment's **Commands** screen, every 15 minutes (`*/15 * * * *`, Cloud's shortest interval).
 
+The same check applies each running test's safety guardrail and "When a winner is found". During a page view it spends at most about 0.3 seconds on them and carries on from where it stopped the next minute, so with many running tests (or a large store) each test is looked at every few minutes rather than every minute. The cron command checks every test each time. A test's rules are also checked after a conversion, at most once a minute per test.
+
 If a scheduled test can't start (for example, its page is already in another running test), its schedule is cleared and you're emailed why.
 
 An end time must still be ahead when you save it; to end a test now, use **End test** on its results page. A start time in the past starts the test at the next check. A start time that passes while the test is in the trash is cleared when you restore it, so a restored test doesn't start by itself.
@@ -729,6 +731,18 @@ abtestcraft_carts
 ```
 
 The `abtestcraft_rate_limits` table is transient and doesn't need to be backed up.
+
+## When Something Fails
+
+ABTestCraft is built so that its own failures don't stop your site:
+
+- **Pages always show.** If the plugin's database work fails while a page is shown (a lock wait timeout or deadlock on its tables, say, or a table lost in a partial restore), the visitor gets the page as it would be without the plugin: the original version, with no tracking script. That copy is kept out of Blitz and CDN caches, so visitors get the test again as soon as the plugin works. The error goes in Craft's log and in Diagnostics.
+- **Tracking requests fail quietly.** One that can't be recorded answers `503` with `{"success": false}`, which visitors don't see.
+- **Other work goes ahead without the plugin's part.** Checkouts, entry saves, draft applies, structure moves and form submissions aren't held up. The plugin's part runs in a savepoint inside their database transaction, so a failure in it can't undo their work. The order isn't counted, or the edit isn't added to the test's history. While the plugin can't read its tables, its safeguard that a test's variant draft can't be deleted or applied doesn't apply.
+- **The database or disk itself:** if the database can't be reached, or `storage` can't be written (a full disk), Craft shows its own error page, with or without the plugin.
+- **The cache:** with a cache that keeps nothing, the once-a-minute check reads when it last ran from the database (one small query). If the cache server is down, Craft itself fails on every page.
+- **Craft's queue table locked:** a buyer in a test waits at checkout until the lock is released, because the plugin queues the test's rules check. Commerce's own order status emails wait the same way. The order is completed either way.
+- **A mail server that doesn't answer:** emails decided during a page view are sent from the queue, so that visitor isn't held up.
 
 ## Best Practices
 
