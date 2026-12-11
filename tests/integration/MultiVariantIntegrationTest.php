@@ -715,6 +715,29 @@ class MultiVariantIntegrationTest extends Unit
         }
     }
 
+    /**
+     * R13-E5: Variant B is shown to everyone, then Variant A is published to the page. Showing B stops, and
+     * B's draft stops saying the test holds it.
+     */
+    public function testPublishingAnotherVariantReleasesTheWinnersDraft(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createDraftTest($page, 2, null, Test::STATUS_RUNNING);
+        $draftIds = $test->getVariantDraftIds();
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertTrue($tests->completeTest($test, 'variant2'));
+        $test = $tests->getTestById((int) $test->id);
+        $this->assertTrue($tests->setServeWinner($test, true));
+        $test = $tests->getTestById((int) $test->id);
+        $this->assertTrue($test->locksDraft($draftIds[1]));
+
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test, null, 'variant'));
+
+        $winner = Entry::find()->draftId($draftIds[1])->siteId($page->siteId)->status(null)->one();
+        $this->assertStringEndsWith('(ended)', (string) VariantDraftsService::draftBehavior($winner)->draftName);
+        $this->assertTrue(Craft::$app->getElements()->canDelete($winner, $this->admin), 'No longer locked');
+    }
+
     public function testDeletingAVariantEntryForGoodKeepsTheTest(): void
     {
         $page = $this->makePage();

@@ -427,6 +427,38 @@ class CommerceIntegrationTest extends Unit
         $this->assertSame(0, $this->buyers($test));
     }
 
+    /**
+     * R13-D3: the editor's cart is saved once they're logged in, then completed somewhere without their
+     * session (a payment webhook, the control panel): still not counted
+     */
+    public function testAControlPanelUsersCartCompletedElsewhereIsntCounted(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $this->assertTrue($this->cartLinked($order));
+
+        $admin = \craft\elements\User::find()->admin()->status(null)->one();
+        $user = Craft::$app->getUser();
+        $previous = $user->getIdentity();
+        $user->setIdentity($admin);
+        $this->resetVisitorFilter();
+        try {
+            $this->addItem($order, 5.0, 'MORE');
+        } finally {
+            $user->setIdentity($previous);
+            $this->resetVisitorFilter();
+        }
+        $this->assertFalse($this->cartLinked($order), 'Unlinked once the editor saved it');
+
+        // Completed by a webhook: no session, no cookie
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->complete($order);
+
+        $this->assertNull($this->orderRow($test, $order));
+        $this->assertSame(0, $this->buyers($test));
+    }
+
     public function testConsentWithdrawnForgetsTheCartOnItsNextSave(): void
     {
         $test = $this->createTest();
@@ -589,6 +621,25 @@ class CommerceIntegrationTest extends Unit
 
         $this->assertEquals(50, $amounts['net']);
         $this->assertEquals(72, $amounts['total']);
+    }
+
+    /**
+     * R13-D1: 20% VAT included, on the order total (products, discounts and shipping). A $100 item and $10
+     * shipping hold $18.33 of it, $1.67 on the shipping: without tax and shipping that's $83.33
+     */
+    public function testIncludedTaxOnTheOrderTotalIsTakenOffShippingOnce(): void
+    {
+        $order = $this->createCart(100.0);
+        $order->setRecalculationMode(Order::RECALCULATION_MODE_NONE);
+        $vat = $this->adjustment('tax', 110 * 0.2 / 1.2);
+        $vat->included = true;
+        $vat->sourceSnapshot = ['taxable' => 'order_total_price', 'include' => true, 'rate' => 0.2];
+        $order->setAdjustments([$vat, $this->adjustment('shipping', 10.0)]);
+
+        $amounts = CommerceService::orderAmounts($order);
+
+        $this->assertEqualsWithDelta(83.33, $amounts['net'], 0.01);
+        $this->assertEquals(110, $amounts['total']);
     }
 
     public function testAFreeOrderIsAPurchaseWorthNothing(): void
@@ -969,6 +1020,32 @@ class CommerceIntegrationTest extends Unit
         $this->assertEquals(30, (float) $this->orderRow($test, $refunded)['refundedTotal'], 'Refund applied');
         $this->assertTrue((bool) $this->orderRow($test, $other)['excluded'], 'Cancellation applied');
         $this->assertSame(1, $this->buyers($test), 'One buyer left (the refunded order still counts as a purchase)');
+    }
+
+    /**
+     * R13-D2: a test in the trash can be restored and resumed. A refund or a
+     * cancellation made meanwhile still applies.
+     */
+    public function testRefundsAndCancellationsWhileATestIsInTheTrashStillApply(): void
+    {
+        $cancelled = $this->createStatus();
+        ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses = [$cancelled->uid];
+        $test = $this->createTest();
+        $this->assign($test);
+        $refunded = $this->createCart(30.0);
+        $this->complete($refunded);
+        $this->resetVisitorFilter();
+        $other = $this->createCart(20.0);
+        $this->complete($other);
+
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertTrue($tests->deleteTest($tests->getTestById((int) $test->id)), 'Moved to the trash');
+        $this->commerce->recordRefund($this->refund($refunded, 30.0));
+        $this->changeStatus($other, $cancelled);
+        $this->assertTrue($tests->restoreTest($tests->getTestById((int) $test->id)));
+
+        $this->assertEquals(30, (float) $this->orderRow($test, $refunded)['refundedTotal'], 'Refund applied');
+        $this->assertTrue((bool) $this->orderRow($test, $other)['excluded'], 'Cancellation applied');
     }
 
     public function testCancellingAndRestoringCountsEachOrderOnceWhenEveryConversionCounts(): void

@@ -130,6 +130,42 @@ class FailOpenIntegrationTest extends Unit
         $this->assertNull($state->get($inside), 'The plugin\'s own part rolled back');
     }
 
+    /**
+     * R13-F1: the plugin's own code often catches a database error itself and carries on (a counter that couldn't
+     * be updated, a duplicate order row). On Postgres the savepoint is aborted all the same, so releasing it fails;
+     * the savepoint must still be rolled back, or the caller's transaction stays aborted and its COMMIT is lost.
+     */
+    public function testAnErrorThePluginCaughtItselfStillLeavesTheCallersTransactionWorking(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $before = $this->stateKey();
+        $after = $this->stateKey();
+
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        try {
+            $state->set($before, 'the caller\'s work before');
+            $result = FailOpen::run('R13 test', function () {
+                try {
+                    (new Query())->from('{{%abtestcraft_r13_no_such_table}}')->all();
+                } catch (\Throwable) {
+                    // the plugin's own code swallowing it
+                }
+                return 'carried on';
+            }, 'fallback');
+            $this->assertContains($result, ['carried on', 'fallback']);
+            $state->set($after, 'the caller\'s work after');
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            if ($transaction->getIsActive()) {
+                $transaction->rollBack();
+            }
+            throw $e;
+        }
+
+        $this->assertSame('the caller\'s work before', $state->get($before));
+        $this->assertSame('the caller\'s work after', $state->get($after));
+    }
+
     public function testWithoutAFailureItsResultAndWorkStand(): void
     {
         $state = ABTestCraft::getInstance()->state;

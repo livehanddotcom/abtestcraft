@@ -93,7 +93,27 @@ class CascadeService extends Component
             return false;
         }
 
-        // Clear existing descendants for this test
+        // Replace the mappings in one transaction, so a visitor on a child
+        // page never sees it unmapped mid-rebuild (R13-B2)
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        try {
+            $count = $this->replaceDescendants($test, $controlEntry, $variantEntry);
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            $transaction->rollBack();
+            throw $e;
+        }
+
+        Craft::info(
+            "ABTestCraft: Rebuilt {$count} descendant mappings for test '{$test->handle}'",
+            __METHOD__
+        );
+
+        return true;
+    }
+
+    private function replaceDescendants(Test $test, Entry $controlEntry, Entry $variantEntry): int
+    {
         $this->clearDescendants($test->id);
 
         // Every page below the original: IDs, then levels from its structure, a thousand at a time
@@ -106,7 +126,7 @@ class CascadeService extends Component
             ->ids();
 
         if (empty($descendantIds)) {
-            return true; // No descendants to map
+            return 0; // No descendants to map
         }
 
         $count = 0;
@@ -130,12 +150,7 @@ class CascadeService extends Component
             )->execute();
         }
 
-        Craft::info(
-            "ABTestCraft: Rebuilt {$count} descendant mappings for test '{$test->handle}'",
-            __METHOD__
-        );
-
-        return true;
+        return $count;
     }
 
     /**
@@ -277,12 +292,53 @@ class CascadeService extends Component
             }
         }
 
-        foreach (array_unique($affected) as $testId) {
-            $test = $plugin->tests->getTestById($testId);
-            if ($test) {
-                $this->rebuildDescendants($test);
+        $this->rebuildLive($affected);
+    }
+
+    /**
+     * Rebuild the mappings of the running tests, and those showing their
+     * winner, among $testIds, then clear their pages: a page that moved
+     * under a tested page may be cached as an ordinary page (R13-B2)
+     *
+     * @param int[] $testIds
+     */
+    private function rebuildLive(array $testIds): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        foreach (array_unique($testIds) as $testId) {
+            $test = $plugin->tests->getTestById((int) $testId);
+            if (!$test || $test->isTrashed() || !($test->isRunning() || $test->isServingWinner())) {
+                continue;
             }
+            // A queued rebuild clears them again once it's done
+            $this->rebuildDescendants($test, true);
+            $plugin->pageCache->clearTestPages($test);
         }
+    }
+
+    /**
+     * A page restored from the trash: rebuild the tests it's the original or
+     * variant of (deleting it removed their child pages' mappings), and those
+     * it's below now (R13-A5)
+     */
+    public function handleEntryRestored(Entry $entry): void
+    {
+        if (!$entry->id || !$entry->getIsCanonical()) {
+            return;
+        }
+
+        $testIds = (new Query())
+            ->select(['id'])
+            ->from('{{%abtestcraft_tests}}')
+            ->where(['controlEntryId' => $entry->id, 'dateDeleted' => null])
+            ->union((new Query())
+                ->select(['testId'])
+                ->from(VariantsService::TABLE)
+                ->where(['entryId' => $entry->id]))
+            ->column();
+
+        $this->rebuildLive(array_map('intval', $testIds));
+        $this->handleEntryMoved($entry);
     }
 
     /**
@@ -290,6 +346,14 @@ class CascadeService extends Component
      */
     public function handleEntryDeleted(int $entryId): void
     {
+        // Tests it was below: the pages under it move up a level (R13-A6)
+        $below = (new Query())
+            ->select(['testId'])
+            ->distinct()
+            ->from('{{%abtestcraft_test_descendants}}')
+            ->where(['descendantEntryId' => $entryId])
+            ->column();
+
         // Remove any mappings where this entry was a descendant
         TestDescendantRecord::deleteAll(['descendantEntryId' => $entryId]);
 
@@ -297,6 +361,8 @@ class CascadeService extends Component
         // (FK cascade should handle this, but be explicit)
         TestDescendantRecord::deleteAll(['controlEntryId' => $entryId]);
         TestDescendantRecord::deleteAll(['variantAncestorId' => $entryId]);
+
+        $this->rebuildLive(array_map('intval', $below));
     }
 
     /**

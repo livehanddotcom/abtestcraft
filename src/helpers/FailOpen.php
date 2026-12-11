@@ -33,22 +33,46 @@ final class FailOpen
     {
         $db = Craft::$app->getDb();
         $savepoint = null;
+        $level = 0;
         try {
             if ($db->getTransaction() !== null) {
                 $savepoint = $db->beginTransaction();
                 $level = $savepoint->level;
             }
             $result = $work();
-            $savepoint?->commit();
-
-            return $result;
         } catch (\Throwable $e) {
-            if ($savepoint !== null && isset($level) && $savepoint->getIsActive() && $savepoint->level === $level) {
+            if ($savepoint !== null && $savepoint->getIsActive() && $savepoint->level === $level) {
                 try {
                     $savepoint->rollBack();
                 } catch (\Throwable) {
                     throw $e;
                 }
+            }
+            self::log($what, $e);
+
+            return $fallback;
+        }
+
+        if ($savepoint === null) {
+            return $result;
+        }
+        try {
+            $savepoint->commit();
+
+            return $result;
+        } catch (\Throwable $e) {
+            // The plugin's own code caught a database error and carried on, but Postgres had aborted the savepoint
+            // all the same, so releasing it failed (R13-F1). Yii lowers the level before releasing, so roll back to
+            // the savepoint by name; then the caller's transaction works again. If the caller's transaction is gone
+            // (MySQL rolled it back on a deadlock), carrying on would commit its work half done: throw.
+            $pdo = $db->getMasterPdo();
+            if (!$pdo?->inTransaction()) {
+                throw $e;
+            }
+            try {
+                $db->getSchema()->rollBackSavepoint('LEVEL' . ($level - 1));
+            } catch (\Throwable) {
+                throw $e;
             }
             self::log($what, $e);
 

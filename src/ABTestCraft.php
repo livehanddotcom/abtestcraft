@@ -11,6 +11,7 @@ use craft\console\Request as ConsoleRequest;
 use craft\events\RegisterUrlRulesEvent;
 use craft\events\RegisterUserPermissionsEvent;
 use craft\events\TemplateEvent;
+use craft\events\ConfigEvent;
 use craft\events\ElementEvent;
 use craft\events\MoveElementEvent;
 use craft\events\ModelEvent;
@@ -18,6 +19,7 @@ use craft\events\PluginEvent;
 use craft\base\Element;
 use craft\services\Elements;
 use craft\services\Plugins;
+use craft\services\ProjectConfig;
 use craft\services\Structures;
 use craft\services\UserPermissions;
 use craft\web\UrlManager;
@@ -314,13 +316,26 @@ class ABTestCraft extends BasePlugin
     {
         // Switched on or off: its pages' cached copies would be served as they were cached (see
         // PageCacheService::clearLiveTestPages())
-        $clearLivePages = function (PluginEvent $event): void {
+        Event::on(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, function (PluginEvent $event): void {
             if ($event->plugin === $this) {
-                $this->pageCache->clearLiveTestPages();
+                $this->pageCache->clearIfSwitchedBackOn() || $this->pageCache->clearLiveTestPages();
             }
-        };
-        Event::on(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, $clearLivePages);
-        Event::on(Plugins::class, Plugins::EVENT_BEFORE_DISABLE_PLUGIN, $clearLivePages);
+        });
+        Event::on(Plugins::class, Plugins::EVENT_BEFORE_DISABLE_PLUGIN, function (PluginEvent $event): void {
+            if ($event->plugin === $this) {
+                FailOpen::run('Clearing tested pages', fn() => $this->pageCache->markSwitchedOff());
+            }
+        });
+        // Switched off by a project config deploy (no plugin events fire then): the plugin is still loaded while
+        // it's applied. Switched back on the same way, it isn't, so the next check clears (R13-B3).
+        Craft::$app->getProjectConfig()->onUpdate(
+            ProjectConfig::PATH_PLUGINS . '.' . $this->handle . '.enabled',
+            function (ConfigEvent $event): void {
+                if ($event->newValue === false || $event->newValue === 'false') {
+                    FailOpen::run('Clearing tested pages', fn() => $this->pageCache->markSwitchedOff());
+                }
+            }
+        );
 
         // Register license alerts in CP
         if (Craft::$app->getRequest()->getIsCpRequest()) {
@@ -515,10 +530,15 @@ class ABTestCraft extends BasePlugin
      */
     private function registerCascadeEventHandlers(): void
     {
-        // Handle entries being moved in structure
+        // Handle entries being moved in structure. From Craft 5.9 a move
+        // fires EVENT_AFTER_UPDATE_ELEMENT, and EVENT_AFTER_MOVE_ELEMENT is
+        // never triggered (R13-A1); Craft 5.0-5.8 have only the latter.
+        $moveEvent = defined(Structures::class . '::EVENT_AFTER_UPDATE_ELEMENT')
+            ? constant(Structures::class . '::EVENT_AFTER_UPDATE_ELEMENT')
+            : Structures::EVENT_AFTER_MOVE_ELEMENT;
         Event::on(
             Structures::class,
-            Structures::EVENT_AFTER_MOVE_ELEMENT,
+            $moveEvent,
             function (MoveElementEvent $event) {
                 if ($event->element instanceof Entry) {
                     $entry = $event->element;
@@ -552,6 +572,22 @@ class ABTestCraft extends BasePlugin
             }
         );
 
+        // A page restored from the trash: the tests it's the original or
+        // variant of, or is below, get their child pages back (R13-A5)
+        Event::on(
+            Elements::class,
+            Elements::EVENT_AFTER_RESTORE_ELEMENT,
+            function (ElementEvent $event) {
+                $entry = $event->element;
+                if ($entry instanceof Entry && !$entry->propagating) {
+                    FailOpen::run(
+                        'Updating a test\'s pages below',
+                        fn() => $this->cascade->handleEntryRestored($entry)
+                    );
+                }
+            }
+        );
+
         // Handle entry deletions
         Event::on(
             Elements::class,
@@ -577,8 +613,11 @@ class ABTestCraft extends BasePlugin
         }
 
         // Consent mode script (empty unless consent is required) and the
-        // page-visit beacon: both identical for every visitor, so cache-safe
-        $script = $this->consent->getConsentScript() . $this->pageVisits->getBeaconScript() . "\n";
+        // page-visit beacon: both identical for every visitor, so cache-safe.
+        // Not the beacon for someone previewing (a preview link, ?abtestcraft=): it would count their own
+        // visit in whichever version they're really in (R13-C10). Those pages are never cached.
+        $previewing = $this->routing->isEditorPreview() || PageCacheService::isPreviewLinkRequest();
+        $script = $this->consent->getConsentScript() . ($previewing ? '' : $this->pageVisits->getBeaconScript()) . "\n";
 
         // An editor previewing a variant (?abtestcraft=variant) or someone
         // using a preview link isn't tracked

@@ -435,6 +435,53 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertFalse($consent->hasConsent(), 'Banner cookies not used');
     }
 
+    /**
+     * R13-C1: only a "no" withdraws. No record of a choice (Safari deletes cookies set by JavaScript after 7
+     * days, a banner's defaults stored before the visitor chooses) isn't one: their cookies stay, and they
+     * still aren't counted until a choice arrives.
+     */
+    public function testOnlyANoWithdrawsConsent(): void
+    {
+        $consent = ABTestCraft::getInstance()->consent;
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $settings->requireConsent = true;
+        $settings->consentCookie = 'auto';
+
+        $cases = [
+            'No record at all' => [[], false],
+            'CookieYes defaults, no choice yet' => [['cookieyes-consent' => 'consentid:abc,consent:no,action:,analytics:no'], false],
+            'OneTrust, no interaction yet' => [['OptanonConsent' => 'isGpcEnabled=0&interactionCount=0&groups=C0001:1,C0002:0'], false],
+            'Own cookie: no' => [[ConsentService::CONSENT_COOKIE => '0'], true],
+            'Cookiebot, declined' => [['CookieConsent' => "{stamp:'x',necessary:true,statistics:false}"], true],
+            'Complianz, declined' => [['cmplz_statistics' => 'deny'], true],
+            'CookieYes, chose without analytics' => [['cookieyes-consent' => 'consentid:abc,consent:yes,action:yes,analytics:no'], true],
+            'OneTrust, chose without performance' => [['OptanonConsent' => 'interactionCount=1&groups=C0001:1,C0002:0'], true],
+            'CookieConsent, declined' => [['cc_cookie' => '{"categories":["necessary"]}'], true],
+            'Granted' => [['cmplz_statistics' => 'allow'], false],
+        ];
+        foreach ($cases as $label => [$cookies, $withdrawn]) {
+            $_COOKIE = $cookies;
+            $this->assertSame($withdrawn, $consent->hasWithdrawnConsent(), $label);
+        }
+
+        $settings->consentCookie = 'custom';
+        $settings->consentCookieName = 'my_consent';
+        $settings->consentCookieValue = 'stats=1';
+        $_COOKIE = ['my_consent' => 'stats=0'];
+        $this->assertTrue($consent->hasWithdrawnConsent(), 'Custom, without the value');
+        $_COOKIE = [];
+        $this->assertFalse($consent->hasWithdrawnConsent(), 'Custom, no cookie');
+
+        // Their cookies stay without a record, and go with a no
+        $settings->consentCookie = 'none';
+        $_COOKIE = ['_abtestcraft_vid' => '6f1c0a3e-1111-4222-8333-944455556666'];
+        $consent->removeCookiesWithoutConsent();
+        $this->assertArrayHasKey('_abtestcraft_vid', $_COOKIE, 'Kept');
+        $_COOKIE[ConsentService::CONSENT_COOKIE] = '0';
+        $consent->removeCookiesWithoutConsent();
+        $this->assertArrayNotHasKey('_abtestcraft_vid', $_COOKIE, 'Removed after a no');
+    }
+
     public function testConsentScript(): void
     {
         $consent = ABTestCraft::getInstance()->consent;

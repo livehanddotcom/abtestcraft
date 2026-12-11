@@ -709,10 +709,14 @@ class FrontEndIntegrationTest extends Unit
 
         $response = $this->get('/guides/' . $page->slug);
         $this->assertSame('Guide layout C', $this->title($response));
+        // The variant has the original's children and place, still as queries (R13-A3, A8)
+        $this->assertStringContainsString('<p id="page-children">Guide child</p>', $response['body']);
+        $this->assertStringContainsString('<p id="page-level">' . $page->level . '</p>', $response['body']);
 
         $childResponse = $this->get('/guides/' . $child->slug, $response['cookies']);
         $this->assertSame('Guide child', $this->title($childResponse));
         $this->assertStringContainsString('<p id="page-parent">Guide layout C</p>', $childResponse['body'], 'Its parent is Variant B');
+        $this->assertStringContainsString('<p id="page-siblings">Guide child</p>', $childResponse['body'], 'Whose children are the original\'s (R13-A2)');
         // ...at the original's address: a variant entry is usually a disabled copy with its own (R11-R1)
         $this->assertStringContainsString(
             '<a id="page-parent-url" href="' . $this->baseUrl . '/' . $page->uri . '">',

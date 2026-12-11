@@ -63,9 +63,25 @@ class m261125_000002_add_visitor_goals_table extends Migration
         $lastId = 0;
         while (($rows = (clone $query)->andWhere(['>', 'id', $lastId])->all($this->db)) !== []) {
             $lastId = (int) end($rows)['id'];
+            // Rows a run that stopped partway already added (MySQL commits the new table straight away, so
+            // its rows stay): skipped, or the unique index stops every rerun (R13-F3)
+            $existing = [];
+            $done = (new Query())
+                ->select(['testId', 'visitorId', 'goalType'])
+                ->from(self::TABLE)
+                ->where(['visitorId' => array_column($rows, 'visitorId')])
+                ->all($this->db);
+            foreach ($done as $slot) {
+                $existing[$slot['testId'] . '|' . $slot['visitorId'] . '|' . $slot['goalType']] = true;
+            }
             $insert = [];
             foreach ($rows as $row) {
                 foreach (array_filter([$row['conversionType'], '*']) as $goalType) {
+                    $key = $row['testId'] . '|' . $row['visitorId'] . '|' . $goalType;
+                    if (isset($existing[$key])) {
+                        continue;
+                    }
+                    $existing[$key] = true;
                     $insert[] = [
                         (int) $row['testId'],
                         $row['visitorId'],

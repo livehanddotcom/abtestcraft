@@ -293,6 +293,23 @@ class FormSubmissionServiceIntegrationTest extends Unit
     }
 
     /**
+     * R13-C3: a Page Visits goal naming another site is counted by the page script (a click on a link to
+     * it), so the script starts on the site's other pages; one naming a page of this site is counted by the
+     * beacon, and needs no script
+     */
+    public function testAnyPageStartsTheScriptForAGoalOnAnotherSite(): void
+    {
+        $testId = $this->createRunningTest([], goalScope: Test::GOAL_SCOPE_ANY);
+        $this->assignVisitor($testId);
+        GoalRecord::updateAll(['goalType' => Goal::TYPE_PAGE, 'config' => ['pageUrl' => '/thank-you', 'matchType' => 'exact']], ['testId' => $testId]);
+        $pageVisits = ABTestCraft::getInstance()->pageVisits;
+        $this->assertSame([], $pageVisits->getAnyPageTrackingConfigs(), 'A page of this site: no script');
+
+        GoalRecord::updateAll(['config' => ['pageUrl' => 'https://partner.example/landing', 'matchType' => 'exact']], ['testId' => $testId]);
+        $this->assertCount(1, $pageVisits->getAnyPageTrackingConfigs(), 'Another site: the script');
+    }
+
+    /**
      * "Any page of the site" means the test's own site: a form sent on another
      * site of the install doesn't count, a page of the test's site does, and
      * a URL no site matches (a proxy's host) still counts

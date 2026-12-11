@@ -140,6 +140,11 @@ class TestRulesService extends Component
             $log[] = 'The script on every page changed, so Blitz\'s cache was cleared.';
         }
 
+        // Switched back on by a deploy: pages cached while it was off
+        if (ABTestCraft::getInstance()->pageCache->clearIfSwitchedBackOn()) {
+            $log[] = 'ABTestCraft was switched back on, so its tests\' cached pages were cleared.';
+        }
+
         return $log;
     }
 

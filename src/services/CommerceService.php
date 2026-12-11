@@ -226,8 +226,14 @@ class CommerceService extends Component
         // Bots, control panel users and visitors without consent aren't linked
         if (ABTestCraft::getInstance()->visitorFilter->shouldExcludeRequest()) {
             // Consent withdrawn since a cart was linked: those links go too
-            if (!ABTestCraft::getInstance()->consent->hasConsent()) {
+            if (ABTestCraft::getInstance()->consent->hasWithdrawnConsent()) {
                 $this->forgetVisitor($visitorId);
+            } elseif (ABTestCraft::getInstance()->visitorFilter->isExcludedControlPanelUser()) {
+                // An editor who logged in after their cart was linked: it's
+                // theirs, wherever it's completed (a payment webhook, the
+                // control panel), so it never counts (R13-D3)
+                Db::delete(self::CARTS_TABLE, ['orderId' => (int) $order->id]);
+                unset($this->linked[(int) $order->id]);
             }
             return;
         }
@@ -304,7 +310,10 @@ class CommerceService extends Component
             && !$consent->hasConsent()
             && ABTestCraft::getInstance()->assignment->getVisitorId() === $visitorId
         ) {
-            $this->forgetVisitor($visitorId);
+            // Not counted without consent; forgotten only if they said no (R13-C1)
+            if ($consent->hasWithdrawnConsent()) {
+                $this->forgetVisitor($visitorId);
+            }
             return 0;
         }
 
@@ -626,7 +635,7 @@ class CommerceService extends Component
     /**
      * The part of an order's included tax that's on its shipping, from tax rates that are included in the
      * price and apply to shipping: all of a rate on shipping only, and the shipping's share of a rate on a
-     * line item's price and shipping.
+     * line item's price and shipping, or on the order total.
      */
     private static function shippingTaxIncluded(Order $order): float
     {
@@ -638,6 +647,13 @@ class CommerceService extends Component
             $taxable = is_array($adjustment->sourceSnapshot) ? ($adjustment->sourceSnapshot['taxable'] ?? null) : null;
             if ($taxable === 'shipping' || $taxable === 'order_total_shipping') {
                 $amount += (float) $adjustment->amount;
+            } elseif ($taxable === 'order_total_price') {
+                // On products, discounts and shipping together: the shipping's share (R13-D1)
+                $shipping = (float) $order->getTotalShippingCost();
+                $base = (float) $order->getItemSubtotal() + (float) $order->getTotalDiscount() + $shipping;
+                if ($base > 0 && $shipping > 0) {
+                    $amount += (float) $adjustment->amount * $shipping / $base;
+                }
             } elseif ($taxable === 'price_shipping' && ($item = $adjustment->getLineItem()) !== null) {
                 $base = (float) $item->getTaxableSubtotal('price_shipping');
                 if ($base > 0) {
@@ -986,14 +1002,15 @@ class CommerceService extends Component
 
     /**
      * The test an order it already counted can still change in (a refund, a
-     * cancellation, an edit): running, or paused, which hasn't ended it. Its
-     * results are final once it ends.
+     * cancellation, an edit): running, or paused, which hasn't ended it, also
+     * while it's in the trash, from which it can be restored and resumed
+     * (R13-D2). Its results are final once it ends.
      */
     private function getAdjustableTest(int $testId, string $variant): ?Test
     {
         $test = ABTestCraft::getInstance()->tests->getTestById($testId);
         $live = [Test::STATUS_RUNNING, Test::STATUS_PAUSED];
-        if ($test === null || $test->isTrashed() || !in_array($test->status, $live, true)) {
+        if ($test === null || !in_array($test->status, $live, true)) {
             return null;
         }
 

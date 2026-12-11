@@ -45,6 +45,7 @@ class AssignmentService extends Component
         if ($variant !== null) {
             $variant = $this->checkCookieHasVisitor($test, $variant);
         }
+        $cookiesSet = $variant === null;
         $variant ??= $this->getStoredVariant($test);
 
         if ($variant === null) {
@@ -54,8 +55,9 @@ class AssignmentService extends Component
             $variant = $this->assignVariant($test);
         }
 
-        // Also covers visitors assigned before the marker existed
-        $this->ensureMarkerCookie();
+        // Also covers visitors assigned before the marker existed. Renewed
+        // with the test's cookie, so it lasts as long as that does (R13-C11)
+        $this->ensureMarkerCookie($cookiesSet);
 
         return $variant;
     }
@@ -64,9 +66,11 @@ class AssignmentService extends Component
      * A test's cookie is only half of a visitor: their conversions are
      * recorded against the visitor ID and its row in the test. Without them a
      * visitor kept their version but nothing they did counted.
-     * - No visitor ID any more (it was set by an earlier test and expired
-     *   first): a new ID, linked to the version they already see, without
-     *   counting them again
+     * - No visitor ID any more (it expired first, or was cleared): a new ID,
+     *   linked to the version they already see, and counted as a visitor of
+     *   it. Their first ID's row can't be found again, so without counting
+     *   this one a version could have more converted visitors than visitors
+     *   (R13-F2)
      * - A visitor ID but no row (a deleted test's handle reused on the same
      *   site, or their row couldn't be saved): they're new to this test
      *
@@ -84,8 +88,12 @@ class AssignmentService extends Component
             $record->variant = $variant;
             $record->converted = false;
             $segments = ABTestCraft::getInstance()->segments;
-            $segments->applyToRecord($record, $segments->getCurrentGroups());
-            if (!$record->save()) {
+            $groups = $segments->getCurrentGroups();
+            $segments->applyToRecord($record, $groups);
+            if ($record->save()) {
+                ABTestCraft::getInstance()->tracking->recordNewVisitor($test, $variant);
+                $segments->recordNewVisitor($test, $variant, $groups);
+            } else {
                 Craft::warning(
                     "Couldn't link a new visitor ID for test {$test->id}: " . json_encode($record->getErrors()),
                     __METHOD__
@@ -116,6 +124,9 @@ class AssignmentService extends Component
         }
 
         $this->setVariantCookie($test, $record->variant);
+        // Renewed with it: a test cookie outliving the visitor ID is how a
+        // visitor lost their ID (R13-F2)
+        $this->setVisitorIdCookie($visitorId);
 
         return $record->variant;
     }
@@ -317,13 +328,14 @@ class AssignmentService extends Component
     }
 
     /**
-     * Set the "in a test" marker cookie if the visitor doesn't have it.
+     * Set the "in a test" marker cookie if the visitor doesn't have it, or
+     * renew it ($renew: a test's cookie was just set).
      * Not HttpOnly on purpose: the cache-safe page-visit beacon reads it to
      * decide whether to send anything. Its value is only "1".
      */
-    private function ensureMarkerCookie(): void
+    private function ensureMarkerCookie(bool $renew = false): void
     {
-        if ($this->getCookieValue(self::MARKER_COOKIE) === '1') {
+        if (!$renew && $this->getCookieValue(self::MARKER_COOKIE) === '1') {
             return;
         }
 

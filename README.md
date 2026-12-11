@@ -135,6 +135,10 @@ Uninstalling ABTestCraft leaves variant drafts as regular drafts.
 
 The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs (replacing the robots and canonical tags and headers from SEO plugins such as SEOmatic), and child pages of the original, at every level, follow the visitor's version. With SEOmatic, the variant entry is also left out of its sitemaps while the test runs or is paused, and while its winner is shown.
 
+At the original's address the variant takes the original page's place: in templates, `entry.url`, `entry.children`, `entry.parent`, `entry.level`, its siblings and `entry.localized` (a language switcher) are the original page's, and stay element queries, so `entry.children.limit(5)` works as usual. On a child page, `entry.parent` is the visitor's variant, in the original's place (so `entry.parent.children` lists the original's child pages). `entry.ancestors` on a child page still lists the original page; use `entry.parent` (or `craft.abtestcraft.getParent(entry)`) for a breadcrumb that shows the variant.
+
+Whether a test changes the page or uses a different entry can't be changed once it has started.
+
 ## Several Variants (A/B/n)
 
 A test can compare the original with up to three variants: three headlines, or a short, medium and long form. Each visitor still sees one version, chosen on the server, at the page's own address.
@@ -173,7 +177,7 @@ Tracks form submissions with smart detection:
   - Tests from before 1.7.0 that haven't chosen an option: a selected form counts wherever it's submitted, and with no forms selected, any form counts only when it's submitted on the tested page.
 - **Advanced Mode**: Configure CSS selectors for custom forms. Detected in the browser, where **Count goals on** says. Success is detected in one of three ways:
   - **Success Message Appears** (AJAX forms): counted when an element matching the selector is shown after the form is sent, whether it's added to the page, unhidden (`hidden`, `class` or `style`), or a fixed-position toast.
-  - **Thank You Page Redirect** (forms that load a new page): counted when the visitor reaches the thank-you page after sending the form, so a submission the server turns down (the form shown again with errors) or one the page's own script stops doesn't count. The thank-you page must be a page of your Craft site.
+  - **Thank You Page Redirect** (forms that load a new page): counted when the visitor reaches the thank-you page after sending the form, so a submission the server turns down (the form shown again with errors) or one the page's own script stops doesn't count. The thank-you page must be a page of your Craft site. If it's the form's own page with a query string (`/contact?sent=1`), those query parameters must be there too.
   - **Any Submission**: counted when the form is sent, whether or not it succeeds.
 
 Spam checks that Freeform runs later in the queue (such as AI-based spam checks) can't be taken into account, because the conversion is recorded when the form is submitted.
@@ -479,7 +483,7 @@ When it triggers, every visitor sees the original again, the test's data is kept
 
 ## Consent Mode
 
-With **Require Consent** switched on, only visitors who've given consent take part. Everyone else sees the original page, gets no cookies and isn't counted. Visitors who withdraw consent are taken out of tests and lose ABTestCraft's cookies. Consent comes from any of:
+With **Require Consent** switched on, only visitors who've given consent take part. Everyone else sees the original page, gets no cookies and isn't counted. Visitors who withdraw consent are taken out of tests and lose ABTestCraft's cookies. That takes a "no": ABTestCraft's own record of one, or a banner cookie recording a choice without analytics. A visitor with no record of a choice either way (Safari deletes cookies set by JavaScript, including ABTestCraft's consent cookie and most banners', after 7 days) keeps their cookies, and isn't counted until their banner sends their choice again. Consent comes from any of:
 
 - **Google Consent Mode**, which most consent banners send. ABTestCraft watches the `analytics_storage` signal by default (A/B testing measures behaviour, the "analytics" or "statistics" choice in most banners); you can choose `personalization_storage` or `functionality_storage` instead. Whether A/B testing counts as analytics or personalization is a legal call for each site.
 - **A consent banner's own cookie**: Cookiebot, CookieYes, Complianz, OneTrust or CookieConsent (detected automatically), or a custom cookie name and value.

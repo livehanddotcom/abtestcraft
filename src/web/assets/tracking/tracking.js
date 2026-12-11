@@ -321,6 +321,8 @@
 
         var currentPath = pathOf(url || window.location.href);
         var goal = pathOf(goalPath);
+        // "thank-you" is the page /thank-you; "contains" means any part of the path
+        if (goal && goal.charAt(0) !== '/' && matchType !== 'contains') goal = '/' + goal;
 
         switch (matchType) {
             case 'startsWith':
@@ -594,12 +596,15 @@
         var observer = null;
 
         function checkSuccess() {
-            // Check in form first, then document
-            var successEl = form.querySelector(selector) || document.querySelector(selector);
-            if (successEl && isVisible(successEl)) {
-                cleanup();
-                callback();
-                return true;
+            // In the form first, then the page; any match that's visible (not just the first: R13-C7)
+            var candidates = Array.prototype.slice.call(form.querySelectorAll(selector))
+                .concat(Array.prototype.slice.call(document.querySelectorAll(selector)));
+            for (var i = 0; i < candidates.length; i++) {
+                if (isVisible(candidates[i])) {
+                    cleanup();
+                    callback();
+                    return true;
+                }
             }
             return false;
         }
@@ -755,6 +760,7 @@
      * Legacy Freeform listener (for advanced mode backward compatibility)
      */
     function setupFreeformListener() {
+        if (!trackFormSubmissions) return; // R13-C12
         var formGoal = goals.form;
         if (!formGoal || !formGoal.enabled) return;
 
@@ -777,6 +783,8 @@
             // appears: counting here too would count it twice with "All conversions"
             var successMethod = goalConfig.successMethod || 'any';
             if (form && form._abtestcraftSubmitSeen && (successMethod === 'any' || successMethod === 'element')) return;
+            // Counted on the thank-you page (R13-C5)
+            if (successMethod === 'redirect') return;
 
             sendConversion('form', formGoal.id);
         });
@@ -889,19 +897,34 @@
         }
     };
 
+    // Custom events reported before this script was ready, kept for tests the page-visit script starts later
+    // (their goals count on any page, and the request that finds them ends after the queue was read: R13-C4)
+    var earlyEvents = [];
+
+    function startLate(config) {
+        var first = instances.length;
+        startOnce(config, true);
+        for (var i = first; i < instances.length; i++) {
+            for (var j = 0; j < earlyEvents.length; j++) {
+                instances[i].trackCustom(earlyEvents[j]);
+            }
+        }
+    }
+
     /** Used by the page-visit script to start tests whose goals count on any page */
-    A._start = function(config) { startOnce(config, true); };
+    A._start = function(config) { startLate(config); };
 
     A._startPending = function() {
         var pending = A._pending || [];
         A._pending = [];
         for (var i = 0; i < pending.length; i++) {
-            startOnce(pending[i], true);
+            startLate(pending[i]);
         }
         // Custom events reported before this script was ready
         var queued = A._q || [];
         A._q = [];
         for (var j = 0; j < queued.length; j++) {
+            earlyEvents.push(queued[j]);
             A.trackConversion(queued[j]);
         }
     };

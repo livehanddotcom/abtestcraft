@@ -272,8 +272,10 @@ class TestsController extends Controller
         $test->controlEntryId = $controlId ? (int) $controlId : null;
 
         // Where the variant comes from: a draft of the original page, or another entry
+        // Fixed once the test has started: switching would leave it with no variant, its draft released (R13-E3)
         $variantType = $request->getBodyParam('variantType');
-        if (in_array($variantType, [Test::VARIANT_TYPE_DRAFT, Test::VARIANT_TYPE_ENTRY], true)) {
+        $started = $test->id && ($test->startedAt !== null || $test->status !== Test::STATUS_DRAFT);
+        if (!$started && in_array($variantType, [Test::VARIANT_TYPE_DRAFT, Test::VARIANT_TYPE_ENTRY], true)) {
             $test->variantType = $variantType;
         }
         // The first variant (the form's other variants follow in applyVariantsFromRequest())
@@ -284,6 +286,17 @@ class TestsController extends Controller
             // A draft deleted since the form was opened ("Delete the variant draft"): as if none was chosen
             if ($draftId && !Entry::find()->draftId($draftId)->site('*')->status(null)->exists()) {
                 $draftId = 0;
+            }
+            // The test's own draft, which this user can't view (someone else's, without "View other
+            // users' drafts"): they couldn't have chosen to replace it, so it stays (R13-E1)
+            if (!$draftId && $previousDraftId && $previousControlId === $test->controlEntryId) {
+                $current = Entry::find()->draftId($previousDraftId)->siteId($test->siteId)->status(null)->one();
+                $user = static::currentUser();
+                $hidden = $current !== null && !$user?->admin
+                    && ($user === null || !Craft::$app->getElements()->canView($current, $user));
+                if ($hidden) {
+                    $draftId = (int) $previousDraftId;
+                }
             }
             $first->draftId = $draftId ?: null;
             $test->createVariantDraft = !$draftId && !$test->isCompleted();
@@ -296,7 +309,10 @@ class TestsController extends Controller
                 }
             }
         } else {
-            $first->entryId = $variantId ? (int) $variantId : null;
+            // A started test's variant entry stays unless another is posted (as for its other variants)
+            if ($variantEntryIds !== null || !$started) {
+                $first->entryId = $variantId ? (int) $variantId : null;
+            }
             $first->draftId = null;
         }
 
@@ -1278,6 +1294,10 @@ class TestsController extends Controller
             'controlEntry' => $viewable($controlEntry),
             'variantEntry' => $test->isDraftVariant() ? null : $viewable($variantEntry),
             'variantDraft' => $test->isDraftVariant() ? $viewable($test->getVariantEntry()) : null,
+            // A variant draft this user can't view: kept, without its name (R13-E1)
+            'hiddenVariantDraftId' => $test->isDraftVariant()
+                && $test->getVariantEntry() && !$viewable($test->getVariantEntry())
+                    ? $test->getFirstVariant()->draftId : null,
             'versionEntries' => $versionEntries,
             'draftOptions' => array_map(fn(array $option) => [
                 'value' => $option['draftId'],

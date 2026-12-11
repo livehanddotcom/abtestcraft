@@ -358,6 +358,249 @@ class PageCacheIntegrationTest extends Unit
     /**
      * @return array{Entry, Entry}
      */
+    /**
+     * R13-A1: from Craft 5.9, moving an entry in a structure fires
+     * Structures::EVENT_AFTER_UPDATE_ELEMENT, not EVENT_AFTER_MOVE_ELEMENT.
+     * A page moved out from under a tested page loses its mapping, and one
+     * moved under it gets one.
+     */
+    public function testMovingAPageInOrOutFromUnderATestedPageRemapsIt(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $other = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $tests = ABTestCraft::getInstance()->tests;
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue($tests->startTest($test));
+        $this->assertContains((int) $child->id, $this->mappedIds((int) $test->id));
+
+        $structures = Craft::$app->getStructures();
+        $structureId = (int) $parent->structureId;
+        $structures->append($structureId, $child, $other, 'update');
+        $this->assertNotContains((int) $child->id, $this->mappedIds((int) $test->id), 'Moved out: no longer mapped');
+
+        $structures->append($structureId, $other, $parent, 'update');
+        $mapped = $this->mappedIds((int) $test->id);
+        $this->assertContains((int) $other->id, $mapped, 'Moved under the tested page: mapped');
+        $this->assertContains((int) $child->id, $mapped, 'And the page that came with it');
+    }
+
+    /**
+     * R13-A5: deleting the variant entry and restoring it from the trash
+     * leaves the child pages following it again
+     */
+    public function testRestoringADeletedVariantEntryKeepsItsChildPagesMapped(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        $this->assertContains((int) $child->id, $this->mappedIds((int) $test->id));
+
+        $this->assertTrue(Craft::$app->getElements()->deleteElement($variant));
+        $restored = Entry::find()->id($variant->id)->siteId($variant->siteId)->status(null)->trashed()->one();
+        $this->assertTrue(Craft::$app->getElements()->restoreElement($restored));
+
+        $this->assertContains((int) $child->id, $this->mappedIds((int) $test->id), 'Mapped again once restored');
+    }
+
+    /**
+     * R13-A6: deleting a page between the tested page and a deeper page
+     * moves the deeper page up; its mapping follows (depth 1, not 2)
+     */
+    public function testDeletingAMiddlePageUpdatesTheDepthBelowIt(): void
+    {
+        [$parent, $middle] = $this->makeParentAndChild();
+        $deep = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $middle->id);
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        $depth = fn() => (int) (new \craft\db\Query())->select(['depth'])->from('{{%abtestcraft_test_descendants}}')
+            ->where(['testId' => $test->id, 'descendantEntryId' => $deep->id])->scalar();
+        $this->assertSame(2, $depth());
+
+        $this->assertTrue(Craft::$app->getElements()->deleteElement($middle));
+
+        $this->assertSame(1, Entry::find()->id($deep->id)->siteId($deep->siteId)->status(null)->one()->level - $parent->level);
+        $this->assertSame(1, $depth(), 'Its mapping says it\'s now a child of the tested page');
+    }
+
+    /**
+     * R13-B1: the variant entry of a winner shown to everyone is edited. Blitz doesn't refresh pages for a
+     * disabled entry, so the plugin clears the test's pages.
+     */
+    public function testEditingAWinningVariantEntryClearsItsPages(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        \craft\helpers\Db::update('{{%abtestcraft_tests}}', [
+            'status' => Test::STATUS_COMPLETED, 'serveWinner' => true, 'winnerVariant' => 'variant',
+        ], ['id' => $test->id]);
+
+        $plugin = ABTestCraft::getInstance();
+        $original = $plugin->get('pageCache');
+        $fake = new class extends \livehand\abtestcraft\services\PageCacheService {
+            public array $cleared = [];
+
+            public function clearTestPages(Test $test): void
+            {
+                $this->cleared[] = (int) $test->id;
+            }
+        };
+        $plugin->set('pageCache', $fake);
+        try {
+            $variant->enabled = false;
+            $variant->title .= ' edited';
+            $this->assertTrue(Craft::$app->getElements()->saveElement($variant));
+        } finally {
+            $plugin->set('pageCache', $original);
+        }
+
+        $this->assertContains((int) $test->id, $fake->cleared);
+    }
+
+    /**
+     * R13-B3: switched off and on again by a project config deploy, which fires no plugin events. Pages are
+     * cleared as it goes off, and by the first check once it's back.
+     */
+    public function testADeploySwitchingThePluginOffAndOnClearsTestedPages(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+
+        $plugin = ABTestCraft::getInstance();
+        $original = $plugin->get('pageCache');
+        $fake = new class extends \livehand\abtestcraft\services\PageCacheService {
+            public array $cleared = [];
+
+            public function clearTestPages(Test $test): void
+            {
+                $this->cleared[] = (int) $test->id;
+            }
+        };
+        $plugin->set('pageCache', $fake);
+        $state = $plugin->state;
+        try {
+            Craft::$app->getProjectConfig()->trigger(\craft\services\ProjectConfig::EVENT_UPDATE_ITEM, new \craft\events\ConfigEvent([
+                'path' => 'plugins.abtestcraft.enabled', 'oldValue' => true, 'newValue' => false,
+            ]));
+            $this->assertContains((int) $test->id, $fake->cleared, 'Cleared as it goes off');
+            $this->assertSame('1', $state->get(\livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY));
+
+            $fake->cleared = [];
+            $plugin->rules->tick();
+            $this->assertContains((int) $test->id, $fake->cleared, 'Cleared again once it\'s back');
+            $fake->cleared = [];
+            $plugin->rules->tick();
+            $this->assertNotContains((int) $test->id, $fake->cleared, 'Only once');
+        } finally {
+            $plugin->set('pageCache', $original);
+            $state->set(\livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY, '');
+        }
+    }
+
+    /**
+     * R13-B6: a new action trigger changes the URL the cached beacon posts to, so it clears; and a clear that
+     * failed is tried again at the next check
+     */
+    public function testAFailedClearIsRetriedAndTheActionTriggerCounts(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $saved = $state->get('pageScriptFingerprint');
+        $blitz = new class {
+            public bool $fail = false;
+            public int $cleared = 0;
+            public object $clearCache;
+            public object $cachePurger;
+
+            public function __construct()
+            {
+                $owner = $this;
+                $this->clearCache = new class ($owner) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function clearAll(): void
+                    {
+                        if ($this->owner->fail) {
+                            throw new \RuntimeException('Disk full');
+                        }
+                        $this->owner->cleared++;
+                    }
+                };
+                $this->cachePurger = new class {
+                    public function purgeAll(): void
+                    {
+                    }
+                };
+            }
+        };
+        $service = new class ($blitz) extends \livehand\abtestcraft\services\PageCacheService {
+            public function __construct(private object $fakeBlitz)
+            {
+                parent::__construct();
+            }
+
+            protected function getBlitz(): ?object
+            {
+                return $this->fakeBlitz;
+            }
+        };
+        $general = Craft::$app->getConfig()->getGeneral();
+        $trigger = $general->actionTrigger;
+
+        try {
+            $service->clearAllIfPageScriptChanged();
+            $this->assertFalse($service->clearAllIfPageScriptChanged());
+
+            $general->actionTrigger = 'api';
+            $blitz->fail = true;
+            $this->assertFalse($service->clearAllIfPageScriptChanged(), 'Changed, but the clear failed');
+            $blitz->fail = false;
+            $this->assertTrue($service->clearAllIfPageScriptChanged(), 'Tried again');
+            $this->assertFalse($service->clearAllIfPageScriptChanged(), 'Then left alone');
+        } finally {
+            $general->actionTrigger = $trigger;
+            $state->set('pageScriptFingerprint', $saved ?? '');
+        }
+    }
+
+    /**
+     * R13-A3, A4, A8: a variant entry in the tested page's place has its place in the structure (children and
+     * parent as element queries, its level) and its versions on the other sites
+     */
+    public function testAVariantEntryTakesThePagesPlace(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $original = Entry::find()->id($parent->id)->siteId($parent->siteId)->status(null)->one();
+
+        $routing = ABTestCraft::getInstance()->routing;
+        (fn() => $this->takePlaceOf($variant, $original))->call($routing);
+
+        $children = $variant->getChildren();
+        $this->assertInstanceOf(\craft\elements\db\ElementQueryInterface::class, $children, 'Still a query');
+        $this->assertSame([(int) $child->id], array_map('intval', $children->status(null)->ids()));
+        $this->assertSame($original->level, $variant->level);
+        $this->assertSame($original->uri, $variant->uri);
+        $this->assertSame(
+            array_map(fn($e) => [(int) $e->id, (int) $e->siteId], $original->getLocalized()->all()),
+            array_map(fn($e) => [(int) $e->id, (int) $e->siteId], $variant->getLocalized()->all()),
+            'The page\'s other sites'
+        );
+    }
+
+    /** @return int[] */
+    private function mappedIds(int $testId): array
+    {
+        return array_map('intval', (new \craft\db\Query())->select(['descendantEntryId'])
+            ->from('{{%abtestcraft_test_descendants}}')->where(['testId' => $testId])->column());
+    }
+
     private function makeParentAndChild(): array
     {
         $site = Craft::$app->getSites()->getPrimarySite();

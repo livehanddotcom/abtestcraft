@@ -180,7 +180,9 @@ class PageVisitService extends Component
             // something else needs it
             $needsScript = false;
             foreach ($test->getEnabledGoals() as $goal) {
-                $countedElsewhere = $goal->goalType === Goal::TYPE_PAGE
+                // A page on another site is counted by the script, as a click on a link to it (R13-C3)
+                $countedElsewhere = ($goal->goalType === Goal::TYPE_PAGE
+                        && preg_match('#^https?://#i', trim((string) $goal->getPageUrl())) !== 1)
                     || ($goal->goalType === Goal::TYPE_FORM && $goal->isSmartMode());
                 if (!$countedElsewhere) {
                     $needsScript = true;

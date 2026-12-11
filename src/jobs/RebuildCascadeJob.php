@@ -43,7 +43,8 @@ class RebuildCascadeJob extends BaseJob
 
         $result = ABTestCraft::getInstance()->cascade->doRebuildDescendants($test);
 
-        if ($result && $this->clearPageCache && $test->isRunning()) {
+        $live = !$test->isTrashed() && ($test->isRunning() || $test->isServingWinner());
+        if ($result && $this->clearPageCache && $live) {
             ABTestCraft::getInstance()->pageCache->clearTestPages($test);
         }
 

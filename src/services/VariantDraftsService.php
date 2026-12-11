@@ -561,6 +561,7 @@ class VariantDraftsService extends Component
     private function afterDraftGone(Test $test, string $activityType, string $key): void
     {
         $title = (string) $test->getControlEntry()?->title;
+        $heldBefore = $test->getHeldDraftIds();
         // Showing this variant to everyone stops (once published, the page itself has its content)
         $wasServing = $test->isServingWinner() && $test->winnerVariant === $key;
         // The database set the variant's draftId to null; the loaded test needs to know too
@@ -574,6 +575,18 @@ class VariantDraftsService extends Component
         }
         ABTestCraft::getInstance()->variants->forget((int) $test->id);
         $this->forgetDraftTests();
+
+        // Another variant published while the winner was shown: the winner's draft isn't held any more, so it
+        // stops saying it is (R13-E5)
+        foreach ($heldBefore as $draftId) {
+            // (the published or deleted draft itself is gone)
+            $stillThere = Entry::find()->draftId((int) $draftId)->site('*')->status(null)->exists();
+            if (!$test->locksDraft((int) $draftId) && $stillThere) {
+                $variant = $test->getVariantByDraftId((int) $draftId);
+                $label = $variant && $test->isMultiVariant() ? $test->getVersionLabel($variant->key) : null;
+                $this->release((int) $draftId, $test->name, (int) $test->id, $label);
+            }
+        }
 
         ABTestCraft::getInstance()->activity->record($test, $activityType, array_filter([
             'entryId' => $test->controlEntryId,
@@ -715,6 +728,7 @@ class VariantDraftsService extends Component
                 $this->handleVariantDraftSaved($entry);
             } elseif (!$isNew) {
                 $this->mergeIntoVariantDrafts($entry);
+                $this->refreshWinnerEntryPages($entry);
             }
         } catch (\Throwable $e) {
             // Never break saving an entry
@@ -774,6 +788,30 @@ class VariantDraftsService extends Component
         $now = Db::prepareDateForDb(new \DateTime());
         Db::update(Table::CHANGEDATTRIBUTES, ['dateUpdated' => $now], ['elementId' => $page->id], [], false);
         Db::update(Table::CHANGEDFIELDS, ['dateUpdated' => $now], ['elementId' => $page->id], [], false);
+    }
+
+    /**
+     * A variant entry shown to everyone as the winner was edited. Blitz
+     * doesn't refresh pages for a disabled entry (the usual variant), and the
+     * original page's address shows this one (R13-B1).
+     */
+    private function refreshWinnerEntryPages(Entry $entry): void
+    {
+        if (!$entry->id || !$entry->getIsCanonical()) {
+            return;
+        }
+        $testIds = (new Query())
+            ->select(['testId'])
+            ->distinct()
+            ->from(VariantsService::TABLE)
+            ->where(['entryId' => $entry->id])
+            ->column();
+        foreach ($testIds as $testId) {
+            $test = ABTestCraft::getInstance()->tests->getTestById((int) $testId);
+            if ($test && !$test->isDraftVariant() && $test->isServingWinner() && !$test->isTrashed()) {
+                ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+            }
+        }
     }
 
     private function handleVariantDraftSaved(Entry $draft): void

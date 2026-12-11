@@ -230,6 +230,60 @@ class PermissionsIntegrationTest extends Unit
         $this->assertNull($this->reload($test)->getFirstVariant()->draftId);
     }
 
+    /**
+     * R13-E1: a manager who can edit the page but not view other people's drafts saves a test whose variant
+     * is someone else's draft. It keeps that draft (the form used to post "create a new draft", replacing the
+     * variant of a running test or dropping the winner shown to everyone).
+     */
+    public function testSavingKeepsAVariantDraftTheEditorCantView(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $draft = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin()->id, 'R13 someone else\'s draft');
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        Db::update('{{%abtestcraft_tests}}', ['variantType' => Test::VARIANT_TYPE_DRAFT], ['id' => $test->id]);
+        Db::update('{{%abtestcraft_variants}}', ['entryId' => null, 'draftId' => (int) $draft->draftId], ['testId' => $test->id]);
+
+        $manager = $this->createUser(['abtestcraft:managetests']);
+        $this->grantSection($manager, $page);
+        $uid = $page->getSection()->uid;
+        $permissions = array_diff(Craft::$app->getUserPermissions()->getPermissionsByUserId($manager->id), ["viewpeerentrydrafts:$uid", "savepeerentrydrafts:$uid"]);
+        Craft::$app->getUserPermissions()->saveUserPermissions($manager->id, $permissions);
+        $this->grantSection($manager, null, $permissions);
+        $this->assertFalse(Craft::$app->getElements()->canView($draft, Craft::$app->getUser()->getIdentity()), 'Can\'t view the draft');
+
+        // The form as it posted before: "create a new draft"
+        $result = $this->post('save', [
+            'testId' => $test->id, 'name' => $test->name, 'handle' => $test->handle,
+            'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_DRAFT, 'variantDraftId' => '',
+            'goalType' => Goal::TYPE_FORM, 'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+        ], false);
+
+        $this->assertTrue($result['success'], 'Saved');
+        $this->assertSame((int) $draft->draftId, $this->reload($test)->getFirstVariant()->draftId, 'Kept the draft they can\'t view');
+    }
+
+    /**
+     * R13-E3: a started test's variant type can't be switched (it saved with no variant)
+     */
+    public function testAStartedTestKeepsItsVariantType(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING, 'controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        Craft::$app->getUser()->setIdentity($this->admin());
+
+        $result = $this->post('save', [
+            'testId' => $test->id, 'name' => $test->name, 'handle' => $test->handle,
+            'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_DRAFT, 'variantDraftId' => '',
+            'goalType' => Goal::TYPE_FORM, 'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+        ], false);
+
+        $this->assertTrue($result['success'], 'Saved');
+        $saved = $this->reload($test);
+        $this->assertSame(Test::VARIANT_TYPE_ENTRY, $saved->variantType);
+        $this->assertSame((int) $other->id, $saved->getFirstVariant()->entryId, 'Still its variant entry');
+    }
+
     public function testOnlyPagesYouCanEditCanBeTested(): void
     {
         [$page, $other] = $this->twoPagesInOneSection();

@@ -461,9 +461,45 @@ class RoutingService extends Component
         }
         $original = $childOfTestedPage->getParent();
         if ($original instanceof Entry) {
-            $this->keepOriginalAddress($variantEntry, $original);
+            // So entry.parent.children, .parent.parent and .parent.url are the tested page's (R13-A2)
+            $this->takePlaceOf($variantEntry, $original);
         }
         $this->overrideEntryParent($childOfTestedPage, $variantEntry);
+    }
+
+    /**
+     * A variant shown in the original page's place takes its place for this
+     * request: its address, its place in the structure (so entry.children,
+     * .parent, .siblings, .level, .next and .prev are the original's, and stay
+     * element queries: R13-A3, A8) and its versions on other sites (a language
+     * switcher links to the page on those sites, not to the variant's own
+     * address: R13-A4)
+     */
+    private function takePlaceOf(Entry $variantEntry, Entry $original): void
+    {
+        $this->keepOriginalAddress($variantEntry, $original);
+        if ($variantEntry->id === $original->id) {
+            return;
+        }
+        if ($original->structureId && $original->lft) {
+            $variantEntry->structureId = $original->structureId;
+            $variantEntry->root = $original->root;
+            $variantEntry->lft = $original->lft;
+            $variantEntry->rgt = $original->rgt;
+            $variantEntry->level = $original->level;
+        }
+        try {
+            $variantEntry->setEagerLoadedElements(
+                'localized',
+                $original->getLocalized()->all(),
+                new EagerLoadPlan(['handle' => 'localized', 'alias' => 'localized'])
+            );
+        } catch (\Throwable $e) {
+            Craft::warning(
+                'ABTestCraft: Could not give the variant the page\'s other sites: ' . $e->getMessage(),
+                __METHOD__
+            );
+        }
     }
 
     /**
@@ -502,39 +538,6 @@ class RoutingService extends Component
         } catch (\Throwable $e) {
             Craft::warning(
                 "ABTestCraft: Could not override entry parent via Reflection: " . $e->getMessage(),
-                __METHOD__
-            );
-        }
-    }
-
-    /**
-     * Override entry's children by setting eager-loaded elements
-     * This makes {{ entry.children }} automatically return control's children
-     * without requiring any template changes
-     */
-    private function overrideEntryChildren(Entry $variantEntry, Entry $controlEntry): void
-    {
-        try {
-            // Get the control entry's children
-            $controlChildren = $controlEntry->getChildren()->all();
-
-            if (empty($controlChildren)) {
-                return;
-            }
-
-            // Use setEagerLoadedElements to override what getChildren() returns
-            // This is the cleanest way as Craft checks eager-loaded elements first.
-            // The plan argument is required on every Craft 5 version; calling it
-            // without one threw ArgumentCountError (a 500 for variant visitors
-            // whenever the control entry had children).
-            $variantEntry->setEagerLoadedElements(
-                'children',
-                $controlChildren,
-                new EagerLoadPlan(['handle' => 'children', 'alias' => 'children'])
-            );
-        } catch (\Throwable $e) {
-            Craft::warning(
-                "ABTestCraft: Could not override entry children: " . $e->getMessage(),
                 __METHOD__
             );
         }
@@ -582,25 +585,12 @@ class RoutingService extends Component
             }
         }
 
-        // Automatically override entry.children to return control's children
-        // This makes {{ entry.children }} work without template changes
+        // The page's place, address and other sites (a variant entry, usually a disabled copy, has its own;
+        // a variant draft isn't in the structure): entry.children, .parent, .level, .url and .localized work
+        // without template changes
         if ($controlEntry) {
-            $this->overrideEntryChildren($variantEntry, $controlEntry);
-        }
-
-        // A variant draft isn't in the page's structure itself: give it the page's place, so templates
-        // using entry.level (or root, lft, rgt) see the same as for the page
-        if ($variantEntry->getIsDraft() && $controlEntry) {
-            $variantEntry->root = $controlEntry->root;
-            $variantEntry->lft = $controlEntry->lft;
-            $variantEntry->rgt = $controlEntry->rgt;
-            $variantEntry->level = $controlEntry->level;
-        }
-
-        // A variant entry (usually a disabled copy) has its own address: links built from it (entry.url,
-        // child pages' entry.parent.url) keep visitors on the original's
-        if ($controlEntry) {
-            $this->keepOriginalAddress($variantEntry, $controlEntry);
+            $this->takePlaceOf($variantEntry, $controlEntry);
+            // An original page outside any structure has no children to give: the variant's own stay
         }
 
         // Swap the entry variable

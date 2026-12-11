@@ -84,13 +84,50 @@ class ConsentService extends Component
     }
 
     /**
+     * Whether the visitor said no: ABTestCraft's own cookie records a "no", or
+     * a banner's cookie records a choice without analytics. Different from no
+     * record at all: Safari deletes cookies set by JavaScript (ABTestCraft's
+     * and most banners') after 7 days, so a returning visitor who consented
+     * has none until the banner sends their choice again (R13-C1).
+     */
+    public function hasWithdrawnConsent(): bool
+    {
+        if (!$this->isRequired() || $this->hasConsent()) {
+            return false;
+        }
+        if (($_COOKIE[self::CONSENT_COOKIE] ?? null) === '0') {
+            return true;
+        }
+
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $presets = match ($settings->consentCookie) {
+            'auto' => array_keys(self::BANNER_PRESETS),
+            'custom', 'none' => [],
+            default => [$settings->consentCookie],
+        };
+        foreach ($presets as $preset) {
+            if ($this->bannerDenies($preset)) {
+                return true;
+            }
+        }
+        if ($settings->consentCookie === 'custom' && $settings->consentCookieName !== '') {
+            // Present without the value that means yes
+            return is_string($_COOKIE[$settings->consentCookieName] ?? null);
+        }
+
+        return false;
+    }
+
+    /**
      * Without consent, remove ABTestCraft's tracking cookies (for visitors
      * who were in a test and then withdrew consent). The consent cookie
-     * itself stays: it records the "no".
+     * itself stays: it records the "no". Only when they said no: with no
+     * record of a choice either way, they're left as they are (and still not
+     * counted until there is one) (R13-C1).
      */
     public function removeCookiesWithoutConsent(): void
     {
-        if (!$this->isRequired() || $this->hasConsent() || headers_sent()) {
+        if (!$this->isRequired() || headers_sent() || !$this->hasWithdrawnConsent()) {
             return;
         }
 
@@ -249,6 +286,31 @@ JS;
             default:
                 return false;
         }
+    }
+
+    /**
+     * Whether a banner's cookie records a choice made without analytics (not
+     * just the defaults some banners store before the visitor chooses)
+     */
+    private function bannerDenies(string $preset): bool
+    {
+        $cookie = fn(string $name): ?string => is_string($_COOKIE[$name] ?? null)
+            ? rawurldecode($_COOKIE[$name])
+            : null;
+        if ($this->bannerGrants($preset)) {
+            return false;
+        }
+
+        return match ($preset) {
+            // Set once the visitor chooses
+            'cookiebot' => $cookie('CookieConsent') !== null,
+            'cookieconsent' => $cookie('cc_cookie') !== null,
+            'complianz' => ($cookie('cmplz_statistics') ?? $cookie('cmplz_rt_statistics')) === 'deny',
+            // Also stored before a choice: only once the visitor acted
+            'cookieyes' => preg_match('/(?:^|,)action:yes(?:,|$)/', (string) $cookie('cookieyes-consent')) === 1,
+            'onetrust' => preg_match('/(?:^|&)interactionCount=[1-9]/', (string) $cookie('OptanonConsent')) === 1,
+            default => false,
+        };
     }
 
     private function customCookieGrants(): bool

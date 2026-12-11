@@ -379,7 +379,8 @@ class SegmentsIntegrationTest extends Unit
     /**
      * R11-R3: a test's cookie without its visitor behind it. Conversions are
      * recorded against the visitor ID and its row, so such a visitor kept
-     * their version but nothing they did counted.
+     * their version but nothing they did counted. R13-F2: a new ID is counted
+     * as a visitor, so converted visitors never outnumber visitors.
      */
     public function testACookieWithoutItsVisitorIsLinkedOrAssignedAgain(): void
     {
@@ -399,14 +400,16 @@ class SegmentsIntegrationTest extends Unit
         $this->assertNotNull($second, 'A new visitor ID');
         $this->assertNotSame($first, $second);
         $this->assertSame($variant, VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $second])?->variant, 'Linked to it');
-        $this->assertSame(1, $visitors(), 'Not counted again');
+        $this->assertSame(2, $visitors(), 'Counted: their first ID\'s row can\'t be found again');
         $this->assertTrue(ABTestCraft::getInstance()->tracking->recordConversion($test, Goal::TYPE_PHONE), 'Their conversion counts');
+        $converted = (int) DailyStatsRecord::find()->where(['testId' => $test->id, 'goalType' => null])->sum('conversions');
+        $this->assertLessThanOrEqual($visitors(), $converted);
 
         // A visitor ID but no row: a deleted test's handle reused on the same site
         VisitorRecord::deleteAll(['testId' => $test->id]);
         $assignment->getOrAssignVariant($test);
         $this->assertNotNull(VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $second]), 'In the test');
-        $this->assertSame(2, $visitors(), 'Counted as new to it');
+        $this->assertSame(3, $visitors(), 'Counted as new to it');
     }
 
     // ========================================

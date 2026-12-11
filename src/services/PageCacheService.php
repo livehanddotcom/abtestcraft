@@ -54,7 +54,11 @@ class PageCacheService extends Component
     public static function registerBlitzRequestHandler(): void
     {
         Event::on(self::BLITZ_CACHE_REQUEST_CLASS, 'isCacheableRequest', function (CancelableEvent $event) {
-            if (self::isPreviewLinkRequest()) {
+            // Also an editor's ?abtestcraft=control|variant: with Blitz it got the cached winner (R13-B5)
+            $request = Craft::$app->getRequest();
+            $editorPreview = $request instanceof WebRequest
+                && $request->getQueryParam(VisitorFilterService::PREVIEW_PARAM) !== null;
+            if (self::isPreviewLinkRequest() || $editorPreview) {
                 $event->isValid = false;
             }
         });
@@ -248,6 +252,40 @@ class PageCacheService extends Component
     }
 
     /**
+     * State key: set while the plugin is switched off, so the first check
+     * after it's back clears the pages cached meanwhile (R13-B3)
+     */
+    public const SWITCHED_OFF_KEY = 'switchedOff';
+
+    /**
+     * The plugin is being switched off (in the control panel, or by a
+     * project config deploy): clear now, and again once it's back
+     */
+    public function markSwitchedOff(): void
+    {
+        ABTestCraft::getInstance()->state->set(self::SWITCHED_OFF_KEY, '1');
+        $this->clearLiveTestPages();
+    }
+
+    /**
+     * Switched back on since it was switched off: pages cached while it was
+     * off were cached without the test, and are served without Craft running
+     *
+     * @return bool Whether it cleared them
+     */
+    public function clearIfSwitchedBackOn(): bool
+    {
+        $state = ABTestCraft::getInstance()->state;
+        if ($state->get(self::SWITCHED_OFF_KEY) !== '1') {
+            return false;
+        }
+        $state->set(self::SWITCHED_OFF_KEY, '');
+        $this->clearLiveTestPages();
+
+        return true;
+    }
+
+    /**
      * Invalidate Craft's caches for the entries a test shows, the same way
      * saving them would: the control page and the variant entry in full, and,
      * for a variant entry (whose child pages follow it), the control's
@@ -325,14 +363,19 @@ class PageCacheService extends Component
         // With a fixed endpoint: the real one depends on the request (Craft
         // adds the CP trigger to action URLs in control panel requests, and a
         // preview token in previews), and the check runs in all of them
-        $beacon = $plugin->pageVisits->getBeaconScript('/abtestcraft/track/page');
+        // (with the action trigger, which changes the URL the cached script posts to: R13-B6)
+        $trigger = trim((string) Craft::$app->getConfig()->getGeneral()->actionTrigger, '/');
+        $beacon = $plugin->pageVisits->getBeaconScript('/' . $trigger . '/abtestcraft/track/page');
         $fingerprint = md5($plugin->consent->getConsentScript() . $beacon);
         // Not recorded yet: before 1.3.0 pages had no consent script
         $previous = $plugin->state->get('pageScriptFingerprint') ?? md5($beacon);
-        $plugin->state->set('pageScriptFingerprint', $fingerprint);
+        if ($previous === $fingerprint && !$force) {
+            return false;
+        }
 
         $blitz = $this->getBlitz();
-        if (($previous === $fingerprint && !$force) || $blitz === null) {
+        if ($blitz === null) {
+            $plugin->state->set('pageScriptFingerprint', $fingerprint);
             return false;
         }
 
@@ -341,9 +384,11 @@ class PageCacheService extends Component
             $blitz->cachePurger->purgeAll();
             Craft::info('ABTestCraft: page script changed, so the Blitz cache was cleared', __METHOD__);
         } catch (\Throwable $e) {
+            // Recorded only once cleared, so the next check tries again (R13-B6)
             Craft::warning('ABTestCraft: Could not clear the Blitz cache: ' . $e->getMessage(), __METHOD__);
             return false;
         }
+        $plugin->state->set('pageScriptFingerprint', $fingerprint);
 
         return true;
     }

@@ -36,8 +36,13 @@ class ABTestCraftVariable
     {
         $routing = ABTestCraft::getInstance()->routing;
 
-        // If this is a cascaded page and visitor is seeing variant
-        if ($routing->isCascaded() && $routing->isShowingVariant()) {
+        // The page itself, when it's a child page of the tested page and the visitor sees a variant. Not a
+        // grandchild (whose parent is a child page) nor any other entry passed in (R13-A7).
+        $info = $routing->getCascadeInfo();
+        if (
+            $routing->isCascaded() && $routing->isShowingVariant()
+            && $info !== null && (int) $info['depth'] === 1 && (int) $info['descendantEntryId'] === (int) $entry->id
+        ) {
             $variantParent = $routing->getVariantParent();
             if ($variantParent) {
                 return $variantParent;

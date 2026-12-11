@@ -118,8 +118,12 @@
 
     {# Where the variant comes from #}
     {% set isDraftTest = test.variantType == 'draft' %}
-    <fieldset class="field abtc-variant-type" id="abtc-variant-type">
+    {% set variantTypeFixed = test.id and (test.startedAt or test.status != 'draft') %}
+    <fieldset class="field abtc-variant-type" id="abtc-variant-type" {{ variantTypeFixed ? 'disabled' }}>
         <legend class="abtc-legend">Variant</legend>
+        {% if variantTypeFixed %}
+            <div class="instructions"><p>Can’t be changed once the test has started.</p></div>
+        {% endif %}
         <div class="input">
             <label class="abtc-choice">
                 <input type="radio" name="variantType" value="draft" {{ isDraftTest ? 'checked' }}>
@@ -152,7 +156,7 @@
                         <a href="{{ variantDraft.cpEditUrl }}" class="btn small" style="margin-left: 8px;">Edit the draft</a>
                     </p>
                 {% endif %}
-                {% if test.isCompleted and not variantDraft %}
+                {% if test.isCompleted and not variantDraft and not (hiddenVariantDraftId ?? null) %}
                     {# Ended, and the draft was published or deleted: nothing to choose #}
                     <p class="light">The variant draft was published or deleted when the test ended.</p>
                 {% else %}
@@ -160,8 +164,10 @@
                     <select id="variantDraftId" name="variantDraftId" data-test-id="{{ test.id }}" data-site-id="{{ test.siteId }}" data-control-id="{{ test.controlEntryId }}">
                         {% if variantDraft %}
                             <option value="{{ variantDraft.draftId }}" selected>Keep this draft</option>
+                        {% elseif hiddenVariantDraftId ?? null %}
+                            <option value="{{ hiddenVariantDraftId }}" selected>Keep the current draft (another user’s, which you can’t view)</option>
                         {% endif %}
-                        <option value="" {{ not variantDraft ? 'selected' }}>Create a new draft of the original page when saving</option>
+                        <option value="" {{ not variantDraft and not (hiddenVariantDraftId ?? null) ? 'selected' }}>Create a new draft of the original page when saving</option>
                         {% for option in draftOptions %}
                             {% if not variantDraft or option.value != variantDraft.draftId %}
                                 <option value="{{ option.value }}">Use an existing draft: {{ option.label }}</option>

@@ -119,6 +119,31 @@ class GoalModelTest extends Unit
         $this->assertFalse($contains->matchesPageUrl('https://example.com/booking?status=confirmed'));
     }
 
+    /**
+     * R13-C2: a goal entered without its leading slash is that page (it never matched)
+     */
+    public function testAGoalWithoutItsLeadingSlashMatches(): void
+    {
+        $this->assertTrue($this->pageGoal('thank-you', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/thank-you/'));
+        $this->assertFalse($this->pageGoal('thank-you', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/shop/thank-you'));
+        $this->assertTrue($this->pageGoal('shop/checkout', Goal::MATCH_STARTS_WITH)->matchesPageUrl('https://example.com/shop/checkout/done'));
+        $this->assertTrue($this->pageGoal('thank-you', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/fr/thank-you', '/fr/'));
+    }
+
+    /**
+     * R13-C6: a thank-you page on the form's own address, told apart by its query string
+     */
+    public function testAThankYouPageWithAQueryStringNeedsIt(): void
+    {
+        $goal = new Goal(['goalType' => Goal::TYPE_FORM, 'config' => ['mode' => Goal::MODE_ADVANCED, 'successMethod' => Goal::SUCCESS_REDIRECT, 'successSelector' => '/contact?sent=1']]);
+        $this->assertTrue($goal->matchesThankYouPage('https://example.com/contact?sent=1&utm_source=x'));
+        $this->assertFalse($goal->matchesThankYouPage('https://example.com/contact'), 'The form shown again');
+        $this->assertFalse($goal->matchesThankYouPage('https://example.com/contact?sent=0'));
+
+        $plain = new Goal(['goalType' => Goal::TYPE_FORM, 'config' => ['mode' => Goal::MODE_ADVANCED, 'successMethod' => Goal::SUCCESS_REDIRECT, 'successSelector' => '/thanks']]);
+        $this->assertTrue($plain->matchesThankYouPage('https://example.com/thanks?ref=1'));
+    }
+
     public function testMatchesPageUrlWithCharactersOutsideAscii(): void
     {
         // Typed, or copied from Craft (which shows the address unencoded)

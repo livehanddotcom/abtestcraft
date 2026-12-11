@@ -324,7 +324,24 @@ class Goal extends Model
             'config' => ['pageUrl' => $thankYou, 'matchType' => self::MATCH_EXACT],
         ]);
 
-        return $page->matchesPageUrl($url, $sitePath);
+        if (!$page->matchesPageUrl($url, $sitePath)) {
+            return false;
+        }
+
+        // A thank-you page on the form's own address with a query string (/contact?sent=1): those parameters
+        // too, or a submission the form rejected (shown again at /contact) would count (R13-C6)
+        parse_str((string) parse_url($thankYou, PHP_URL_QUERY), $wanted);
+        if ($wanted === []) {
+            return true;
+        }
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $actual);
+        foreach ($wanted as $name => $value) {
+            if (!array_key_exists($name, $actual) || $actual[$name] != $value) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -367,6 +384,10 @@ class Goal extends Model
 
         $path = $normalize($url);
         $goal = $normalize(trim($goalUrl));
+        // "thank-you" is the page /thank-you (it never matched: R13-C2); "contains" means any part of the path
+        if ($goal !== '' && $goal[0] !== '/' && $this->getMatchType() !== self::MATCH_CONTAINS) {
+            $goal = '/' . $goal;
+        }
         $paths = [$path];
 
         // On a site under a path (e.g. /fr/), "/thank-you" also matches

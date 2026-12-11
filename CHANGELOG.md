@@ -171,6 +171,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A test paused across a daylight saving change counts its days right. A test that ran March 30 to April 13 in Auckland, paused over the April change, showed 11 days instead of 12.
 - For someone whose Craft account is set to another time zone, a test's run dates ("Ran 8 days, Dec 1 to Dec 9"), its Started and Ended times on the settings page and the breakdown's "counted from" follow the site's clock, as its day count and charts do. They could be a day out.
 - The Tests list writes days left with a thousands separator, and screen readers no longer hear the variant's name twice in the dashboard widget.
+- On Craft 5.9 and later, moving a page under a tested page (or away from it) now updates which child pages follow the test. Craft changed the event a move fires, so moves were missed.
+- A variant entry deleted and then restored from the trash keeps its child pages following the visitor's version, and deleting a page between the tested page and a deeper page updates the deeper page's place.
+- Child pages of a tested page are mapped in one transaction, and pages added or moved under a tested page are cleared from Blitz and Craft Cloud afterwards, so none is cached without the test.
+- On a variant entry shown at the original's address, `entry.children`, `entry.parent`, `entry.level` and `entry.localized` are the original page's, and `entry.children` is an element query again (`entry.children.limit(5)` failed). On a child page, `entry.parent.children` lists the original's child pages, not the variant's own, and `craft.abtestcraft.getParent()` returns the variant only for the page whose parent it is.
+- Editing a variant entry shown to everyone now refreshes the page in Blitz, which skips disabled entries.
+- Switching ABTestCraft off and on by a project config deploy clears its tests' cached pages, as switching it in the control panel does. Pages cached while it was off kept being served without the test.
+- `?abtestcraft=control` and `?abtestcraft=variant` are never answered from Blitz's cache.
+- Changing Craft's `actionTrigger` refreshes Blitz-cached pages, whose page-visit script still posted to the old address. A clear that failed is tried again at the next check.
+- With **Require Consent** on, a visitor with no record of a choice (Safari deletes cookies set by JavaScript after 7 days) no longer loses their test cookies, which counted them again as new. Only a "no" removes them.
+- A visitor who lost their visitor ID cookie but kept a test's cookie is counted as a visitor, so a version can't have more converted visitors than visitors. The visitor ID and the "in a test" cookie are renewed with each test's cookie.
+- **Page Visits** and thank-you addresses entered without their leading slash (`thank-you`) now match.
+- A **Page Visits** goal naming another site's page loads the tracking script on every page when goals count on any page, so clicks to it count.
+- A thank-you page on the form's own address with a query string (`/contact?sent=1`) counts only with that query string, not when the form is shown again after an error.
+- **Success Message Appears** checks every element matching the selector, not only the first. Freeform AJAX forms with **Thank You Page Redirect** count once with **All conversions**, and not at all with **Track Form Submissions** off.
+- `ABTestCraft.trackConversion()` called before the page's tests had loaded also counts for tests that start later on the page (goals counted on any page).
+- Preview links and `?abtestcraft=` no longer send the page-visit beacon, which counted the visit in the version the person was really in.
+- An editor who can't view another user's drafts can save a test whose variant draft is someone else's. The variant draft was replaced by a new one (dropping the winner shown to everyone on an ended test).
+- A started test can't be switched between **Change this page** and **Use a different entry**, which left it without a variant.
+- Publishing a variant other than the one shown to everyone releases the winner's draft, which still said the test held it.
+- Revenue with tax included in prices, taxed on the order total, no longer takes the tax on shipping off twice.
+- Refunds, cancellations and order edits made while a test is in the trash are applied (it can be restored and resumed).
+- An editor who logs in after adding to the cart, then completes the order somewhere their session isn't (a payment webhook, the control panel), isn't counted.
+- When a database error inside ABTestCraft is handled on PostgreSQL, the page's own transaction keeps working; it could fail with "current transaction is aborted".
+- Upgrading from 1.0.0 can run again after stopping partway on MySQL (its visitor-goals migration failed every retry).
 
 ### Security
 - After a refused save (a forged request with any entry's ID), the test form showed that entry's title and address to someone who can't view it. The form now leaves out entries the person can't view.
