@@ -189,6 +189,17 @@ function after(callable $check, callable $run): void
     // The version, then a dot and a code for the test
     $version = explode('.', $cookies['_abtestcraft_' . $test->siteId . '_' . HANDLE] ?? '')[0];
     $check($status === 200 && in_array($version, ['control', 'variant'], true), "The page still assigns visitors (HTTP {$status}, {$version})");
+    if (!in_array($version, ['control', 'variant'], true)) {
+        // Why not: the cookies sent, and what Craft logged
+        fwrite(STDERR, '    cookies: ' . json_encode(array_keys($cookies)) . "\n");
+        foreach (glob(Craft::getAlias('@storage/logs') . '/web*.log') ?: [] as $log) {
+            foreach (array_slice(file($log) ?: [], -400) as $line) {
+                if (preg_match('/abtestcraft|\.(ERROR|WARNING)/i', $line)) {
+                    fwrite(STDERR, '    ' . substr(trim($line), 0, 600) . "\n");
+                }
+            }
+        }
+    }
 
     // Clean up, so the uninstall check starts from the tables alone
     $db = Craft::$app->getDb();
