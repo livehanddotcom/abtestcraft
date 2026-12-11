@@ -142,15 +142,20 @@ class TrackingService extends Component
         // in an open transaction isn't visible to concurrent requests, which
         // would then insert duplicates
         try {
-            if ($countConversion) {
-                $this->incrementDailyStat($testId, $variant, null, 'conversions', $date);
-                $this->incrementDailyStat($testId, $variant, $conversionType, 'conversions', $date);
+            // One update per row: the whole test's row and the goal type's row
+            $anyColumns = array_keys(array_filter([
+                'conversions' => $countConversion,
+                'convertedVisitors' => $firstOfAny,
+            ]));
+            $typeColumns = array_keys(array_filter([
+                'conversions' => $countConversion,
+                'convertedVisitors' => $firstOfType,
+            ]));
+            if ($anyColumns !== []) {
+                $this->incrementDailyStat($testId, $variant, null, $anyColumns, $date);
             }
-            if ($firstOfType) {
-                $this->incrementDailyStat($testId, $variant, $conversionType, 'convertedVisitors', $date);
-            }
-            if ($firstOfAny) {
-                $this->incrementDailyStat($testId, $variant, null, 'convertedVisitors', $date);
+            if ($typeColumns !== []) {
+                $this->incrementDailyStat($testId, $variant, $conversionType, $typeColumns, $date);
             }
         } catch (\Throwable $e) {
             // Not counted, so free the claims and let a later attempt count it
@@ -371,18 +376,22 @@ class TrackingService extends Component
      * don't create duplicate rows (the unique index can't prevent those when
      * goalType is NULL).
      *
-     * @param string $column 'impressions', 'conversions', 'visitors' or 'convertedVisitors'
+     * @param string|string[] $column 'impressions', 'conversions', 'visitors' or 'convertedVisitors' (several
+     *                               are added to together, in one statement)
      * @param DateTime|null $date The day (today by default)
      */
     private function incrementDailyStat(
         int $testId,
         string $variant,
         ?string $goalType,
-        string $column,
+        string|array $column,
         ?DateTime $date = null,
     ): void {
-        if (!in_array($column, self::COUNTER_COLUMNS, true)) {
-            throw new \InvalidArgumentException("Invalid stats column: {$column}");
+        $columns = (array) $column;
+        foreach ($columns as $name) {
+            if (!in_array($name, self::COUNTER_COLUMNS, true)) {
+                throw new \InvalidArgumentException("Invalid stats column: {$name}");
+            }
         }
 
         $condition = [
@@ -392,7 +401,7 @@ class TrackingService extends Component
             'goalType' => $goalType,
         ];
 
-        if ($this->incrementExistingDailyStat($condition, $column)) {
+        if ($this->incrementExistingDailyStat($condition, $columns)) {
             return;
         }
 
@@ -405,7 +414,7 @@ class TrackingService extends Component
 
         try {
             // Another request may have created the row while we waited
-            if ($this->incrementExistingDailyStat($condition, $column)) {
+            if ($this->incrementExistingDailyStat($condition, $columns)) {
                 return;
             }
 
@@ -413,7 +422,9 @@ class TrackingService extends Component
             // connection using Craft's command class
             $now = Db::prepareDateForDb(new DateTime());
             $counters = array_fill_keys(self::COUNTER_COLUMNS, 0);
-            $counters[$column] = 1;
+            foreach ($columns as $name) {
+                $counters[$name] = 1;
+            }
             Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_daily_stats}}', $condition + $counters + [
                 'dateCreated' => $now,
                 'dateUpdated' => $now,
@@ -464,13 +475,18 @@ class TrackingService extends Component
      * Single-statement increment of an existing daily stats row.
      *
      * @phpstan-impure
+     * @param string[] $columns
      * @return bool Whether a row existed (and was incremented)
      */
-    private function incrementExistingDailyStat(array $condition, string $column): bool
+    private function incrementExistingDailyStat(array $condition, array $columns): bool
     {
+        $set = [];
+        foreach ($columns as $column) {
+            $set[$column] = new Expression("[[{$column}]] + 1");
+        }
+
         return Craft::$app->getDb()->createCommand()
-            ->update('{{%abtestcraft_daily_stats}}', [
-                $column => new Expression("[[{$column}]] + 1"),
+            ->update('{{%abtestcraft_daily_stats}}', $set + [
                 'dateUpdated' => Db::prepareDateForDb(new DateTime()),
             ], $condition)
             ->execute() > 0;
@@ -578,11 +594,20 @@ class TrackingService extends Component
 
     /**
      * After a conversion: the safety guardrail, "When a winner is found" and
-     * the winner email (see TestRulesService)
+     * the winner email (see TestRulesService). At most once a minute per
+     * test: on a test with 400,000 buyers it took 0.6 s and 54 MB per
+     * converting visitor (R10). The once-a-minute check covers the rest.
      */
     private function checkSignificance(Test $test): void
     {
         try {
+            $cache = Craft::$app->getCache();
+            $key = "abtestcraft-rules-after-conversion-{$test->id}";
+            $last = $cache->get($key);
+            if (is_int($last) && $last > time() - 60) {
+                return;
+            }
+            $cache->set($key, time(), 60);
             ABTestCraft::getInstance()->rules->checkTest($test);
         } catch (\Throwable $e) {
             // The conversion is already counted

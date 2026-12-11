@@ -23,14 +23,25 @@ use livehand\abtestcraft\records\TestRecord;
  *   and the "has a winner" email
  * - the weekly summary
  *
- * They're checked after each conversion (for that test) and by a check that
- * runs at most once a minute during normal requests, or from cron with
+ * They're checked after a conversion (for that test, at most once a minute)
+ * and by a check that runs at most once a minute during normal requests, or from cron with
  * `./craft abtestcraft/tests/run-scheduled`.
  */
 class TestRulesService extends Component
 {
     private const TICK_CACHE_KEY = 'abtestcraft_rules_tick';
+    /** The same time in the plugin's state table, for a cache that keeps nothing */
+    public const TICK_STATE_KEY = 'rulesTickAt';
     private const TICK_INTERVAL = 60;
+    /**
+     * Seconds of test checks a page view's check spends (at least one test):
+     * it runs before the response goes, so a visitor waits for it. With 150
+     * running tests and a million orders the full check took 1.5 s (R10); the
+     * next one carries on from where this stopped. Cron checks every test.
+     */
+    public const REQUEST_BUDGET = 0.3;
+    /** The last test a budgeted check got to */
+    public const CURSOR_STATE_KEY = 'rulesTickCursor';
 
     /**
      * Run the checks if they haven't run in the last minute. Called during
@@ -56,7 +67,8 @@ class TestRulesService extends Component
                     return; // It ran while this request waited
                 }
                 Craft::$app->getCache()->set(self::TICK_CACHE_KEY, time(), self::TICK_INTERVAL);
-                $this->tick();
+                ABTestCraft::getInstance()->state->set(self::TICK_STATE_KEY, (string) time());
+                $this->tick(self::REQUEST_BUDGET);
             } finally {
                 $mutex->release(self::TICK_CACHE_KEY);
             }
@@ -79,6 +91,7 @@ class TestRulesService extends Component
         }
         try {
             Craft::$app->getCache()->set(self::TICK_CACHE_KEY, time(), self::TICK_INTERVAL);
+            ABTestCraft::getInstance()->state->set(self::TICK_STATE_KEY, (string) time());
             return $this->tick();
         } finally {
             $mutex->release(self::TICK_CACHE_KEY);
@@ -93,24 +106,29 @@ class TestRulesService extends Component
     private function ranRecently(): bool
     {
         $lastRun = Craft::$app->getCache()->get(self::TICK_CACHE_KEY);
+        if (is_int($lastRun) && $lastRun > time() - self::TICK_INTERVAL) {
+            return true;
+        }
 
-        return is_int($lastRun) && $lastRun > time() - self::TICK_INTERVAL;
+        // A cache that keeps nothing (a misconfigured or full cache server, yii\caching\DummyCache) would run the
+        // whole check, about 20 queries, on every request (R10): the database has the time too. One small query,
+        // and only when the cache doesn't have it.
+        $stored = ABTestCraft::getInstance()->state->get(self::TICK_STATE_KEY);
+
+        return is_numeric($stored) && (int) $stored > time() - self::TICK_INTERVAL;
     }
 
     /**
-     * Run every check now
+     * Run every check now: schedules, then each running test's rules, then
+     * the weekly summary
      *
+     * @param float|null $budget For the tests' rules, see checkRunningTests()
      * @return string[] What happened, for the console command
      */
-    public function tick(): array
+    public function tick(?float $budget = null): array
     {
         $log = $this->runSchedules();
-
-        foreach (ABTestCraft::getInstance()->tests->getTestsByStatus('active') as $test) {
-            if ($test->isRunning() && ($result = $this->checkTest($test)) !== null) {
-                $log[] = $result;
-            }
-        }
+        array_push($log, ...$this->checkRunningTests($budget));
 
         if (ABTestCraft::getInstance()->notifications->sendWeeklySummaryIfDue()) {
             $log[] = 'Sent the weekly summary.';
@@ -120,6 +138,46 @@ class TestRulesService extends Component
         // or an update): refresh Blitz's cached pages
         if (ABTestCraft::getInstance()->pageCache->clearAllIfPageScriptChanged()) {
             $log[] = 'The script on every page changed, so Blitz\'s cache was cleared.';
+        }
+
+        return $log;
+    }
+
+    /**
+     * Each running test's rules, in order of ID
+     *
+     * @param float|null $budget Seconds to spend (at least one test), carrying
+     *     on next time after the last test checked; null for every test
+     * @return string[] What happened
+     */
+    public function checkRunningTests(?float $budget = null): array
+    {
+        $tests = array_values(array_filter(
+            ABTestCraft::getInstance()->tests->getTestsByStatus('active'),
+            fn(Test $test) => $test->isRunning()
+        ));
+        usort($tests, fn(Test $a, Test $b) => $a->id <=> $b->id);
+        if ($budget !== null) {
+            // The tests after the last one checked first, then from the start
+            $cursor = (int) ABTestCraft::getInstance()->state->get(self::CURSOR_STATE_KEY);
+            $after = array_filter($tests, fn(Test $test) => $test->id > $cursor);
+            $tests = array_merge($after, array_diff_key($tests, $after));
+        }
+
+        $log = [];
+        $started = microtime(true);
+        $last = null;
+        foreach ($tests as $i => $test) {
+            if ($budget !== null && $i > 0 && microtime(true) - $started >= $budget) {
+                break;
+            }
+            if (($result = $this->checkTest($test)) !== null) {
+                $log[] = $result;
+            }
+            $last = $test->id;
+        }
+        if ($budget !== null && $last !== null) {
+            ABTestCraft::getInstance()->state->set(self::CURSOR_STATE_KEY, (string) $last);
         }
 
         return $log;
