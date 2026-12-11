@@ -1193,6 +1193,29 @@ class TestsController extends Controller
     }
 
     /**
+     * "Get help"'s diagnostics, with and without names, when the dialog is
+     * opened: built with every page, they read the whole orders table twice
+     * (R10: about a second with a million orders)
+     */
+    public function actionDiagnostics(): Response
+    {
+        $this->requireAcceptsJson();
+        $this->requireViewResults();
+
+        $testId = (int) Craft::$app->getRequest()->getQueryParam('testId') ?: null;
+        $test = $testId ? ABTestCraft::getInstance()->tests->getTestById($testId) : null;
+        if ($testId && !$test) {
+            throw new NotFoundHttpException('Test not found');
+        }
+
+        $diagnostics = ABTestCraft::getInstance()->diagnostics;
+        return $this->asJson([
+            'full' => $diagnostics->build($test, false),
+            'hidden' => $diagnostics->build($test, true),
+        ]);
+    }
+
+    /**
      * The drafts of a page that can be a test's variant, for the form's
      * "Variant draft" menu when the original page is chosen
      */

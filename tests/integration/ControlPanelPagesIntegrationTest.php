@@ -121,6 +121,36 @@ class ControlPanelPagesIntegrationTest extends Unit
     }
 
     /**
+     * R10: "Get help"'s diagnostics read whole tables (about a second with a
+     * million orders), so they're loaded when the dialog opens, not with
+     * every results and settings page
+     */
+    public function testDiagnosticsAreLoadedWhenGetHelpOpens(): void
+    {
+        $test = $this->createTest(['startedAt' => '-2 days']);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('data-test-id="' . $test->id . '"', $html);
+        $this->assertStringNotContainsString('## Environment', $html, 'Not built with the page');
+
+        $request = Craft::$app->getRequest();
+        $request->setQueryParams(['testId' => $test->id]);
+        $request->getHeaders()->set('Accept', 'application/json');
+        $request->setAcceptableContentTypes(null);
+        try {
+            $response = (new TestsController('tests', ABTestCraft::getInstance()))->runAction('diagnostics');
+        } finally {
+            $request->getHeaders()->remove('Accept');
+            $request->setAcceptableContentTypes(null);
+        }
+        $this->assertInstanceOf(Response::class, $response);
+        $data = (array) $response->data;
+        $this->assertStringContainsString('## Environment', (string) $data['full']);
+        $this->assertStringContainsString($test->name, (string) $data['full']);
+        $this->assertStringNotContainsString($test->name, (string) $data['hidden'], 'Names hidden');
+    }
+
+    /**
      * A canvas chart has nothing for a screen reader: each chart is hidden from it and told in words instead
      */
     public function testResultsChartsAreToldInWords(): void
