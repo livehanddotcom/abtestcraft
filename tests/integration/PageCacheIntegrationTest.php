@@ -76,6 +76,39 @@ class PageCacheIntegrationTest extends Unit
         array_push($this->invalidatedTags, ...$event->tags);
     }
 
+    /**
+     * R14-P1: a template that turns Blitz's caching back on (`craft.blitz.options({cachingEnabled: true})`) after
+     * the plugin kept a tested page out of it mustn't get the page saved: Blitz would serve one visitor's version
+     * to everyone, and nobody would be counted.
+     *
+     * @group needs-blitz
+     */
+    public function testATemplateCantPutATestedPageBackInBlitz(): void
+    {
+        $blitzClass = 'putyourlightson\\blitz\\Blitz';
+        if (!class_exists($blitzClass) || !Craft::$app->getPlugins()->isPluginEnabled('blitz')) {
+            $this->markTestSkipped('Needs Blitz');
+        }
+        $pageCache = new \livehand\abtestcraft\services\PageCacheService();
+        $pageCache->excludeCurrentRequest();
+        $blitz = $blitzClass::$plugin;
+        $this->assertFalse($blitz->generateCache->options->cachingEnabled);
+
+        // What the template does
+        (new \putyourlightson\blitz\variables\BlitzVariable())->options(['cachingEnabled' => true]);
+        $this->assertTrue($blitz->generateCache->options->cachingEnabled);
+
+        $event = new \putyourlightson\blitz\events\ResponseEvent([
+            'siteUri' => new \putyourlightson\blitz\models\SiteUriModel(['siteId' => Craft::$app->getSites()->getPrimarySite()->id, 'uri' => 'r14-p1']),
+            'response' => Craft::$app->getResponse(),
+        ]);
+        $blitz->cacheRequest->trigger('beforeSaveAndPrepareResponse', $event);
+        $this->assertFalse($event->isValid, 'Blitz is told not to save the page');
+        $blitz->generateCache->options->cachingEnabled = true;
+        // (Blitz's event handlers are for the whole class: this instance's stays, saying yes from now on)
+        (new \ReflectionProperty($pageCache, 'keptOutOfBlitz'))->setValue($pageCache, false);
+    }
+
     public function testStartingATestInvalidatesItsPagesChildPagesAndVariant(): void
     {
         [$parent, $child] = $this->makeParentAndChild();
@@ -182,6 +215,180 @@ class PageCacheIntegrationTest extends Unit
      * stays cached as the winner); switched on or off, those copies are cleared, or a running test would assign
      * nobody on a page served from the cache
      */
+    /**
+     * R14-P3, P6: while the plugin was off, Blitz cached pages without the page script (goals counted on any page,
+     * like a thank-you page, went missing there), and nothing kept the child page mappings up to date. Switching it
+     * back on clears the whole page cache and maps the child pages again.
+     */
+    public function testSwitchingBackOnClearsEveryPageAndMapsChildPagesAgain(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        $this->assertContains((int) $child->id, $this->mappedIds((int) $test->id));
+
+        $blitz = new class {
+            public int $clearedAll = 0;
+            public object $clearCache;
+            public object $cachePurger;
+            public object $refreshCache;
+
+            public function __construct()
+            {
+                $owner = $this;
+                $this->clearCache = new class ($owner) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function __call(string $name, array $arguments): void
+                    {
+                        if ($name === 'clearAll') {
+                            $this->owner->clearedAll++;
+                        }
+                    }
+                };
+                $this->cachePurger = $this->refreshCache = new class {
+                    public function __call(string $name, array $arguments): void
+                    {
+                    }
+                };
+            }
+        };
+        $service = new class ($blitz) extends \livehand\abtestcraft\services\PageCacheService {
+            public function __construct(private object $fakeBlitz)
+            {
+                parent::__construct();
+            }
+
+            protected function getBlitz(): ?object
+            {
+                return $this->fakeBlitz;
+            }
+        };
+        $state = ABTestCraft::getInstance()->state;
+        $fingerprint = $state->get('pageScriptFingerprint');
+        try {
+            $service->markSwitchedOff();
+            // A page moved under the tested page while it was off: no mapping
+            \craft\helpers\Db::delete('{{%abtestcraft_test_descendants}}', ['descendantEntryId' => $child->id]);
+
+            $this->assertTrue($service->clearIfSwitchedBackOn());
+            $this->assertSame(1, $blitz->clearedAll, 'Every cached page cleared');
+            $this->assertContains((int) $child->id, $this->mappedIds((int) $test->id), 'Mapped again');
+            $this->assertFalse($service->clearIfSwitchedBackOn(), 'Once');
+        } finally {
+            $state->set(\livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY, '');
+            if ($fingerprint === null) {
+                \craft\helpers\Db::delete('{{%abtestcraft_state}}', ['key' => 'pageScriptFingerprint']);
+            } else {
+                $state->set('pageScriptFingerprint', $fingerprint);
+            }
+        }
+    }
+
+    /**
+     * R14-P8: a "Change this page" test's child pages aren't in it. Starting one on a page with thousands of child
+     * pages cleared and purged them all, and so did every page added below it.
+     *
+     * @group needs-blitz
+     */
+    public function testAChangeThisPageTestClearsOnlyItsOwnPage(): void
+    {
+        // The pages to clear are Blitz's own SiteUriModel objects
+        if (!class_exists('putyourlightson\\blitz\\models\\SiteUriModel')) {
+            $this->markTestSkipped('Needs Blitz installed');
+        }
+        [$parent, $child] = $this->makeParentAndChild();
+        $test = new Test();
+        $test->siteId = (int) $parent->siteId;
+        $test->name = 'Page cache draft test ' . StringHelper::randomString(6);
+        $test->handle = 'pageCacheDraft' . StringHelper::randomString(8);
+        $test->controlEntryId = (int) $parent->id;
+        $test->variantType = Test::VARIANT_TYPE_DRAFT;
+        $test->createVariantDraft = true;
+        $test->goalType = Goal::TYPE_PHONE;
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+
+        $blitz = new class {
+            public array $cleared = [];
+            public object $clearCache;
+            public object $cachePurger;
+
+            public function __construct()
+            {
+                $owner = $this;
+                $this->clearCache = new class ($owner) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function clearUris(array $siteUris): void
+                    {
+                        foreach ($siteUris as $siteUri) {
+                            $this->owner->cleared[] = $siteUri->uri;
+                        }
+                    }
+                };
+                $this->cachePurger = new class {
+                    public function __call(string $name, array $arguments): void
+                    {
+                    }
+                };
+            }
+        };
+        $service = new class ($blitz) extends \livehand\abtestcraft\services\PageCacheService {
+            public function __construct(private object $fakeBlitz)
+            {
+                parent::__construct();
+            }
+
+            protected function getBlitz(): ?object
+            {
+                return $this->fakeBlitz;
+            }
+        };
+        $service->clearTestPages($test);
+
+        $this->assertContains((string) $parent->uri, $blitz->cleared, 'Its own page');
+        $this->assertNotContains((string) $child->uri, $blitz->cleared, 'Not the pages below it');
+    }
+
+    /**
+     * R14-P4: ending a paused test with its winner shown to everyone rebuilt the child page mappings without clearing
+     * them when the rebuild was queued (more than 50 child pages): a child page visited before the job ran stayed
+     * cached without the winner.
+     */
+    public function testShowingAPausedTestsWinnerClearsChildPagesAfterAQueuedRebuild(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $plugin = ABTestCraft::getInstance();
+        $this->assertTrue($plugin->tests->startTest($test));
+        $this->assertTrue($plugin->tests->pauseTest($test));
+
+        $cascade = $plugin->cascade;
+        $spy = new class extends \livehand\abtestcraft\services\CascadeService {
+            public array $flags = [];
+
+            public function rebuildDescendants(Test $test, bool $clearPageCacheWhenQueued = false): bool
+            {
+                $this->flags[] = $clearPageCacheWhenQueued;
+                return parent::rebuildDescendants($test, $clearPageCacheWhenQueued);
+            }
+        };
+        $plugin->set('cascade', $spy);
+        try {
+            $this->assertTrue($plugin->tests->completeTest($test, Test::VARIANT_VARIANT, true));
+        } finally {
+            $plugin->set('cascade', $cascade);
+        }
+        $this->assertSame([true], $spy->flags);
+    }
+
     public function testSwitchingThePluginOnOrOffInvalidatesRunningAndShownWinnerPages(): void
     {
         [$running] = $this->makeParentAndChild();
@@ -409,6 +616,34 @@ class PageCacheIntegrationTest extends Unit
     }
 
     /**
+     * R14-P2: the mappings pointed at the first variant's entry. Deleting it (cleaning up a loser after the guardrail
+     * switched it off, or after another variant won) dropped every child page from the test, and no rebuild could
+     * bring them back: the other variants' visitors saw the original as the parent, and Blitz cached the pages.
+     */
+    public function testDeletingTheFirstVariantsEntryKeepsChildPagesMapped(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $first = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $second = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $first);
+        $test->setVariants([
+            new \livehand\abtestcraft\models\Variant(['key' => 'variant', 'entryId' => (int) $first->id, 'trafficShare' => 25]),
+            new \livehand\abtestcraft\models\Variant(['key' => 'variant2', 'entryId' => (int) $second->id, 'trafficShare' => 25]),
+        ]);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        $this->assertContains((int) $child->id, $this->mappedIds((int) $test->id));
+
+        $this->assertTrue(Craft::$app->getElements()->deleteElement($first));
+        $this->assertContains((int) $child->id, $this->mappedIds((int) $test->id), 'Still mapped, for the other variant');
+
+        // And rebuilding (a page moved, the test resumed) still maps them
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertTrue(ABTestCraft::getInstance()->cascade->doRebuildDescendants($test));
+        $this->assertContains((int) $child->id, $this->mappedIds((int) $test->id), 'Mapped by a rebuild');
+    }
+
+    /**
      * R13-A6: deleting a page between the tested page and a deeper page
      * moves the deeper page up; its mapping follows (depth 1, not 2)
      */
@@ -556,6 +791,11 @@ class PageCacheIntegrationTest extends Unit
         };
         $general = Craft::$app->getConfig()->getGeneral();
         $trigger = $general->actionTrigger;
+        // (without the consent script: a site that requires consent and never recorded the script clears once, as
+        // pages from before 1.3.0 lack it)
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $requireConsent = $settings->requireConsent;
+        $settings->requireConsent = false;
 
         try {
             // Never recorded, as on a new site: the first check records it, so the change below is seen
@@ -572,6 +812,7 @@ class PageCacheIntegrationTest extends Unit
             $this->assertFalse($service->clearAllIfPageScriptChanged(), 'Then left alone');
         } finally {
             $general->actionTrigger = $trigger;
+            $settings->requireConsent = $requireConsent;
             if ($saved === null) {
                 \craft\helpers\Db::delete('{{%abtestcraft_state}}', ['key' => 'pageScriptFingerprint']);
             } else {
@@ -603,6 +844,24 @@ class PageCacheIntegrationTest extends Unit
             array_map(fn($e) => [(int) $e->id, (int) $e->siteId], $variant->getLocalized()->all()),
             'The page\'s other sites'
         );
+        // Still an element query to templates: a language switcher's entry.localized.siteId(x).one() (R14-A1)
+        $localized = $variant->getLocalized();
+        $this->assertSame(
+            array_map('intval', $original->getLocalized()->status(null)->ids()),
+            array_map('intval', $localized->status(null)->ids())
+        );
+        $this->assertSame($original->getLocalized()->exists(), $localized->exists());
+        foreach (Craft::$app->getSites()->getAllSites() as $site) {
+            $this->assertSame(
+                $original->getLocalized()->siteId($site->id)->status(null)->one()?->id,
+                $localized->siteId($site->id)->status(null)->one()?->id,
+                "Site {$site->handle}"
+            );
+        }
+        // The page it stands for, for templates that look things up by the page (R14-A2, A3)
+        $variable = new \livehand\abtestcraft\variables\ABTestCraftVariable();
+        $this->assertSame($original, $variable->page($variant));
+        $this->assertSame($original, $variable->page($original), 'Any other entry is itself');
         // Its siblings are the page's: Craft leaves out the entry by the variant's ID, so the original must be too
         $siblings = array_map('intval', $variant->getSiblings()->status(null)->ids());
         $this->assertNotContains((int) $original->id, $siblings, 'The page isn\'t its own sibling');

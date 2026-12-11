@@ -73,7 +73,8 @@ class CascadeService extends Component
      */
     public function doRebuildDescendants(Test $test): bool
     {
-        if (!$test->id || !$test->controlEntryId || !self::variantPageId($test)) {
+        $variantPageId = self::variantPageId($test);
+        if (!$test->id || !$test->controlEntryId || !$variantPageId) {
             return false;
         }
 
@@ -84,7 +85,7 @@ class CascadeService extends Component
             ->one();
 
         $variantEntry = Entry::find()
-            ->id(self::variantPageId($test))
+            ->id($variantPageId)
             ->siteId($test->siteId)
             ->status(null)
             ->one();
@@ -278,7 +279,8 @@ class CascadeService extends Component
             ->column());
 
         foreach ($tests as $test) {
-            if (!$test->controlEntryId || in_array((int) $test->id, $affected, true)) {
+            // A "Change this page" test's child pages aren't in it: a page added below it changes nothing (R14-P8)
+            if (!$test->controlEntryId || $test->isDraftVariant() || in_array((int) $test->id, $affected, true)) {
                 continue;
             }
             $isDescendant = Entry::find()
@@ -302,6 +304,18 @@ class CascadeService extends Component
      *
      * @param int[] $testIds
      */
+    /**
+     * Every running test's, and shown winner's, child pages mapped again: after the plugin was switched off, when
+     * nothing kept them up to date (R14-P6)
+     */
+    public function rebuildAllLive(): void
+    {
+        $this->rebuildLive(array_map('intval', (new Query())
+            ->select(['id'])
+            ->from('{{%abtestcraft_tests}}')
+            ->column()));
+    }
+
     private function rebuildLive(array $testIds): void
     {
         $plugin = ABTestCraft::getInstance();
@@ -357,12 +371,25 @@ class CascadeService extends Component
         // Remove any mappings where this entry was a descendant
         TestDescendantRecord::deleteAll(['descendantEntryId' => $entryId]);
 
-        // Remove any mappings where this entry was the control or variant
-        // (FK cascade should handle this, but be explicit)
-        TestDescendantRecord::deleteAll(['controlEntryId' => $entryId]);
-        TestDescendantRecord::deleteAll(['variantAncestorId' => $entryId]);
+        // Tests whose mappings were recorded against it as a variant: recorded again against another variant's
+        // entry, not dropped (R14-P2)
+        $variantOf = (new Query())
+            ->select(['testId'])
+            ->distinct()
+            ->from('{{%abtestcraft_test_descendants}}')
+            ->where(['variantAncestorId' => $entryId])
+            ->column();
 
-        $this->rebuildLive(array_map('intval', $below));
+        // Remove any mappings where this entry was the original page, or the test's only variant entry
+        TestDescendantRecord::deleteAll(['controlEntryId' => $entryId]);
+        foreach ($variantOf as $testId) {
+            $test = ABTestCraft::getInstance()->tests->getTestById((int) $testId);
+            if (!$test || self::variantPageId($test) === null) {
+                TestDescendantRecord::deleteAll(['testId' => (int) $testId]);
+            }
+        }
+
+        $this->rebuildLive(array_map('intval', array_merge($below, $variantOf)));
     }
 
     /**
@@ -398,9 +425,28 @@ class CascadeService extends Component
      * The entry whose child pages a test's visitors see: the first variant's
      * (null for a "Change this page" test, whose child pages aren't tested)
      */
+    /**
+     * The variant entry the mappings are recorded against: the first variant's whose entry is still there. Routing
+     * finds each variant's own entry; this only has to exist (R14-P2: deleting the first variant's entry, a loser
+     * cleaned up while another variant runs on or is shown to everyone, dropped every child page).
+     */
     private static function variantPageId(Test $test): ?int
     {
-        return $test->isDraftVariant() ? null : $test->getFirstVariant()->entryId;
+        if ($test->isDraftVariant()) {
+            return null;
+        }
+        $ids = array_values(array_filter(array_map(fn($variant) => (int) $variant->entryId, $test->getVariants())));
+        if ($ids === []) {
+            return null;
+        }
+        $existing = array_map('intval', Entry::find()->id($ids)->siteId($test->siteId)->status(null)->ids());
+        foreach ($ids as $id) {
+            if (in_array($id, $existing, true)) {
+                return $id;
+            }
+        }
+
+        return null;
     }
 
     /**

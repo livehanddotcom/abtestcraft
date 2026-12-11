@@ -16,6 +16,7 @@ use craft\elements\Entry;
 use craft\fieldlayoutelements\CustomField;
 use craft\fieldlayoutelements\entries\EntryTitleField;
 use craft\fields\Matrix;
+use craft\fields\PlainText;
 use craft\helpers\ElementHelper;
 use craft\models\EntryType;
 use craft\models\FieldLayout;
@@ -119,17 +120,37 @@ if (!$entriesService->saveSection($structure)) {
 
 // Empty too: for content tests that need revisions and nested entries (pages with a Matrix field, made by
 // the tests themselves)
+// A text field on the blocks: a block whose title the variant edits and whose text the page edits (R14-M2)
+$summary = new PlainText(['name' => 'Summary', 'handle' => 'summary']);
+if (!Craft::$app->getFields()->saveField($summary)) {
+    $fail('the Summary field', $summary->getErrors());
+}
 $blockType = new EntryType(['name' => 'Block', 'handle' => 'block', 'hasTitleField' => true]);
 $blockLayout = new FieldLayout(['type' => Entry::class]);
 $blockTab = new FieldLayoutTab(['layout' => $blockLayout, 'name' => 'Content']);
-$blockTab->setElements([new EntryTitleField()]);
+$blockTab->setElements([new EntryTitleField(), new CustomField($summary)]);
 $blockLayout->setTabs([$blockTab]);
 $blockType->setFieldLayout($blockLayout);
 if (!$entriesService->saveEntryType($blockType)) {
     $fail('the block entry type', $blockType->getErrors());
 }
+// Blocks inside a block: a Group block with its own Matrix field of blocks (R14-M1)
+$items = new Matrix(['name' => 'Items', 'handle' => 'items']);
+$items->setEntryTypes([$blockType]);
+if (!Craft::$app->getFields()->saveField($items)) {
+    $fail('the Items field', $items->getErrors());
+}
+$groupType = new EntryType(['name' => 'Group', 'handle' => 'group', 'hasTitleField' => true]);
+$groupLayout = new FieldLayout(['type' => Entry::class]);
+$groupTab = new FieldLayoutTab(['layout' => $groupLayout, 'name' => 'Content']);
+$groupTab->setElements([new EntryTitleField(), new CustomField($items)]);
+$groupLayout->setTabs([$groupTab]);
+$groupType->setFieldLayout($groupLayout);
+if (!$entriesService->saveEntryType($groupType)) {
+    $fail('the group entry type', $groupType->getErrors());
+}
 $matrix = new Matrix(['name' => 'Blocks', 'handle' => 'blocks']);
-$matrix->setEntryTypes([$blockType]);
+$matrix->setEntryTypes([$blockType, $groupType]);
 if (!Craft::$app->getFields()->saveField($matrix)) {
     $fail('the Blocks field', $matrix->getErrors());
 }

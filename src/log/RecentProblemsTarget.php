@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\log;
 
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\services\DiagnosticsService;
 use yii\helpers\Json;
 use yii\log\Logger;
@@ -50,31 +51,38 @@ class RecentProblemsTarget extends Target
             if ($state === null) {
                 return;
             }
-            $kept = self::read();
-            foreach ($this->messages as [$text, $level, $category, $timestamp]) {
-                if (!is_string($text)) {
-                    $text = $text instanceof \Throwable ? $text->getMessage() : Json::encode($text);
-                }
-                $kept[] = [
-                    'time' => gmdate('Y-m-d H:i:s', (int) $timestamp) . ' UTC',
-                    'level' => Logger::getLevelName($level),
-                    'category' => (string) $category,
-                    // Masked before shortening, so a cut can't leave part of an address
-                    'message' => mb_substr(
-                        DiagnosticsService::maskSecrets(DiagnosticsService::maskVisitorIds(
-                            DiagnosticsService::maskEmailAddresses(DiagnosticsService::maskIpAddresses(trim($text)))
-                        )),
-                        0,
-                        self::MAX_LENGTH
-                    ),
-                ];
-            }
-            $state->set(self::STATE_KEY, Json::encode(array_slice($kept, -self::LIMIT)));
+            // The logger flushes at any point, usually inside someone else's transaction (an entry or order save):
+            // the write runs in a savepoint, so a failure can't abort that transaction on Postgres (R14-F3)
+            FailOpen::run('saving the plugin\'s recent problems', fn() => $this->save($state));
         } catch (\Throwable) {
             // Logging must never break the request (the database may be the problem)
         } finally {
             self::$saving = false;
         }
+    }
+
+    private function save(\livehand\abtestcraft\services\StateService $state): void
+    {
+        $kept = self::read();
+        foreach ($this->messages as [$text, $level, $category, $timestamp]) {
+            if (!is_string($text)) {
+                $text = $text instanceof \Throwable ? $text->getMessage() : Json::encode($text);
+            }
+            $kept[] = [
+                'time' => gmdate('Y-m-d H:i:s', (int) $timestamp) . ' UTC',
+                'level' => Logger::getLevelName($level),
+                'category' => (string) $category,
+                // Masked before shortening, so a cut can't leave part of an address
+                'message' => mb_substr(
+                    DiagnosticsService::maskSecrets(DiagnosticsService::maskVisitorIds(
+                        DiagnosticsService::maskEmailAddresses(DiagnosticsService::maskIpAddresses(trim($text)))
+                    )),
+                    0,
+                    self::MAX_LENGTH
+                ),
+            ];
+        }
+        $state->set(self::STATE_KEY, Json::encode(array_slice($kept, -self::LIMIT)));
     }
 
     /**

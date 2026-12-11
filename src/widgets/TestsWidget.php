@@ -7,7 +7,9 @@ namespace livehand\abtestcraft\widgets;
 use Craft;
 use craft\elements\User;
 use craft\base\Widget;
+use craft\helpers\Html;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Test;
 
 /**
@@ -40,6 +42,23 @@ class TestsWidget extends Widget
             return null;
         }
 
+        // Craft's Dashboard, where users land after logging in, renders every widget without catching: a failure
+        // in the plugin's database work (a table lost in a partial restore, a lock wait timeout) must leave it
+        // working (R14-F4)
+        try {
+            return $this->renderBody();
+        } catch (\Throwable $e) {
+            FailOpen::log('the A/B Tests widget', $e);
+
+            return Html::tag('p', Html::encode(Craft::t(
+                'abtestcraft',
+                'The tests couldn’t be loaded just now. The error is in Craft’s log.',
+            )), ['class' => 'light']);
+        }
+    }
+
+    private function renderBody(): string
+    {
         $plugin = ABTestCraft::getInstance();
         $tests = array_values(array_filter(
             $plugin->tests->getTestsByStatus('active'),

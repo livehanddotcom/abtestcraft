@@ -1,0 +1,115 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\integration;
+
+use Codeception\Test\Unit;
+use livehand\abtestcraft\ABTestCraft;
+
+/**
+ * The consent script in the page (Google Consent Mode and ABTestCraft.setConsent()), run in Node the way a browser
+ * runs it, with a cookie jar and Google's dataLayer
+ */
+class ConsentScriptIntegrationTest extends Unit
+{
+    private const C = '_abtestcraft_consent';
+
+    private array $settingsBefore = [];
+
+    protected function _before(): void
+    {
+        exec('command -v node', $out, $code);
+        if ($code !== 0) {
+            $this->markTestSkipped('Node.js is needed to run the page script');
+        }
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $this->settingsBefore = ['requireConsent' => $settings->requireConsent, 'consentModeSignal' => $settings->consentModeSignal];
+        $settings->requireConsent = true;
+        $settings->consentModeSignal = 'analytics_storage';
+    }
+
+    protected function _after(): void
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        foreach ($this->settingsBefore as $name => $value) {
+            $settings->$name = $value;
+        }
+    }
+
+    /**
+     * R14-C1: a site with `default: denied` for the EU and `default: granted` everywhere else. The script can't tell
+     * where the visitor is, so neither default is recorded: only the visitor's choice is.
+     *
+     * @dataProvider consentModeProvider
+     */
+    public function testConsentModeChoicesAreRecorded(array $cookies, array $before, array $after, ?string $expected): void
+    {
+        $jar = $this->run_(['cookies' => $cookies, 'before' => $before, 'after' => $after]);
+        $this->assertSame($expected, $jar[self::C] ?? null);
+    }
+
+    public static function consentModeProvider(): array
+    {
+        $granted = ['consent', 'default', ['analytics_storage' => 'granted']];
+        $deniedEu = ['consent', 'default', ['analytics_storage' => 'denied', 'region' => ['AT', 'BE', 'DE', 'FR']]];
+        $denied = ['consent', 'default', ['analytics_storage' => 'denied']];
+        $update = fn(string $v) => ['consent', 'update', ['analytics_storage' => $v]];
+
+        return [
+            'a default of granted, no regions' => [[], [$granted], [], '1'],
+            'a default of denied isn\'t a choice' => [[], [$denied], [], null],
+            'regional defaults, already in the dataLayer' => [[], [$deniedEu, $granted], [], null],
+            'regional defaults, the global one first' => [[], [$granted, $deniedEu], [], null],
+            'regional defaults, pushed after the script' => [[], [], [$granted, $deniedEu], null],
+            'regional defaults, then the visitor accepts' => [[], [$deniedEu, $granted], [$update('granted')], '1'],
+            'regional defaults, then the visitor refuses' => [[], [], [$granted, $deniedEu, $update('denied')], '0'],
+            'a stored yes stays through the defaults' => [[self::C => '1'], [], [$granted, $deniedEu], '1'],
+            'a stored no isn\'t overridden by a default' => [[self::C => '0'], [$granted], [], '0'],
+        ];
+    }
+
+    /**
+     * R14-C2: withdrawing consent keeps the marker cookie, so the next page's beacon reaches the server, which
+     * removes the visitor's cookies (the visitor ID is HttpOnly: the script can't)
+     */
+    public function testWithdrawingKeepsTheMarkerForTheServer(): void
+    {
+        $jar = $this->run_([
+            'cookies' => [self::C => '1', '_abtestcraft_on' => '1', '_abtestcraft_first' => '1700000000'],
+            'setConsent' => [false],
+        ]);
+        $this->assertSame('0', $jar[self::C] ?? null);
+        $this->assertSame('1', $jar['_abtestcraft_on'] ?? null);
+        $this->assertArrayNotHasKey('_abtestcraft_first', $jar);
+    }
+
+    /**
+     * R14-C4: a banner's callback can call ABTestCraft.setConsent() before the end-of-body script (or on a site that
+     * doesn't require consent) without an error, and the choice is recorded once the script loads
+     */
+    public function testAChoiceMadeBeforeTheScriptLoadsIsRecorded(): void
+    {
+        $jar = $this->run_([
+            'queue' => ABTestCraft::getInstance()->pageVisits->getQueueScript(),
+            'earlyConsent' => [true],
+        ]);
+        $this->assertSame('1', $jar[self::C] ?? null);
+    }
+
+    private function run_(array $input): array
+    {
+        $input['script'] = ABTestCraft::getInstance()->consent->getConsentScript();
+        $this->assertNotSame('', $input['script']);
+        $process = proc_open(['node', __DIR__ . '/../_support/js/consent-script.js'], [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes);
+        fwrite($pipes[0], json_encode($input));
+        fclose($pipes[0]);
+        $out = stream_get_contents($pipes[1]);
+        $err = stream_get_contents($pipes[2]);
+        proc_close($process);
+        $jar = json_decode((string) $out, true);
+        $this->assertIsArray($jar, $err);
+
+        return $jar;
+    }
+}

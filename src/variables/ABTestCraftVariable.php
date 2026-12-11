@@ -8,6 +8,7 @@ use Craft;
 use craft\elements\Entry;
 use craft\i18n\Locale;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\Statistics;
@@ -33,6 +34,15 @@ class ABTestCraftVariable
      * Usage: {% set parent = craft.abtestcraft.getParent(entry) %}
      */
     public function getParent(Entry $entry): ?Entry
+    {
+        return $this->failOpen(
+            'craft.abtestcraft.getParent()',
+            fn() => $this->effectiveParent($entry),
+            fn() => $entry->getParent(),
+        );
+    }
+
+    private function effectiveParent(Entry $entry): ?Entry
     {
         $routing = ABTestCraft::getInstance()->routing;
 
@@ -63,6 +73,15 @@ class ABTestCraftVariable
      */
     public function getChildren(Entry $entry): array
     {
+        return $this->failOpen(
+            'craft.abtestcraft.getChildren()',
+            fn() => $this->effectiveChildren($entry),
+            fn() => $entry->getChildren()->all(),
+        );
+    }
+
+    private function effectiveChildren(Entry $entry): array
+    {
         $cascade = ABTestCraft::getInstance()->cascade;
 
         // Check if this entry is a variant in a running test
@@ -88,13 +107,54 @@ class ABTestCraftVariable
     }
 
     /**
+     * The page an entry stands for: for a visitor shown a variant at the page's address ("Use a different entry",
+     * or a variant draft), the original page; otherwise the entry itself. Use it where a template looks things
+     * up by, or records things against, the page (R14-A2, A3).
+     *
+     * Usage: {% set page = craft.abtestcraft.page(entry) %} {{ page.id }} {{ page.getPrev(query).url }}
+     */
+    public function page(Entry $entry): Entry
+    {
+        return ABTestCraft::getInstance()->routing->getPageOf($entry) ?? $entry;
+    }
+
+    /**
      * Check if an entry is a variant entry in a running test
      *
      * Usage: {% if craft.abtestcraft.isVariantEntry(entry) %}...{% endif %}
      */
     public function isVariantEntry(Entry $entry): bool
     {
-        return ABTestCraft::getInstance()->cascade->isVariantEntry($entry->id, $entry->siteId) !== null;
+        return $this->failOpen(
+            'craft.abtestcraft.isVariantEntry()',
+            fn() => ABTestCraft::getInstance()->cascade->isVariantEntry($entry->id, $entry->siteId) !== null,
+            fn() => false,
+        );
+    }
+
+    /**
+     * The template helpers run while a site page renders, outside the plugin's own render handlers: a failure in the
+     * plugin's database work (a table lost in a partial restore, a lock wait timeout) mustn't give visitors an error
+     * page (R14-F2). The page gets Craft's own answer, is kept out of page caches, and the error is logged.
+     *
+     * @template T
+     * @param callable(): T $work
+     * @param callable(): T $fallback
+     * @return T
+     */
+    private function failOpen(string $what, callable $work, callable $fallback): mixed
+    {
+        $failed = new \stdClass();
+        $result = FailOpen::run($what, $work, $failed);
+        if ($result !== $failed) {
+            return $result;
+        }
+        try {
+            ABTestCraft::getInstance()->pageCache->excludeCurrentRequest();
+        } catch (\Throwable) {
+        }
+
+        return $fallback();
     }
 
     /**

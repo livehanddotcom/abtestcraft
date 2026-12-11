@@ -58,7 +58,8 @@ class TrackController extends Controller
     public function runAction($id, $params = [])
     {
         try {
-            return parent::runAction($id, $params);
+            // On Postgres a lock on the plugin's tables ends in an error, not an endless wait (R14-J4)
+            return \livehand\abtestcraft\helpers\LockWait::bounded(fn() => parent::runAction($id, $params));
         } catch (\yii\base\UserException $e) {
             throw $e;
         } catch (\Throwable $e) {

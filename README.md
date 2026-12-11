@@ -63,7 +63,7 @@ Install it locally as above, then commit `composer.json`, `composer.lock` and `c
 
 1. **Back up the database** (`./craft db/backup`), and keep your current `composer.lock`. Going back to an earlier version means restoring both: the plugin's database updates can't be undone on their own.
 2. **Update the plugin**: from **Utilities → Updates**, or `composer update livehand/abtestcraft`.
-3. **Run `./craft up`** in the same deploy (Craft Cloud and most deploy scripts already do). It applies the plugin's database updates and project config. Until it has run, the new code works with the old tables; anything of the plugin's that fails then is skipped without breaking pages (see [When Something Fails](#when-something-fails)).
+3. **Run `./craft up`** in the same deploy (Craft Cloud and most deploy scripts already do). It applies the plugin's database updates and project config. When a version has database updates (1.10.0 does), Craft answers every front-end page and tracking request with a "503 Service Unavailable" until `./craft up` has run, and the control panel asks to finish the update, so run it straight after the code is in place: conversions sent in that window aren't counted.
 4. **Restart long-running queue workers** (`./craft queue/listen`, or one run by Supervisor or systemd): they keep the old code in memory.
 5. **Caches**: when an update changes the small script on every page, the plugin clears Blitz's cached pages once by itself. Other full-page caches and CDNs (Cloudflare, Varnish, nginx) keep serving pages with the old script until they expire: purge them after deploying.
 
@@ -123,9 +123,10 @@ A draft is its own element, so in templates `entry.id` is the draft's ID for var
 Drafts exist in every site of their page, and fields that aren't translatable are shared between sites, as with any Craft draft. Publishing the variant applies it to every site that shares that content.
 
 **Editing the page during a test.** Changes to the page reach the variant draft as soon as the page is saved, except in the fields the draft changed itself: there the draft keeps its own version, as Craft does when it merges a draft. Craft's merge has a few limits with Matrix blocks (and other nested entries):
-- **Their order.** Reordering the page's blocks doesn't reach the draft (blocks added or edited on the page do), so publishing the variant puts them back in the draft's order.
+- **Their order.** Reordering the page's blocks reaches the draft only if the draft hasn't changed that field's blocks itself (from Craft 5.12.6; on earlier versions it never does). Otherwise publishing the variant puts them back in the draft's order.
 - **A block added to the page during the test and then removed from the draft** comes back in the draft the next time the page is saved.
-- **A block removed from the page** is removed from the draft too, unless the draft edited it.
+- **A block removed from the page** is removed from the draft too, unless the draft edited it (blocks inside blocks too).
+- **A block the draft edited** gets the page's later edits to its other fields from Craft 5.6.2. On earlier versions it keeps what it had when the draft edited it.
 - **Reverting the page** to an earlier revision counts as a page save: the draft gets the page's content back, except where the draft has its own edits. A block the revert brings back to the page doesn't come back to a draft that no longer has it, so publishing the variant would remove it from the page again.
 
 For bigger changes to the page, end the test first, or make the same change in the variant draft.
@@ -136,7 +137,20 @@ Uninstalling ABTestCraft leaves variant drafts as regular drafts.
 
 The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs (replacing the robots and canonical tags and headers from SEO plugins such as SEOmatic), and child pages of the original, at every level, follow the visitor's version. With SEOmatic, the variant entry is also left out of its sitemaps while the test runs or is paused, and while its winner is shown.
 
-At the original's address the variant takes the original page's place: in templates, `entry.url`, `entry.children`, `entry.parent`, `entry.level`, its siblings and `entry.localized` (a language switcher) are the original page's, and stay element queries, so `entry.children.limit(5)` works as usual. On a child page, `entry.parent` is the visitor's variant, in the original's place (so `entry.parent.children` lists the original's child pages). `entry.ancestors` on a child page still lists the original page; use `entry.parent` (or `craft.abtestcraft.getParent(entry)`) for a breadcrumb that shows the variant.
+At the original's address the variant takes the original page's place: in templates, `entry.url`, `entry.children`, `entry.parent`, `entry.level`, its siblings and `entry.localized` (a language switcher) are the original page's, and stay element queries, so `entry.children.limit(5)` works as usual.
+
+`entry.id` is still the variant entry's. Where a template looks the page up by its ID, or records something against it, use `craft.abtestcraft.page(entry)`, which is the original page for variant visitors and the entry itself everywhere else:
+
+```twig
+{% set page = craft.abtestcraft.page(entry) %}
+{# Previous and next in a section, which Craft finds by the entry's ID #}
+{% set prev = page.getPrev({section: 'news'}) %}
+{# Active navigation #}
+<a href="{{ item.url }}"{{ item.id == page.id ? ' aria-current="page"' }}>
+{# Related entries, and comment or rating forms posting the page's ID #}
+{% set related = craft.entries.relatedTo(page).all() %}
+<input type="hidden" name="entryId" value="{{ page.id }}">
+``` On a child page, `entry.parent` is the visitor's variant, in the original's place (so `entry.parent.children` lists the original's child pages). `entry.ancestors` on a child page still lists the original page; use `entry.parent` (or `craft.abtestcraft.getParent(entry)`) for a breadcrumb that shows the variant.
 
 Whether a test changes the page or uses a different entry can't be changed once it has started.
 
@@ -314,12 +328,12 @@ Results show both either way. For revenue per visitor:
 ### What counts as revenue
 
 - A test counts orders from the store of its site, in that store's currency. With two stores (a US and an EU site, say) and one landing page entry on both sites, create a test on each site: each counts its own store's orders in its own currency, and their results aren't added together. An order paid in one of the store's other payment currencies counts at its value in the store's currency.
-- **Revenue counts** (in the settings): **products after discounts, without tax or shipping** (the default), or **the order total**. Tax and shipping depend on where the customer is, not on the page you're testing. A free-shipping discount comes off the products, so it makes an order look slightly smaller.
+- **Revenue counts** (in the settings): **products after discounts, without tax or shipping** (the default), or **the order total**. Tax and shipping depend on where the customer is, not on the page you're testing. Without tax means without tax included in prices too (VAT): a €120 product with 20% VAT included counts as €100. Free shipping leaves the products' revenue as it is. When Commerce removes tax included in prices (for a buyer abroad, or with a valid VAT ID), products count without it, the same as for any other buyer.
 - Donations count as revenue (they're part of the order). Subscriptions don't, since they aren't orders.
 
 ### After checkout
 
-- **Refunds** made in Commerce come off the order's revenue while its test runs (never more than the order's value). The visitor still counts as a buyer. Refunds recorded outside Commerce aren't seen: one made only in the payment provider's dashboard never reaches Commerce (Stripe for Craft Commerce 5.2 records only refunds made in Craft), so the order stays fully paid there and in the results. Refund from the order in Craft's control panel, which also refunds the payment at the provider.
+- **Refunds** made in Commerce come off the order's revenue while its test runs (never more than the order's value). Commerce records a refund against the whole order, not against products or shipping, so with **products after discounts** a refund comes off in proportion: refunding a tenth of an order takes a tenth off its products' revenue, even when the refund was for shipping. A refund of what was paid beyond the order's value (an item taken off a paid order, or a payment taken twice) leaves its revenue as it is. The visitor still counts as a buyer. Refunds recorded outside Commerce aren't seen: one made only in the payment provider's dashboard never reaches Commerce (Stripe for Craft Commerce 5.2 records only refunds made in Craft), so the order stays fully paid there and in the results. Refund from the order in Craft's control panel, which also refunds the payment at the provider.
 - **Don't count orders with these statuses** (in the settings): an order that moves into one of these, say Cancelled, stops counting, both as revenue and as a purchase, and counts again if it moves out.
 - **Orders edited in the control panel** after they're completed count at their new value.
 - **Deleting an order** doesn't take it out of the results, and a deleted order's later changes aren't seen. To stop an order counting, give it one of the statuses above (such as Cancelled) instead.
@@ -486,7 +500,7 @@ When it triggers, every visitor sees the original again, the test's data is kept
 
 With **Require Consent** switched on, only visitors who've given consent take part. Everyone else sees the original page, gets no cookies and isn't counted. Visitors who withdraw consent are taken out of tests and lose ABTestCraft's cookies. That takes a "no": ABTestCraft's own record of one, or a banner cookie recording a choice without analytics. A visitor with no record of a choice either way (Safari deletes cookies set by JavaScript, including ABTestCraft's consent cookie and most banners', after 7 days) keeps their cookies, and isn't counted until their banner sends their choice again. Consent comes from any of:
 
-- **Google Consent Mode**, which most consent banners send. ABTestCraft watches the `analytics_storage` signal by default (A/B testing measures behaviour, the "analytics" or "statistics" choice in most banners); you can choose `personalization_storage` or `functionality_storage` instead. Whether A/B testing counts as analytics or personalization is a legal call for each site.
+- **Google Consent Mode**, which most consent banners send. A visitor's choice (`update`) always counts. A `default` of "granted" counts only when the visitor hasn't chosen yet, and only when the page sets no default for a region: with `denied` for the EU and `granted` elsewhere, ABTestCraft can't tell where the visitor is, so it waits for their choice. ABTestCraft watches the `analytics_storage` signal by default (A/B testing measures behaviour, the "analytics" or "statistics" choice in most banners); you can choose `personalization_storage` or `functionality_storage` instead. Whether A/B testing counts as analytics or personalization is a legal call for each site.
 - **A consent banner's own cookie**: Cookiebot, CookieYes, Complianz, OneTrust or CookieConsent (detected automatically), or a custom cookie name and value.
 - **JavaScript**: call `ABTestCraft.setConsent(true)` (or `false`) when the visitor chooses.
 
@@ -494,7 +508,7 @@ Results then only reflect visitors who consented. Visitors join tests from the p
 
 ### Cookies
 
-ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS. "Cookie Duration" is the setting (30 days by default). With **Require Consent** on, none is set before consent, and withdrawing consent removes them all except the record of the choice.
+ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS. "Cookie Duration" is the setting (30 days by default). With **Require Consent** on, none is set before consent, and withdrawing consent removes them all except the record of the choice: at once on a tested page, otherwise on the visitor's next page view (the visitor ID can only be removed by the server).
 
 | Cookie | Holds | Lasts | Set |
 |--------|-------|-------|-----|
@@ -569,7 +583,12 @@ Access A/B test information in your templates via `craft.abtestcraft`:
 {% if craft.abtestcraft.isCascaded() %}
     ...
 {% endif %}
+
+{# The page an entry stands for: the original page for visitors shown a variant entry, otherwise the entry #}
+{% set page = craft.abtestcraft.page(entry) %}
 ```
+
+These never stop a page: if the plugin's database work fails, they answer as Craft would without the plugin (the entry's own parent and children), and the page is kept out of page caches.
 
 ## Permissions
 
@@ -771,13 +790,13 @@ abtestcraft_carts
 
 The `abtestcraft_rate_limits` table is transient and doesn't need to be backed up.
 
-**Restoring a backup** puts tests and results back as they were when it was made. Visitors who first came after the backup are unknown to the restored database. When they return they keep the version they saw (their test cookie names the test) and are counted as new, since their visits and conversions since the backup aren't in it. Visitors whose cookie dates from before 1.10.0 are assigned again, so some see the other version. Emails waiting in Craft's queue at the backup are queued again, so one already sent since can be sent a second time.
+**Restoring a backup** puts tests and results back as they were when it was made. Visitors who first came after the backup are unknown to the restored database. When they return they keep the version they saw (their test cookie names the test) and are counted as new, since their visits and conversions since the backup aren't in it. Visitors whose cookie dates from before 1.10.0 and who first came after the backup are assigned again, so some see the other version. Restoring a backup made before an update, with the updated code in place, needs `./craft up` again (see [Updating](#updating)). Emails waiting in Craft's queue at the backup are queued again, so one already sent since can be sent a second time.
 
 ## When Something Fails
 
 ABTestCraft is built so that its own failures don't stop your site:
 
-- **Pages always show.** If the plugin's database work fails while a page is shown (a lock wait timeout or deadlock on its tables, say, or a table lost in a partial restore), the visitor gets the page as it would be without the plugin: the original version, with no tracking script. That copy is kept out of Blitz and CDN caches, so visitors get the test again as soon as the plugin works. The error goes in Craft's log and in Diagnostics.
+- **Pages always show.** If the plugin's database work fails while a page is shown (a lock wait timeout or deadlock on its tables, say, or a table lost in a partial restore), the visitor gets the page as it would be without the plugin. Postgres waits for a lock without limit by default, so on Postgres the plugin's own queries wait at most 2 seconds for one (unless you've set a `lock_timeout` of your own), then the page shows without the plugin: the original version, with no tracking script. That copy is kept out of Blitz and CDN caches, so visitors get the test again as soon as the plugin works. The error goes in Craft's log and in Diagnostics.
 - **Tracking requests fail quietly.** One that can't be recorded answers `503` with `{"success": false}`, which visitors don't see.
 - **Other work goes ahead without the plugin's part.** Checkouts, entry saves, draft applies, structure moves and form submissions aren't held up. The plugin's part runs in a savepoint inside their database transaction, so a failure in it can't undo their work. The order isn't counted, or the edit isn't added to the test's history. While the plugin can't read its tables, its safeguard that a test's variant draft can't be deleted or applied doesn't apply.
 - **The database or disk itself:** if the database can't be reached, or `storage` can't be written (a full disk), Craft shows its own error page, with or without the plugin.
@@ -785,7 +804,7 @@ ABTestCraft is built so that its own failures don't stop your site:
 - **Craft's queue table locked:** a buyer in a test waits at checkout until the lock is released, because the plugin queues the test's rules check. Commerce's own order status emails wait the same way. The order is completed either way.
 - **A mail server that doesn't answer:** emails decided during a page view are sent from the queue, so that visitor isn't held up.
 - **No queue runner:** with `runQueueAutomatically` off and no worker or cron running `craft queue/run`, those emails wait until the queue runs. Scheduled starts and ends still happen on time (at the next page view, or `craft abtestcraft/tests/run-scheduled`). Diagnostics shows how many ABTestCraft emails are waiting.
-- **The plugin switched off** (in Settings → Plugins, or by a deploy's project config): tested pages show the original, with no cookies or tracking. The test isn't paused, so those days count towards its running time. While it's off, tested pages are sent without ABTestCraft's `Cache-Control` header, so a CDN may cache the original: purge the tested pages from your CDN after switching it back on (Blitz and Craft Cloud are cleared for you). Switching it off isn't recorded in the test's history.
+- **The plugin switched off** (in Settings → Plugins, or by a deploy's project config): tested pages show the original, with no cookies or tracking. The test isn't paused, so those days count towards its running time. While it's off, tested pages are sent without ABTestCraft's `Cache-Control` header, so a CDN may cache the original: purge the tested pages from your CDN after switching it back on. Blitz and Craft Cloud are cleared for you: every cached page, since pages cached while it was off have no tracking script. Switching it off isn't recorded in the test's history.
 
 ## Best Practices
 

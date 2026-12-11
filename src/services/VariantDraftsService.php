@@ -483,6 +483,9 @@ class VariantDraftsService extends Component
 
         $this->pluginChange = true;
         try {
+            // Craft merges an out-of-date draft as it applies it: a released draft (an ended test's) isn't kept
+            // settled by the page's saves, so a block the variant edited and the page removed would go (R14-M4)
+            $this->settleRemovedBlocks($draft);
             Craft::$app->getDrafts()->applyDraft($draft);
         } catch (\Throwable $e) {
             Craft::error(
@@ -786,14 +789,35 @@ class VariantDraftsService extends Component
         if (!$draft->id) {
             return;
         }
-        $copies = (new Query())
-            ->select(['d.id', 'd.dateCreated', 'd.dateUpdated'])
-            ->from(['o' => Table::ELEMENTS_OWNERS])
-            ->innerJoin(['d' => Table::ELEMENTS], '[[d.id]] = [[o.elementId]]')
-            ->innerJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[d.canonicalId]]')
-            ->where(['o.ownerId' => $draft->id, 'd.dateDeleted' => null])
-            ->andWhere(['not', ['c.dateDeleted' => null]])
-            ->all();
+        // The draft's own blocks, and the blocks inside those, at any depth (R14-M1: a block inside a block the
+        // variant edited is the copy's, not the draft's)
+        $copies = [];
+        $owners = [(int) $draft->id];
+        $seen = [];
+        for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
+            $rows = (new Query())
+                ->select([
+                    'd.id', 'd.dateCreated', 'd.dateUpdated',
+                    'canonicalDeleted' => 'c.dateDeleted', 'hasCanonical' => 'c.id',
+                ])
+                ->from(['o' => Table::ELEMENTS_OWNERS])
+                ->innerJoin(['d' => Table::ELEMENTS], '[[d.id]] = [[o.elementId]]')
+                ->leftJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[d.canonicalId]]')
+                ->where(['o.ownerId' => $owners, 'd.dateDeleted' => null])
+                ->all();
+            $owners = [];
+            foreach ($rows as $row) {
+                $id = (int) $row['id'];
+                if (isset($seen[$id])) {
+                    continue;
+                }
+                $seen[$id] = true;
+                $owners[] = $id;
+                if ($row['hasCanonical'] !== null && $row['canonicalDeleted'] !== null) {
+                    $copies[] = $row;
+                }
+            }
+        }
         foreach ($copies as $copy) {
             $id = (int) $copy['id'];
             $edited = (new Query())->from(Table::CHANGEDFIELDS)->where(['elementId' => $id])->exists()
@@ -809,8 +833,8 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * Older Craft 5 doesn't record a revert's changes as new (5.0.0 keeps the
-     * times of the edits that were undone), so Craft's merge, which copies only
+     * Craft doesn't record a revert's changes as new (it keeps the times of
+     * the edits that were undone), so Craft's merge, which copies only
      * what changed since a draft's last merge, can leave a variant draft with
      * the content the page was reverted away from. Every change the page has
      * recorded is marked as made now: the merge then brings the variant draft
@@ -821,9 +845,63 @@ class VariantDraftsService extends Component
         if (!$page->id || $this->testsUsingDraftsOf((int) $page->id) === []) {
             return;
         }
+        // The page's blocks too, at any depth: Craft's revert records only what each block's revision recorded, so a
+        // block's text changed after the revision kept its old time, and the merge skipped it for a variant that has
+        // its own copy of the block (R14-M2). Every Craft version.
+        $ids = [(int) $page->id];
+        $owners = $ids;
+        for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
+            $owners = array_values(array_diff(array_map('intval', (new Query())
+                ->select(['o.elementId'])
+                ->from(['o' => Table::ELEMENTS_OWNERS])
+                ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+                ->where(['o.ownerId' => $owners, 'e.dateDeleted' => null, 'e.draftId' => null, 'e.revisionId' => null])
+                ->column()), $ids));
+            $ids = array_merge($ids, $owners);
+        }
         $now = Db::prepareDateForDb(new \DateTime());
-        Db::update(Table::CHANGEDATTRIBUTES, ['dateUpdated' => $now], ['elementId' => $page->id], [], false);
-        Db::update(Table::CHANGEDFIELDS, ['dateUpdated' => $now], ['elementId' => $page->id], [], false);
+        foreach (array_chunk($ids, 500) as $chunk) {
+            Db::update(Table::CHANGEDATTRIBUTES, ['dateUpdated' => $now], ['elementId' => $chunk], [], false);
+            Db::update(Table::CHANGEDFIELDS, ['dateUpdated' => $now], ['elementId' => $chunk], [], false);
+        }
+
+        // The revert's own save of the page already merged into the drafts' copies of its blocks, so Craft sees them
+        // as up to date and skips them: they're marked as not merged since they were made
+        $draftIds = [];
+        foreach ($this->testsUsingDraftsOf((int) $page->id) as $test) {
+            array_push($draftIds, ...$test->getHeldDraftIds());
+        }
+        $owners = $draftIds === [] ? [] : array_map('intval', (new Query())
+            ->select(['id'])->from(Table::ELEMENTS)->where(['draftId' => $draftIds])->column());
+        $copies = [];
+        for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
+            $rows = (new Query())
+                ->select(['e.id', 'e.canonicalId'])
+                ->from(['o' => Table::ELEMENTS_OWNERS])
+                ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+                ->where(['o.ownerId' => $owners, 'e.dateDeleted' => null])
+                ->all();
+            $owners = [];
+            foreach ($rows as $row) {
+                $id = (int) $row['id'];
+                if (isset($copies[$id])) {
+                    continue;
+                }
+                $owners[] = $id;
+                if ($row['canonicalId'] !== null) {
+                    $copies[$id] = true;
+                }
+            }
+        }
+        foreach (array_chunk(array_keys($copies), 500) as $chunk) {
+            Db::update(
+                Table::ELEMENTS,
+                ['dateLastMerged' => new \yii\db\Expression('[[dateCreated]]')],
+                ['id' => $chunk],
+                [],
+                false
+            );
+        }
     }
 
     /**

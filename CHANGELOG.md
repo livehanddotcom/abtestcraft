@@ -201,7 +201,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Diagnostics shows how many ABTestCraft emails are waiting in Craft's queue, and whether Craft runs the queue by itself.
 - Pausing a test that's already paused says so; it said only "Could not pause test."
 - A visitor's first page view sends the visitor ID cookie once; it was sent twice.
+- A refund of what was paid beyond an order's value no longer comes off its revenue: removing an out-of-stock item from a paid order and refunding it counted the item twice, and refunding a payment taken twice left the order worth nothing.
+- Where tax included in prices is removed (a buyer abroad, or a valid VAT ID), the tax removed from shipping is no longer taken off the products' revenue.
+- With Google Consent Mode defaults for a region (`denied` for the EU, `granted` elsewhere), visitors in that region who hadn't chosen were taken as having consented and put in tests. A default now counts only when the page sets none for a region, and never over a stored choice.
+- A visitor who withdraws consent on a page without a test loses ABTestCraft's cookies on their next page view. The page script stopped calling in, so the visitor ID and test cookies stayed until a tested page.
+- On MySQL, when a deadlock rolls back a checkout's or an entry save's whole database transaction while ABTestCraft records its part, the error now reaches Craft or Commerce, which report it. The rest of the work was saved without what came before the deadlock, and the save reported success.
+- On Postgres, a lock held on ABTestCraft's tables (a long migration, a backup) no longer makes every page wait for it. The plugin's queries give up after 2 seconds and the page shows without the plugin, as for any other failure.
+- `craft.abtestcraft.getChildren()`, `getParent()` and `isVariantEntry()` no longer give visitors an error page when the plugin's tables can't be read. The **A/B Tests** dashboard widget no longer breaks Craft's Dashboard then, and switching the plugin on no longer shows an error.
+- Saving the plugin's recent problems (for **Copy diagnostics**) can no longer undo an entry or order save on Postgres when it fails.
+- Blitz no longer caches a tested page whose template turns Blitz's caching on (`craft.blitz.options({cachingEnabled: true})`), which served one visitor's version to everyone.
+- Deleting the first variant's entry of a **Use a different entry** test (a loser, once another variant runs on or is shown to everyone) no longer takes the original's child pages out of the test.
+- After ABTestCraft is switched back on, pages Blitz or Craft Cloud cached while it was off are cleared (they had no tracking script, so goals counted on any page weren't counted there), and child pages moved while it was off are mapped again.
+- A block inside a block (Matrix in Matrix) that a variant draft edited is no longer removed from the variant when the page removes it, and publishing an ended test's draft keeps a block the variant edited.
+- A **Use a different entry** variant's `entry.localized` is an element query again (`entry.localized.siteId(2).one()` in a language switcher), and `craft.abtestcraft.page(entry)` gives the page an entry stands for, for templates that look the page up by its ID.
 - After restoring a database backup, visitors who first came after the backup keep the version they saw, and are counted again; about half were switched to the other version. Each test's cookie now holds the version, then a dot and a short code for the test (`variant.0a1b2c3d4e5f`), so the plugin can tell a restored test from a new test that reuses a deleted one's handle. Cookies set before 1.10.0 still work.
+- `ABTestCraft.setConsent()` called before ABTestCraft's script has loaded (a consent banner that answers first) is no longer lost; the choice is applied when the script loads.
+- A visitor whose visitor ID cookie is gone, but who still has a test's cookie, is put back in that version only if the cookie is for this test and the version still gets visitors. A cookie for a version that was stopped, or one left from another test, put the visitor in a version the test no longer shows.
+- Showing a paused test's winner now clears the child pages from Blitz and Craft Cloud once their queued mapping has run, so they don't keep the version cached before.
+- A **Change this page** test no longer clears or maps again the pages below its page when one is moved. Only a **Use a different entry** test reaches the pages below its page.
 
 ### Security
 - After a refused save (a forged request with any entry's ID), the test form showed that entry's title and address to someone who can't view it. The form now leaves out entries the person can't view.
