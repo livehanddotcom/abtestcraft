@@ -293,6 +293,8 @@ function upgradePages(): array
         ->from(['e' => '{{%elements}}'])
         ->innerJoin(['es' => '{{%elements_sites}}'], '[[es.elementId]] = [[e.id]]')
         ->where(['es.slug' => ['upgrade-original', 'upgrade-variant']])
+        // The pages themselves, not drafts or revisions with the same slug
+        ->andWhere(['e.draftId' => null, 'e.revisionId' => null, 'e.dateDeleted' => null])
         ->pairs();
 
     return array_flip(array_map('strval', $entries));
