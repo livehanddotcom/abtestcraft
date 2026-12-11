@@ -673,6 +673,13 @@ class FrontEndIntegrationTest extends Unit
         // Saving a test through the plugin maps the original page's child pages
         $test = ABTestCraft::getInstance()->tests->getTestById((int) $record->id);
         $this->assertTrue(ABTestCraft::getInstance()->cascade->doRebuildDescendants($test));
+        // Mapped by ID and level, without loading the pages (R10: 50,000 ran out of memory)
+        $depths = array_map('intval', (new \craft\db\Query())
+            ->select(['descendantEntryId', 'depth'])
+            ->from('{{%abtestcraft_test_descendants}}')
+            ->where(['testId' => $record->id])
+            ->pairs());
+        $this->assertEquals([(int) $child->id => 1, (int) $grandchild->id => 2], $depths);
 
         $response = $this->get('/guides/' . $page->slug);
         $this->assertSame('Guide layout C', $this->title($response));

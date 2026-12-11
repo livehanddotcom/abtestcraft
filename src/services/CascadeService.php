@@ -96,39 +96,38 @@ class CascadeService extends Component
         // Clear existing descendants for this test
         $this->clearDescendants($test->id);
 
-        // Get all descendants of control entry
-        $descendants = Entry::find()
+        // Every page below the original: IDs, then levels from its structure, a thousand at a time
+        // (loading them as entries ran out of memory with 50,000 pages, R10)
+        $descendantIds = Entry::find()
             ->descendantOf($controlEntry)
             ->siteId($test->siteId)
             ->status(null)
-            ->orderBy(['lft' => SORT_ASC])
-            ->all();
+            ->orderBy(['structureelements.lft' => SORT_ASC])
+            ->ids();
 
-        if (empty($descendants)) {
+        if (empty($descendantIds)) {
             return true; // No descendants to map
         }
 
-        // Save descendant mappings
         $count = 0;
-        foreach ($descendants as $descendant) {
-            $depth = $this->calculateDepth($controlEntry, $descendant);
-
-            $record = new TestDescendantRecord();
-            $record->testId = $test->id;
-            $record->controlEntryId = $controlEntry->id;
-            $record->descendantEntryId = $descendant->id;
-            $record->variantAncestorId = $variantEntry->id;
-            $record->depth = $depth;
-            $record->siteId = $test->siteId;
-
-            if ($record->save()) {
-                $count++;
-            } else {
-                Craft::warning(
-                    "ABTestCraft: Failed to save descendant mapping for entry {$descendant->id}",
-                    __METHOD__
-                );
+        $controlLevel = $controlEntry->level ?? 1;
+        foreach (array_chunk($descendantIds, 1000) as $ids) {
+            $levels = (new Query())
+                ->select(['elementId', 'level'])
+                ->from('{{%structureelements}}')
+                ->where(['structureId' => $controlEntry->structureId, 'elementId' => $ids])
+                ->pairs();
+            $rows = [];
+            foreach ($ids as $id) {
+                $level = isset($levels[$id]) ? (int) $levels[$id] : $controlLevel + 1;
+                $depth = max(1, $level - $controlLevel);
+                $rows[] = [$test->id, $controlEntry->id, $id, $variantEntry->id, $depth, $test->siteId];
             }
+            $count += Craft::$app->getDb()->createCommand()->batchInsert(
+                TestDescendantRecord::tableName(),
+                ['testId', 'controlEntryId', 'descendantEntryId', 'variantAncestorId', 'depth', 'siteId'],
+                $rows
+            )->execute();
         }
 
         Craft::info(
@@ -137,17 +136,6 @@ class CascadeService extends Component
         );
 
         return true;
-    }
-
-    /**
-     * Calculate the depth of a descendant relative to an ancestor
-     */
-    private function calculateDepth(Entry $ancestor, Entry $descendant): int
-    {
-        $ancestorLevel = $ancestor->level ?? 1;
-        $descendantLevel = $descendant->level ?? 1;
-
-        return max(1, $descendantLevel - $ancestorLevel);
     }
 
     /**

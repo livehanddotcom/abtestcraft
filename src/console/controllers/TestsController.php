@@ -266,25 +266,32 @@ class TestsController extends Controller
         $cutoffDate = Db::prepareDateForDb((new \DateTime())->modify("-{$this->days} days"));
         $totalDeleted = 0;
 
+        $db = Craft::$app->getDb();
         foreach ($completedTests as $test) {
-            $condition = ['and', ['testId' => $test->id], ['<', 'dateCreated', $cutoffDate]];
-
-            // Their goal slots first (they're keyed by visitor ID), then the visitors.
+            // Their goal slots first (they're keyed by visitor ID), then the visitors, 5,000 at a time:
+            // one delete with a subquery took 333 s for 617,000 visitors (R10).
             // Results come from the daily stats, so they don't change.
-            $oldVisitorIds = (new Query())
-                ->select(['visitorId'])
-                ->from('{{%abtestcraft_visitors}}')
-                ->where($condition);
-            Craft::$app->getDb()->createCommand()
-                ->delete('{{%abtestcraft_visitor_goals}}', [
-                    'testId' => $test->id,
-                    'visitorId' => $oldVisitorIds,
-                ])
-                ->execute();
-
-            $deleted = Craft::$app->getDb()->createCommand()
-                ->delete('{{%abtestcraft_visitors}}', $condition)
-                ->execute();
+            $deleted = 0;
+            do {
+                $batch = (new Query())
+                    ->select(['id', 'visitorId'])
+                    ->from('{{%abtestcraft_visitors}}')
+                    ->where(['and', ['testId' => $test->id], ['<', 'dateCreated', $cutoffDate]])
+                    ->limit(5000)
+                    ->all();
+                if ($batch === []) {
+                    break;
+                }
+                $db->createCommand()
+                    ->delete('{{%abtestcraft_visitor_goals}}', [
+                        'testId' => $test->id,
+                        'visitorId' => array_column($batch, 'visitorId'),
+                    ])
+                    ->execute();
+                $deleted += $db->createCommand()
+                    ->delete('{{%abtestcraft_visitors}}', ['id' => array_column($batch, 'id')])
+                    ->execute();
+            } while (count($batch) === 5000);
 
             if ($deleted > 0) {
                 $this->stdout("  {$test->name}: Deleted {$deleted} visitor records\n");
