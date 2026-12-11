@@ -126,6 +126,7 @@ Drafts exist in every site of their page, and fields that aren't translatable ar
 - **Their order.** Reordering the page's blocks reaches the draft only if the draft hasn't changed that field's blocks itself (from Craft 5.12.6; on earlier versions it never does). Otherwise publishing the variant puts them back in the draft's order.
 - **A block added to the page during the test and then removed from the draft** comes back in the draft the next time the page is saved.
 - **A block removed from the page** is removed from the draft too, unless the draft edited it (blocks inside blocks too).
+- **A block the draft edited** gets the page's later edits to its other fields from Craft 5.6.2. On earlier versions it keeps what it had when the draft edited it.
 - **Reverting the page** to an earlier revision counts as a page save: the draft gets the page's content back, except where the draft has its own edits. A block the revert brings back to the page doesn't come back to a draft that no longer has it, so publishing the variant would remove it from the page again.
 
 For bigger changes to the page, end the test first, or make the same change in the variant draft.

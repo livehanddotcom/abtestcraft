@@ -80,6 +80,8 @@ class PageCacheIntegrationTest extends Unit
      * R14-P1: a template that turns Blitz's caching back on (`craft.blitz.options({cachingEnabled: true})`) after
      * the plugin kept a tested page out of it mustn't get the page saved: Blitz would serve one visitor's version
      * to everyone, and nobody would be counted.
+     *
+     * @group needs-blitz
      */
     public function testATemplateCantPutATestedPageBackInBlitz(): void
     {
@@ -289,6 +291,8 @@ class PageCacheIntegrationTest extends Unit
     /**
      * R14-P8: a "Change this page" test's child pages aren't in it. Starting one on a page with thousands of child
      * pages cleared and purged them all, and so did every page added below it.
+     *
+     * @group needs-blitz
      */
     public function testAChangeThisPageTestClearsOnlyItsOwnPage(): void
     {

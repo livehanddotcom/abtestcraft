@@ -316,7 +316,12 @@ class FailOpenIntegrationTest extends Unit
     {
         $db = Craft::$app->getDb();
         if (!$db->getIsPgsql()) {
-            $this->markTestSkipped('MySQL gives up after innodb_lock_wait_timeout on its own');
+            // MySQL gives up after innodb_lock_wait_timeout on its own: the limit is Postgres only, and here the
+            // work just runs, with the connection's lock wait untouched
+            $before = $db->createCommand('SELECT @@innodb_lock_wait_timeout')->queryScalar();
+            $this->assertSame(3, LockWait::bounded(fn() => 3));
+            $this->assertSame($before, $db->createCommand('SELECT @@innodb_lock_wait_timeout')->queryScalar());
+            return;
         }
         $table = $db->getSchema()->getRawTableName('{{%abtestcraft_tests}}');
         $other = new \PDO($db->dsn, $db->username, $db->password);

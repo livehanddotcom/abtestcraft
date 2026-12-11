@@ -664,6 +664,12 @@ class VariantDraftsIntegrationTest extends Unit
         $save('X', 'T2');
         $save('X2', 'T2');
         $variantBlock = fn() => $test->getVariantEntry()->getFieldValue($matrix)->status(null)->one();
+        if (version_compare(Craft::$app->getVersion(), '5.6.2', '<')) {
+            // Before Craft 5.6.2 the page's edits to a block's fields never reach a draft's copy of the block
+            // (craftcms/cms#16519, in the README), so there's nothing for a revert to reach
+            $this->assertSame('T1', (string) $variantBlock()->getFieldValue($text));
+            return;
+        }
         $this->assertSame('T2', (string) $variantBlock()->getFieldValue($text), 'The page\'s edit reached the variant');
 
         // Back to the revision with T1
