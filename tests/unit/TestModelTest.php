@@ -504,4 +504,26 @@ class TestModelTest extends Unit
         $this->assertSame($hebrew, Test::withoutDirectionOverrides($hebrew));
         $this->assertNull(Test::withoutDirectionOverrides(null));
     }
+
+    /**
+     * What the entry editor and Craft say about a test's held draft fits the test's state: a test that hasn't
+     * started can't be ended, a trashed one has to be restored, and an ended one showing its winner is published
+     * from its results page
+     */
+    public function testDraftReleaseAdviceFitsTheTestsState(): void
+    {
+        $test = new Test(['status' => Test::STATUS_RUNNING]);
+        $this->assertStringContainsString('end the test and choose “Variant wins, publish it”', $test->getDraftReleaseAdvice());
+
+        $test->status = Test::STATUS_DRAFT;
+        $this->assertStringContainsString('hasn’t started', $test->getDraftReleaseAdvice());
+        $this->assertStringNotContainsString('end the test', $test->getDraftReleaseAdvice());
+
+        $test->status = Test::STATUS_COMPLETED;
+        $this->assertStringContainsString('“Publish” on the test’s results page', $test->getDraftReleaseAdvice());
+
+        $test->status = Test::STATUS_RUNNING;
+        $test->dateDeleted = new \DateTime();
+        $this->assertStringContainsString('restore the test from ABTestCraft’s trash', $test->getDraftReleaseAdvice());
+    }
 }

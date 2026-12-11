@@ -162,16 +162,23 @@ class TestsController extends Controller
             $this->stdout("  Winner: " . $stats["versionLabels"][$winner] . "\n", Console::FG_GREEN);
         }
 
-        if ($stats['improvement'] !== null) {
-            $improvementStr = ($stats['improvement'] >= 0 ? '+' : '') . $stats['improvement'] . '%';
-            $improvementColor = $stats['improvement'] >= 0 ? Console::FG_GREEN : Console::FG_RED;
+        $improvement = $stats['reportedImprovement'] ?? $stats['improvement'];
+        if ($improvement !== null) {
+            $improvementStr = ($improvement >= 0 ? '+' : '') . $improvement . '%';
+            $improvementColor = $improvement >= 0 ? Console::FG_GREEN : Console::FG_RED;
             $this->stdout("  Improvement: {$improvementStr}\n", $improvementColor);
         }
 
         if ($stats['srm']['detected'] ?? false) {
+            // Every version's share, as the results page lists them (with several variants, the first alone
+            // can look fine)
+            $split = [];
+            foreach ($stats['srm']['actual'] ?? [] as $key => $actual) {
+                $split[] = ($stats['versionLabels'][$key] ?? $key) . " {$actual}% (expected "
+                    . ($stats['srm']['expected'][$key] ?? '?') . '%)';
+            }
             $this->stdout(
-                "  Warning: visitors split {$stats['srm']['actualVariantPercent']}% to the variant, "
-                . "expected {$stats['srm']['expectedVariantPercent']}%. Results may be unreliable.\n",
+                '  Warning: visitors split ' . implode(', ', $split) . ". Results may be unreliable.\n",
                 Console::FG_RED
             );
         }
@@ -382,7 +389,7 @@ class TestsController extends Controller
         $rows[] = ['Significant', $stats['isSignificant'] ? 'Yes' : 'No'];
         $winner = self::winner($model, $stats);
         $rows[] = ['Winner', $winner ? $stats['versionLabels'][$winner] : 'None'];
-        $rows[] = ['Improvement (%)', $stats['improvement'] ?? 'N/A'];
+        $rows[] = ['Improvement (%)', $stats['reportedImprovement'] ?? $stats['improvement'] ?? 'N/A'];
         $rows[] = ['Who\'s in the test', $model->getTargetingDescription() ?? 'Everyone'];
 
         // Results by group: each group's numbers on the primary goal, for every version

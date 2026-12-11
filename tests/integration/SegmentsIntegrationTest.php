@@ -376,6 +376,39 @@ class SegmentsIntegrationTest extends Unit
         $this->assertNull(ABTestCraft::getInstance()->segments->getBreakdownSince($newer));
     }
 
+    /**
+     * R11-R3: a test's cookie without its visitor behind it. Conversions are
+     * recorded against the visitor ID and its row, so such a visitor kept
+     * their version but nothing they did counted.
+     */
+    public function testACookieWithoutItsVisitorIsLinkedOrAssignedAgain(): void
+    {
+        $test = $this->createTest();
+        $this->visitorIn(['device' => 'desktop', 'visitorType' => 'new', 'campaign' => '', 'source' => '']);
+        $assignment = ABTestCraft::getInstance()->assignment;
+        $visitors = fn() => (int) DailyStatsRecord::find()->where(['testId' => $test->id, 'goalType' => null])->sum('visitors');
+
+        $variant = $assignment->getOrAssignVariant($test);
+        $first = $_COOKIE['_abtestcraft_vid'];
+        $this->assertSame(1, $visitors());
+
+        // The visitor ID (set by an earlier test) expired before this test's cookie
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->assertSame($variant, $assignment->getOrAssignVariant($test), 'Same version');
+        $second = $_COOKIE['_abtestcraft_vid'] ?? null;
+        $this->assertNotNull($second, 'A new visitor ID');
+        $this->assertNotSame($first, $second);
+        $this->assertSame($variant, VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $second])?->variant, 'Linked to it');
+        $this->assertSame(1, $visitors(), 'Not counted again');
+        $this->assertTrue(ABTestCraft::getInstance()->tracking->recordConversion($test, Goal::TYPE_PHONE), 'Their conversion counts');
+
+        // A visitor ID but no row: a deleted test's handle reused on the same site
+        VisitorRecord::deleteAll(['testId' => $test->id]);
+        $assignment->getOrAssignVariant($test);
+        $this->assertNotNull(VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $second]), 'In the test');
+        $this->assertSame(2, $visitors(), 'Counted as new to it');
+    }
+
     // ========================================
     // Helpers
     // ========================================

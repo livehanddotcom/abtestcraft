@@ -498,6 +498,9 @@
             return;
         }
 
+        // Seen here, so the Freeform AJAX listener (setupFreeformListener) leaves it to this
+        form._abtestcraftSubmitSeen = true;
+
         // Handle based on success detection method
         if (successMethod === 'any') {
             // Track immediately (not recommended)
@@ -505,15 +508,22 @@
         } else if (successMethod === 'redirect') {
             // Counted on the thank-you page, if the visitor gets there: the submission is remembered for the next
             // page, whose page-visit beacon reports it, and the server counts it when that page is the thank-you
-            // page. A submit the page's own script cancels (failed validation) isn't remembered. Without a
-            // thank-you page, or without sessionStorage, it's counted now as before.
+            // page. Without a thank-you page, or without sessionStorage, it's counted now as before.
             if (!successSelector) {
                 sendConversion('form', formGoal.id);
                 return;
             }
             setTimeout(function() {
-                if (event.defaultPrevented) return;
-                if (!rememberFormRedirect(formGoal.id)) sendConversion('form', formGoal.id);
+                if (!event.defaultPrevented) {
+                    if (!rememberFormRedirect(formGoal.id)) sendConversion('form', formGoal.id);
+                    return;
+                }
+                // The page's own script cancelled the submit: failed validation (it stays on the page), or a
+                // script that submits the form itself after checks of its own (reCAPTCHA v3, jQuery Validate:
+                // form.submit() fires no submit event). Remembered only if the page is left soon after.
+                var leaving = function() { rememberFormRedirect(formGoal.id); };
+                window.addEventListener('pagehide', leaving, { once: true });
+                setTimeout(function() { window.removeEventListener('pagehide', leaving); }, 30000);
             }, 0);
         } else if (successMethod === 'element') {
             // Wait for success element to appear (AJAX forms)
@@ -756,12 +766,17 @@
 
         document.addEventListener('freeform-ajax-success', function(event) {
             var formSelector = goalConfig.formSelector;
+            var form = getEventForm(event);
 
             // Check if this form matches (if selector configured)
             if (formSelector) {
-                var form = getEventForm(event);
                 if (!form || !matchesSelector(form, formSelector)) return;
             }
+
+            // Already counted by handleFormSubmit, on submit ("Any submission") or when the success element
+            // appears: counting here too would count it twice with "All conversions"
+            var successMethod = goalConfig.successMethod || 'any';
+            if (form && form._abtestcraftSubmitSeen && (successMethod === 'any' || successMethod === 'element')) return;
 
             sendConversion('form', formGoal.id);
         });

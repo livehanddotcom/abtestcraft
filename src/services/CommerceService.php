@@ -70,6 +70,11 @@ class CommerceService extends Component
     private array $linked = [];
 
     /**
+     * @var array<int, true> Carts (by object) with something added since they were last saved
+     */
+    private array $pendingAdds = [];
+
+    /**
      * Whether Craft Commerce is installed and enabled
      */
     public function isCommerceInstalled(): bool
@@ -145,9 +150,25 @@ class CommerceService extends Component
             }
         });
 
+        // Commerce's "update cart" puts every line item back in the cart with
+        // the same event as an add, so only a new item or a higher quantity
+        // is one; counted once the cart is saved (an add Commerce refuses,
+        // out of stock say, never is)
         Event::on(self::ORDER, Order::EVENT_AFTER_ADD_LINE_ITEM, function (Event $event) {
             $order = $event->sender;
             if ($order instanceof Order) {
+                $this->guard($order->id, 'Recording an add to cart', function () use ($order, $event) {
+                    if ($this->isAnAdd($event)) {
+                        $this->pendingAdds[spl_object_id($order)] = true;
+                    }
+                });
+            }
+        });
+
+        Event::on(self::ORDER, 'afterSave', function (Event $event) {
+            $order = $event->sender;
+            if ($order instanceof Order && isset($this->pendingAdds[spl_object_id($order)])) {
+                unset($this->pendingAdds[spl_object_id($order)]);
                 $this->guard($order->id, 'Recording an add to cart', fn() => $this->recordAddToCart($order));
             }
         });
@@ -287,6 +308,17 @@ class CommerceService extends Component
             return 0;
         }
 
+        // Completed in the visitor's own request by someone "Exclude control panel users" leaves out: they
+        // logged in after the cart was linked (an editor testing checkout)
+        if (
+            $visitorId !== null
+            && Craft::$app->getRequest()->getIsSiteRequest()
+            && ABTestCraft::getInstance()->visitorFilter->isExcludedControlPanelUser()
+            && ABTestCraft::getInstance()->assignment->getVisitorId() === $visitorId
+        ) {
+            return 0;
+        }
+
         // No cart link (for example a cart created before the visitor was in
         // a test): the visitor's own cookie, in their own request
         if ($visitorId === null) {
@@ -382,7 +414,7 @@ class CommerceService extends Component
         $refunded = $this->refundedAmount((int) $refund->orderId, $refund);
 
         foreach ($rows as $row) {
-            if ($this->getCountingTest((int) $row['testId'], (string) $row['variant']) === null) {
+            if ($this->getAdjustableTest((int) $row['testId'], (string) $row['variant']) === null) {
                 continue;
             }
             $columns = self::refundedColumns((float) $row['amountNet'], (float) $row['amountTotal'], $refunded);
@@ -414,7 +446,7 @@ class CommerceService extends Component
         foreach ($rows as $row) {
             $unchanged = round((float) $row['amountNet'], 4) === $amounts['net']
                 && round((float) $row['amountTotal'], 4) === $amounts['total'];
-            if ($unchanged || $this->getCountingTest((int) $row['testId'], (string) $row['variant']) === null) {
+            if ($unchanged || $this->getAdjustableTest((int) $row['testId'], (string) $row['variant']) === null) {
                 continue;
             }
 
@@ -442,7 +474,7 @@ class CommerceService extends Component
             if ((bool) $row['excluded'] === $excluded) {
                 continue;
             }
-            $test = $this->getCountingTest((int) $row['testId'], (string) $row['variant']);
+            $test = $this->getAdjustableTest((int) $row['testId'], (string) $row['variant']);
             $visitor = $test ? VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $row['visitorId']]) : null;
             if ($test === null || $visitor === null) {
                 continue;
@@ -510,6 +542,22 @@ class CommerceService extends Component
     }
 
     /**
+     * Whether Commerce's "line item added" event is an add: a new line item,
+     * or more of one already in the cart than it had when saved
+     */
+    private function isAnAdd(Event $event): bool
+    {
+        $lineItem = $event->lineItem ?? null;
+        if (($event->isNew ?? true) || !is_object($lineItem) || empty($lineItem->id)) {
+            return true;
+        }
+        $saved = (new Query())->select(['qty'])->from('{{%commerce_lineitems}}')
+            ->where(['id' => $lineItem->id])->scalar();
+
+        return $saved === false || (int) $lineItem->qty > (int) $saved;
+    }
+
+    /**
      * When a test ends, its orders keep their amounts but lose the link to
      * the Commerce order (and so to a customer). Refunds stop counting then.
      */
@@ -565,13 +613,40 @@ class CommerceService extends Component
     public static function orderAmounts(Order $order): array
     {
         $total = (float) $order->getTotalPrice();
+        // Tax included in the shipping price is in both the included tax and the shipping cost: taken off once
         $net = $total - (float) $order->getTotalTax() - (float) $order->getTotalTaxIncluded()
-            - (float) $order->getTotalShippingCost();
+            - (float) $order->getTotalShippingCost() + self::shippingTaxIncluded($order);
 
         return [
             'net' => round(max(0.0, $net), 4),
             'total' => round(max(0.0, $total), 4),
         ];
+    }
+
+    /**
+     * The part of an order's included tax that's on its shipping, from tax rates that are included in the
+     * price and apply to shipping: all of a rate on shipping only, and the shipping's share of a rate on a
+     * line item's price and shipping.
+     */
+    private static function shippingTaxIncluded(Order $order): float
+    {
+        $amount = 0.0;
+        foreach ($order->getAdjustments() as $adjustment) {
+            if ($adjustment->type !== 'tax' || !$adjustment->included) {
+                continue;
+            }
+            $taxable = is_array($adjustment->sourceSnapshot) ? ($adjustment->sourceSnapshot['taxable'] ?? null) : null;
+            if ($taxable === 'shipping' || $taxable === 'order_total_shipping') {
+                $amount += (float) $adjustment->amount;
+            } elseif ($taxable === 'price_shipping' && ($item = $adjustment->getLineItem()) !== null) {
+                $base = (float) $item->getTaxableSubtotal('price_shipping');
+                if ($base > 0) {
+                    $amount += (float) $adjustment->amount * (float) $item->getShippingCost() / $base;
+                }
+            }
+        }
+
+        return $amount;
     }
 
     /**
@@ -661,6 +736,7 @@ class CommerceService extends Component
             $orders = 0;
             foreach ($query->each(1000) as $row) {
                 $total = (float) $row['totalPrice'];
+                // For an estimate: tax included in shipping prices is taken off twice here (see orderAmounts())
                 $amount = $countsTotal ? $total : $total - (float) $row['totalTax']
                     - (float) $row['totalTaxIncluded'] - (float) $row['totalShippingCost'];
                 // Orders without a customer count as a buyer each
@@ -906,6 +982,23 @@ class CommerceService extends Component
         }
 
         return $test;
+    }
+
+    /**
+     * The test an order it already counted can still change in (a refund, a
+     * cancellation, an edit): running, or paused, which hasn't ended it. Its
+     * results are final once it ends.
+     */
+    private function getAdjustableTest(int $testId, string $variant): ?Test
+    {
+        $test = ABTestCraft::getInstance()->tests->getTestById($testId);
+        $live = [Test::STATUS_RUNNING, Test::STATUS_PAUSED];
+        if ($test === null || $test->isTrashed() || !in_array($test->status, $live, true)) {
+            return null;
+        }
+
+        // A variant the guardrail switched off keeps its numbers as they were
+        return $test->isVersionActive($variant) ? $test : null;
     }
 
     /**

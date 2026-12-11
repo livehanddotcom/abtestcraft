@@ -26,6 +26,7 @@ use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsCont
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Settings;
 use craft\elements\Entry;
+use craft\elements\User;
 use craft\web\twig\variables\CraftVariable;
 use livehand\abtestcraft\services\ActivityService;
 use livehand\abtestcraft\services\AssignmentService;
@@ -538,6 +539,19 @@ class ABTestCraft extends BasePlugin
             }
         );
 
+        // A page saved for the first time: a child page created in the
+        // control panel was in the structure only as an unpublished draft
+        Event::on(
+            Elements::class,
+            Elements::EVENT_AFTER_SAVE_ELEMENT,
+            function (ElementEvent $event) {
+                $entry = $event->element;
+                if ($entry instanceof Entry && $entry->firstSave && !$entry->propagating && $entry->structureId) {
+                    FailOpen::run('Updating a test\'s pages below', fn() => $this->cascade->handleEntryMoved($entry));
+                }
+            }
+        );
+
         // Handle entry deletions
         Event::on(
             Elements::class,
@@ -579,6 +593,13 @@ class ABTestCraft extends BasePlugin
         $pos = strrpos($event->output, '</body>');
         if ($pos !== false) {
             $event->output = substr_replace($event->output, $script . '</body>', $pos, 7);
+        }
+
+        // The trackConversion() queue first thing in <head>, so the page's own
+        // scripts can call it before the beacon (above) has run
+        if (preg_match('/<head(?:\s[^>]*)?>/i', $event->output, $m, PREG_OFFSET_CAPTURE)) {
+            $at = $m[0][1] + strlen($m[0][0]);
+            $event->output = substr_replace($event->output, $this->pageVisits->getQueueScript(), $at, 0);
         }
     }
 
@@ -743,37 +764,119 @@ class ABTestCraft extends BasePlugin
             return;
         }
         $this->registerDeliveryAlert($event);
+        $alert = $this->noRecipientsAlert();
+        if ($alert !== null) {
+            $event->alerts[] = $alert;
+        }
+    }
+
+    /**
+     * The alert for emails that go to no one, or null
+     */
+    private function noRecipientsAlert(): ?string
+    {
         if ($this->notifications->hasRecipients()) {
-            return;
+            return null;
         }
 
+        // With both optional emails off, still when a test's guardrail or schedule would email no one
         $settings = $this->getSettings();
-        if (!$settings->sendSignificanceEmail && !$this->recipients->weeklySummaryOn()) {
-            return;
+        $optionalOn = $settings->sendSignificanceEmail || $this->recipients->weeklySummaryOn();
+        if (!$optionalOn && !$this->hasTestThatEmails()) {
+            return null;
         }
 
         $user = Craft::$app->getUser()->getIdentity();
         $listHere = $this->recipients->usesListHere()
             || array_filter($this->recipients->getListEntries(), fn(array $entry) => $entry['sends']) === [];
-        $alert = $listHere
-            ? Craft::t(
+        $alert = match (true) {
+            $listHere && $optionalOn => Craft::t(
                 'abtestcraft',
                 'ABTestCraft emails are switched on, but no one gets them yet, so none are being sent '
                 . '(including safety guardrail and schedule emails).'
-            )
+            ),
+            $listHere => Craft::t(
+                'abtestcraft',
+                'A test has a safety guardrail or a schedule, but no one gets ABTestCraft emails yet, '
+                . 'so their emails aren’t being sent.'
+            ),
             // A copy of the live database: the list is there, but not emailed from here
-            : Craft::t(
+            default => Craft::t(
                 'abtestcraft',
                 'No one gets ABTestCraft emails from this site: it counts as a development or staging site, '
                 . 'so the email list isn’t emailed from here.'
-            );
+            ),
+        };
         if (self::canManageEmails($user)) {
             $alert .= ' <a class="go" href="' . UrlHelper::cpUrl('abtestcraft/emails') . '">'
                 . Craft::t('abtestcraft', 'Choose who gets them') . '</a>';
         } elseif (self::canViewResults($user)) {
             $alert .= ' ' . Craft::t('abtestcraft', 'Use “Email me” on the Tests page to get them yourself.');
         }
-        $event->alerts[] = $alert;
+
+        return $alert;
+    }
+
+    /**
+     * What stops a user testing this page, keyed by the form field
+     * it's shown under: the plugin's permission covers every test, so Craft's
+     * own entry permissions decide which pages. The original page needs
+     * editing rights (drafts, or saving) on the test's site; an entry used as
+     * a variant needs viewing rights. Admins can do anything.
+     *
+     * @return array<string, string>
+     */
+    public static function pageAccessProblems(Test $test, ?User $user): array
+    {
+        if (!$user || $user->admin) {
+            return [];
+        }
+
+        $elements = Craft::$app->getElements();
+        $problems = [];
+        $page = $test->controlEntryId
+            ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()
+            : null;
+        if ($page) {
+            $canEdit = method_exists($elements, 'canCreateDrafts')
+                ? $elements->canCreateDrafts($page, $user)
+                : $elements->canSave($page, $user);
+            if (!$elements->canView($page, $user) || !$canEdit) {
+                $problems['controlEntryId'] = 'You can’t edit this page (on this site), so you can’t test it.';
+            }
+        }
+
+        if (!$test->isDraftVariant()) {
+            foreach ($test->getVariants() as $variant) {
+                $entry = $variant->entryId
+                    ? Entry::find()->id($variant->entryId)->siteId($test->siteId)->status(null)->one()
+                    : null;
+                if ($entry && !$elements->canView($entry, $user)) {
+                    $problems['variantEntries_' . $variant->key] = $test->getVersionLabel($variant->key)
+                        . ' is an entry you can’t view, so it can’t be used as a variant.';
+                }
+            }
+        }
+
+        return $problems;
+    }
+
+    /**
+     * Whether a test that hasn't ended has a safety guardrail on or a schedule (their emails are always sent)
+     */
+    private function hasTestThatEmails(): bool
+    {
+        foreach ($this->tests->getAllTests() as $test) {
+            if ($test->isCompleted()) {
+                continue;
+            }
+            $scheduled = $test->scheduledStartAt !== null || $test->scheduledEndAt !== null;
+            if ($test->getGuardrail()['enabled'] || $scheduled) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

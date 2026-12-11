@@ -272,6 +272,51 @@ class EmailDeliveryIntegrationTest extends Unit
     }
 
     /**
+     * Safety guardrail and schedule emails are always sent, so with both optional emails off the "no one gets
+     * them" alert still shows while a test that hasn't ended has a guardrail or a schedule
+     */
+    public function testTheNoRecipientsAlertShowsForAGuardrailWithOptionalEmailsOff(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $notificationsBefore = $plugin->notifications;
+        $significanceBefore = $plugin->getSettings()->sendSignificanceEmail;
+        $plugin->set('notifications', new class extends NotificationService {
+            public function hasRecipients(): bool
+            {
+                return false;
+            }
+        });
+        $plugin->getSettings()->sendSignificanceEmail = false;
+        $plugin->state->set('emailWeeklySummary', '0');
+        $plugin->getSettings()->productionSite = true;
+        $alert = new \ReflectionMethod(ABTestCraft::class, 'noRecipientsAlert');
+        $record = null;
+        try {
+            $hasOne = (new \ReflectionMethod(ABTestCraft::class, 'hasTestThatEmails'))->invoke($plugin);
+            if (!$hasOne) {
+                $this->assertNull($alert->invoke($plugin));
+            }
+
+            $entry = \craft\elements\Entry::find()->status(null)->one();
+            $record = new \livehand\abtestcraft\records\TestRecord();
+            $record->siteId = (int) $entry->siteId;
+            $record->name = 'Guardrail alert test';
+            $record->handle = 'guardrailAlert' . StringHelper::randomString(8);
+            $record->status = \livehand\abtestcraft\models\Test::STATUS_DRAFT;
+            $record->controlEntryId = (int) $entry->id;
+            $record->goalType = 'phone';
+            $record->guardrail = ['enabled' => true];
+            $record->save(false);
+
+            $this->assertStringContainsString('safety guardrail or a schedule', (string) $alert->invoke($plugin));
+        } finally {
+            $record?->delete();
+            $plugin->set('notifications', $notificationsBefore);
+            $plugin->getSettings()->sendSignificanceEmail = $significanceBefore;
+        }
+    }
+
+    /**
      * An email decided during a web request is queued, so the visitor whose
      * request ran the check doesn't wait for the mail server (a minute per
      * address when it doesn't answer). The job has time for every address, so

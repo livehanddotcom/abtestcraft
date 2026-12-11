@@ -154,15 +154,17 @@ class TrackingService extends Component
             if ($anyColumns !== []) {
                 $this->incrementDailyStat($testId, $variant, null, $anyColumns, $date);
             }
+            $anyCounted = true;
             if ($typeColumns !== []) {
                 $this->incrementDailyStat($testId, $variant, $conversionType, $typeColumns, $date);
             }
         } catch (\Throwable $e) {
-            // Not counted, so free the claims and let a later attempt count it
+            // Not counted, so free the claims and let a later attempt count it: only the ones not counted (the
+            // whole test's row counted and the goal type's failed: a later attempt counts the goal type only)
             if ($firstOfType) {
                 $this->releaseConversionSlot($testId, $visitorId, $conversionType);
             }
-            if ($firstOfAny) {
+            if ($firstOfAny && !($anyCounted ?? false)) {
                 $this->releaseConversionSlot($testId, $visitorId, self::ANY_GOAL);
             }
             Craft::error(

@@ -253,7 +253,7 @@
         <div class="abtc-extra-variant field" data-variant-number="{{ n }}" {{ n > variantCount ? 'hidden' }}>
             <div class="heading"><label>{{ ('Variant ' ~ letter)|t('abtestcraft') }}</label></div>
             <div class="abtc-extra-draft" {{ not isDraftTest ? 'hidden' }}>
-                {% set extraDraft = extra and extra.draftId ? test.getVariantEntry(key) : null %}
+                {% set extraDraft = extra and extra.draftId ? (versionEntries[key] ?? null) : null %}
                 {% if extraDraft %}
                     <p class="abtc-draft-current">
                         <span class="status orange" aria-hidden="true"></span>
@@ -267,7 +267,7 @@
                 {% endif %}
             </div>
             <div class="abtc-extra-entry" {{ isDraftTest ? 'hidden' }}>
-                {% set extraEntry = extra and extra.entryId and not isDraftTest ? test.getVariantEntry(key) : null %}
+                {% set extraEntry = extra and extra.entryId and not isDraftTest ? (versionEntries[key] ?? null) : null %}
                 {{ forms.elementSelect({
                     id: 'variantEntries-' ~ key,
                     name: 'variantEntries[' ~ key ~ ']',
@@ -1385,6 +1385,9 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
             {% if test.isRunning %}
                 <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}" class="btn">View results</a>
+            {% elseif test.status == 'draft' and currentUser.can('abtestcraft:shareTests') %}
+                {# A client can approve the variant before the test starts: the share panel is on the results page #}
+                <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}#abtc-share-title" class="btn">Share a preview</a>
             {% endif %}
         </div>
 

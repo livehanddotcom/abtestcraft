@@ -135,6 +135,32 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertDoesNotMatchRegularExpression('#fetch\("https?:#', $script, 'Endpoint is root-relative');
     }
 
+    /**
+     * A template calling ABTestCraft.trackConversion() in its body (a {% js %}
+     * block, which Craft writes before </body> ahead of the beacon, or an
+     * inline script) finds it defined: the queue is set up in <head> (R11-T2)
+     */
+    public function testTrackConversionIsDefinedBeforeThePagesOwnScripts(): void
+    {
+        $page = '<!DOCTYPE html><html><head lang="en"><title>x</title></head><body><p>Hi</p>'
+            . "<script>window.ABTestCraft.trackConversion('signup');</script></body></html>";
+        $event = new \craft\events\TemplateEvent(['template' => 'pages/_entry', 'output' => $page]);
+        ABTestCraft::getInstance()->afterRenderPage($event);
+
+        $out = $event->output;
+        $queue = strpos($out, 'A.trackConversion=A.trackConversion||');
+        $this->assertNotFalse($queue, 'The queue is on the page');
+        $this->assertLessThan(strpos($out, '</head>'), $queue, 'It\'s set up in <head>');
+        $this->assertGreaterThan(strpos($out, '<head lang="en">'), $queue, 'After the opening tag');
+        $this->assertLessThan(strpos($out, "trackConversion('signup')"), $queue, 'Before the page\'s own call');
+        $this->assertStringEndsWith('</body></html>', $out);
+
+        // A page with no <head> still gets it with the beacon
+        $event = new \craft\events\TemplateEvent(['template' => 'x', 'output' => '<body><p>Hi</p></body>']);
+        ABTestCraft::getInstance()->afterRenderPage($event);
+        $this->assertStringContainsString('A.trackConversion=A.trackConversion||', $event->output);
+    }
+
     public function testThePageIsntReportedWhileTheBrowserPrerendersIt(): void
     {
         // A page prerendered ahead of a possible visit (speculation rules, the address bar) runs its scripts at

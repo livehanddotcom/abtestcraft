@@ -367,7 +367,14 @@ class RoutingService extends Component
     private function showServedWinner(TemplateEvent $event, Entry $element): void
     {
         $filter = ABTestCraft::getInstance()->visitorFilter;
-        if ($filter->isPreviewRequest() || $filter->getEditorPreviewVariant() === Test::VARIANT_CONTROL) {
+        if ($filter->isPreviewRequest()) {
+            return;
+        }
+        if ($filter->getEditorPreviewVariant() === Test::VARIANT_CONTROL) {
+            // The original, for an editor only: `{% cache %}` blocks (stored by
+            // URL, without the query string) and page caches mustn't keep it
+            // for everyone else
+            ABTestCraft::getInstance()->pageCache->excludeCurrentRequest();
             return;
         }
 
@@ -452,7 +459,22 @@ class RoutingService extends Component
                 return;
             }
         }
+        $original = $childOfTestedPage->getParent();
+        if ($original instanceof Entry) {
+            $this->keepOriginalAddress($variantEntry, $original);
+        }
         $this->overrideEntryParent($childOfTestedPage, $variantEntry);
+    }
+
+    /**
+     * A variant entry shown in the original's place gets the original's URI
+     * for this request (a variant draft already has it)
+     */
+    private function keepOriginalAddress(Entry $variantEntry, Entry $original): void
+    {
+        if (!$variantEntry->getIsDraft() && $variantEntry->id !== $original->id && $original->uri !== null) {
+            $variantEntry->uri = $original->uri;
+        }
     }
 
     /**
@@ -573,6 +595,12 @@ class RoutingService extends Component
             $variantEntry->lft = $controlEntry->lft;
             $variantEntry->rgt = $controlEntry->rgt;
             $variantEntry->level = $controlEntry->level;
+        }
+
+        // A variant entry (usually a disabled copy) has its own address: links built from it (entry.url,
+        // child pages' entry.parent.url) keep visitors on the original's
+        if ($controlEntry) {
+            $this->keepOriginalAddress($variantEntry, $controlEntry);
         }
 
         // Swap the entry variable

@@ -548,7 +548,8 @@ class NotificationService extends Component
         $body .= "Primary goal: {$stats['primaryGoalLabel']}"
             . ($byRevenue ? ', judged on revenue per visitor' : '') . "\n\n";
 
-        $against = count($stats['versions'] ?? []) > 2
+        // Named with several variants, and when the original won (the lift is then the variant's, below zero)
+        $against = count($stats['versions'] ?? []) > 2 || !Variant::isVariantKey($stats['winner'] ?? null)
             ? ' (' . self::label($stats, $compared) . ' against the original)'
             : '';
         $body .= 'PERFORMANCE' . $against . "\n";

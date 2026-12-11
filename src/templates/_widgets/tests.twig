@@ -73,7 +73,7 @@
                 {% endif %}
 
                 <div class="abtc-w-meta">
-                    {%- if test.startedAt %}Day {{ (stats.daysRunning ?? 0)|number_format }}{% endif %}
+                    {%- if test.startedAt %}{{ (stats.daysRunning ?? 0) ? 'Day ' ~ stats.daysRunning|number_format : 'Started today' }}{% endif %}
                     {%- if metricName %}, judged on revenue per visitor{% endif %}
                     {%- if visitors %}, {{ visitors|number_format }} visitor{{ visitors != 1 ? 's' }}
                         {{- ready ? ', planned sample reached' : ', ' ~ progress ~ '% of planned sample' }}
@@ -86,7 +86,7 @@
                     <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}">Results</a>
                     {% if canManage %}
                         <a href="{{ url('abtestcraft/tests/' ~ test.id) }}">Settings</a>
-                        {% if test.isRunning or tone == 'paused' %}
+                        {% if test.isRunning or (tone == 'paused' and test.id in resumable) %}
                             <form method="post">
                                 {{ csrfInput() }}
                                 {{ actionInput(test.isRunning ? 'abtestcraft/tests/pause' : 'abtestcraft/tests/start') }}

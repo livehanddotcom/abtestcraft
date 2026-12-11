@@ -41,7 +41,11 @@ class AssignmentService extends Component
      */
     public function getOrAssignVariant(Test $test): ?string
     {
-        $variant = $this->getVisitorVariant($test) ?? $this->getStoredVariant($test);
+        $variant = $this->getVisitorVariant($test);
+        if ($variant !== null) {
+            $variant = $this->checkCookieHasVisitor($test, $variant);
+        }
+        $variant ??= $this->getStoredVariant($test);
 
         if ($variant === null) {
             if (!VisitorGroups::matches($test->targeting, ABTestCraft::getInstance()->segments->getCurrentGroups())) {
@@ -54,6 +58,45 @@ class AssignmentService extends Component
         $this->ensureMarkerCookie();
 
         return $variant;
+    }
+
+    /**
+     * A test's cookie is only half of a visitor: their conversions are
+     * recorded against the visitor ID and its row in the test. Without them a
+     * visitor kept their version but nothing they did counted.
+     * - No visitor ID any more (it was set by an earlier test and expired
+     *   first): a new ID, linked to the version they already see, without
+     *   counting them again
+     * - A visitor ID but no row (a deleted test's handle reused on the same
+     *   site, or their row couldn't be saved): they're new to this test
+     *
+     * @return string|null Their version, or null to assign one
+     */
+    private function checkCookieHasVisitor(Test $test, string $variant): ?string
+    {
+        $visitorId = $this->getVisitorId();
+        if ($visitorId === null) {
+            $visitorId = StringHelper::UUID();
+            $this->setVisitorIdCookie($visitorId);
+            $record = new VisitorRecord();
+            $record->testId = $test->id;
+            $record->visitorId = $visitorId;
+            $record->variant = $variant;
+            $record->converted = false;
+            $segments = ABTestCraft::getInstance()->segments;
+            $segments->applyToRecord($record, $segments->getCurrentGroups());
+            if (!$record->save()) {
+                Craft::warning(
+                    "Couldn't link a new visitor ID for test {$test->id}: " . json_encode($record->getErrors()),
+                    __METHOD__
+                );
+            }
+            return $variant;
+        }
+
+        $exists = VisitorRecord::find()->where(['testId' => $test->id, 'visitorId' => $visitorId])->exists();
+
+        return $exists ? $variant : null;
     }
 
     /**
@@ -98,6 +141,8 @@ class AssignmentService extends Component
     public function assignVariant(Test $test): string
     {
         $visitorId = $this->getOrCreateVisitorId();
+        // Renewed with each test, so it lasts as long as the newest test's cookie
+        $this->setVisitorIdCookie($visitorId);
 
         // Check database for existing assignment
         $existingRecord = VisitorRecord::findOne([
@@ -139,7 +184,8 @@ class AssignmentService extends Component
                 json_encode($record->getErrors());
             Craft::error($errorMsg, __METHOD__);
             // Still set cookie and return variant - the user should see the test
-            // even if we couldn't persist their assignment (they'll get re-assigned next visit)
+            // even if we couldn't persist their assignment (they're assigned again
+            // on their next visit: checkCookieHasVisitor())
             Craft::warning("Visitor assignment not persisted - will be reassigned on next visit", __METHOD__);
         }
 

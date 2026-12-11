@@ -66,7 +66,8 @@ cat > templates/_page.twig <<'TWIG'
 <body>
     {{ beginBody() }}
     <h1 id="page-title">{{ entry.title }}</h1>
-    {% if entry.parent %}<p id="page-parent">{{ entry.parent.title }}</p>{% endif %}
+    {% if entry.parent %}<p id="page-parent">{{ entry.parent.title }}</p><a id="page-parent-url" href="{{ entry.parent.url }}">Up</a>{% endif %}
+    <a id="page-url" href="{{ entry.url }}">This page</a>
     {% if entry.parent and entry.parent.parent %}<p id="page-grandparent">{{ entry.parent.parent.title }}</p>{% endif %}
     {% cache %}<p id="page-cached">{{ entry.title }}</p>{% endcache %}
     <p><a href="tel:+15555550100">Call us</a></p>

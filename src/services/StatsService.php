@@ -464,6 +464,12 @@ class StatsService extends Component
             'chiSquared' => $headlineComparison['chiSquared'] ?? 0.0,
             'isSignificant' => $winner !== null,
             'improvement' => $headlineComparison['improvement'] ?? null,
+            // An ended test's recorded winning variant's change, as its results page shows it (the person ending
+            // it can pick another variant than the best); otherwise the headline's
+            'reportedImprovement' => $test->isCompleted() && Variant::isVariantKey($test->winnerVariant)
+                && isset($comparisons[$test->winnerVariant])
+                ? $comparisons[$test->winnerVariant]['improvement']
+                : ($headlineComparison['improvement'] ?? null),
             'winner' => $winner,
             'runnerUp' => $runnerUp,
             'verdictReady' => $verdictReady,
@@ -476,8 +482,9 @@ class StatsService extends Component
             'visitorsReached' => $visitorsReached,
             'daysRunning' => $daysRunning,
             'minimumDays' => $minimumDays,
+            // Rounded down: 100% only once the planned sample is reached (99.65% isn't)
             'progressPercent' => $sampleSizeNeeded > 0
-                ? (int) min(100, round(min($activeVisitors) / $sampleSizeNeeded * 100))
+                ? (int) min(100, floor(min($activeVisitors) / $sampleSizeNeeded * 100))
                 : 0,
             'srm' => $this->checkSampleRatio($test, $activeVisitors),
             // 'rate' or 'revenue': what the verdict is about
@@ -589,11 +596,14 @@ class StatsService extends Component
             $aovA = Statistics::ratioOfMeans($buyerSums[$control]);
             $aovB = Statistics::ratioOfMeans($buyerSums[$key]);
 
+            // As for rates: no confidence (or range) below MIN_VISITORS in either version
+            $tooFew = min($groups[$control]['n'], $groups[$key]['n']) < self::MIN_VISITORS;
+
             $comparisons[$key] = [
-                'pValue' => $welch['pValue'] ?? 1.0,
+                'pValue' => $tooFew ? 1.0 : ($welch['pValue'] ?? 1.0),
                 // Percent, like the rate comparison's improvement
                 'lift' => $lift !== null ? round($lift['lift'] * 100, 2) : null,
-                'liftRange' => $lift !== null
+                'liftRange' => $lift !== null && !$tooFew
                     ? ['lower' => round($lift['lower'] * 100, 2), 'upper' => round($lift['upper'] * 100, 2)]
                     : null,
                 'revenuePerVisitor' => $welch !== null

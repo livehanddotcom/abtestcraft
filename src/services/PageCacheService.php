@@ -322,7 +322,10 @@ class PageCacheService extends Component
     public function clearAllIfPageScriptChanged(bool $force = false): bool
     {
         $plugin = ABTestCraft::getInstance();
-        $beacon = $plugin->pageVisits->getBeaconScript();
+        // With a fixed endpoint: the real one depends on the request (Craft
+        // adds the CP trigger to action URLs in control panel requests, and a
+        // preview token in previews), and the check runs in all of them
+        $beacon = $plugin->pageVisits->getBeaconScript('/abtestcraft/track/page');
         $fingerprint = md5($plugin->consent->getConsentScript() . $beacon);
         // Not recorded yet: before 1.3.0 pages had no consent script
         $previous = $plugin->state->get('pageScriptFingerprint') ?? md5($beacon);

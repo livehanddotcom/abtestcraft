@@ -204,7 +204,7 @@ class TrackController extends Controller
         }
 
         // Tests whose goals count on any page: their tracking, for this page
-        $tests = ABTestCraft::getInstance()->pageVisits->getAnyPageTrackingConfigs();
+        $tests = ABTestCraft::getInstance()->pageVisits->getAnyPageTrackingConfigs($url);
 
         $response = ['success' => true, 'events' => $events];
         if ($tests) {

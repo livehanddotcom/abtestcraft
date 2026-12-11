@@ -26,7 +26,7 @@
                 No visitors see it yet: visitors who get {{ test.isMultiVariant() ? which : 'the variant' }} see it once the test starts.
             {% endif %}
         </p>
-        <p style="margin: 0;">Don't apply or delete this draft. To publish it, end the test and {{ test.isMultiVariant() ? 'choose it as the winner, then “Publish it”' : 'choose “Variant wins, publish it”' }}.</p>
+        <p style="margin: 0;">Don't apply or delete this draft. {{ test.getDraftReleaseAdvice() }}</p>
     {% elseif kind == 'variantEntry' %}
         {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
         <p style="margin: 0 0 6px;"><strong>This entry is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>

@@ -438,6 +438,32 @@ class FrontEndIntegrationTest extends Unit
         }
     }
 
+    /**
+     * R11-R6: an editor's look at the original (?abtestcraft=control) on a
+     * page showing the winner stays out of `{% cache %}` blocks (stored by URL
+     * without the query string) and page caches, which would otherwise show
+     * it to everyone
+     */
+    public function testAnEditorsLookAtTheOriginalIsntCached(): void
+    {
+        $this->createTest([
+            'status' => Test::STATUS_COMPLETED,
+            'winnerVariant' => Test::VARIANT_VARIANT,
+            'serveWinner' => true,
+            'endedAt' => '-1 day',
+        ]);
+        [$cookies, $user] = $this->editorSession();
+        try {
+            $original = $this->get('/pages/original-page?abtestcraft=control', $cookies);
+            $this->assertSame('Original page', $this->title($original), 'The editor sees the original');
+            $this->assertPrivate($original);
+        } finally {
+            Craft::$app->getElements()->deleteElement($user, true);
+        }
+
+        $this->assertSame('Variant page', $this->title($this->get('/pages/original-page')), 'Everyone else the winner');
+    }
+
     // ========================================
     // Who's in the test, and results by group (1.7.0)
     // ========================================
@@ -687,6 +713,13 @@ class FrontEndIntegrationTest extends Unit
         $childResponse = $this->get('/guides/' . $child->slug, $response['cookies']);
         $this->assertSame('Guide child', $this->title($childResponse));
         $this->assertStringContainsString('<p id="page-parent">Guide layout C</p>', $childResponse['body'], 'Its parent is Variant B');
+        // ...at the original's address: a variant entry is usually a disabled copy with its own (R11-R1)
+        $this->assertStringContainsString(
+            '<a id="page-parent-url" href="' . $this->baseUrl . '/' . $page->uri . '">',
+            $childResponse['body'],
+            'Its parent\'s link is the original page'
+        );
+        $this->assertStringContainsString('<a id="page-url" href="' . $this->baseUrl . '/' . $page->uri . '">', $response['body'], 'The variant keeps the original\'s address');
         $this->assertStringContainsString('"variant":"variant2"', $childResponse['body'], 'Counted as Variant B');
 
         // A grandchild keeps its own parent (the child page); Variant B takes the original's place above it.
@@ -1088,6 +1121,43 @@ class FrontEndIntegrationTest extends Unit
             'body' => $body,
             'json' => json_decode($body, true),
         ];
+    }
+
+    /**
+     * A logged-in admin's session cookies (a temporary user: delete it after)
+     *
+     * @return array{0: array<string, string>, 1: \craft\elements\User}
+     */
+    private function editorSession(): array
+    {
+        $password = bin2hex(random_bytes(12));
+        $user = new \craft\elements\User();
+        $user->username = 'r11editor' . strtolower(\craft\helpers\StringHelper::randomString(6));
+        $user->email = $user->username . '@example.com';
+        $user->admin = true;
+        $user->active = true;
+        $user->pending = false;
+        $user->newPassword = $password;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($user, false), 'Temporary editor');
+
+        try {
+            $info = $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['Accept: application/json']);
+            $login = $this->post('/actions/users/login', [
+                'loginName' => $user->username,
+                'password' => $password,
+                'CRAFT_CSRF_TOKEN' => $info['json']['csrfTokenValue'] ?? '',
+            ], $info['cookies'], ['Accept: application/json']);
+            $this->assertTrue(
+                (bool) ($login['json']['success'] ?? isset($login['json']['returnUrl'])),
+                'Logged in: ' . substr($login['body'], 0, 200)
+            );
+        } catch (\Throwable $e) {
+            // A failed login mustn't leave the temporary admin behind
+            Craft::$app->getElements()->deleteElement($user, true);
+            throw $e;
+        }
+
+        return [$login['cookies'], $user];
     }
 
     /**

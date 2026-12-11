@@ -159,6 +159,11 @@ class FormSubmissionService extends Component
             if ($onlyTestedPage && !$this->isAnyTestedPage($test, $pageUrls)) {
                 continue;
             }
+            // "Any page of the site": not a form on another site of the install
+            $pageVisits = ABTestCraft::getInstance()->pageVisits;
+            if (!$onlyTestedPage && !$pageVisits->isOnTestsSite((int) $test->siteId, $pageUrls[0] ?? null)) {
+                continue;
+            }
 
             if (ABTestCraft::getInstance()->tracking->recordConversion($test, Goal::TYPE_FORM, $goal->id)) {
                 $counted++;
@@ -251,6 +256,9 @@ class FormSubmissionService extends Component
         if (!is_string($path)) {
             return null;
         }
+        // Browsers send addresses percent-encoded (/%C3%BCber-uns); Craft
+        // stores URIs decoded (über-uns), as it decodes requests
+        $path = rawurldecode($path);
 
         if (preg_match('#(^|/)index\.php(/.*)?$#', $path, $matches)) {
             if (!empty($matches[2])) {

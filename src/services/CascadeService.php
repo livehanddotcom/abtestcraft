@@ -238,46 +238,47 @@ class CascadeService extends Component
     }
 
     /**
-     * Handle entry structure changes - update affected tests
+     * A page moved, or put in the structure, or published (a child page
+     * created in the control panel goes in the structure as an unpublished
+     * draft, and publishing it moves nothing): remap the tests it's below now
+     * or was below. Running tests and those showing their winner, on every
+     * site: a structure is shared by all of its sites, whichever site the
+     * control panel had selected.
      */
     public function handleEntryMoved(Entry $entry): void
     {
-        $siteId = $entry->siteId;
+        if (!$entry->id || !$entry->getIsCanonical()) {
+            return;
+        }
 
-        // Find tests where this entry is a descendant
-        $affectedTestIds = (new Query())
+        $plugin = ABTestCraft::getInstance();
+        $tests = array_merge($plugin->tests->getActiveTests(), $plugin->tests->getServingTests());
+
+        // Tests it was mapped under (its depth may have changed too)
+        $affected = array_map('intval', (new Query())
             ->select(['testId'])
             ->distinct()
             ->from('{{%abtestcraft_test_descendants}}')
-            ->where(['descendantEntryId' => $entry->id, 'siteId' => $siteId])
-            ->column();
+            ->where(['descendantEntryId' => $entry->id])
+            ->column());
 
-        // Also check if entry became a descendant of any test's control entry
-        $runningTests = ABTestCraft::getInstance()->tests->getActiveTests($siteId);
-
-        foreach ($runningTests as $test) {
-            if (!$test->controlEntryId) {
+        foreach ($tests as $test) {
+            if (!$test->controlEntryId || in_array((int) $test->id, $affected, true)) {
                 continue;
             }
-
-            $isNowDescendant = Entry::find()
+            $isDescendant = Entry::find()
                 ->descendantOf($test->controlEntryId)
                 ->id($entry->id)
-                ->siteId($siteId)
+                ->siteId($test->siteId)
+                ->status(null)
                 ->exists();
-
-            $wasDescendant = in_array($test->id, $affectedTestIds);
-
-            // If status changed, rebuild this test's mappings
-            if ($isNowDescendant !== $wasDescendant) {
-                $affectedTestIds[] = $test->id;
+            if ($isDescendant) {
+                $affected[] = (int) $test->id;
             }
         }
 
-        // Rebuild affected tests
-        $affectedTestIds = array_unique($affectedTestIds);
-        foreach ($affectedTestIds as $testId) {
-            $test = ABTestCraft::getInstance()->tests->getTestById($testId);
+        foreach (array_unique($affected) as $testId) {
+            $test = $plugin->tests->getTestById($testId);
             if ($test) {
                 $this->rebuildDescendants($test);
             }

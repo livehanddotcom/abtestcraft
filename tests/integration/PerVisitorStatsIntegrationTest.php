@@ -155,6 +155,7 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->assertStringContainsString('Original: 10% (300/3,000)', $body);
         $this->assertStringContainsString('Variant: 13% (390/3,000)', $body);
         $this->assertStringContainsString('Relative lift: +30%', $body);
+        $this->assertStringContainsString("PERFORMANCE\n", $body, 'One variant, and it won: nothing to name');
         $this->assertStringContainsString('Confidence: 99.9%', $body);
         $this->assertStringContainsString('has run for 10 days', $body);
         $this->assertStringContainsString("abtestcraft/tests/{$test->id}/results", $body);
@@ -260,6 +261,66 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->assertFalse($stats['isSignificant']);
         $this->assertLessThan(100, $stats['progressPercent']);
         $this->assertGreaterThan(0, $stats['timeEstimate']['daysRemaining']);
+    }
+
+    /**
+     * Progress shows 100% only once the planned sample is reached: 997 of 1,000 is 99%, not a rounded 100%
+     * next to "Too early to call"
+     */
+    /**
+     * When the original wins, the lift shown is the variant's (below zero), and the email says whose it is
+     */
+    public function testTheWinnerEmailNamesTheLiftWhenTheOriginalWins(): void
+    {
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 3000, converted: 390);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 3000, converted: 300);
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $this->assertSame(Test::VARIANT_CONTROL, $stats['winner']);
+
+        $body = (new \ReflectionMethod(ABTestCraft::getInstance()->notifications, 'buildSignificanceEmailBody'))
+            ->invoke(ABTestCraft::getInstance()->notifications, $test, $stats, 'Original');
+
+        $this->assertStringContainsString("PERFORMANCE (Variant against the original)\nRelative lift: -23.08%", $body);
+    }
+
+    /**
+     * An ended A/B/n test reports the change of the winner recorded when it ended (the person ending it can
+     * pick another variant than the best), as its results page does: on the Tests list, in the CSV export and
+     * the console
+     */
+    public function testAnEndedTestReportsItsRecordedWinnersChange(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days']);
+        [, , $thirdId] = $this->entryIds();
+        TestVariants::add($test->id, $thirdId, null, 33, 'variant2');
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 3000, converted: 300);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 3000, converted: 390);
+        $this->addStats($test, 'variant2', visitors: 3000, converted: 360);
+        \craft\helpers\Db::update('{{%abtestcraft_tests}}', [
+            'status' => Test::STATUS_COMPLETED, 'winnerVariant' => 'variant2',
+            'endedAt' => \craft\helpers\Db::prepareDateForDb(new DateTime()),
+        ], ['id' => $test->id]);
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+        $this->assertEquals(30, $stats['improvement'], 'The best variant');
+        $this->assertEquals(20, $stats['reportedImprovement'], 'The recorded winner');
+    }
+
+    public function testProgressIsRoundedDown(): void
+    {
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        // No conversions in the original yet: the planned sample is StatsService::DEFAULT_SAMPLE_SIZE (1,000)
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 997, converted: 0);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 997, converted: 0);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+        $this->assertSame(1000, $stats['sampleSizeNeeded']);
+        $this->assertFalse($stats['sampleReached']);
+        $this->assertSame(99, $stats['progressPercent']);
     }
 
     public function testPrimaryGoalDecidesTheRate(): void

@@ -220,7 +220,14 @@
                         {% set hasData = test.status != 'draft' and stats.totalVisitors > 0 %}
                         <tr>
                             <td>
-                                <a class="abtc-name" href="{{ url('abtestcraft/tests/' ~ test.id ~ (test.status == 'draft' ? '' : '/results')) }}">{{ test.name }}</a>
+                                {# A draft has no results yet, and its settings are for people who manage tests #}
+                                {% if test.status != 'draft' %}
+                                    <a class="abtc-name" href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}">{{ test.name }}</a>
+                                {% elseif canManageTests %}
+                                    <a class="abtc-name" href="{{ url('abtestcraft/tests/' ~ test.id) }}">{{ test.name }}</a>
+                                {% else %}
+                                    <span class="abtc-name">{{ test.name }}</span>
+                                {% endif %}
                                 <div class="abtc-sub"><code>{{ test.handle }}</code>{% if test.targetingLabel %} <span class="abtc-target" title="{{ test.targetingDescription }}">{{ test.targetingLabel }}</span>{% endif %}</div>
                                 {% if item.commerceMissing %}
                                     {# Commerce removed (1.9.1): the results page and the test form say the same #}
@@ -273,15 +280,17 @@
                             {% endfor %}
                             <td>
                                 {% set decided = stats.isSignificant or (test.status == 'completed' and test.winnerVariant) %}
-                                {% if hasData and stats.improvement is not null %}
-                                    <span class="{{ decided ? (stats.improvement > 0 ? 'abtc-up' : (stats.improvement < 0 ? 'abtc-down')) : 'abtc-muted' }}">
-                                        {{ stats.improvement > 0 ? '+' }}{{ stats.improvement }}%
+                                {% set improvement = stats.reportedImprovement ?? stats.improvement %}
+                                {% if hasData and improvement is not null %}
+                                    <span class="{{ decided ? (improvement > 0 ? 'abtc-up' : (improvement < 0 ? 'abtc-down')) : 'abtc-muted' }}">
+                                        {{ improvement > 0 ? '+' }}{{ improvement }}%
                                     </span>
                                     <div class="abtc-sub">
                                         {%- if stats.isSignificant -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence
                                         {%- elseif stats.verdictReady -%}No significant difference
                                         {%- elseif test.status != 'completed' -%}Too early to call
-                                        {%- else -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence{%- endif -%}
+                                        {#- Ended before its sample and duration: as the results page says it -#}
+                                        {%- else -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence (provisional){%- endif -%}
                                     </div>
                                 {% else %}
                                     <span class="abtc-muted">&mdash;</span>

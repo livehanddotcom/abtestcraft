@@ -651,6 +651,26 @@ class Test extends Model
     }
 
     /**
+     * How to publish a draft this test holds, for what Craft and the entry editor say, by the test's state: one
+     * sentence, without "the draft" named (the caller does)
+     */
+    public function getDraftReleaseAdvice(): string
+    {
+        $pick = $this->isMultiVariant()
+            ? 'choose it as the winner, then “Publish it”'
+            : 'choose “Variant wins, publish it”';
+
+        return match (true) {
+            $this->isTrashed() => 'To publish it, restore the test from ABTestCraft’s trash and end it, '
+                . 'or delete the test there for good (its drafts are kept as regular drafts).',
+            $this->status === self::STATUS_COMPLETED => 'To publish it, use “Publish” on the test’s results page.',
+            $this->status === self::STATUS_DRAFT => 'The test hasn’t started: to use it as a regular draft, choose '
+                . 'another draft for the variant in the test’s settings, or delete the test.',
+            default => "To publish it, end the test and {$pick}.",
+        };
+    }
+
+    /**
      * Whether the test holds this draft (see getHeldDraftIds())
      */
     public function locksDraft(int $draftId): bool

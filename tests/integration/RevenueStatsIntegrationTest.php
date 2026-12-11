@@ -286,6 +286,24 @@ class RevenueStatsIntegrationTest extends Unit
     }
 
     /**
+     * As for rates, a revenue comparison shows no confidence until each version has 10 visitors
+     */
+    public function testNoRevenueConfidenceBelowTenVisitors(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 9, 'variant' => 9], ['control' => 1, 'variant' => 8]);
+        $this->buyers($test, 'control', [5.0]);
+        $this->buyers($test, 'variant', array_fill(0, 8, 500.0));
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $comparison = $stats['revenue']['comparisons']['variant'];
+
+        $this->assertSame(1.0, $comparison['pValue']);
+        $this->assertNull($comparison['liftRange']);
+        $this->assertEquals(0, $stats['confidence']);
+    }
+
+    /**
      * A variant with visitors but no buyers: its change is -100%, with no "between -100% and -100%"
      */
     public function testNoRangeInEmailsWhenItsEndsAreTheSame(): void

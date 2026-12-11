@@ -19,6 +19,7 @@ use craft\events\ModelEvent;
 use craft\events\RevisionEvent;
 use craft\db\Query;
 use craft\helpers\Db;
+use craft\helpers\ElementHelper;
 use craft\services\Drafts;
 use craft\services\Elements;
 use craft\services\Revisions;
@@ -352,6 +353,29 @@ class VariantDraftsService extends Component
                 $this->release($variant->draftId, $test->name, $test->id, $label);
             }
         }
+
+        $this->bringHeldDraftsUpToDate($test);
+    }
+
+    /**
+     * A draft the test holds that's behind its page (an existing draft chosen
+     * as the variant, or an ended test's draft shown to everyone, after page
+     * edits it wasn't held for) gets them now: Craft only merges a draft when
+     * someone opens it, and visitors would see the page as it was
+     */
+    private function bringHeldDraftsUpToDate(Test $test): void
+    {
+        if (!$test->isDraftVariant()) {
+            return;
+        }
+        foreach ($test->getHeldDraftIds() as $draftId) {
+            $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
+            if ($draft && ElementHelper::isOutdated($draft)) {
+                // See mergeIntoVariantDrafts()
+                Db::delete(Table::CHANGEDATTRIBUTES, ['elementId' => $draft->getCanonicalId(), 'attribute' => 'id']);
+                Craft::$app->getElements()->mergeCanonicalChanges($draft);
+            }
+        }
     }
 
     /**
@@ -655,8 +679,8 @@ class VariantDraftsService extends Component
 
     public function applyRefusedMessage(Test $test): string
     {
-        return "This draft is the variant in the A/B test \"{$test->name}\", so it can't be applied while the test "
-            . 'is on. To publish it, end the test and choose "Variant wins, publish it".';
+        return "This draft is the variant in the A/B test \"{$test->name}\", so it can't be applied here. "
+            . $test->getDraftReleaseAdvice();
     }
 
     /**

@@ -152,7 +152,7 @@ class PageVisitService extends Component
      *
      * @return array<int, array> One tracking configuration per test
      */
-    public function getAnyPageTrackingConfigs(): array
+    public function getAnyPageTrackingConfigs(?string $pageUrl = null): array
     {
         $visitorId = ABTestCraft::getInstance()->assignment->getVisitorId();
         if ($visitorId === null) {
@@ -169,7 +169,8 @@ class PageVisitService extends Component
         foreach ($rows as $row) {
             $test = ABTestCraft::getInstance()->tests->getTestById((int) $row['testId']);
             $usable = $test && $test->isRunning() && $test->countsGoalsAnywhere()
-                && $test->isVersionActive((string) $row['variant']);
+                && $test->isVersionActive((string) $row['variant'])
+                && $this->isOnTestsSite((int) $test->siteId, $pageUrl);
             if (!$usable) {
                 continue;
             }
@@ -194,6 +195,58 @@ class PageVisitService extends Component
     }
 
     /**
+     * Whether a page URL is on a test's site, for goals counted on "any page
+     * of the site": a visitor in a test on one site of a multi-site install
+     * also browses the others. The URL belongs to the site(s) whose base URL
+     * it starts with, the longest match winning (https://example.com/eu/
+     * over https://example.com/). Counts as on the site when that can't be
+     * told: no URL, or no site's base URL matches it (a proxy's host, say).
+     */
+    public function isOnTestsSite(int $siteId, ?string $pageUrl): bool
+    {
+        $siteIds = $pageUrl !== null ? $this->getSiteIdsForUrl($pageUrl) : [];
+
+        return $siteIds === [] || in_array($siteId, $siteIds, true);
+    }
+
+    /**
+     * @return int[] The sites a URL is on (several only when they share a base URL)
+     */
+    private function getSiteIdsForUrl(string $url): array
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts) || !isset($parts['host'])) {
+            return [];
+        }
+        $host = strtolower($parts['host']);
+        $path = '/' . ltrim(rawurldecode((string) ($parts['path'] ?? '')), '/');
+
+        $best = -1;
+        $siteIds = [];
+        foreach (Craft::$app->getSites()->getAllSites() as $site) {
+            $base = parse_url((string) $site->getBaseUrl());
+            if (!is_array($base) || !isset($base['host']) || strtolower($base['host']) !== $host) {
+                continue;
+            }
+            $basePath = '/' . trim(rawurldecode((string) ($base['path'] ?? '')), '/');
+            $basePath = $basePath === '/' ? '/' : $basePath . '/';
+            if ($basePath !== '/' && !str_starts_with(rtrim($path, '/') . '/', $basePath)) {
+                continue;
+            }
+            $length = strlen($basePath);
+            if ($length > $best) {
+                $best = $length;
+                $siteIds = [];
+            }
+            if ($length === $best) {
+                $siteIds[] = (int) $site->id;
+            }
+        }
+
+        return $siteIds;
+    }
+
+    /**
      * Root-relative URL of the tracking script, for pages that load it from
      * the page script (versioned, so it can be cached for a long time)
      */
@@ -202,6 +255,18 @@ class PageVisitService extends Component
         $js = ABTestCraft::getInstance()->getTrackingJs() ?? '';
 
         return $this->rootRelative(UrlHelper::actionUrl('abtestcraft/track/script', ['v' => substr(md5($js), 0, 12)]));
+    }
+
+    /**
+     * The ABTestCraft.trackConversion() queue on its own, for <head>: a
+     * template's own script in the body (a {% js %} block, which Craft writes
+     * before </body> ahead of the beacon, or an inline script) can call it.
+     * The tracking script sends what's queued once it loads.
+     */
+    public function getQueueScript(): string
+    {
+        return '<script>(function(){var A=window.ABTestCraft=window.ABTestCraft||{};'
+            . 'A.trackConversion=A.trackConversion||function(n){(A._q=A._q||[]).push(n);};})();</script>';
     }
 
     /**
@@ -218,11 +283,12 @@ class PageVisitService extends Component
      * rules, the address bar) waits until it's actually shown, so a goal page
      * the visitor never opens isn't counted.
      */
-    public function getBeaconScript(): string
+    public function getBeaconScript(?string $endpoint = null): string
     {
         // Root-relative, so a page cached under one host name still posts to
-        // the host it's viewed on (and sends the visitor's cookies)
-        $endpoint = $this->rootRelative(UrlHelper::actionUrl('abtestcraft/track/page'));
+        // the host it's viewed on (and sends the visitor's cookies).
+        // $endpoint: a fixed stand-in, for comparing the script itself
+        $endpoint ??= $this->rootRelative(UrlHelper::actionUrl('abtestcraft/track/page'));
 
         $marker = AssignmentService::MARKER_COOKIE;
         $first = SegmentsService::FIRST_VISIT_COOKIE;

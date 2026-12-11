@@ -91,7 +91,8 @@ class VariantDraftsIntegrationTest extends Unit
             Craft::$app->getDrafts()->applyDraft($draft);
             $this->fail('Applying should be refused');
         } catch (\craft\errors\InvalidElementException $e) {
-            $this->assertStringContainsString('can\'t be applied while the test is on', $e->getMessage());
+            $this->assertStringContainsString('can\'t be applied here', $e->getMessage());
+            $this->assertStringContainsString('The test hasn’t started', $e->getMessage(), 'Advice fits a test that hasn\'t started');
         }
         $this->assertNotNull($test->getVariantEntry(), 'Not applied');
 
@@ -607,6 +608,41 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertFalse($reloaded->isServingWinner(), 'Nothing left to show: the page has it now');
         $this->assertSame('Shown to everyone', Entry::find()->id($page->id)->siteId($page->siteId)->one()->title);
         $this->assertSame(Test::VARIANT_VARIANT, $reloaded->winnerVariant);
+    }
+
+    /**
+     * R11-D1/D2: a draft the test takes (back) while the page has moved on
+     * (an ended test's draft shown to everyone, or an existing draft chosen as
+     * the variant) is brought up to date first: Craft only merges a draft when
+     * someone opens it, so visitors saw the page as it was
+     */
+    public function testADraftTakenBehindThePageIsBroughtUpToDate(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+
+        // Shown to everyone after the test ended and the page was edited
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $this->assertTrue($tests->completeTest($test, Test::VARIANT_VARIANT));
+        sleep(1);
+        $page->title = 'New opening hours';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+        $test = $tests->getTestById((int) $test->id);
+        $this->assertTrue($tests->setServeWinner($test, true));
+        $this->assertSame('New opening hours', $tests->getTestById((int) $test->id)->getVariantEntry()->title, 'Shown up to date');
+
+        // An existing draft of the page, made before its last edit
+        $page = $this->makePage();
+        $draft = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id, 'My draft');
+        sleep(1);
+        $page->title = 'Edited after the draft';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+        $test = $this->newTest($page);
+        $test->createVariantDraft = false;
+        $test->getFirstVariant()->draftId = (int) $draft->draftId;
+        $this->assertTrue($tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+        $this->assertSame('Edited after the draft', $test->getVariantEntry()->title, 'The variant is up to date');
     }
 
     public function testTheScheduleEndingTheTestReleasesTheDraft(): void

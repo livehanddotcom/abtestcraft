@@ -162,6 +162,74 @@ class PermissionsIntegrationTest extends Unit
         $this->assertSame(200, $this->runPage('results', ['testId' => $test->id])->getStatusCode());
     }
 
+    /**
+     * A draft test has no results yet and its settings need "Manage tests": for someone who can only view
+     * results, its name on the Tests list isn't a link to a page they'd be refused
+     */
+    public function testADraftsNameLinksOnlyForPeopleWhoManageTests(): void
+    {
+        $draft = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null]);
+        $editUrl = 'abtestcraft/tests/' . $draft->id . '"';
+        $name = htmlspecialchars((string) $draft->name);
+
+        Craft::$app->getUser()->setIdentity($this->createUser(['abtestcraft:viewresults']));
+        $html = (string) $this->runPage('index', ['status' => 'active'])->content;
+        $this->assertStringContainsString('<span class="abtc-name">' . $name . '</span>', $html);
+        $this->assertStringNotContainsString($editUrl, $html);
+
+        Craft::$app->getUser()->setIdentity($this->createUser(['abtestcraft:managetests']));
+        $html = (string) $this->runPage('index', ['status' => 'active'])->content;
+        $this->assertStringContainsString($editUrl, $html);
+    }
+
+    /**
+     * The dashboard widget offers Resume only to someone who could resume the test: Pause always, as on the
+     * results page
+     */
+    public function testTheWidgetOffersResumeOnlyWithThePage(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $test = $this->createTest(['status' => Test::STATUS_PAUSED, 'pausedAt' => '-1 day',
+            'controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        $resume = 'aria-label="Resume ' . htmlspecialchars((string) $test->name) . '"';
+
+        $manager = $this->createUser(['abtestcraft:managetests']);
+        Craft::$app->getUser()->setIdentity($manager);
+        $html = (string) (new \livehand\abtestcraft\widgets\TestsWidget())->getBodyHtml();
+        $this->assertStringContainsString(htmlspecialchars((string) $test->name), $html);
+        $this->assertStringNotContainsString($resume, $html);
+
+        $this->grantSection($manager, $page);
+        Craft::$app->getUser()->setIdentity(User::find()->id($manager->id)->status(null)->one());
+        $html = (string) (new \livehand\abtestcraft\widgets\TestsWidget())->getBodyHtml();
+        $this->assertStringContainsString($resume, $html);
+    }
+
+    /**
+     * Settings opened before "Delete the variant draft" and saved after it: saved as if no draft was chosen,
+     * not a database error
+     */
+    public function testSavingAfterTheVariantDraftWasDeleted(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $draft = Craft::$app->getDrafts()->createDraft($page, null, 'R11 deleted draft');
+        $test = $this->createTest(['status' => Test::STATUS_COMPLETED, 'controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        Db::update('{{%abtestcraft_tests}}', ['variantType' => Test::VARIANT_TYPE_DRAFT], ['id' => $test->id]);
+        Db::update('{{%abtestcraft_variants}}', ['entryId' => null, 'draftId' => (int) $draft->draftId], ['testId' => $test->id]);
+        $draftId = (int) $draft->draftId;
+        Craft::$app->getElements()->deleteElement($draft, true);
+
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $result = $this->post('save', [
+            'testId' => $test->id, 'name' => $test->name, 'handle' => $test->handle,
+            'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_DRAFT, 'variantDraftId' => $draftId,
+            'goalType' => Goal::TYPE_FORM, 'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+        ], false);
+
+        $this->assertTrue($result['success'], 'Saved');
+        $this->assertNull($this->reload($test)->getFirstVariant()->draftId);
+    }
+
     public function testOnlyPagesYouCanEditCanBeTested(): void
     {
         [$page, $other] = $this->twoPagesInOneSection();
@@ -185,6 +253,14 @@ class PermissionsIntegrationTest extends Unit
         $refused = Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
         $this->assertInstanceOf(Test::class, $refused);
         $this->assertSame(['You can’t edit this page (on this site), so you can’t test it.'], $refused->getErrors('controlEntryId'));
+        // The form shown again doesn't show those entries: a posted ID can be any entry
+        $html = (string) $this->runPage('edit', ['testId' => $test->id])->content;
+        foreach ([$page, $other] as $entry) {
+            $this->assertDoesNotMatchRegularExpression('/data-id="' . $entry->id . '"/', $html);
+            if ($entry->getUrl()) {
+                $this->assertStringNotContainsString((string) $entry->getUrl(), $html);
+            }
+        }
 
         // With the section's permissions (as in the entry editor) it starts
         $this->grantSection($manager, $page);

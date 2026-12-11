@@ -126,6 +126,44 @@ class PageCacheIntegrationTest extends Unit
         $this->assertSame($before, $mapped((int) $test->id), 'Same rows, not rebuilt');
     }
 
+    /**
+     * R11-R4: a child page created in the control panel starts as an
+     * unpublished draft, which is what goes in the structure; publishing it
+     * moves nothing. It's mapped when it's published, and under a page
+     * showing its winner too.
+     */
+    public function testChildPagesAddedLaterAreMapped(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $tests = ABTestCraft::getInstance()->tests;
+        $mapped = fn(int $testId) => array_map('intval', (new \craft\db\Query())->select(['descendantEntryId'])
+            ->from('{{%abtestcraft_test_descendants}}')->where(['testId' => $testId])->column());
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue($tests->startTest($test));
+
+        // "New child" in the control panel: an unpublished draft in the structure, then Create
+        $new = new Entry();
+        $new->sectionId = $parent->sectionId;
+        $new->typeId = $parent->typeId;
+        $new->siteId = $parent->siteId;
+        $new->title = 'Added while running ' . StringHelper::randomString(6);
+        $new->slug = 'added-' . strtolower(StringHelper::randomString(8));
+        $new->setParentId((int) $parent->id);
+        $new->setAuthorIds([(int) $this->admin->id]);
+        $this->assertTrue(Craft::$app->getDrafts()->saveElementAsDraft($new, (int) $this->admin->id, null, null, false));
+        $this->pageIds[] = (int) $new->id;
+        $this->assertNotContains((int) $new->id, $mapped((int) $test->id), 'A draft isn\'t a page yet');
+        $published = Craft::$app->getDrafts()->applyDraft($new);
+        $this->assertContains((int) $published->id, $mapped((int) $test->id), 'Mapped once published');
+
+        // Under a page showing its winner
+        $this->assertTrue($tests->completeTest($tests->getTestById((int) $test->id), Test::VARIANT_VARIANT));
+        $this->assertTrue($tests->setServeWinner($tests->getTestById((int) $test->id), true));
+        $later = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $parent->id);
+        $this->assertContains((int) $later->id, $mapped((int) $test->id), 'Mapped under a shown winner');
+    }
+
     public function testShowingTheWinnerToEveryoneInvalidatesItsPage(): void
     {
         [$parent] = $this->makeParentAndChild();
@@ -285,6 +323,29 @@ class PageCacheIntegrationTest extends Unit
             $this->assertTrue($service->clearAllIfPageScriptChanged(true), 'Forced by an update: cleared');
             $this->assertSame($before + 2, $blitz->cleared);
             $this->assertSame($blitz->cleared, $blitz->purged, 'Purged too');
+
+            // The check also runs during control panel requests (and saving
+            // the settings is one), where Craft's action URLs carry the CP
+            // trigger: the same script mustn't look changed there (R11-R2)
+            $service->clearAllIfPageScriptChanged();
+            $request = Craft::$app->getRequest();
+            Craft::$app->set('request', new class extends \craft\web\Request {
+                public function getIsCpRequest(): bool
+                {
+                    return true;
+                }
+
+                public function getIsConsoleRequest(): bool
+                {
+                    return false;
+                }
+            });
+            try {
+                $this->assertFalse($service->clearAllIfPageScriptChanged(), 'A CP request: left alone');
+            } finally {
+                Craft::$app->set('request', $request);
+            }
+            $this->assertFalse($service->clearAllIfPageScriptChanged(), 'Back on the front end: left alone');
         } finally {
             $state->set('pageScriptFingerprint', $saved ?? '');
         }

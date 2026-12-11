@@ -338,6 +338,24 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('The variant converted 40% worse on any goal', $html);
     }
 
+    /**
+     * On its first day a test says it started today, not "Day 0"; a test ended before its sample shows its
+     * confidence as provisional on the Tests list, as on its results page
+     */
+    public function testFirstDayAndProvisionalWording(): void
+    {
+        $test = $this->createTest(['startedAt' => '-1 hour']);
+        $this->addStats($test, 50, 5, 50, 6);
+        $html = $this->results($test);
+        $this->assertStringContainsString('Started today (runs at least', $html);
+        $this->assertStringNotContainsString('Day 0', $html);
+
+        $ended = $this->createTest(['name' => 'Ended early test', 'status' => Test::STATUS_COMPLETED, 'startedAt' => '-3 days', 'endedAt' => '-1 day']);
+        $this->addStats($ended, 300, 30, 300, 33);
+        $list = $this->page('tests/index', ['status' => 'completed']);
+        $this->assertMatchesRegularExpression('/\d% confidence \(provisional\)/', $list);
+    }
+
     public function testResultsWhileTheGuardrailIsWaitingForData(): void
     {
         $test = $this->createTest(['startedAt' => '-2 days', 'guardrail' => ['enabled' => true]]);
@@ -354,6 +372,12 @@ class ControlPanelPagesIntegrationTest extends Unit
 
         $html = $this->results($test);
         $this->assertStringContainsString('Safety guardrail is watching.', $html);
+        $this->assertStringContainsString('It pauses the test if the variant converts', $html);
+
+        // Set to end the test: the note says so
+        $ending = $this->createTest(['startedAt' => '-3 days', 'guardrail' => ['enabled' => true, 'minVisitors' => 100, 'minConversions' => 10, 'action' => Test::GUARDRAIL_END]]);
+        $this->addStats($ending, 400, 40, 400, 42);
+        $this->assertStringContainsString('It ends the test if the variant converts', $this->results($ending));
     }
 
     public function testResultsWithASampleRatioMismatch(): void
@@ -467,6 +491,8 @@ class ControlPanelPagesIntegrationTest extends Unit
         $html = $this->page('tests/edit', [], ['testId' => $test->id]);
         $this->assertMatchesRegularExpression('/<a [^>]*role="button"[^>]*class="[^"]*start-test-btn[^>]*aria-disabled="true"[^>]*aria-describedby="abtc-start-needs-goal"/', $html);
         $this->assertStringContainsString('id="abtc-start-needs-goal"', $html, 'The reason it points to is on the page');
+        // Before it starts, a preview link can be made for a client
+        $this->assertStringContainsString('/results#abtc-share-title" class="btn">Share a preview</a>', $html);
         // Space presses it, as it would a button, and a disabled one does nothing
         $this->assertMatchesRegularExpression("/\\.start-test-btn[^;]*\\.on\\('keydown'[\\s\\S]{0,200}e\\.key === ' '/", $html);
         $this->assertMatchesRegularExpression("/\\\$startBtn\\.on\\('click'[\\s\\S]{0,150}aria-disabled'\\) === 'true'\\) \\{\\s*return;/", $html);
@@ -1243,10 +1269,8 @@ class ControlPanelPagesIntegrationTest extends Unit
         // A test started today: the widget counts its days as the results page does
         $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => '-1 hour']);
         $widget = (string) (new TestsWidget())->getBodyHtml();
-        $this->assertMatchesRegularExpression('/000 Widget today[\s\S]*?Day (\d+)/', $widget);
-        preg_match('/000 Widget today[\s\S]*?Day (\d+)/', $widget, $widgetDay);
-        preg_match('/<span>Day (\d+)/', $this->results($today), $resultsDay);
-        $this->assertSame($resultsDay[1] ?? null, $widgetDay[1], 'Same day number as the results page');
+        $this->assertMatchesRegularExpression('/000 Widget today[\s\S]*?Started today/', $widget);
+        $this->assertStringContainsString('<span>Started today', $this->results($today), 'As the results page says');
     }
 
     public function testTestsListUpdateNote(): void

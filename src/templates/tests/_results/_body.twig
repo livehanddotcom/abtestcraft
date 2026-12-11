@@ -263,7 +263,7 @@
                         <span>Ran {{ duration }} day{{ duration != 1 ? 's' }}{% if test.startedAt and test.endedAt %}, {{ test.startedAt|date('M j', siteTimeZone) }} to {{ test.endedAt|date('M j, Y', siteTimeZone) }}{% endif %}{% if test.pausedLabel %} (not counting {{ test.pausedLabel }} paused){% endif %}</span>
                     {% endif %}
                 {% elseif test.startedAt %}
-                    <span>Day {{ stats.daysRunning }}{% if not stats.durationReached %} of at least {{ stats.minimumDays }}{% endif %}{% if test.pausedLabel %} ({{ test.pausedLabel }} paused, not counted){% endif %}</span>
+                    <span>{% if stats.daysRunning %}Day {{ stats.daysRunning }}{% if not stats.durationReached %} of at least {{ stats.minimumDays }}{% endif %}{% else %}Started today{% if not stats.durationReached %} (runs at least {{ stats.minimumDays }} days){% endif %}{% endif %}{% if test.pausedLabel %} ({{ test.pausedLabel }} paused, not counted){% endif %}</span>
                 {% endif %}
                 {% if groupPhrase %}
                     <span title="Who's in the test">For {{ groupPhrase }}</span>
@@ -860,12 +860,12 @@
                     It can act once each version has {{ guard.minVisitors|number_format }} visitors and the original {{ guard.minConversions|number_format }} conversions
                     (now {{ min((stats.activeVersions ?? versions)|map(v => stats.visitors[v]))|number_format }} visitors and {{ guard.converted.control|number_format }} conversions).
                 {% elseif isMulti %}
-                    It switches off any variant that converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} when the drop is very unlikely to be chance, and pauses the test once no variant is left.
+                    It switches off any variant that converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} when the drop is very unlikely to be chance, and {{ guard.action == 'end' ? 'ends' : 'pauses' }} the test once no variant is left.
                     {% if guard.observedDrop is not null and guard.variant %}
                         Right now the furthest behind is {{ labels[guard.variant] }}, {{ guard.observedDrop > 0 ? guard.observedDrop ~ '% behind' : (guard.observedDrop|abs) ~ '% ahead' }}.
                     {% endif %}
                 {% else %}
-                    It pauses the test if the variant converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} and the drop is very unlikely to be chance.
+                    It {{ guard.action == 'end' ? 'ends' : 'pauses' }} the test if the variant converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} and the drop is very unlikely to be chance.
                     {% if guard.observedDrop is not null %}
                         Right now the variant is {{ guard.observedDrop > 0 ? guard.observedDrop ~ '% behind' : (guard.observedDrop|abs) ~ '% ahead' }}.
                     {% endif %}

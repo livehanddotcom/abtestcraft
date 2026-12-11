@@ -281,6 +281,10 @@ class TestsController extends Controller
             $first->entryId = null;
             // An existing draft of the page, or empty to create one on save (not for an ended test)
             $draftId = (int) $request->getBodyParam('variantDraftId');
+            // A draft deleted since the form was opened ("Delete the variant draft"): as if none was chosen
+            if ($draftId && !Entry::find()->draftId($draftId)->site('*')->status(null)->exists()) {
+                $draftId = 0;
+            }
             $first->draftId = $draftId ?: null;
             $test->createVariantDraft = !$draftId && !$test->isCompleted();
             // A different original page needs its own draft (the old one is left as a regular draft)
@@ -1257,13 +1261,24 @@ class TestsController extends Controller
             );
         }
 
+        // Never an entry the user can't view (a refused save shows what was posted, which can be any entry)
+        $user = static::currentUser();
+        $canView = fn(Entry $entry) => $user?->admin
+            || ($user !== null && Craft::$app->getElements()->canView($entry, $user));
+        $viewable = fn(?Entry $entry) => $entry !== null && $canView($entry) ? $entry : null;
+        $versionEntries = [];
+        foreach ($test->getVariants() as $variant) {
+            $versionEntries[$variant->key] = $viewable($test->getVariantEntry($variant->key));
+        }
+
         return [
             'test' => $test,
             'pageProblem' => $test->controlEntryId ? $this->pageProblem($test) : null,
             'isNew' => $isNew,
-            'controlEntry' => $controlEntry,
-            'variantEntry' => $test->isDraftVariant() ? null : $variantEntry,
-            'variantDraft' => $test->isDraftVariant() ? $test->getVariantEntry() : null,
+            'controlEntry' => $viewable($controlEntry),
+            'variantEntry' => $test->isDraftVariant() ? null : $viewable($variantEntry),
+            'variantDraft' => $test->isDraftVariant() ? $viewable($test->getVariantEntry()) : null,
+            'versionEntries' => $versionEntries,
             'draftOptions' => array_map(fn(array $option) => [
                 'value' => $option['draftId'],
                 'label' => $this->draftOptionLabel($option),
@@ -1371,47 +1386,12 @@ class TestsController extends Controller
     }
 
     /**
-     * What stops the current user testing this page, keyed by the form field
-     * it's shown under: the plugin's permission covers every test, so Craft's
-     * own entry permissions decide which pages. The original page needs
-     * editing rights (drafts, or saving) on the test's site; an entry used as
-     * a variant needs viewing rights. Admins can do anything.
+     * What stops the current user testing this page (see ABTestCraft::pageAccessProblems())
      *
      * @return array<string, string>
      */
     private function entryAccessProblems(Test $test): array
     {
-        $user = static::currentUser();
-        if (!$user || $user->admin) {
-            return [];
-        }
-
-        $elements = Craft::$app->getElements();
-        $problems = [];
-        $page = $test->controlEntryId
-            ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()
-            : null;
-        if ($page) {
-            $canEdit = method_exists($elements, 'canCreateDrafts')
-                ? $elements->canCreateDrafts($page, $user)
-                : $elements->canSave($page, $user);
-            if (!$elements->canView($page, $user) || !$canEdit) {
-                $problems['controlEntryId'] = 'You can’t edit this page (on this site), so you can’t test it.';
-            }
-        }
-
-        if (!$test->isDraftVariant()) {
-            foreach ($test->getVariants() as $variant) {
-                $entry = $variant->entryId
-                    ? Entry::find()->id($variant->entryId)->siteId($test->siteId)->status(null)->one()
-                    : null;
-                if ($entry && !$elements->canView($entry, $user)) {
-                    $problems['variantEntries_' . $variant->key] = $test->getVersionLabel($variant->key)
-                        . ' is an entry you can’t view, so it can’t be used as a variant.';
-                }
-            }
-        }
-
-        return $problems;
+        return ABTestCraft::pageAccessProblems($test, static::currentUser());
     }
 }

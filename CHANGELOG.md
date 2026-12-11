@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- A test that hasn't started has **Share a preview** in its settings, which opens the results page's **Share with clients** panel, so a client can approve a variant before the test starts.
+- The README has new **Updating** and **On Craft Cloud** sections, each setting's key for `config/abtestcraft.php`, and notes on which site a test runs on, two stores, campaign matching, schedule time zones, and publishing a winner versus showing it.
 - The package Composer and the Plugin Store download no longer includes the plugin's own test suite and development files, so it's about a third smaller.
 - Fewer database queries on every page. One query now says whether a page takes part in a running test (as its page, a page below it, or a variant), so a page in no test skips the other lookups, and a variant's entry is loaded once per page.
 - Faster with a large store. Revenue now has its own database index (a migration; run `php craft up` after updating), so with a million orders the Tests list and dashboard widget take about 1.5 s instead of 6.5 s, and a test with 400,000 orders shows its results in under a second instead of nearly five.
@@ -26,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unicode direction override characters (such as U+202E) are removed from test names and share link labels. One could reverse the rest of an email's subject or line, or of a table cell in the control panel.
 - The settings page no longer shows "License Status: Unknown" before Craft has checked the license with craftcms.com (on a new Craft Cloud environment, for example). It shows the status once Craft knows it.
 - The settings page now respects `config/abtestcraft.php`. A setting set there is greyed out on the page and says so, instead of looking editable while the file won. Saving the page used to copy the file's values into the project config, so a value meant for one environment (a development cookie duration, say) reached every environment with the next deploy. Saving now keeps the saved values of settings the file sets.
-- A setting that can't work is no longer used as it is. A cookie duration, significance threshold, minimum detectable effect, conversion rate limit, minimum test duration, conversion counting, revenue counting or consent setting that's out of range or misspelt in `config/abtestcraft.php` (or in the project config, edited by hand), or set there to an environment variable that isn't set, now gets its default. A cookie duration of 0 made every page view a new visitor. The settings page and **Utilities → ABTestCraft Diagnostics** say which settings fell back, and a warning is logged.
+- A setting that can't work is no longer used as it is. A cookie duration, significance threshold, minimum detectable effect, conversion rate limit, minimum test duration, conversion counting, revenue counting or consent setting that's out of range or misspelt in `config/abtestcraft.php` (or in the project config, edited by hand), or set there to an environment variable that isn't set, now gets its default. A cookie duration of 0 made every page view a new visitor. The settings page and **Get help → Copy diagnostics** say which settings fell back, and a warning is logged.
 - ABTestCraft's emails no longer hold up the visitor whose page view runs the once-a-minute check. With a mail server that doesn't answer (outgoing SMTP blocked by the host, say), each address added a minute, so a scheduled start and a winner email kept one visitor's page loading for two minutes. Emails decided during a page view now go into Craft's queue and are sent once the page has been sent (or by your queue worker); from cron and queue workers they're sent at once.
 - A test's winner email is recorded before it's sent, so a request stopped while the mail server doesn't answer doesn't send it again at the next check.
 - With Craft 5.12.6 or later, a **Use a different entry** test's child pages show the visitor's variant as their parent again (`entry.parent`, breadcrumbs, "back to" links). Craft 5.12.6 began reloading an entry's parent unless it was loaded for the same site, so child pages showed the original page as their parent.
@@ -123,7 +125,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Screen readers now hear what the results page's two charts show (each version's conversion rate, or revenue per visitor, at the start and end, and the new visitors each version got) instead of skipping them. Every day's figures are still in the Daily figures table.
 - On a phone, the Tests list's tabs wrap instead of pushing **Trash** off the screen, a test's share links stack so **Revoke** stays on screen, and the results page's goals table and the settings page's example table scroll sideways instead of widening the page.
 
+- In **Use a different entry** tests, `entry.url` and `entry.parent.url` gave the variant entry's own address instead of the tested page's, so links built from them (canonical tags, breadcrumbs) pointed visitors to the variant's URL, a 404 when the variant entry is disabled as the README suggests.
+- With Blitz, the whole cache was cleared again and again: the page script's fingerprint was worked out differently in control panel requests and on the front end, and the once-a-minute check runs in both.
+- A visitor whose test cookie outlived their visitor cookie (or whose test's handle was reused after the old test was deleted for good) kept their version but none of their conversions counted. They're now linked to a visitor record, or assigned again.
+- Child pages added in the control panel during a **Use a different entry** test (or while its winner is shown) weren't given the variant as their parent: a new entry is a draft until it's first published, and publishing it fired no event the plugin listened to.
+- On a multi-site install, moving an entry in a structure updated child-page mapping only for tests on the site selected in the control panel.
+- An editor looking at the original of a page that shows a winner (`?abtestcraft=control`) could get that page cached by Blitz, so visitors then saw the original.
+- **Only the tested page** form goals didn't recognise a tested page whose address has accented letters.
+- `ABTestCraft.trackConversion()` called by the page's own scripts before the tracking script had loaded did nothing. It's now defined at the top of every page and sends what was asked for once the tracking script loads.
+- Form goals set to **Thank You Page Redirect** missed forms whose own script cancels the submit and sends the form itself after its checks (reCAPTCHA v3, jQuery Validate).
+- **Any page of the site** goals counted clicks and forms on the install's other sites too. They now count on the test's own site only.
+- With **All conversions** counting, an Advanced-mode Freeform AJAX form counted each submission twice.
+- **Added to cart** counted every cart update (a quantity changed in the cart, a coupon added) as an add. It now counts an item added, or more of one.
+- Refunds, order edits and status changes made while a test was paused were never applied to its results.
+- An order completed by someone **Exclude control panel users** leaves out, who logged in after their cart was linked (an editor testing checkout), was counted.
+- With a tax rate that's included in prices and also applies to shipping, **Products after discounts** revenue left out the shipping's tax twice, so it was too low.
+- A variant draft taken from behind the page (an existing draft chosen as the variant, or an ended test's winner shown after the page was edited) showed the page as it was then. Held drafts are now brought up to date with the page, as Craft does for drafts.
+- Craft's "Couldn't apply draft" message and the entry editor's notice told editors to end a test that couldn't be ended (one not started yet, or in the trash). They now say what to do for the test's state.
+- Saving a test's settings after its variant draft was deleted (in another tab) gave a database error.
+- The no-recipients warning wasn't shown when both optional emails are off, though a test's safety guardrail and schedule emails still went to no one.
+- On the Tests list, someone who can only view results got an error clicking a not-started test's name. It's no longer a link for them.
+- The dashboard widget offered **Resume** to people who can't edit the test's page, which was then refused. It's shown only to people who can resume the test.
+- The planned sample's progress was rounded, so a test at 99.7% said 100% beside "Too early to call". It's now rounded down.
+- A revenue comparison showed confidence with fewer than 10 visitors in a version (the README says none below 10).
+- The Tests list, the CSV export and the `stats` command gave an ended test's best variant's change, not that of the winner recorded when it ended.
+- The `stats` command's split warning gave only the first variant's share in an A/B/n test. It now lists every version's.
+- The safety guardrail's note on the results page said it pauses the test when it's set to end it.
+- The winner email for a test the original won showed the variant's change (below zero) without saying whose it was.
+- A test's first day said "Day 0", and on the Tests list an ended test's confidence wasn't marked provisional when its sample wasn't reached.
+- A conversion whose second database update failed released both of its claims, so a retry counted the first update again.
 ### Security
+- After a refused save (a forged request with any entry's ID), the test form showed that entry's title and address to someone who can't view it. The form now leaves out entries the person can't view.
 - Only pages a person may edit can be tested. Someone with **Manage tests** but no permission to edit an entry (or its site) can no longer save a test on that page, start or resume it, or show its winner to everyone. Nor can they choose an entry they can't view as a variant. Pausing and ending without showing a winner are still allowed, since they stop visitors seeing the variant. A new test can no longer be saved to a site the person can't edit.
 - A shared results page, a client preview and the unsubscribe page always send `<meta name="referrer" content="no-referrer">`, and any other referrer meta tag is removed. SEOmatic's own tag (`no-referrer-when-downgrade`) took priority over the `Referrer-Policy` header and sent the secret link to other HTTPS sites.
 - The conversion rate limit can no longer be dodged by sending a different `CF-Connecting-IP`, `X-Forwarded-For` or other proxy header with each request: it now applies per visitor per test, whatever IP address the request claims, as the setting now says. (Craft trusts proxy headers from any host unless its `trustedHosts` setting lists your proxies.) A very long header or test handle no longer fills the error log with database errors.
