@@ -23,6 +23,7 @@ use craft\services\Drafts;
 use craft\services\Elements;
 use craft\services\Revisions;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
@@ -575,22 +576,31 @@ class VariantDraftsService extends Component
         // after Craft's, which was registered first).
         Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, function (ElementEvent $event) {
             if (!$event->element->updatingFromDerivative) {
-                $this->handleEntrySaved($event->element, $event->isNew);
+                FailOpen::run(
+                    'Updating variant drafts after a save',
+                    fn() => $this->handleEntrySaved($event->element, $event->isNew)
+                );
             }
         });
         Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function (DraftEvent $event) {
             $canonical = $event->canonical;
-            Craft::$app->onAfterRequest(fn() => $this->handleEntrySaved($canonical, false));
+            Craft::$app->onAfterRequest(fn() => FailOpen::run(
+                'Updating variant drafts after applying a draft',
+                fn() => $this->handleEntrySaved($canonical, false)
+            ));
         });
         Event::on(Revisions::class, Revisions::EVENT_AFTER_REVERT_TO_REVISION, function (RevisionEvent $event) {
             $canonical = $event->canonical;
-            Craft::$app->onAfterRequest(fn() => $this->handleEntrySaved($canonical, false));
+            Craft::$app->onAfterRequest(fn() => FailOpen::run(
+                'Updating variant drafts after a revert',
+                fn() => $this->handleEntrySaved($canonical, false)
+            ));
         });
 
         // Saving a variant draft: keep its name and notes
         Event::on(Entry::class, Element::EVENT_BEFORE_SAVE, function (ModelEvent $event) {
             $draft = $event->sender;
-            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->getLockingTest($draft))) {
+            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->lockingTestOrNone($draft))) {
                 $behavior = self::draftBehavior($draft);
                 if ($behavior) {
                     $behavior->draftName = $this->lockedName($test, $test->getVariantByDraftId((int) $draft->draftId));
@@ -601,13 +611,13 @@ class VariantDraftsService extends Component
 
         // Safeguards: a variant draft can't be deleted or applied while its test holds it
         Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE, function (AuthorizationCheckEvent $event) {
-            if (!$this->pluginChange && $event->element instanceof Entry && $this->getLockingTest($event->element)) {
+            if (!$this->pluginChange && $event->element instanceof Entry && $this->lockingTestOrNone($event->element)) {
                 $event->authorized = false;
                 $event->handled = true;
             }
         });
         $refuse = function (AuthorizationCheckEvent $event) {
-            if (!$this->pluginChange && $event->element instanceof Entry && $this->getLockingTest($event->element)) {
+            if (!$this->pluginChange && $event->element instanceof Entry && $this->lockingTestOrNone($event->element)) {
                 $event->authorized = false;
                 $event->handled = true;
             }
@@ -617,7 +627,7 @@ class VariantDraftsService extends Component
         Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE_FOR_SITE, $refuse);
         Event::on(Entry::class, Element::EVENT_BEFORE_DELETE, function (ModelEvent $event) {
             $draft = $event->sender;
-            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->getLockingTest($draft))) {
+            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->lockingTestOrNone($draft))) {
                 Craft::warning("ABTestCraft: Refused to delete the variant draft of '{$test->handle}'", __METHOD__);
                 $event->isValid = false;
             }
@@ -626,12 +636,21 @@ class VariantDraftsService extends Component
             // Can't be cancelled, but this fires before Craft changes anything, so an exception stops it.
             // The entry editor catches this one and shows "Couldn't apply draft." with the error below.
             $draft = $event->draft;
-            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->getLockingTest($draft))) {
+            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->lockingTestOrNone($draft))) {
                 $message = $this->applyRefusedMessage($test);
                 $draft->addError('draftId', $message);
                 throw new InvalidElementException($draft, $message);
             }
         });
+    }
+
+    /**
+     * The test holding a variant draft, for the safeguards on every entry save, delete and draft apply. If the plugin
+     * can't tell (its tables unreadable), none: editors' work isn't stopped by the plugin failing (R10).
+     */
+    private function lockingTestOrNone(Entry $entry): ?Test
+    {
+        return FailOpen::run('Checking whether a test holds this entry', fn() => $this->getLockingTest($entry));
     }
 
     public function applyRefusedMessage(Test $test): string

@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\db\Query;
 use craft\elements\Entry;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use yii\base\Event;
@@ -58,7 +59,10 @@ class FormSubmissionService extends Component
                 if (method_exists($form, 'isMarkedAsSpam') && $form->isMarkedAsSpam()) {
                     return;
                 }
-                $this->handleSubmissionEvent(self::PLUGIN_FREEFORM, (string) $form->getHandle());
+                FailOpen::run(
+                    'Counting a form goal',
+                    fn() => $this->handleSubmissionEvent(self::PLUGIN_FREEFORM, (string) $form->getHandle())
+                );
             });
         }
 
@@ -72,7 +76,10 @@ class FormSubmissionService extends Component
                 if (!is_object($submission) || !is_object($form) || !empty($submission->isSpam)) {
                     return;
                 }
-                $this->handleSubmissionEvent(self::PLUGIN_FORMIE, (string) $form->handle);
+                FailOpen::run(
+                    'Counting a form goal',
+                    fn() => $this->handleSubmissionEvent(self::PLUGIN_FORMIE, (string) $form->handle)
+                );
             });
         } elseif (defined(self::FORMIE_SUBMISSIONS . '::EVENT_AFTER_SUBMISSION')) {
             // Formie 3: afterSubmission fires for complete submissions with
@@ -90,7 +97,10 @@ class FormSubmissionService extends Component
                 if (!is_object($form)) {
                     return;
                 }
-                $this->handleSubmissionEvent(self::PLUGIN_FORMIE, (string) $form->handle);
+                FailOpen::run(
+                    'Counting a form goal',
+                    fn() => $this->handleSubmissionEvent(self::PLUGIN_FORMIE, (string) $form->handle)
+                );
             });
         }
     }

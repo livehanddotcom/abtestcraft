@@ -15,6 +15,7 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\Statistics;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
@@ -1020,16 +1021,13 @@ class CommerceService extends Component
     }
 
     /**
-     * Run a handler without letting a failure reach Commerce. Orders are named
-     * by ID only, so logs (and Get help) hold no customer details.
+     * Run a handler without letting a failure reach Commerce, even inside its
+     * database transaction (see FailOpen). Orders are named by ID only, so logs
+     * (and Get help) hold no customer details.
      */
     private function guard(mixed $orderId, string $what, callable $handler): void
     {
-        try {
-            $handler();
-        } catch (\Throwable $e) {
-            $id = is_numeric($orderId) ? (int) $orderId : '?';
-            Craft::error("{$what} failed for order #{$id}: " . $e->getMessage(), __METHOD__);
-        }
+        $id = is_numeric($orderId) ? (int) $orderId : '?';
+        FailOpen::run("{$what} for order #{$id}", $handler);
     }
 }

@@ -50,6 +50,35 @@ class TrackController extends Controller
     }
 
     /**
+     * A tracking request the plugin can't record (its database work failed: a lock wait timeout or deadlock on its
+     * tables, a table lost in a partial restore) answers with a small JSON failure, not the site's error page: the
+     * browser sent it in the background, so rendering the site's error template would only add work. Bad requests
+     * (wrong method, missing values) still answer as before.
+     */
+    public function runAction($id, $params = [])
+    {
+        try {
+            return parent::runAction($id, $params);
+        } catch (\yii\base\UserException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            try {
+                Craft::error(sprintf(
+                    'ABTestCraft could not record a tracking request: %s (%s:%d)',
+                    $e->getMessage(),
+                    basename($e->getFile()),
+                    $e->getLine(),
+                ), 'abtestcraft');
+            } catch (\Throwable) {
+            }
+            $response = $this->asJson(['success' => false]);
+            $response->setStatusCode(503);
+
+            return $response;
+        }
+    }
+
+    /**
      * Record a conversion
      */
     public function actionConvert(): Response

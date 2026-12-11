@@ -23,6 +23,7 @@ use craft\services\UserPermissions;
 use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Settings;
 use craft\elements\Entry;
 use craft\web\twig\variables\CraftVariable;
@@ -102,12 +103,15 @@ use yii\base\Event;
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.13.0';
+    public string $schemaVersion = '1.14.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
     /** Whether this request's once-a-minute checks have run (runRequestChecks) */
     private bool $requestChecksRan = false;
+
+    /** Whether the plugin failed while this request's page was rendering: the page is then served without it */
+    private bool $renderFailed = false;
 
     public static function config(): array
     {
@@ -323,8 +327,11 @@ class ABTestCraft extends BasePlugin
                 Cp::class,
                 Cp::EVENT_REGISTER_ALERTS,
                 function (RegisterCpAlertsEvent $event) {
-                    $this->registerLicenseAlert($event);
-                    $this->registerEmailAlert($event);
+                    // On every control panel page: a failure here mustn't lock admins out of the control panel
+                    FailOpen::run('Adding the control panel alerts', function () use ($event) {
+                        $this->registerLicenseAlert($event);
+                        $this->registerEmailAlert($event);
+                    });
                 }
             );
         }
@@ -398,30 +405,9 @@ class ABTestCraft extends BasePlugin
 
         // Only register front-end handlers for site requests
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
-            // Handle template swapping before render
-            Event::on(
-                View::class,
-                View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE,
-                function (TemplateEvent $event) {
-                    $this->routing->handleBeforeRender($event);
-
-                    // Inject SEO protection for variant entries
-                    $element = Craft::$app->getUrlManager()->getMatchedElement();
-                    if ($element instanceof Entry) {
-                        $this->seo->injectSeoProtection($element);
-                    }
-                }
-            );
-
-            // Inject tracking script after render
-            Event::on(
-                View::class,
-                View::EVENT_AFTER_RENDER_PAGE_TEMPLATE,
-                function (TemplateEvent $event) {
-                    $event->output = $this->seo->protectHtml($event->output);
-                    $this->injectTrackingScript($event);
-                }
-            );
+            // Choose the page's version before render, add the tracking script after
+            Event::on(View::class, View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, [$this, 'beforeRenderPage']);
+            Event::on(View::class, View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, [$this, 'afterRenderPage']);
         }
 
         // Scheduled starts/ends, guardrails, auto-stop and the weekly summary:
@@ -456,7 +442,7 @@ class ABTestCraft extends BasePlugin
 
         // Edits to a running or paused test's pages go in its history
         Event::on(Entry::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
-            $this->activity->handleEntrySaved($event);
+            FailOpen::run('Recording an edit in a test\'s history', fn() => $this->activity->handleEntrySaved($event));
         });
 
         // Variant drafts: merging, safeguards, and what the entry editor says about tests
@@ -534,7 +520,8 @@ class ABTestCraft extends BasePlugin
             Structures::EVENT_AFTER_MOVE_ELEMENT,
             function (MoveElementEvent $event) {
                 if ($event->element instanceof Entry) {
-                    $this->cascade->handleEntryMoved($event->element);
+                    $entry = $event->element;
+                    FailOpen::run('Updating a test\'s pages below', fn() => $this->cascade->handleEntryMoved($entry));
                 }
             }
         );
@@ -545,7 +532,8 @@ class ABTestCraft extends BasePlugin
             Structures::EVENT_AFTER_INSERT_ELEMENT,
             function (MoveElementEvent $event) {
                 if ($event->element instanceof Entry) {
-                    $this->cascade->handleEntryMoved($event->element);
+                    $entry = $event->element;
+                    FailOpen::run('Updating a test\'s pages below', fn() => $this->cascade->handleEntryMoved($entry));
                 }
             }
         );
@@ -556,7 +544,8 @@ class ABTestCraft extends BasePlugin
             Elements::EVENT_AFTER_DELETE_ELEMENT,
             function (ElementEvent $event) {
                 if ($event->element instanceof Entry) {
-                    $this->cascade->handleEntryDeleted($event->element->id);
+                    $id = $event->element->id;
+                    FailOpen::run('Updating a test\'s pages below', fn() => $this->cascade->handleEntryDeleted($id));
                 }
             }
         );
@@ -785,6 +774,79 @@ class ABTestCraft extends BasePlugin
             $alert .= ' ' . Craft::t('abtestcraft', 'Use “Email me” on the Tests page to get them yourself.');
         }
         $event->alerts[] = $alert;
+    }
+
+    /**
+     * Before a site page renders: which version the visitor sees, and SEO protection for variant entries.
+     *
+     * Visitors never get an error page because of the plugin: if its database work fails (a lock wait timeout or
+     * deadlock on its tables, a table lost in a partial restore), the page renders as it would without the plugin.
+     */
+    public function beforeRenderPage(TemplateEvent $event): void
+    {
+        $template = $event->template;
+        $variables = $event->variables;
+        try {
+            // How the page takes part in live tests, in one query: most pages are in none
+            $element = Craft::$app->getUrlManager()->getMatchedElement();
+            $roles = $element instanceof Entry && !Craft::$app->getRequest()->getIsCpRequest()
+                ? $this->tests->getLiveRolesForEntry((int) $element->id, (int) $element->siteId)
+                : null;
+
+            $this->routing->handleBeforeRender($event, $roles);
+
+            // Inject SEO protection for variant entries
+            if ($element instanceof Entry && ($roles === null || $roles['variant'])) {
+                $this->seo->injectSeoProtection($element);
+            }
+        } catch (\Throwable $e) {
+            $event->template = $template;
+            $event->variables = $variables;
+            $this->renderFailed = true;
+            $this->logRenderFailure($e);
+        }
+    }
+
+    /**
+     * After a site page renders: the tracking script. The page as rendered, without it, if the plugin failed
+     * before render or fails here.
+     */
+    public function afterRenderPage(TemplateEvent $event): void
+    {
+        if ($this->renderFailed) {
+            return;
+        }
+        $output = $event->output;
+        try {
+            $event->output = $this->seo->protectHtml($event->output);
+            $this->injectTrackingScript($event);
+        } catch (\Throwable $e) {
+            $event->output = $output;
+            $this->logRenderFailure($e);
+        }
+    }
+
+    /**
+     * An error while a page rendered: the page is served as it would be without the plugin, kept out of page
+     * caches, and the error goes in Craft's log and the plugin's recent problems (Copy diagnostics)
+     */
+    private function logRenderFailure(\Throwable $e): void
+    {
+        // It may be a tested page: no page cache (Blitz, a CDN) may keep this copy without the test, or visitors
+        // would go on getting it after the plugin works again
+        try {
+            $this->pageCache->excludeCurrentRequest();
+        } catch (\Throwable) {
+        }
+        try {
+            Craft::error(sprintf(
+                'ABTestCraft left this page as it is, without testing or tracking, because it failed: %s (%s:%d)',
+                $e->getMessage(),
+                basename($e->getFile()),
+                $e->getLine(),
+            ), 'abtestcraft');
+        } catch (\Throwable) {
+        }
     }
 
     /**
