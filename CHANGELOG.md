@@ -7,11 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
+### Added
 - A test that hasn't started has **Share a preview** in its settings, which opens the results page's **Share with clients** panel, so a client can approve a variant before the test starts.
+- When Craft's email settings can't deliver ABTestCraft's emails to anyone (as with Sendmail on Craft Cloud, which has no mail server), ABTestCraft's pages now warn admins and people who manage its emails, with a link to the email settings for admins. Diagnostics say whether the last email got through. The warning goes once an email is delivered.
+
+### Changed
 - The **Share with clients** panel and the README now say that a preview link opens on the variant, with a bar to switch to the original.
-- The README has new **Updating** and **On Craft Cloud** sections, each setting's key for `config/abtestcraft.php`, and notes on which site a test runs on, two stores, campaign matching, schedule time zones, and publishing a winner versus showing it.
-- The package Composer and the Plugin Store download no longer includes the plugin's own test suite and development files, so it's about a third smaller.
+- The README has new **Updating** and **On Craft Cloud** sections, each setting's key for `config/abtestcraft.php`, and notes on which site a test runs on, two stores, campaign matching, schedule time zones, and publishing a winner versus showing it. It explains the three ways of counting conversions; how results are worked out with few visitors, for switched-off variants and by the site's clock; that a goal written as a path on a site like `/eu/` also matches the primary site's page; and that a refund made only in Stripe's dashboard isn't seen.
+- The plugin's download (from Composer or the Plugin Store) no longer includes its own test suite and development files, so it's about a third smaller.
 - Fewer database queries on every page. One query now says whether a page takes part in a running test (as its page, a page below it, or a variant), so a page in no test skips the other lookups, and a variant's entry is loaded once per page.
 - Faster with a large store. Revenue now has its own database index (a migration; run `php craft up` after updating), so with a million orders the Tests list and dashboard widget take about 1.5 s instead of 6.5 s, and a test with 400,000 orders shows its results in under a second instead of nearly five.
 - "Get help" loads its diagnostics when you open it. They were built with every results and settings page, reading the whole orders table twice (about a second with a million orders).
@@ -101,7 +104,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Diagnostics now hide IP addresses (IPv4 and IPv6) and UUIDs in log lines wherever they appear, including next to underscores. Times with seconds are no longer mangled.
 - Accessibility: the **Start test** button is disabled for keyboard and screen reader users too when the test has no goals, and says why. The Start, Pause and Delete buttons work with the Space key. The Breakdown tabs support Home and End. Tables that scroll sideways (the Tests list, the trash, the Revenue table) can be scrolled with the keyboard and are labelled. History's "Add a note" buttons say which event they belong to. The trash table's headers are marked up as headers, and the link on the Emails settings note is underlined.
 - The dashboard widget sorts tests by name ignoring case, and writes the day count with a thousands separator.
-- When Craft's email settings can't deliver ABTestCraft's emails to anyone (as with Sendmail on Craft Cloud, which has no mail server), ABTestCraft's pages now warn admins and people who manage its emails, with a link to the email settings for admins. Diagnostics say whether the last email got through. The warning goes once an email is delivered.
 - Amounts in emails are formatted the English way, to match their text. An email sent during a visit to a French site gave "2,90 $US".
 - The scheduled-end email's planned sample, the guardrail's visitor counts and the number of days in emails have thousands separators.
 - The weekly summary gives a scheduled start's time zone ("Dec 20, 9:00 am PST").
@@ -156,6 +158,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The winner email for a test the original won showed the variant's change (below zero) without saying whose it was.
 - A test's first day said "Day 0", and on the Tests list an ended test's confidence wasn't marked provisional when its sample wasn't reached.
 - A conversion whose second database update failed released both of its claims, so a retry counted the first update again.
+- Advanced-mode form goals set to **Success Message Appears** now notice a message shown by removing its `hidden` attribute (common in hand-written AJAX forms), and a message fixed on screen (a toast). Neither was ever counted.
+- **Page Visits** goals now count addresses with letters outside ASCII (`/über-uns`, which browsers send encoded), and addresses longer than 2,048 characters (long ad or mailing tracking links), which were dropped.
+- A click on a link to another site no longer counts for a **Page Visits** goal written as a path. A goal of `/` counted a click on any outside link (to Facebook, say), and `/landing` a click to `partner.example/landing`. A click to another site counts when the goal is that page's full address.
+- Form goals set to **Thank You Page Redirect** count when the visitor reaches the thank-you page after submitting, not when the form is sent, so a submission the server turns down (the form shown again with its errors), or one the page's own script cancels, no longer counts.
+- The 95% ranges use Wilson's method. They said "0% to 0%" for no conversions from 500 visitors and "100% to 100%" for 3 of 3 (with no range drawn), and were too narrow with few visitors.
+- In the Breakdown by group, a group whose original had no conversions always said "No clear difference", however clearly a variant converted.
+- A variant with no visitors yet no longer shows a -100% change, or "converting about the same": it says it has no visitors yet.
+- The goals table's change matches the result (+24.69%, not +24.6%), and the winner email and the dashboard widget give it to two decimals. Diagnostics round confidence down, as everywhere else (it could say 100%).
+- With every variant switched off by the safety guardrail, the headline confidence is that of the comparison, not 0.0%.
+- The CSV export and the `stats` command give an ended test's recorded winner, so a test the guardrail ended says the original won, not "None".
+- A test paused across a daylight saving change counts its days right. A test that ran March 30 to April 13 in Auckland, paused over the April change, showed 11 days instead of 12.
+- For someone whose Craft account is set to another time zone, a test's run dates ("Ran 8 days, Dec 1 to Dec 9"), its Started and Ended times on the settings page and the breakdown's "counted from" follow the site's clock, as its day count and charts do. They could be a day out.
+- The Tests list writes days left with a thousands separator, and screen readers no longer hear the variant's name twice in the dashboard widget.
+
 ### Security
 - After a refused save (a forged request with any entry's ID), the test form showed that entry's title and address to someone who can't view it. The form now leaves out entries the person can't view.
 - Only pages a person may edit can be tested. Someone with **Manage tests** but no permission to edit an entry (or its site) can no longer save a test on that page, start or resume it, or show its winner to everyone. Nor can they choose an entry they can't view as a variant. Pausing and ending without showing a winner are still allowed, since they stop visitors seeing the variant. A new test can no longer be saved to a site the person can't edit.
