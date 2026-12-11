@@ -700,6 +700,26 @@ class PageCacheIntegrationTest extends Unit
     }
 
     /**
+     * R15-P3: a variant entry moved below its original after the test started was mapped as one of the original's
+     * child pages: visits to its own address were assigned and counted, some as the original.
+     */
+    public function testAVariantMovedBelowItsOriginalIsntOneOfItsChildPages(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+
+        $variant->setParentId((int) $parent->id);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($variant));
+        $cascade = ABTestCraft::getInstance()->cascade;
+        $this->assertTrue($cascade->doRebuildDescendants(ABTestCraft::getInstance()->tests->getTestById((int) $test->id)));
+
+        $this->assertNotNull($cascade->getCascadeInfo((int) $child->id, (int) $parent->siteId), 'The child page is mapped');
+        $this->assertNull($cascade->getCascadeInfo((int) $variant->id, (int) $parent->siteId), 'The variant isn\'t');
+    }
+
+    /**
      * R15-P2: a "Change this page" test on a parent page was refused when a test on a child page had started first
      * (started the other way round, both ran). Its child pages aren't in it, so the two don't overlap.
      */

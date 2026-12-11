@@ -832,6 +832,48 @@ class CommerceIntegrationTest extends Unit
         $this->assertEquals(10, (float) $this->orderRow($test, $order)['refundedTotal']);
     }
 
+    /**
+     * R15-J3-3: when counting the purchase failed (its tables locked), the order still made its visitor a buyer in
+     * the revenue results, though not in the Purchases goal, for good. Now neither, until the order's next save
+     * counts it.
+     */
+    public function testAPurchaseThatFailedToCountIsCountedOnTheOrdersNextSave(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+
+        $plugin = ABTestCraft::getInstance();
+        $tracking = $plugin->get('tracking');
+        $plugin->set('tracking', new class extends TrackingService {
+            public function recordVisitorConversion(
+                \livehand\abtestcraft\models\Test $test,
+                \livehand\abtestcraft\records\VisitorRecord $visitorRecord,
+                string $conversionType,
+                ?int $goalId = null,
+                ?\DateTime $date = null,
+                bool $checkLater = false,
+            ): bool {
+                return false; // as when its tables are locked
+            }
+        });
+        try {
+            $this->complete($order);
+        } finally {
+            $plugin->set('tracking', $tracking);
+        }
+        $row = $this->orderRow($test, $order);
+        $this->assertNotNull($row, 'The order is recorded');
+        $this->assertFalse((bool) $row['countsAsPurchase'], 'Not a buyer while the purchase isn\'t counted');
+        $this->assertSame(0, $this->buyers($test));
+
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order));
+        $this->assertTrue((bool) $this->orderRow($test, $order)['countsAsPurchase']);
+        $this->assertSame(1, $this->buyers($test), 'Counted on its next save');
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order));
+        $this->assertSame(1, $this->buyers($test), 'Once');
+    }
+
     public function testEditingACompletedOrderFollowsItsNewValue(): void
     {
         $test = $this->createTest();
