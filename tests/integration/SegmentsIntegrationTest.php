@@ -405,11 +405,50 @@ class SegmentsIntegrationTest extends Unit
         $converted = (int) DailyStatsRecord::find()->where(['testId' => $test->id, 'goalType' => null])->sum('conversions');
         $this->assertLessThanOrEqual($visitors(), $converted);
 
-        // A visitor ID but no row: a deleted test's handle reused on the same site
+        // A visitor ID but no row, with this test's cookie: the database was restored from a backup made before
+        // they came. They keep their version (J4-1: half of them switched), linked and counted again
         VisitorRecord::deleteAll(['testId' => $test->id]);
-        $assignment->getOrAssignVariant($test);
-        $this->assertNotNull(VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $second]), 'In the test');
+        $this->assertSame($variant, $assignment->getOrAssignVariant($test), 'Same version after a restore');
+        $this->assertSame($variant, VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $second])?->variant, 'In the test');
         $this->assertSame(3, $visitors(), 'Counted as new to it');
+    }
+
+    /**
+     * A visitor ID but no row, with a cookie from another test: a deleted test's handle reused on the same site.
+     * They're new to this test, so the split picks their version
+     */
+    public function testACookieFromADeletedTestWithTheSameHandleIsNotKept(): void
+    {
+        $old = $this->createTest();
+        $assignment = ABTestCraft::getInstance()->assignment;
+        $assignment->getOrAssignVariant($old);
+        $visitorId = $_COOKIE['_abtestcraft_vid'];
+        $cookie = "_abtestcraft_{$old->siteId}_{$old->handle}";
+        $oldValue = $_COOKIE[$cookie];
+
+        // Deleted for good, and a new test made with its handle
+        VisitorRecord::deleteAll(['testId' => $old->id]);
+        TestRecord::deleteAll(['id' => $old->id]);
+        $_COOKIE['_abtestcraft_vid'] = $visitorId;
+        $new = $this->createTest(['handle' => $old->handle]);
+        $_COOKIE['_abtestcraft_vid'] = $visitorId;
+        $this->assertNotSame($old->uid, $new->uid);
+
+        // Everyone new gets the original, so a kept cookie would show as the variant here
+        $_COOKIE[$cookie] = explode('.', $oldValue)[0] === 'variant' ? $oldValue : 'variant.' . explode('.', $oldValue)[1];
+        Db::update(\livehand\abtestcraft\services\VariantsService::TABLE, ['trafficShare' => 0], ['testId' => $new->id]);
+        ABTestCraft::getInstance()->variants->forget((int) $new->id);
+        $new = ABTestCraft::getInstance()->tests->getTestById((int) $new->id);
+
+        $this->assertSame('control', $assignment->getOrAssignVariant($new), 'Assigned by the split, not the old cookie');
+        $this->assertSame('control', VisitorRecord::findOne(['testId' => $new->id, 'visitorId' => $visitorId])?->variant);
+        $this->assertStringStartsWith('control.', $_COOKIE[$cookie], 'A cookie for the new test');
+        $this->assertStringEndsNotWith(explode('.', $oldValue)[1], $_COOKIE[$cookie]);
+
+        // A cookie from before 1.10.0 has no code: it isn't kept either
+        VisitorRecord::deleteAll(['testId' => $new->id]);
+        $_COOKIE[$cookie] = 'variant';
+        $this->assertSame('control', $assignment->getOrAssignVariant($new));
     }
 
     // ========================================
@@ -424,7 +463,7 @@ class SegmentsIntegrationTest extends Unit
         $record = new TestRecord();
         $record->siteId = Craft::$app->getSites()->getPrimarySite()->id;
         $record->name = 'Segments test';
-        $record->handle = 'segments' . StringHelper::randomString(8);
+        $record->handle = $attributes['handle'] ?? 'segments' . StringHelper::randomString(8);
         $record->status = Test::STATUS_RUNNING;
         // A page no other test runs on (the tests never render it)
         $record->controlEntryId = (int) $entryIds[0];

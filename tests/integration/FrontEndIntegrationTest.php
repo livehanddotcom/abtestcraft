@@ -116,7 +116,7 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(200, $response['status']);
         $this->assertSame('Variant page', $this->title($response), 'The variant replaces the original');
         $this->assertPrivate($response);
-        $this->assertSame('variant', $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
+        $this->assertSame($this->cookieFor($test, 'variant'), $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
         $this->assertSame('1', $response['cookies']['_abtestcraft_on'] ?? null);
         $visitorId = $response['cookies']['_abtestcraft_vid'] ?? null;
         $this->assertNotNull($visitorId, 'Visitor ID cookie');
@@ -142,7 +142,7 @@ class FrontEndIntegrationTest extends Unit
 
         $response = $this->get('/pages/original-page');
         $this->assertSame('Original page', $this->title($response));
-        $this->assertSame('control', $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
+        $this->assertSame($this->cookieFor($test, 'control'), $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
         $this->assertSame(['control' => 1, 'variant' => 0], $this->dailyVisitors($test));
     }
 
@@ -588,7 +588,7 @@ class FrontEndIntegrationTest extends Unit
             $response = $this->get('/pages/original-page');
             $titles[] = $this->title($response);
             $version = $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null;
-            $this->assertContains($version, ['control', 'variant', 'variant2']);
+            $this->assertContains($version, array_map(fn($v) => $this->cookieFor($test, $v), ['control', 'variant', 'variant2']));
         }
 
         // All 45 missing one version by chance: about 1 in 80 million
@@ -625,7 +625,7 @@ class FrontEndIntegrationTest extends Unit
 
         $first = $this->get('/pages/original-page');
         $this->assertSame('Headline B', $this->title($first));
-        $this->assertSame('variant2', $first['cookies'][$cookie] ?? null);
+        $this->assertSame($this->cookieFor($test, 'variant2'), $first['cookies'][$cookie] ?? null);
 
         // The guardrail switches Variant B off
         Craft::$app->getDb()->createCommand()->update(
@@ -774,7 +774,7 @@ class FrontEndIntegrationTest extends Unit
         $response = $this->get('/pages/original-page');
         $this->assertSame(200, $response['status']);
         $this->assertSame('Changed in a draft', $this->title($response), 'The draft replaces the page');
-        $this->assertSame('variant', $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
+        $this->assertSame($this->cookieFor($test, 'variant'), $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
         $this->assertPrivate($response);
         $this->assertSame(['control' => 0, 'variant' => 1], $this->dailyVisitors($test));
     }
@@ -1167,6 +1167,17 @@ class FrontEndIntegrationTest extends Unit
     /**
      * @param array{body: string} $response
      */
+    /**
+     * A test's cookie: the version, a dot, and the first 12 characters of the test's UID
+     */
+    private function cookieFor(Test $test, string $version): string
+    {
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertNotEmpty($test?->uid);
+
+        return $version . '.' . substr(str_replace('-', '', strtolower($test->uid)), 0, 12);
+    }
+
     private function title(array $response): string
     {
         $this->assertMatchesRegularExpression('#<h1 id="page-title">(.*?)</h1>#', $response['body'], 'Page title');

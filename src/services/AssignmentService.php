@@ -32,6 +32,11 @@ class AssignmentService extends Component
     public const MARKER_COOKIE = '_abtestcraft_on';
 
     /**
+     * Characters of the test's UID kept in its cookie
+     */
+    private const TEST_CODE_LENGTH = 12;
+
+    /**
      * The visitor's version of a test, assigning one if they're new to it.
      *
      * Null when the test is limited to some visitors and this one doesn't
@@ -73,8 +78,12 @@ class AssignmentService extends Component
      *   it. Their first ID's row can't be found again, so without counting
      *   this one a version could have more converted visitors than visitors
      *   (R13-F2)
-     * - A visitor ID but no row (a deleted test's handle reused on the same
-     *   site, or their row couldn't be saved): they're new to this test
+     * - A visitor ID but no row, with a cookie from this test (a database
+     *   restored from a backup made before they came, or their row couldn't
+     *   be saved): linked to the version they already see, and counted
+     * - A visitor ID but no row, with a cookie from another test (a deleted
+     *   test's handle reused on the same site) or from before 1.10.0: they're
+     *   new to this test
      *
      * @return string|null Their version, or null to assign one
      */
@@ -84,29 +93,45 @@ class AssignmentService extends Component
         if ($visitorId === null) {
             $visitorId = StringHelper::UUID();
             $this->setVisitorIdCookie($visitorId);
-            $record = new VisitorRecord();
-            $record->testId = $test->id;
-            $record->visitorId = $visitorId;
-            $record->variant = $variant;
-            $record->converted = false;
-            $segments = ABTestCraft::getInstance()->segments;
-            $groups = $segments->getCurrentGroups();
-            $segments->applyToRecord($record, $groups);
-            if ($record->save()) {
-                ABTestCraft::getInstance()->tracking->recordNewVisitor($test, $variant);
-                $segments->recordNewVisitor($test, $variant, $groups);
-            } else {
-                Craft::warning(
-                    "Couldn't link a new visitor ID for test {$test->id}: " . json_encode($record->getErrors()),
-                    __METHOD__
-                );
-            }
+            $this->linkVisitor($test, $visitorId, $variant);
             return $variant;
         }
 
-        $exists = VisitorRecord::find()->where(['testId' => $test->id, 'visitorId' => $visitorId])->exists();
+        if (VisitorRecord::find()->where(['testId' => $test->id, 'visitorId' => $visitorId])->exists()) {
+            return $variant;
+        }
 
-        return $exists ? $variant : null;
+        $code = $this->getTestCode($test);
+        if ($code !== null && $this->splitCookieValue($this->getRawTestCookie($test))[1] === $code) {
+            $this->linkVisitor($test, $visitorId, $variant);
+            return $variant;
+        }
+
+        return null;
+    }
+
+    /**
+     * Records a visitor in the version they already see, and counts them
+     */
+    private function linkVisitor(Test $test, string $visitorId, string $variant): void
+    {
+        $record = new VisitorRecord();
+        $record->testId = $test->id;
+        $record->visitorId = $visitorId;
+        $record->variant = $variant;
+        $record->converted = false;
+        $segments = ABTestCraft::getInstance()->segments;
+        $groups = $segments->getCurrentGroups();
+        $segments->applyToRecord($record, $groups);
+        if ($record->save()) {
+            ABTestCraft::getInstance()->tracking->recordNewVisitor($test, $variant);
+            $segments->recordNewVisitor($test, $variant, $groups);
+        } else {
+            Craft::warning(
+                "Couldn't link a visitor ID for test {$test->id}: " . json_encode($record->getErrors()),
+                __METHOD__
+            );
+        }
     }
 
     /**
@@ -138,14 +163,49 @@ class AssignmentService extends Component
      */
     public function getVisitorVariant(Test $test): ?string
     {
-        $cookieName = $this->getTestCookieName($test);
-        $variant = $this->getCookieValue($cookieName);
+        $variant = $this->splitCookieValue($this->getRawTestCookie($test))[0];
 
-        if ($variant && in_array($variant, $test->getVersionKeys(), true)) {
+        if ($variant !== null && in_array($variant, $test->getVersionKeys(), true)) {
             return $variant;
         }
 
         return null;
+    }
+
+    /**
+     * The test's cookie as sent: its version, and since 1.10.0 a dot and the
+     * test's code
+     */
+    private function getRawTestCookie(Test $test): ?string
+    {
+        return $this->getCookieValue($this->getTestCookieName($test));
+    }
+
+    /**
+     * @return array{0: string|null, 1: string|null} The version and the test's code
+     */
+    private function splitCookieValue(?string $value): array
+    {
+        if ($value === null || $value === '') {
+            return [null, null];
+        }
+        $parts = explode('.', $value, 2);
+
+        return [$parts[0], $parts[1] ?? null];
+    }
+
+    /**
+     * A short code for the test itself, kept in its cookie: a test restored
+     * from a backup has the same one, a new test with a deleted test's handle
+     * doesn't
+     */
+    private function getTestCode(Test $test): ?string
+    {
+        if ($test->uid === null || $test->uid === '') {
+            return null;
+        }
+
+        return substr(str_replace('-', '', strtolower($test->uid)), 0, self::TEST_CODE_LENGTH);
     }
 
     /**
@@ -296,8 +356,10 @@ class AssignmentService extends Component
         $cookieName = $this->getTestCookieName($test);
         $duration = $this->getCookieDuration();
         $expires = time() + ($duration * 24 * 60 * 60);
+        $code = $this->getTestCode($test);
+        $value = $code === null ? $variant : $variant . '.' . $code;
 
-        setcookie($cookieName, $variant, [
+        setcookie($cookieName, $value, [
             'expires' => $expires,
             'path' => '/',
             'secure' => Craft::$app->getRequest()->getIsSecureConnection(),
@@ -306,7 +368,7 @@ class AssignmentService extends Component
         ]);
 
         // Also set in $_COOKIE for immediate availability
-        $_COOKIE[$cookieName] = $variant;
+        $_COOKIE[$cookieName] = $value;
     }
 
     /**
@@ -409,9 +471,13 @@ class AssignmentService extends Component
             return $value === '1' ? $value : null;
         }
 
-        // Validate variant cookies (must be 'control' or 'variant')
+        // Validate test cookies: a version key, then (since 1.10.0) a dot and the test's code
         if (str_starts_with($name, self::VISITOR_COOKIE_PREFIX)) {
-            if (!in_array($value, [Test::VARIANT_CONTROL, ...Variant::KEYS], true)) {
+            [$version, $code] = $this->splitCookieValue($value);
+            if (
+                !in_array($version, [Test::VARIANT_CONTROL, ...Variant::KEYS], true)
+                || ($code !== null && !preg_match('/^[a-f0-9]{' . self::TEST_CODE_LENGTH . '}$/', $code))
+            ) {
                 // Info, and without the value: it's whatever the request sent
                 Craft::info('Invalid variant cookie value detected', __METHOD__);
                 return null;

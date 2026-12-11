@@ -125,7 +125,8 @@ function before(string $expectedFile): void
     ];
     for ($i = 0; $i < 40; $i++) {
         $page = request('GET', '/pages/upgrade-original');
-        $variant = $page['cookies']['_abtestcraft_1_' . HANDLE] ?? null;
+        // Since 1.10.0 the version is followed by a dot and a code for the test
+        $variant = explode('.', $page['cookies']['_abtestcraft_1_' . HANDLE] ?? '')[0];
         if (!in_array($variant, ['control', 'variant'], true)) {
             fail("Visitor {$i} wasn't assigned (HTTP {$page['status']})");
         }

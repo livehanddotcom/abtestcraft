@@ -499,7 +499,7 @@ ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS
 | Cookie | Holds | Lasts | Set |
 |--------|-------|-------|-----|
 | `_abtestcraft_vid` | A random visitor ID (no personal data) | Cookie Duration | When a visitor is first assigned to a test. `HttpOnly` |
-| `_abtestcraft_{siteId}_{testHandle}` | The version the visitor sees, such as `variant` | Cookie Duration | For each test the visitor is in. `HttpOnly` |
+| `_abtestcraft_{siteId}_{testHandle}` | The version the visitor sees, then a dot and a short code for the test, such as `variant.0a1b2c3d4e5f` | Cookie Duration | For each test the visitor is in. `HttpOnly` |
 | `_abtestcraft_on` | `1` | Cookie Duration | With the first assignment, so the page-visit beacon knows whether to call in. Readable by JavaScript |
 | `_abtestcraft_first` | The time of the visitor's first page view (no ID) | Cookie Duration | On every front-end page, for "New vs returning". Set by JavaScript |
 | `_abtestcraft_consent` | `1` or `0`: the visitor's choice | Cookie Duration | With Require Consent on, when Google Consent Mode or `ABTestCraft.setConsent()` reports a choice. Kept when consent is withdrawn (as `0`), so the refusal is remembered |
@@ -771,7 +771,7 @@ abtestcraft_carts
 
 The `abtestcraft_rate_limits` table is transient and doesn't need to be backed up.
 
-**Restoring a backup** puts tests and results back as they were when it was made. Visitors who first came after the backup are unknown to the restored database, so they're assigned again when they return (some to the other version) and counted as new. Emails waiting in Craft's queue at the backup are queued again, so one already sent since can be sent a second time.
+**Restoring a backup** puts tests and results back as they were when it was made. Visitors who first came after the backup are unknown to the restored database. When they return they keep the version they saw (their test cookie names the test) and are counted as new, since their visits and conversions since the backup aren't in it. Visitors whose cookie dates from before 1.10.0 are assigned again, so some see the other version. Emails waiting in Craft's queue at the backup are queued again, so one already sent since can be sent a second time.
 
 ## When Something Fails
 

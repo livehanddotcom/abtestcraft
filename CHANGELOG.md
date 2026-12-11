@@ -201,6 +201,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Diagnostics shows how many ABTestCraft emails are waiting in Craft's queue, and whether Craft runs the queue by itself.
 - Pausing a test that's already paused says so; it said only "Could not pause test."
 - A visitor's first page view sends the visitor ID cookie once; it was sent twice.
+- After restoring a database backup, visitors who first came after the backup keep the version they saw, and are counted again; about half were switched to the other version. Each test's cookie now holds the version, then a dot and a short code for the test (`variant.0a1b2c3d4e5f`), so the plugin can tell a restored test from a new test that reuses a deleted one's handle. Cookies set before 1.10.0 still work.
 
 ### Security
 - After a refused save (a forged request with any entry's ID), the test form showed that entry's title and address to someone who can't view it. The form now leaves out entries the person can't view.
