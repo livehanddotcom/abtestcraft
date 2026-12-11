@@ -234,6 +234,20 @@ class PageCacheService extends Component
     }
 
     /**
+     * Clear the cached copies of every running test's pages and every winner shown to everyone. Run when
+     * ABTestCraft is switched on, and just before it's switched off: while it's off, its pages are cached as
+     * the original (and a cached winner would keep showing), and a cached copy is served without running
+     * Craft, so a test would assign and count nobody on that page until the cache was cleared.
+     */
+    public function clearLiveTestPages(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        foreach ([...$tests->getActiveTests(), ...$tests->getServingTests()] as $test) {
+            $this->clearTestPages($test);
+        }
+    }
+
+    /**
      * Invalidate Craft's caches for the entries a test shows, the same way
      * saving them would: the control page and the variant entry in full, and,
      * for a variant entry (whose child pages follow it), the control's
@@ -308,7 +322,10 @@ class PageCacheService extends Component
     public function clearAllIfPageScriptChanged(bool $force = false): bool
     {
         $plugin = ABTestCraft::getInstance();
-        $beacon = $plugin->pageVisits->getBeaconScript();
+        // With a fixed endpoint: the real one depends on the request (Craft
+        // adds the CP trigger to action URLs in control panel requests, and a
+        // preview token in previews), and the check runs in all of them
+        $beacon = $plugin->pageVisits->getBeaconScript('/abtestcraft/track/page');
         $fingerprint = md5($plugin->consent->getConsentScript() . $beacon);
         // Not recorded yet: before 1.3.0 pages had no consent script
         $previous = $plugin->state->get('pageScriptFingerprint') ?? md5($beacon);

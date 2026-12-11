@@ -9,9 +9,11 @@ use Craft;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\events\InvalidateElementCachesEvent;
+use craft\events\PluginEvent;
 use craft\helpers\StringHelper;
 use craft\models\Section;
 use craft\services\Elements;
+use craft\services\Plugins;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -96,6 +98,72 @@ class PageCacheIntegrationTest extends Unit
         $this->assertFalse($cache->get($cacheKey), 'Data cached against a child page should be invalidated');
     }
 
+    /**
+     * Child-page mappings are only read for a running test (or one showing its
+     * winner): they're built when it starts, not on every save, since with a
+     * large structure each rebuild is a queue job
+     */
+    public function testChildPagesAreMappedWhenATestStartsNotOnEverySave(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $tests = ABTestCraft::getInstance()->tests;
+        $mapped = fn(int $testId) => (new \craft\db\Query())->from('{{%abtestcraft_test_descendants}}')
+            ->where(['testId' => $testId])->column();
+
+        $test = $this->createTest($parent, $variant);
+        $this->assertSame([], $mapped((int) $test->id), 'A draft needs no mappings');
+
+        $this->assertTrue($tests->startTest($test));
+        $this->assertContains($child->id, array_map('intval', (new \craft\db\Query())->select(['descendantEntryId'])
+            ->from('{{%abtestcraft_test_descendants}}')->where(['testId' => $test->id])->column()));
+        $before = $mapped((int) $test->id);
+
+        // Saving learnings on the running test doesn't rebuild them
+        $test = $tests->getTestById((int) $test->id);
+        $test->learnings = 'Noted';
+        $this->assertTrue($tests->saveTest($test));
+        $this->assertSame($before, $mapped((int) $test->id), 'Same rows, not rebuilt');
+    }
+
+    /**
+     * R11-R4: a child page created in the control panel starts as an
+     * unpublished draft, which is what goes in the structure; publishing it
+     * moves nothing. It's mapped when it's published, and under a page
+     * showing its winner too.
+     */
+    public function testChildPagesAddedLaterAreMapped(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $tests = ABTestCraft::getInstance()->tests;
+        $mapped = fn(int $testId) => array_map('intval', (new \craft\db\Query())->select(['descendantEntryId'])
+            ->from('{{%abtestcraft_test_descendants}}')->where(['testId' => $testId])->column());
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue($tests->startTest($test));
+
+        // "New child" in the control panel: an unpublished draft in the structure, then Create
+        $new = new Entry();
+        $new->sectionId = $parent->sectionId;
+        $new->typeId = $parent->typeId;
+        $new->siteId = $parent->siteId;
+        $new->title = 'Added while running ' . StringHelper::randomString(6);
+        $new->slug = 'added-' . strtolower(StringHelper::randomString(8));
+        $new->setParentId((int) $parent->id);
+        $new->setAuthorIds([(int) $this->admin->id]);
+        $this->assertTrue(Craft::$app->getDrafts()->saveElementAsDraft($new, (int) $this->admin->id, null, null, false));
+        $this->pageIds[] = (int) $new->id;
+        $this->assertNotContains((int) $new->id, $mapped((int) $test->id), 'A draft isn\'t a page yet');
+        $published = Craft::$app->getDrafts()->applyDraft($new);
+        $this->assertContains((int) $published->id, $mapped((int) $test->id), 'Mapped once published');
+
+        // Under a page showing its winner
+        $this->assertTrue($tests->completeTest($tests->getTestById((int) $test->id), Test::VARIANT_VARIANT));
+        $this->assertTrue($tests->setServeWinner($tests->getTestById((int) $test->id), true));
+        $later = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $parent->id);
+        $this->assertContains((int) $later->id, $mapped((int) $test->id), 'Mapped under a shown winner');
+    }
+
     public function testShowingTheWinnerToEveryoneInvalidatesItsPage(): void
     {
         [$parent] = $this->makeParentAndChild();
@@ -107,6 +175,38 @@ class PageCacheIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT, true));
 
         $this->assertContains("element::{$parent->id}", $this->invalidatedTags);
+    }
+
+    /**
+     * While ABTestCraft is switched off its pages are cached as the original (and a winner shown to everyone
+     * stays cached as the winner); switched on or off, those copies are cleared, or a running test would assign
+     * nobody on a page served from the cache
+     */
+    public function testSwitchingThePluginOnOrOffInvalidatesRunningAndShownWinnerPages(): void
+    {
+        [$running] = $this->makeParentAndChild();
+        $runningVariant = $this->makePage($running->sectionId, $running->typeId, $running->siteId);
+        $runningTest = $this->createTest($running, $runningVariant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($runningTest));
+        [$won] = $this->makeParentAndChild();
+        $wonVariant = $this->makePage($won->sectionId, $won->typeId, $won->siteId);
+        $wonTest = $this->createTest($won, $wonVariant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($wonTest));
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($wonTest, Test::VARIANT_VARIANT, true));
+
+        foreach ([Plugins::EVENT_AFTER_ENABLE_PLUGIN, Plugins::EVENT_BEFORE_DISABLE_PLUGIN] as $eventName) {
+            $this->invalidatedTags = [];
+            Event::trigger(Plugins::class, $eventName, new PluginEvent(['plugin' => ABTestCraft::getInstance()]));
+
+            $this->assertContains("element::{$running->id}", $this->invalidatedTags, $eventName);
+            $this->assertContains("element::{$won->id}", $this->invalidatedTags, $eventName);
+        }
+
+        // Another plugin switched on: nothing to do
+        $this->invalidatedTags = [];
+        $other = clone ABTestCraft::getInstance();
+        Event::trigger(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, new PluginEvent(['plugin' => $other]));
+        $this->assertNotContains("element::{$running->id}", $this->invalidatedTags);
     }
 
     /**
@@ -132,7 +232,8 @@ class PageCacheIntegrationTest extends Unit
         $this->assertTrue($tests->completeTest($test, Test::VARIANT_CONTROL));
         $this->assertTrue($this->sitemapIncludes($variant), 'Listed again once the test ends');
 
-        $test->winnerVariant = Test::VARIANT_VARIANT;
+        // The variant won (stored: showing it acts on the test as it's saved)
+        TestRecord::updateAll(['winnerVariant' => Test::VARIANT_VARIANT], ['id' => $test->id]);
         $this->assertTrue($tests->setServeWinner($test, true));
         $this->assertFalse($this->sitemapIncludes($variant), 'Left out while its winner is shown');
 
@@ -222,6 +323,29 @@ class PageCacheIntegrationTest extends Unit
             $this->assertTrue($service->clearAllIfPageScriptChanged(true), 'Forced by an update: cleared');
             $this->assertSame($before + 2, $blitz->cleared);
             $this->assertSame($blitz->cleared, $blitz->purged, 'Purged too');
+
+            // The check also runs during control panel requests (and saving
+            // the settings is one), where Craft's action URLs carry the CP
+            // trigger: the same script mustn't look changed there (R11-R2)
+            $service->clearAllIfPageScriptChanged();
+            $request = Craft::$app->getRequest();
+            Craft::$app->set('request', new class extends \craft\web\Request {
+                public function getIsCpRequest(): bool
+                {
+                    return true;
+                }
+
+                public function getIsConsoleRequest(): bool
+                {
+                    return false;
+                }
+            });
+            try {
+                $this->assertFalse($service->clearAllIfPageScriptChanged(), 'A CP request: left alone');
+            } finally {
+                Craft::$app->set('request', $request);
+            }
+            $this->assertFalse($service->clearAllIfPageScriptChanged(), 'Back on the front end: left alone');
         } finally {
             $state->set('pageScriptFingerprint', $saved ?? '');
         }

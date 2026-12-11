@@ -37,6 +37,12 @@
         .abtc-tabs .abtc-count { padding: 1px 8px; border-radius: 10px; background: #f1f5f9; color: #475569; font-size: 12px; font-weight: 500; }
         .abtc-tabs a.sel .abtc-count { background: #e0e7ff; color: #3730a3; }
         .abtc-tabs .abtc-trash { margin-left: auto; }
+        /* Phones: the four tabs don't fit on one line (Trash was cut off) */
+        @media (max-width: 480px) {
+            .abtc-tabs { flex-wrap: wrap; }
+            .abtc-tabs a { padding: 8px 10px; }
+            .abtc-tabs .abtc-trash { margin-left: 0; }
+        }
         .abtc-index table.data td { vertical-align: middle; padding-top: 12px; padding-bottom: 12px; }
         .abtc-index .abtc-name { font-weight: 600; }
         .abtc-index .abtc-sub { margin-top: 2px; font-size: 12px; color: #64748b; }
@@ -214,7 +220,14 @@
                         {% set hasData = test.status != 'draft' and stats.totalVisitors > 0 %}
                         <tr>
                             <td>
-                                <a class="abtc-name" href="{{ url('abtestcraft/tests/' ~ test.id ~ (test.status == 'draft' ? '' : '/results')) }}">{{ test.name }}</a>
+                                {# A draft has no results yet, and its settings are for people who manage tests #}
+                                {% if test.status != 'draft' %}
+                                    <a class="abtc-name" href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}">{{ test.name }}</a>
+                                {% elseif canManageTests %}
+                                    <a class="abtc-name" href="{{ url('abtestcraft/tests/' ~ test.id) }}">{{ test.name }}</a>
+                                {% else %}
+                                    <span class="abtc-name">{{ test.name }}</span>
+                                {% endif %}
                                 <div class="abtc-sub"><code>{{ test.handle }}</code>{% if test.targetingLabel %} <span class="abtc-target" title="{{ test.targetingDescription }}">{{ test.targetingLabel }}</span>{% endif %}</div>
                                 {% if item.commerceMissing %}
                                     {# Commerce removed (1.9.1): the results page and the test form say the same #}
@@ -256,10 +269,10 @@
                                     {% if hasData and revenueRow %}
                                         {# Judged on revenue (1.9.0): revenue per visitor, and buyers #}
                                         <span class="abtc-rate">{% if isMulti and version != 'control' %}{{ stats.versionLabels[version]|replace({'Variant ': ''}) }}: {% endif %}{{ macros.money(revenueRow.revenuePerVisitor, stats.revenue.currency) }}/visitor</span>
-                                        <div class="abtc-sub">{{ revenueRow.buyers|number }} buyer{{ revenueRow.buyers != 1 ? 's' }} of {{ stats.visitors[version]|number }}{% if isMulti and version != 'control' %} · {{ test.winnerVariant == version ? 'winner' : (stats.winner == version ? 'winning' : 'best of ' ~ (stats.versions|length - 1) ~ ' so far') }}{% endif %}</div>
+                                        <div class="abtc-sub">{{ revenueRow.buyers|number_format }} buyer{{ revenueRow.buyers != 1 ? 's' }} of {{ stats.visitors[version]|number_format }}{% if isMulti and version != 'control' %} · {{ test.winnerVariant == version ? 'winner' : (stats.winner == version ? 'winning' : 'best of ' ~ (stats.versions|length - 1) ~ ' so far') }}{% endif %}</div>
                                     {% elseif hasData %}
                                         <span class="abtc-rate">{% if isMulti and version != 'control' %}{{ stats.versionLabels[version]|replace({'Variant ': ''}) }}: {% endif %}{{ stats.conversionRates[version] }}%</span>
-                                        <div class="abtc-sub">{{ stats.convertedVisitors[version]|number }} of {{ stats.visitors[version]|number }}{% if isMulti and version != 'control' %} · {{ test.winnerVariant == version ? 'winner' : (stats.winner == version ? 'winning' : 'best of ' ~ (stats.versions|length - 1) ~ ' so far') }}{% endif %}</div>
+                                        <div class="abtc-sub">{{ stats.convertedVisitors[version]|number_format }} of {{ stats.visitors[version]|number_format }}{% if isMulti and version != 'control' %} · {{ test.winnerVariant == version ? 'winner' : (stats.winner == version ? 'winning' : 'best of ' ~ (stats.versions|length - 1) ~ ' so far') }}{% endif %}</div>
                                     {% else %}
                                         <span class="abtc-muted">&mdash;</span>
                                     {% endif %}
@@ -267,15 +280,17 @@
                             {% endfor %}
                             <td>
                                 {% set decided = stats.isSignificant or (test.status == 'completed' and test.winnerVariant) %}
-                                {% if hasData and stats.improvement is not null %}
-                                    <span class="{{ decided ? (stats.improvement > 0 ? 'abtc-up' : (stats.improvement < 0 ? 'abtc-down')) : 'abtc-muted' }}">
-                                        {{ stats.improvement > 0 ? '+' }}{{ stats.improvement }}%
+                                {% set improvement = stats.reportedImprovement ?? stats.improvement %}
+                                {% if hasData and improvement is not null %}
+                                    <span class="{{ decided ? (improvement > 0 ? 'abtc-up' : (improvement < 0 ? 'abtc-down')) : 'abtc-muted' }}">
+                                        {{ improvement > 0 ? '+' }}{{ improvement }}%
                                     </span>
                                     <div class="abtc-sub">
                                         {%- if stats.isSignificant -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence
                                         {%- elseif stats.verdictReady -%}No significant difference
                                         {%- elseif test.status != 'completed' -%}Too early to call
-                                        {%- else -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence{%- endif -%}
+                                        {#- Ended before its sample and duration: as the results page says it -#}
+                                        {%- else -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence (provisional){%- endif -%}
                                     </div>
                                 {% else %}
                                     <span class="abtc-muted">&mdash;</span>
@@ -290,7 +305,7 @@
                                     <div class="abtc-sub">
                                         {%- if stats.isSignificant -%}Winner found
                                         {%- elseif stats.verdictReady -%}Sample reached
-                                        {%- elseif test.status == 'running' and timeEstimate and not timeEstimate.reached -%}About {{ timeEstimate.daysRemaining }} day{{ timeEstimate.daysRemaining != 1 ? 's' }} left
+                                        {%- elseif test.status == 'running' and timeEstimate and not timeEstimate.reached -%}About {{ timeEstimate.daysRemaining|number_format }} day{{ timeEstimate.daysRemaining != 1 ? 's' }} left
                                         {%- elseif progress >= 100 and (stats.judgedOn ?? 'rate') == 'revenue' and not (stats.revenue.buyersReached ?? true) -%}Waiting for buyers
                                         {%- else -%}{{ progress }}% of sample{%- endif -%}
                                     </div>
@@ -298,7 +313,7 @@
                                     {% set duration = test.getDurationDays() %}
                                     {% if duration %}
                                         <span>{{ duration }} day{{ duration != 1 ? 's' }}</span>
-                                        <div class="abtc-sub">{{ stats.totalVisitors|number }} visitors</div>
+                                        <div class="abtc-sub">{{ stats.totalVisitors|number_format }} visitors</div>
                                     {% endif %}
                                 {% else %}
                                     <span class="abtc-muted">&mdash;</span>
