@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\db\Query;
+use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -776,6 +777,76 @@ class TestsServiceIntegrationTest extends Unit
 
         $this->assertTrue($foundRunning, 'Running test should be in active tests');
         $this->assertFalse($foundDraft, 'Draft test should not be in active tests');
+    }
+
+    // ========================================
+    // How a page takes part in live tests (R10)
+    // ========================================
+
+    /**
+     * One query says whether a page is a live test's original page, below it, or a variant's own page; a test that
+     * ended without showing its winner, or is in the trash, is no longer live. Each part matches the lookup it stands
+     * in for, so pages in no test can skip them all.
+     */
+    public function testLiveRolesForEntry(): void
+    {
+        $siteId = (int) Craft::$app->getSites()->getPrimarySite()->id;
+        // Pages no test on this install uses, so only this test's rows decide
+        $used = (new Query())->select(['controlEntryId'])->from(TestRecord::tableName())
+            ->union((new Query())->select(['entryId'])->from('{{%abtestcraft_variants}}')->where(['not', ['entryId' => null]]))
+            ->union((new Query())->select(['descendantEntryId'])->from('{{%abtestcraft_test_descendants}}'))
+            ->column();
+        $free = (new Query())->select(['e.id'])->from(['e' => '{{%entries}}'])
+            ->innerJoin(['el' => '{{%elements}}'], '[[el.id]] = [[e.id]]')
+            ->where(['el.draftId' => null, 'el.revisionId' => null, 'el.dateDeleted' => null])
+            ->andWhere(['not in', 'e.id', array_map('intval', $used) ?: [0]])
+            ->orderBy(['e.id' => SORT_ASC])->limit(4)->column();
+        if (count($free) < 4) {
+            $this->markTestSkipped('Needs four entries no test uses');
+        }
+        [$controlId, $variantId, $childId, $otherId] = array_map('intval', $free);
+
+        $record = $this->createTestRecord([
+            'status' => Test::STATUS_RUNNING,
+            'controlEntryId' => $controlId,
+            'variantEntryId' => $variantId,
+        ]);
+        $now = (new DateTime())->format('Y-m-d H:i:s');
+        Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_test_descendants}}', [
+            'testId' => $record->id, 'controlEntryId' => $controlId, 'descendantEntryId' => $childId,
+            'variantAncestorId' => $variantId, 'depth' => 1, 'siteId' => $siteId,
+            'dateCreated' => $now, 'dateUpdated' => $now, 'uid' => StringHelper::UUID(),
+        ])->execute();
+
+        $roles = fn(int $entryId) => array_keys(array_filter($this->service->getLiveRolesForEntry($entryId, $siteId)));
+        try {
+            $this->assertSame(['control'], $roles($controlId));
+            $this->assertSame(['variant'], $roles($variantId));
+            $this->assertSame(['descendant'], $roles($childId));
+            $this->assertSame([], $roles($otherId), 'A page in no test');
+
+            $record->status = Test::STATUS_COMPLETED;
+            $record->winnerVariant = Test::VARIANT_VARIANT;
+            $record->serveWinner = false;
+            $record->save(false);
+            foreach ([$controlId, $variantId, $childId] as $id) {
+                $this->assertSame([], $roles($id), 'Ended without showing its winner');
+            }
+
+            $record->serveWinner = true;
+            $record->save(false);
+            $this->assertSame(['control'], $roles($controlId), 'Showing its winner');
+            $this->assertSame(['variant'], $roles($variantId));
+            $this->assertSame(['descendant'], $roles($childId));
+
+            $record->dateDeleted = Db::prepareDateForDb(new DateTime());
+            $record->save(false);
+            foreach ([$controlId, $variantId, $childId] as $id) {
+                $this->assertSame([], $roles($id), 'In the trash');
+            }
+        } finally {
+            Craft::$app->getDb()->createCommand()->delete('{{%abtestcraft_test_descendants}}', ['testId' => $record->id])->execute();
+        }
     }
 
     // ========================================

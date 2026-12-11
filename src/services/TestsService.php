@@ -361,6 +361,51 @@ class TestsService extends Component
     }
 
     /**
+     * How a page takes part in tests that are running or showing their winning
+     * variant to everyone, in one query: as a test's original page, as a page
+     * below a "Use a different entry" test's page, or as a variant's own page.
+     * Pages in no test (most of a site) need no other lookups.
+     *
+     * Each part is at least as wide as the lookup it stands in for (the
+     * running and served-winner lookups by original page, by page below, and
+     * by variant page), so a false part means that lookup finds nothing.
+     *
+     * @return array{control: bool, descendant: bool, variant: bool}
+     */
+    public function getLiveRolesForEntry(int $entryId, int $siteId): array
+    {
+        $live = ['or',
+            ['t.status' => Test::STATUS_RUNNING],
+            ['t.status' => Test::STATUS_COMPLETED, 't.serveWinner' => true, 't.winnerVariant' => Variant::KEYS],
+        ];
+        $tests = static fn() => (new Query())
+            ->from(['t' => TestRecord::tableName()])
+            ->where(['t.dateDeleted' => null])
+            ->andWhere($live);
+
+        $control = $tests()
+            ->select(['role' => new \yii\db\Expression("'control'")])
+            ->andWhere(['t.controlEntryId' => $entryId, 't.siteId' => $siteId]);
+        // Not by the test's site: the lookup for pages below doesn't filter on it either
+        $descendant = $tests()
+            ->select(['role' => new \yii\db\Expression("'descendant'")])
+            ->innerJoin(['td' => '{{%abtestcraft_test_descendants}}'], '[[td.testId]] = [[t.id]]')
+            ->andWhere(['td.descendantEntryId' => $entryId, 'td.siteId' => $siteId]);
+        $variant = $tests()
+            ->select(['role' => new \yii\db\Expression("'variant'")])
+            ->innerJoin(['v' => VariantsService::TABLE], '[[v.testId]] = [[t.id]]')
+            ->andWhere(['v.entryId' => $entryId, 't.siteId' => $siteId]);
+
+        $roles = $control->union($descendant, true)->union($variant, true)->column();
+
+        return [
+            'control' => in_array('control', $roles, true),
+            'descendant' => in_array('descendant', $roles, true),
+            'variant' => in_array('variant', $roles, true),
+        ];
+    }
+
+    /**
      * Get test by control entry ID
      */
     public function getTestByControlEntryId(int|string $entryId, int|string|null $siteId = null): ?Test

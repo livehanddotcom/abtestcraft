@@ -44,10 +44,23 @@ class RoutingService extends Component
     private ?array $clientPreview = null;
 
     /**
-     * Handle the before render event to swap content if needed
+     * Variant entries loaded for this page, by test and version (a page asks for the same one several times)
+     *
+     * @var array<string, Entry|null>
      */
-    public function handleBeforeRender(TemplateEvent $event): void
+    private array $variantEntries = [];
+
+    /**
+     * Handle the before render event to swap content if needed
+     *
+     * @param array{control: bool, descendant: bool, variant: bool}|null $roles How the page takes part in live tests
+     *        (TestsService::getLiveRolesForEntry()), when already known: a page that's neither a test's original page
+     *        nor below one needs no other lookups
+     */
+    public function handleBeforeRender(TemplateEvent $event, ?array $roles = null): void
     {
+        $this->variantEntries = [];
+
         // Only process front-end requests
         if (Craft::$app->getRequest()->getIsCpRequest()) {
             return;
@@ -67,14 +80,19 @@ class RoutingService extends Component
             return;
         }
 
+        $this->isCascaded = false;
+        $this->cascadeInfo = null;
+
+        // In no running test, and showing no test's winner: nothing to do
+        if ($roles !== null && !$roles['control'] && !$roles['descendant']) {
+            return;
+        }
+
         // Check if there's an active test for this entry (direct match)
         $test = ABTestCraft::getInstance()->tests->getTestByControlEntryId(
             $element->id,
             $element->siteId
         );
-
-        $this->isCascaded = false;
-        $this->cascadeInfo = null;
 
         // If no direct test, check if this is a descendant of a tested entry (cascade)
         if (!$test || !$test->isRunning()) {
@@ -117,7 +135,7 @@ class RoutingService extends Component
         // show the variant, and counting visitors as "variant" while they see
         // the original would corrupt the results
         foreach ($test->getActiveVersionKeys() as $key) {
-            if (Variant::isVariantKey($key) && !$test->getVariantEntry($key)) {
+            if (Variant::isVariantKey($key) && !$this->variantEntry($test, $key)) {
                 Craft::warning(
                     "Test '{$test->handle}' is running but the entry for {$key} is missing; nobody is assigned",
                     __METHOD__
@@ -177,7 +195,7 @@ class RoutingService extends Component
             if ($this->isCascaded) {
                 // Cascaded page - visitor is on a child page of a tested parent: its parent is
                 // the visitor's own variant entry
-                $this->variantParent = $test->getVariantEntry($variant);
+                $this->variantParent = $this->variantEntry($test, $variant);
 
                 // Automatically override entry.parent to return variant parent
                 // This makes {{ entry.parent }} work without template changes
@@ -501,13 +519,26 @@ class RoutingService extends Component
     }
 
     /**
+     * A version's entry, loaded once per page
+     */
+    private function variantEntry(Test $test, string $key): ?Entry
+    {
+        $cacheKey = $test->id . ':' . $key;
+        if (!array_key_exists($cacheKey, $this->variantEntries)) {
+            $this->variantEntries[$cacheKey] = $test->getVariantEntry($key);
+        }
+
+        return $this->variantEntries[$cacheKey];
+    }
+
+    /**
      * Swap the template/content to a variant's entry (without a key, the
      * winning variant shown to everyone, or else the first)
      */
     private function swapToVariant(TemplateEvent $event, Test $test, ?string $key = null): void
     {
         $key ??= Variant::isVariantKey($test->winnerVariant) ? $test->winnerVariant : null;
-        $variantEntry = $test->getVariantEntry($key);
+        $variantEntry = $key !== null ? $this->variantEntry($test, $key) : $test->getVariantEntry();
         $controlEntry = $this->controlEntry;
 
         if (!$variantEntry) {
