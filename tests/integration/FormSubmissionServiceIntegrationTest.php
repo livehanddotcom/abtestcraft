@@ -122,6 +122,19 @@ class FormSubmissionServiceIntegrationTest extends Unit
         $this->assertTrue($this->service->isTestedPageUrl($test, "{$base}/index.php?p={$control['uri']}"));
         $this->assertFalse($this->service->isTestedPageUrl($test, "{$base}/index.php?p={$other['uri']}"));
 
+        // An address with accented letters, as browsers send it (percent-encoded) (R11-T1)
+        $siteId = Craft::$app->getSites()->getPrimarySite()->id;
+        $uri = 'über-r11-' . strtolower(StringHelper::randomString(6));
+        Craft::$app->getDb()->createCommand()->update('{{%elements_sites}}', ['uri' => $uri], ['elementId' => $control['id'], 'siteId' => $siteId])->execute();
+        try {
+            $encoded = implode('/', array_map('rawurlencode', explode('/', $uri)));
+            $this->assertTrue($this->service->isTestedPageUrl($test, "{$base}/{$encoded}"), 'Percent-encoded');
+            $this->assertTrue($this->service->isTestedPageUrl($test, "{$base}/index.php/{$encoded}"));
+            $this->assertTrue($this->service->isTestedPageUrl($test, "{$base}/{$uri}"), 'As typed');
+        } finally {
+            Craft::$app->getDb()->createCommand()->update('{{%elements_sites}}', ['uri' => $control['uri']], ['elementId' => $control['id'], 'siteId' => $siteId])->execute();
+        }
+
         // A child page mapped by the cascade
         $siteId = Craft::$app->getSites()->getPrimarySite()->id;
         $now = (new DateTime())->format('Y-m-d H:i:s');
@@ -204,10 +217,46 @@ class FormSubmissionServiceIntegrationTest extends Unit
 
         $this->assertFalse($tracking->recordConversionByHandle($this->handle($smart), Goal::TYPE_FORM));
         $this->assertSame(0, $this->conversions($smart));
+        // Other goal types still count from the browser, once the test has them
+        $this->assertFalse($tracking->recordConversionByHandle($this->handle($smart), Goal::TYPE_PHONE));
+        $phone = new GoalRecord();
+        $phone->testId = $smart;
+        $phone->goalType = Goal::TYPE_PHONE;
+        $phone->isEnabled = true;
+        $phone->sortOrder = 1;
+        $phone->save(false);
         $this->assertTrue($tracking->recordConversionByHandle($this->handle($smart), Goal::TYPE_PHONE));
 
         $this->assertTrue($tracking->recordConversionByHandle($this->handle($advanced), Goal::TYPE_FORM));
         $this->assertSame(1, $this->conversions($advanced, Goal::TYPE_FORM));
+    }
+
+    /**
+     * The endpoint is open to anyone: a report of a goal type the test doesn't have, or has turned off,
+     * doesn't count (not even towards "any goal"), and a page cached before the goals were saved again
+     * (which gives them new IDs) still counts, under the goal's current ID
+     */
+    public function testEndpointOnlyCountsGoalsTheTestHas(): void
+    {
+        $test = $this->createRunningTest(null);
+        $this->assignVisitor($test);
+        $tracking = ABTestCraft::getInstance()->tracking;
+        $handle = $this->handle($test);
+
+        foreach ([Goal::TYPE_CUSTOM, Goal::TYPE_PHONE, Goal::TYPE_DOWNLOAD, Goal::TYPE_PAGE] as $type) {
+            $this->assertFalse($tracking->recordConversionByHandle($handle, $type), "Counted a {$type} report");
+        }
+        $this->assertSame(0, $this->conversions($test));
+
+        $this->assertTrue($tracking->recordConversionByHandle($handle, Goal::TYPE_FORM, 999999));
+        $this->assertSame(1, $this->conversions($test, Goal::TYPE_FORM));
+        $goalId = (int) GoalRecord::findOne(['testId' => $test, 'goalType' => Goal::TYPE_FORM])->id;
+        $this->assertSame($goalId, (int) VisitorRecord::findOne(['testId' => $test])->goalId);
+
+        $disabled = $this->createRunningTest(null, goalEnabled: false);
+        $this->assignVisitor($disabled);
+        $this->assertFalse($tracking->recordConversionByHandle($this->handle($disabled), Goal::TYPE_FORM));
+        $this->assertSame(0, $this->conversions($disabled));
     }
 
     // ========================================
@@ -240,6 +289,68 @@ class FormSubmissionServiceIntegrationTest extends Unit
         [, , $other] = $this->entries;
 
         $this->assertSame(1, $this->service->recordFormSubmission('formie', 'newsletter', [$this->url($other['uri'])]));
+        $this->assertSame(1, $this->conversions($testId));
+    }
+
+    /**
+     * "Any page of the site" means the test's own site: a form sent on another
+     * site of the install doesn't count, a page of the test's site does, and
+     * a URL no site matches (a proxy's host) still counts
+     */
+    public function testAnyPageMeansTheTestsOwnSite(): void
+    {
+        $sites = Craft::$app->getSites()->getAllSites();
+        $primary = Craft::$app->getSites()->getPrimarySite();
+        $other = null;
+        foreach ($sites as $site) {
+            // One whose address can be told apart (an alias like @web/eu/ may not resolve to a host in tests)
+            if ($site->id !== $primary->id && parse_url((string) $site->getBaseUrl(), PHP_URL_HOST)) {
+                $other = $site;
+                break;
+            }
+        }
+        // None (a single-site install, say): a temporary second site on another host
+        $made = null;
+        if ($other === null) {
+            $made = new \craft\models\Site([
+                'groupId' => $primary->groupId,
+                'name' => 'Second site',
+                'handle' => 'abtcSecond' . StringHelper::randomString(6),
+                'language' => $primary->language,
+                'hasUrls' => true,
+                'baseUrl' => 'https://second-site.example.test/',
+                'primary' => false,
+            ]);
+            $this->assertTrue(Craft::$app->getSites()->saveSite($made), 'Second site: ' . json_encode($made->getErrors()));
+            $other = $made;
+        }
+
+        try {
+            $this->checkAnyPageSites($primary, $other);
+        } finally {
+            if ($made !== null) {
+                Craft::$app->getSites()->deleteSite($made);
+            }
+        }
+    }
+
+    private function checkAnyPageSites(\craft\models\Site $primary, \craft\models\Site $other): void
+    {
+        $testId = $this->createRunningTest([], goalScope: Test::GOAL_SCOPE_ANY);
+        $this->assignVisitor($testId);
+
+        $otherPage = rtrim((string) $other->getBaseUrl(), '/') . '/some-page';
+        $this->assertSame(0, $this->service->recordFormSubmission('formie', 'newsletter', [$otherPage]));
+        $this->assertSame(0, $this->conversions($testId));
+
+        $pageVisits = ABTestCraft::getInstance()->pageVisits;
+        $this->assertFalse($pageVisits->isOnTestsSite((int) $primary->id, $otherPage));
+        $this->assertTrue($pageVisits->isOnTestsSite((int) $other->id, $otherPage));
+        $this->assertTrue($pageVisits->isOnTestsSite((int) $primary->id, 'https://proxy.example.net/some-page'));
+        $this->assertTrue($pageVisits->isOnTestsSite((int) $primary->id, null));
+
+        $primaryPage = rtrim((string) $primary->getBaseUrl(), '/') . '/some-page';
+        $this->assertSame(1, $this->service->recordFormSubmission('formie', 'newsletter', [$primaryPage]));
         $this->assertSame(1, $this->conversions($testId));
     }
 

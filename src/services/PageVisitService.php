@@ -68,6 +68,73 @@ class PageVisitService extends Component
     }
 
     /**
+     * Count advanced-mode form goals set to "Thank You Page Redirect": the
+     * tracking script remembers a submission (one its page didn't cancel), and
+     * the beacon on the next page reports it here. It counts when that page is
+     * the goal's thank-you page, so a submission the server turns down (the
+     * form shown again with errors) doesn't.
+     *
+     * @param string $remembered JSON from the tracking script: [{t: test handle, g: goal ID}, …]
+     * @return array<int, array{testHandle: string, variant: string}> The tests that counted it
+     */
+    public function recordFormRedirects(string $url, string $remembered): array
+    {
+        $visitorId = ABTestCraft::getInstance()->assignment->getVisitorId();
+        $items = json_decode($remembered, true);
+        if ($visitorId === null || $url === '' || !is_array($items)) {
+            return [];
+        }
+
+        $counted = [];
+        foreach (array_slice($items, 0, 10) as $item) {
+            if (!is_array($item) || !is_string($item['t'] ?? null)) {
+                continue;
+            }
+            $test = ABTestCraft::getInstance()->tests->getTestByHandle($item['t']);
+            if (!$test || !$test->isRunning() || isset($counted[$test->id])) {
+                continue;
+            }
+            $variant = (new Query())->select('variant')->from('{{%abtestcraft_visitors}}')
+                ->where(['testId' => $test->id, 'visitorId' => $visitorId])->scalar();
+            if (!is_string($variant)) {
+                continue;
+            }
+
+            $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, Goal::TYPE_FORM);
+            $isRedirectGoal = $goal && $goal->isEnabled && !$goal->isSmartMode()
+                && $goal->getSuccessMethod() === Goal::SUCCESS_REDIRECT;
+            if (!$isRedirectGoal || !$goal->matchesThankYouPage($url, $this->getSitePath((int) $test->siteId))) {
+                continue;
+            }
+
+            if (ABTestCraft::getInstance()->tracking->recordConversion($test, Goal::TYPE_FORM, $goal->id)) {
+                $counted[$test->id] = ['testHandle' => (string) $test->handle, 'variant' => $variant];
+            }
+        }
+
+        return array_values($counted);
+    }
+
+    /**
+     * A URL without its query string and fragment, keeping Craft's path
+     * parameter for addresses with the script name (/index.php?p=thank-you),
+     * where it is the page
+     */
+    public static function withoutQueryString(string $url, string $pathParam = 'p'): string
+    {
+        [$base, $query] = array_pad(explode('?', explode('#', $url, 2)[0], 2), 2, '');
+        if ($query !== '' && preg_match('#/index\.php$#i', $base)) {
+            parse_str($query, $params);
+            $page = $params[$pathParam] ?? null;
+            if (is_string($page)) {
+                return $base . '?' . http_build_query([$pathParam => $page]);
+            }
+        }
+
+        return $base;
+    }
+
+    /**
      * The path a site lives under ("fr" for https://example.com/fr/), or null
      */
     private function getSitePath(int $siteId): ?string
@@ -85,7 +152,7 @@ class PageVisitService extends Component
      *
      * @return array<int, array> One tracking configuration per test
      */
-    public function getAnyPageTrackingConfigs(): array
+    public function getAnyPageTrackingConfigs(?string $pageUrl = null): array
     {
         $visitorId = ABTestCraft::getInstance()->assignment->getVisitorId();
         if ($visitorId === null) {
@@ -102,7 +169,8 @@ class PageVisitService extends Component
         foreach ($rows as $row) {
             $test = ABTestCraft::getInstance()->tests->getTestById((int) $row['testId']);
             $usable = $test && $test->isRunning() && $test->countsGoalsAnywhere()
-                && $test->isVersionActive((string) $row['variant']);
+                && $test->isVersionActive((string) $row['variant'])
+                && $this->isOnTestsSite((int) $test->siteId, $pageUrl);
             if (!$usable) {
                 continue;
             }
@@ -127,6 +195,58 @@ class PageVisitService extends Component
     }
 
     /**
+     * Whether a page URL is on a test's site, for goals counted on "any page
+     * of the site": a visitor in a test on one site of a multi-site install
+     * also browses the others. The URL belongs to the site(s) whose base URL
+     * it starts with, the longest match winning (https://example.com/eu/
+     * over https://example.com/). Counts as on the site when that can't be
+     * told: no URL, or no site's base URL matches it (a proxy's host, say).
+     */
+    public function isOnTestsSite(int $siteId, ?string $pageUrl): bool
+    {
+        $siteIds = $pageUrl !== null ? $this->getSiteIdsForUrl($pageUrl) : [];
+
+        return $siteIds === [] || in_array($siteId, $siteIds, true);
+    }
+
+    /**
+     * @return int[] The sites a URL is on (several only when they share a base URL)
+     */
+    private function getSiteIdsForUrl(string $url): array
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts) || !isset($parts['host'])) {
+            return [];
+        }
+        $host = strtolower($parts['host']);
+        $path = '/' . ltrim(rawurldecode((string) ($parts['path'] ?? '')), '/');
+
+        $best = -1;
+        $siteIds = [];
+        foreach (Craft::$app->getSites()->getAllSites() as $site) {
+            $base = parse_url((string) $site->getBaseUrl());
+            if (!is_array($base) || !isset($base['host']) || strtolower($base['host']) !== $host) {
+                continue;
+            }
+            $basePath = '/' . trim(rawurldecode((string) ($base['path'] ?? '')), '/');
+            $basePath = $basePath === '/' ? '/' : $basePath . '/';
+            if ($basePath !== '/' && !str_starts_with(rtrim($path, '/') . '/', $basePath)) {
+                continue;
+            }
+            $length = strlen($basePath);
+            if ($length > $best) {
+                $best = $length;
+                $siteIds = [];
+            }
+            if ($length === $best) {
+                $siteIds[] = (int) $site->id;
+            }
+        }
+
+        return $siteIds;
+    }
+
+    /**
      * Root-relative URL of the tracking script, for pages that load it from
      * the page script (versioned, so it can be cached for a long time)
      */
@@ -135,6 +255,18 @@ class PageVisitService extends Component
         $js = ABTestCraft::getInstance()->getTrackingJs() ?? '';
 
         return $this->rootRelative(UrlHelper::actionUrl('abtestcraft/track/script', ['v' => substr(md5($js), 0, 12)]));
+    }
+
+    /**
+     * The ABTestCraft.trackConversion() queue on its own, for <head>: a
+     * template's own script in the body (a {% js %} block, which Craft writes
+     * before </body> ahead of the beacon, or an inline script) can call it.
+     * The tracking script sends what's queued once it loads.
+     */
+    public function getQueueScript(): string
+    {
+        return '<script>(function(){var A=window.ABTestCraft=window.ABTestCraft||{};'
+            . 'A.trackConversion=A.trackConversion||function(n){(A._q=A._q||[]).push(n);};})();</script>';
     }
 
     /**
@@ -147,12 +279,16 @@ class PageVisitService extends Component
      *   any page
      * - queues ABTestCraft.trackConversion() calls until the tracking script
      *   is ready
+     * A page the browser prerenders ahead of a possible visit (speculation
+     * rules, the address bar) waits until it's actually shown, so a goal page
+     * the visitor never opens isn't counted.
      */
-    public function getBeaconScript(): string
+    public function getBeaconScript(?string $endpoint = null): string
     {
         // Root-relative, so a page cached under one host name still posts to
-        // the host it's viewed on (and sends the visitor's cookies)
-        $endpoint = $this->rootRelative(UrlHelper::actionUrl('abtestcraft/track/page'));
+        // the host it's viewed on (and sends the visitor's cookies).
+        // $endpoint: a fixed stand-in, for comparing the script itself
+        $endpoint ??= $this->rootRelative(UrlHelper::actionUrl('abtestcraft/track/page'));
 
         $marker = AssignmentService::MARKER_COOKIE;
         $first = SegmentsService::FIRST_VISIT_COOKIE;
@@ -166,11 +302,13 @@ class PageVisitService extends Component
 <script>(function(){
 var A=window.ABTestCraft=window.ABTestCraft||{};
 A.trackConversion=A.trackConversion||function(n){(A._q=A._q||[]).push(n);};
+function go(){
 if((!A.hasConsent||A.hasConsent())&&!/(?:^|;\\s*){$first}=/.test(document.cookie)){
 document.cookie='{$first}='+Math.floor(Date.now()/1000)+';path=/;max-age={$maxAge};SameSite=Lax'
 +(location.protocol==='https:'?';Secure':'');}
+var F='abtestcraft_form_redirect',f=null;try{f=sessionStorage.getItem(F);sessionStorage.removeItem(F);}catch(e){}
 if(!/(?:^|;\\s*){$marker}=1(?:;|$)/.test(document.cookie)||!window.fetch)return;
-var d=new FormData();d.append('url',location.href);
+var d=new FormData();d.append('url',location.href);if(f){d.append('formRedirect',f);}
 fetch({$endpointJson},{method:'POST',body:d,credentials:'same-origin',keepalive:true})
 .then(function(r){return r.json();})
 .then(function(j){if(!j){return;}
@@ -182,6 +320,8 @@ A._pending=(A._pending||[]).concat(t);
 if(A._startPending){A._startPending();}else if(j.script&&!A._loading){A._loading=1;
 var s=document.createElement('script');s.src=j.script;s.async=true;document.head.appendChild(s);}})
 .catch(function(){});
+}
+if(document.prerendering){document.addEventListener('prerenderingchange',go,{once:true});}else{go();}
 })();</script>
 JS;
     }

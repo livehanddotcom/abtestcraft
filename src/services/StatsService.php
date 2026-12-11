@@ -327,7 +327,11 @@ class StatsService extends Component
                 $converted[$key]
             );
             $comparisons[$key] = $significance + [
-                'improvement' => $this->calculateImprovement($rates[Test::VARIANT_CONTROL], $rates[$key]),
+                'improvement' => $this->calculateImprovement(
+                    $rates[Test::VARIANT_CONTROL],
+                    $rates[$key],
+                    $visitors[$key],
+                ),
                 'active' => in_array($key, $activeVariants, true),
             ];
         }
@@ -426,6 +430,10 @@ class StatsService extends Component
             }
         }
         $headlineComparison = $headline !== null ? $comparisons[$headline] : null;
+        // Its p-value: corrected across the variants still in the test, or, once every variant has been switched
+        // off, across all of them as each switched-off variant's own confidence is (it showed 0.0% beside a
+        // variant converting 50% worse)
+        $headlinePValue = $headline !== null ? ($adjusted[$headline] ?? $adjustedAll[$headline] ?? 1.0) : 1.0;
         $totalVisitors = array_sum($visitors);
 
         $stats = [
@@ -450,12 +458,18 @@ class StatsService extends Component
             'headlineVariant' => $headline,
             'confidence' => $headlineComparison['confidence'] ?? 0.0,
             // For display: a percentage rounded down to 0.1 (never up to the threshold) and at most 99.9
-            'confidencePercent' => self::confidencePercent($headlineComparison['adjustedPValue'] ?? 1.0),
+            'confidencePercent' => self::confidencePercent($headlinePValue),
             'threshold' => $settings->significanceThreshold,
-            'pValue' => $headlineComparison['adjustedPValue'] ?? 1.0,
+            'pValue' => $headlinePValue,
             'chiSquared' => $headlineComparison['chiSquared'] ?? 0.0,
             'isSignificant' => $winner !== null,
             'improvement' => $headlineComparison['improvement'] ?? null,
+            // An ended test's recorded winning variant's change, as its results page shows it (the person ending
+            // it can pick another variant than the best); otherwise the headline's
+            'reportedImprovement' => $test->isCompleted() && Variant::isVariantKey($test->winnerVariant)
+                && isset($comparisons[$test->winnerVariant])
+                ? $comparisons[$test->winnerVariant]['improvement']
+                : ($headlineComparison['improvement'] ?? null),
             'winner' => $winner,
             'runnerUp' => $runnerUp,
             'verdictReady' => $verdictReady,
@@ -468,8 +482,9 @@ class StatsService extends Component
             'visitorsReached' => $visitorsReached,
             'daysRunning' => $daysRunning,
             'minimumDays' => $minimumDays,
+            // Rounded down: 100% only once the planned sample is reached (99.65% isn't)
             'progressPercent' => $sampleSizeNeeded > 0
-                ? (int) min(100, round(min($activeVisitors) / $sampleSizeNeeded * 100))
+                ? (int) min(100, floor(min($activeVisitors) / $sampleSizeNeeded * 100))
                 : 0,
             'srm' => $this->checkSampleRatio($test, $activeVisitors),
             // 'rate' or 'revenue': what the verdict is about
@@ -581,11 +596,14 @@ class StatsService extends Component
             $aovA = Statistics::ratioOfMeans($buyerSums[$control]);
             $aovB = Statistics::ratioOfMeans($buyerSums[$key]);
 
+            // As for rates: no confidence (or range) below MIN_VISITORS in either version
+            $tooFew = min($groups[$control]['n'], $groups[$key]['n']) < self::MIN_VISITORS;
+
             $comparisons[$key] = [
-                'pValue' => $welch['pValue'] ?? 1.0,
+                'pValue' => $tooFew ? 1.0 : ($welch['pValue'] ?? 1.0),
                 // Percent, like the rate comparison's improvement
                 'lift' => $lift !== null ? round($lift['lift'] * 100, 2) : null,
-                'liftRange' => $lift !== null
+                'liftRange' => $lift !== null && !$tooFew
                     ? ['lower' => round($lift['lower'] * 100, 2), 'upper' => round($lift['upper'] * 100, 2)]
                     : null,
                 'revenuePerVisitor' => $welch !== null
@@ -761,8 +779,24 @@ class StatsService extends Component
         }
 
         $empty = ['convertedVisitors' => 0, 'rate' => 0.0, 'conversions' => 0];
+        $rate = fn(string $version, int $converted) => $visitors[$version] > 0 ? $converted / $visitors[$version] : 0.0;
         foreach ($goalStats as $goalKey => $byVersion) {
             $goalStats[$goalKey] += array_fill_keys($versions, $empty);
+            // Each variant's change on this goal, from the unrounded rates and rounded as the results' (it was
+            // worked out in the template from rates already rounded to 0.01%: +24.6% beside the result's +24.69%)
+            $controlRate = $rate(
+                Test::VARIANT_CONTROL,
+                $goalStats[$goalKey][Test::VARIANT_CONTROL]['convertedVisitors']
+            );
+            foreach ($versions as $version) {
+                $goalStats[$goalKey][$version]['lift'] = $version === Test::VARIANT_CONTROL
+                    ? null
+                    : $this->calculateImprovement(
+                        $controlRate,
+                        $rate($version, $goalStats[$goalKey][$version]['convertedVisitors']),
+                        $visitors[$version],
+                    );
+            }
         }
 
         return $goalStats;
@@ -1172,7 +1206,7 @@ class StatsService extends Component
     }
 
     /**
-     * 95% confidence interval for a conversion rate (given as a proportion), in percent with the rates' two
+     * 95% confidence interval (Wilson) for a conversion rate (given as a proportion), in percent with the rates' two
      * decimals: with one, a low rate's range (0.12% ± 0.015%) showed as "0.1% to 0.1%" with no line
      */
     private function calculateConfidenceInterval(float $rate, int $n): array
@@ -1200,9 +1234,11 @@ class StatsService extends Component
      * the unrounded rates. Null when the control rate is 0 (no baseline to
      * compare with).
      */
-    private function calculateImprovement(float $controlRate, float $variantRate): ?float
+    private function calculateImprovement(float $controlRate, float $variantRate, ?int $variantVisitors = null): ?float
     {
-        if ($controlRate === 0.0) {
+        // Nothing to compare until both have a rate: the original has none to be relative to, and a
+        // variant without visitors yet has no rate at all (not 0%, which showed as "-100%")
+        if ($controlRate === 0.0 || $variantVisitors === 0) {
             return null;
         }
         return round((($variantRate - $controlRate) / $controlRate) * 100, 2);

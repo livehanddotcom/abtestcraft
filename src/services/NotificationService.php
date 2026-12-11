@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\services;
 use Craft;
 use craft\base\Component;
 use craft\helpers\Db;
+use craft\helpers\Queue as QueueHelper;
 use craft\helpers\UrlHelper;
 use craft\i18n\Formatter;
 use craft\i18n\Locale;
@@ -14,6 +15,7 @@ use DateTime;
 use DateTimeZone;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\jobs\SendEmailJob;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
@@ -38,6 +40,9 @@ class NotificationService extends Component
 {
     private const WEEKLY_SUMMARY_KEY = 'weeklySummarySentOn';
     private const WEEKLY_SUMMARY_OUTCOME_KEY = 'weeklySummaryOutcome';
+
+    /** The weekly summary's context, so its delivery records the outcome */
+    private const WEEKLY_SUMMARY_CONTEXT = 'weekly summary';
 
     /** Where the "Stop getting them" link goes (an action anyone can open, through the control panel's address) */
     public const UNSUBSCRIBE_ACTION = 'abtestcraft/emails/unsubscribe';
@@ -74,14 +79,57 @@ class NotificationService extends Component
 
     /**
      * Send a plain-text email to everyone who gets ABTestCraft emails, each
-     * with a line saying why (and how to stop, for people on the list)
+     * with a line saying why (and how to stop, for people on the list).
      *
-     * @return bool Whether it reached at least one of them
+     * During a web request it's queued instead (SendEmailJob): the check that
+     * decides an email runs in a visitor's request, and a mail server that
+     * doesn't answer holds a connection for a minute per address. Craft runs a
+     * job queued during a site request once the page has been sent, or a
+     * queue worker runs it. From cron and queue workers it's sent at once.
+     *
+     * @return bool Whether it reached at least one of them (or was queued)
      */
     public function send(string $subject, string $body, string $context): bool
     {
-        $sent = 0;
         $recipients = ABTestCraft::getInstance()->recipients->getRecipients();
+        if ($recipients !== [] && $this->sendsLater()) {
+            try {
+                // Room for a mail server that doesn't answer (a minute per address), so the
+                // queue doesn't take the job for stuck and run it again, emailing people twice
+                QueueHelper::push(
+                    new SendEmailJob(['subject' => $subject, 'body' => $body, 'context' => $context]),
+                    null,
+                    null,
+                    max(300, 70 * count($recipients) + 60)
+                );
+                return true;
+            } catch (\Throwable $e) {
+                Craft::error("Couldn't queue the {$context} email, so it's sent now: " . $e->getMessage(), __METHOD__);
+            }
+        }
+
+        return $this->deliver($subject, $body, $context, $recipients);
+    }
+
+    /**
+     * Whether emails are queued rather than sent now (web requests)
+     */
+    protected function sendsLater(): bool
+    {
+        return !Craft::$app->getRequest()->getIsConsoleRequest();
+    }
+
+    /**
+     * Send an email now (see send())
+     *
+     * @param array<int, array{email: string, source: string, token: string|null}>|null $recipients Who gets it
+     *     (worked out now if not given)
+     * @return bool Whether it reached at least one of them
+     */
+    public function deliver(string $subject, string $body, string $context, ?array $recipients = null): bool
+    {
+        $sent = 0;
+        $recipients ??= ABTestCraft::getInstance()->recipients->getRecipients();
         foreach ($recipients as $recipient) {
             $email = $recipient['email'];
             try {
@@ -111,6 +159,12 @@ class NotificationService extends Component
         }
         if ($recipients !== []) {
             $this->recordDelivery($sent > 0, $context);
+        }
+        if ($context === self::WEEKLY_SUMMARY_CONTEXT) {
+            ABTestCraft::getInstance()->state->set(
+                self::WEEKLY_SUMMARY_OUTCOME_KEY,
+                $sent > 0 ? 'sent' : "couldn't be sent"
+            );
         }
 
         return $sent > 0;
@@ -220,18 +274,19 @@ class NotificationService extends Component
     }
 
     /**
-     * Send a test's winner email and record it, so it isn't sent again. It's
-     * recorded when it couldn't be delivered too (the failure is logged):
-     * otherwise, while the email settings are broken, every check and every
-     * conversion would try again, and a mail server that times out would slow
-     * visitors' requests. With no one to email it's left unrecorded, so people
-     * added to the list later still get it.
+     * Send a test's winner email once. It's recorded before it's sent, as the
+     * weekly summary is: if it couldn't be delivered (the failure is logged),
+     * or the request sending it was stopped (a host's time limit, with a mail
+     * server that doesn't answer), it isn't tried again at every check. With
+     * no one to email it's left unrecorded, so people added later still get it.
      */
     private function sendOnce(Test $test, string $subject, string $body, string $context): void
     {
-        if ($this->send($subject, $body, $context) || $this->hasRecipients()) {
-            $this->markSignificanceNotified($test);
+        if (!$this->hasRecipients()) {
+            return;
         }
+        $this->markSignificanceNotified($test);
+        $this->send($subject, $body, $context);
     }
 
     /**
@@ -363,8 +418,12 @@ class NotificationService extends Component
             return false;
         }
 
-        $sent = $this->send('ABTestCraft weekly summary', $body, 'weekly summary');
-        ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, $sent ? 'sent' : "couldn't be sent");
+        // "sending" while it waits in the queue; its delivery records how it went
+        ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, 'sending');
+        $sent = $this->send('ABTestCraft weekly summary', $body, self::WEEKLY_SUMMARY_CONTEXT);
+        if (!$sent) {
+            ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, "couldn't be sent");
+        }
 
         return $sent;
     }
@@ -454,7 +513,11 @@ class NotificationService extends Component
             $comparison = $revenue['comparisons'][$compared] ?? [];
             $relativeLift = (float) ($comparison['lift'] ?? 0);
             $range = $comparison['liftRange'] ?? null;
-            $relativeLiftFormatted = ($relativeLift >= 0 ? '+' : '') . number_format($relativeLift, 1) . '%'
+            // Only a range whose ends differ as shown ("between -100% and -100%" says nothing)
+            if ($range !== null && round($range['upper']) <= round($range['lower'])) {
+                $range = null;
+            }
+            $relativeLiftFormatted = self::lift($relativeLift)
                 . ($range !== null ? ' (likely between ' . self::signed($range['lower']) . ' and '
                     . self::signed($range['upper']) . ')' : '');
             $absoluteDiff = $revenue['versions'][$compared]['revenuePerVisitor']
@@ -469,7 +532,7 @@ class NotificationService extends Component
             $improvement = $stats['comparisons'][$compared]['improvement'] ?? null;
             // The original had no conversions: there's no relative lift to give
             $relativeLiftFormatted = $improvement !== null
-                ? ($improvement >= 0 ? '+' : '') . number_format((float) $improvement, 1) . '%'
+                ? self::lift((float) $improvement)
                 : 'not available (the original had no conversions)';
 
             // Absolute difference (percentage points)
@@ -485,7 +548,8 @@ class NotificationService extends Component
         $body .= "Primary goal: {$stats['primaryGoalLabel']}"
             . ($byRevenue ? ', judged on revenue per visitor' : '') . "\n\n";
 
-        $against = count($stats['versions'] ?? []) > 2
+        // Named with several variants, and when the original won (the lift is then the variant's, below zero)
+        $against = count($stats['versions'] ?? []) > 2 || !Variant::isVariantKey($stats['winner'] ?? null)
             ? ' (' . self::label($stats, $compared) . ' against the original)'
             : '';
         $body .= 'PERFORMANCE' . $against . "\n";
@@ -619,6 +683,16 @@ class NotificationService extends Component
     private static function days(int $days, string $more = ''): string
     {
         return number_format($days) . " {$more}day" . ($days !== 1 ? 's' : '');
+    }
+
+    /**
+     * A change in percent as the results page shows it: up to two decimals ("+24.69%", "+31%", "-23.2%")
+     */
+    private static function lift(float $percent): string
+    {
+        $shown = rtrim(rtrim(number_format(round($percent, 2), 2, '.', ''), '0'), '.');
+
+        return ($percent > 0 ? '+' : '') . ($shown === '-0' ? '0' : $shown) . '%';
     }
 
     private static function signed(float $percent): string

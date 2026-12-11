@@ -154,7 +154,8 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->assertStringContainsString('Primary goal: Any goal', $body);
         $this->assertStringContainsString('Original: 10% (300/3,000)', $body);
         $this->assertStringContainsString('Variant: 13% (390/3,000)', $body);
-        $this->assertStringContainsString('Relative lift: +30.0%', $body);
+        $this->assertStringContainsString('Relative lift: +30%', $body);
+        $this->assertStringContainsString("PERFORMANCE\n", $body, 'One variant, and it won: nothing to name');
         $this->assertStringContainsString('Confidence: 99.9%', $body);
         $this->assertStringContainsString('has run for 10 days', $body);
         $this->assertStringContainsString("abtestcraft/tests/{$test->id}/results", $body);
@@ -262,6 +263,66 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->assertGreaterThan(0, $stats['timeEstimate']['daysRemaining']);
     }
 
+    /**
+     * Progress shows 100% only once the planned sample is reached: 997 of 1,000 is 99%, not a rounded 100%
+     * next to "Too early to call"
+     */
+    /**
+     * When the original wins, the lift shown is the variant's (below zero), and the email says whose it is
+     */
+    public function testTheWinnerEmailNamesTheLiftWhenTheOriginalWins(): void
+    {
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 3000, converted: 390);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 3000, converted: 300);
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $this->assertSame(Test::VARIANT_CONTROL, $stats['winner']);
+
+        $body = (new \ReflectionMethod(ABTestCraft::getInstance()->notifications, 'buildSignificanceEmailBody'))
+            ->invoke(ABTestCraft::getInstance()->notifications, $test, $stats, 'Original');
+
+        $this->assertStringContainsString("PERFORMANCE (Variant against the original)\nRelative lift: -23.08%", $body);
+    }
+
+    /**
+     * An ended A/B/n test reports the change of the winner recorded when it ended (the person ending it can
+     * pick another variant than the best), as its results page does: on the Tests list, in the CSV export and
+     * the console
+     */
+    public function testAnEndedTestReportsItsRecordedWinnersChange(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days']);
+        [, , $thirdId] = $this->entryIds();
+        TestVariants::add($test->id, $thirdId, null, 33, 'variant2');
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 3000, converted: 300);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 3000, converted: 390);
+        $this->addStats($test, 'variant2', visitors: 3000, converted: 360);
+        \craft\helpers\Db::update('{{%abtestcraft_tests}}', [
+            'status' => Test::STATUS_COMPLETED, 'winnerVariant' => 'variant2',
+            'endedAt' => \craft\helpers\Db::prepareDateForDb(new DateTime()),
+        ], ['id' => $test->id]);
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+        $this->assertEquals(30, $stats['improvement'], 'The best variant');
+        $this->assertEquals(20, $stats['reportedImprovement'], 'The recorded winner');
+    }
+
+    public function testProgressIsRoundedDown(): void
+    {
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        // No conversions in the original yet: the planned sample is StatsService::DEFAULT_SAMPLE_SIZE (1,000)
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 997, converted: 0);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 997, converted: 0);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+        $this->assertSame(1000, $stats['sampleSizeNeeded']);
+        $this->assertFalse($stats['sampleReached']);
+        $this->assertSame(99, $stats['progressPercent']);
+    }
+
     public function testPrimaryGoalDecidesTheRate(): void
     {
         $test = $this->createTest(['startedAt' => '-10 days']);
@@ -279,7 +340,7 @@ class PerVisitorStatsIntegrationTest extends Unit
         $formGoal = ABTestCraft::getInstance()->stats->getTestStats($test);
         $this->assertSame(5.0, $formGoal['conversionRates']['control']);
         $this->assertSame(3.0, $formGoal['conversionRates']['variant']);
-        $this->assertSame(['convertedVisitors' => 30, 'rate' => 3.0, 'conversions' => 0], $formGoal['goalStats']['form']['variant']);
+        $this->assertSame(['convertedVisitors' => 30, 'rate' => 3.0, 'conversions' => 0, 'lift' => -40.0], $formGoal['goalStats']['form']['variant']);
     }
 
     public function testSampleRatioMismatchIsFlagged(): void
@@ -549,6 +610,53 @@ class PerVisitorStatsIntegrationTest extends Unit
     // ========================================
     // Helpers
     // ========================================
+
+    /**
+     * R4: every place shows the change the way the results do. The goals table worked it out from rates
+     * already rounded to 0.01% (+24.6% beside +24.69%), the winner email and dashboard widget rounded it
+     * to 0.1%, and diagnostics showed the confidence as 100% where everything else says 99.9%
+     */
+    public function testTheChangeAndConfidenceAreTheSameEverywhere(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days']);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 40000, converted: 2000);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 40100, converted: 2500);
+        $this->addStats($test, Test::VARIANT_CONTROL, converted: 2000, goalType: Goal::TYPE_FORM);
+        $this->addStats($test, Test::VARIANT_VARIANT, converted: 2500, goalType: Goal::TYPE_FORM);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $this->assertSame(24.69, $stats['improvement']);
+        $this->assertSame(24.69, $stats['goalStats'][Goal::TYPE_FORM]['variant']['lift']);
+        $this->assertNull($stats['goalStats'][Goal::TYPE_FORM]['control']['lift']);
+
+        $body = (new \ReflectionMethod(ABTestCraft::getInstance()->notifications, 'buildSignificanceEmailBody'))
+            ->invoke(ABTestCraft::getInstance()->notifications, $test, $stats, 'Variant');
+        $this->assertStringContainsString('Relative lift: +24.69%', $body);
+        $this->assertStringContainsString('Confidence: 99.9%', $body);
+
+        $diagnostics = ABTestCraft::getInstance()->diagnostics->build($test);
+        $this->assertStringContainsString('confidence 99.9%', $diagnostics);
+
+        $widget = Craft::$app->getView()->renderTemplate('abtestcraft/_widgets/tests', [
+            'rows' => [['test' => $test, 'stats' => $stats]], 'more' => 0, 'showSite' => false, 'canManage' => false,
+        ], \craft\web\View::TEMPLATE_MODE_CP);
+        $this->assertStringContainsString('+24.69%', $widget);
+    }
+
+    /**
+     * R4: a goal's change is blank for a variant without visitors (not -100%)
+     */
+    public function testNoGoalChangeForAVariantWithoutVisitors(): void
+    {
+        $test = $this->createTest(['startedAt' => '-1 day']);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 40, converted: 6);
+        $this->addStats($test, Test::VARIANT_CONTROL, converted: 6, goalType: Goal::TYPE_FORM);
+        $this->addStats($test, Test::VARIANT_VARIANT, goalType: Goal::TYPE_FORM);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $this->assertNull($stats['goalStats'][Goal::TYPE_FORM]['variant']['lift']);
+        $this->assertNull($stats['improvement']);
+    }
 
     private function createTest(array $attributes = []): Test
     {

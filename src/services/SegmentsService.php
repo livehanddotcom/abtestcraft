@@ -8,8 +8,10 @@ use Craft;
 use craft\base\Component;
 use craft\db\Query;
 use craft\helpers\Db;
+use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\Statistics;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
@@ -45,6 +47,8 @@ class SegmentsService extends Component
 
     /** Key of the "Everything else" row */
     public const OTHER_KEY = '__other__';
+    /** Campaigns or sources past the top ones, added up as they're read (never a real value: those are text) */
+    private const REST_KEY = "\0rest";
 
     private const TABLE = '{{%abtestcraft_segment_stats}}';
 
@@ -137,10 +141,11 @@ class SegmentsService extends Component
     public function recordNewVisitor(Test $test, string $variant, array $groups): void
     {
         try {
+            $keys = [];
             foreach (VisitorGroups::DIMENSIONS as $dimension) {
-                $value = $groups[$dimension];
-                $this->increment($test, $variant, $dimension, $value, TrackingService::ANY_GOAL, 'visitors');
+                $keys[] = [$dimension, $groups[$dimension], TrackingService::ANY_GOAL];
             }
+            $this->incrementMany($test, $variant, $keys, 'visitors');
         } catch (\Throwable $e) {
             // The overall results are already counted; only the breakdown misses this visitor
             Craft::error(
@@ -169,16 +174,16 @@ class SegmentsService extends Component
 
         $variant = (string) $visitor->variant;
         try {
+            $keys = [];
             foreach (VisitorGroups::DIMENSIONS as $dimension) {
-                $value = $groups[$dimension];
                 if ($firstOfType) {
-                    $this->increment($test, $variant, $dimension, $value, $goalType, 'convertedVisitors', $date);
+                    $keys[] = [$dimension, $groups[$dimension], $goalType];
                 }
                 if ($firstOfAny) {
-                    $any = TrackingService::ANY_GOAL;
-                    $this->increment($test, $variant, $dimension, $value, $any, 'convertedVisitors', $date);
+                    $keys[] = [$dimension, $groups[$dimension], TrackingService::ANY_GOAL];
                 }
             }
+            $this->incrementMany($test, $variant, $keys, 'convertedVisitors', $date);
         } catch (\Throwable $e) {
             Craft::error(
                 "Failed to count conversion by group for test '{$test->handle}': " . $e->getMessage(),
@@ -235,7 +240,8 @@ class SegmentsService extends Component
             return null;
         }
 
-        $sinceDate = DateTime::createFromFormat('!Y-m-d', $since) ?: null;
+        // A date on the site's clock (see the migration), whoever is looking
+        $sinceDate = DateTime::createFromFormat('!Y-m-d', $since, SiteTime::zone()) ?: null;
 
         return $sinceDate !== null && $test->startedAt < $sinceDate ? $sinceDate : null;
     }
@@ -263,6 +269,12 @@ class SegmentsService extends Component
     public function getBreakdown(Test $test, ?array $revenue = null): array
     {
         $goalKey = $test->primaryGoalType ?? TrackingService::ANY_GOAL;
+        // Campaigns and sources past the top ones are added up as they're read: a test can have
+        // hundreds of thousands of campaigns (R10: 200,000 ran the page out of memory)
+        $keep = [];
+        foreach ([VisitorGroups::DIMENSION_CAMPAIGN, VisitorGroups::DIMENSION_SOURCE] as $dimension) {
+            $keep[$dimension] = $this->topTagValues($test, $dimension);
+        }
         $rows = (new Query())
             ->select([
                 'dimension',
@@ -274,8 +286,7 @@ class SegmentsService extends Component
             ])
             ->from(self::TABLE)
             ->where(['testId' => $test->id, 'goalType' => array_unique([TrackingService::ANY_GOAL, $goalKey])])
-            ->groupBy(['dimension', 'value', 'variant', 'goalType'])
-            ->all();
+            ->groupBy(['dimension', 'value', 'variant', 'goalType']);
 
         /**
          * dimension => value => variant
@@ -283,9 +294,9 @@ class SegmentsService extends Component
          * @var array<string, array<string, array<string, array{visitors: int, converted: int, spend?: float[]}>>>
          */
         $counts = [];
-        foreach ($rows as $row) {
+        foreach ($rows->each(10000) as $row) {
             $dimension = (string) $row['dimension'];
-            $value = (string) $row['value'];
+            $value = self::keptValue($keep, $dimension, (string) $row['value']);
             $variant = (string) $row['variant'];
             $cell = $counts[$dimension][$value][$variant] ?? ['visitors' => 0, 'converted' => 0];
             if ($row['goalType'] === TrackingService::ANY_GOAL) {
@@ -301,6 +312,7 @@ class SegmentsService extends Component
         if ($revenue !== null) {
             foreach ($this->loadBuyerSpend($test, $revenue['cap'] ?? null) as [$variant, $groups, $amount]) {
                 foreach ($groups as $dimension => $value) {
+                    $value = self::keptValue($keep, $dimension, $value);
                     // Appended in place: copying the cell each time would copy its spend list too (quadratic)
                     $counts[$dimension][$value][$variant] ??= ['visitors' => 0, 'converted' => 0];
                     $counts[$dimension][$value][$variant]['spend'][] = $amount;
@@ -379,16 +391,24 @@ class SegmentsService extends Component
             return $total;
         };
         $total = $sum($groups);
+        // The campaigns or sources getBreakdown() already added up (past the top ones)
+        $rest = $groups[self::REST_KEY] ?? null;
+        unset($groups[self::REST_KEY]);
 
         // Campaigns and sources: the ones with most visitors, then the rest together
         $other = null;
         if ($isTag) {
-            uksort($groups, function ($a, $b) use ($groups) {
-                $visitors = fn($key) => self::visitorCount($groups[$key]);
-                return [$visitors($b), $a === '' ? 1 : 0, $a] <=> [$visitors($a), $b === '' ? 1 : 0, $b];
-            });
-            if (count($groups) > self::TOP_VALUES) {
-                $other = $sum(array_slice($groups, self::TOP_VALUES, null, true));
+            uksort($groups, fn($a, $b) => self::compareTagValues(
+                $a,
+                self::visitorCount($groups[$a]),
+                $b,
+                self::visitorCount($groups[$b])
+            ));
+            if (count($groups) > self::TOP_VALUES || $rest !== null) {
+                $other = $sum(array_merge(
+                    array_values(array_slice($groups, self::TOP_VALUES, null, true)),
+                    $rest !== null ? [$rest] : []
+                ));
                 $groups = array_slice($groups, 0, self::TOP_VALUES, true);
             }
         }
@@ -417,10 +437,12 @@ class SegmentsService extends Component
                 if (empty($significant[$value . '|' . $key])) {
                     continue;
                 }
-                $difference = $row['differences'][$key] ?? 0;
-                if ($difference > 0 && ($better === null || $difference > $row['differences'][$better])) {
+                // By the unrounded gap, not the relative difference: a group whose original has no
+                // conversions has no relative difference, but a variant can still clearly be better there
+                $gap = $row['gaps'][$key] ?? 0;
+                if ($gap > 0 && ($better === null || $gap > $row['gaps'][$better])) {
                     $better = $key;
-                } elseif ($difference < 0 && ($worse === null || $difference < $row['differences'][$worse])) {
+                } elseif ($gap < 0 && ($worse === null || $gap < $row['gaps'][$worse])) {
                     $worse = $key;
                 }
             }
@@ -515,7 +537,7 @@ class SegmentsService extends Component
             }
         }
 
-        $visitors = $converted = $rates = $differences = $enough = $pValues = [];
+        $visitors = $converted = $rates = $differences = $gaps = $enough = $pValues = [];
         foreach ($versions as $version) {
             $counts = $group[$version];
             $rate = $counts['visitors'] > 0 ? $counts['converted'] / $counts['visitors'] : 0.0;
@@ -525,7 +547,12 @@ class SegmentsService extends Component
             if ($version === Test::VARIANT_CONTROL) {
                 continue;
             }
-            $differences[$version] = $controlRate > 0 ? round(($rate - $controlRate) / $controlRate * 100, 1) : null;
+            // Relative to the original: none when it has no rate to be relative to, or the variant no visitors
+            $differences[$version] = $controlRate > 0 && $counts['visitors'] > 0
+                ? round(($rate - $controlRate) / $controlRate * 100, 1)
+                : null;
+            // Which way the variant differs, also when the original has no conversions in the group
+            $gaps[$version] = $rate - $controlRate;
             $enough[$version] = min($control['visitors'], $counts['visitors']) >= $sampleNeeded;
             $chiSquared = Statistics::chiSquared2x2(
                 $control['visitors'],
@@ -543,6 +570,7 @@ class SegmentsService extends Component
             'converted' => $converted,
             'rates' => $rates,
             'differences' => $differences,
+            'gaps' => $gaps,
             'enough' => $enough,
             'pValues' => $pValues,
             'difference' => $first !== null ? $differences[$first] : null,
@@ -581,7 +609,7 @@ class SegmentsService extends Component
             1 - (1 - $settings->significanceThreshold) / max(1, $comparisons)
         ) ?? StatsService::DEFAULT_SAMPLE_SIZE;
 
-        $visitors = $converted = $rates = $perVisitor = $buyers = $differences = $enough = $pValues = [];
+        $visitors = $converted = $rates = $perVisitor = $buyers = $differences = $gaps = $enough = $pValues = [];
         $tooFewBuyers = false;
         foreach ($versions as $version) {
             $visitors[$version] = $group[$version]['visitors'];
@@ -592,9 +620,10 @@ class SegmentsService extends Component
             if ($version === Test::VARIANT_CONTROL) {
                 continue;
             }
-            $differences[$version] = $control['mean'] > 0
+            $differences[$version] = $control['mean'] > 0 && $sums[$version]['n'] > 0
                 ? round(($perVisitor[$version] - $control['mean']) / $control['mean'] * 100, 1)
                 : null;
+            $gaps[$version] = $perVisitor[$version] - $control['mean'];
             $enoughVisitors = min($visitors[Test::VARIANT_CONTROL], $visitors[$version]) >= $sampleNeeded;
             $enoughBuyers = min($buyers[Test::VARIANT_CONTROL], $buyers[$version]) >= StatsService::MIN_BUYERS;
             $enough[$version] = $enoughVisitors && $enoughBuyers;
@@ -612,6 +641,7 @@ class SegmentsService extends Component
             'revenuePerVisitor' => $perVisitor,
             'buyers' => $buyers,
             'differences' => $differences,
+            'gaps' => $gaps,
             'enough' => $enough,
             'pValues' => $pValues,
             'difference' => $first !== null ? $differences[$first] : null,
@@ -622,6 +652,82 @@ class SegmentsService extends Component
             'enoughVisitors' => $first !== null && $enough[$first],
             'pValue' => $first !== null ? $pValues[$first] : null,
         ];
+    }
+
+    /**
+     * The campaigns or sources the breakdown shows on their own: the
+     * TOP_VALUES with most visitors, or null when there are no more than that
+     * (nothing to add up). Read in batches, most visitors first, keeping only
+     * the best so far, so the number of campaigns doesn't matter.
+     *
+     * @return array<string, true>|null
+     */
+    private function topTagValues(Test $test, string $dimension): ?array
+    {
+        $query = (new Query())
+            ->select(['value', 'visitors' => 'SUM([[visitors]])'])
+            ->from(self::TABLE)
+            ->where(['testId' => $test->id, 'dimension' => $dimension, 'goalType' => TrackingService::ANY_GOAL])
+            ->groupBy(['value'])
+            ->orderBy(['visitors' => SORT_DESC]);
+
+        $best = []; // value => visitors, at most TOP_VALUES
+        $worst = null; // The last of them in the breakdown's order, once there are TOP_VALUES
+        $seen = 0;
+        foreach ($query->each(10000) as $row) {
+            $seen++;
+            $value = self::utmValue($row['value']);
+            $visitors = (int) $row['visitors'];
+            if ($worst === null) {
+                $best[$value] = $visitors;
+                if (count($best) === self::TOP_VALUES) {
+                    $worst = (string) array_key_last(self::sortTagCounts($best));
+                }
+                continue;
+            }
+            if ($visitors < $best[$worst]) {
+                break; // Most visitors first: no later value can make the top ones
+            }
+            // A tie with the last one kept: the same order as the breakdown's
+            if (self::compareTagValues($value, $visitors, $worst, $best[$worst]) < 0) {
+                unset($best[$worst]);
+                $best[$value] = $visitors;
+                $worst = (string) array_key_last(self::sortTagCounts($best));
+            }
+        }
+
+        return $seen > self::TOP_VALUES ? array_fill_keys(array_map('strval', array_keys($best)), true) : null;
+    }
+
+    /**
+     * A campaign or source as the breakdown keeps it: itself if it's one of
+     * the top ones (or there are only a few), otherwise the rest
+     *
+     * @param array<string, array<string, true>|null> $keep From topTagValues(), by dimension
+     */
+    private static function keptValue(array $keep, string $dimension, string $value): string
+    {
+        $top = $keep[$dimension] ?? null;
+        return $top === null || isset($top[$value]) ? $value : self::REST_KEY;
+    }
+
+    /**
+     * The breakdown's order for campaigns and sources: most visitors first,
+     * then "no campaign" last, then by name
+     */
+    private static function compareTagValues(string|int $a, int $aVisitors, string|int $b, int $bVisitors): int
+    {
+        return [$bVisitors, $a === '' ? 1 : 0, $a] <=> [$aVisitors, $b === '' ? 1 : 0, $b];
+    }
+
+    /**
+     * @param array<string, int> $counts value => visitors
+     * @return array<string, int> In the breakdown's order
+     */
+    private static function sortTagCounts(array $counts): array
+    {
+        uksort($counts, fn($a, $b) => self::compareTagValues($a, $counts[$a], $b, $counts[$b]));
+        return $counts;
     }
 
     /**
@@ -685,29 +791,86 @@ class SegmentsService extends Component
     }
 
     /**
-     * Add 1 to one counter, creating the row if it's the first of the day.
-     * A single upsert, so simultaneous requests can't lose counts.
+     * Add 1 to one counter in several rows, creating any that are the day's
+     * first: a single multi-row upsert, so simultaneous requests can't lose
+     * counts, in one round trip rather than one per group. Values are bound,
+     * never written into the SQL.
+     *
+     * @param array<array{0: string, 1: string, 2: string}> $keys Dimension, value and goal type of each row
+     *   (all different)
      */
-    private function increment(
+    private function incrementMany(
         Test $test,
         string $variant,
-        string $dimension,
-        string $value,
-        string $goalType,
+        array $keys,
         string $column,
         ?DateTime $date = null,
     ): void {
-        Db::upsert(self::TABLE, [
-            'testId' => (int) $test->id,
-            'date' => TrackingService::statsDate($date),
-            'variant' => $variant,
-            'dimension' => $dimension,
-            'value' => mb_substr($value, 0, VisitorGroups::UTM_MAX_LENGTH),
-            'goalType' => $goalType,
-            $column => 1,
-        ], [
+        if ($keys === []) {
+            return;
+        }
+
+        $db = Craft::$app->getDb();
+        $day = TrackingService::statsDate($date);
+        $now = Db::prepareDateForDb(new DateTime());
+        $columns = [
+            'testId', 'date', 'variant', 'dimension', 'value', 'goalType', $column, 'dateCreated', 'dateUpdated', 'uid',
+        ];
+        // Each placeholder used once: PDO allows a repeated name only when it emulates prepares
+        $params = [':updated' => $now];
+        $values = [];
+        foreach (array_values($keys) as $i => [$dimension, $value, $goalType]) {
+            $value = mb_substr($value, 0, VisitorGroups::UTM_MAX_LENGTH);
+            $row = [(int) $test->id, $day, $variant, $dimension, $value, $goalType, 1];
+            $placeholders = [];
+            foreach ($row as $j => $v) {
+                $params[":r{$i}c{$j}"] = $v;
+                $placeholders[] = ":r{$i}c{$j}";
+            }
+            $params[":r{$i}created"] = $now;
+            $params[":r{$i}updated"] = $now;
+            $params[":r{$i}uid"] = StringHelper::UUID();
+            $placeholders[] = ":r{$i}created";
+            $placeholders[] = ":r{$i}updated";
+            $placeholders[] = ":r{$i}uid";
+            $values[] = '(' . implode(', ', $placeholders) . ')';
+        }
+
+        $sql = 'INSERT INTO ' . self::TABLE
+            . ' (' . implode(', ', array_map(fn($c) => "[[{$c}]]", $columns)) . ')'
+            . ' VALUES ' . implode(', ', $values);
+        if ($db->getIsPgsql()) {
             // Qualified: in Postgres's ON CONFLICT, a bare name is ambiguous with the proposed row
-            $column => new Expression(self::TABLE . ".[[{$column}]] + 1"),
-        ]);
+            $sql .= ' ON CONFLICT ([[testId]], [[date]], [[variant]], [[dimension]], [[value]], [[goalType]])'
+                . " DO UPDATE SET [[{$column}]] = " . self::TABLE . ".[[{$column}]] + 1, [[dateUpdated]] = :updated";
+        } else {
+            $sql .= " ON DUPLICATE KEY UPDATE [[{$column}]] = [[{$column}]] + 1, [[dateUpdated]] = :updated";
+        }
+
+        // Two requests counting the same groups at once can deadlock on MySQL (R10: about 2% of new visitors at 200
+        // at once, their group counts lost). The database undoes the statement that loses, so it's safe to run again;
+        // not inside a transaction, which the database would have undone as a whole.
+        for ($attempt = 1;; $attempt++) {
+            try {
+                $db->createCommand($sql, $params)->execute();
+                return;
+            } catch (\yii\db\Exception $e) {
+                if ($attempt >= 5 || $db->getTransaction() !== null || !self::isDeadlock($e)) {
+                    throw $e;
+                }
+                usleep(random_int(2000, 20000) * $attempt);
+            }
+        }
+    }
+
+    /**
+     * Whether the database chose this statement to undo because of a deadlock (MySQL 1213, SQLSTATE 40001 or
+     * Postgres's 40P01)
+     */
+    public static function isDeadlock(\yii\db\Exception $e): bool
+    {
+        $info = is_array($e->errorInfo) ? $e->errorInfo : [];
+
+        return in_array($info[0] ?? null, ['40001', '40P01'], true) || ($info[1] ?? null) === 1213;
     }
 }

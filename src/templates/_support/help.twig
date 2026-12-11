@@ -3,13 +3,12 @@
  # Variables: test (optional: the test the help is about)
  #}
 {% set test = test ?? null %}
-{% set fullText = craft.abtestcraft.getDiagnostics(test, false) %}
-{% set hiddenText = craft.abtestcraft.getDiagnostics(test, true) %}
+{# The diagnostics are loaded when the dialog opens (abtestcraft/tests/diagnostics): building them reads whole tables #}
 {% set issueUrl = 'https://github.com/livehanddotcom/abtestcraft/issues/new?template=bug_report.yml' %}
 
 {# Parts are found relative to each other, not by ID: Craft prefixes IDs on plugin settings pages #}
 <button type="button" class="btn small" onclick="this.nextElementSibling.showModal()">Get help</button>
-<dialog id="abtc-help" class="abtc-help" aria-labelledby="abtc-help-title">
+<dialog id="abtc-help" class="abtc-help" aria-labelledby="abtc-help-title" data-test-id="{{ test ? test.id }}">
     <h2 id="abtc-help-title" tabindex="-1" autofocus>Get help</h2>
     <p>For how things work, see the <a href="https://abtestcraft.com/docs" target="_blank" rel="noopener">documentation</a>. To ask a question or report a problem:</p>
     <ul>
@@ -24,11 +23,11 @@
     </label>
     <label for="abtc-help-text" class="visually-hidden">Diagnostics</label>
     <textarea id="abtc-help-text" class="text fullwidth abtc-help-text" rows="14" readonly
-              data-full="{{ fullText|e('html_attr') }}" data-hidden="{{ hiddenText|e('html_attr') }}">{{ hiddenText }}</textarea>
+              aria-busy="true">Loading diagnostics…</textarea>
 
     <div class="abtc-help-buttons">
         <span class="abtc-help-copied" role="status"></span>
-        <button type="button" class="btn abtc-help-copy">Copy diagnostics</button>
+        <button type="button" class="btn abtc-help-copy" disabled>Copy diagnostics</button>
         <button type="button" class="btn submit" onclick="this.closest('dialog').close()">Close</button>
     </div>
 </dialog>
@@ -38,11 +37,43 @@
     var text = dialog.querySelector('.abtc-help-text');
     var hide = dialog.querySelector('.abtc-help-hide-input');
     var status = dialog.querySelector('.abtc-help-copied');
+    var copy = dialog.querySelector('.abtc-help-copy');
+    var texts = null;
+    var loading = false;
+    var show = function () {
+        text.value = texts[hide.checked ? 'hidden' : 'full'];
+    };
+    // Loaded the first time the dialog opens (and again after a failure)
+    dialog.previousElementSibling.addEventListener('click', function () {
+        if (texts || loading) {
+            return;
+        }
+        loading = true;
+        text.setAttribute('aria-busy', 'true');
+        text.value = 'Loading diagnostics…';
+        var testId = dialog.getAttribute('data-test-id');
+        Craft.sendActionRequest('GET', 'abtestcraft/tests/diagnostics', { params: testId ? { testId: testId } : {} })
+            .then(function (response) {
+                texts = { full: String(response.data.full || ''), hidden: String(response.data.hidden || '') };
+                show();
+                copy.disabled = false;
+            })
+            .catch(function (e) {
+                var message = e && e.response && e.response.data && e.response.data.message;
+                text.value = 'The diagnostics could not be loaded' + (message ? ': ' + message : '.') + ' Close this and open it again to retry.';
+            })
+            .finally(function () {
+                loading = false;
+                text.removeAttribute('aria-busy');
+            });
+    });
     hide.addEventListener('change', function () {
-        text.value = text.getAttribute(hide.checked ? 'data-hidden' : 'data-full');
+        if (texts) {
+            show();
+        }
         status.textContent = '';
     });
-    dialog.querySelector('.abtc-help-copy').addEventListener('click', function () {
+    copy.addEventListener('click', function () {
         var done = function () { status.textContent = 'Copied. Paste it into your issue or email.'; };
         var fallback = function () {
             text.focus();

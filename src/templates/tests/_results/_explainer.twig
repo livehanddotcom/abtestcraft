@@ -38,9 +38,9 @@
             {# The fallback: nothing to plan from yet #}
             The planned sample is worked out from the original's {{ isRevenue ? 'revenue per visitor' : 'conversion rate' }},
             {{- isRevenue or baseRate <= 0 ? ' and it has no ' ~ (isRevenue ? 'revenue' : 'conversions') ~ ' yet' : ' which is too close to 100% to plan from' }}.
-            Until it can be, the test waits for at least {{ stats.sampleSizeNeeded|number }} visitors per version.
+            Until it can be, the test waits for at least {{ stats.sampleSizeNeeded|number_format }} visitors per version.
         {% elseif stats.sampleSizeNeeded ?? false %}
-            This test plans for {{ stats.sampleSizeNeeded|number }} visitors per version: enough to reliably catch a change of {{ mdePct }}% or more{% if isRevenue %}{% if rev.versions.control.revenuePerVisitor > 0 %} from the original's {{ macros.money(rev.versions.control.revenuePerVisitor, rev.currency) }} per visitor{% endif %}{% elseif baseRate > 0 %} from the original's {{ baseRate }}%{% endif %}.
+            This test plans for {{ stats.sampleSizeNeeded|number_format }} visitors per version: enough to reliably catch a change of {{ mdePct }}% or more{% if isRevenue %}{% if rev.versions.control.revenuePerVisitor > 0 %} from the original's {{ macros.money(rev.versions.control.revenuePerVisitor, rev.currency) }} per visitor{% endif %}{% elseif baseRate > 0 %} from the original's {{ baseRate }}%{% endif %}.
         {% endif %}
         Catching half that change would take about four times the visitors, and a page that converts less needs more.
         {% if not isReport and currentUser and currentUser.admin %}The {{ mdePct }}% (the smallest change worth detecting) and the {{ thresholdPct }}% are in the <a href="{{ url('settings/plugins/abtestcraft') }}">plugin settings</a>.{% endif %}

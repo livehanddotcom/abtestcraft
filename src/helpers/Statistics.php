@@ -253,9 +253,14 @@ final class Statistics
     }
 
     /**
-     * Normal-approximation confidence interval for a proportion.
+     * Wilson score confidence interval for a proportion. Unlike the plain
+     * normal approximation (rate ± z·√(rate(1−rate)/n)) it never collapses to
+     * a single point at 0% or 100% (0 of 500 visitors is "0% to 0.77%", not
+     * "0% to 0%"), and it keeps close to its stated coverage on small samples
+     * and low rates.
      *
-     * @return array{lower: float, upper: float, margin: float} As proportions (0-1)
+     * @return array{lower: float, upper: float, margin: float} As proportions (0-1); margin is half the
+     *     range's width (the range isn't centred on the rate)
      */
     public static function proportionInterval(float $rate, int $n, float $confidence = 0.95): array
     {
@@ -263,13 +268,20 @@ final class Statistics
             return ['lower' => 0.0, 'upper' => 0.0, 'margin' => 0.0];
         }
 
+        $rate = max(0.0, min(1.0, $rate));
         $z = self::normalQuantile(1 - (1 - $confidence) / 2);
-        $margin = $z * sqrt($rate * (1 - $rate) / $n);
+        $z2 = $z * $z;
+        $denominator = 1 + $z2 / $n;
+        $centre = ($rate + $z2 / (2 * $n)) / $denominator;
+        $half = $z * sqrt($rate * (1 - $rate) / $n + $z2 / (4 * $n * $n)) / $denominator;
+        // Exactly 0 and 1 at the ends (rounding error left 4e-19 there)
+        $lower = $rate === 0.0 ? 0.0 : max(0.0, $centre - $half);
+        $upper = $rate === 1.0 ? 1.0 : min(1.0, $centre + $half);
 
         return [
-            'lower' => max(0.0, $rate - $margin),
-            'upper' => min(1.0, $rate + $margin),
-            'margin' => $margin,
+            'lower' => $lower,
+            'upper' => $upper,
+            'margin' => ($upper - $lower) / 2,
         ];
     }
 
