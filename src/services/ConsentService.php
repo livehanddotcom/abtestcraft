@@ -163,6 +163,14 @@ class ConsentService extends Component
      * before re-sending the stored choice as an update; treating that default
      * as a "no" would briefly withdraw consent, and the page-visit beacon
      * firing in that moment would remove a consenting visitor's cookies.
+     *
+     * A `default` of "granted" counts only when no choice is stored yet, and
+     * only when the page sets no default for a region (R14-C1): with
+     * `default: denied` for the EU and `default: granted` everywhere else,
+     * the script can't tell where the visitor is, so it waits for the
+     * visitor's choice. Withdrawing consent keeps the marker cookie, so the
+     * next page's beacon reaches the server, which removes the visitor's
+     * cookies (R14-C2).
      */
     public function getConsentScript(): string
     {
@@ -182,16 +190,22 @@ class ConsentService extends Component
 var C={$cookie},S={$signal};
 function set(v){var c=C+'='+(v?'1':'0')+';path=/;max-age={$maxAge};SameSite=Lax';
 if(location.protocol==='https:'){c+=';Secure';}document.cookie=c;
-if(!v){document.cookie='_abtestcraft_on=;path=/;max-age=0';document.cookie='_abtestcraft_first=;path=/;max-age=0';}}
+if(!v){document.cookie='_abtestcraft_first=;path=/;max-age=0';}}
 function ck(n){var a=document.cookie.split(';');for(var i=0;i<a.length;i++){var p=a[i].replace(/^\s+/,'');
 if(p.indexOf(n+'=')===0){var v=p.substring(n.length+1);
 try{return decodeURIComponent(v);}catch(e){return v;}}}return null;}
 var A=window.ABTestCraft=window.ABTestCraft||{};A.setConsent=function(v){set(!!v);};
 A.hasConsent=function(){var o=ck(C);if(o==='0'){return false;}if(o==='1'){return true;}{$banner}};
 if(!S){return;}
-function seen(a){if(!a||a[0]!=='consent'||!a[2]||typeof a[2][S]!=='string'){return;}
-var g=a[2][S]==='granted';if(a[1]==='update'||(a[1]==='default'&&g)){set(g);}}
-var dl=window.dataLayer=window.dataLayer||[];for(var i=0;i<dl.length;i++){seen(dl[i]);}
+var R=false,D=false;
+function ours(a){return a&&a[0]==='consent'&&a[2]&&typeof a[2][S]==='string';}
+function seen(a){if(!ours(a)){return;}var g=a[2][S]==='granted';
+if(a[1]==='update'){D=false;set(g);return;}if(a[1]!=='default'){return;}
+if(a[2].region!=null){if(!R){R=true;if(D){D=false;document.cookie=C+'=;path=/;max-age=0';}}return;}
+if(g&&!R&&ck(C)===null){D=true;set(true);}}
+var dl=window.dataLayer=window.dataLayer||[];
+for(var i=0;i<dl.length;i++){if(ours(dl[i])&&dl[i][1]==='default'&&dl[i][2].region!=null){R=true;}}
+for(i=0;i<dl.length;i++){seen(dl[i]);}
 var p=dl.push;dl.push=function(){for(var j=0;j<arguments.length;j++){seen(arguments[j]);}
 return p.apply(dl,arguments);};
 })();</script>

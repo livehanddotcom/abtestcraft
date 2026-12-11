@@ -584,6 +584,105 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame(['Kept', 'Edited in the variant (variant)'], $titles);
     }
 
+    /**
+     * R14-M1: the R13 J3 fix only looked at the draft's own blocks. A block inside a block (Matrix in Matrix, or
+     * nested entries in CKEditor inside a block) that the variant edited in one save was still removed when the page
+     * removed it.
+     */
+    public function testANestedBlockTheVariantEditedStaysWhenThePageRemovesIt(): void
+    {
+        [$page, $matrix] = $this->makeVersionedPage(true);
+        [$groupType, $inner, $itemType] = $this->nestedMatrix($matrix);
+        $item = fn(string $title) => ['type' => $itemType, 'enabled' => true, 'title' => $title, 'fields' => []];
+        $group = fn(array $innerValue) => ['type' => $groupType, 'enabled' => true, 'title' => 'Group', 'fields' => [$inner => $innerValue]];
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1'], 'entries' => [
+            'new1' => $group(['sortOrder' => ['new1', 'new2'], 'entries' => ['new1' => $item('Y1'), 'new2' => $item('Y2')]]),
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+        // The variant edits Y1, in one save
+        $draft = $test->getVariantEntry();
+        $x = $draft->getFieldValue($matrix)->status(null)->one();
+        $ys = $x->getFieldValue($inner)->status(null)->all();
+        $draft->setFieldValue($matrix, ['sortOrder' => [(string) $x->id], 'entries' => [
+            (string) $x->id => $group(['sortOrder' => [(string) $ys[0]->id, (string) $ys[1]->id], 'entries' => [
+                (string) $ys[0]->id => $item('Y1 (variant)'),
+            ]]),
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+
+        // The page removes Y1
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $px = $page->getFieldValue($matrix)->status(null)->one();
+        $pys = $px->getFieldValue($inner)->status(null)->all();
+        $page->setFieldValue($matrix, ['sortOrder' => [(string) $px->id], 'entries' => [
+            (string) $px->id => $group(['sortOrder' => [(string) $pys[1]->id], 'entries' => []]),
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+
+        $variantGroup = $test->getVariantEntry()->getFieldValue($matrix)->status(null)->one();
+        $this->assertSame(
+            ['Y1 (variant)', 'Y2'],
+            array_map(fn(Entry $b) => $b->title, $variantGroup->getFieldValue($inner)->status(null)->all())
+        );
+    }
+
+    /**
+     * R14-M2: a revert only marked the page's own changes as new, not its blocks'. A block the variant has its own
+     * copy of (it edited the block's title) kept the text the page was reverted away from, and publishing the
+     * variant put it back on the page.
+     */
+    public function testRevertingThePageReachesABlockTheVariantEdited(): void
+    {
+        [$page, $matrix, $blockType] = $this->makeVersionedPage(true);
+        $text = $this->textField($matrix, $blockType);
+        $block = fn(string $title, string $value) => ['type' => $blockType, 'enabled' => true, 'title' => $title, 'fields' => [$text => $value]];
+        // (a second later: Craft makes no revision of a page saved in the same second as its last one)
+        sleep(1);
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1'], 'entries' => ['new1' => $block('X', 'T1')]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+        // The variant edits the block's title: it has its own copy of the block
+        $draft = $test->getVariantEntry();
+        $x = $draft->getFieldValue($matrix)->status(null)->one();
+        // (only the title, as the entry editor posts only what changed)
+        $draft->setFieldValue($matrix, ['sortOrder' => [(string) $x->id], 'entries' => [
+            (string) $x->id => ['type' => $blockType, 'enabled' => true, 'title' => 'X (variant)', 'fields' => []],
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+
+        // The page edits the block's text, then (a second later) its title
+        $save = function(string $title, string $value) use ($page, $matrix, $block) {
+            sleep(1);
+            $live = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $px = $live->getFieldValue($matrix)->status(null)->one();
+            $live->setFieldValue($matrix, ['sortOrder' => [(string) $px->id], 'entries' => [(string) $px->id => $block($title, $value)]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($live), json_encode($live->getErrors()));
+        };
+        $save('X', 'T2');
+        $save('X2', 'T2');
+        $variantBlock = fn() => $test->getVariantEntry()->getFieldValue($matrix)->status(null)->one();
+        $this->assertSame('T2', (string) $variantBlock()->getFieldValue($text), 'The page\'s edit reached the variant');
+
+        // Back to the revision with T1
+        $revision = null;
+        foreach (Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)->orderBy(['elements.id' => SORT_ASC])->all() as $candidate) {
+            $candidateBlock = $candidate->getFieldValue($matrix)->status(null)->one();
+            if ($candidateBlock && (string) $candidateBlock->getFieldValue($text) === 'T1') {
+                $revision = $candidate;
+            }
+        }
+        $this->assertNotNull($revision, 'A revision with the block\'s first text');
+        sleep(1);
+        Craft::$app->getRevisions()->revertToRevision($revision, (int) $this->admin->id);
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+
+        $this->assertSame('T1', (string) $variantBlock()->getFieldValue($text), 'The revert reached the variant');
+        $this->assertSame('X (variant)', $variantBlock()->title, 'The variant\'s own edit stays');
+    }
+
     public function testOnePublishOfATestAtATime(): void
     {
         // A double click or two people publishing at once (R1-3): without a lock both could apply the draft (two
@@ -1008,6 +1107,46 @@ class VariantDraftsIntegrationTest extends Unit
         $this->markTestSkipped($withMatrix
             ? 'Needs a section with revisions and an entry type with a Matrix field'
             : 'Needs a section that keeps revisions');
+    }
+
+    /**
+     * A block type of the Matrix field with a Matrix field of its own, and that field's block type (the CI site's
+     * Group block)
+     *
+     * @return array{0: string, 1: string, 2: string}
+     */
+    private function nestedMatrix(string $matrix): array
+    {
+        $field = Craft::$app->getFields()->getFieldByHandle($matrix);
+        foreach ($field instanceof \craft\fields\Matrix ? $field->getEntryTypes() : [] as $type) {
+            foreach ($type->getFieldLayout()->getCustomFields() as $inner) {
+                if ($inner instanceof \craft\fields\Matrix && $type->hasTitleField) {
+                    foreach ($inner->getEntryTypes() as $itemType) {
+                        if ($itemType->hasTitleField) {
+                            return [$type->handle, $inner->handle, $itemType->handle];
+                        }
+                    }
+                }
+            }
+        }
+        $this->markTestSkipped('Needs a block type with a Matrix field of its own (the CI site\'s Group block)');
+    }
+
+    /** A plain text field of the block type (the CI site's Summary) */
+    private function textField(string $matrix, string $blockType): string
+    {
+        $field = Craft::$app->getFields()->getFieldByHandle($matrix);
+        foreach ($field instanceof \craft\fields\Matrix ? $field->getEntryTypes() : [] as $type) {
+            if ($type->handle !== $blockType) {
+                continue;
+            }
+            foreach ($type->getFieldLayout()->getCustomFields() as $candidate) {
+                if ($candidate instanceof \craft\fields\PlainText) {
+                    return $candidate->handle;
+                }
+            }
+        }
+        $this->markTestSkipped('Needs a block type with a plain text field (the CI site\'s Summary)');
     }
 
     private function samplePage(?int $alsoOnSiteId): Entry
