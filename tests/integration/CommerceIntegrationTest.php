@@ -642,6 +642,49 @@ class CommerceIntegrationTest extends Unit
         $this->assertEquals(110, $amounts['total']);
     }
 
+    /**
+     * R14-D2: 20% VAT included in prices and on shipping, removed for a buyer abroad (or with a valid VAT ID).
+     * Commerce adds the removals as discounts: -$20 on the $120 item, -$2 on the $12 shipping. Without tax and
+     * shipping that's $100, as for a buyer at home; the shipping's removal isn't taken off the products
+     */
+    public function testIncludedTaxRemovedFromShippingIsntTakenOffTheProducts(): void
+    {
+        foreach (['order_total_shipping' => true, 'shipping' => false, 'price_shipping' => false, 'order_total_price' => true] as $taxable => $orderLevel) {
+            $order = $this->createCart(120.0);
+            $order->setRecalculationMode(Order::RECALCULATION_MODE_NONE);
+            $item = $order->getLineItems()[0];
+            $snapshot = ['taxable' => $taxable, 'include' => true, 'rate' => 0.2];
+            if (in_array($taxable, ['order_total_shipping', 'shipping'], true)) {
+                $itemVat = $this->adjustment('discount', -20.0);
+                $itemVat->sourceSnapshot = ['taxable' => 'price', 'include' => true, 'rate' => 0.2];
+                $itemVat->setLineItem($item);
+                $shippingVat = $this->adjustment('discount', -2.0);
+                $shippingVat->sourceSnapshot = $snapshot;
+                if (!$orderLevel) {
+                    $shippingVat->setLineItem($item);
+                }
+                $adjustments = [$itemVat, $shippingVat];
+            } else {
+                $vat = $this->adjustment('discount', -22.0);
+                $vat->sourceSnapshot = $snapshot;
+                if (!$orderLevel) {
+                    $vat->setLineItem($item);
+                }
+                $adjustments = [$vat];
+            }
+            $shipping = $this->adjustment('shipping', 12.0);
+            if ($taxable === 'shipping' || $taxable === 'price_shipping') {
+                $shipping->setLineItem($item);
+            }
+            $order->setAdjustments([...$adjustments, $shipping]);
+
+            $amounts = CommerceService::orderAmounts($order);
+
+            $this->assertEqualsWithDelta(100, $amounts['net'], 0.01, $taxable);
+            $this->assertEquals(110, $amounts['total'], $taxable);
+        }
+    }
+
     public function testAFreeOrderIsAPurchaseWorthNothing(): void
     {
         $test = $this->createTest();
@@ -832,6 +875,67 @@ class CommerceIntegrationTest extends Unit
         $this->assertEquals(10, (float) $row['amountTotal']);
         $this->assertEquals(10, (float) $row['refundedTotal']);
         $this->assertEquals(10, (float) $row['refundedNet']);
+    }
+
+    /**
+     * R14-D1: an item out of stock is taken off a paid order, then its money refunded. The refund only gives back
+     * what was paid too much: the order is worth its new value. A refund beyond that comes off as usual
+     */
+    public function testARefundOfWhatWasPaidTooMuchLeavesTheOrdersValue(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(70.0);
+        $this->addItem($order, 30.0, 'ABTC-GONE');
+        $this->complete($order);
+        $this->pay($order, 100.0);
+
+        foreach ($order->getLineItems() as $lineItem) {
+            if ((float) $lineItem->price === 30.0) {
+                $order->removeLineItem($lineItem);
+            }
+        }
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        $this->refund($order, 30.0);
+
+        $row = $this->orderRow($test, $order);
+        $this->assertEquals(70, (float) $row['amountTotal']);
+        $this->assertEquals(0, (float) $row['refundedTotal'], 'Only what was paid too much was given back');
+
+        $this->refund($order, 20.0);
+        $this->assertEquals(20, (float) $this->orderRow($test, $order)['refundedTotal'], 'A real refund counts');
+    }
+
+    /**
+     * R14-D1: the same, the other way round (refunded, then edited), and a payment taken twice then refunded
+     */
+    public function testARefundBeforeTheEditOrOfADuplicatePaymentLeavesTheOrdersValue(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(70.0);
+        $this->addItem($order, 30.0, 'ABTC-GONE');
+        $this->complete($order);
+        $this->pay($order, 100.0);
+        $this->refund($order, 30.0);
+        $this->assertEquals(30, (float) $this->orderRow($test, $order)['refundedTotal'], 'Before the edit: a refund');
+
+        foreach ($order->getLineItems() as $lineItem) {
+            if ((float) $lineItem->price === 30.0) {
+                $order->removeLineItem($lineItem);
+            }
+        }
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        $row = $this->orderRow($test, $order);
+        $this->assertEquals(70, (float) $row['amountTotal']);
+        $this->assertEquals(0, (float) $row['refundedTotal'], 'After it: what was paid too much');
+
+        $twice = $this->createCart(100.0);
+        $this->complete($twice);
+        $this->pay($twice, 100.0);
+        $this->pay($twice, 100.0);
+        $this->refund($twice, 100.0);
+        $this->assertEquals(0, (float) $this->orderRow($test, $twice)['refundedTotal'], 'The second payment, given back');
     }
 
     public function testEditsAfterTheTestEndedAreIgnored(): void
@@ -1489,6 +1593,26 @@ class CommerceIntegrationTest extends Unit
         );
 
         return $transaction;
+    }
+
+    /**
+     * A successful payment of the order, as a gateway saves it
+     */
+    private function pay(Order $order, float $amount): void
+    {
+        $transaction = new Transaction();
+        $transaction->orderId = (int) $order->id;
+        $transaction->type = 'purchase';
+        $transaction->status = 'success';
+        $transaction->amount = $amount;
+        $transaction->paymentAmount = $amount;
+        $transaction->currency = $order->currency;
+        $transaction->paymentCurrency = $order->currency;
+        $transaction->paymentRate = 1;
+        $this->assertTrue(
+            Commerce::getInstance()->getTransactions()->saveTransaction($transaction),
+            json_encode($transaction->getErrors())
+        );
     }
 
     private function createStatus(?int $storeId = null): OrderStatus

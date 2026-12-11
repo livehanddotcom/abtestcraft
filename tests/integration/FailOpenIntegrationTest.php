@@ -11,8 +11,16 @@ use craft\helpers\StringHelper;
 use craft\events\TemplateEvent;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\LockWait;
+use livehand\abtestcraft\services\CascadeService;
 use livehand\abtestcraft\services\ConsentService;
+use livehand\abtestcraft\services\StateService;
+use livehand\abtestcraft\services\TestsService;
+use livehand\abtestcraft\widgets\TestsWidget;
+use livehand\abtestcraft\log\RecentProblemsTarget;
 use livehand\abtestcraft\services\RoutingService;
+use livehand\abtestcraft\variables\ABTestCraftVariable;
+use craft\elements\Entry;
 
 /**
  * R10: when the plugin's database work fails (a lock wait timeout or deadlock on its tables, a table lost in a partial
@@ -65,6 +73,34 @@ class FailOpenIntegrationTest extends Unit
         $after = new TemplateEvent(['template' => 'pages/_entry', 'output' => self::PAGE]);
         $plugin->afterRenderPage($after);
         $this->assertSame(self::PAGE, $after->output);
+    }
+
+    /**
+     * R14-F2: the template helpers the README suggests for navigation run during the render, outside the plugin's
+     * render handlers. A failure in them gives the page Craft's own answer, not an error page, and keeps it out of
+     * page caches.
+     */
+    public function testAFailureInTheTemplateHelpersGivesCraftsOwnAnswer(): void
+    {
+        $this->swap('cascade', new class extends CascadeService {
+            public function isVariantEntry(int $entryId, ?int $siteId = null): ?\livehand\abtestcraft\models\Test
+            {
+                throw new \RuntimeException('R14 test: the plugin\'s tables are unreadable');
+            }
+        });
+        $entry = Entry::find()->section('*')->level(1)->hasDescendants()->status(null)->one()
+            ?? Entry::find()->status(null)->one();
+        $this->assertNotNull($entry);
+        Craft::$app->getResponse()->getHeaders()->remove('Cache-Control');
+        $variable = new ABTestCraftVariable();
+
+        $this->assertFalse($variable->isVariantEntry($entry));
+        $this->assertSame(
+            array_map(fn($e) => $e->id, $entry->getChildren()->all()),
+            array_map(fn($e) => $e->id, $variable->getChildren($entry)),
+        );
+        $this->assertSame('private, no-cache', Craft::$app->getResponse()->getHeaders()->get('Cache-Control'));
+        Craft::$app->getResponse()->getHeaders()->remove('Cache-Control');
     }
 
     public function testAFailureAddingTheScriptLeavesThePageAsRendered(): void
@@ -164,6 +200,148 @@ class FailOpenIntegrationTest extends Unit
 
         $this->assertSame('the caller\'s work before', $state->get($before));
         $this->assertSame('the caller\'s work after', $state->get($after));
+    }
+
+    /**
+     * R14-F1: on a deadlock MySQL rolls back the caller's whole transaction, not just the statement. Yii then skips
+     * the savepoint's release or rollback without a word, so carrying on would commit the rest of the caller's work
+     * on its own (an order saved without the line items added before the deadlock). The error must reach the caller,
+     * whether the plugin's code threw it or caught it itself.
+     *
+     * @dataProvider transactionLostProvider
+     */
+    public function testWhenTheCallersTransactionIsLostTheCallerIsTold(bool $pluginCatchesIt): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $before = $this->stateKey();
+        $db = Craft::$app->getDb();
+
+        $transaction = $db->beginTransaction();
+        $thrown = null;
+        try {
+            $state->set($before, 'the caller\'s work before');
+            FailOpen::run('R14 test', function () use ($db, $pluginCatchesIt) {
+                // What InnoDB does on a deadlock: the whole transaction is rolled back
+                $db->createCommand('ROLLBACK')->execute();
+                $e = new \yii\db\Exception('Deadlock found', ['40001', 1213, 'Deadlock found'], 1213);
+                if ($pluginCatchesIt) {
+                    return 'carried on';
+                }
+                throw $e;
+            }, 'fallback');
+        } catch (\Throwable $e) {
+            $thrown = $e;
+        }
+        $this->assertNotNull($thrown, 'The caller is told its transaction is gone');
+        // The caller's own error handling rolls back as usual, at its own level
+        $this->assertSame(1, $transaction->level);
+        $transaction->rollBack();
+        $this->assertFalse($transaction->getIsActive());
+        $this->assertNull($state->get($before));
+    }
+
+    public static function transactionLostProvider(): array
+    {
+        return ['the plugin\'s code throws' => [false], 'the plugin\'s code catches it' => [true]];
+    }
+
+    /**
+     * R14-F3: the plugin's recent problems are saved whenever the logger flushes, usually in the middle of someone
+     * else's transaction (an entry or order save). A failure saving them must leave that transaction working.
+     */
+    public function testSavingRecentProblemsInsideTheCallersTransactionLeavesItWorking(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $before = $this->stateKey();
+        $after = $this->stateKey();
+        $this->swap('state', new class extends StateService {
+            public function set(string $key, string $value): void
+            {
+                if ($key === RecentProblemsTarget::STATE_KEY) {
+                    (new Query())->from('{{%abtestcraft_r14_no_such_table}}')->all();
+                }
+                parent::set($key, $value);
+            }
+        });
+        $target = new RecentProblemsTarget();
+        $target->messages = [['R14 test problem', \yii\log\Logger::LEVEL_ERROR, 'abtestcraft', time()]];
+
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        try {
+            ABTestCraft::getInstance()->state->set($before, 'the caller\'s work before');
+            $target->export();
+            // Fails on Postgres if the failed statement aborted the transaction
+            ABTestCraft::getInstance()->state->set($after, 'the caller\'s work after');
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            if ($transaction->getIsActive()) {
+                $transaction->rollBack();
+            }
+            throw $e;
+        }
+
+        $this->assertSame('the caller\'s work before', $state->get($before));
+        $this->assertSame('the caller\'s work after', $state->get($after));
+    }
+
+    /**
+     * R14-F4: Craft's Dashboard renders every widget without catching. A failure in the plugin's widget leaves the
+     * Dashboard working, with a note in the widget.
+     */
+    public function testAFailureInTheWidgetLeavesTheDashboardWorking(): void
+    {
+        $this->swap('tests', new class extends TestsService {
+            public function getTestsByStatus(string $filter = 'active', int|string|null $siteId = null): array
+            {
+                throw new \RuntimeException('R14 test: the plugin\'s tables are unreadable');
+            }
+        });
+        $userService = Craft::$app->getUser();
+        $previous = $userService->getIdentity();
+        $userService->setIdentity(\craft\elements\User::find()->admin()->status(null)->one());
+        try {
+            $html = (new TestsWidget())->getBodyHtml();
+        } finally {
+            $userService->setIdentity($previous);
+        }
+        $this->assertStringContainsString('couldn’t be loaded', (string) $html);
+    }
+
+    /**
+     * R14-J4: Postgres waits for a lock forever by default. A lock held on the plugin's tables (a long `craft up`, a
+     * backup) made every page wait for it. The plugin's own work now gives up after a short wait and falls back, and
+     * the connection's own setting is back afterwards, so Craft's queries wait as before.
+     */
+    public function testALockOnThePluginsTablesEndsInAFallbackNotAWait(): void
+    {
+        $db = Craft::$app->getDb();
+        if (!$db->getIsPgsql()) {
+            $this->markTestSkipped('MySQL gives up after innodb_lock_wait_timeout on its own');
+        }
+        $table = $db->getSchema()->getRawTableName('{{%abtestcraft_tests}}');
+        $other = new \PDO($db->dsn, $db->username, $db->password);
+        $other->exec('BEGIN');
+        $other->exec(sprintf('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', $db->quoteTableName($table)));
+        try {
+            $started = microtime(true);
+            $result = FailOpen::run('R14 test', fn() => (new Query())->from('{{%abtestcraft_tests}}')->count(), 'fallback');
+            $waited = microtime(true) - $started;
+            $this->assertSame('fallback', $result);
+            $this->assertLessThan(5, $waited, 'Gave up after a short wait');
+
+            // Inside the caller's transaction too, which goes on working
+            $key = $this->stateKey();
+            $transaction = $db->beginTransaction();
+            $this->assertSame('fallback', FailOpen::run('R14 test', fn() => (new Query())->from('{{%abtestcraft_tests}}')->count(), 'fallback'));
+            ABTestCraft::getInstance()->state->set($key, 'the caller\'s work');
+            $transaction->commit();
+            $this->assertSame('the caller\'s work', ABTestCraft::getInstance()->state->get($key));
+        } finally {
+            $other->exec('ROLLBACK');
+        }
+
+        $this->assertSame('0', (string) $db->createCommand('SHOW lock_timeout')->queryScalar(), 'Craft\'s own queries wait as before');
+        $this->assertSame(3, LockWait::bounded(fn() => 3));
     }
 
     public function testWithoutAFailureItsResultAndWorkStand(): void

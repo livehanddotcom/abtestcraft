@@ -53,6 +53,7 @@ use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\SeoService;
 use livehand\abtestcraft\services\VariantDraftsService;
 use livehand\abtestcraft\services\DiagnosticsService;
+use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\log\RecentProblemsTarget;
 use livehand\abtestcraft\services\ShareLinksService;
 use livehand\abtestcraft\services\StatsService;
@@ -926,6 +927,11 @@ class ABTestCraft extends BasePlugin
      */
     public function beforeRenderPage(TemplateEvent $event): void
     {
+        LockWait::bounded(fn() => $this->chooseVersion($event));
+    }
+
+    private function chooseVersion(TemplateEvent $event): void
+    {
         $template = $event->template;
         $variables = $event->variables;
         try {
@@ -954,6 +960,11 @@ class ABTestCraft extends BasePlugin
      * before render or fails here.
      */
     public function afterRenderPage(TemplateEvent $event): void
+    {
+        LockWait::bounded(fn() => $this->addPageScript($event));
+    }
+
+    private function addPageScript(TemplateEvent $event): void
     {
         if ($this->renderFailed) {
             return;
@@ -1011,10 +1022,12 @@ class ABTestCraft extends BasePlugin
             return;
         }
         $this->requestChecksRan = true;
-        // The site's address for the links in emails, from signed-in control panel users' requests
-        // (first, so this request's checks already use it)
-        $this->notifications->rememberWebUrl();
-        $this->rules->maybeTick();
+        LockWait::bounded(function() {
+            // The site's address for the links in emails, from signed-in control panel users' requests
+            // (first, so this request's checks already use it)
+            $this->notifications->rememberWebUrl();
+            $this->rules->maybeTick();
+        });
     }
 
     /**

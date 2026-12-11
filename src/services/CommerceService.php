@@ -420,13 +420,13 @@ class CommerceService extends Component
             return;
         }
 
-        $refunded = $this->refundedAmount((int) $refund->orderId, $refund);
+        [$refunded, $paid] = $this->refundedAmount((int) $refund->orderId, $refund);
 
         foreach ($rows as $row) {
             if ($this->getAdjustableTest((int) $row['testId'], (string) $row['variant']) === null) {
                 continue;
             }
-            $columns = self::refundedColumns((float) $row['amountNet'], (float) $row['amountTotal'], $refunded);
+            $columns = self::refundedColumns((float) $row['amountNet'], (float) $row['amountTotal'], $refunded, $paid);
             $this->updateRow((int) $row['id'], $columns);
         }
     }
@@ -451,7 +451,7 @@ class CommerceService extends Component
         }
 
         $amounts = self::orderAmounts($order);
-        $refunded = null;
+        $money = null;
         foreach ($rows as $row) {
             $unchanged = round((float) $row['amountNet'], 4) === $amounts['net']
                 && round((float) $row['amountTotal'], 4) === $amounts['total'];
@@ -459,11 +459,11 @@ class CommerceService extends Component
                 continue;
             }
 
-            $refunded ??= $this->refundedAmount((int) $order->id);
+            $money ??= $this->refundedAmount((int) $order->id);
             $this->updateRow((int) $row['id'], [
                 'amountNet' => $amounts['net'],
                 'amountTotal' => $amounts['total'],
-            ] + self::refundedColumns($amounts['net'], $amounts['total'], $refunded));
+            ] + self::refundedColumns($amounts['net'], $amounts['total'], ...$money));
         }
     }
 
@@ -635,29 +635,54 @@ class CommerceService extends Component
     /**
      * The part of an order's included tax that's on its shipping, from tax rates that are included in the
      * price and apply to shipping: all of a rate on shipping only, and the shipping's share of a rate on a
-     * line item's price and shipping, or on the order total.
+     * line item's price and shipping, or on the order total. Also when Commerce removed that tax (for a buyer
+     * abroad, or with a valid VAT ID): it adds the removal as a negative discount made from the tax rate,
+     * worked out before those discounts, so its shipping part is shipping, not products (R14-D2).
      */
     private static function shippingTaxIncluded(Order $order): float
     {
+        $isRemoval = static fn($adjustment): bool => $adjustment->type === 'discount'
+            && is_array($adjustment->sourceSnapshot)
+            && !empty($adjustment->sourceSnapshot['include'])
+            && isset($adjustment->sourceSnapshot['rate'], $adjustment->sourceSnapshot['taxable']);
+        // The removals, which weren't in the amounts the tax was worked out on
+        $removedOnOrder = 0.0;
+        $removedOnItem = [];
+        foreach ($order->getAdjustments() as $adjustment) {
+            if ($isRemoval($adjustment)) {
+                $item = $adjustment->getLineItem();
+                if ($item === null) {
+                    $removedOnOrder += (float) $adjustment->amount;
+                } else {
+                    $removedOnItem[spl_object_id($item)] = ($removedOnItem[spl_object_id($item)] ?? 0.0)
+                        + (float) $adjustment->amount;
+                }
+            }
+        }
+
         $amount = 0.0;
         foreach ($order->getAdjustments() as $adjustment) {
-            if ($adjustment->type !== 'tax' || !$adjustment->included) {
+            $removed = $isRemoval($adjustment);
+            if (!$removed && ($adjustment->type !== 'tax' || !$adjustment->included)) {
                 continue;
             }
+            // Removed tax is a negative amount: its shipping part is added back
+            $tax = $removed ? -(float) $adjustment->amount : (float) $adjustment->amount;
             $taxable = is_array($adjustment->sourceSnapshot) ? ($adjustment->sourceSnapshot['taxable'] ?? null) : null;
             if ($taxable === 'shipping' || $taxable === 'order_total_shipping') {
-                $amount += (float) $adjustment->amount;
+                $amount += $tax;
             } elseif ($taxable === 'order_total_price') {
                 // On products, discounts and shipping together: the shipping's share (R13-D1)
                 $shipping = (float) $order->getTotalShippingCost();
-                $base = (float) $order->getItemSubtotal() + (float) $order->getTotalDiscount() + $shipping;
+                $base = (float) $order->getItemSubtotal() + (float) $order->getTotalDiscount() + $shipping
+                    - $removedOnOrder - array_sum($removedOnItem);
                 if ($base > 0 && $shipping > 0) {
-                    $amount += (float) $adjustment->amount * $shipping / $base;
+                    $amount += $tax * $shipping / $base;
                 }
             } elseif ($taxable === 'price_shipping' && ($item = $adjustment->getLineItem()) !== null) {
-                $base = (float) $item->getTaxableSubtotal('price_shipping');
+                $base = (float) $item->getTaxableSubtotal('price_shipping') - ($removedOnItem[spl_object_id($item)] ?? 0.0);
                 if ($base > 0) {
-                    $amount += (float) $adjustment->amount * (float) $item->getShippingCost() / $base;
+                    $amount += $tax * (float) $item->getShippingCost() / $base;
                 }
             }
         }
@@ -1048,36 +1073,47 @@ class CommerceService extends Component
     }
 
     /**
-     * What's been refunded of an order, in the store's currency (a
-     * transaction's amount, not its payment amount): its successful refund
-     * transactions, plus one not saved yet when its event fired
+     * What's been refunded of an order, and what was paid, in the store's
+     * currency (a transaction's amount, not its payment amount): its
+     * successful refund transactions, plus one not saved yet when its event
+     * fired, and its successful purchases and captures
+     *
+     * @return array{0: float, 1: float} Refunded, paid
      */
-    private function refundedAmount(int $orderId, ?Transaction $pending = null): float
+    private function refundedAmount(int $orderId, ?Transaction $pending = null): array
     {
         $refunded = 0.0;
+        $paid = 0.0;
         $seen = false;
         foreach (Commerce::getInstance()->getTransactions()->getAllTransactionsByOrderId($orderId) as $transaction) {
             $seen = $seen || ($pending?->id !== null && (int) $transaction->id === (int) $pending->id);
-            if ($transaction->type === 'refund' && $transaction->status === 'success') {
+            if ($transaction->status !== 'success') {
+                continue;
+            }
+            if ($transaction->type === 'refund') {
                 $refunded += abs((float) $transaction->amount);
+            } elseif ($transaction->type === 'purchase' || $transaction->type === 'capture') {
+                $paid += (float) $transaction->amount;
             }
         }
         if ($pending !== null && !$seen && $pending->status === 'success' && $pending->id === null) {
             $refunded += abs((float) $pending->amount);
         }
 
-        return round($refunded, 4);
+        return [round($refunded, 4), round($paid, 4)];
     }
 
     /**
      * The refunded columns for an order's value: never more than it, and
-     * "products after discounts" down by the same share of the order
+     * "products after discounts" down by the same share of the order. A
+     * refund of what was paid beyond the order's value (an item taken off a
+     * paid order, a payment taken twice) leaves its value as it is (R14-D1)
      *
      * @return array{refundedTotal: float, refundedNet: float}
      */
-    private static function refundedColumns(float $net, float $total, float $refunded): array
+    private static function refundedColumns(float $net, float $total, float $refunded, float $paid = 0.0): array
     {
-        $refundedTotal = min($total, $refunded);
+        $refundedTotal = min($total, max(0.0, $refunded - max(0.0, $paid - $total)));
 
         return [
             'refundedTotal' => $refundedTotal,

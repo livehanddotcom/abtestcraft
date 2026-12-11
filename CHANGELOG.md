@@ -201,6 +201,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Diagnostics shows how many ABTestCraft emails are waiting in Craft's queue, and whether Craft runs the queue by itself.
 - Pausing a test that's already paused says so; it said only "Could not pause test."
 - A visitor's first page view sends the visitor ID cookie once; it was sent twice.
+- A refund of what was paid beyond an order's value no longer comes off its revenue: removing an out-of-stock item from a paid order and refunding it counted the item twice, and refunding a payment taken twice left the order worth nothing.
+- Where tax included in prices is removed (a buyer abroad, or a valid VAT ID), the tax removed from shipping is no longer taken off the products' revenue.
 - After restoring a database backup, visitors who first came after the backup keep the version they saw, and are counted again; about half were switched to the other version. Each test's cookie now holds the version, then a dot and a short code for the test (`variant.0a1b2c3d4e5f`), so the plugin can tell a restored test from a new test that reuses a deleted one's handle. Cookies set before 1.10.0 still work.
 
 ### Security

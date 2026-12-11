@@ -603,6 +603,24 @@ class PageCacheIntegrationTest extends Unit
             array_map(fn($e) => [(int) $e->id, (int) $e->siteId], $variant->getLocalized()->all()),
             'The page\'s other sites'
         );
+        // Still an element query to templates: a language switcher's entry.localized.siteId(x).one() (R14-A1)
+        $localized = $variant->getLocalized();
+        $this->assertSame(
+            array_map('intval', $original->getLocalized()->status(null)->ids()),
+            array_map('intval', $localized->status(null)->ids())
+        );
+        $this->assertSame($original->getLocalized()->exists(), $localized->exists());
+        foreach (Craft::$app->getSites()->getAllSites() as $site) {
+            $this->assertSame(
+                $original->getLocalized()->siteId($site->id)->status(null)->one()?->id,
+                $localized->siteId($site->id)->status(null)->one()?->id,
+                "Site {$site->handle}"
+            );
+        }
+        // The page it stands for, for templates that look things up by the page (R14-A2, A3)
+        $variable = new \livehand\abtestcraft\variables\ABTestCraftVariable();
+        $this->assertSame($original, $variable->page($variant));
+        $this->assertSame($original, $variable->page($original), 'Any other entry is itself');
         // Its siblings are the page's: Craft leaves out the entry by the variant's ID, so the original must be too
         $siblings = array_map('intval', $variant->getSiblings()->status(null)->ids());
         $this->assertNotContains((int) $original->id, $siblings, 'The page isn\'t its own sibling');

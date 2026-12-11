@@ -31,6 +31,12 @@ final class FailOpen
      */
     public static function run(string $what, callable $work, mixed $fallback = null): mixed
     {
+        // Outside the savepoint, so a lock that times out aborts only the savepoint
+        return LockWait::bounded(fn() => self::runInSavepoint($what, $work, $fallback));
+    }
+
+    private static function runInSavepoint(string $what, callable $work, mixed $fallback): mixed
+    {
         $db = Craft::$app->getDb();
         $savepoint = null;
         $level = 0;
@@ -41,6 +47,9 @@ final class FailOpen
             }
             $result = $work();
         } catch (\Throwable $e) {
+            if ($savepoint !== null && self::callerTransactionLost($db, $savepoint, $level)) {
+                throw $e;
+            }
             if ($savepoint !== null && $savepoint->getIsActive() && $savepoint->level === $level) {
                 try {
                     $savepoint->rollBack();
@@ -55,6 +64,12 @@ final class FailOpen
 
         if ($savepoint === null) {
             return $result;
+        }
+        if (self::callerTransactionLost($db, $savepoint, $level)) {
+            throw new \yii\db\Exception(sprintf(
+                'ABTestCraft: the database transaction was rolled back during %s (a deadlock), so the work around it was stopped.',
+                $what,
+            ));
         }
         try {
             $savepoint->commit();
@@ -78,6 +93,27 @@ final class FailOpen
 
             return $fallback;
         }
+    }
+
+    /**
+     * The caller's transaction is gone when the connection is no longer in one: MySQL rolls back the whole
+     * transaction on a deadlock, and Yii's commit and rollBack then skip their savepoint SQL without a word (R14-F1).
+     * The savepoint is unwound in Yii's bookkeeping so the caller's own rollBack works at its level.
+     */
+    private static function callerTransactionLost(\craft\db\Connection $db, \yii\db\Transaction $savepoint, int $level): bool
+    {
+        if ($db->getMasterPdo()?->inTransaction() !== false) {
+            return false;
+        }
+        while ($savepoint->getIsActive() && $savepoint->level >= $level) {
+            try {
+                $savepoint->rollBack();
+            } catch (\Throwable) {
+                break;
+            }
+        }
+
+        return true;
     }
 
     public static function log(string $what, \Throwable $e): void

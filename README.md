@@ -314,12 +314,12 @@ Results show both either way. For revenue per visitor:
 ### What counts as revenue
 
 - A test counts orders from the store of its site, in that store's currency. With two stores (a US and an EU site, say) and one landing page entry on both sites, create a test on each site: each counts its own store's orders in its own currency, and their results aren't added together. An order paid in one of the store's other payment currencies counts at its value in the store's currency.
-- **Revenue counts** (in the settings): **products after discounts, without tax or shipping** (the default), or **the order total**. Tax and shipping depend on where the customer is, not on the page you're testing. A free-shipping discount comes off the products, so it makes an order look slightly smaller.
+- **Revenue counts** (in the settings): **products after discounts, without tax or shipping** (the default), or **the order total**. Tax and shipping depend on where the customer is, not on the page you're testing. Free shipping leaves the products' revenue as it is. When Commerce removes tax included in prices (for a buyer abroad, or with a valid VAT ID), products count without it, the same as for any other buyer.
 - Donations count as revenue (they're part of the order). Subscriptions don't, since they aren't orders.
 
 ### After checkout
 
-- **Refunds** made in Commerce come off the order's revenue while its test runs (never more than the order's value). The visitor still counts as a buyer. Refunds recorded outside Commerce aren't seen: one made only in the payment provider's dashboard never reaches Commerce (Stripe for Craft Commerce 5.2 records only refunds made in Craft), so the order stays fully paid there and in the results. Refund from the order in Craft's control panel, which also refunds the payment at the provider.
+- **Refunds** made in Commerce come off the order's revenue while its test runs (never more than the order's value). A refund of what was paid beyond the order's value (an item taken off a paid order, or a payment taken twice) leaves its revenue as it is. The visitor still counts as a buyer. Refunds recorded outside Commerce aren't seen: one made only in the payment provider's dashboard never reaches Commerce (Stripe for Craft Commerce 5.2 records only refunds made in Craft), so the order stays fully paid there and in the results. Refund from the order in Craft's control panel, which also refunds the payment at the provider.
 - **Don't count orders with these statuses** (in the settings): an order that moves into one of these, say Cancelled, stops counting, both as revenue and as a purchase, and counts again if it moves out.
 - **Orders edited in the control panel** after they're completed count at their new value.
 - **Deleting an order** doesn't take it out of the results, and a deleted order's later changes aren't seen. To stop an order counting, give it one of the statuses above (such as Cancelled) instead.

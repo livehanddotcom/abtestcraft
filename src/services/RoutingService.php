@@ -21,6 +21,7 @@ use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\PageLocalized;
 use livehand\abtestcraft\helpers\PrivatePage;
 
 /**
@@ -37,6 +38,8 @@ class RoutingService extends Component
     private bool $isEditorPreview = false;
     /** @var \WeakMap<Entry, int>|null variant entries shown in an original's place, with the original's ID */
     private ?\WeakMap $inPlaceOf = null;
+    /** @var \WeakMap<Entry, Entry>|null variant entries and drafts shown in a page's place, with the page */
+    private ?\WeakMap $pageOf = null;
 
     /**
      * Set when the page was opened with a preview link: state 'ok' (with the
@@ -493,18 +496,34 @@ class RoutingService extends Component
             $variantEntry->level = $original->level;
             $this->leaveOriginalOutOfSiblings($variantEntry, $original);
         }
+        $this->pageOf ??= new \WeakMap();
+        $this->pageOf[$variantEntry] = $original;
         try {
             $variantEntry->setEagerLoadedElements(
                 'localized',
                 $original->getLocalized()->all(),
                 new EagerLoadPlan(['handle' => 'localized', 'alias' => 'localized'])
             );
+            // Kept an element query to templates too: entry.localized.siteId(2).one() (R14-A1)
+            $eagerLoaded = new \ReflectionProperty(\craft\base\Element::class, '_eagerLoadedElements');
+            $all = $eagerLoaded->getValue($variantEntry);
+            $all['localized'] = PageLocalized::of($original);
+            $eagerLoaded->setValue($variantEntry, $all);
         } catch (\Throwable $e) {
             Craft::warning(
                 'ABTestCraft: Could not give the variant the page\'s other sites: ' . $e->getMessage(),
                 __METHOD__
             );
         }
+    }
+
+    /**
+     * The page a variant is shown in the place of, for this request: the original page (or a variant draft's
+     * page). Null for an entry that isn't a variant in a page's place.
+     */
+    public function getPageOf(Entry $entry): ?Entry
+    {
+        return $this->pageOf[$entry] ?? null;
     }
 
     /**
