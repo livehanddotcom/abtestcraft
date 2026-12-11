@@ -303,12 +303,13 @@ class FormSubmissionServiceIntegrationTest extends Unit
         $primary = Craft::$app->getSites()->getPrimarySite();
         $other = null;
         foreach ($sites as $site) {
-            if ($site->id !== $primary->id && $site->getBaseUrl()) {
+            // One whose address can be told apart (an alias like @web/eu/ may not resolve to a host in tests)
+            if ($site->id !== $primary->id && parse_url((string) $site->getBaseUrl(), PHP_URL_HOST)) {
                 $other = $site;
                 break;
             }
         }
-        // A single-site install (CI): a temporary second site on another host
+        // None (a single-site install, say): a temporary second site on another host
         $made = null;
         if ($other === null) {
             $made = new \craft\models\Site([

@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `abtestcraft/tests/cleanup` deletes old visitors 5,000 at a time, instead of all of a test's visitors in one statement.
 
 ### Fixed
+- On Craft before 5.12.6, reverting a page to an earlier revision while its test ran could leave the variant draft with the content the page was reverted away from. Older Craft doesn't record a revert's changes as new, so its merge skipped them.
 - A test with a very large number of campaigns or sources (200,000 different `utm_campaign` values, say, which any visitor can add) no longer runs its results page out of memory. The Breakdown by group adds up everything past the top ten as it reads.
 - Mapping a **Use a different entry** test's child pages no longer runs out of memory under a parent with 50,000 descendants. It took 2 seconds and 16 MB.
 - With Postgres, a checkout no longer loses its order when ABTestCraft's database work fails during it (a lock wait timeout on its tables, or a table missing after a partial restore). Commerce said the order was complete, but Postgres had cancelled the save. The plugin's part of checkouts, entry saves, draft applies, structure moves and form submissions now runs in a savepoint, and a failure in it is logged instead of stopping the work. With MySQL or Postgres, editors could not save any entry while the plugin couldn't read its tables.

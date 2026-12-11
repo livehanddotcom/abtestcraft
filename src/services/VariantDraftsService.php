@@ -617,7 +617,12 @@ class VariantDraftsService extends Component
             $canonical = $event->canonical;
             Craft::$app->onAfterRequest(fn() => FailOpen::run(
                 'Updating variant drafts after a revert',
-                fn() => $this->handleEntrySaved($canonical, false)
+                function () use ($canonical) {
+                    if ($canonical instanceof Entry) {
+                        $this->markRevertAsNewChanges($canonical);
+                    }
+                    $this->handleEntrySaved($canonical, false);
+                }
             ));
         });
 
@@ -751,6 +756,24 @@ class VariantDraftsService extends Component
                 ABTestCraft::getInstance()->pageCache->clearTestPages($test);
             }
         }
+    }
+
+    /**
+     * Older Craft 5 doesn't record a revert's changes as new (5.0.0 keeps the
+     * times of the edits that were undone), so Craft's merge, which copies only
+     * what changed since a draft's last merge, can leave a variant draft with
+     * the content the page was reverted away from. Every change the page has
+     * recorded is marked as made now: the merge then brings the variant draft
+     * the page's current content, except where the draft has its own edits.
+     */
+    private function markRevertAsNewChanges(Entry $page): void
+    {
+        if (!$page->id || $this->testsUsingDraftsOf((int) $page->id) === []) {
+            return;
+        }
+        $now = Db::prepareDateForDb(new \DateTime());
+        Db::update(Table::CHANGEDATTRIBUTES, ['dateUpdated' => $now], ['elementId' => $page->id], [], false);
+        Db::update(Table::CHANGEDFIELDS, ['dateUpdated' => $now], ['elementId' => $page->id], [], false);
     }
 
     private function handleVariantDraftSaved(Entry $draft): void
