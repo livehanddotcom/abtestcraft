@@ -52,11 +52,17 @@ class m261125_000002_add_visitor_goals_table extends Migration
         // '*' slot used by first-conversion-only mode
         $now = Db::prepareDateForDb(new DateTime());
         $query = (new Query())
-            ->select(['testId', 'visitorId', 'conversionType'])
+            ->select(['id', 'testId', 'visitorId', 'conversionType'])
             ->from('{{%abtestcraft_visitors}}')
-            ->where(['not', ['dateConverted' => null]]);
+            ->where(['not', ['dateConverted' => null]])
+            ->orderBy(['id' => SORT_ASC])
+            ->limit(500);
 
-        foreach ($query->batch(500, $this->db) as $rows) {
+        // A page at a time by ID, so memory stays flat however many visitors converted: Yii's batch() reads the
+        // whole result into memory on MySQL (R10: the per-visitor stats migration ran out of memory that way)
+        $lastId = 0;
+        while (($rows = (clone $query)->andWhere(['>', 'id', $lastId])->all($this->db)) !== []) {
+            $lastId = (int) end($rows)['id'];
             $insert = [];
             foreach ($rows as $row) {
                 foreach (array_filter([$row['conversionType'], '*']) as $goalType) {

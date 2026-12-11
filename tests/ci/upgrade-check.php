@@ -73,9 +73,10 @@ function before(string $expectedFile): void
         fail('The upgrade pages are missing (tests/ci/seed.php)');
     }
 
-    // Only columns every release has, so this works on the oldest one
+    // Only the columns the release has: 1.9.0 moved the variant to the variants table
     $now = Db::prepareDateForDb(new DateTime());
-    $db->createCommand()->insert('{{%abtestcraft_tests}}', [
+    $columns = $db->getSchema()->getTableSchema('{{%abtestcraft_tests}}', true)->getColumnNames();
+    $db->createCommand()->insert('{{%abtestcraft_tests}}', array_intersect_key([
         'siteId' => Craft::$app->getSites()->getPrimarySite()->id,
         'name' => 'Upgrade check',
         'handle' => HANDLE,
@@ -90,8 +91,20 @@ function before(string $expectedFile): void
         'dateCreated' => Db::prepareDateForDb(new DateTime('-3 days')),
         'dateUpdated' => $now,
         'uid' => StringHelper::UUID(),
-    ])->execute();
+    ], array_flip($columns)))->execute();
     $testId = (int) $db->getLastInsertID();
+    if ($db->tableExists('{{%abtestcraft_variants}}')) {
+        $db->createCommand()->insert('{{%abtestcraft_variants}}', [
+            'testId' => $testId,
+            'key' => 'variant',
+            'sortOrder' => 0,
+            'entryId' => (int) $ids['upgrade-variant'],
+            'trafficShare' => 50,
+            'dateCreated' => $now,
+            'dateUpdated' => $now,
+            'uid' => StringHelper::UUID(),
+        ])->execute();
+    }
     $db->createCommand()->insert('{{%abtestcraft_goals}}', [
         'testId' => $testId,
         'goalType' => 'phone',
@@ -236,10 +249,15 @@ function after(string $expectedFile, callable $check): void
     }
     $check($same($sum('convertedVisitors', 'phone'), $expected['converted']), 'Converting again after the upgrade is not counted twice');
 
-    // The weekly summary (1.9.0): moved to the Emails page, still on
+    // The weekly summary (1.9.0): moved to the Emails page, still on. From 1.9.0 itself the move had already
+    // happened (with the setting off) and the setting decides until the Emails page is saved
     $weekly = (new Query())->select(['value'])->from('{{%abtestcraft_state}}')
         ->where(['key' => 'emailWeeklySummary'])->scalar();
-    $check($weekly === '1', 'The weekly summary is still on, now from the Emails page');
+    if (version_compare($expected['from'] ?? '0', '1.9.0', '<')) {
+        $check($weekly === '1', 'The weekly summary is still on, now from the Emails page');
+    } else {
+        $check($weekly === false, 'The Emails page\'s switch is still unset: ' . json_encode($weekly));
+    }
     $check(
         \livehand\abtestcraft\ABTestCraft::getInstance()->recipients->weeklySummaryOn(),
         'The weekly summary is sent'

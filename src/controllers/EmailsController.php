@@ -22,6 +22,8 @@ use yii\web\Response;
  */
 class EmailsController extends Controller
 {
+    use RequiresPluginAccess;
+
     protected array|int|bool $allowAnonymous = ['unsubscribe'];
 
     public function actionIndex(): Response
@@ -77,7 +79,9 @@ class EmailsController extends Controller
     {
         $this->requirePostRequest();
         $this->requireManageEmails();
-        $email = trim((string) $this->request->getBodyParam('email'));
+        // A list (from a hand-made request) counts as empty, so it gets the usual message
+        $email = $this->request->getBodyParam('email');
+        $email = is_string($email) ? trim($email) : '';
 
         $error = ABTestCraft::getInstance()->recipients->addAddress($email, (int) Craft::$app->getUser()->getId());
         if ($error !== null) {

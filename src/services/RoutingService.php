@@ -44,10 +44,23 @@ class RoutingService extends Component
     private ?array $clientPreview = null;
 
     /**
-     * Handle the before render event to swap content if needed
+     * Variant entries loaded for this page, by test and version (a page asks for the same one several times)
+     *
+     * @var array<string, Entry|null>
      */
-    public function handleBeforeRender(TemplateEvent $event): void
+    private array $variantEntries = [];
+
+    /**
+     * Handle the before render event to swap content if needed
+     *
+     * @param array{control: bool, descendant: bool, variant: bool}|null $roles How the page takes part in live tests
+     *        (TestsService::getLiveRolesForEntry()), when already known: a page that's neither a test's original page
+     *        nor below one needs no other lookups
+     */
+    public function handleBeforeRender(TemplateEvent $event, ?array $roles = null): void
     {
+        $this->variantEntries = [];
+
         // Only process front-end requests
         if (Craft::$app->getRequest()->getIsCpRequest()) {
             return;
@@ -67,14 +80,19 @@ class RoutingService extends Component
             return;
         }
 
+        $this->isCascaded = false;
+        $this->cascadeInfo = null;
+
+        // In no running test, and showing no test's winner: nothing to do
+        if ($roles !== null && !$roles['control'] && !$roles['descendant']) {
+            return;
+        }
+
         // Check if there's an active test for this entry (direct match)
         $test = ABTestCraft::getInstance()->tests->getTestByControlEntryId(
             $element->id,
             $element->siteId
         );
-
-        $this->isCascaded = false;
-        $this->cascadeInfo = null;
 
         // If no direct test, check if this is a descendant of a tested entry (cascade)
         if (!$test || !$test->isRunning()) {
@@ -117,7 +135,7 @@ class RoutingService extends Component
         // show the variant, and counting visitors as "variant" while they see
         // the original would corrupt the results
         foreach ($test->getActiveVersionKeys() as $key) {
-            if (Variant::isVariantKey($key) && !$test->getVariantEntry($key)) {
+            if (Variant::isVariantKey($key) && !$this->variantEntry($test, $key)) {
                 Craft::warning(
                     "Test '{$test->handle}' is running but the entry for {$key} is missing; nobody is assigned",
                     __METHOD__
@@ -127,6 +145,17 @@ class RoutingService extends Component
         }
 
         $filter = ABTestCraft::getInstance()->visitorFilter;
+
+        // A browser fetching the page ahead of a visit that may never come
+        // (speculation rules, prefetch links, the address bar's prerender):
+        // refuse it, so nobody is assigned or counted for a page they didn't
+        // see. Browsers drop a prefetch that isn't a success and load the page
+        // normally if the visitor does open it, and that visit counts.
+        if ($filter->isPrefetchRequest()) {
+            $this->refusePrefetch();
+            return;
+        }
+
         $previewVariant = $filter->getEditorPreviewVariant();
 
         if ($previewVariant !== null) {
@@ -166,12 +195,13 @@ class RoutingService extends Component
             if ($this->isCascaded) {
                 // Cascaded page - visitor is on a child page of a tested parent: its parent is
                 // the visitor's own variant entry
-                $this->variantParent = $test->getVariantEntry($variant);
+                $this->variantParent = $this->variantEntry($test, $variant);
 
                 // Automatically override entry.parent to return variant parent
                 // This makes {{ entry.parent }} work without template changes
                 if ($this->variantParent) {
-                    $this->overrideEntryParent($element, $this->variantParent);
+                    $depth = (int) $this->cascadeInfo['depth'];
+                    $this->overrideTestedPageAsParent($element, $this->variantParent, $depth);
                 }
             } else {
                 // Direct test - swap to variant entry
@@ -362,10 +392,10 @@ class RoutingService extends Component
             return;
         }
 
-        // The winning variant's entry is the child page's parent
+        // The winning variant's entry takes the tested page's place among the page's ancestors
         $variantParent = $test->getVariantEntry((string) $test->winnerVariant);
         if ($variantParent) {
-            $this->overrideEntryParent($element, $variantParent);
+            $this->overrideTestedPageAsParent($element, $variantParent, (int) $cascadeInfo['depth']);
         }
     }
 
@@ -393,6 +423,39 @@ class RoutingService extends Component
     }
 
     /**
+     * Answer a prefetch of a page with a running test with 503 (the original
+     * page's content, which the browser discards), so the browser loads the
+     * page for real when the visitor opens it
+     */
+    private function refusePrefetch(): void
+    {
+        $response = Craft::$app->getResponse();
+        if ($response instanceof Response) {
+            $response->setStatusCode(503);
+            $response->getHeaders()->set('Cache-Control', 'no-store');
+        }
+    }
+
+    /**
+     * Put the variant entry in the tested page's place among a descendant's ancestors: as the parent of a child
+     * page ($depth 1), and as the grandparent of a grandchild page ($depth 2), whose own parent stays the child
+     * page, and so on down. (Overriding the descendant's own parent at every depth showed the variant as a
+     * grandchild's parent, so breadcrumbs and "back to" links skipped the child page.) The ancestors are the
+     * elements `entry.parent` returns, so `entry.parent.parent` reaches the variant too.
+     */
+    private function overrideTestedPageAsParent(Entry $descendant, Entry $variantEntry, int $depth): void
+    {
+        $childOfTestedPage = $descendant;
+        for ($level = 1; $level < $depth; $level++) {
+            $childOfTestedPage = $childOfTestedPage->getParent();
+            if (!$childOfTestedPage instanceof Entry) {
+                return;
+            }
+        }
+        $this->overrideEntryParent($childOfTestedPage, $variantEntry);
+    }
+
+    /**
      * Override entry's cached _parent property using Reflection
      * This makes {{ entry.parent }} automatically return the variant parent
      * without requiring any template changes
@@ -401,11 +464,19 @@ class RoutingService extends Component
     {
         try {
             // Use Reflection to access the private _parent property
-            // Craft's getParent() checks this cached property first
+            // Craft's getParent() checks this cached property first. (Not setParent(): that also
+            // changes the entry's level and parent ID, as if the page had been moved.)
             $reflection = new \ReflectionClass(\craft\base\Element::class);
             $parentProperty = $reflection->getProperty('_parent');
             $parentProperty->setAccessible(true);
             $parentProperty->setValue($entry, $newParent);
+            // Craft 5.12.6+ keeps the cached parent only for the site it was loaded for
+            // (_parentSiteId), and loads the real parent otherwise
+            if ($reflection->hasProperty('_parentSiteId')) {
+                $siteIdProperty = $reflection->getProperty('_parentSiteId');
+                $siteIdProperty->setAccessible(true);
+                $siteIdProperty->setValue($entry, $entry->siteId);
+            }
         } catch (\Throwable $e) {
             Craft::warning(
                 "ABTestCraft: Could not override entry parent via Reflection: " . $e->getMessage(),
@@ -448,13 +519,26 @@ class RoutingService extends Component
     }
 
     /**
+     * A version's entry, loaded once per page
+     */
+    private function variantEntry(Test $test, string $key): ?Entry
+    {
+        $cacheKey = $test->id . ':' . $key;
+        if (!array_key_exists($cacheKey, $this->variantEntries)) {
+            $this->variantEntries[$cacheKey] = $test->getVariantEntry($key);
+        }
+
+        return $this->variantEntries[$cacheKey];
+    }
+
+    /**
      * Swap the template/content to a variant's entry (without a key, the
      * winning variant shown to everyone, or else the first)
      */
     private function swapToVariant(TemplateEvent $event, Test $test, ?string $key = null): void
     {
         $key ??= Variant::isVariantKey($test->winnerVariant) ? $test->winnerVariant : null;
-        $variantEntry = $test->getVariantEntry($key);
+        $variantEntry = $key !== null ? $this->variantEntry($test, $key) : $test->getVariantEntry();
         $controlEntry = $this->controlEntry;
 
         if (!$variantEntry) {

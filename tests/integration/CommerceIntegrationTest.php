@@ -423,6 +423,88 @@ class CommerceIntegrationTest extends Unit
         $this->assertFalse($this->cartLinked($order));
     }
 
+    public function testAGuestWhoLogsInBeforePayingStillCounts(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+
+        // Logging in at checkout: Commerce gives the cart to the customer and saves it
+        $customer = \craft\elements\User::find()->status(null)->one();
+        $this->assertNotNull($customer);
+        $order->setCustomer($customer);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        $this->assertTrue($this->cartLinked($order), 'Still linked after the customer changed');
+
+        // …and pays offsite
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->complete($order);
+
+        $this->assertNotNull($this->orderRow($test, $order));
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    public function testAnOldCartRestoredAtLoginIsLinkedOnceTheVisitorChangesIt(): void
+    {
+        // A cart from before the visitor was in any test (another visit, or before logging in)
+        $test = $this->createTest();
+        $order = $this->createCart(30.0);
+        $this->assertFalse($this->cartLinked($order));
+
+        // Now in the test, they log in, Commerce brings the old cart back, and they add to it
+        $this->assign($test);
+        $this->addItem($order, 5.0, 'BACK');
+        $this->assertTrue($this->cartLinked($order));
+
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->complete($order);
+
+        $this->assertEquals(35, (float) $this->orderRow($test, $order)['amountNet']);
+    }
+
+    public function testTwoCartsFromOneVisitorAreTwoOrdersAndOneBuyer(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        // One cart left for later (another device or an abandoned checkout), one paid now
+        $later = $this->createCart(20.0);
+        $now = $this->createCart(30.0);
+        $this->complete($now);
+        $this->assertTrue($this->cartLinked($later), 'The other cart is still linked');
+
+        // The abandoned cart is paid days later from a payment link, with no visitor cookie
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->complete($later);
+
+        $this->assertNotNull($this->orderRow($test, $now));
+        $this->assertNotNull($this->orderRow($test, $later));
+        $this->assertSame(1, $this->buyers($test));
+        $this->assertSame(1, $this->events($test), 'Counting per goal type: one purchase per visitor');
+    }
+
+    public function testManualGatewayOrdersCount(): void
+    {
+        $gateway = new \craft\commerce\gateways\Manual([
+            'name' => 'ABTestCraft manual',
+            'handle' => 'abtcManual' . StringHelper::randomString(6),
+            'isFrontendEnabled' => true,
+        ]);
+        $this->assertTrue(Commerce::getInstance()->getGateways()->saveGateway($gateway));
+        try {
+            $test = $this->createTest();
+            $this->assign($test);
+            $order = $this->createCart(30.0);
+            $order->gatewayId = $gateway->id;
+
+            $this->complete($order);
+
+            $this->assertNotNull($this->orderRow($test, $order));
+            $this->assertSame(1, $this->buyers($test));
+        } finally {
+            Db::delete('{{%commerce_gateways}}', ['id' => $gateway->id]);
+        }
+    }
+
     // ========================================
     // Order values
     // ========================================
@@ -455,6 +537,70 @@ class CommerceIntegrationTest extends Unit
 
         $this->assertEquals(50, $amounts['net']);
         $this->assertEquals(60, $amounts['total']);
+    }
+
+    public function testAFreeOrderIsAPurchaseWorthNothing(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(0.0);
+
+        $this->complete($order);
+
+        $row = $this->orderRow($test, $order);
+        $this->assertNotNull($row, 'A free order (a giveaway, a 100% coupon) is still a purchase');
+        $this->assertEquals(0, (float) $row['amountNet']);
+        $this->assertTrue((bool) $row['countsAsPurchase']);
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    public function testAnOrderOfOnlyShippingHasNoProductRevenue(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(0.0);
+        $order->setRecalculationMode(Order::RECALCULATION_MODE_NONE);
+        $order->setAdjustments([$this->adjustment('shipping', 8.0)]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+
+        $this->complete($order);
+
+        $row = $this->orderRow($test, $order);
+        $this->assertEquals(0, (float) $row['amountNet']);
+        $this->assertEquals(8, (float) $row['amountTotal']);
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    public function testADiscountBiggerThanTheProductsNeverMakesRevenueNegative(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        // $20 of products, a $30 voucher, $8 shipping
+        $order = $this->createCart(20.0);
+        $order->setRecalculationMode(Order::RECALCULATION_MODE_NONE);
+        $order->setAdjustments([$this->adjustment('discount', -30.0), $this->adjustment('shipping', 8.0)]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+
+        $this->complete($order);
+
+        $row = $this->orderRow($test, $order);
+        $this->assertEquals(0, (float) $row['amountNet']);
+        $this->assertEquals(0, (float) $row['amountTotal']);
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    public function testTheBiggestOrderCommerceCanStoreIsRecordedInFull(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        // Commerce's own columns hold 10 digits before the decimal point (a large order in yen or rupiah)
+        $order = $this->createCart(9999999999.99);
+
+        $this->complete($order);
+
+        $row = $this->orderRow($test, $order);
+        $this->assertNotNull($row);
+        $this->assertEquals(9999999999.99, (float) $row['amountNet']);
     }
 
     // ========================================

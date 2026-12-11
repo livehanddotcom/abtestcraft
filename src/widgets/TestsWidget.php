@@ -55,7 +55,7 @@ class TestsWidget extends Widget
             'rows' => array_slice($rows, 0, self::LIMIT),
             'more' => max(0, count($rows) - self::LIMIT),
             'showSite' => Craft::$app->getIsMultiSite(),
-            'canManage' => Craft::$app->getUser()->checkPermission('abtestcraft:manageTests'),
+            'canManage' => ABTestCraft::canManageTests(Craft::$app->getUser()->getIdentity()),
         ]);
     }
 

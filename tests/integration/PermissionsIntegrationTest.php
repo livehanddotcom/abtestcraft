@@ -6,6 +6,8 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use yii\base\Event;
+use craft\events\TemplateEvent;
 use craft\db\Query;
 use craft\elements\Entry;
 use craft\elements\User;
@@ -16,6 +18,7 @@ use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\controllers\TestsController;
 use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
@@ -87,6 +90,48 @@ class PermissionsIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::canViewResults($this->admin()));
     }
 
+    /**
+     * Craft checks "Access the control panel" and "Access ABTestCraft" on the plugin's pages, not on action
+     * requests: without them the plugin's own permissions mustn't count, or someone whose control panel access
+     * was taken away could still pause or end tests by posting to the site's /actions/ URL (R6)
+     */
+    public function testThePluginsPermissionsNeedAccessToTheControlPanelAndThePlugin(): void
+    {
+        $all = ['abtestcraft:managetests', 'abtestcraft:viewresults', 'abtestcraft:sharetests', 'abtestcraft:manageemails'];
+        $test = $this->createTest();
+        foreach (['no control panel access' => $all, 'no access to ABTestCraft' => [...$all, 'accesscp']] as $who => $permissions) {
+            $user = $this->createUser($permissions, false);
+            $this->assertFalse(ABTestCraft::canAccessPlugin($user), $who);
+            $this->assertFalse(ABTestCraft::canViewResults($user), $who);
+            $this->assertFalse(ABTestCraft::canManageTests($user), $who);
+            $this->assertFalse(ABTestCraft::canManageEmails($user), $who);
+
+            Craft::$app->getUser()->setIdentity($user);
+            $this->assertFalse(\livehand\abtestcraft\widgets\TestsWidget::isSelectable(), "{$who}: the widget");
+            foreach (['pause' => ['testId' => $test->id], 'complete' => ['testId' => $test->id], 'add-note' => ['testId' => $test->id, 'note' => 'x']] as $action => $params) {
+                try {
+                    $this->post($action, $params);
+                    $this->fail("{$who}: {$action} was allowed");
+                } catch (ForbiddenHttpException) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+            $this->assertSame(Test::STATUS_RUNNING, $this->reload($test)->status, $who);
+        }
+
+        // "Access ABTestCraft" alone: no nav item leading to a 403 page
+        Craft::$app->getUser()->setIdentity($this->createUser([]));
+        $this->assertNull(ABTestCraft::getInstance()->getCpNavItem());
+
+        // With both, the plugin's permissions count again (and admins need neither)
+        $user = $this->createUser($all);
+        $this->assertTrue(ABTestCraft::canAccessPlugin($user));
+        $this->assertTrue(ABTestCraft::canManageTests($user));
+        $this->assertTrue(ABTestCraft::canAccessPlugin($this->admin()));
+        Craft::$app->getUser()->setIdentity($user);
+        $this->assertTrue($this->post('pause', ['testId' => $test->id])['success']);
+    }
+
     public function testOnlyAdminsSeeTheSettingsLink(): void
     {
         $plugin = ABTestCraft::getInstance();
@@ -153,6 +198,171 @@ class PermissionsIntegrationTest extends Unit
         $result = $this->post('pause', ['testId' => $test->id]);
         $this->assertTrue($result['success'], $result['message']);
         $this->assertSame(Test::STATUS_PAUSED, $this->reload($test)->status);
+    }
+
+    /**
+     * Resuming, ending with the winner shown, and showing a winner afterwards all put the variant on the
+     * page: like starting, only for people who can edit it. Ending without showing it, and going back to
+     * the original, stay allowed.
+     */
+    public function testShowingTheVariantNeedsThePagesPermissions(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $pages = ['controlEntryId' => $page->id, 'variantEntryId' => $other->id];
+        $manager = $this->createUser(['abtestcraft:managetests']);
+        Craft::$app->getUser()->setIdentity($manager);
+
+        $paused = $this->createTest($pages + ['status' => Test::STATUS_PAUSED, 'pausedAt' => '-1 day']);
+        $result = $this->post('start', ['testId' => $paused->id]);
+        $this->assertFalse($result['success'], 'Resumed a test on a page they can’t edit');
+        $this->assertStringContainsString('You can’t edit this page', $result['message']);
+        $this->assertSame(Test::STATUS_PAUSED, $this->reload($paused)->status);
+
+        $test = $this->createTest($pages);
+        $this->post('complete', ['testId' => $test->id, 'winner' => Test::VARIANT_VARIANT, 'serveWinner' => '1'], false);
+        $this->assertSame(Test::STATUS_RUNNING, $this->reload($test)->status, 'Ended showing the winner on a page they can’t edit');
+        $this->assertFalse($this->reload($test)->isServingWinner());
+
+        $this->post('complete', ['testId' => $test->id, 'winner' => Test::VARIANT_VARIANT], false);
+        $this->assertSame(Test::STATUS_COMPLETED, $this->reload($test)->status, 'Ending without showing the winner is allowed');
+        $this->assertFalse($this->reload($test)->isServingWinner());
+
+        $this->post('serve-winner', ['testId' => $test->id, 'serve' => '1'], false);
+        $this->assertFalse($this->reload($test)->isServingWinner(), 'Showed the winner on a page they can’t edit');
+
+        $this->grantSection($manager, $page);
+        $this->post('serve-winner', ['testId' => $test->id, 'serve' => '1'], false);
+        $this->assertTrue($this->reload($test)->isServingWinner());
+
+        $this->grantSection($manager, null);
+        $this->post('serve-winner', ['testId' => $test->id, 'serve' => '0'], false);
+        $this->assertFalse($this->reload($test)->isServingWinner(), 'Going back to the original is always allowed');
+    }
+
+    /**
+     * A new test for a site the person can't edit is refused, not moved to another site
+     */
+    public function testANewTestForASiteYouCantEditIsRefused(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->createUser(['abtestcraft:managetests']));
+        $handle = 'perm' . StringHelper::randomString(8);
+
+        try {
+            $this->post('save', [
+                'siteId' => 999999, 'name' => 'Another site', 'handle' => $handle,
+                'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
+            ], false);
+            $this->fail('Saved a test for a site they can’t edit');
+        } catch (ForbiddenHttpException) {
+        }
+        $this->assertFalse((new Query())->from('{{%abtestcraft_tests}}')->where(['handle' => $handle])->exists());
+    }
+
+    /**
+     * Refusals from the history and share panels without JavaScript (no JSON) come back as a page, not
+     * a 500 from an action typed to always return a response
+     */
+    public function testRefusalsWithoutJsonArentErrors(): void
+    {
+        $test = $this->createTest();
+        Craft::$app->getUser()->setIdentity($this->admin());
+
+        $this->post('add-note', ['testId' => $test->id, 'note' => ''], false);
+        $this->post('add-note', ['testId' => $test->id, 'note' => str_repeat('a', Test::MAX_TEXT_LENGTH + 1)], false);
+        $this->assertFalse((new Query())->from('{{%abtestcraft_activity}}')->where(['testId' => $test->id, 'type' => 'note'])->exists());
+
+        // A preview needs the page's URL: without one, the link is refused
+        $db = Craft::$app->getDb();
+        $uris = (new Query())->select(['id', 'uri'])->from('{{%elements_sites}}')
+            ->where(['elementId' => $test->controlEntryId])->pairs();
+        $db->createCommand()->update('{{%elements_sites}}', ['uri' => null], ['elementId' => $test->controlEntryId])->execute();
+        try {
+            $this->post('create-share-link', ['testId' => $test->id, 'type' => 'preview', 'expiry' => 'never'], false);
+        } finally {
+            foreach ($uris as $id => $uri) {
+                $db->createCommand()->update('{{%elements_sites}}', ['uri' => $uri], ['id' => $id])->execute();
+            }
+        }
+        $this->assertFalse((new Query())->from('{{%abtestcraft_share_links}}')->where(['testId' => $test->id])->exists());
+    }
+
+    /**
+     * A preview link shows the variants' content (drafts included) to anyone who has it: only someone who
+     * can view the test's entries can make one. A results link shows results only.
+     */
+    public function testPreviewLinksNeedToSeeTheTestsEntries(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        $sharer = $this->createUser(['abtestcraft:viewresults', 'abtestcraft:sharetests']);
+        Craft::$app->getUser()->setIdentity($sharer);
+        $links = fn() => (int) (new Query())->from('{{%abtestcraft_share_links}}')->where(['testId' => $test->id])->count();
+
+        $result = $this->post('create-share-link', ['testId' => $test->id, 'type' => 'preview', 'expiry' => '7']);
+        $this->assertFalse($result['success'], 'Made a preview of entries they can’t view');
+        $this->assertStringContainsString('you can’t share a preview', $result['message']);
+        $this->assertSame(0, $links());
+
+        $result = $this->post('create-share-link', ['testId' => $test->id, 'type' => 'report', 'expiry' => '7']);
+        $this->assertTrue($result['success'], $result['message']);
+        $this->assertSame(1, $links());
+
+        $this->grantSection($sharer, $page, ['abtestcraft:viewresults', 'abtestcraft:sharetests']);
+        $result = $this->post('create-share-link', ['testId' => $test->id, 'type' => 'preview', 'expiry' => '7']);
+        $this->assertTrue($result['success'], $result['message']);
+        $this->assertSame(2, $links());
+    }
+
+    /**
+     * "Share tests with clients" without results access (granted some other way than the permissions
+     * page, which nests it under "View test results") doesn't let anyone make a results link
+     */
+    public function testShareLinksNeedResultsAccess(): void
+    {
+        $test = $this->createTest();
+        Craft::$app->getUser()->setIdentity($this->createUser(['abtestcraft:sharetests']));
+
+        foreach (['create-share-link' => ['testId' => $test->id, 'type' => 'report', 'expiry' => '7'], 'revoke-share-link' => ['linkId' => 1]] as $action => $params) {
+            try {
+                $this->post($action, $params);
+                $this->fail("{$action} worked without results access");
+            } catch (ForbiddenHttpException) {
+            }
+        }
+        $this->assertFalse((new Query())->from('{{%abtestcraft_share_links}}')->where(['testId' => $test->id])->exists());
+    }
+
+    /**
+     * "Create A/B test" passes the page's ID: the form only fills it in for someone who can see that
+     * page, or any entry's title could be read by its ID
+     */
+    public function testTheNewTestFormOnlyFillsInAPageYouCanSee(): void
+    {
+        [$page] = $this->twoPagesInOneSection();
+        $manager = $this->createUser(['abtestcraft:managetests']);
+        Craft::$app->getUser()->setIdentity($manager);
+        // The page the form is given (read before rendering: the entry's thumbnail needs a filesystem)
+        $chosen = function () use ($page): bool {
+            $given = null;
+            $listener = function (TemplateEvent $event) use (&$given) {
+                $given = $event->variables['test']->controlEntryId ?? null;
+                throw new \RuntimeException('rendered');
+            };
+            Event::on(View::class, View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, $listener);
+            try {
+                $this->runPage('new', ['controlEntryId' => $page->id]);
+            } catch (\Throwable) {
+            } finally {
+                Event::off(View::class, View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, $listener);
+            }
+
+            return (int) $given === (int) $page->id;
+        };
+
+        $this->assertFalse($chosen(), 'Showed an entry they can’t view');
+        $this->grantSection($manager, $page);
+        $this->assertTrue($chosen());
     }
 
     public function testStartingAPausedTestSaysItResumed(): void
@@ -273,6 +483,46 @@ class PermissionsIntegrationTest extends Unit
         }
     }
 
+    public function testAListWhereOneValueBelongsIsAMessageNotAnErrorPage(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+
+        // Every single-value field of the test form sent as a list (only a hand-made request does that)
+        $this->post('save', [
+            'name' => 'Lists ' . StringHelper::randomString(4), 'controlEntryId' => $page->id,
+            'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
+            'hypothesis' => ['a'], 'variantDescription' => ['a'], 'goalType' => ['a'], 'goalValue' => ['a'],
+            'primaryGoalType' => ['a'], 'whenWinnerFound' => ['a'],
+            'scheduledStartAt' => ['date' => ['a'], 'time' => ['b']], 'scheduledEndAt' => ['date' => ['a']],
+            'guardrail' => ['goalType' => ['a'], 'action' => ['a']],
+            'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+        ], false);
+        $refused = Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
+        $this->assertInstanceOf(Test::class, $refused);
+        $this->assertNull($refused->id);
+        $this->assertSame(['Goal Type cannot be blank.'], $refused->getErrors('goalType'));
+        $this->assertNull($refused->scheduledStartAt);
+
+        // The results page's actions
+        $test = $this->createTest();
+        $this->post('save-learnings', ['testId' => $test->id, 'learnings' => ['a']], false);
+        $this->post('add-note', ['testId' => $test->id, 'note' => 'A note', 'date' => ['date' => ['a']]], false);
+        $this->post('complete', ['testId' => $test->id, 'winner' => ['a']], false);
+        $this->assertSame(Test::STATUS_COMPLETED, $this->reload((int) $test->id)->status);
+        $this->assertNull($this->reload((int) $test->id)->winnerVariant);
+
+        // Plugin settings (saved by Craft's own controller): reported, and the setting is left as it was
+        $settings = new Settings();
+        $settings->setAttributes(['cookieDuration' => ['a'], 'trackPhoneClicks' => ['a'], 'consentCookie' => ['a']]);
+        $this->assertFalse($settings->validate());
+        $this->assertSame('Cookie Duration must be a single value.', $settings->getFirstError('cookieDuration'));
+        $this->assertNotEmpty($settings->getErrors('trackPhoneClicks'));
+        $this->assertSame(30, $settings->cookieDuration);
+        $settings->setAttributes(['cookieDuration' => '45']);
+        $this->assertTrue($settings->validate(), 'A later, proper save is not refused');
+    }
+
     // ========================================
     // Helpers
     // ========================================
@@ -293,6 +543,8 @@ class PermissionsIntegrationTest extends Unit
         } else {
             $request->getHeaders()->remove('Accept');
         }
+        // (Yii keeps the Accept header it read first)
+        $request->setAcceptableContentTypes(null);
         Craft::$app->getUrlManager()->setRouteParams([], false);
         Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
         // One response object serves every action here: a refusal's 400 would otherwise stay
@@ -337,10 +589,12 @@ class PermissionsIntegrationTest extends Unit
 
     /**
      * The page's section permissions, as the entry editor needs them (null takes them away again)
+     *
+     * @param string[] $plugin The plugin's permissions to keep
      */
-    private function grantSection(User $user, ?Entry $page): void
+    private function grantSection(User $user, ?Entry $page, array $plugin = ['abtestcraft:managetests']): void
     {
-        $permissions = ['abtestcraft:managetests'];
+        $permissions = [...$plugin, 'accesscp', 'accessplugin-abtestcraft'];
         if ($page) {
             $uid = $page->getSection()->uid;
             $permissions = array_merge($permissions, [
@@ -396,8 +650,10 @@ class PermissionsIntegrationTest extends Unit
 
     /**
      * @param string[] $permissions
+     * @param bool $canOpenPlugin With Craft's "Access the control panel" and "Access ABTestCraft", without which the
+     * plugin's own permissions don't count (ABTestCraft::canAccessPlugin())
      */
-    private function createUser(array $permissions): User
+    private function createUser(array $permissions, bool $canOpenPlugin = true): User
     {
         $user = new User([
             'username' => 'perm-' . strtolower(StringHelper::randomString(8)),
@@ -406,7 +662,10 @@ class PermissionsIntegrationTest extends Unit
         ]);
         $this->assertTrue(Craft::$app->getElements()->saveElement($user, false));
         $this->userIds[] = (int) $user->id;
-        Craft::$app->getUserPermissions()->saveUserPermissions($user->id, $permissions);
+        Craft::$app->getUserPermissions()->saveUserPermissions(
+            $user->id,
+            $canOpenPlugin ? array_values(array_unique([...$permissions, 'accesscp', 'accessplugin-abtestcraft'])) : $permissions
+        );
 
         return User::find()->id($user->id)->status(null)->one();
     }

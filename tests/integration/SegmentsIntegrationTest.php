@@ -109,6 +109,63 @@ class SegmentsIntegrationTest extends Unit
         $this->assertNotNull($variant);
     }
 
+    /**
+     * R10: the group counts are written again when the database undoes them for a deadlock (MySQL at 200 visitors at
+     * once lost about 2% of them), and only then
+     */
+    public function testOnlyDeadlocksAreRetried(): void
+    {
+        $this->assertTrue(SegmentsService::isDeadlock(new \yii\db\Exception('Deadlock', ['40001', 1213, 'Deadlock found'])));
+        $this->assertTrue(SegmentsService::isDeadlock(new \yii\db\Exception('Deadlock', ['40P01', 7, 'deadlock detected'])));
+        $this->assertFalse(SegmentsService::isDeadlock(new \yii\db\Exception('Missing', ['42S02', 1146, 'Table missing'])));
+        $this->assertFalse(SegmentsService::isDeadlock(new \yii\db\Exception('Duplicate', ['23000', 1062, 'Duplicate'])));
+        $this->assertFalse(SegmentsService::isDeadlock(new \yii\db\Exception('No info')));
+    }
+
+    /**
+     * R10: a visitor's groups are written in one statement. Later visitors and conversions in the same groups add
+     * to the day's rows, and a campaign is stored as sent, whatever characters it has (values are bound, never
+     * written into the SQL).
+     */
+    public function testLaterVisitorsAddToTheDaysRowsAndOddCampaignsAreKept(): void
+    {
+        $test = $this->createTest();
+        $campaign = "it's {{%tests}} [[id]] :r0c0 \\ ;--";
+        $groups = ['device' => 'mobile', 'visitorType' => 'new', 'campaign' => $campaign, 'source' => 'email'];
+        $assigned = [];
+        for ($i = 0; $i < 3; $i++) {
+            unset($_COOKIE['_abtestcraft_vid']);
+            foreach (array_keys($_COOKIE) as $name) {
+                if (str_starts_with((string) $name, '_abtestcraft_')) {
+                    unset($_COOKIE[$name]);
+                }
+            }
+            $this->visitorIn($groups);
+            $assigned[] = ABTestCraft::getInstance()->assignment->getOrAssignVariant($test);
+            $this->assertTrue(ABTestCraft::getInstance()->tracking->recordConversion($test, Goal::TYPE_PHONE));
+        }
+
+        $totals = [];
+        foreach ((new Query())->from(self::TABLE)->where(['testId' => $test->id])->all() as $row) {
+            $key = "{$row['dimension']}|{$row['value']}|{$row['goalType']}";
+            $totals[$key] = [($totals[$key][0] ?? 0) + (int) $row['visitors'], ($totals[$key][1] ?? 0) + (int) $row['convertedVisitors']];
+        }
+        ksort($totals);
+        $this->assertSame([
+            "campaign|{$campaign}|*" => [3, 3],
+            "campaign|{$campaign}|phone" => [0, 3],
+            'device|mobile|*' => [3, 3],
+            'device|mobile|phone' => [0, 3],
+            'source|email|*' => [3, 3],
+            'source|email|phone' => [0, 3],
+            'visitorType|new|*' => [3, 3],
+            'visitorType|new|phone' => [0, 3],
+        ], $totals);
+        $versions = count(array_unique($assigned));
+        $this->assertSame(8 * $versions, (int) (new Query())->from(self::TABLE)->where(['testId' => $test->id])->count(),
+            'One row per group, goal and version for the day');
+    }
+
     public function testVisitorsFromBefore170AreLeftOutOfTheBreakdown(): void
     {
         $test = $this->createTest();
@@ -219,6 +276,27 @@ class SegmentsIntegrationTest extends Unit
         $this->assertFalse($breakdown['campaign']['hasData']);
     }
 
+    /**
+     * R4-2: a group where the original has no conversions has no relative difference, but a variant can
+     * still clearly be better there (it always said "No clear difference")
+     */
+    public function testAVariantCanBeBetterWhereTheOriginalHasNoConversions(): void
+    {
+        $test = $this->createTest();
+        $this->addRow($test, 'device', 'mobile', 'control', 5000, 0);
+        $this->addRow($test, 'device', 'mobile', 'variant', 5000, 40);
+        // And a variant without visitors in a group has no difference either
+        $this->addRow($test, 'visitorType', 'new', 'control', 300, 30);
+
+        $breakdown = ABTestCraft::getInstance()->segments->getBreakdown($test);
+        $mobile = $breakdown['device']['rows'][0];
+
+        $this->assertSame('mobile', $mobile['value']);
+        $this->assertNull($mobile['difference'], 'No rate in the original to be relative to');
+        $this->assertSame('better', $mobile['verdict']);
+        $this->assertNull($breakdown['visitorType']['rows'][0]['differences']['variant'], 'Not -100%');
+    }
+
     public function testCorrectionForManyGroups(): void
     {
         $test = $this->createTest();
@@ -256,6 +334,33 @@ class SegmentsIntegrationTest extends Unit
         $this->assertSame('mixed', $rows[10]['verdict']);
         $this->assertTrue($breakdown['campaign']['hasTags']);
         $this->assertFalse($breakdown['source']['hasTags'], 'Only "(none)": the tab is hidden');
+    }
+
+    /**
+     * R10: past the top ten, campaigns are added up as they're read (200,000
+     * ran the page out of memory). Ties keep the order the breakdown always
+     * had: by name, with "no campaign" last.
+     */
+    public function testManyTiedCampaignsKeepTheSameTopTen(): void
+    {
+        $test = $this->createTest();
+        $this->addRow($test, 'campaign', '', 'control', 3, 0);
+        for ($i = 30; $i >= 1; $i--) {
+            $name = sprintf('c%02d', $i);
+            $this->addRow($test, 'campaign', $name, 'control', 3, 1);
+            $this->addRow($test, 'campaign', $name, 'variant', 3, 0);
+        }
+        $this->addRow($test, 'campaign', 'big', 'variant', 50, 5);
+
+        $rows = ABTestCraft::getInstance()->segments->getBreakdown($test)['campaign']['rows'];
+
+        $this->assertSame(
+            ['big', 'c01', 'c02', 'c03', 'c04', 'c05', 'c06', 'c07', 'c08', 'c09', SegmentsService::OTHER_KEY],
+            array_column($rows, 'value')
+        );
+        $other = $rows[10];
+        $this->assertSame(['control' => 21 * 3 + 3, 'variant' => 21 * 3], $other['visitors'], 'c10 to c30 and "no campaign"');
+        $this->assertSame(21, $other['converted']['control']);
     }
 
     public function testBreakdownStartsAtTheUpgradeForOlderTests(): void

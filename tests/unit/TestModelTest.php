@@ -236,6 +236,64 @@ class TestModelTest extends Unit
         }
     }
 
+    /**
+     * A pause over a clock change is counted by the site's clock, so the
+     * clock change isn't taken off twice: paused noon to noon over Auckland's
+     * April clock change, a test run from March 30 to April 13 ran 12 days
+     *
+     * @dataProvider pausesOverClockChanges
+     */
+    public function testAPauseOverAClockChangeIsCountedByTheSiteClock(
+        string $zoneName,
+        string $start,
+        string $pause,
+        string $resume,
+        string $end,
+        int $expected,
+    ): void {
+        $zone = date_default_timezone_get();
+        date_default_timezone_set($zoneName);
+        try {
+            $site = new \DateTimeZone($zoneName);
+            $test = new Test();
+            $test->status = Test::STATUS_COMPLETED;
+            $test->startedAt = new \DateTime($start, $site);
+            $test->pausedSeconds = Test::siteClockSeconds(new \DateTime($pause, $site), new \DateTime($resume, $site));
+            $test->endedAt = new \DateTime($end, $site);
+
+            $this->assertSame(2 * 86400, $test->pausedSeconds);
+            $this->assertSame($expected, $test->getActiveDays());
+
+            // Still paused at the end: the pause so far counts the same way
+            $test->status = Test::STATUS_PAUSED;
+            $test->pausedSeconds = 0;
+            $test->endedAt = null;
+            $test->pausedAt = new \DateTime($pause, $site);
+            $this->assertSame(2 * 86400, $test->getPausedSecondsTotal(new \DateTime($resume, $site)));
+        } finally {
+            date_default_timezone_set($zone);
+        }
+    }
+
+    public static function pausesOverClockChanges(): array
+    {
+        return [
+            'Auckland, clocks go back' => [
+                'Pacific/Auckland', '2026-03-30 10:00', '2026-04-04 12:00', '2026-04-06 12:00', '2026-04-13 10:00', 12,
+            ],
+            'Auckland, clocks go forward' => [
+                'Pacific/Auckland', '2026-09-21 10:00', '2026-09-26 12:00', '2026-09-28 12:00', '2026-10-05 10:00', 12,
+            ],
+            'Los Angeles, clocks go forward' => [
+                'America/Los_Angeles', '2026-03-02 10:00', '2026-03-07 12:00', '2026-03-09 12:00', '2026-03-16 10:00', 12,
+            ],
+            'Los Angeles, clocks go back' => [
+                'America/Los_Angeles', '2026-10-26 10:00', '2026-10-31 12:00', '2026-11-02 12:00', '2026-11-09 10:00', 12,
+            ],
+            'UTC' => ['UTC', '2026-03-23 10:00', '2026-03-28 12:00', '2026-03-30 12:00', '2026-04-06 10:00', 12],
+        ];
+    }
+
     public static function clockChangeWeeks(): array
     {
         return [
@@ -429,5 +487,21 @@ class TestModelTest extends Unit
         // Invalid value
         $test->winnerVariant = 'invalid';
         $this->assertFalse($test->validate(['winnerVariant']));
+    }
+
+    /**
+     * Direction overrides would reverse the text after a test's name (the rest of an email's line);
+     * right-to-left names themselves, and the marks they may use, are kept
+     */
+    public function testNamesLoseDirectionOverrides(): void
+    {
+        $test = new Test();
+        $test->name = "Pricing \u{202E}txt.exe\u{202C} \u{2067}isolated\u{2069}";
+        $test->validate(['name']);
+        $this->assertSame('Pricing txt.exe isolated', $test->name);
+
+        $hebrew = "\u{05D1}\u{05D3}\u{05D9}\u{05E7}\u{05D4}\u{200F} 2";
+        $this->assertSame($hebrew, Test::withoutDirectionOverrides($hebrew));
+        $this->assertNull(Test::withoutDirectionOverrides(null));
     }
 }
