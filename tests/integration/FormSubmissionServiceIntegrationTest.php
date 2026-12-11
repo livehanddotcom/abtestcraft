@@ -308,10 +308,33 @@ class FormSubmissionServiceIntegrationTest extends Unit
                 break;
             }
         }
+        // A single-site install (CI): a temporary second site on another host
+        $made = null;
         if ($other === null) {
-            $this->markTestSkipped('Needs a second site');
+            $made = new \craft\models\Site([
+                'groupId' => $primary->groupId,
+                'name' => 'Second site',
+                'handle' => 'abtcSecond' . StringHelper::randomString(6),
+                'language' => $primary->language,
+                'hasUrls' => true,
+                'baseUrl' => 'https://second-site.example.test/',
+                'primary' => false,
+            ]);
+            $this->assertTrue(Craft::$app->getSites()->saveSite($made), 'Second site: ' . json_encode($made->getErrors()));
+            $other = $made;
         }
 
+        try {
+            $this->checkAnyPageSites($primary, $other);
+        } finally {
+            if ($made !== null) {
+                Craft::$app->getSites()->deleteSite($made);
+            }
+        }
+    }
+
+    private function checkAnyPageSites(\craft\models\Site $primary, \craft\models\Site $other): void
+    {
         $testId = $this->createRunningTest([], goalScope: Test::GOAL_SCOPE_ANY);
         $this->assignVisitor($testId);
 
