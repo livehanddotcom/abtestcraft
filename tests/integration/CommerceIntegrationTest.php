@@ -398,6 +398,67 @@ class CommerceIntegrationTest extends Unit
         $this->assertFalse($this->cartLinked($order));
     }
 
+    /**
+     * "Exclude control panel users": an editor who logs in after their cart was linked (testing checkout on
+     * the live site) and completes the order isn't counted
+     */
+    public function testAControlPanelUserWhoLoggedInAfterTheCartWasLinkedIsntCounted(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $this->assertTrue($this->cartLinked($order));
+
+        $admin = \craft\elements\User::find()->admin()->status(null)->one();
+        $this->assertNotNull($admin);
+        $user = Craft::$app->getUser();
+        $previous = $user->getIdentity();
+        $user->setIdentity($admin);
+        $this->resetVisitorFilter();
+        try {
+            $this->assertTrue(ABTestCraft::getInstance()->getSettings()->excludeControlPanelUsers);
+            $this->complete($order);
+        } finally {
+            $user->setIdentity($previous);
+            $this->resetVisitorFilter();
+        }
+
+        $this->assertNull($this->orderRow($test, $order));
+        $this->assertSame(0, $this->buyers($test));
+    }
+
+    /**
+     * R13-D3: the editor's cart is saved once they're logged in, then completed somewhere without their
+     * session (a payment webhook, the control panel): still not counted
+     */
+    public function testAControlPanelUsersCartCompletedElsewhereIsntCounted(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $this->assertTrue($this->cartLinked($order));
+
+        $admin = \craft\elements\User::find()->admin()->status(null)->one();
+        $user = Craft::$app->getUser();
+        $previous = $user->getIdentity();
+        $user->setIdentity($admin);
+        $this->resetVisitorFilter();
+        try {
+            $this->addItem($order, 5.0, 'MORE');
+        } finally {
+            $user->setIdentity($previous);
+            $this->resetVisitorFilter();
+        }
+        $this->assertFalse($this->cartLinked($order), 'Unlinked once the editor saved it');
+
+        // Completed by a webhook: no session, no cookie
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->complete($order);
+
+        $this->assertNull($this->orderRow($test, $order));
+        $this->assertSame(0, $this->buyers($test));
+    }
+
     public function testConsentWithdrawnForgetsTheCartOnItsNextSave(): void
     {
         $test = $this->createTest();
@@ -421,6 +482,88 @@ class CommerceIntegrationTest extends Unit
         $order = $this->createCart(30.0);
 
         $this->assertFalse($this->cartLinked($order));
+    }
+
+    public function testAGuestWhoLogsInBeforePayingStillCounts(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+
+        // Logging in at checkout: Commerce gives the cart to the customer and saves it
+        $customer = \craft\elements\User::find()->status(null)->one();
+        $this->assertNotNull($customer);
+        $order->setCustomer($customer);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        $this->assertTrue($this->cartLinked($order), 'Still linked after the customer changed');
+
+        // …and pays offsite
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->complete($order);
+
+        $this->assertNotNull($this->orderRow($test, $order));
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    public function testAnOldCartRestoredAtLoginIsLinkedOnceTheVisitorChangesIt(): void
+    {
+        // A cart from before the visitor was in any test (another visit, or before logging in)
+        $test = $this->createTest();
+        $order = $this->createCart(30.0);
+        $this->assertFalse($this->cartLinked($order));
+
+        // Now in the test, they log in, Commerce brings the old cart back, and they add to it
+        $this->assign($test);
+        $this->addItem($order, 5.0, 'BACK');
+        $this->assertTrue($this->cartLinked($order));
+
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->complete($order);
+
+        $this->assertEquals(35, (float) $this->orderRow($test, $order)['amountNet']);
+    }
+
+    public function testTwoCartsFromOneVisitorAreTwoOrdersAndOneBuyer(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        // One cart left for later (another device or an abandoned checkout), one paid now
+        $later = $this->createCart(20.0);
+        $now = $this->createCart(30.0);
+        $this->complete($now);
+        $this->assertTrue($this->cartLinked($later), 'The other cart is still linked');
+
+        // The abandoned cart is paid days later from a payment link, with no visitor cookie
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->complete($later);
+
+        $this->assertNotNull($this->orderRow($test, $now));
+        $this->assertNotNull($this->orderRow($test, $later));
+        $this->assertSame(1, $this->buyers($test));
+        $this->assertSame(1, $this->events($test), 'Counting per goal type: one purchase per visitor');
+    }
+
+    public function testManualGatewayOrdersCount(): void
+    {
+        $gateway = new \craft\commerce\gateways\Manual([
+            'name' => 'ABTestCraft manual',
+            'handle' => 'abtcManual' . StringHelper::randomString(6),
+            'isFrontendEnabled' => true,
+        ]);
+        $this->assertTrue(Commerce::getInstance()->getGateways()->saveGateway($gateway));
+        try {
+            $test = $this->createTest();
+            $this->assign($test);
+            $order = $this->createCart(30.0);
+            $order->gatewayId = $gateway->id;
+
+            $this->complete($order);
+
+            $this->assertNotNull($this->orderRow($test, $order));
+            $this->assertSame(1, $this->buyers($test));
+        } finally {
+            Db::delete('{{%commerce_gateways}}', ['id' => $gateway->id]);
+        }
     }
 
     // ========================================
@@ -455,6 +598,112 @@ class CommerceIntegrationTest extends Unit
 
         $this->assertEquals(50, $amounts['net']);
         $this->assertEquals(60, $amounts['total']);
+    }
+
+    /**
+     * 20% VAT included in prices and shipping: a $60 item and $12 shipping hold $10 and $2 of it. Without tax
+     * and shipping that's $50, the shipping's $2 taken off once (it's in both the included tax and the
+     * shipping cost)
+     */
+    public function testIncludedTaxOnShippingIsTakenOffOnce(): void
+    {
+        $order = $this->createCart(60.0);
+        $order->setRecalculationMode(Order::RECALCULATION_MODE_NONE);
+        $itemVat = $this->adjustment('tax', 10.0);
+        $itemVat->included = true;
+        $itemVat->sourceSnapshot = ['taxable' => 'price', 'include' => true, 'rate' => 0.2];
+        $shippingVat = $this->adjustment('tax', 2.0);
+        $shippingVat->included = true;
+        $shippingVat->sourceSnapshot = ['taxable' => 'order_total_shipping', 'include' => true, 'rate' => 0.2];
+        $order->setAdjustments([$itemVat, $shippingVat, $this->adjustment('shipping', 12.0)]);
+
+        $amounts = CommerceService::orderAmounts($order);
+
+        $this->assertEquals(50, $amounts['net']);
+        $this->assertEquals(72, $amounts['total']);
+    }
+
+    /**
+     * R13-D1: 20% VAT included, on the order total (products, discounts and shipping). A $100 item and $10
+     * shipping hold $18.33 of it, $1.67 on the shipping: without tax and shipping that's $83.33
+     */
+    public function testIncludedTaxOnTheOrderTotalIsTakenOffShippingOnce(): void
+    {
+        $order = $this->createCart(100.0);
+        $order->setRecalculationMode(Order::RECALCULATION_MODE_NONE);
+        $vat = $this->adjustment('tax', 110 * 0.2 / 1.2);
+        $vat->included = true;
+        $vat->sourceSnapshot = ['taxable' => 'order_total_price', 'include' => true, 'rate' => 0.2];
+        $order->setAdjustments([$vat, $this->adjustment('shipping', 10.0)]);
+
+        $amounts = CommerceService::orderAmounts($order);
+
+        $this->assertEqualsWithDelta(83.33, $amounts['net'], 0.01);
+        $this->assertEquals(110, $amounts['total']);
+    }
+
+    public function testAFreeOrderIsAPurchaseWorthNothing(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(0.0);
+
+        $this->complete($order);
+
+        $row = $this->orderRow($test, $order);
+        $this->assertNotNull($row, 'A free order (a giveaway, a 100% coupon) is still a purchase');
+        $this->assertEquals(0, (float) $row['amountNet']);
+        $this->assertTrue((bool) $row['countsAsPurchase']);
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    public function testAnOrderOfOnlyShippingHasNoProductRevenue(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(0.0);
+        $order->setRecalculationMode(Order::RECALCULATION_MODE_NONE);
+        $order->setAdjustments([$this->adjustment('shipping', 8.0)]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+
+        $this->complete($order);
+
+        $row = $this->orderRow($test, $order);
+        $this->assertEquals(0, (float) $row['amountNet']);
+        $this->assertEquals(8, (float) $row['amountTotal']);
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    public function testADiscountBiggerThanTheProductsNeverMakesRevenueNegative(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        // $20 of products, a $30 voucher, $8 shipping
+        $order = $this->createCart(20.0);
+        $order->setRecalculationMode(Order::RECALCULATION_MODE_NONE);
+        $order->setAdjustments([$this->adjustment('discount', -30.0), $this->adjustment('shipping', 8.0)]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+
+        $this->complete($order);
+
+        $row = $this->orderRow($test, $order);
+        $this->assertEquals(0, (float) $row['amountNet']);
+        $this->assertEquals(0, (float) $row['amountTotal']);
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    public function testTheBiggestOrderCommerceCanStoreIsRecordedInFull(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        // Commerce's own columns hold 10 digits before the decimal point (a large order in yen or rupiah)
+        $order = $this->createCart(9999999999.99);
+
+        $this->complete($order);
+
+        $row = $this->orderRow($test, $order);
+        $this->assertNotNull($row);
+        $this->assertEquals(9999999999.99, (float) $row['amountNet']);
     }
 
     // ========================================
@@ -747,6 +996,58 @@ class CommerceIntegrationTest extends Unit
         $this->assertSame(1, $this->events($test), 'Counted once, not twice');
     }
 
+    /**
+     * R11-C2: a paused test hasn't ended. A refund or a cancellation made
+     * while it's paused applies (it happens once, so it was lost for good).
+     */
+    public function testRefundsAndCancellationsWhileAPausedTestStillApply(): void
+    {
+        $cancelled = $this->createStatus();
+        ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses = [$cancelled->uid];
+        $test = $this->createTest();
+        $this->assign($test);
+        $refunded = $this->createCart(30.0);
+        $this->complete($refunded);
+        $this->resetVisitorFilter();
+        $other = $this->createCart(20.0);
+        $this->complete($other);
+        $this->assertNotNull($this->orderRow($test, $other));
+
+        $this->assertTrue(ABTestCraft::getInstance()->tests->pauseTest(ABTestCraft::getInstance()->tests->getTestById((int) $test->id)));
+        $this->commerce->recordRefund($this->refund($refunded, 30.0));
+        $this->changeStatus($other, $cancelled);
+
+        $this->assertEquals(30, (float) $this->orderRow($test, $refunded)['refundedTotal'], 'Refund applied');
+        $this->assertTrue((bool) $this->orderRow($test, $other)['excluded'], 'Cancellation applied');
+        $this->assertSame(1, $this->buyers($test), 'One buyer left (the refunded order still counts as a purchase)');
+    }
+
+    /**
+     * R13-D2: a test in the trash can be restored and resumed. A refund or a
+     * cancellation made meanwhile still applies.
+     */
+    public function testRefundsAndCancellationsWhileATestIsInTheTrashStillApply(): void
+    {
+        $cancelled = $this->createStatus();
+        ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses = [$cancelled->uid];
+        $test = $this->createTest();
+        $this->assign($test);
+        $refunded = $this->createCart(30.0);
+        $this->complete($refunded);
+        $this->resetVisitorFilter();
+        $other = $this->createCart(20.0);
+        $this->complete($other);
+
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertTrue($tests->deleteTest($tests->getTestById((int) $test->id)), 'Moved to the trash');
+        $this->commerce->recordRefund($this->refund($refunded, 30.0));
+        $this->changeStatus($other, $cancelled);
+        $this->assertTrue($tests->restoreTest($tests->getTestById((int) $test->id)));
+
+        $this->assertEquals(30, (float) $this->orderRow($test, $refunded)['refundedTotal'], 'Refund applied');
+        $this->assertTrue((bool) $this->orderRow($test, $other)['excluded'], 'Cancellation applied');
+    }
+
     public function testCancellingAndRestoringCountsEachOrderOnceWhenEveryConversionCounts(): void
     {
         ABTestCraft::getInstance()->getSettings()->conversionCountingMode = Settings::COUNTING_UNLIMITED;
@@ -834,6 +1135,33 @@ class CommerceIntegrationTest extends Unit
         $this->addItem($order, 15.0, 'ABTC-SECOND');
 
         $this->assertSame(1, $this->buyers($test, Goal::TYPE_ADD_TO_CART));
+    }
+
+    /**
+     * R11-C1: Commerce's "update cart" form puts every line item back in the
+     * cart (the same event as an add), so changing a quantity, removing
+     * another item or entering a coupon counted as an add. Only a new item or
+     * a higher quantity counts, once the cart is saved.
+     */
+    public function testOnlyRealAddsCountNotCartUpdates(): void
+    {
+        $test = $this->createTest(['goals' => [Goal::TYPE_ADD_TO_CART]]);
+        // In the cart before the visitor was in the test
+        $order = $this->createCart(30.0);
+        $this->assign($test);
+
+        $lineItem = $order->getLineItems()[0];
+        $lineItem->qty = 1;
+        $order->addLineItem($lineItem);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        $this->assertSame(0, $this->buyers($test, Goal::TYPE_ADD_TO_CART), 'Updated, nothing added');
+
+        // A higher quantity is an add, but only once the cart is saved
+        $lineItem->qty = 3;
+        $order->addLineItem($lineItem);
+        $this->assertSame(0, $this->buyers($test, Goal::TYPE_ADD_TO_CART), 'Not saved (refused) yet');
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        $this->assertSame(1, $this->buyers($test, Goal::TYPE_ADD_TO_CART), 'More of it: added');
     }
 
     public function testCommerceGoalsCantBeReportedByTheBrowser(): void

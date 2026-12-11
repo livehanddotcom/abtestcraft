@@ -226,6 +226,33 @@ class AgencyWorkflowIntegrationTest extends Unit
     }
 
     /**
+     * The winner email is recorded before it's sent: a request stopped while
+     * the mail server doesn't answer (a host's time limit) doesn't leave it to
+     * be tried again, and stopped again, at every check
+     */
+    public function testAWinnerEmailIsRecordedBeforeItsSent(): void
+    {
+        ABTestCraft::getInstance()->getSettings()->notificationEmails = 'qa@example.com';
+        ABTestCraft::getInstance()->getSettings()->sendSignificanceEmail = true;
+        $mailer = Craft::$app->getMailer();
+        $this->assertInstanceOf(\craft\test\TestMailer::class, $mailer);
+        $callbackBefore = $mailer->callback;
+        $test = $this->createTest();
+        $this->addStats($test, 3000, 300, 3000, 390);
+        $recordedWhenSent = null;
+        $mailer->callback = function() use ($test, &$recordedWhenSent): void {
+            $recordedWhenSent = (new Query())->select(['significanceNotifiedAt'])
+                ->from('{{%abtestcraft_tests}}')->where(['id' => $test->id])->scalar();
+        };
+        try {
+            ABTestCraft::getInstance()->rules->checkTest($test);
+        } finally {
+            $mailer->callback = $callbackBefore;
+        }
+        $this->assertNotEmpty($recordedWhenSent, 'Recorded before the mail server was asked');
+    }
+
+    /**
      * With no one to email, the winner email waits: someone added to the list
      * later still gets it
      */
@@ -408,6 +435,53 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertFalse($consent->hasConsent(), 'Banner cookies not used');
     }
 
+    /**
+     * R13-C1: only a "no" withdraws. No record of a choice (Safari deletes cookies set by JavaScript after 7
+     * days, a banner's defaults stored before the visitor chooses) isn't one: their cookies stay, and they
+     * still aren't counted until a choice arrives.
+     */
+    public function testOnlyANoWithdrawsConsent(): void
+    {
+        $consent = ABTestCraft::getInstance()->consent;
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $settings->requireConsent = true;
+        $settings->consentCookie = 'auto';
+
+        $cases = [
+            'No record at all' => [[], false],
+            'CookieYes defaults, no choice yet' => [['cookieyes-consent' => 'consentid:abc,consent:no,action:,analytics:no'], false],
+            'OneTrust, no interaction yet' => [['OptanonConsent' => 'isGpcEnabled=0&interactionCount=0&groups=C0001:1,C0002:0'], false],
+            'Own cookie: no' => [[ConsentService::CONSENT_COOKIE => '0'], true],
+            'Cookiebot, declined' => [['CookieConsent' => "{stamp:'x',necessary:true,statistics:false}"], true],
+            'Complianz, declined' => [['cmplz_statistics' => 'deny'], true],
+            'CookieYes, chose without analytics' => [['cookieyes-consent' => 'consentid:abc,consent:yes,action:yes,analytics:no'], true],
+            'OneTrust, chose without performance' => [['OptanonConsent' => 'interactionCount=1&groups=C0001:1,C0002:0'], true],
+            'CookieConsent, declined' => [['cc_cookie' => '{"categories":["necessary"]}'], true],
+            'Granted' => [['cmplz_statistics' => 'allow'], false],
+        ];
+        foreach ($cases as $label => [$cookies, $withdrawn]) {
+            $_COOKIE = $cookies;
+            $this->assertSame($withdrawn, $consent->hasWithdrawnConsent(), $label);
+        }
+
+        $settings->consentCookie = 'custom';
+        $settings->consentCookieName = 'my_consent';
+        $settings->consentCookieValue = 'stats=1';
+        $_COOKIE = ['my_consent' => 'stats=0'];
+        $this->assertTrue($consent->hasWithdrawnConsent(), 'Custom, without the value');
+        $_COOKIE = [];
+        $this->assertFalse($consent->hasWithdrawnConsent(), 'Custom, no cookie');
+
+        // Their cookies stay without a record, and go with a no
+        $settings->consentCookie = 'none';
+        $_COOKIE = ['_abtestcraft_vid' => '6f1c0a3e-1111-4222-8333-944455556666'];
+        $consent->removeCookiesWithoutConsent();
+        $this->assertArrayHasKey('_abtestcraft_vid', $_COOKIE, 'Kept');
+        $_COOKIE[ConsentService::CONSENT_COOKIE] = '0';
+        $consent->removeCookiesWithoutConsent();
+        $this->assertArrayNotHasKey('_abtestcraft_vid', $_COOKIE, 'Removed after a no');
+    }
+
     public function testConsentScript(): void
     {
         $consent = ABTestCraft::getInstance()->consent;
@@ -535,6 +609,30 @@ class AgencyWorkflowIntegrationTest extends Unit
             $this->assertSame('2030-01-07', $state->get('weeklySummarySentOn'));
 
             $this->assertStringContainsString("- Time zone: {$siteZone->getName()} (yours: {$own})", ABTestCraft::getInstance()->diagnostics->build());
+
+            // The dates beside the day count ("Ran 8 days, Dec 1 to Dec 9") are the site's days too
+            $this->assertSame($siteZone->getName(), (new \livehand\abtestcraft\variables\ABTestCraftVariable())->getSiteTimeZone());
+            $lateStart = new DateTime('2030-01-06 23:30', $siteZone);
+            $this->assertSame('Jan 6', trim(Craft::$app->getView()->renderString(
+                "{{ d|date('M j', craft.abtestcraft.siteTimeZone) }}",
+                ['d' => $lateStart],
+            )));
+            // As is the day the breakdown's groups are counted from
+            $since = $state->get(\livehand\abtestcraft\services\SegmentsService::SINCE_STATE_KEY);
+            try {
+                $state->set(\livehand\abtestcraft\services\SegmentsService::SINCE_STATE_KEY, '2030-01-07');
+                $test = $this->createTest(['name' => 'Breakdown since']);
+                $test->startedAt = $lateStart;
+                $breakdownSince = ABTestCraft::getInstance()->segments->getBreakdownSince($test);
+                $this->assertNotNull($breakdownSince);
+                $this->assertSame('2030-01-07 00:00', SiteTime::at($breakdownSince)->format('Y-m-d H:i'));
+            } finally {
+                if ($since !== null) {
+                    $state->set(\livehand\abtestcraft\services\SegmentsService::SINCE_STATE_KEY, $since);
+                } else {
+                    Db::delete('{{%abtestcraft_state}}', ['key' => \livehand\abtestcraft\services\SegmentsService::SINCE_STATE_KEY]);
+                }
+            }
         } finally {
             Craft::$app->setTimeZone($originalZone);
             $settings->sendWeeklySummary = $originalWeekly;
@@ -616,6 +714,17 @@ class AgencyWorkflowIntegrationTest extends Unit
         $future = $this->createTest(['scheduledStartAt' => '+1 day']);
         $this->assertTrue($tests->pauseTest($future));
         $this->assertNotNull($tests->getTestById($future->id)->scheduledStartAt, 'A planned resume');
+    }
+
+    public function testASecondPauseSaysWhy(): void
+    {
+        // R13 J4: pausing a paused test (a double click, or two people at once) said only "Could not pause test."
+        $tests = ABTestCraft::getInstance()->tests;
+        $test = $this->createTest();
+        $this->assertTrue($tests->pauseTest($test));
+        $again = $tests->getTestById($test->id);
+        $this->assertFalse($tests->pauseTest($again));
+        $this->assertSame('This test is already paused.', $again->getFirstError('status'));
     }
 
     public function testGuardrailSwitchedOnMidTestActsAtTheNextCheck(): void

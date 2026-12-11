@@ -98,12 +98,17 @@ class m261126_000001_per_visitor_stats extends Migration
         $now = Db::prepareDateForDb(new DateTime());
 
         $visitors = (new Query())
-            ->select(['visitorId', 'variant', 'dateCreated', 'conversionType', 'dateConverted'])
+            ->select(['id', 'visitorId', 'variant', 'dateCreated', 'conversionType', 'dateConverted'])
             ->from(self::VISITORS)
             ->where(['testId' => $testId])
-            ->orderBy(['id' => SORT_ASC]);
+            ->orderBy(['id' => SORT_ASC])
+            ->limit(500);
 
-        foreach ($visitors->batch(500, $this->db) as $rows) {
+        // A page at a time by ID, so memory stays flat however many visitors a test has: Yii's batch() reads the
+        // whole result into memory on MySQL (R10: a test with 4 million visitors ran out of memory)
+        $lastId = 0;
+        while (($rows = (clone $visitors)->andWhere(['>', 'id', $lastId])->all($this->db)) !== []) {
+            $lastId = (int) end($rows)['id'];
             $slots = $this->loadSlots($testId, array_column($rows, 'visitorId'));
             $newSlots = [];
 

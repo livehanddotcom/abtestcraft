@@ -93,42 +93,15 @@ class CascadeService extends Component
             return false;
         }
 
-        // Clear existing descendants for this test
-        $this->clearDescendants($test->id);
-
-        // Get all descendants of control entry
-        $descendants = Entry::find()
-            ->descendantOf($controlEntry)
-            ->siteId($test->siteId)
-            ->status(null)
-            ->orderBy(['lft' => SORT_ASC])
-            ->all();
-
-        if (empty($descendants)) {
-            return true; // No descendants to map
-        }
-
-        // Save descendant mappings
-        $count = 0;
-        foreach ($descendants as $descendant) {
-            $depth = $this->calculateDepth($controlEntry, $descendant);
-
-            $record = new TestDescendantRecord();
-            $record->testId = $test->id;
-            $record->controlEntryId = $controlEntry->id;
-            $record->descendantEntryId = $descendant->id;
-            $record->variantAncestorId = $variantEntry->id;
-            $record->depth = $depth;
-            $record->siteId = $test->siteId;
-
-            if ($record->save()) {
-                $count++;
-            } else {
-                Craft::warning(
-                    "ABTestCraft: Failed to save descendant mapping for entry {$descendant->id}",
-                    __METHOD__
-                );
-            }
+        // Replace the mappings in one transaction, so a visitor on a child
+        // page never sees it unmapped mid-rebuild (R13-B2)
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        try {
+            $count = $this->replaceDescendants($test, $controlEntry, $variantEntry);
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            $transaction->rollBack();
+            throw $e;
         }
 
         Craft::info(
@@ -139,15 +112,45 @@ class CascadeService extends Component
         return true;
     }
 
-    /**
-     * Calculate the depth of a descendant relative to an ancestor
-     */
-    private function calculateDepth(Entry $ancestor, Entry $descendant): int
+    private function replaceDescendants(Test $test, Entry $controlEntry, Entry $variantEntry): int
     {
-        $ancestorLevel = $ancestor->level ?? 1;
-        $descendantLevel = $descendant->level ?? 1;
+        $this->clearDescendants($test->id);
 
-        return max(1, $descendantLevel - $ancestorLevel);
+        // Every page below the original: IDs, then levels from its structure, a thousand at a time
+        // (loading them as entries ran out of memory with 50,000 pages, R10)
+        $descendantIds = Entry::find()
+            ->descendantOf($controlEntry)
+            ->siteId($test->siteId)
+            ->status(null)
+            ->orderBy(['structureelements.lft' => SORT_ASC])
+            ->ids();
+
+        if (empty($descendantIds)) {
+            return 0; // No descendants to map
+        }
+
+        $count = 0;
+        $controlLevel = $controlEntry->level ?? 1;
+        foreach (array_chunk($descendantIds, 1000) as $ids) {
+            $levels = (new Query())
+                ->select(['elementId', 'level'])
+                ->from('{{%structureelements}}')
+                ->where(['structureId' => $controlEntry->structureId, 'elementId' => $ids])
+                ->pairs();
+            $rows = [];
+            foreach ($ids as $id) {
+                $level = isset($levels[$id]) ? (int) $levels[$id] : $controlLevel + 1;
+                $depth = max(1, $level - $controlLevel);
+                $rows[] = [$test->id, $controlEntry->id, $id, $variantEntry->id, $depth, $test->siteId];
+            }
+            $count += Craft::$app->getDb()->createCommand()->batchInsert(
+                TestDescendantRecord::tableName(),
+                ['testId', 'controlEntryId', 'descendantEntryId', 'variantAncestorId', 'depth', 'siteId'],
+                $rows
+            )->execute();
+        }
+
+        return $count;
     }
 
     /**
@@ -250,50 +253,92 @@ class CascadeService extends Component
     }
 
     /**
-     * Handle entry structure changes - update affected tests
+     * A page moved, or put in the structure, or published (a child page
+     * created in the control panel goes in the structure as an unpublished
+     * draft, and publishing it moves nothing): remap the tests it's below now
+     * or was below. Running tests and those showing their winner, on every
+     * site: a structure is shared by all of its sites, whichever site the
+     * control panel had selected.
      */
     public function handleEntryMoved(Entry $entry): void
     {
-        $siteId = $entry->siteId;
+        if (!$entry->id || !$entry->getIsCanonical()) {
+            return;
+        }
 
-        // Find tests where this entry is a descendant
-        $affectedTestIds = (new Query())
+        $plugin = ABTestCraft::getInstance();
+        $tests = array_merge($plugin->tests->getActiveTests(), $plugin->tests->getServingTests());
+
+        // Tests it was mapped under (its depth may have changed too)
+        $affected = array_map('intval', (new Query())
             ->select(['testId'])
             ->distinct()
             ->from('{{%abtestcraft_test_descendants}}')
-            ->where(['descendantEntryId' => $entry->id, 'siteId' => $siteId])
-            ->column();
+            ->where(['descendantEntryId' => $entry->id])
+            ->column());
 
-        // Also check if entry became a descendant of any test's control entry
-        $runningTests = ABTestCraft::getInstance()->tests->getActiveTests($siteId);
-
-        foreach ($runningTests as $test) {
-            if (!$test->controlEntryId) {
+        foreach ($tests as $test) {
+            if (!$test->controlEntryId || in_array((int) $test->id, $affected, true)) {
                 continue;
             }
-
-            $isNowDescendant = Entry::find()
+            $isDescendant = Entry::find()
                 ->descendantOf($test->controlEntryId)
                 ->id($entry->id)
-                ->siteId($siteId)
+                ->siteId($test->siteId)
+                ->status(null)
                 ->exists();
-
-            $wasDescendant = in_array($test->id, $affectedTestIds);
-
-            // If status changed, rebuild this test's mappings
-            if ($isNowDescendant !== $wasDescendant) {
-                $affectedTestIds[] = $test->id;
+            if ($isDescendant) {
+                $affected[] = (int) $test->id;
             }
         }
 
-        // Rebuild affected tests
-        $affectedTestIds = array_unique($affectedTestIds);
-        foreach ($affectedTestIds as $testId) {
-            $test = ABTestCraft::getInstance()->tests->getTestById($testId);
-            if ($test) {
-                $this->rebuildDescendants($test);
+        $this->rebuildLive($affected);
+    }
+
+    /**
+     * Rebuild the mappings of the running tests, and those showing their
+     * winner, among $testIds, then clear their pages: a page that moved
+     * under a tested page may be cached as an ordinary page (R13-B2)
+     *
+     * @param int[] $testIds
+     */
+    private function rebuildLive(array $testIds): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        foreach (array_unique($testIds) as $testId) {
+            $test = $plugin->tests->getTestById((int) $testId);
+            if (!$test || $test->isTrashed() || !($test->isRunning() || $test->isServingWinner())) {
+                continue;
             }
+            // A queued rebuild clears them again once it's done
+            $this->rebuildDescendants($test, true);
+            $plugin->pageCache->clearTestPages($test);
         }
+    }
+
+    /**
+     * A page restored from the trash: rebuild the tests it's the original or
+     * variant of (deleting it removed their child pages' mappings), and those
+     * it's below now (R13-A5)
+     */
+    public function handleEntryRestored(Entry $entry): void
+    {
+        if (!$entry->id || !$entry->getIsCanonical()) {
+            return;
+        }
+
+        $testIds = (new Query())
+            ->select(['id'])
+            ->from('{{%abtestcraft_tests}}')
+            ->where(['controlEntryId' => $entry->id, 'dateDeleted' => null])
+            ->union((new Query())
+                ->select(['testId'])
+                ->from(VariantsService::TABLE)
+                ->where(['entryId' => $entry->id]))
+            ->column();
+
+        $this->rebuildLive(array_map('intval', $testIds));
+        $this->handleEntryMoved($entry);
     }
 
     /**
@@ -301,6 +346,14 @@ class CascadeService extends Component
      */
     public function handleEntryDeleted(int $entryId): void
     {
+        // Tests it was below: the pages under it move up a level (R13-A6)
+        $below = (new Query())
+            ->select(['testId'])
+            ->distinct()
+            ->from('{{%abtestcraft_test_descendants}}')
+            ->where(['descendantEntryId' => $entryId])
+            ->column();
+
         // Remove any mappings where this entry was a descendant
         TestDescendantRecord::deleteAll(['descendantEntryId' => $entryId]);
 
@@ -308,6 +361,8 @@ class CascadeService extends Component
         // (FK cascade should handle this, but be explicit)
         TestDescendantRecord::deleteAll(['controlEntryId' => $entryId]);
         TestDescendantRecord::deleteAll(['variantAncestorId' => $entryId]);
+
+        $this->rebuildLive(array_map('intval', $below));
     }
 
     /**

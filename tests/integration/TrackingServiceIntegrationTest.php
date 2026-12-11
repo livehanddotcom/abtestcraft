@@ -466,6 +466,51 @@ class TrackingServiceIntegrationTest extends Unit
     }
 
     /**
+     * R10: a test's rules are checked after a conversion at most once a
+     * minute (on a test with 400,000 buyers the check took 0.6 s and 54 MB
+     * per converting visitor); the once-a-minute check covers the rest
+     */
+    public function testTheRulesAreCheckedAfterConversionsAtMostOnceAMinute(): void
+    {
+        $record = $this->createTestRecord(['status' => Test::STATUS_RUNNING]);
+        $test = $this->createTestModel($record);
+        $plugin = ABTestCraft::getInstance();
+        $rulesBefore = $plugin->rules;
+        $rules = new class extends \livehand\abtestcraft\services\TestRulesService {
+            public int $checks = 0;
+
+            public function checkTest(Test $test): ?string
+            {
+                $this->checks++;
+                return null;
+            }
+        };
+        $plugin->set('rules', $rules);
+        $key = "abtestcraft-rules-after-conversion-{$test->id}";
+        Craft::$app->getCache()->delete($key);
+        $convert = function () use ($test): void {
+            $visitorId = StringHelper::UUID();
+            $this->createVisitorRecord($test->id, Test::VARIANT_VARIANT, $visitorId);
+            $_COOKIE['_abtestcraft_vid'] = $visitorId;
+            $this->assertTrue($this->service->recordConversion($test, 'phone'));
+        };
+        try {
+            $convert();
+            $convert();
+            $this->assertSame(1, $rules->checks, 'Two visitors converting in the same minute: one check');
+
+            // The minute is up
+            Craft::$app->getCache()->set($key, time() - 61, 60);
+            $convert();
+            $this->assertSame(2, $rules->checks);
+        } finally {
+            unset($_COOKIE['_abtestcraft_vid']);
+            Craft::$app->getCache()->delete($key);
+            $plugin->set('rules', $rulesBefore);
+        }
+    }
+
+    /**
      * Slots are removed with the test (FK cascade), so nothing is left behind.
      * One conversion claims two slots: its goal type and '*' (any goal).
      */

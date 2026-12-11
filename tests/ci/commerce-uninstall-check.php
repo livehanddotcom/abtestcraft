@@ -186,7 +186,8 @@ function after(callable $check, callable $run): void
     ]);
     curl_exec($curl);
     $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-    $version = $cookies['_abtestcraft_' . $test->siteId . '_' . HANDLE] ?? null;
+    // The version, then a dot and a code for the test
+    $version = explode('.', $cookies['_abtestcraft_' . $test->siteId . '_' . HANDLE] ?? '')[0];
     $check($status === 200 && in_array($version, ['control', 'variant'], true), "The page still assigns visitors (HTTP {$status}, {$version})");
 
     // Clean up, so the uninstall check starts from the tables alone

@@ -21,6 +21,8 @@ class AssignmentService extends Component
 {
     private const VISITOR_COOKIE_PREFIX = '_abtestcraft_';
     public const VISITOR_ID_COOKIE = '_abtestcraft_vid';
+    /** @var array<string, bool> visitor IDs whose cookie this response already sets */
+    private array $visitorIdSent = [];
 
     /**
      * "In a test" marker for the page-visit beacon (see PageVisitService).
@@ -28,6 +30,11 @@ class AssignmentService extends Component
      * request for visitors who've been assigned to a test.
      */
     public const MARKER_COOKIE = '_abtestcraft_on';
+
+    /**
+     * Characters of the test's UID kept in its cookie
+     */
+    private const TEST_CODE_LENGTH = 12;
 
     /**
      * The visitor's version of a test, assigning one if they're new to it.
@@ -41,7 +48,12 @@ class AssignmentService extends Component
      */
     public function getOrAssignVariant(Test $test): ?string
     {
-        $variant = $this->getVisitorVariant($test) ?? $this->getStoredVariant($test);
+        $variant = $this->getVisitorVariant($test);
+        if ($variant !== null) {
+            $variant = $this->checkCookieHasVisitor($test, $variant);
+        }
+        $cookiesSet = $variant === null;
+        $variant ??= $this->getStoredVariant($test);
 
         if ($variant === null) {
             if (!VisitorGroups::matches($test->targeting, ABTestCraft::getInstance()->segments->getCurrentGroups())) {
@@ -50,10 +62,76 @@ class AssignmentService extends Component
             $variant = $this->assignVariant($test);
         }
 
-        // Also covers visitors assigned before the marker existed
-        $this->ensureMarkerCookie();
+        // Also covers visitors assigned before the marker existed. Renewed
+        // with the test's cookie, so it lasts as long as that does (R13-C11)
+        $this->ensureMarkerCookie($cookiesSet);
 
         return $variant;
+    }
+
+    /**
+     * A test's cookie is only half of a visitor: their conversions are
+     * recorded against the visitor ID and its row in the test. Without them a
+     * visitor kept their version but nothing they did counted.
+     * - No visitor ID any more (it expired first, or was cleared): a new ID,
+     *   linked to the version they already see, and counted as a visitor of
+     *   it. Their first ID's row can't be found again, so without counting
+     *   this one a version could have more converted visitors than visitors
+     *   (R13-F2)
+     * - A visitor ID but no row, with a cookie from this test (a database
+     *   restored from a backup made before they came, or their row couldn't
+     *   be saved): linked to the version they already see, and counted
+     * - A visitor ID but no row, with a cookie from another test (a deleted
+     *   test's handle reused on the same site) or from before 1.10.0: they're
+     *   new to this test
+     *
+     * @return string|null Their version, or null to assign one
+     */
+    private function checkCookieHasVisitor(Test $test, string $variant): ?string
+    {
+        $visitorId = $this->getVisitorId();
+        if ($visitorId === null) {
+            $visitorId = StringHelper::UUID();
+            $this->setVisitorIdCookie($visitorId);
+            $this->linkVisitor($test, $visitorId, $variant);
+            return $variant;
+        }
+
+        if (VisitorRecord::find()->where(['testId' => $test->id, 'visitorId' => $visitorId])->exists()) {
+            return $variant;
+        }
+
+        $code = $this->getTestCode($test);
+        if ($code !== null && $this->splitCookieValue($this->getRawTestCookie($test))[1] === $code) {
+            $this->linkVisitor($test, $visitorId, $variant);
+            return $variant;
+        }
+
+        return null;
+    }
+
+    /**
+     * Records a visitor in the version they already see, and counts them
+     */
+    private function linkVisitor(Test $test, string $visitorId, string $variant): void
+    {
+        $record = new VisitorRecord();
+        $record->testId = $test->id;
+        $record->visitorId = $visitorId;
+        $record->variant = $variant;
+        $record->converted = false;
+        $segments = ABTestCraft::getInstance()->segments;
+        $groups = $segments->getCurrentGroups();
+        $segments->applyToRecord($record, $groups);
+        if ($record->save()) {
+            ABTestCraft::getInstance()->tracking->recordNewVisitor($test, $variant);
+            $segments->recordNewVisitor($test, $variant, $groups);
+        } else {
+            Craft::warning(
+                "Couldn't link a visitor ID for test {$test->id}: " . json_encode($record->getErrors()),
+                __METHOD__
+            );
+        }
     }
 
     /**
@@ -73,6 +151,9 @@ class AssignmentService extends Component
         }
 
         $this->setVariantCookie($test, $record->variant);
+        // Renewed with it: a test cookie outliving the visitor ID is how a
+        // visitor lost their ID (R13-F2)
+        $this->setVisitorIdCookie($visitorId);
 
         return $record->variant;
     }
@@ -82,14 +163,49 @@ class AssignmentService extends Component
      */
     public function getVisitorVariant(Test $test): ?string
     {
-        $cookieName = $this->getTestCookieName($test);
-        $variant = $this->getCookieValue($cookieName);
+        $variant = $this->splitCookieValue($this->getRawTestCookie($test))[0];
 
-        if ($variant && in_array($variant, $test->getVersionKeys(), true)) {
+        if ($variant !== null && in_array($variant, $test->getVersionKeys(), true)) {
             return $variant;
         }
 
         return null;
+    }
+
+    /**
+     * The test's cookie as sent: its version, and since 1.10.0 a dot and the
+     * test's code
+     */
+    private function getRawTestCookie(Test $test): ?string
+    {
+        return $this->getCookieValue($this->getTestCookieName($test));
+    }
+
+    /**
+     * @return array{0: string|null, 1: string|null} The version and the test's code
+     */
+    private function splitCookieValue(?string $value): array
+    {
+        if ($value === null || $value === '') {
+            return [null, null];
+        }
+        $parts = explode('.', $value, 2);
+
+        return [$parts[0], $parts[1] ?? null];
+    }
+
+    /**
+     * A short code for the test itself, kept in its cookie: a test restored
+     * from a backup has the same one, a new test with a deleted test's handle
+     * doesn't
+     */
+    private function getTestCode(Test $test): ?string
+    {
+        if ($test->uid === null || $test->uid === '') {
+            return null;
+        }
+
+        return substr(str_replace('-', '', strtolower($test->uid)), 0, self::TEST_CODE_LENGTH);
     }
 
     /**
@@ -98,6 +214,8 @@ class AssignmentService extends Component
     public function assignVariant(Test $test): string
     {
         $visitorId = $this->getOrCreateVisitorId();
+        // Renewed with each test, so it lasts as long as the newest test's cookie
+        $this->setVisitorIdCookie($visitorId);
 
         // Check database for existing assignment
         $existingRecord = VisitorRecord::findOne([
@@ -139,7 +257,8 @@ class AssignmentService extends Component
                 json_encode($record->getErrors());
             Craft::error($errorMsg, __METHOD__);
             // Still set cookie and return variant - the user should see the test
-            // even if we couldn't persist their assignment (they'll get re-assigned next visit)
+            // even if we couldn't persist their assignment (they're assigned again
+            // on their next visit: checkCookieHasVisitor())
             Craft::warning("Visitor assignment not persisted - will be reassigned on next visit", __METHOD__);
         }
 
@@ -237,8 +356,10 @@ class AssignmentService extends Component
         $cookieName = $this->getTestCookieName($test);
         $duration = $this->getCookieDuration();
         $expires = time() + ($duration * 24 * 60 * 60);
+        $code = $this->getTestCode($test);
+        $value = $code === null ? $variant : $variant . '.' . $code;
 
-        setcookie($cookieName, $variant, [
+        setcookie($cookieName, $value, [
             'expires' => $expires,
             'path' => '/',
             'secure' => Craft::$app->getRequest()->getIsSecureConnection(),
@@ -247,7 +368,7 @@ class AssignmentService extends Component
         ]);
 
         // Also set in $_COOKIE for immediate availability
-        $_COOKIE[$cookieName] = $variant;
+        $_COOKIE[$cookieName] = $value;
     }
 
     /**
@@ -255,6 +376,11 @@ class AssignmentService extends Component
      */
     private function setVisitorIdCookie(string $visitorId): void
     {
+        // Once per web response (R13 J4: a first assignment sent the same Set-Cookie header twice)
+        if (isset($this->visitorIdSent[$visitorId]) && !Craft::$app->getRequest()->getIsConsoleRequest()) {
+            return;
+        }
+        $this->visitorIdSent[$visitorId] = true;
         $duration = $this->getCookieDuration();
         $expires = time() + ($duration * 24 * 60 * 60);
 
@@ -271,13 +397,14 @@ class AssignmentService extends Component
     }
 
     /**
-     * Set the "in a test" marker cookie if the visitor doesn't have it.
+     * Set the "in a test" marker cookie if the visitor doesn't have it, or
+     * renew it ($renew: a test's cookie was just set).
      * Not HttpOnly on purpose: the cache-safe page-visit beacon reads it to
      * decide whether to send anything. Its value is only "1".
      */
-    private function ensureMarkerCookie(): void
+    private function ensureMarkerCookie(bool $renew = false): void
     {
-        if ($this->getCookieValue(self::MARKER_COOKIE) === '1') {
+        if (!$renew && $this->getCookieValue(self::MARKER_COOKIE) === '1') {
             return;
         }
 
@@ -333,7 +460,8 @@ class AssignmentService extends Component
         if ($name === self::VISITOR_ID_COOKIE) {
             // UUID format: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (36 chars)
             if (!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i', $value)) {
-                Craft::warning("Invalid visitor ID cookie format detected", __METHOD__);
+                // Info, as anyone can send any cookie (see TrackController)
+                Craft::info('Invalid visitor ID cookie format detected', __METHOD__);
                 return null;
             }
             return $value;
@@ -343,10 +471,15 @@ class AssignmentService extends Component
             return $value === '1' ? $value : null;
         }
 
-        // Validate variant cookies (must be 'control' or 'variant')
+        // Validate test cookies: a version key, then (since 1.10.0) a dot and the test's code
         if (str_starts_with($name, self::VISITOR_COOKIE_PREFIX)) {
-            if (!in_array($value, [Test::VARIANT_CONTROL, ...Variant::KEYS], true)) {
-                Craft::warning("Invalid variant cookie value detected: {$value}", __METHOD__);
+            [$version, $code] = $this->splitCookieValue($value);
+            if (
+                !in_array($version, [Test::VARIANT_CONTROL, ...Variant::KEYS], true)
+                || ($code !== null && !preg_match('/^[a-f0-9]{' . self::TEST_CODE_LENGTH . '}$/', $code))
+            ) {
+                // Info, and without the value: it's whatever the request sent
+                Craft::info('Invalid variant cookie value detected', __METHOD__);
                 return null;
             }
             return $value;

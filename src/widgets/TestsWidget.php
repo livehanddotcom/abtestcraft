@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\widgets;
 
 use Craft;
+use craft\elements\User;
 use craft\base\Widget;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
@@ -51,11 +52,19 @@ class TestsWidget extends Widget
         usort($rows, fn(array $a, array $b) => (self::rank($a) <=> self::rank($b))
             ?: strnatcasecmp((string) $a['test']->name, (string) $b['test']->name));
 
+        $user = Craft::$app->getUser()->getIdentity();
+
         return Craft::$app->getView()->renderTemplate('abtestcraft/_widgets/tests', [
             'rows' => array_slice($rows, 0, self::LIMIT),
             'more' => max(0, count($rows) - self::LIMIT),
             'showSite' => Craft::$app->getIsMultiSite(),
-            'canManage' => Craft::$app->getUser()->checkPermission('abtestcraft:manageTests'),
+            'canManage' => ABTestCraft::canManageTests(Craft::$app->getUser()->getIdentity()),
+            // Resuming needs the test's page (as the Resume button on the results page does)
+            'resumable' => array_values(array_map(fn(Test $test) => (int) $test->id, array_filter(
+                $tests,
+                fn(Test $test) => $test->status === Test::STATUS_PAUSED
+                    && ABTestCraft::pageAccessProblems($test, $user instanceof User ? $user : null) === [],
+            ))),
         ]);
     }
 

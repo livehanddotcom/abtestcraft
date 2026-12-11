@@ -109,6 +109,63 @@ class SegmentsIntegrationTest extends Unit
         $this->assertNotNull($variant);
     }
 
+    /**
+     * R10: the group counts are written again when the database undoes them for a deadlock (MySQL at 200 visitors at
+     * once lost about 2% of them), and only then
+     */
+    public function testOnlyDeadlocksAreRetried(): void
+    {
+        $this->assertTrue(SegmentsService::isDeadlock(new \yii\db\Exception('Deadlock', ['40001', 1213, 'Deadlock found'])));
+        $this->assertTrue(SegmentsService::isDeadlock(new \yii\db\Exception('Deadlock', ['40P01', 7, 'deadlock detected'])));
+        $this->assertFalse(SegmentsService::isDeadlock(new \yii\db\Exception('Missing', ['42S02', 1146, 'Table missing'])));
+        $this->assertFalse(SegmentsService::isDeadlock(new \yii\db\Exception('Duplicate', ['23000', 1062, 'Duplicate'])));
+        $this->assertFalse(SegmentsService::isDeadlock(new \yii\db\Exception('No info')));
+    }
+
+    /**
+     * R10: a visitor's groups are written in one statement. Later visitors and conversions in the same groups add
+     * to the day's rows, and a campaign is stored as sent, whatever characters it has (values are bound, never
+     * written into the SQL).
+     */
+    public function testLaterVisitorsAddToTheDaysRowsAndOddCampaignsAreKept(): void
+    {
+        $test = $this->createTest();
+        $campaign = "it's {{%tests}} [[id]] :r0c0 \\ ;--";
+        $groups = ['device' => 'mobile', 'visitorType' => 'new', 'campaign' => $campaign, 'source' => 'email'];
+        $assigned = [];
+        for ($i = 0; $i < 3; $i++) {
+            unset($_COOKIE['_abtestcraft_vid']);
+            foreach (array_keys($_COOKIE) as $name) {
+                if (str_starts_with((string) $name, '_abtestcraft_')) {
+                    unset($_COOKIE[$name]);
+                }
+            }
+            $this->visitorIn($groups);
+            $assigned[] = ABTestCraft::getInstance()->assignment->getOrAssignVariant($test);
+            $this->assertTrue(ABTestCraft::getInstance()->tracking->recordConversion($test, Goal::TYPE_PHONE));
+        }
+
+        $totals = [];
+        foreach ((new Query())->from(self::TABLE)->where(['testId' => $test->id])->all() as $row) {
+            $key = "{$row['dimension']}|{$row['value']}|{$row['goalType']}";
+            $totals[$key] = [($totals[$key][0] ?? 0) + (int) $row['visitors'], ($totals[$key][1] ?? 0) + (int) $row['convertedVisitors']];
+        }
+        ksort($totals);
+        $this->assertSame([
+            "campaign|{$campaign}|*" => [3, 3],
+            "campaign|{$campaign}|phone" => [0, 3],
+            'device|mobile|*' => [3, 3],
+            'device|mobile|phone' => [0, 3],
+            'source|email|*' => [3, 3],
+            'source|email|phone' => [0, 3],
+            'visitorType|new|*' => [3, 3],
+            'visitorType|new|phone' => [0, 3],
+        ], $totals);
+        $versions = count(array_unique($assigned));
+        $this->assertSame(8 * $versions, (int) (new Query())->from(self::TABLE)->where(['testId' => $test->id])->count(),
+            'One row per group, goal and version for the day');
+    }
+
     public function testVisitorsFromBefore170AreLeftOutOfTheBreakdown(): void
     {
         $test = $this->createTest();
@@ -219,6 +276,27 @@ class SegmentsIntegrationTest extends Unit
         $this->assertFalse($breakdown['campaign']['hasData']);
     }
 
+    /**
+     * R4-2: a group where the original has no conversions has no relative difference, but a variant can
+     * still clearly be better there (it always said "No clear difference")
+     */
+    public function testAVariantCanBeBetterWhereTheOriginalHasNoConversions(): void
+    {
+        $test = $this->createTest();
+        $this->addRow($test, 'device', 'mobile', 'control', 5000, 0);
+        $this->addRow($test, 'device', 'mobile', 'variant', 5000, 40);
+        // And a variant without visitors in a group has no difference either
+        $this->addRow($test, 'visitorType', 'new', 'control', 300, 30);
+
+        $breakdown = ABTestCraft::getInstance()->segments->getBreakdown($test);
+        $mobile = $breakdown['device']['rows'][0];
+
+        $this->assertSame('mobile', $mobile['value']);
+        $this->assertNull($mobile['difference'], 'No rate in the original to be relative to');
+        $this->assertSame('better', $mobile['verdict']);
+        $this->assertNull($breakdown['visitorType']['rows'][0]['differences']['variant'], 'Not -100%');
+    }
+
     public function testCorrectionForManyGroups(): void
     {
         $test = $this->createTest();
@@ -258,6 +336,33 @@ class SegmentsIntegrationTest extends Unit
         $this->assertFalse($breakdown['source']['hasTags'], 'Only "(none)": the tab is hidden');
     }
 
+    /**
+     * R10: past the top ten, campaigns are added up as they're read (200,000
+     * ran the page out of memory). Ties keep the order the breakdown always
+     * had: by name, with "no campaign" last.
+     */
+    public function testManyTiedCampaignsKeepTheSameTopTen(): void
+    {
+        $test = $this->createTest();
+        $this->addRow($test, 'campaign', '', 'control', 3, 0);
+        for ($i = 30; $i >= 1; $i--) {
+            $name = sprintf('c%02d', $i);
+            $this->addRow($test, 'campaign', $name, 'control', 3, 1);
+            $this->addRow($test, 'campaign', $name, 'variant', 3, 0);
+        }
+        $this->addRow($test, 'campaign', 'big', 'variant', 50, 5);
+
+        $rows = ABTestCraft::getInstance()->segments->getBreakdown($test)['campaign']['rows'];
+
+        $this->assertSame(
+            ['big', 'c01', 'c02', 'c03', 'c04', 'c05', 'c06', 'c07', 'c08', 'c09', SegmentsService::OTHER_KEY],
+            array_column($rows, 'value')
+        );
+        $other = $rows[10];
+        $this->assertSame(['control' => 21 * 3 + 3, 'variant' => 21 * 3], $other['visitors'], 'c10 to c30 and "no campaign"');
+        $this->assertSame(21, $other['converted']['control']);
+    }
+
     public function testBreakdownStartsAtTheUpgradeForOlderTests(): void
     {
         ABTestCraft::getInstance()->state->set(SegmentsService::SINCE_STATE_KEY, (new DateTime('-3 days'))->format('Y-m-d'));
@@ -269,6 +374,81 @@ class SegmentsIntegrationTest extends Unit
         $this->assertNotNull($since);
         $this->assertSame((new DateTime('-3 days'))->format('Y-m-d'), $since->format('Y-m-d'));
         $this->assertNull(ABTestCraft::getInstance()->segments->getBreakdownSince($newer));
+    }
+
+    /**
+     * R11-R3: a test's cookie without its visitor behind it. Conversions are
+     * recorded against the visitor ID and its row, so such a visitor kept
+     * their version but nothing they did counted. R13-F2: a new ID is counted
+     * as a visitor, so converted visitors never outnumber visitors.
+     */
+    public function testACookieWithoutItsVisitorIsLinkedOrAssignedAgain(): void
+    {
+        $test = $this->createTest();
+        $this->visitorIn(['device' => 'desktop', 'visitorType' => 'new', 'campaign' => '', 'source' => '']);
+        $assignment = ABTestCraft::getInstance()->assignment;
+        $visitors = fn() => (int) DailyStatsRecord::find()->where(['testId' => $test->id, 'goalType' => null])->sum('visitors');
+
+        $variant = $assignment->getOrAssignVariant($test);
+        $first = $_COOKIE['_abtestcraft_vid'];
+        $this->assertSame(1, $visitors());
+
+        // The visitor ID (set by an earlier test) expired before this test's cookie
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->assertSame($variant, $assignment->getOrAssignVariant($test), 'Same version');
+        $second = $_COOKIE['_abtestcraft_vid'] ?? null;
+        $this->assertNotNull($second, 'A new visitor ID');
+        $this->assertNotSame($first, $second);
+        $this->assertSame($variant, VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $second])?->variant, 'Linked to it');
+        $this->assertSame(2, $visitors(), 'Counted: their first ID\'s row can\'t be found again');
+        $this->assertTrue(ABTestCraft::getInstance()->tracking->recordConversion($test, Goal::TYPE_PHONE), 'Their conversion counts');
+        $converted = (int) DailyStatsRecord::find()->where(['testId' => $test->id, 'goalType' => null])->sum('conversions');
+        $this->assertLessThanOrEqual($visitors(), $converted);
+
+        // A visitor ID but no row, with this test's cookie: the database was restored from a backup made before
+        // they came. They keep their version (J4-1: half of them switched), linked and counted again
+        VisitorRecord::deleteAll(['testId' => $test->id]);
+        $this->assertSame($variant, $assignment->getOrAssignVariant($test), 'Same version after a restore');
+        $this->assertSame($variant, VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $second])?->variant, 'In the test');
+        $this->assertSame(3, $visitors(), 'Counted as new to it');
+    }
+
+    /**
+     * A visitor ID but no row, with a cookie from another test: a deleted test's handle reused on the same site.
+     * They're new to this test, so the split picks their version
+     */
+    public function testACookieFromADeletedTestWithTheSameHandleIsNotKept(): void
+    {
+        $old = $this->createTest();
+        $assignment = ABTestCraft::getInstance()->assignment;
+        $assignment->getOrAssignVariant($old);
+        $visitorId = $_COOKIE['_abtestcraft_vid'];
+        $cookie = "_abtestcraft_{$old->siteId}_{$old->handle}";
+        $oldValue = $_COOKIE[$cookie];
+
+        // Deleted for good, and a new test made with its handle
+        VisitorRecord::deleteAll(['testId' => $old->id]);
+        TestRecord::deleteAll(['id' => $old->id]);
+        $_COOKIE['_abtestcraft_vid'] = $visitorId;
+        $new = $this->createTest(['handle' => $old->handle]);
+        $_COOKIE['_abtestcraft_vid'] = $visitorId;
+        $this->assertNotSame($old->uid, $new->uid);
+
+        // Everyone new gets the original, so a kept cookie would show as the variant here
+        $_COOKIE[$cookie] = explode('.', $oldValue)[0] === 'variant' ? $oldValue : 'variant.' . explode('.', $oldValue)[1];
+        Db::update(\livehand\abtestcraft\services\VariantsService::TABLE, ['trafficShare' => 0], ['testId' => $new->id]);
+        ABTestCraft::getInstance()->variants->forget((int) $new->id);
+        $new = ABTestCraft::getInstance()->tests->getTestById((int) $new->id);
+
+        $this->assertSame('control', $assignment->getOrAssignVariant($new), 'Assigned by the split, not the old cookie');
+        $this->assertSame('control', VisitorRecord::findOne(['testId' => $new->id, 'visitorId' => $visitorId])?->variant);
+        $this->assertStringStartsWith('control.', $_COOKIE[$cookie], 'A cookie for the new test');
+        $this->assertStringEndsNotWith(explode('.', $oldValue)[1], $_COOKIE[$cookie]);
+
+        // A cookie from before 1.10.0 has no code: it isn't kept either
+        VisitorRecord::deleteAll(['testId' => $new->id]);
+        $_COOKIE[$cookie] = 'variant';
+        $this->assertSame('control', $assignment->getOrAssignVariant($new));
     }
 
     // ========================================
@@ -283,7 +463,7 @@ class SegmentsIntegrationTest extends Unit
         $record = new TestRecord();
         $record->siteId = Craft::$app->getSites()->getPrimarySite()->id;
         $record->name = 'Segments test';
-        $record->handle = 'segments' . StringHelper::randomString(8);
+        $record->handle = $attributes['handle'] ?? 'segments' . StringHelper::randomString(8);
         $record->status = Test::STATUS_RUNNING;
         // A page no other test runs on (the tests never render it)
         $record->controlEntryId = (int) $entryIds[0];

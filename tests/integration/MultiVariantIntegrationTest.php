@@ -393,6 +393,25 @@ class MultiVariantIntegrationTest extends Unit
         }
     }
 
+    public function testTheSettingsPageExamplesSurviveARefusedConfidence(): void
+    {
+        // A refused save shows the page again with what was typed: the examples use the default confidence
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $saved = $settings->significanceThreshold;
+        $variable = new \livehand\abtestcraft\variables\ABTestCraftVariable();
+        $atDefault = null;
+        try {
+            $settings->significanceThreshold = 0.95;
+            $atDefault = $variable->getSampleSizeExamples(0.05, 1000);
+            foreach ([-1e9, 5.0, 0.5] as $typed) {
+                $settings->significanceThreshold = $typed;
+                $this->assertSame($atDefault, $variable->getSampleSizeExamples(0.05, 1000), "Confidence {$typed}");
+            }
+        } finally {
+            $settings->significanceThreshold = $saved;
+        }
+    }
+
     public function testAVariantEntryShowsANoticeInTheEntryEditor(): void
     {
         $page = $this->makePage();
@@ -574,6 +593,25 @@ class MultiVariantIntegrationTest extends Unit
         $this->assertStringContainsString('20,000 visitors', $line);
     }
 
+    /**
+     * R4: once every variant is switched off, the headline confidence is the switched-off variants' own (it
+     * showed 0.0% beside a variant converting 50% worse, while diagnostics said 100%)
+     */
+    public function testTheHeadlineConfidenceOnceEveryVariantIsSwitchedOff(): void
+    {
+        $test = $this->createDraftTest($this->makePage(), 2, null, Test::STATUS_PAUSED);
+        foreach ($test->getVariants() as $variant) {
+            $variant->disabledAt = new DateTime('-1 day');
+        }
+
+        $stats = $this->stats($test, ['control' => [6000, 360], 'variant' => [6000, 180], 'variant2' => [6000, 200]]);
+
+        $this->assertSame('variant2', $stats['headlineVariant'], 'The better of the two');
+        $this->assertSame(99.9, $stats['confidencePercent']);
+        $this->assertSame($stats['comparisons']['variant2']['confidence'], round(1 - $stats['pValue'], 4));
+        $this->assertNull($stats['winner'], 'Still never a winner');
+    }
+
     public function testTheLastVariantGoingPausesTheTestWithOneEmail(): void
     {
         $settings = ABTestCraft::getInstance()->getSettings();
@@ -675,6 +713,29 @@ class MultiVariantIntegrationTest extends Unit
                 $this->assertTrue(Craft::$app->getElements()->canDelete($draft, $this->admin), 'No longer locked');
             }
         }
+    }
+
+    /**
+     * R13-E5: Variant B is shown to everyone, then Variant A is published to the page. Showing B stops, and
+     * B's draft stops saying the test holds it.
+     */
+    public function testPublishingAnotherVariantReleasesTheWinnersDraft(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createDraftTest($page, 2, null, Test::STATUS_RUNNING);
+        $draftIds = $test->getVariantDraftIds();
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertTrue($tests->completeTest($test, 'variant2'));
+        $test = $tests->getTestById((int) $test->id);
+        $this->assertTrue($tests->setServeWinner($test, true));
+        $test = $tests->getTestById((int) $test->id);
+        $this->assertTrue($test->locksDraft($draftIds[1]));
+
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test, null, 'variant'));
+
+        $winner = Entry::find()->draftId($draftIds[1])->siteId($page->siteId)->status(null)->one();
+        $this->assertStringEndsWith('(ended)', (string) VariantDraftsService::draftBehavior($winner)->draftName);
+        $this->assertTrue(Craft::$app->getElements()->canDelete($winner, $this->admin), 'No longer locked');
     }
 
     public function testDeletingAVariantEntryForGoodKeepsTheTest(): void

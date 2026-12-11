@@ -75,15 +75,31 @@ class DiagnosticsService extends Component
         // Settings
         $lines[] = '## Settings';
         $settings = $plugin->getSettings();
+        $invalid = $settings->getInvalidSettings();
+        // Where a value comes from when it isn't the settings page (config/abtestcraft.php), and any that
+        // couldn't be used
+        $fromFile = function (string $key) use ($settings, $invalid): string {
+            $why = rtrim($invalid[$key]['reason'] ?? '', '.');
+
+            return match (true) {
+                $why === 'no value' => ' (config/abtestcraft.php gives no value, so the default is used: '
+                    . 'is its environment variable set?)',
+                ($invalid[$key]['source'] ?? null) === 'file' => ' (config/abtestcraft.php gives an invalid value: '
+                    . "{$why}; the default is used)",
+                isset($invalid[$key]) => " (the saved value isn't valid: {$why}; the default is used)",
+                $settings->isSetInConfigFile($key) => ' (from config/abtestcraft.php)',
+                default => '',
+            };
+        };
         foreach ($settings->toArray() as $key => $value) {
             if (in_array($key, self::PRIVATE_SETTINGS, true)) {
                 // The addresses that get email (an environment variable is resolved), never the addresses
                 $count = count($settings->getNotificationEmailsArray());
                 $lines[] = "- {$key}: {$count} address" . ($count === 1 ? '' : 'es')
-                    . ($settings->usesEnvironmentVariable() ? ' (from an environment variable)' : '');
+                    . ($settings->usesEnvironmentVariable() ? ' (from an environment variable)' : '') . $fromFile($key);
                 continue;
             }
-            $lines[] = "- {$key}: " . $this->value($value)
+            $lines[] = "- {$key}: " . $this->value($value) . $fromFile($key)
                 // Only a default once the Emails page's switch is saved (see "Weekly summary" below)
                 . ($key === 'sendWeeklySummary' && $plugin->recipients->weeklySummarySwitchDecides()
                     ? ' (not used: the Emails page\'s switch decides)'
@@ -98,7 +114,8 @@ class DiagnosticsService extends Component
         $notSent = count(array_filter($entries, fn($entry) => !$entry['sends']));
         $lines[] = '## Emails';
         $lines[] = '- Email list: ' . (count($entries) - $people) . ' typed, ' . $people . ' "Email me"'
-            . ($notSent ? ", {$notSent} not emailed (account deleted or not active, or can't view results)" : '');
+            . ($notSent ? ", {$notSent} not emailed (account deleted or not active, or can't open ABTestCraft"
+                . ' or view results)' : '');
         $lines[] = '- This site: ' . ($recipients->isProductionSite() ? 'live' : 'development or staging')
             . ' (' . $recipients->siteKindReason() . '); the list is '
             . ($recipients->usesListHere() ? 'emailed' : 'not emailed') . ' from here';
@@ -112,6 +129,7 @@ class DiagnosticsService extends Component
         $lines[] = '- Last email: ' . ($failure !== null
             ? "couldn't be delivered to anyone ({$failure['email']}, " . $failure['at']->format('Y-m-d H:i') . ' UTC)'
             : 'delivered, or none sent yet');
+        $lines[] = '- Waiting in the queue: ' . $this->waitingEmails();
         $lines[] = '';
 
         // All tests, by status
@@ -226,7 +244,7 @@ class DiagnosticsService extends Component
                 . ($stats['progressPercent'] ?? 0) . '% reached, day ' . ($stats['daysRunning'] ?? 0)
                 . ' (minimum ' . ($stats['minimumDays'] ?? '?') . ')';
             $lines[] = '- Winner by the numbers: ' . ($stats['winner'] ?? 'none') . ', confidence '
-                . round(($stats['confidence'] ?? 0) * 100, 1) . '%'
+                . number_format((float) ($stats['confidencePercent'] ?? 0), 1) . '%'
                 . (($stats['verdictReady'] ?? false) ? '' : ' (provisional)');
             if (!empty($stats['srm']['detected'])) {
                 $lines[] = '- Visitors are NOT split as configured (sample ratio check failed)';
@@ -322,6 +340,29 @@ class DiagnosticsService extends Component
      * The transport the mailer actually uses (Sendmail, Esmtp…), which
      * config/app.php can set apart from Settings → Email
      */
+    /**
+     * Emails sent from a page view wait in Craft's queue (R13 J4): with no queue runner they wait until one runs
+     */
+    private function waitingEmails(): string
+    {
+        $queue = Craft::$app->getQueue();
+        $runs = Craft::$app->getConfig()->getGeneral()->runQueueAutomatically
+            ? 'Craft runs the queue on control panel requests'
+            : 'runQueueAutomatically is off, so they wait for a queue runner';
+        if (!$queue instanceof \craft\queue\Queue) {
+            return 'unknown (not Craft\'s database queue); ' . $runs;
+        }
+        try {
+            $waiting = (int) (new \craft\db\Query())->from(\craft\db\Table::QUEUE)
+                ->where(['fail' => false])
+                ->andWhere(['like', 'description', 'ABTestCraft email'])
+                ->count();
+        } catch (\Throwable) {
+            return 'unknown; ' . $runs;
+        }
+        return ($waiting === 1 ? '1 email' : "{$waiting} emails") . '; ' . $runs;
+    }
+
     private function mailTransportName(): string
     {
         // The mailer's own transport, which follows a mailer replaced in

@@ -96,6 +96,15 @@ class TestsController extends Controller
      *
      * @param string $test The test's ID or handle
      */
+    /**
+     * The winner as the results page shows it: an ended test's recorded winner (picked when it was ended, or
+     * the original when the guardrail ended it), otherwise the one the results call
+     */
+    private static function winner(Test $test, array $stats): ?string
+    {
+        return $test->isCompleted() && $test->winnerVariant !== null ? $test->winnerVariant : $stats['winner'];
+    }
+
     public function actionStats(string $test): int
     {
         $model = $this->findTest($test);
@@ -148,20 +157,28 @@ class TestsController extends Controller
             . ($stats['sampleReached'] ? ' (reached)' : '') . "\n");
         $this->stdout("  Days running: {$stats['daysRunning']} of at least {$stats['minimumDays']}\n");
 
-        if ($stats['winner']) {
-            $this->stdout("  Winner: " . $stats["versionLabels"][$stats["winner"]] . "\n", Console::FG_GREEN);
+        $winner = self::winner($model, $stats);
+        if ($winner) {
+            $this->stdout("  Winner: " . $stats["versionLabels"][$winner] . "\n", Console::FG_GREEN);
         }
 
-        if ($stats['improvement'] !== null) {
-            $improvementStr = ($stats['improvement'] >= 0 ? '+' : '') . $stats['improvement'] . '%';
-            $improvementColor = $stats['improvement'] >= 0 ? Console::FG_GREEN : Console::FG_RED;
+        $improvement = $stats['reportedImprovement'] ?? $stats['improvement'];
+        if ($improvement !== null) {
+            $improvementStr = ($improvement >= 0 ? '+' : '') . $improvement . '%';
+            $improvementColor = $improvement >= 0 ? Console::FG_GREEN : Console::FG_RED;
             $this->stdout("  Improvement: {$improvementStr}\n", $improvementColor);
         }
 
         if ($stats['srm']['detected'] ?? false) {
+            // Every version's share, as the results page lists them (with several variants, the first alone
+            // can look fine)
+            $split = [];
+            foreach ($stats['srm']['actual'] ?? [] as $key => $actual) {
+                $split[] = ($stats['versionLabels'][$key] ?? $key) . " {$actual}% (expected "
+                    . ($stats['srm']['expected'][$key] ?? '?') . '%)';
+            }
             $this->stdout(
-                "  Warning: visitors split {$stats['srm']['actualVariantPercent']}% to the variant, "
-                . "expected {$stats['srm']['expectedVariantPercent']}%. Results may be unreliable.\n",
+                '  Warning: visitors split ' . implode(', ', $split) . ". Results may be unreliable.\n",
                 Console::FG_RED
             );
         }
@@ -256,25 +273,32 @@ class TestsController extends Controller
         $cutoffDate = Db::prepareDateForDb((new \DateTime())->modify("-{$this->days} days"));
         $totalDeleted = 0;
 
+        $db = Craft::$app->getDb();
         foreach ($completedTests as $test) {
-            $condition = ['and', ['testId' => $test->id], ['<', 'dateCreated', $cutoffDate]];
-
-            // Their goal slots first (they're keyed by visitor ID), then the visitors.
+            // Their goal slots first (they're keyed by visitor ID), then the visitors, 5,000 at a time:
+            // one delete with a subquery took 333 s for 617,000 visitors (R10).
             // Results come from the daily stats, so they don't change.
-            $oldVisitorIds = (new Query())
-                ->select(['visitorId'])
-                ->from('{{%abtestcraft_visitors}}')
-                ->where($condition);
-            Craft::$app->getDb()->createCommand()
-                ->delete('{{%abtestcraft_visitor_goals}}', [
-                    'testId' => $test->id,
-                    'visitorId' => $oldVisitorIds,
-                ])
-                ->execute();
-
-            $deleted = Craft::$app->getDb()->createCommand()
-                ->delete('{{%abtestcraft_visitors}}', $condition)
-                ->execute();
+            $deleted = 0;
+            do {
+                $batch = (new Query())
+                    ->select(['id', 'visitorId'])
+                    ->from('{{%abtestcraft_visitors}}')
+                    ->where(['and', ['testId' => $test->id], ['<', 'dateCreated', $cutoffDate]])
+                    ->limit(5000)
+                    ->all();
+                if ($batch === []) {
+                    break;
+                }
+                $db->createCommand()
+                    ->delete('{{%abtestcraft_visitor_goals}}', [
+                        'testId' => $test->id,
+                        'visitorId' => array_column($batch, 'visitorId'),
+                    ])
+                    ->execute();
+                $deleted += $db->createCommand()
+                    ->delete('{{%abtestcraft_visitors}}', ['id' => array_column($batch, 'id')])
+                    ->execute();
+            } while (count($batch) === 5000);
 
             if ($deleted > 0) {
                 $this->stdout("  {$test->name}: Deleted {$deleted} visitor records\n");
@@ -363,8 +387,9 @@ class TestsController extends Controller
         $rows[] = ['Planned sample per version', $stats['sampleSizeNeeded']];
         $rows[] = ['Days running', $stats['daysRunning']];
         $rows[] = ['Significant', $stats['isSignificant'] ? 'Yes' : 'No'];
-        $rows[] = ['Winner', $stats['winner'] ? $stats['versionLabels'][$stats['winner']] : 'None'];
-        $rows[] = ['Improvement (%)', $stats['improvement'] ?? 'N/A'];
+        $winner = self::winner($model, $stats);
+        $rows[] = ['Winner', $winner ? $stats['versionLabels'][$winner] : 'None'];
+        $rows[] = ['Improvement (%)', $stats['reportedImprovement'] ?? $stats['improvement'] ?? 'N/A'];
         $rows[] = ['Who\'s in the test', $model->getTargetingDescription() ?? 'Everyone'];
 
         // Results by group: each group's numbers on the primary goal, for every version

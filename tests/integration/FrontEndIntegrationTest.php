@@ -116,7 +116,7 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(200, $response['status']);
         $this->assertSame('Variant page', $this->title($response), 'The variant replaces the original');
         $this->assertPrivate($response);
-        $this->assertSame('variant', $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
+        $this->assertSame($this->cookieFor($test, 'variant'), $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
         $this->assertSame('1', $response['cookies']['_abtestcraft_on'] ?? null);
         $visitorId = $response['cookies']['_abtestcraft_vid'] ?? null;
         $this->assertNotNull($visitorId, 'Visitor ID cookie');
@@ -142,7 +142,7 @@ class FrontEndIntegrationTest extends Unit
 
         $response = $this->get('/pages/original-page');
         $this->assertSame('Original page', $this->title($response));
-        $this->assertSame('control', $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
+        $this->assertSame($this->cookieFor($test, 'control'), $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
         $this->assertSame(['control' => 1, 'variant' => 0], $this->dailyVisitors($test));
     }
 
@@ -283,6 +283,26 @@ class FrontEndIntegrationTest extends Unit
         $this->assertStringContainsString('"countEveryConversion":true', $this->get('/pages/original-page')['body']);
     }
 
+    /**
+     * The tracking script on a tested page is the compacted one (it's sent inline on every tested page)
+     */
+    public function testTheScriptOnATestedPageIsCompacted(): void
+    {
+        $this->createTest(['trafficSplit' => 100]);
+        $body = $this->get('/pages/original-page')['body'];
+
+        preg_match_all('#<script[^>]*>([\s\S]*?)</script>#', $body, $scripts);
+        $tracking = array_values(array_filter($scripts[1], fn(string $s) => str_contains($s, 'trackConversion')
+            && str_contains($s, 'trackingEndpoint')));
+        $this->assertNotEmpty($tracking, 'The tracking script is on the page');
+        $script = $tracking[0];
+        $source = (string) file_get_contents(dirname(__DIR__, 2) . '/src/web/assets/tracking/tracking.js');
+
+        $this->assertDoesNotMatchRegularExpression('#^\s*(//|/\*|\*)#m', $script, 'No comment lines');
+        $this->assertDoesNotMatchRegularExpression('#^[ \t]+\S#m', $script, 'No indentation');
+        $this->assertLessThan(strlen($source) * 0.7, strlen($script), 'Much smaller than the source');
+    }
+
     public function testTheVariantsOwnUrlIsNotIndexed(): void
     {
         $this->createTest(['trafficSplit' => 100]);
@@ -305,7 +325,17 @@ class FrontEndIntegrationTest extends Unit
     {
         $test = $this->createTest(['trafficSplit' => 100]);
 
-        foreach (['curl/8.5.0', 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)', ''] as $agent) {
+        $agents = [
+            'curl/8.5.0',
+            'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+            '',
+            // Link previews found missing in the 1.9.1 test round
+            'Mozilla/5.0 (compatible; Bluesky Cardyb/1.1; +mailto:support@bsky.app)',
+            'Iframely/1.3.1 (+https://iframely.com/docs/about)',
+            'Mozilla/5.0 (compatible; Google-PageRenderer Google (+https://developers.google.com/+/web/snippet/))',
+            'http.rb/5.1.1 (Mastodon/4.2.10; +https://mastodon.social/)',
+        ];
+        foreach ($agents as $agent) {
             $response = $this->get('/pages/original-page', [], $agent);
             $this->assertSame('Original page', $this->title($response), "Bot: {$agent}");
             $this->assertSame([], $this->abtestcraftCookies($response), "No cookies for: {$agent}");
@@ -313,6 +343,42 @@ class FrontEndIntegrationTest extends Unit
         }
 
         $this->assertSame(0, $this->visitorCount($test));
+    }
+
+    public function testHeadRequestsArentAssignedOrCounted(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+
+        $response = $this->request('HEAD', '/pages/original-page', [], [], self::BROWSER);
+        $this->assertSame(200, $response['status']);
+        $this->assertSame([], $this->abtestcraftCookies($response));
+        $this->assertPrivate($response);
+        $this->assertSame(0, $this->visitorCount($test));
+        $this->assertSame(['control' => 0, 'variant' => 0], $this->dailyVisitors($test));
+    }
+
+    public function testPrefetchesAreRefusedAndNotCounted(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+
+        // Speculation rules (prefetch, prerender), the address bar's prerender, older browsers' prefetch links
+        foreach (['Sec-Purpose: prefetch', 'Sec-Purpose: prefetch;prerender', 'Purpose: prefetch', 'X-Moz: prefetch'] as $header) {
+            $response = $this->request('GET', '/pages/original-page', [], [], self::BROWSER, [$header], true);
+            $this->assertSame(503, $response['status'], "{$header}: refused, so the browser loads the page when it's opened");
+            $this->assertSame([], $this->abtestcraftCookies($response), $header);
+            $this->assertStringContainsString('no-store', $response['headers']['cache-control'] ?? '', $header);
+        }
+        $this->assertSame(0, $this->visitorCount($test));
+
+        // Opening the page: a normal request, counted
+        $response = $this->get('/pages/original-page');
+        $this->assertSame(200, $response['status']);
+        $this->assertSame('Variant page', $this->title($response));
+        $this->assertSame(1, $this->visitorCount($test));
+
+        // A page with no test is prefetched as usual
+        $plain = $this->request('GET', '/pages/contact', [], [], self::BROWSER, ['Sec-Purpose: prefetch']);
+        $this->assertSame(200, $plain['status']);
     }
 
     public function testConsentIsRequiredWhenSwitchedOn(): void
@@ -370,6 +436,32 @@ class FrontEndIntegrationTest extends Unit
             $this->assertSame([], $this->abtestcraftCookies($response));
             $this->assertStringNotContainsString('private', strtolower($response['headers']['cache-control'] ?? ''), 'Cacheable');
         }
+    }
+
+    /**
+     * R11-R6: an editor's look at the original (?abtestcraft=control) on a
+     * page showing the winner stays out of `{% cache %}` blocks (stored by URL
+     * without the query string) and page caches, which would otherwise show
+     * it to everyone
+     */
+    public function testAnEditorsLookAtTheOriginalIsntCached(): void
+    {
+        $this->createTest([
+            'status' => Test::STATUS_COMPLETED,
+            'winnerVariant' => Test::VARIANT_VARIANT,
+            'serveWinner' => true,
+            'endedAt' => '-1 day',
+        ]);
+        [$cookies, $user] = $this->editorSession();
+        try {
+            $original = $this->get('/pages/original-page?abtestcraft=control', $cookies);
+            $this->assertSame('Original page', $this->title($original), 'The editor sees the original');
+            $this->assertPrivate($original);
+        } finally {
+            Craft::$app->getElements()->deleteElement($user, true);
+        }
+
+        $this->assertSame('Variant page', $this->title($this->get('/pages/original-page')), 'Everyone else the winner');
     }
 
     // ========================================
@@ -496,7 +588,7 @@ class FrontEndIntegrationTest extends Unit
             $response = $this->get('/pages/original-page');
             $titles[] = $this->title($response);
             $version = $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null;
-            $this->assertContains($version, ['control', 'variant', 'variant2']);
+            $this->assertContains($version, array_map(fn($v) => $this->cookieFor($test, $v), ['control', 'variant', 'variant2']));
         }
 
         // All 45 missing one version by chance: about 1 in 80 million
@@ -533,7 +625,7 @@ class FrontEndIntegrationTest extends Unit
 
         $first = $this->get('/pages/original-page');
         $this->assertSame('Headline B', $this->title($first));
-        $this->assertSame('variant2', $first['cookies'][$cookie] ?? null);
+        $this->assertSame($this->cookieFor($test, 'variant2'), $first['cookies'][$cookie] ?? null);
 
         // The guardrail switches Variant B off
         Craft::$app->getDb()->createCommand()->update(
@@ -577,6 +669,7 @@ class FrontEndIntegrationTest extends Unit
         }
         $page = $this->guidePage('Guide original');
         $child = $this->guidePage('Guide child', $page);
+        $grandchild = $this->guidePage('Guide grandchild', $child);
         $layoutB = $this->guidePage('Guide layout B');
         $layoutC = $this->guidePage('Guide layout C');
 
@@ -606,18 +699,46 @@ class FrontEndIntegrationTest extends Unit
         // Saving a test through the plugin maps the original page's child pages
         $test = ABTestCraft::getInstance()->tests->getTestById((int) $record->id);
         $this->assertTrue(ABTestCraft::getInstance()->cascade->doRebuildDescendants($test));
+        // Mapped by ID and level, without loading the pages (R10: 50,000 ran out of memory)
+        $depths = array_map('intval', (new \craft\db\Query())
+            ->select(['descendantEntryId', 'depth'])
+            ->from('{{%abtestcraft_test_descendants}}')
+            ->where(['testId' => $record->id])
+            ->pairs());
+        $this->assertEquals([(int) $child->id => 1, (int) $grandchild->id => 2], $depths);
 
         $response = $this->get('/guides/' . $page->slug);
         $this->assertSame('Guide layout C', $this->title($response));
+        // The variant has the original's children and place, still as queries (R13-A3, A8)
+        $this->assertStringContainsString('<p id="page-children">Guide child</p>', $response['body']);
+        $this->assertStringContainsString('<p id="page-level">' . $page->level . '</p>', $response['body']);
 
         $childResponse = $this->get('/guides/' . $child->slug, $response['cookies']);
         $this->assertSame('Guide child', $this->title($childResponse));
         $this->assertStringContainsString('<p id="page-parent">Guide layout C</p>', $childResponse['body'], 'Its parent is Variant B');
+        $this->assertStringContainsString('<p id="page-siblings">Guide child</p>', $childResponse['body'], 'Whose children are the original\'s (R13-A2)');
+        // ...at the original's address: a variant entry is usually a disabled copy with its own (R11-R1)
+        $this->assertStringContainsString(
+            '<a id="page-parent-url" href="' . $this->baseUrl . '/' . $page->uri . '">',
+            $childResponse['body'],
+            'Its parent\'s link is the original page'
+        );
+        $this->assertStringContainsString('<a id="page-url" href="' . $this->baseUrl . '/' . $page->uri . '">', $response['body'], 'The variant keeps the original\'s address');
         $this->assertStringContainsString('"variant":"variant2"', $childResponse['body'], 'Counted as Variant B');
+
+        // A grandchild keeps its own parent (the child page); Variant B takes the original's place above it.
+        // (It used to become the grandchild's parent too, so breadcrumbs skipped the child page.)
+        $grandResponse = $this->get('/guides/' . $grandchild->slug, $response['cookies']);
+        $this->assertSame('Guide grandchild', $this->title($grandResponse));
+        $this->assertStringContainsString('<p id="page-parent">Guide child</p>', $grandResponse['body']);
+        $this->assertStringContainsString('<p id="page-grandparent">Guide layout C</p>', $grandResponse['body']);
 
         // Someone not in the test sees the real parent
         $plain = $this->get('/guides/' . $child->slug, [], 'curl/8.5.0');
         $this->assertStringContainsString('<p id="page-parent">Guide original</p>', $plain['body']);
+        $plainGrand = $this->get('/guides/' . $grandchild->slug, [], 'curl/8.5.0');
+        $this->assertStringContainsString('<p id="page-parent">Guide child</p>', $plainGrand['body']);
+        $this->assertStringContainsString('<p id="page-grandparent">Guide original</p>', $plainGrand['body']);
     }
 
     public function testAnalyticsGetTheVersionsName(): void
@@ -653,7 +774,7 @@ class FrontEndIntegrationTest extends Unit
         $response = $this->get('/pages/original-page');
         $this->assertSame(200, $response['status']);
         $this->assertSame('Changed in a draft', $this->title($response), 'The draft replaces the page');
-        $this->assertSame('variant', $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
+        $this->assertSame($this->cookieFor($test, 'variant'), $response['cookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null);
         $this->assertPrivate($response);
         $this->assertSame(['control' => 0, 'variant' => 1], $this->dailyVisitors($test));
     }
@@ -936,8 +1057,15 @@ class FrontEndIntegrationTest extends Unit
      * @param array<string, string> $cookies
      * @return array{status: int, headers: array<string, string>, cookies: array<string, string>, newCookies: array<string, string>, body: string, json: mixed}
      */
-    private function request(string $method, string $path, array $data, array $cookies, string $userAgent, array $extraHeaders = []): array
-    {
+    private function request(
+        string $method,
+        string $path,
+        array $data,
+        array $cookies,
+        string $userAgent,
+        array $extraHeaders = [],
+        bool $allowServerError = false,
+    ): array {
         $headers = [];
         $setCookies = [];
         $curl = curl_init($this->baseUrl . $path);
@@ -973,6 +1101,9 @@ class FrontEndIntegrationTest extends Unit
                 $cookies,
             )));
         }
+        if ($method === 'HEAD') {
+            curl_setopt($curl, CURLOPT_NOBODY, true);
+        }
         if ($method === 'POST') {
             curl_setopt($curl, CURLOPT_POST, true);
             curl_setopt($curl, CURLOPT_POSTFIELDS, http_build_query($data));
@@ -981,7 +1112,9 @@ class FrontEndIntegrationTest extends Unit
         $body = curl_exec($curl);
         $this->assertIsString($body, "{$method} {$path}: " . curl_error($curl));
         $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-        $this->assertLessThan(500, $status, "{$method} {$path} returned {$status}: " . substr(strip_tags($body), 0, 500));
+        if (!$allowServerError) {
+            $this->assertLessThan(500, $status, "{$method} {$path} returned {$status}: " . substr(strip_tags($body), 0, 500));
+        }
 
         return [
             'status' => $status,
@@ -995,8 +1128,56 @@ class FrontEndIntegrationTest extends Unit
     }
 
     /**
+     * A logged-in admin's session cookies (a temporary user: delete it after)
+     *
+     * @return array{0: array<string, string>, 1: \craft\elements\User}
+     */
+    private function editorSession(): array
+    {
+        $password = bin2hex(random_bytes(12));
+        $user = new \craft\elements\User();
+        $user->username = 'r11editor' . strtolower(\craft\helpers\StringHelper::randomString(6));
+        $user->email = $user->username . '@example.com';
+        $user->admin = true;
+        $user->active = true;
+        $user->pending = false;
+        $user->newPassword = $password;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($user, false), 'Temporary editor');
+
+        try {
+            $info = $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['Accept: application/json']);
+            $login = $this->post('/actions/users/login', [
+                'loginName' => $user->username,
+                'password' => $password,
+                'CRAFT_CSRF_TOKEN' => $info['json']['csrfTokenValue'] ?? '',
+            ], $info['cookies'], ['Accept: application/json']);
+            $this->assertTrue(
+                (bool) ($login['json']['success'] ?? isset($login['json']['returnUrl'])),
+                'Logged in: ' . substr($login['body'], 0, 200)
+            );
+        } catch (\Throwable $e) {
+            // A failed login mustn't leave the temporary admin behind
+            Craft::$app->getElements()->deleteElement($user, true);
+            throw $e;
+        }
+
+        return [$login['cookies'], $user];
+    }
+
+    /**
      * @param array{body: string} $response
      */
+    /**
+     * A test's cookie: the version, a dot, and the first 12 characters of the test's UID
+     */
+    private function cookieFor(Test $test, string $version): string
+    {
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertNotEmpty($test?->uid);
+
+        return $version . '.' . substr(str_replace('-', '', strtolower($test->uid)), 0, 12);
+    }
+
     private function title(array $response): string
     {
         $this->assertMatchesRegularExpression('#<h1 id="page-title">(.*?)</h1>#', $response['body'], 'Page title');

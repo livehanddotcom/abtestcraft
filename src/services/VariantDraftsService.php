@@ -19,10 +19,12 @@ use craft\events\ModelEvent;
 use craft\events\RevisionEvent;
 use craft\db\Query;
 use craft\helpers\Db;
+use craft\helpers\ElementHelper;
 use craft\services\Drafts;
 use craft\services\Elements;
 use craft\services\Revisions;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
@@ -46,6 +48,9 @@ use yii\base\Event;
 class VariantDraftsService extends Component
 {
     public const LOCKED_NOTES = 'Used by an A/B test. Don’t apply or delete this draft: end the test to publish it.';
+
+    /** How long a publish waits for another publish of the same test to finish */
+    public int $publishWaitSeconds = 30;
 
     /** Set while the plugin itself applies or deletes a variant draft */
     private bool $pluginChange = false;
@@ -128,6 +133,14 @@ class VariantDraftsService extends Component
             );
             return null;
         }
+
+        // Craft merges a nested entry (a Matrix block) added to the page into a draft only if it's newer than
+        // the draft, to the second. Waiting out the second the draft was made in means a block added to the page
+        // next (an import or script that creates the test, then edits the page) is newer, so it reaches the
+        // variant, rather than being missing from it and removed from the page when the variant is published.
+        // (The draft's own date isn't moved instead: blocks made just before it could then come back after the
+        // variant removed them.)
+        usleep(1_000_000 - (int) (fmod(microtime(true), 1) * 1_000_000) + 1_000);
 
         return $draft;
     }
@@ -340,6 +353,30 @@ class VariantDraftsService extends Component
                 $this->release($variant->draftId, $test->name, $test->id, $label);
             }
         }
+
+        $this->bringHeldDraftsUpToDate($test);
+    }
+
+    /**
+     * A draft the test holds that's behind its page (an existing draft chosen
+     * as the variant, or an ended test's draft shown to everyone, after page
+     * edits it wasn't held for) gets them now: Craft only merges a draft when
+     * someone opens it, and visitors would see the page as it was
+     */
+    private function bringHeldDraftsUpToDate(Test $test): void
+    {
+        if (!$test->isDraftVariant()) {
+            return;
+        }
+        foreach ($test->getHeldDraftIds() as $draftId) {
+            $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
+            if ($draft && ElementHelper::isOutdated($draft)) {
+                // See mergeIntoVariantDrafts()
+                Db::delete(Table::CHANGEDATTRIBUTES, ['elementId' => $draft->getCanonicalId(), 'attribute' => 'id']);
+                $this->settleRemovedBlocks($draft);
+                Craft::$app->getElements()->mergeCanonicalChanges($draft);
+            }
+        }
     }
 
     /**
@@ -412,11 +449,31 @@ class VariantDraftsService extends Component
      */
     public function publish(Test $test, ?User $user = null, ?string $key = null): bool|string
     {
+        // One publish of a test at a time (a double click, two people): the second waits, then finds the draft gone
+        $mutex = Craft::$app->getMutex();
+        $lockName = 'abtestcraft:publish:' . $test->id;
+        if (!$mutex->acquire($lockName, $this->publishWaitSeconds)) {
+            return 'The variant is being published in another request. Reload the page in a moment.';
+        }
+        try {
+            return $this->publishLocked($test, $user, $key);
+        } finally {
+            $mutex->release($lockName);
+        }
+    }
+
+    private function publishLocked(Test $test, ?User $user, ?string $key): bool|string
+    {
+        // (publishProblem() looks the draft up again, so one published while this request waited is gone)
         $key = $this->resolveKey($test, $key);
         if (($problem = $this->publishProblem($test, $user, $key)) !== null) {
             return $problem;
         }
         $draft = $test->getVariantEntry($key);
+        if (!$draft) {
+            // (gone since the check above: published or deleted by another request)
+            return 'The variant draft no longer exists.';
+        }
 
         // Becomes the revision note on the page
         $behavior = self::draftBehavior($draft);
@@ -432,6 +489,12 @@ class VariantDraftsService extends Component
                 "ABTestCraft: Couldn't publish the variant of '{$test->handle}': " . $e->getMessage(),
                 __METHOD__
             );
+            // Another request applied or deleted it meanwhile (a double click, two people): say so, rather than
+            // show the database error that lost the race
+            $stillThere = Entry::find()->draftId((int) $draft->draftId)->siteId($draft->siteId)->status(null)->exists();
+            if (!$stillThere) {
+                return 'The variant draft no longer exists: it was just published or deleted, maybe in another tab.';
+            }
             return 'Couldn’t publish the variant: ' . $e->getMessage();
         } finally {
             $this->pluginChange = false;
@@ -499,6 +562,7 @@ class VariantDraftsService extends Component
     private function afterDraftGone(Test $test, string $activityType, string $key): void
     {
         $title = (string) $test->getControlEntry()?->title;
+        $heldBefore = $test->getHeldDraftIds();
         // Showing this variant to everyone stops (once published, the page itself has its content)
         $wasServing = $test->isServingWinner() && $test->winnerVariant === $key;
         // The database set the variant's draftId to null; the loaded test needs to know too
@@ -512,6 +576,18 @@ class VariantDraftsService extends Component
         }
         ABTestCraft::getInstance()->variants->forget((int) $test->id);
         $this->forgetDraftTests();
+
+        // Another variant published while the winner was shown: the winner's draft isn't held any more, so it
+        // stops saying it is (R13-E5)
+        foreach ($heldBefore as $draftId) {
+            // (the published or deleted draft itself is gone)
+            $stillThere = Entry::find()->draftId((int) $draftId)->site('*')->status(null)->exists();
+            if (!$test->locksDraft((int) $draftId) && $stillThere) {
+                $variant = $test->getVariantByDraftId((int) $draftId);
+                $label = $variant && $test->isMultiVariant() ? $test->getVersionLabel($variant->key) : null;
+                $this->release((int) $draftId, $test->name, (int) $test->id, $label);
+            }
+        }
 
         ABTestCraft::getInstance()->activity->record($test, $activityType, array_filter([
             'entryId' => $test->controlEntryId,
@@ -538,22 +614,36 @@ class VariantDraftsService extends Component
         // after Craft's, which was registered first).
         Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, function (ElementEvent $event) {
             if (!$event->element->updatingFromDerivative) {
-                $this->handleEntrySaved($event->element, $event->isNew);
+                FailOpen::run(
+                    'Updating variant drafts after a save',
+                    fn() => $this->handleEntrySaved($event->element, $event->isNew)
+                );
             }
         });
         Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function (DraftEvent $event) {
             $canonical = $event->canonical;
-            Craft::$app->onAfterRequest(fn() => $this->handleEntrySaved($canonical, false));
+            Craft::$app->onAfterRequest(fn() => FailOpen::run(
+                'Updating variant drafts after applying a draft',
+                fn() => $this->handleEntrySaved($canonical, false)
+            ));
         });
         Event::on(Revisions::class, Revisions::EVENT_AFTER_REVERT_TO_REVISION, function (RevisionEvent $event) {
             $canonical = $event->canonical;
-            Craft::$app->onAfterRequest(fn() => $this->handleEntrySaved($canonical, false));
+            Craft::$app->onAfterRequest(fn() => FailOpen::run(
+                'Updating variant drafts after a revert',
+                function () use ($canonical) {
+                    if ($canonical instanceof Entry) {
+                        $this->markRevertAsNewChanges($canonical);
+                    }
+                    $this->handleEntrySaved($canonical, false);
+                }
+            ));
         });
 
         // Saving a variant draft: keep its name and notes
         Event::on(Entry::class, Element::EVENT_BEFORE_SAVE, function (ModelEvent $event) {
             $draft = $event->sender;
-            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->getLockingTest($draft))) {
+            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->lockingTestOrNone($draft))) {
                 $behavior = self::draftBehavior($draft);
                 if ($behavior) {
                     $behavior->draftName = $this->lockedName($test, $test->getVariantByDraftId((int) $draft->draftId));
@@ -564,13 +654,13 @@ class VariantDraftsService extends Component
 
         // Safeguards: a variant draft can't be deleted or applied while its test holds it
         Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE, function (AuthorizationCheckEvent $event) {
-            if (!$this->pluginChange && $event->element instanceof Entry && $this->getLockingTest($event->element)) {
+            if (!$this->pluginChange && $event->element instanceof Entry && $this->lockingTestOrNone($event->element)) {
                 $event->authorized = false;
                 $event->handled = true;
             }
         });
         $refuse = function (AuthorizationCheckEvent $event) {
-            if (!$this->pluginChange && $event->element instanceof Entry && $this->getLockingTest($event->element)) {
+            if (!$this->pluginChange && $event->element instanceof Entry && $this->lockingTestOrNone($event->element)) {
                 $event->authorized = false;
                 $event->handled = true;
             }
@@ -580,7 +670,7 @@ class VariantDraftsService extends Component
         Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE_FOR_SITE, $refuse);
         Event::on(Entry::class, Element::EVENT_BEFORE_DELETE, function (ModelEvent $event) {
             $draft = $event->sender;
-            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->getLockingTest($draft))) {
+            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->lockingTestOrNone($draft))) {
                 Craft::warning("ABTestCraft: Refused to delete the variant draft of '{$test->handle}'", __METHOD__);
                 $event->isValid = false;
             }
@@ -589,7 +679,7 @@ class VariantDraftsService extends Component
             // Can't be cancelled, but this fires before Craft changes anything, so an exception stops it.
             // The entry editor catches this one and shows "Couldn't apply draft." with the error below.
             $draft = $event->draft;
-            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->getLockingTest($draft))) {
+            if (!$this->pluginChange && $draft instanceof Entry && ($test = $this->lockingTestOrNone($draft))) {
                 $message = $this->applyRefusedMessage($test);
                 $draft->addError('draftId', $message);
                 throw new InvalidElementException($draft, $message);
@@ -597,10 +687,19 @@ class VariantDraftsService extends Component
         });
     }
 
+    /**
+     * The test holding a variant draft, for the safeguards on every entry save, delete and draft apply. If the plugin
+     * can't tell (its tables unreadable), none: editors' work isn't stopped by the plugin failing (R10).
+     */
+    private function lockingTestOrNone(Entry $entry): ?Test
+    {
+        return FailOpen::run('Checking whether a test holds this entry', fn() => $this->getLockingTest($entry));
+    }
+
     public function applyRefusedMessage(Test $test): string
     {
-        return "This draft is the variant in the A/B test \"{$test->name}\", so it can't be applied while the test "
-            . 'is on. To publish it, end the test and choose "Variant wins, publish it".';
+        return "This draft is the variant in the A/B test \"{$test->name}\", so it can't be applied here. "
+            . $test->getDraftReleaseAdvice();
     }
 
     /**
@@ -630,6 +729,7 @@ class VariantDraftsService extends Component
                 $this->handleVariantDraftSaved($entry);
             } elseif (!$isNew) {
                 $this->mergeIntoVariantDrafts($entry);
+                $this->refreshWinnerEntryPages($entry);
             }
         } catch (\Throwable $e) {
             // Never break saving an entry
@@ -643,19 +743,108 @@ class VariantDraftsService extends Component
      */
     public function mergeIntoVariantDrafts(Entry $original): void
     {
+        $tests = $this->testsUsingDraftsOf((int) $original->id);
+        if ($tests === []) {
+            return;
+        }
+
+        // A page first saved by code (an import, a script) gets a first revision that lists `id` among its changed
+        // attributes; reverting to that revision copies the record onto the page, and Craft's merge copies changed
+        // attributes onto drafts: the draft would take the page's ID and be saved over the page, turning it into a
+        // draft (plain Craft does the same when such a draft is opened). An element's ID never changes, so that
+        // record is dropped before merging.
+        Db::delete(Table::CHANGEDATTRIBUTES, ['elementId' => $original->id, 'attribute' => 'id']);
+
         // (Merging again is harmless: Craft only merges what changed since the last merge)
-        foreach ($this->testsUsingDraftsOf((int) $original->id) as $test) {
+        foreach ($tests as $test) {
             $merged = false;
             foreach ($test->getHeldDraftIds() as $draftId) {
                 $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
                 if ($draft) {
                     // Covers every site; Craft only does this itself when someone opens the draft
+                    $this->settleRemovedBlocks($draft);
                     Craft::$app->getElements()->mergeCanonicalChanges($draft);
                     $merged = true;
                 }
             }
 
             if ($merged && $test->isServingWinner()) {
+                ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+            }
+        }
+    }
+
+    /**
+     * Blocks (nested entries) the page removed: Craft's merge removes the draft's own copy of one too, unless the
+     * copy was saved more than once (its dates differ). A draft gets its own copy of a page's block when it edits
+     * it, in one save, so a block the variant edited was removed from it (R13 J3). Whether the draft changed the
+     * block is what Craft records against the copy, so the copy's dates are set from that: kept when the variant
+     * edited it, removed when it didn't (as the README says).
+     */
+    private function settleRemovedBlocks(Entry $draft): void
+    {
+        if (!$draft->id) {
+            return;
+        }
+        $copies = (new Query())
+            ->select(['d.id', 'd.dateCreated', 'd.dateUpdated'])
+            ->from(['o' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['d' => Table::ELEMENTS], '[[d.id]] = [[o.elementId]]')
+            ->innerJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[d.canonicalId]]')
+            ->where(['o.ownerId' => $draft->id, 'd.dateDeleted' => null])
+            ->andWhere(['not', ['c.dateDeleted' => null]])
+            ->all();
+        foreach ($copies as $copy) {
+            $id = (int) $copy['id'];
+            $edited = (new Query())->from(Table::CHANGEDFIELDS)->where(['elementId' => $id])->exists()
+                || (new Query())->from(Table::CHANGEDATTRIBUTES)->where(['elementId' => $id])->exists();
+            $created = new \DateTime((string) $copy['dateCreated'], new \DateTimeZone('UTC'));
+            $updated = new \DateTime((string) $copy['dateUpdated'], new \DateTimeZone('UTC'));
+            if ($edited === ($updated != $created)) {
+                continue;
+            }
+            $date = $edited ? (clone $created)->modify('+1 second') : $created;
+            Db::update(Table::ELEMENTS, ['dateUpdated' => $date->format('Y-m-d H:i:s')], ['id' => $id], [], false);
+        }
+    }
+
+    /**
+     * Older Craft 5 doesn't record a revert's changes as new (5.0.0 keeps the
+     * times of the edits that were undone), so Craft's merge, which copies only
+     * what changed since a draft's last merge, can leave a variant draft with
+     * the content the page was reverted away from. Every change the page has
+     * recorded is marked as made now: the merge then brings the variant draft
+     * the page's current content, except where the draft has its own edits.
+     */
+    private function markRevertAsNewChanges(Entry $page): void
+    {
+        if (!$page->id || $this->testsUsingDraftsOf((int) $page->id) === []) {
+            return;
+        }
+        $now = Db::prepareDateForDb(new \DateTime());
+        Db::update(Table::CHANGEDATTRIBUTES, ['dateUpdated' => $now], ['elementId' => $page->id], [], false);
+        Db::update(Table::CHANGEDFIELDS, ['dateUpdated' => $now], ['elementId' => $page->id], [], false);
+    }
+
+    /**
+     * A variant entry shown to everyone as the winner was edited. Blitz
+     * doesn't refresh pages for a disabled entry (the usual variant), and the
+     * original page's address shows this one (R13-B1).
+     */
+    private function refreshWinnerEntryPages(Entry $entry): void
+    {
+        if (!$entry->id || !$entry->getIsCanonical()) {
+            return;
+        }
+        $testIds = (new Query())
+            ->select(['testId'])
+            ->distinct()
+            ->from(VariantsService::TABLE)
+            ->where(['entryId' => $entry->id])
+            ->column();
+        foreach ($testIds as $testId) {
+            $test = ABTestCraft::getInstance()->tests->getTestById((int) $testId);
+            if ($test && !$test->isDraftVariant() && $test->isServingWinner() && !$test->isTrashed()) {
                 ABTestCraft::getInstance()->pageCache->clearTestPages($test);
             }
         }

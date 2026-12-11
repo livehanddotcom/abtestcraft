@@ -1,5 +1,6 @@
 {# License Status Banner #}
-{% if licenseInfo is defined %}
+{# Only once Craft knows the license's status: "Unknown" (Craft hasn't asked craftcms.com yet, or couldn't) tells nobody anything #}
+{% if licenseInfo is defined and licenseInfo.status.value != 'unknown' %}
 <div class="license-status" style="margin-bottom: 24px; padding: 16px; border-radius: 6px;
     {% if licenseInfo.color == 'green' %}background: #d4edda; border: 1px solid #c3e6cb; color: #155724;
     {% elseif licenseInfo.color == 'orange' %}background: #fff3cd; border: 1px solid #ffeeba; color: #856404;
@@ -22,6 +23,14 @@
 
 {% import "_includes/forms" as forms %}
 
+{# For the fields built by hand: the note Craft's field macros show for a setting config/abtestcraft.php sets #}
+{% macro settingWarning(settings, name) %}
+    {%- set message = settings.settingWarning(name) %}
+    {%- if message %}
+        <p id="{{ name }}-warning" class="warning has-icon"><span class="icon" aria-hidden="true"></span><span class="visually-hidden">{{ 'Warning:'|t('app') }} </span><span>{{ message|md(inlineOnly=true) }}</span></p>
+    {%- endif %}
+{% endmacro %}
+
 {{ forms.textField({
     label: "Cookie Duration (Days)"|t('abtestcraft'),
     instructions: "How long visitor assignments persist."|t('abtestcraft'),
@@ -32,6 +41,8 @@
     max: 365,
     value: settings.cookieDuration,
     errors: settings.getErrors('cookieDuration'),
+    disabled: settings.isSetInConfigFile('cookieDuration'),
+    warning: settings.settingWarning('cookieDuration'),
 }) }}
 
 <hr>
@@ -44,6 +55,9 @@
     id: 'trackPhoneClicks',
     name: 'trackPhoneClicks',
     on: settings.trackPhoneClicks,
+    errors: settings.getErrors('trackPhoneClicks'),
+    disabled: settings.isSetInConfigFile('trackPhoneClicks'),
+    warning: settings.settingWarning('trackPhoneClicks'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -52,6 +66,9 @@
     id: 'trackEmailClicks',
     name: 'trackEmailClicks',
     on: settings.trackEmailClicks,
+    errors: settings.getErrors('trackEmailClicks'),
+    disabled: settings.isSetInConfigFile('trackEmailClicks'),
+    warning: settings.settingWarning('trackEmailClicks'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -60,6 +77,9 @@
     id: 'trackFormSubmissions',
     name: 'trackFormSubmissions',
     on: settings.trackFormSubmissions,
+    errors: settings.getErrors('trackFormSubmissions'),
+    disabled: settings.isSetInConfigFile('trackFormSubmissions'),
+    warning: settings.settingWarning('trackFormSubmissions'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -68,6 +88,9 @@
     id: 'trackFileDownloads',
     name: 'trackFileDownloads',
     on: settings.trackFileDownloads,
+    errors: settings.getErrors('trackFileDownloads'),
+    disabled: settings.isSetInConfigFile('trackFileDownloads'),
+    warning: settings.settingWarning('trackFileDownloads'),
 }) }}
 
 <hr>
@@ -80,6 +103,9 @@
     id: 'excludeBots',
     name: 'excludeBots',
     on: settings.excludeBots,
+    errors: settings.getErrors('excludeBots'),
+    disabled: settings.isSetInConfigFile('excludeBots'),
+    warning: settings.settingWarning('excludeBots'),
 }) }}
 
 {{ forms.lightswitchField({
@@ -88,6 +114,9 @@
     id: 'excludeControlPanelUsers',
     name: 'excludeControlPanelUsers',
     on: settings.excludeControlPanelUsers,
+    errors: settings.getErrors('excludeControlPanelUsers'),
+    disabled: settings.isSetInConfigFile('excludeControlPanelUsers'),
+    warning: settings.settingWarning('excludeControlPanelUsers'),
 }) }}
 
 <hr>
@@ -101,6 +130,9 @@
     name: 'requireConsent',
     on: settings.requireConsent,
     toggle: 'consent-settings',
+    errors: settings.getErrors('requireConsent'),
+    disabled: settings.isSetInConfigFile('requireConsent'),
+    warning: settings.settingWarning('requireConsent'),
 }) }}
 
 <div id="consent-settings" class="{{ settings.requireConsent ? '' : 'hidden' }}">
@@ -117,6 +149,8 @@
         ],
         value: settings.consentModeSignal,
         errors: settings.getErrors('consentModeSignal'),
+        disabled: settings.isSetInConfigFile('consentModeSignal'),
+        warning: settings.settingWarning('consentModeSignal'),
     }) }}
 
     {{ forms.selectField({
@@ -136,6 +170,8 @@
         ],
         value: settings.consentCookie,
         errors: settings.getErrors('consentCookie'),
+        disabled: settings.isSetInConfigFile('consentCookie'),
+        warning: settings.settingWarning('consentCookie'),
     }) }}
 
     {{ forms.textField({
@@ -145,6 +181,8 @@
         name: 'consentOneTrustGroup',
         value: settings.consentOneTrustGroup,
         errors: settings.getErrors('consentOneTrustGroup'),
+        disabled: settings.isSetInConfigFile('consentOneTrustGroup'),
+        warning: settings.settingWarning('consentOneTrustGroup'),
     }) }}
 
     {{ forms.textField({
@@ -154,6 +192,8 @@
         name: 'consentCookieName',
         value: settings.consentCookieName,
         errors: settings.getErrors('consentCookieName'),
+        disabled: settings.isSetInConfigFile('consentCookieName'),
+        warning: settings.settingWarning('consentCookieName'),
     }) }}
 
     {{ forms.textField({
@@ -163,6 +203,8 @@
         name: 'consentCookieValue',
         value: settings.consentCookieValue,
         errors: settings.getErrors('consentCookieValue'),
+        disabled: settings.isSetInConfigFile('consentCookieValue'),
+        warning: settings.settingWarning('consentCookieValue'),
     }) }}
 
     <div class="field">
@@ -186,6 +228,8 @@
     max: 100,
     value: settings.conversionRateLimit,
     errors: settings.getErrors('conversionRateLimit'),
+    disabled: settings.isSetInConfigFile('conversionRateLimit'),
+    warning: settings.settingWarning('conversionRateLimit'),
 }) }}
 
 <hr>
@@ -204,6 +248,8 @@
     ],
     value: settings.conversionCountingMode,
     errors: settings.getErrors('conversionCountingMode'),
+    disabled: settings.isSetInConfigFile('conversionCountingMode'),
+    warning: settings.settingWarning('conversionCountingMode'),
 }) }}
 
 <div class="field">
@@ -244,13 +290,15 @@
         ],
         value: settings.revenueCounts,
         errors: settings.getErrors('revenueCounts'),
+        disabled: settings.isSetInConfigFile('revenueCounts'),
+        warning: settings.settingWarning('revenueCounts'),
     }) }}
 
     <div class="field" id="excludedOrderStatuses-field">
         <div class="heading"><label id="excludedOrderStatuses-label">{{ "Don't count orders with these statuses"|t('abtestcraft') }}</label></div>
         <div class="instructions"><p>{{ "For example Cancelled, or Awaiting payment. An order that moves into one of these while its test runs stops counting, and counts again if it moves out. Applies to orders placed or changing status from now on."|t('abtestcraft') }}</p></div>
         <div class="input" role="group" aria-labelledby="excludedOrderStatuses-label">
-            {{ hiddenInput('excludedOrderStatuses', '') }}
+            {% if not settings.isSetInConfigFile('excludedOrderStatuses') %}{{ hiddenInput('excludedOrderStatuses', '') }}{% endif %}
             {% for store in commerceStores %}
                 <fieldset class="abtc-store-statuses">
                     {% if commerceStores|length > 1 %}<legend>{{ store.name }}</legend>{% endif %}
@@ -261,6 +309,7 @@
                                 value: status.uid,
                                 label: status.name,
                                 checked: status.uid in settings.excludedOrderStatuses,
+                                disabled: settings.isSetInConfigFile('excludedOrderStatuses'),
                             }) }}
                         </div>
                     {% else %}
@@ -269,6 +318,7 @@
                 </fieldset>
             {% endfor %}
         </div>
+        {{ _self.settingWarning(settings, 'excludedOrderStatuses') }}
         {% if settings.getErrors('excludedOrderStatuses') %}
             <ul class="errors">{% for error in settings.getErrors('excludedOrderStatuses') %}<li>{{ error }}</li>{% endfor %}</ul>
         {% endif %}
@@ -291,6 +341,9 @@
     id: 'sendSignificanceEmail',
     name: 'sendSignificanceEmail',
     on: settings.sendSignificanceEmail,
+    errors: settings.getErrors('sendSignificanceEmail'),
+    disabled: settings.isSetInConfigFile('sendSignificanceEmail'),
+    warning: settings.settingWarning('sendSignificanceEmail'),
 }) }}
 
 {# Underlined: a link inside grey text is otherwise told apart by colour alone #}
@@ -305,6 +358,8 @@
     suggestEnvVars: true,
     value: settings.notificationEmails,
     errors: settings.getErrors('notificationEmails'),
+    disabled: settings.isSetInConfigFile('notificationEmails'),
+    warning: settings.settingWarning('notificationEmails'),
 }) }}
 
 {{ forms.textField({
@@ -318,6 +373,8 @@
     max: 0.99,
     value: settings.significanceThreshold,
     errors: settings.getErrors('significanceThreshold'),
+    disabled: settings.isSetInConfigFile('significanceThreshold'),
+    warning: settings.settingWarning('significanceThreshold'),
 }) }}
 
 {{ forms.textField({
@@ -330,6 +387,8 @@
     max: 90,
     value: settings.minimumTestDays,
     errors: settings.getErrors('minimumTestDays'),
+    disabled: settings.isSetInConfigFile('minimumTestDays'),
+    warning: settings.settingWarning('minimumTestDays'),
 }) }}
 
 <div class="field">
@@ -356,8 +415,11 @@
                 { label: '25% - Quick validation', value: '0.25' },
             ],
             value: settings.minimumDetectableEffect,
+            disabled: settings.isSetInConfigFile('minimumDetectableEffect'),
         }) }}
     </div>
+    {{ _self.settingWarning(settings, 'minimumDetectableEffect') }}
+    {{ forms.errorList(settings.getErrors('minimumDetectableEffect')) }}
 </div>
 
 {# What each choice means in visitors and time, for a typical page #}
@@ -366,7 +428,8 @@
     <div class="instructions" style="margin-top: -16px;">
         <p style="font-size: 13px; margin-bottom: 6px;">{{ "For example, a page with 1,000 visitors a day converting at 5%, at your confidence setting:"|t('abtestcraft') }}</p>
     </div>
-    <table class="data" style="font-size: 13px; font-variant-numeric: tabular-nums; max-width: 640px;">
+    <div style="overflow-x: auto; max-width: 640px;" tabindex="0" role="region" aria-label="{{ 'Example test lengths (scrolls sideways)'|t('abtestcraft') }}">
+    <table class="data" style="font-size: 13px; font-variant-numeric: tabular-nums;">
         <thead>
             <tr>
                 <th scope="col">{{ "Smallest change"|t('abtestcraft') }}</th>
@@ -380,14 +443,15 @@
             {% for row in examples %}
                 <tr{% if (row.mde - settings.minimumDetectableEffect)|abs < 0.001 %} style="font-weight: 600;"{% endif %}>
                     <td>{{ (row.mde * 100)|round }}% (5% → {{ (5 * (1 + row.mde))|round(2) }}%)</td>
-                    <td>{{ row.perVersion[1]|number }}</td>
+                    <td>{{ row.perVersion[1]|number_format }}</td>
                     <td>{{ row.time[1] }}</td>
-                    <td>{{ row.perVersion[3]|number }}</td>
+                    <td>{{ row.perVersion[3]|number_format }}</td>
                     <td>{{ row.time[3] }}</td>
                 </tr>
             {% endfor %}
         </tbody>
     </table>
+    </div>
     <div class="instructions">
         <p style="font-size: 12px; color: #606d7b; margin-top: 6px;">{{ "Halving the change roughly quadruples the visitors. A test doesn't end sooner when a version pulls ahead early: it runs to its planned sample, so an early lucky streak can't pick the winner. Each new test page's form estimates its own run time from its traffic."|t('abtestcraft') }}</p>
     </div>
@@ -414,8 +478,11 @@
             id: 'enableDataLayer',
             name: 'enableDataLayer',
             on: settings.enableDataLayer,
+            disabled: settings.isSetInConfigFile('enableDataLayer'),
         }) }}
     </div>
+    {{ _self.settingWarning(settings, 'enableDataLayer') }}
+    {{ forms.errorList(settings.getErrors('enableDataLayer')) }}
 </div>
 
 <hr>
@@ -457,8 +524,8 @@
                     {% set pct = (row.mde * 100)|round %}
                     <tr>
                         <td>{{ pct }}%</td>
-                        <td>{{ row.time[1] }} <span class="light">({{ row.perVersion[1]|number }} per version)</span></td>
-                        <td>{{ row.time[3] }} <span class="light">({{ row.perVersion[3]|number }} per version)</span></td>
+                        <td>{{ row.time[1] }} <span class="light">({{ row.perVersion[1]|number_format }} per version)</span></td>
+                        <td>{{ row.time[3] }} <span class="light">({{ row.perVersion[3]|number_format }} per version)</span></td>
                         <td>{{ goodFor[pct] ?? '' }}</td>
                     </tr>
                 {% endfor %}

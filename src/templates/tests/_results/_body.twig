@@ -9,6 +9,9 @@
 {% set isReport = isReport ?? false %}
 {% set canManage = canManage ?? false %}
 {% set canShare = canShare ?? false %}
+{# Why this person can't resume the test or show or publish a variant (they can't edit its page on its site) #}
+{% set pageProblem = isReport ? null : (pageProblem ?? null) %}
+{% set canChangePage = canManage and not pageProblem %}
 {% set goalName = test.primaryGoalType ? macros.goalLabel(test.primaryGoalType)|trim|lower : 'any goal' %}
 {# Purchases judged on revenue per visitor (1.9.0): the verdict is about money, not a rate #}
 {% set rev = stats.revenue ?? null %}
@@ -254,11 +257,13 @@
                 </strong>
                 {% if test.isCompleted %}
                     {% set duration = test.getDurationDays() %}
+                    {# The days the test ran by the site's clock, like the day count and the chart #}
+                    {% set siteTimeZone = craft.abtestcraft.siteTimeZone %}
                     {% if duration %}
-                        <span>Ran {{ duration }} day{{ duration != 1 ? 's' }}{% if test.startedAt and test.endedAt %}, {{ test.startedAt|date('M j') }} to {{ test.endedAt|date('M j, Y') }}{% endif %}{% if test.pausedLabel %} (not counting {{ test.pausedLabel }} paused){% endif %}</span>
+                        <span>Ran {{ duration }} day{{ duration != 1 ? 's' }}{% if test.startedAt and test.endedAt %}, {{ test.startedAt|date('M j', siteTimeZone) }} to {{ test.endedAt|date('M j, Y', siteTimeZone) }}{% endif %}{% if test.pausedLabel %} (not counting {{ test.pausedLabel }} paused){% endif %}</span>
                     {% endif %}
                 {% elseif test.startedAt %}
-                    <span>Day {{ stats.daysRunning }}{% if not stats.durationReached %} of at least {{ stats.minimumDays }}{% endif %}{% if test.pausedLabel %} ({{ test.pausedLabel }} paused, not counted){% endif %}</span>
+                    <span>{% if stats.daysRunning %}Day {{ stats.daysRunning }}{% if not stats.durationReached %} of at least {{ stats.minimumDays }}{% endif %}{% else %}Started today{% if not stats.durationReached %} (runs at least {{ stats.minimumDays }} days){% endif %}{% endif %}{% if test.pausedLabel %} ({{ test.pausedLabel }} paused, not counted){% endif %}</span>
                 {% endif %}
                 {% if groupPhrase %}
                     <span title="Who's in the test">For {{ groupPhrase }}</span>
@@ -270,7 +275,7 @@
                     <span>Ends {{ test.scheduledEndAt|datetime('short') }}</span>
                 {% endif %}
                 {% if stats.totalVisitors > 0 %}
-                    <span>{{ stats.totalVisitors|number }} visitor{{ stats.totalVisitors != 1 ? 's' }}</span>
+                    <span>{{ stats.totalVisitors|number_format }} visitor{{ stats.totalVisitors != 1 ? 's' }}</span>
                 {% endif %}
             </div>
 
@@ -327,14 +332,18 @@
                             {{ actionInput('abtestcraft/tests/start') }}
                             {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
                             <input type="hidden" name="testId" value="{{ test.id }}">
-                            <button type="submit" class="btn" title="Start assigning and counting visitors again">Resume</button>
+                            {% if pageProblem %}
+                                <button type="button" class="btn disabled" aria-disabled="true" aria-describedby="abtc-page-problem">Resume</button>
+                            {% else %}
+                                <button type="submit" class="btn" title="Start assigning and counting visitors again">Resume</button>
+                            {% endif %}
                         </form>
                     {% endif %}
 
                     {# Ending before the planned sample and minimum days: say so where the test is ended #}
                     {% set endEarlyWarning = not (stats.verdictReady ?? false) ? (
                         'This test hasn\'t reached '
-                        ~ (not stats.sampleReached ? 'its planned sample (' ~ stats.progressPercent ~ '% of ' ~ stats.sampleSizeNeeded|number ~ ' visitors per version)' : '')
+                        ~ (not stats.sampleReached ? 'its planned sample (' ~ stats.progressPercent ~ '% of ' ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version)' : '')
                         ~ (not stats.sampleReached and not stats.durationReached ? ' or ' : '')
                         ~ (not stats.durationReached ? 'its minimum of ' ~ stats.minimumDays ~ ' days' : '')
                         ~ ' yet. Early differences often shrink or disappear, so a winner chosen now may not hold.'
@@ -366,11 +375,13 @@
                                 </fieldset>
                                 <fieldset id="abtc-end-actions">
                                     <legend>Then</legend>
-                                    {% if test.isDraftVariant() %}
+                                    {% if test.isDraftVariant() and canChangePage %}
                                         <label class="abtc-dialog-choice" data-needs-variant><input type="radio" name="endAction" value="publish"> Publish it <span class="light">(apply its draft to the page, for everyone; the other drafts are kept as regular drafts)</span></label>
                                     {% endif %}
+                                    {% if canChangePage %}
                                     <label class="abtc-dialog-choice" data-needs-variant><input type="radio" name="endAction" value="serve"> Show it to everyone <span class="light">on the original page's URL</span></label>
-                                    {% if groupPhrase %}
+                                    {% endif %}
+                                    {% if groupPhrase and canChangePage %}
                                         <label class="abtc-dialog-choice" data-needs-variant><input type="radio" name="endAction" value="serveGroup"> Show it only to {{ groupPhrase }} <span class="light">(the page can't be cached while this is on)</span></label>
                                     {% endif %}
                                     <label class="abtc-dialog-choice"><input type="radio" name="endAction" value="record" checked> Just record the result <span class="light">(everyone sees the original)</span></label>
@@ -415,7 +426,7 @@
                         <div id="abtc-end-menu" class="menu menu--disclosure abtc-menu" data-disclosure-menu>
                             {% if endEarlyWarning %}<p class="abtc-menu-warning" role="note">{{ endEarlyWarning }}</p>{% endif %}
                             <ul>
-                                {% if test.isDraftVariant() and test.variantEntry %}
+                                {% if test.isDraftVariant() and test.variantEntry and canChangePage %}
                                     <li>
                                         <button type="submit" form="abtc-publish-form" class="menu-item" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.');">
                                             Variant wins, publish it
@@ -423,13 +434,15 @@
                                         </button>
                                     </li>
                                 {% endif %}
+                                {% if canChangePage %}
                                 <li>
                                     <button type="submit" form="abtc-serve-form" class="menu-item">
                                         Variant wins, show it to everyone
                                         <span class="menu-item-description">Everyone sees the variant on the original page's URL</span>
                                     </button>
                                 </li>
-                                {% if groupPhrase %}
+                                {% endif %}
+                                {% if groupPhrase and canChangePage %}
                                     <li>
                                         <button type="submit" form="abtc-serve-group-form" class="menu-item">
                                             Variant wins, show it only to {{ groupPhrase }}
@@ -461,7 +474,9 @@
                     {% endif %}
 
                     {# The recommended next step, once a winner can be called #}
-                    {% if statsVariantWins and test.isDraftVariant() and test.getVariantEntry(stats.winner) %}
+                    {% if statsVariantWins and not canChangePage %}
+                        <button type="submit" form="abtc-complete-form" name="winner" value="{{ stats.winner }}" class="btn submit">End test, {{ isMulti ? labels[stats.winner] : 'the variant' }} wins</button>
+                    {% elseif statsVariantWins and test.isDraftVariant() and test.getVariantEntry(stats.winner) %}
                         <button type="submit" form="abtc-publish-form" class="btn submit" title="End the test and apply the winning draft to the page" onclick="return confirm('End the test and apply the winning draft to the page? The page\'s revisions can undo it.');">Publish {{ isMulti ? labels[stats.winner] : 'the variant' }}</button>
                     {% elseif statsVariantWins %}
                         <button type="submit" form="abtc-serve-form" class="btn submit" title="End the test and show the winner to everyone on the original page">Show {{ isMulti ? labels[stats.winner] : 'the variant' }} to everyone</button>
@@ -472,6 +487,9 @@
             {% endif %}
         </div>
 
+        {% if canManage and pageProblem %}
+            <p class="warning with-icon" id="abtc-page-problem" style="margin: 0; padding: 10px var(--m, 18px) 0;">{{ pageProblem }} You can pause or end it, but resuming it, or showing or publishing a variant, needs someone who can.</p>
+        {% endif %}
         <div class="abtc-verdict" data-tone="{{ tone }}">
             <div>
                 {% if test.isCompleted %}
@@ -487,7 +505,7 @@
                             There was no significant difference on {{ goalName }}, so {{ isMulti ? 'any version' : 'either version' }} is a reasonable choice.
                         {% else %}
                             {{ confidencePct }}% confidence{% if not stats.verdictReady %} (provisional){% endif %} on {{ goalName }},
-                            from {{ stats.totalVisitors|number }} visitors.
+                            from {{ stats.totalVisitors|number_format }} visitors.
                         {% endif %}
                     </p>
                 {% elseif tone == 'loss' and not stats.isSignificant %}
@@ -522,12 +540,12 @@
                     {% endif %}
                     <p>
                         On {{ goalName }}, at {{ confidencePct }}% confidence after {{ daysRunning }} day{{ daysRunning != 1 ? 's' }}
-                        and {{ stats.totalVisitors|number }} visitors. The test has reached its planned sample, so this result is safe to act on.
+                        and {{ stats.totalVisitors|number_format }} visitors. The test has reached its planned sample, so this result is safe to act on.
                     </p>
                     {% if isRevenue and statsVariantWins %}
                         {% set range = rev.comparisons[stats.winner].liftRange ?? null %}
                         <p>
-                            {{ macros.money(rev.versions[stats.winner].revenuePerVisitor, currency) }} per visitor against the original's {{ macros.money(rev.versions.control.revenuePerVisitor, currency) }}{% if range and range.upper > range.lower %}: likely between {{ range.lower > 0 ? '+' }}{{ range.lower|round }}% and {{ range.upper > 0 ? '+' }}{{ range.upper|round }}%{% endif %}.
+                            {{ macros.money(rev.versions[stats.winner].revenuePerVisitor, currency) }} per visitor against the original's {{ macros.money(rev.versions.control.revenuePerVisitor, currency) }}{% if range and range.upper|round > range.lower|round %}: likely between {{ range.lower > 0 ? '+' }}{{ range.lower|round }}% and {{ range.upper > 0 ? '+' }}{{ range.upper|round }}%{% endif %}.
                         </p>
                     {% endif %}
                     {% if stats.runnerUp ?? null %}
@@ -536,7 +554,7 @@
                 {% elseif stats.verdictReady %}
                     <h2 id="abtc-verdict-title">{{ isMulti ? 'No variant beat the original' : 'No significant difference' }}</h2>
                     <p>
-                        After {{ daysRunning }} day{{ daysRunning != 1 ? 's' }} and {{ stats.totalVisitors|number }} visitors, the test has reached
+                        After {{ daysRunning }} day{{ daysRunning != 1 ? 's' }} and {{ stats.totalVisitors|number_format }} visitors, the test has reached
                         its planned sample. {{ isMulti ? 'Any version is a reasonable choice: no variant made a measurable difference to ' ~ goalName : 'Either version is a reasonable choice: the change didn\'t make a measurable difference to ' ~ goalName }}.
                     </p>
                 {% else %}
@@ -548,6 +566,8 @@
                             {{ headlineName }} is ahead on {{ goalName }} so far: {{ headlineValue }} against the original's {{ controlValue }}.
                         {% elseif lift < 0 %}
                             {{ isMulti ? 'Every variant is behind the original on ' ~ goalName ~ ' so far; the closest, ' ~ headlineName ~ ', by ' ~ lift|abs ~ '%.' : 'The variant is ' ~ lift|abs ~ '% behind the original on ' ~ goalName ~ ' so far.' }}
+                        {% elseif stats.totalVisitors > 0 and (stats.visitors[liftKey] ?? 0) == 0 %}
+                            {{ isMulti ? headlineName ~ ' has' : 'The variant has' }} no visitors yet, so there's nothing to compare.
                         {% else %}
                             {{ isMulti ? 'All versions are' : 'Both versions are' }} {{ isRevenue ? 'earning about the same per visitor' : 'converting about the same' }} so far.
                         {% endif %}
@@ -555,7 +575,7 @@
                         {% set needBuyers = isRevenue and not rev.buyersReached %}
                         {% set waitFor = [] %}
                         {% if not (stats.visitorsReached ?? stats.sampleReached) %}
-                            {% set waitFor = waitFor|merge([((stats.sampleSizeFromData ?? true) ? 'its planned sample of ' : 'at least ') ~ stats.sampleSizeNeeded|number ~ ' visitors per version' ~ (needBuyers ? ', with at least ' ~ rev.minBuyers ~ ' buyers in each')]) %}
+                            {% set waitFor = waitFor|merge([((stats.sampleSizeFromData ?? true) ? 'its planned sample of ' : 'at least ') ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version' ~ (needBuyers ? ', with at least ' ~ rev.minBuyers ~ ' buyers in each')]) %}
                         {% elseif needBuyers %}
                             {% set waitFor = waitFor|merge(['at least ' ~ rev.minBuyers ~ ' buyers in each version']) %}
                         {% endif %}
@@ -565,7 +585,7 @@
                         Early differences often disappear, so wait until the test reaches {{ waitFor|join(' and ') }}.
                     </p>
                     {% if test.isRunning and timeEstimate and not timeEstimate.reached %}
-                        <p>That's about <strong>{{ timeEstimate.daysRemaining|number }} more day{{ timeEstimate.daysRemaining != 1 ? 's' }}</strong> at the current traffic.</p>
+                        <p>That's about <strong>{{ timeEstimate.daysRemaining|number_format }} more day{{ timeEstimate.daysRemaining != 1 ? 's' }}</strong> at the current traffic.</p>
                     {% endif %}
                 {% endif %}
             </div>
@@ -591,7 +611,7 @@
                             <div class="abtc-meter-fill" style="width: {{ stats.progressPercent }}%; background: var(--abtc-variant);"></div>
                         </div>
                         <div class="abtc-meter-note">
-                            {{ min((stats.activeVersions ?? versions)|map(v => stats.visitors[v]))|number }} of {{ stats.sampleSizeNeeded|number }} visitors per version
+                            {{ min((stats.activeVersions ?? versions)|map(v => stats.visitors[v]))|number_format }} of {{ stats.sampleSizeNeeded|number_format }} visitors per version
                         </div>
                     {% endif %}
                 </div>
@@ -640,9 +660,9 @@
                         </div>
                         <div class="abtc-row-meta" role="cell">
                             {% if isRevenue %}
-                                <strong>{{ rev.versions[version].buyers|number }}</strong> buyer{{ rev.versions[version].buyers != 1 ? 's' }} of {{ stats.visitors[version]|number }} visitor{{ stats.visitors[version] != 1 ? 's' }}
+                                <strong>{{ rev.versions[version].buyers|number_format }}</strong> buyer{{ rev.versions[version].buyers != 1 ? 's' }} of {{ stats.visitors[version]|number_format }} visitor{{ stats.visitors[version] != 1 ? 's' }}
                             {% else %}
-                                <strong>{{ stats.convertedVisitors[version]|number }}</strong> of {{ stats.visitors[version]|number }} visitor{{ stats.visitors[version] != 1 ? 's' }}
+                                <strong>{{ stats.convertedVisitors[version]|number_format }}</strong> of {{ stats.visitors[version]|number_format }} visitor{{ stats.visitors[version] != 1 ? 's' }}
                             {% endif %}
                             <br>
                             {% set rowLift = comparison.improvement ?? 0 %}
@@ -650,12 +670,12 @@
                             {% if version != 'control' and rowLift != 0 %}
                                 <span class="{{ rowDecided ? (rowLift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}">{{ rowLift > 0 ? '+' }}{{ rowLift }}%</span> vs. original
                                 {% set liftRange = isRevenue ? (rev.comparisons[version].liftRange ?? null) : null %}
-                                {% if liftRange and liftRange.upper > liftRange.lower %}<br><span class="light">likely {{ liftRange.lower > 0 ? '+' }}{{ liftRange.lower|round }}% to {{ liftRange.upper > 0 ? '+' }}{{ liftRange.upper|round }}%</span>{% endif %}
+                                {% if liftRange and liftRange.upper|round > liftRange.lower|round %}<br><span class="light">likely {{ liftRange.lower > 0 ? '+' }}{{ liftRange.lower|round }}% to {{ liftRange.upper > 0 ? '+' }}{{ liftRange.upper|round }}%</span>{% endif %}
                                 {% if isMulti and stats.verdictReady and not switchedOff %}
                                     <br><span class="light">{{ comparison.significant ? (comparison.better ? 'Better than the original' : 'Worse than the original') : 'No clear difference' }}</span>
                                 {% endif %}
                             {% elseif isRevenue %}
-                                {{ rev.versions[version].orders|number }} order{{ rev.versions[version].orders != 1 ? 's' }}
+                                {{ rev.versions[version].orders|number_format }} order{{ rev.versions[version].orders != 1 ? 's' }}
                             {% else %}
                                 {{ stats.pagesPerVisitor[version] }} page{{ stats.pagesPerVisitor[version] != 1 ? 's' }} per visitor
                             {% endif %}
@@ -727,7 +747,7 @@
                         {% elseif groupPhrase and test.isServingWinnerToGroup() %}
                             {% set serveOptions = serveOptions|merge([{ serve: '1', group: '0', label: 'Show it to everyone instead' }]) %}
                         {% endif %}
-                        {% for option in serveOptions %}
+                        {% for option in serveOptions|filter(o => canChangePage or o.serve == '0') %}
                             <form method="post" style="margin: 0;">
                                 {{ csrfInput() }}
                                 {{ actionInput('abtestcraft/tests/serve-winner') }}
@@ -768,6 +788,7 @@
             </div>
             {% if canManage and not heldBy %}
                 <div style="display: flex; gap: 8px; flex: none;">
+                    {% if canChangePage %}
                     <form method="post" style="margin: 0;">
                         {{ csrfInput() }}
                         {{ actionInput('abtestcraft/tests/publish-variant') }}
@@ -776,6 +797,7 @@
                         <input type="hidden" name="variant" value="{{ draftKey }}">
                         <button type="submit" class="btn small submit" onclick="return confirm('Apply this draft to the page? The page\'s revisions can undo it.');">Publish {{ draftWho }}</button>
                     </form>
+                    {% endif %}
                     {% if not test.isServingWinner() %}
                         <form method="post" style="margin: 0;">
                             {{ csrfInput() }}
@@ -835,21 +857,21 @@
                     It switched off {{ switchedOffVariants|map(v => labels[v])|join(' and ') }}: its visitors see the original page, and its results are kept as they were.
                 {% endif %}
                 {% if guard.status == 'waiting' %}
-                    It can act once each version has {{ guard.minVisitors|number }} visitors and the original {{ guard.minConversions|number }} conversions
-                    (now {{ min((stats.activeVersions ?? versions)|map(v => stats.visitors[v]))|number }} visitors and {{ guard.converted.control|number }} conversions).
+                    It can act once each version has {{ guard.minVisitors|number_format }} visitors and the original {{ guard.minConversions|number_format }} conversions
+                    (now {{ min((stats.activeVersions ?? versions)|map(v => stats.visitors[v]))|number_format }} visitors and {{ guard.converted.control|number_format }} conversions).
                 {% elseif isMulti %}
-                    It switches off any variant that converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} when the drop is very unlikely to be chance, and pauses the test once no variant is left.
+                    It switches off any variant that converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} when the drop is very unlikely to be chance, and {{ guard.action == 'end' ? 'ends' : 'pauses' }} the test once no variant is left.
                     {% if guard.observedDrop is not null and guard.variant %}
                         Right now the furthest behind is {{ labels[guard.variant] }}, {{ guard.observedDrop > 0 ? guard.observedDrop ~ '% behind' : (guard.observedDrop|abs) ~ '% ahead' }}.
                     {% endif %}
                 {% else %}
-                    It pauses the test if the variant converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} and the drop is very unlikely to be chance.
+                    It {{ guard.action == 'end' ? 'ends' : 'pauses' }} the test if the variant converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} and the drop is very unlikely to be chance.
                     {% if guard.observedDrop is not null %}
                         Right now the variant is {{ guard.observedDrop > 0 ? guard.observedDrop ~ '% behind' : (guard.observedDrop|abs) ~ '% ahead' }}.
                     {% endif %}
                 {% endif %}
                 {% if guard.typicalVisitorsNeeded %}
-                    <span class="light">At the current conversion rate, it typically can't confirm a {{ guard.drop }}% drop before about {{ guard.typicalVisitorsNeeded|number }} visitors per version.</span>
+                    <span class="light">At the current conversion rate, it typically can't confirm a {{ guard.drop }}% drop before about {{ guard.typicalVisitorsNeeded|number_format }} visitors per version.</span>
                 {% endif %}
             </div>
         </div>
@@ -869,7 +891,7 @@
                 <div class="abtc-note is-alert" role="alert">
                     <span class="status red" aria-hidden="true"></span>
                     <div>
-                        <p style="margin: 0 0 6px;"><strong>The store has completed {{ storeOrders|number }} orders since the test started, but none came from visitors in the test.</strong></p>
+                        <p style="margin: 0 0 6px;"><strong>The store has completed {{ storeOrders|number_format }} orders since the test started, but none came from visitors in the test.</strong></p>
                         <p style="margin: 0;">Orders are linked to visitors by the test's cookie. If checkout runs on another domain or a headless front end, the cookie isn't there; a plugin or module that completes orders without Commerce's events also stops them being counted. The diagnostics under “Something not working as expected?” show how many carts and orders have been linked to tests.</p>
                     </div>
                 </div>
@@ -895,7 +917,7 @@
                 {% for item in stats.missingGoals %}
                     <p style="margin: 0 0 6px;">
                         <strong>{{ labels[item.version] ?? item.version }} has no {{ macros.goalLabel(item.goal)|trim|lower }}</strong>,
-                        though about {{ item.expected|number }} were expected at the other versions' rate.
+                        though about {{ item.expected|number_format }} were expected at the other versions' rate.
                         {{ goalHints[item.goal] ?? '' }}
                     </p>
                 {% endfor %}
@@ -926,6 +948,9 @@
 
     {# Charts, once there's daily data #}
     {% if stats.dailyStats|length > 0 %}
+        {% set chartDays = stats.dailyStats|filter(d => not (d.missing ?? false)) %}
+        {% set chartFirst = chartDays|first %}
+        {% set chartLast = chartDays|last %}
         <div class="abtc-charts">
             <section class="abtc-panel">
                 <div class="abtc-panel-body">
@@ -938,8 +963,16 @@
                     </div>
                     <div class="light" style="font-size: 12px;">{{ isRevenue ? 'Cumulative, with each visitor\'s spend capped as above' : 'Cumulative, on ' ~ goalName }}</div>
                     <div class="abtc-chart">
-                        <canvas id="conversionRateChart" role="img" aria-label="Cumulative {{ isRevenue ? 'revenue per visitor' : 'conversion rate' }} per day for {{ versions|map(v => labels[v][:1]|lower ~ labels[v][1:])|join(', ') }}"></canvas>
+                        {# A canvas has nothing for a screen reader to read: the chart's numbers are told in words below #}
+                        <canvas id="conversionRateChart" aria-hidden="true"></canvas>
                     </div>
+                    <p class="visually-hidden">
+                        {%- if chartFirst -%}
+                            From {{ chartFirst.date }} to {{ chartLast.date }}, the cumulative {{ isRevenue ? 'revenue per visitor' : 'conversion rate' }} went
+                            {%- for version in versions %} {{ not loop.first and loop.last ? 'and ' }}from {{ isRevenue ? macros.money(chartFirst[version].revenuePerVisitor ?? 0, currency)|trim : chartFirst[version].rate ~ '%' }} to {{ isRevenue ? macros.money(chartLast[version].revenuePerVisitor ?? 0, currency)|trim : chartLast[version].rate ~ '%' }} for the {{ labels[version][:1]|lower ~ labels[version][1:] }}{{ loop.last ? '.' : ',' }}{% endfor %}
+                        {%- endif %}
+                        {{- stats.dailyStats|length > 1 ? ' Every day\'s figures are in Daily figures, further down.' -}}
+                    </p>
                 </div>
             </section>
             <section class="abtc-panel">
@@ -953,8 +986,15 @@
                     </div>
                     <div class="light" style="font-size: 12px;">{{ test.getTrafficShares()|join('/') }} split</div>
                     <div class="abtc-chart">
-                        <canvas id="trafficChart" role="img" aria-label="New visitors per day for {{ versions|map(v => labels[v][:1]|lower ~ labels[v][1:])|join(', ') }}"></canvas>
+                        <canvas id="trafficChart" aria-hidden="true"></canvas>
                     </div>
+                    <p class="visually-hidden">
+                        {%- if chartFirst -%}
+                            From {{ chartFirst.date }} to {{ chartLast.date }}, new visitors:
+                            {%- for version in versions %} {{ stats.dailyStats|reduce((sum, d) => sum + (d[version].visitors ?? 0), 0)|number_format }} to the {{ labels[version][:1]|lower ~ labels[version][1:] }}{{ loop.last ? '.' : ',' }}{% endfor %}
+                        {%- endif %}
+                        {{- stats.dailyStats|length > 1 ? ' Every day\'s figures are in Daily figures, further down.' -}}
+                    </p>
                 </div>
             </section>
         </div>
@@ -992,9 +1032,9 @@
                                 {% set decided = isRevenue and (stats.comparisons[version].significant ?? false) %}
                                 <tr>
                                     <th scope="row" style="text-align: left; font-weight: 600; color: var(--abtc-ink);">{{ labels[version] }}</th>
-                                    <td>{{ row.visitors|number }}</td>
-                                    <td>{{ row.buyers|number }}</td>
-                                    <td>{{ row.orders|number }}</td>
+                                    <td>{{ row.visitors|number_format }}</td>
+                                    <td>{{ row.buyers|number_format }}</td>
+                                    <td>{{ row.orders|number_format }}</td>
                                     <td>{{ row.purchaseRate }}%</td>
                                     <td>{{ row.averageOrder is not null ? macros.money(row.averageOrder, currency) : '—' }}</td>
                                     <td>{{ macros.money(row.revenue, currency) }}</td>
@@ -1004,7 +1044,7 @@
                                             <span class="light">—</span>
                                         {% else %}
                                             <span class="{{ decided ? (comparison.lift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}">{{ comparison.lift > 0 ? '+' }}{{ comparison.lift|round }}%</span>
-                                            {% if comparison.liftRange %}<br><span class="light" style="white-space: nowrap;">{{ comparison.liftRange.lower > 0 ? '+' }}{{ comparison.liftRange.lower|round }}% to {{ comparison.liftRange.upper > 0 ? '+' }}{{ comparison.liftRange.upper|round }}%</span>{% endif %}
+                                            {% if comparison.liftRange and comparison.liftRange.upper|round > comparison.liftRange.lower|round %}<br><span class="light" style="white-space: nowrap;">{{ comparison.liftRange.lower > 0 ? '+' }}{{ comparison.liftRange.lower|round }}% to {{ comparison.liftRange.upper > 0 ? '+' }}{{ comparison.liftRange.upper|round }}%</span>{% endif %}
                                             {% if isRevenue and stats.verdictReady %}<br><span class="light">{{ decided ? (comparison.lift > 0 ? 'Better than the original' : 'Worse than the original') : 'No clear difference' }}</span>{% endif %}
                                         {% endif %}
                                     </td>
@@ -1046,6 +1086,7 @@
                 <div class="light" style="font-size: 13px;">
                     Visitors who converted on each goal, out of all visitors to that version. The result above is judged on {{ goalName }}.
                 </div>
+                <div class="abtc-table-scroll" tabindex="0" role="region" aria-label="Results by goal table (scrolls sideways)">
                 <table class="abtc-goals">
                     <thead>
                         <tr>
@@ -1059,9 +1100,7 @@
                     <tbody>
                         {% for goal in goals %}
                             {% set goalStats = stats.goalStats[goal.goalType] ?? null %}
-                            {% set controlRate = goalStats.control.rate ?? 0 %}
-                            {% set variantRate = goalStats.variant.rate ?? 0 %}
-                            {% set goalLift = controlRate > 0 ? ((variantRate - controlRate) / controlRate * 100)|round(1) : null %}
+                            {% set goalLift = goalStats.variant.lift ?? null %}
                             <tr>
                                 <td>
                                     {{ macros.goalLabel(goal.goalType) }}
@@ -1071,9 +1110,9 @@
                                 </td>
                                 {% for version in versions %}
                                     {% set versionRate = goalStats[version].rate ?? 0 %}
-                                    {% set versionLift = version != 'control' and controlRate > 0 ? ((versionRate - controlRate) / controlRate * 100)|round(1) : null %}
+                                    {% set versionLift = goalStats[version].lift ?? null %}
                                     <td>
-                                        {{ versionRate }}% <span class="light">({{ (goalStats[version].convertedVisitors ?? 0)|number }})</span>
+                                        {{ versionRate }}% <span class="light">({{ (goalStats[version].convertedVisitors ?? 0)|number_format }})</span>
                                         {% if isMulti and versionLift is not null %}<br><span class="{{ versionLift > 0 ? 'abtc-lift-up' : (versionLift < 0 ? 'abtc-lift-down') }}" style="font-weight: 400;">{{ versionLift > 0 ? '+' }}{{ versionLift }}%</span>{% endif %}
                                     </td>
                                 {% endfor %}
@@ -1086,6 +1125,7 @@
                         {% endfor %}
                     </tbody>
                 </table>
+                </div>
             </div>
         </section>
     {% endif %}
@@ -1118,7 +1158,7 @@
                 <div class="light" style="font-size: 13px;">
                     {{ isRevenue ? 'Revenue per visitor' : 'Conversion rate on ' ~ goalName }} for each group of visitors, by the group they were in when they first saw the page.
                     Groups are for spotting where a change works best: decide on the whole test's result, or run a new test aimed at the group.
-                    {% if stats.breakdownSince %}Groups are counted from {{ stats.breakdownSince|date('M j, Y') }}, when this site upgraded, so they cover fewer visitors than the whole test.{% endif %}
+                    {% if stats.breakdownSince %}Groups are counted from {{ stats.breakdownSince|date('M j, Y', craft.abtestcraft.siteTimeZone) }}, when this site upgraded, so they cover fewer visitors than the whole test.{% endif %}
                 </div>
                 {% for key, dimension in tabs %}
                     <div class="abtc-breakdown-table" role="tabpanel" id="abtc-breakdown-{{ key }}" aria-labelledby="abtc-tab-{{ key }}"{% if not loop.first %} hidden{% endif %}>
@@ -1141,13 +1181,13 @@
                                     {% set isTotal = row.verdict == 'total' %}
                                     <tr{% if isTotal %} class="abtc-total"{% endif %}>
                                         <td{% if row.value == '' and not isTotal %} class="light"{% endif %}>{{ row.label }}</td>
-                                        <td>{{ versions|map(v => row.visitors[v]|number)|join(' / ') }}</td>
+                                        <td>{{ versions|map(v => row.visitors[v]|number_format)|join(' / ') }}</td>
                                         {% for version in versions %}
                                             {# No visitors in this group: nothing to show, not a 0% result #}
                                             {% if (row.visitors[version] ?? 0) == 0 %}
                                                 <td class="light">&mdash;</td>
                                             {% elseif isRevenue and row.revenuePerVisitor is defined %}
-                                                <td>{{ macros.money(row.revenuePerVisitor[version], currency) }} <span class="light">({{ row.buyers[version]|number }} buyer{{ row.buyers[version] != 1 ? 's' }})</span></td>
+                                                <td>{{ macros.money(row.revenuePerVisitor[version], currency) }} <span class="light">({{ row.buyers[version]|number_format }} buyer{{ row.buyers[version] != 1 ? 's' }})</span></td>
                                             {% else %}
                                                 <td>{{ row.rates[version] }}%</td>
                                             {% endif %}
@@ -1168,7 +1208,7 @@
                                             {% if row.verdict == 'tooFew' and (row.tooFewBuyers ?? false) %}
                                                 <span title="Needs {{ row.minBuyers }} buyers per version in this group">Too few buyers to tell</span>
                                             {% elseif row.verdict == 'tooFew' %}
-                                                <span title="Needs {{ row.sampleNeeded|number }} visitors per version in this group{{ isRevenue ? ', and ' ~ (row.minBuyers ?? 50) ~ ' buyers' }}">{{ verdicts.tooFew }}</span>
+                                                <span title="Needs {{ row.sampleNeeded|number_format }} visitors per version in this group{{ isRevenue ? ', and ' ~ (row.minBuyers ?? 50) ~ ' buyers' }}">{{ verdicts.tooFew }}</span>
                                             {% elseif isMulti and row.verdict in ['better', 'worse'] %}
                                                 {{ row.verdictLabel }} likely {{ row.verdict }}
                                             {% else %}
@@ -1355,7 +1395,7 @@
                     </tr>
                     <tr>
                         <th>Page views</th>
-                        <td>{{ versions|map(v => stats.pageViews[v]|number ~ ' ' ~ labels[v][:1]|lower ~ labels[v][1:])|join(', ') }}</td>
+                        <td>{{ versions|map(v => stats.pageViews[v]|number_format ~ ' ' ~ labels[v][:1]|lower ~ labels[v][1:])|join(', ') }}</td>
                     </tr>
                     {% if test.startedAt %}
                         <tr>
@@ -1413,8 +1453,8 @@
                             <tr>
                                 <td style="white-space: nowrap;">{{ day.date }}</td>
                                 {% for version in versions %}
-                                    <td>{{ day[version].visitors|number }}</td>
-                                    <td>{{ day[version].converted|number }}</td>
+                                    <td>{{ day[version].visitors|number_format }}</td>
+                                    <td>{{ day[version].converted|number_format }}</td>
                                     <td>{{ day[version].rate }}%</td>
                                 {% endfor %}
                             </tr>

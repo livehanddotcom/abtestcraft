@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\unit;
 
 use Codeception\Test\Unit;
 use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\services\PageVisitService;
 
 /**
  * Goal matching used by server-side counting (form and page-visit goals)
@@ -88,6 +89,25 @@ class GoalModelTest extends Unit
         $this->assertFalse($goal->matchesPageUrl('https://example.com/contact'));
     }
 
+    /**
+     * Craft's own URLs with omitScriptNameInUrls off, and with addTrailingSlashesToUrls on, are the same page
+     */
+    public function testCraftsScriptNameAndTrailingSlashUrlsMatch(): void
+    {
+        $goal = $this->pageGoal('/thank-you', Goal::MATCH_EXACT);
+
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/index.php?p=thank-you'));
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/index.php?ref=x&p=thank-you'));
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/index.php/thank-you'));
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/thank-you/'));
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/fr/index.php?p=thank-you', '/fr/'));
+        $this->assertTrue($this->pageGoal('/thank-you/', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/thank-you'));
+        $this->assertFalse($goal->matchesPageUrl('https://example.com/index.php?p=contact'));
+        $this->assertFalse($goal->matchesPageUrl('https://example.com/index.php'));
+        $this->assertTrue($this->pageGoal('/', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/index.php'));
+        $this->assertTrue($this->pageGoal('/shop/checkout', Goal::MATCH_STARTS_WITH)->matchesPageUrl('https://example.com/index.php?p=shop/checkout/complete'));
+    }
+
     public function testMatchesPageUrlStartsWithAndContains(): void
     {
         $startsWith = $this->pageGoal('/shop/checkout', Goal::MATCH_STARTS_WITH);
@@ -97,6 +117,64 @@ class GoalModelTest extends Unit
         $contains = $this->pageGoal('confirmed', Goal::MATCH_CONTAINS);
         $this->assertTrue($contains->matchesPageUrl('https://example.com/booking/confirmed/123'));
         $this->assertFalse($contains->matchesPageUrl('https://example.com/booking?status=confirmed'));
+    }
+
+    /**
+     * R13-C2: a goal entered without its leading slash is that page (it never matched)
+     */
+    public function testAGoalWithoutItsLeadingSlashMatches(): void
+    {
+        $this->assertTrue($this->pageGoal('thank-you', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/thank-you/'));
+        $this->assertFalse($this->pageGoal('thank-you', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/shop/thank-you'));
+        $this->assertTrue($this->pageGoal('shop/checkout', Goal::MATCH_STARTS_WITH)->matchesPageUrl('https://example.com/shop/checkout/done'));
+        $this->assertTrue($this->pageGoal('thank-you', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/fr/thank-you', '/fr/'));
+    }
+
+    /**
+     * R13-C6: a thank-you page on the form's own address, told apart by its query string
+     */
+    public function testAThankYouPageWithAQueryStringNeedsIt(): void
+    {
+        $goal = new Goal(['goalType' => Goal::TYPE_FORM, 'config' => ['mode' => Goal::MODE_ADVANCED, 'successMethod' => Goal::SUCCESS_REDIRECT, 'successSelector' => '/contact?sent=1']]);
+        $this->assertTrue($goal->matchesThankYouPage('https://example.com/contact?sent=1&utm_source=x'));
+        $this->assertFalse($goal->matchesThankYouPage('https://example.com/contact'), 'The form shown again');
+        $this->assertFalse($goal->matchesThankYouPage('https://example.com/contact?sent=0'));
+
+        $plain = new Goal(['goalType' => Goal::TYPE_FORM, 'config' => ['mode' => Goal::MODE_ADVANCED, 'successMethod' => Goal::SUCCESS_REDIRECT, 'successSelector' => '/thanks']]);
+        $this->assertTrue($plain->matchesThankYouPage('https://example.com/thanks?ref=1'));
+    }
+
+    public function testMatchesPageUrlWithCharactersOutsideAscii(): void
+    {
+        // Typed, or copied from Craft (which shows the address unencoded)
+        $typed = $this->pageGoal('/über-uns', Goal::MATCH_EXACT);
+        $this->assertTrue($typed->matchesPageUrl('https://example.com/%C3%BCber-uns'));
+        $this->assertTrue($typed->matchesPageUrl('https://example.com/über-uns/'));
+        $this->assertTrue($typed->matchesPageUrl('https://example.com/%C3%9Cber-uns'), 'Ü is ü, as A is a');
+        // Copied from the browser's address bar
+        $copied = $this->pageGoal('/%C3%BCber-uns', Goal::MATCH_EXACT);
+        $this->assertTrue($copied->matchesPageUrl('https://example.com/%c3%bcber-uns'));
+        $this->assertTrue($copied->matchesPageUrl('https://example.com/über-uns'));
+        $this->assertFalse($copied->matchesPageUrl('https://example.com/uber-uns'));
+        $this->assertTrue($this->pageGoal('/café', Goal::MATCH_STARTS_WITH)->matchesPageUrl('https://example.com/caf%C3%A9/menu'));
+        $this->assertTrue($this->pageGoal('/a b', Goal::MATCH_EXACT)->matchesPageUrl('https://example.com/index.php?p=a%20b'));
+    }
+
+    public function testLongPageVisitAddressesKeepTheirPage(): void
+    {
+        $this->assertSame(
+            'https://example.com/thank-you',
+            PageVisitService::withoutQueryString('https://example.com/thank-you?utm_source=' . str_repeat('x', 3000) . '#top')
+        );
+        $this->assertSame(
+            'https://example.com/index.php?p=thank-you',
+            PageVisitService::withoutQueryString('https://example.com/index.php?ref=' . str_repeat('x', 3000) . '&p=thank-you')
+        );
+        $this->assertSame(
+            '/index.php?path=a%2Fb',
+            PageVisitService::withoutQueryString('/index.php?x=1&path=a/b', 'path')
+        );
+        $this->assertSame('https://example.com/', PageVisitService::withoutQueryString('https://example.com/'));
     }
 
     public function testGoalUrlWithHostIsComparedByPath(): void
@@ -120,6 +198,11 @@ class GoalModelTest extends Unit
 
         $prefixed = $this->pageGoal('/fr/thank-you', Goal::MATCH_EXACT);
         $this->assertTrue($prefixed->matchesPageUrl('https://example.com/fr/thank-you', 'fr'), 'Full path still works');
+
+        // As the README says: the site's own path also matches the primary
+        // site's page of that path, and the full path matches only the site's
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/thank-you', 'fr'));
+        $this->assertFalse($prefixed->matchesPageUrl('https://example.com/thank-you', 'fr'));
 
         $home = $this->pageGoal('/', Goal::MATCH_EXACT);
         $this->assertTrue($home->matchesPageUrl('https://example.com/fr', 'fr'));

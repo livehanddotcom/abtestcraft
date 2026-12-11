@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\models;
 
+use Craft;
 use craft\base\Model;
 use DateTime;
 
@@ -307,9 +308,49 @@ class Goal extends Model
     }
 
     /**
+     * Whether a URL is this form goal's thank-you page (advanced mode,
+     * "Thank You Page Redirect"), by the same rules as a Page Visits goal
+     */
+    public function matchesThankYouPage(string $url, ?string $sitePath = null): bool
+    {
+        $thankYou = trim((string) $this->getSuccessSelector());
+        if ($thankYou === '') {
+            return false;
+        }
+
+        // The same rules as a Page Visits goal for that page, exact match
+        $page = new self([
+            'goalType' => self::TYPE_PAGE,
+            'config' => ['pageUrl' => $thankYou, 'matchType' => self::MATCH_EXACT],
+        ]);
+
+        if (!$page->matchesPageUrl($url, $sitePath)) {
+            return false;
+        }
+
+        // A thank-you page on the form's own address with a query string (/contact?sent=1): those parameters
+        // too, or a submission the form rejected (shown again at /contact) would count (R13-C6)
+        parse_str((string) parse_url($thankYou, PHP_URL_QUERY), $wanted);
+        if ($wanted === []) {
+            return true;
+        }
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $actual);
+        foreach ($wanted as $name => $value) {
+            if (!array_key_exists($name, $actual) || $actual[$name] != $value) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * Whether a URL matches this page-visit goal. Same rules as the tracking
      * script's urlMatchesPath(): case-insensitive, compares paths only
-     * (scheme, host, query string and fragment are ignored).
+     * (scheme, host, query string and fragment are ignored). Craft's URLs
+     * with the script name (omitScriptNameInUrls off: /index.php?p=thank-you,
+     * or /index.php/thank-you) are compared as the page's path, and an exact
+     * match ignores a trailing slash (addTrailingSlashesToUrls).
      */
     public function matchesPageUrl(string $url, ?string $sitePath = null): bool
     {
@@ -318,15 +359,35 @@ class Goal extends Model
             return false;
         }
 
-        $normalize = static function (string $value): string {
-            $value = strtolower($value);
-            $value = explode('#', explode('?', $value, 2)[0], 2)[0];
+        // Craft's path parameter ("p" unless configured); unit tests run without Craft
+        $app = class_exists(Craft::class, false) ? Craft::$app : null;
+        $pathParam = strtolower((string) ($app?->getConfig()->getGeneral()->pathParam ?: 'p'));
+        $normalize = static function (string $value) use ($pathParam): string {
+            $value = strtolower(trim($value));
+            $value = explode('#', $value, 2)[0];
+            [$path, $query] = array_pad(explode('?', $value, 2), 2, '');
+            $path = (string) preg_replace('#^https?://[^/]+#', '', $path);
 
-            return (string) preg_replace('#^https?://[^/]+#', '', $value);
+            if (preg_match('#^(.*?)/index\.php(/.*)?$#', $path, $m)) {
+                if (isset($m[2])) {
+                    $path = $m[1] . $m[2];
+                } else {
+                    parse_str($query, $params);
+                    $page = $params[$pathParam] ?? '';
+                    $path = $m[1] . '/' . (is_string($page) ? ltrim($page, '/') : '');
+                }
+            }
+
+            // Browsers send /%C3%BCber-uns where the goal may say /über-uns (as typed, or copied from Craft)
+            return mb_strtolower(rawurldecode($path));
         };
 
         $path = $normalize($url);
         $goal = $normalize(trim($goalUrl));
+        // "thank-you" is the page /thank-you (it never matched: R13-C2); "contains" means any part of the path
+        if ($goal !== '' && $goal[0] !== '/' && $this->getMatchType() !== self::MATCH_CONTAINS) {
+            $goal = '/' . $goal;
+        }
         $paths = [$path];
 
         // On a site under a path (e.g. /fr/), "/thank-you" also matches
@@ -342,7 +403,7 @@ class Goal extends Model
             $matches = match ($this->getMatchType()) {
                 self::MATCH_STARTS_WITH => str_starts_with($candidate, $goal),
                 self::MATCH_CONTAINS => str_contains($candidate, $goal),
-                default => $candidate === $goal,
+                default => (rtrim($candidate, '/') ?: '/') === (rtrim($goal, '/') ?: '/'),
             };
             if ($matches) {
                 return true;

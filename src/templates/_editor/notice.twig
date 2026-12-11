@@ -3,8 +3,9 @@
  # kind: variantDraft (this draft is a test's variant), variantEntry (this entry is a test's variant),
  # original (this page is in a running or paused test), otherDraft (another draft of such a page)
  #}
-{% set canView = currentUser and (currentUser.can('abtestcraft:viewResults') or currentUser.can('abtestcraft:manageTests')) %}
-{% set canManage = currentUser and currentUser.can('abtestcraft:manageTests') %}
+{# From ABTestCraft::canViewResults() and canManageTests(): the plugin's permissions count only for someone who can open ABTestCraft #}
+{% set canView = canView ?? false %}
+{% set canManage = canManage ?? false %}
 {% set resultsUrl = url('abtestcraft/tests/' ~ test.id ~ '/results') %}
 {% set statusLabel = test.isServingWinner() ? 'ended, shown to everyone' : {
     draft: 'not started', running: 'running', paused: 'paused', completed: 'ended',
@@ -25,7 +26,7 @@
                 No visitors see it yet: visitors who get {{ test.isMultiVariant() ? which : 'the variant' }} see it once the test starts.
             {% endif %}
         </p>
-        <p style="margin: 0;">Don't apply or delete this draft. To publish it, end the test and {{ test.isMultiVariant() ? 'choose it as the winner, then “Publish it”' : 'choose “Variant wins, publish it”' }}.</p>
+        <p style="margin: 0;">Don't apply or delete this draft. {{ test.getDraftReleaseAdvice() }}</p>
     {% elseif kind == 'variantEntry' %}
         {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
         <p style="margin: 0 0 6px;"><strong>This entry is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>

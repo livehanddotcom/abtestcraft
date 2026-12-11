@@ -25,6 +25,154 @@ use DateTime;
 class TestsService extends Component
 {
     /**
+     * Held while a test starts or a winner is shown, so the check that its page isn't in another running
+     * test and the save that follows happen for one test at a time
+     */
+    private const PAGES_LOCK = 'abtestcraft-pages';
+
+    /** The locks this request holds (see exclusively()) */
+    private array $heldLocks = [];
+
+    /**
+     * Change a test with no one else changing it. Two people, or a person and the scheduled check, the
+     * guardrail or "When a winner is found", acting on a test at once would each save it as they loaded it:
+     * a pause loaded before the test ended un-ended it, and a resume restarted it. Inside the test's lock
+     * its state (status, dates, winner, guardrail, trash) is read again, so the change is checked against
+     * what's stored now and keeps what others changed. So are its variants (one the guardrail switched off,
+     * a draft that was published), unless $withVariants is false: a settings save, whose variants are the
+     * ones edited. A change made inside another (the guardrail pausing) runs on what the outer one read.
+     *
+     * Returns what $fn returns, or null, with the reason on the test's status, if the test is being changed
+     * for longer than 10 seconds or no longer exists.
+     */
+    public function changeExclusively(Test $test, callable $fn, bool $withVariants = true): mixed
+    {
+        if ($test->id === null) {
+            return $fn();
+        }
+        $name = "abtestcraft-test-{$test->id}";
+        $outer = !isset($this->heldLocks[$name]);
+        $gone = false;
+        $result = $this->exclusively($name, function () use ($test, $fn, $outer, $withVariants, &$gone) {
+            if ($outer && !$this->refreshState($test, $withVariants)) {
+                $gone = true;
+                return null;
+            }
+            return $fn();
+        });
+        if ($result === null && !$test->hasErrors('status')) {
+            $test->addError('status', $gone
+                ? Craft::t('abtestcraft', 'This test no longer exists.')
+                : Craft::t('abtestcraft', 'Someone else is changing this test. Reload the page and try again.'));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Run $fn holding a named lock, waiting up to 10 seconds for it (null if it couldn't be had). One held
+     * already by this request just runs $fn.
+     */
+    private function exclusively(string $name, callable $fn): mixed
+    {
+        if (isset($this->heldLocks[$name])) {
+            return $fn();
+        }
+        $mutex = Craft::$app->getMutex();
+        if (!$mutex->acquire($name, 10)) {
+            return null;
+        }
+        $this->heldLocks[$name] = true;
+        try {
+            return $fn();
+        } finally {
+            unset($this->heldLocks[$name]);
+            $mutex->release($name);
+        }
+    }
+
+    /**
+     * Read a test's state, and its variants, again from the database (false if it no longer exists)
+     */
+    private function refreshState(Test $test, bool $withVariants): bool
+    {
+        $record = TestRecord::findOne($test->id);
+        if (!$record) {
+            return false;
+        }
+        $test->status = $record->status;
+        $test->startedAt = self::dbDate($record->startedAt);
+        $test->endedAt = self::dbDate($record->endedAt);
+        $test->pausedAt = self::dbDate($record->pausedAt);
+        $test->pausedSeconds = (int) $record->pausedSeconds;
+        $test->winnerVariant = $record->winnerVariant;
+        $test->serveWinner = (bool) $record->serveWinner;
+        $test->serveWinnerToGroup = (bool) $record->serveWinnerToGroup;
+        $test->guardrailTriggeredAt = self::dbDate($record->guardrailTriggeredAt);
+        $test->guardrailMessage = $record->guardrailMessage;
+        $test->dateDeleted = self::dbDate($record->dateDeleted);
+        $test->dateUpdated = self::dbDate($record->dateUpdated);
+        if ($withVariants) {
+            $variants = ABTestCraft::getInstance()->variants;
+            $variants->forget((int) $test->id);
+            if ($stored = $variants->getStoredVariants((int) $test->id)) {
+                $test->setVariants($stored);
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Save a test's settings (or learnings, or variants the guardrail switched off) without undoing a change
+     * made since it was loaded: its state is read again first, under its lock (see changeExclusively()).
+     * With $openedAt, when the settings form was opened, it's refused if the test was saved after that.
+     */
+    public function saveSettings(Test $test, ?int $openedAt = null): bool
+    {
+        if ($test->id === null) {
+            return $this->endTimeIsAhead($test, null) && $this->saveTest($test);
+        }
+
+        return (bool) $this->changeExclusively($test, function () use ($test, $openedAt): bool {
+            $storedEnd = TestRecord::find()->select(['scheduledEndAt'])->where(['id' => $test->id])->scalar();
+            if (!$this->endTimeIsAhead($test, self::dbDate($storedEnd ?: null))) {
+                return false;
+            }
+            if ($openedAt !== null && $test->dateUpdated !== null && $test->dateUpdated->getTimestamp() > $openedAt) {
+                $test->addError('savedAt', Craft::t(
+                    'abtestcraft',
+                    'Someone else saved this test after you opened it, so saving would undo their changes. '
+                        . 'Reload the page to see them, then make your changes again.'
+                ));
+                return false;
+            }
+
+            return $this->saveTest($test);
+        }, withVariants: false);
+    }
+
+    /**
+     * A new end time must still be ahead: one that has passed would end the test at the next check (a draft
+     * would start and end in the same minute, with no visitors). One already saved can stay (a test whose
+     * end is due is saved as it is until the check ends it), and an ended test's no longer matters.
+     */
+    private function endTimeIsAhead(Test $test, ?DateTime $stored): bool
+    {
+        $end = $test->scheduledEndAt;
+        $unchanged = $end !== null && $stored !== null && $stored->getTimestamp() === $end->getTimestamp();
+        if ($end === null || $test->isCompleted() || $end > new DateTime() || $unchanged) {
+            return true;
+        }
+        $test->addError('scheduledEndAt', Craft::t(
+            'abtestcraft',
+            'This end time has already passed. Choose a later one, or end the test from its results page.'
+        ));
+
+        return false;
+    }
+
+    /**
      * Get all tests with optional pagination
      *
      * @param int|string|null $siteId Filter by site ID
@@ -92,6 +240,23 @@ class TestsService extends Component
         if ($siteId) {
             $query->andWhere(['siteId' => (int) $siteId]);
         }
+
+        return array_map(fn($record) => $this->createModelFromRecord($record), $query->all());
+    }
+
+    /**
+     * Completed tests showing their winning variant to everyone (or to a group)
+     *
+     * @return Test[]
+     */
+    public function getServingTests(): array
+    {
+        $query = TestRecord::find()->where([
+            'status' => Test::STATUS_COMPLETED,
+            'serveWinner' => true,
+            'winnerVariant' => Variant::KEYS,
+            'dateDeleted' => null,
+        ]);
 
         return array_map(fn($record) => $this->createModelFromRecord($record), $query->all());
     }
@@ -196,6 +361,51 @@ class TestsService extends Component
     }
 
     /**
+     * How a page takes part in tests that are running or showing their winning
+     * variant to everyone, in one query: as a test's original page, as a page
+     * below a "Use a different entry" test's page, or as a variant's own page.
+     * Pages in no test (most of a site) need no other lookups.
+     *
+     * Each part is at least as wide as the lookup it stands in for (the
+     * running and served-winner lookups by original page, by page below, and
+     * by variant page), so a false part means that lookup finds nothing.
+     *
+     * @return array{control: bool, descendant: bool, variant: bool}
+     */
+    public function getLiveRolesForEntry(int $entryId, int $siteId): array
+    {
+        $live = ['or',
+            ['t.status' => Test::STATUS_RUNNING],
+            ['t.status' => Test::STATUS_COMPLETED, 't.serveWinner' => true, 't.winnerVariant' => Variant::KEYS],
+        ];
+        $tests = static fn() => (new Query())
+            ->from(['t' => TestRecord::tableName()])
+            ->where(['t.dateDeleted' => null])
+            ->andWhere($live);
+
+        $control = $tests()
+            ->select(['role' => new \yii\db\Expression("'control'")])
+            ->andWhere(['t.controlEntryId' => $entryId, 't.siteId' => $siteId]);
+        // Not by the test's site: the lookup for pages below doesn't filter on it either
+        $descendant = $tests()
+            ->select(['role' => new \yii\db\Expression("'descendant'")])
+            ->innerJoin(['td' => '{{%abtestcraft_test_descendants}}'], '[[td.testId]] = [[t.id]]')
+            ->andWhere(['td.descendantEntryId' => $entryId, 'td.siteId' => $siteId]);
+        $variant = $tests()
+            ->select(['role' => new \yii\db\Expression("'variant'")])
+            ->innerJoin(['v' => VariantsService::TABLE], '[[v.testId]] = [[t.id]]')
+            ->andWhere(['v.entryId' => $entryId, 't.siteId' => $siteId]);
+
+        $roles = $control->union($descendant, true)->union($variant, true)->column();
+
+        return [
+            'control' => in_array('control', $roles, true),
+            'descendant' => in_array('descendant', $roles, true),
+            'variant' => in_array('variant', $roles, true),
+        ];
+    }
+
+    /**
      * Get test by control entry ID
      */
     public function getTestByControlEntryId(int|string $entryId, int|string|null $siteId = null): ?Test
@@ -295,6 +505,11 @@ class TestsService extends Component
         $wasRunning = !$record->getIsNewRecord()
             && $record->status === Test::STATUS_RUNNING
             && $record->dateDeleted === null;
+        $wasServing = !$record->getIsNewRecord()
+            && $record->status === Test::STATUS_COMPLETED
+            && $record->serveWinner
+            && Variant::isVariantKey($record->winnerVariant)
+            && $record->dateDeleted === null;
         $pagesChanged = $record->getIsNewRecord()
             || (int) $record->controlEntryId !== (int) $test->controlEntryId
             || $previousPages !== self::variantPages($test)
@@ -391,11 +606,16 @@ class TestsService extends Component
         // starting a test and pointing a running one at different entries.
         $clearPageCache = $test->isRunning() && (!$wasRunning || $pagesChanged);
 
-        // Rebuild cascade descendant mappings for this test. If that's queued
-        // (large structures), the job clears the page cache again once child
-        // pages are mapped, as some may be cached in the meantime.
+        // Rebuild cascade descendant mappings for this test. They're only read
+        // for a running test or one showing its winner, so they're rebuilt when
+        // it becomes one or its pages change, not on every save: with a large
+        // structure each rebuild is a queue job. If it's queued, the job clears
+        // the page cache again once child pages are mapped, as some may be
+        // cached in the meantime.
         if ($test->controlEntryId && !$test->isDraftVariant() && $test->getFirstVariant()->entryId) {
-            ABTestCraft::getInstance()->cascade->rebuildDescendants($test, $clearPageCache);
+            if (($test->isRunning() || $test->isServingWinner()) && (!($wasRunning || $wasServing) || $pagesChanged)) {
+                ABTestCraft::getInstance()->cascade->rebuildDescendants($test, $clearPageCache);
+            }
         } elseif ($test->isDraftVariant() && $pagesChanged) {
             // Child pages aren't part of a "Change this page" test: drop mappings from a former variant entry
             ABTestCraft::getInstance()->cascade->clearDescendants((int) $test->id);
@@ -542,6 +762,15 @@ class TestsService extends Component
             return false;
         }
 
+        // Read again under the test's lock: one already in the trash stays as it went there
+        return (bool) $this->changeExclusively($test, fn() => !$test->isTrashed() && $this->trash($test));
+    }
+
+    /**
+     * Moving to the trash itself (see deleteTest)
+     */
+    private function trash(Test $test): bool
+    {
         $record = TestRecord::findOne($test->id);
 
         if (!$record) {
@@ -588,10 +817,19 @@ class TestsService extends Component
      */
     public function restoreTest(Test $test): bool
     {
-        if (!$test->id || !$test->isTrashed()) {
+        if (!$test->id) {
             return false;
         }
 
+        // Read again under the test's lock: permanently deleted or restored meanwhile, there's nothing to do
+        return (bool) $this->changeExclusively($test, fn() => $test->isTrashed() && $this->restore($test));
+    }
+
+    /**
+     * Restoring itself (see restoreTest)
+     */
+    private function restore(Test $test): bool
+    {
         $record = TestRecord::findOne($test->id);
 
         if (!$record) {
@@ -615,6 +853,13 @@ class TestsService extends Component
         // again (from the results page) checks that and clears the page cache
         $record->serveWinner = false;
 
+        // And a start time that passed in the trash isn't acted on now: the test would start by itself at
+        // the next check, right after being restored. A start time still ahead stays.
+        $startPassed = $test->scheduledStartAt !== null && $test->scheduledStartAt <= new DateTime();
+        if ($startPassed) {
+            $record->scheduledStartAt = null;
+        }
+
         if (!$record->save()) {
             return false;
         }
@@ -622,6 +867,9 @@ class TestsService extends Component
         $test->dateDeleted = null;
         $test->status = $record->status;
         $test->serveWinner = false;
+        if ($startPassed) {
+            $test->scheduledStartAt = null;
+        }
 
         // A winner that was shown comes back not shown: its variant draft is let go
         ABTestCraft::getInstance()->variantDrafts->syncAfterSave(
@@ -652,6 +900,21 @@ class TestsService extends Component
         if (!$test->id) {
             return false;
         }
+
+        // From the trash (the control panel's only way), checked again under the test's lock: restored
+        // meanwhile, it stays
+        $fromTrash = $test->isTrashed();
+        return (bool) $this->changeExclusively(
+            $test,
+            fn() => (!$fromTrash || $test->isTrashed()) && $this->deletePermanently($test),
+        );
+    }
+
+    /**
+     * Permanent deletion itself (see hardDeleteTest)
+     */
+    private function deletePermanently(Test $test): bool
+    {
 
         $record = TestRecord::findOne($test->id);
 
@@ -695,6 +958,20 @@ class TestsService extends Component
      */
     public function startTest(Test $test): bool|string
     {
+        $result = $this->changeExclusively(
+            $test,
+            fn() => $this->exclusively(self::PAGES_LOCK, fn() => $this->start($test))
+                ?? Craft::t('abtestcraft', 'Another test is starting. Try again in a moment.'),
+        );
+
+        return $result ?? (string) $test->getFirstError('status');
+    }
+
+    /**
+     * Starting itself (see startTest)
+     */
+    private function start(Test $test): bool|string
+    {
         if (!$test->canStart()) {
             return 'Test cannot be started from its current status.';
         }
@@ -737,7 +1014,7 @@ class TestsService extends Component
         // paused, so the day count, the minimum duration and the time estimate
         // count only time the test was running
         $test->startedAt ??= $now;
-        $pausedFor = $test->pausedAt !== null ? max(0, $now->getTimestamp() - $test->pausedAt->getTimestamp()) : null;
+        $pausedFor = $test->pausedAt !== null ? Test::siteClockSeconds($test->pausedAt, $now) : null;
         $test->pausedSeconds += $pausedFor ?? 0;
         $test->pausedAt = null;
         // Starting clears a pending scheduled start, and a guardrail that
@@ -769,7 +1046,19 @@ class TestsService extends Component
      */
     public function pauseTest(Test $test): bool
     {
+        return (bool) $this->changeExclusively($test, fn() => $this->pause($test));
+    }
+
+    /**
+     * Pausing itself (see pauseTest)
+     */
+    private function pause(Test $test): bool
+    {
         if (!$test->canPause()) {
+            // Say why (R13 J4: a second pause, or one sent alongside another, said only "Could not pause test.")
+            $test->addError('status', $test->status === Test::STATUS_PAUSED
+                ? 'This test is already paused.'
+                : 'Only a running test can be paused.');
             return false;
         }
 
@@ -815,30 +1104,23 @@ class TestsService extends Component
             return $this->endTest($test, $winner, $serveWinner, $toGroup);
         }
 
-        // One ending at a time, then check it hasn't ended meanwhile
-        $mutex = Craft::$app->getMutex();
-        $lock = "abtestcraft-complete-{$test->id}";
-        if (!$mutex->acquire($lock, 10)) {
-            $test->addError('status', Craft::t(
-                'abtestcraft',
-                'The test is being ended already. Reload the page to see how it ended.'
-            ));
-            return false;
-        }
-        try {
-            $stored = TestRecord::find()->select(['status'])->where(['id' => $test->id])->scalar();
-            if ($stored === Test::STATUS_COMPLETED) {
-                $test->addError('status', Craft::t(
-                    'abtestcraft',
-                    'This test has already ended. Reload the page to see how it ended.'
-                ));
+        // One change at a time, checked against the test as it's stored now
+        return (bool) $this->changeExclusively($test, function () use ($test, $winner, $serveWinner, $toGroup): bool {
+            $problem = match (true) {
+                $test->isCompleted() => 'This test has already ended. Reload the page to see how it ended.',
+                $test->isTrashed() => 'This test is in the trash. Restore it first.',
+                // A test that never started has nothing to end (and no result to keep or show)
+                !in_array($test->status, [Test::STATUS_RUNNING, Test::STATUS_PAUSED], true)
+                    => 'Only a running or paused test can be ended.',
+                default => null,
+            };
+            if ($problem !== null) {
+                $test->addError('status', Craft::t('abtestcraft', $problem));
                 return false;
             }
 
             return $this->endTest($test, $winner, $serveWinner, $toGroup);
-        } finally {
-            $mutex->release($lock);
-        }
+        });
     }
 
     /**
@@ -850,7 +1132,7 @@ class TestsService extends Component
         $test->endedAt = new DateTime();
         // Ended while paused: the pause counts as paused up to the end
         if ($test->pausedAt !== null) {
-            $test->pausedSeconds += max(0, $test->endedAt->getTimestamp() - $test->pausedAt->getTimestamp());
+            $test->pausedSeconds += Test::siteClockSeconds($test->pausedAt, $test->endedAt);
             $test->pausedAt = null;
         }
         $test->winnerVariant = $winner;
@@ -914,6 +1196,23 @@ class TestsService extends Component
      */
     public function setServeWinner(Test $test, bool $serve, bool $toGroup = false): bool|string
     {
+        // Showing it is checked against running tests on the page, like starting
+        $result = $this->changeExclusively($test, fn() => $serve
+            ? ($this->exclusively(self::PAGES_LOCK, fn() => $this->serve($test, true, $toGroup))
+                ?? Craft::t('abtestcraft', 'Another test is starting. Try again in a moment.'))
+            : $this->serve($test, false, false));
+
+        return $result ?? (string) $test->getFirstError('status');
+    }
+
+    /**
+     * Showing or hiding the winner itself (see setServeWinner)
+     */
+    private function serve(Test $test, bool $serve, bool $toGroup): bool|string
+    {
+        if ($test->isTrashed()) {
+            return 'This test is in the trash. Restore it first.';
+        }
         $toGroup = $serve && $toGroup && $test->isTargeted();
 
         if ($serve) {

@@ -160,6 +160,21 @@ class Test extends Model
     public const GOAL_EMAIL = 'email';
     public const GOAL_DOWNLOAD = 'download';
 
+    /**
+     * The text without Unicode's direction embedding, override and isolate
+     * characters (U+202A–U+202E, U+2066–U+2069), which reverse or reorder the
+     * text after them, beyond the name itself (the rest of an email's line).
+     * Right-to-left names are unaffected: they don't need these.
+     */
+    public static function withoutDirectionOverrides(mixed $value): mixed
+    {
+        if (!is_string($value)) {
+            return $value;
+        }
+
+        return preg_replace('/[\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $value) ?? $value;
+    }
+
     public function defineRules(): array
     {
         return [
@@ -168,6 +183,8 @@ class Test extends Model
             // The variants' errors go under each variant's own field (variantEntries_<key>), the drafts'
             // under variantDraftIds and the split's under trafficShares
             [['variantDraftIds'], 'validateVariantDraft', 'skipOnEmpty' => false],
+            // Names show in lists and email subjects: an override character would reverse the text after it
+            [['name'], 'filter', 'filter' => [self::class, 'withoutDirectionOverrides'], 'skipOnEmpty' => true],
             [['name', 'handle'], 'string', 'max' => 255],
             [['hypothesis', 'variantDescription', 'learnings'], 'string', 'max' => self::MAX_TEXT_LENGTH],
             [
@@ -634,6 +651,26 @@ class Test extends Model
     }
 
     /**
+     * How to publish a draft this test holds, for what Craft and the entry editor say, by the test's state: one
+     * sentence, without "the draft" named (the caller does)
+     */
+    public function getDraftReleaseAdvice(): string
+    {
+        $pick = $this->isMultiVariant()
+            ? 'choose it as the winner, then “Publish it”'
+            : 'choose “Variant wins, publish it”';
+
+        return match (true) {
+            $this->isTrashed() => 'To publish it, restore the test from ABTestCraft’s trash and end it, '
+                . 'or delete the test there for good (its drafts are kept as regular drafts).',
+            $this->status === self::STATUS_COMPLETED => 'To publish it, use “Publish” on the test’s results page.',
+            $this->status === self::STATUS_DRAFT => 'The test hasn’t started: to use it as a regular draft, choose '
+                . 'another draft for the variant in the test’s settings, or delete the test.',
+            default => "To publish it, end the test and {$pick}.",
+        };
+    }
+
+    /**
      * Whether the test holds this draft (see getHeldDraftIds())
      */
     public function locksDraft(int $draftId): bool
@@ -727,12 +764,26 @@ class Test extends Model
     }
 
     /**
+     * Seconds from one time to another by the site's clock, for time paused:
+     * paused from noon to noon over a clock change is 2 days, not an hour more
+     * or less, so the day count doesn't take the clock change off a second time
+     */
+    public static function siteClockSeconds(DateTime $from, DateTime $to): int
+    {
+        // PHP's own time zone without the app, in unit tests
+        $timeZone = SiteTime::zone();
+        $clockChange = $timeZone->getOffset($to) - $timeZone->getOffset($from);
+
+        return max(0, $to->getTimestamp() - $from->getTimestamp() + $clockChange);
+    }
+
+    /**
      * Time spent paused so far, including a pause still going on
      */
     public function getPausedSecondsTotal(?DateTime $now = null): int
     {
         $current = $this->pausedAt !== null
-            ? max(0, ($now ?? new DateTime())->getTimestamp() - $this->pausedAt->getTimestamp())
+            ? self::siteClockSeconds($this->pausedAt, $now ?? new DateTime())
             : 0;
 
         return $this->pausedSeconds + $current;
@@ -762,7 +813,8 @@ class Test extends Model
     /**
      * Whole days the test has run, not counting time paused, by the site's
      * clock: started at 10:00 the day before the clocks go forward, it has run
-     * 7 days at 10:00 a week later, though that week is an hour short. Null if
+     * 7 days at 10:00 a week later, though that week is an hour short. Time
+     * paused is kept by the site's clock too (see siteClockSeconds). Null if
      * it hasn't started.
      */
     public function getActiveDays(?DateTime $now = null): ?int
