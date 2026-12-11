@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - A test that hasn't started has **Share a preview** in its settings, which opens the results page's **Share with clients** panel, so a client can approve a variant before the test starts.
+- The **Share with clients** panel and the README now say that a preview link opens on the variant, with a bar to switch to the original.
 - The README has new **Updating** and **On Craft Cloud** sections, each setting's key for `config/abtestcraft.php`, and notes on which site a test runs on, two stores, campaign matching, schedule time zones, and publishing a winner versus showing it.
 - The package Composer and the Plugin Store download no longer includes the plugin's own test suite and development files, so it's about a third smaller.
 - Fewer database queries on every page. One query now says whether a page takes part in a running test (as its page, a page below it, or a variant), so a page in no test skips the other lookups, and a variant's entry is loaded once per page.
