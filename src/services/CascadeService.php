@@ -279,7 +279,8 @@ class CascadeService extends Component
             ->column());
 
         foreach ($tests as $test) {
-            if (!$test->controlEntryId || in_array((int) $test->id, $affected, true)) {
+            // A "Change this page" test's child pages aren't in it: a page added below it changes nothing (R14-P8)
+            if (!$test->controlEntryId || $test->isDraftVariant() || in_array((int) $test->id, $affected, true)) {
                 continue;
             }
             $isDescendant = Entry::find()

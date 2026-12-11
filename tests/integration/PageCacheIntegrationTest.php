@@ -286,6 +286,101 @@ class PageCacheIntegrationTest extends Unit
         }
     }
 
+    /**
+     * R14-P8: a "Change this page" test's child pages aren't in it. Starting one on a page with thousands of child
+     * pages cleared and purged them all, and so did every page added below it.
+     */
+    public function testAChangeThisPageTestClearsOnlyItsOwnPage(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $test = new Test();
+        $test->siteId = (int) $parent->siteId;
+        $test->name = 'Page cache draft test ' . StringHelper::randomString(6);
+        $test->handle = 'pageCacheDraft' . StringHelper::randomString(8);
+        $test->controlEntryId = (int) $parent->id;
+        $test->variantType = Test::VARIANT_TYPE_DRAFT;
+        $test->createVariantDraft = true;
+        $test->goalType = Goal::TYPE_PHONE;
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+
+        $blitz = new class {
+            public array $cleared = [];
+            public object $clearCache;
+            public object $cachePurger;
+
+            public function __construct()
+            {
+                $owner = $this;
+                $this->clearCache = new class ($owner) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function clearUris(array $siteUris): void
+                    {
+                        foreach ($siteUris as $siteUri) {
+                            $this->owner->cleared[] = $siteUri->uri;
+                        }
+                    }
+                };
+                $this->cachePurger = new class {
+                    public function __call(string $name, array $arguments): void
+                    {
+                    }
+                };
+            }
+        };
+        $service = new class ($blitz) extends \livehand\abtestcraft\services\PageCacheService {
+            public function __construct(private object $fakeBlitz)
+            {
+                parent::__construct();
+            }
+
+            protected function getBlitz(): ?object
+            {
+                return $this->fakeBlitz;
+            }
+        };
+        $service->clearTestPages($test);
+
+        $this->assertContains((string) $parent->uri, $blitz->cleared, 'Its own page');
+        $this->assertNotContains((string) $child->uri, $blitz->cleared, 'Not the pages below it');
+    }
+
+    /**
+     * R14-P4: ending a paused test with its winner shown to everyone rebuilt the child page mappings without clearing
+     * them when the rebuild was queued (more than 50 child pages): a child page visited before the job ran stayed
+     * cached without the winner.
+     */
+    public function testShowingAPausedTestsWinnerClearsChildPagesAfterAQueuedRebuild(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $plugin = ABTestCraft::getInstance();
+        $this->assertTrue($plugin->tests->startTest($test));
+        $this->assertTrue($plugin->tests->pauseTest($test));
+
+        $cascade = $plugin->cascade;
+        $spy = new class extends \livehand\abtestcraft\services\CascadeService {
+            public array $flags = [];
+
+            public function rebuildDescendants(Test $test, bool $clearPageCacheWhenQueued = false): bool
+            {
+                $this->flags[] = $clearPageCacheWhenQueued;
+                return parent::rebuildDescendants($test, $clearPageCacheWhenQueued);
+            }
+        };
+        $plugin->set('cascade', $spy);
+        try {
+            $this->assertTrue($plugin->tests->completeTest($test, Test::VARIANT_VARIANT, true));
+        } finally {
+            $plugin->set('cascade', $cascade);
+        }
+        $this->assertSame([true], $spy->flags);
+    }
+
     public function testSwitchingThePluginOnOrOffInvalidatesRunningAndShownWinnerPages(): void
     {
         [$running] = $this->makeParentAndChild();

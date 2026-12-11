@@ -84,6 +84,19 @@ class ConsentScriptIntegrationTest extends Unit
         $this->assertArrayNotHasKey('_abtestcraft_first', $jar);
     }
 
+    /**
+     * R14-C4: a banner's callback can call ABTestCraft.setConsent() before the end-of-body script (or on a site that
+     * doesn't require consent) without an error, and the choice is recorded once the script loads
+     */
+    public function testAChoiceMadeBeforeTheScriptLoadsIsRecorded(): void
+    {
+        $jar = $this->run_([
+            'queue' => ABTestCraft::getInstance()->pageVisits->getQueueScript(),
+            'earlyConsent' => [true],
+        ]);
+        $this->assertSame('1', $jar[self::C] ?? null);
+    }
+
     private function run_(array $input): array
     {
         $input['script'] = ABTestCraft::getInstance()->consent->getConsentScript();

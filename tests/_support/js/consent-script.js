@@ -21,6 +21,13 @@ const document = {
     },
 };
 const window = { dataLayer: (input.before || []).slice() };
+if (input.queue) {
+    // The <head> script, and calls made before the consent script loads
+    vm.runInContext(input.queue.replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, ''), vm.createContext({ window }));
+    for (const v of input.earlyConsent || []) {
+        window.ABTestCraft.setConsent(v);
+    }
+}
 vm.runInContext(
     input.script.replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, ''),
     vm.createContext({ window, document, location: { protocol: 'https:' } }),

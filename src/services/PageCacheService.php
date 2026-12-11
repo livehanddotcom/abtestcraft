@@ -453,7 +453,8 @@ class PageCacheService extends Component
         // Query descendants directly rather than the cascade table, which may
         // still be rebuilding in a queue job when this runs. Only the URI is
         // needed, so skip hydrating entries (trees can be large).
-        $descendantUris = Entry::find()
+        // A "Change this page" test's child pages aren't in it: nothing to clear there (R14-P8)
+        $descendantUris = $test->isDraftVariant() ? [] : Entry::find()
             ->descendantOf($controlEntry)
             ->siteId($siteId)
             ->status(null)

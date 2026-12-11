@@ -195,6 +195,7 @@ function ck(n){var a=document.cookie.split(';');for(var i=0;i<a.length;i++){var 
 if(p.indexOf(n+'=')===0){var v=p.substring(n.length+1);
 try{return decodeURIComponent(v);}catch(e){return v;}}}return null;}
 var A=window.ABTestCraft=window.ABTestCraft||{};A.setConsent=function(v){set(!!v);};
+if(typeof A._consent==='boolean'){set(A._consent);delete A._consent;}
 A.hasConsent=function(){var o=ck(C);if(o==='0'){return false;}if(o==='1'){return true;}{$banner}};
 if(!S){return;}
 var R=false,D=false;

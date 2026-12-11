@@ -267,8 +267,11 @@ class PageVisitService extends Component
      */
     public function getQueueScript(): string
     {
+        // setConsent() too, so a consent banner's callback can call it before the end-of-body script, or on a
+        // site that doesn't require consent, without an error (R14-C4): the choice waits for the consent script
         return '<script>(function(){var A=window.ABTestCraft=window.ABTestCraft||{};'
-            . 'A.trackConversion=A.trackConversion||function(n){(A._q=A._q||[]).push(n);};})();</script>';
+            . 'A.trackConversion=A.trackConversion||function(n){(A._q=A._q||[]).push(n);};'
+            . 'A.setConsent=A.setConsent||function(v){A._consent=!!v;};})();</script>';
     }
 
     /**
