@@ -67,7 +67,8 @@ final class FailOpen
         }
         if (self::callerTransactionLost($db, $savepoint, $level)) {
             throw new \yii\db\Exception(sprintf(
-                'ABTestCraft: the database transaction was rolled back during %s (a deadlock), so the work around it was stopped.',
+                'ABTestCraft: the database transaction was rolled back during %s (a deadlock), '
+                . 'so the work around it was stopped.',
                 $what,
             ));
         }
@@ -100,8 +101,11 @@ final class FailOpen
      * transaction on a deadlock, and Yii's commit and rollBack then skip their savepoint SQL without a word (R14-F1).
      * The savepoint is unwound in Yii's bookkeeping so the caller's own rollBack works at its level.
      */
-    private static function callerTransactionLost(\craft\db\Connection $db, \yii\db\Transaction $savepoint, int $level): bool
-    {
+    private static function callerTransactionLost(
+        \yii\db\Connection $db,
+        \yii\db\Transaction $savepoint,
+        int $level,
+    ): bool {
         if ($db->getMasterPdo()?->inTransaction() !== false) {
             return false;
         }

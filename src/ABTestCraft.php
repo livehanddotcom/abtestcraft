@@ -1026,7 +1026,7 @@ class ABTestCraft extends BasePlugin
             return;
         }
         $this->requestChecksRan = true;
-        LockWait::bounded(function() {
+        LockWait::bounded(function () {
             // The site's address for the links in emails, from signed-in control panel users' requests
             // (first, so this request's checks already use it)
             $this->notifications->rememberWebUrl();

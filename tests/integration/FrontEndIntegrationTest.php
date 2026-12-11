@@ -136,6 +136,32 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(['control' => 0, 'variant' => 1], $this->dailyVisitors($test));
     }
 
+    /**
+     * R14-C3: a visitor without a visitor ID (it expired, or was cleared) was linked to whatever version their test
+     * cookie named, without checking the cookie was from this test, or that the version still gets visitors. A
+     * cookie from a deleted test whose handle was reused skipped the split, and a version the guardrail switched off
+     * gained visitors.
+     */
+    public function testAVisitorWithoutAnIdIsLinkedOnlyToThisTestsLiveVersions(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $cookie = "_abtestcraft_{$test->siteId}_{$test->handle}";
+
+        // A cookie from a deleted test with the same handle
+        $stranger = $this->get('/pages/original-page', [$cookie => 'control.0123456789ab']);
+        $this->assertSame('Variant page', $this->title($stranger), 'Split as a new visitor');
+        $this->assertSame($this->cookieFor($test, 'variant'), $stranger['newCookies'][$cookie] ?? null);
+        $this->assertSame(['control' => 0, 'variant' => 1], $this->dailyVisitors($test));
+
+        // This test's cookie, for a version the guardrail has switched off
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $test->getFirstVariant()->disabledAt = new \DateTime();
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $switchedOff = $this->get('/pages/original-page', [$cookie => $this->cookieFor($test, 'variant')]);
+        $this->assertSame('Original page', $this->title($switchedOff));
+        $this->assertSame(['control' => 1, 'variant' => 1], $this->dailyVisitors($test), 'Counted for the original');
+    }
+
     public function testTheOriginalIsShownToItsVisitors(): void
     {
         $test = $this->createTest(['trafficSplit' => 0]);

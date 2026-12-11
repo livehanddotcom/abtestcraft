@@ -35,7 +35,11 @@ class ABTestCraftVariable
      */
     public function getParent(Entry $entry): ?Entry
     {
-        return $this->failOpen('craft.abtestcraft.getParent()', fn() => $this->effectiveParent($entry), fn() => $entry->getParent());
+        return $this->failOpen(
+            'craft.abtestcraft.getParent()',
+            fn() => $this->effectiveParent($entry),
+            fn() => $entry->getParent(),
+        );
     }
 
     private function effectiveParent(Entry $entry): ?Entry
@@ -69,7 +73,11 @@ class ABTestCraftVariable
      */
     public function getChildren(Entry $entry): array
     {
-        return $this->failOpen('craft.abtestcraft.getChildren()', fn() => $this->effectiveChildren($entry), fn() => $entry->getChildren()->all());
+        return $this->failOpen(
+            'craft.abtestcraft.getChildren()',
+            fn() => $this->effectiveChildren($entry),
+            fn() => $entry->getChildren()->all(),
+        );
     }
 
     private function effectiveChildren(Entry $entry): array

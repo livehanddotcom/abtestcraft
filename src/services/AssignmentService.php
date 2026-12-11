@@ -73,41 +73,48 @@ class AssignmentService extends Component
      * A test's cookie is only half of a visitor: their conversions are
      * recorded against the visitor ID and its row in the test. Without them a
      * visitor kept their version but nothing they did counted.
-     * - No visitor ID any more (it expired first, or was cleared): a new ID,
-     *   linked to the version they already see, and counted as a visitor of
-     *   it. Their first ID's row can't be found again, so without counting
-     *   this one a version could have more converted visitors than visitors
-     *   (R13-F2)
+     * - No visitor ID any more (it expired first, or was cleared), with a
+     *   cookie from this test: a new ID, linked to the version they already
+     *   see, and counted as a visitor of it. Their first ID's row can't be
+     *   found again, so without counting this one a version could have more
+     *   converted visitors than visitors (R13-F2)
      * - A visitor ID but no row, with a cookie from this test (a database
      *   restored from a backup made before they came, or their row couldn't
      *   be saved): linked to the version they already see, and counted
-     * - A visitor ID but no row, with a cookie from another test (a deleted
-     *   test's handle reused on the same site) or from before 1.10.0: they're
-     *   new to this test
+     * - Either, with a cookie from another test (a deleted test's handle
+     *   reused on the same site) or from before 1.10.0, or for a version the
+     *   guardrail switched off: they're new to this test (R14-C3)
      *
      * @return string|null Their version, or null to assign one
      */
     private function checkCookieHasVisitor(Test $test, string $variant): ?string
     {
         $visitorId = $this->getVisitorId();
+        if (
+            $visitorId !== null
+            && VisitorRecord::find()->where(['testId' => $test->id, 'visitorId' => $visitorId])->exists()
+        ) {
+            return $variant;
+        }
+
+        // Linked to the version they see only if their cookie is from this test (not an old cookie, or one from a
+        // deleted test whose handle was reused) and that version still gets visitors: a version the guardrail
+        // switched off gains none (R14-C3). Otherwise they're new to the test.
+        $code = $this->getTestCode($test);
+        if (
+            $code === null
+            || $this->splitCookieValue($this->getRawTestCookie($test))[1] !== $code
+            || !$test->isVersionActive($variant)
+        ) {
+            return null;
+        }
         if ($visitorId === null) {
             $visitorId = StringHelper::UUID();
             $this->setVisitorIdCookie($visitorId);
-            $this->linkVisitor($test, $visitorId, $variant);
-            return $variant;
         }
+        $this->linkVisitor($test, $visitorId, $variant);
 
-        if (VisitorRecord::find()->where(['testId' => $test->id, 'visitorId' => $visitorId])->exists()) {
-            return $variant;
-        }
-
-        $code = $this->getTestCode($test);
-        if ($code !== null && $this->splitCookieValue($this->getRawTestCookie($test))[1] === $code) {
-            $this->linkVisitor($test, $visitorId, $variant);
-            return $variant;
-        }
-
-        return null;
+        return $variant;
     }
 
     /**

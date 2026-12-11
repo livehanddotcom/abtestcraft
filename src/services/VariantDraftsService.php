@@ -796,7 +796,10 @@ class VariantDraftsService extends Component
         $seen = [];
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $rows = (new Query())
-                ->select(['d.id', 'd.dateCreated', 'd.dateUpdated', 'canonicalDeleted' => 'c.dateDeleted', 'hasCanonical' => 'c.id'])
+                ->select([
+                    'd.id', 'd.dateCreated', 'd.dateUpdated',
+                    'canonicalDeleted' => 'c.dateDeleted', 'hasCanonical' => 'c.id',
+                ])
                 ->from(['o' => Table::ELEMENTS_OWNERS])
                 ->innerJoin(['d' => Table::ELEMENTS], '[[d.id]] = [[o.elementId]]')
                 ->leftJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[d.canonicalId]]')
@@ -891,7 +894,13 @@ class VariantDraftsService extends Component
             }
         }
         foreach (array_chunk(array_keys($copies), 500) as $chunk) {
-            Db::update(Table::ELEMENTS, ['dateLastMerged' => new \yii\db\Expression('[[dateCreated]]')], ['id' => $chunk], [], false);
+            Db::update(
+                Table::ELEMENTS,
+                ['dateLastMerged' => new \yii\db\Expression('[[dateCreated]]')],
+                ['id' => $chunk],
+                [],
+                false
+            );
         }
     }
 

@@ -22,7 +22,11 @@ class PageLocalized extends ElementCollection
 
     public static function of(Entry $page): self
     {
-        $localized = new self($page->getLocalized()->all());
+        // (an element query's results are elements, unless it was asked for arrays)
+        $localized = new self(array_values(array_filter(
+            $page->getLocalized()->all(),
+            fn($element) => $element instanceof Entry,
+        )));
         $localized->page = $page;
 
         return $localized;

@@ -616,7 +616,10 @@ class TestsService extends Component
             if (($test->isRunning() || $test->isServingWinner()) && (!($wasRunning || $wasServing) || $pagesChanged)) {
                 // Showing a winner too: a child page visited before a queued rebuild maps it was cached without
                 // the winner (R14-P4)
-                ABTestCraft::getInstance()->cascade->rebuildDescendants($test, $clearPageCache || $test->isServingWinner());
+                ABTestCraft::getInstance()->cascade->rebuildDescendants(
+                    $test,
+                    $clearPageCache || $test->isServingWinner()
+                );
             }
         } elseif ($test->isDraftVariant() && $pagesChanged) {
             // Child pages aren't part of a "Change this page" test: drop mappings from a former variant entry

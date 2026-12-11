@@ -680,7 +680,8 @@ class CommerceService extends Component
                     $amount += $tax * $shipping / $base;
                 }
             } elseif ($taxable === 'price_shipping' && ($item = $adjustment->getLineItem()) !== null) {
-                $base = (float) $item->getTaxableSubtotal('price_shipping') - ($removedOnItem[spl_object_id($item)] ?? 0.0);
+                $base = (float) $item->getTaxableSubtotal('price_shipping')
+                    - ($removedOnItem[spl_object_id($item)] ?? 0.0);
                 if ($base > 0) {
                     $amount += $tax * (float) $item->getShippingCost() / $base;
                 }
