@@ -143,6 +143,12 @@ class TestRulesService extends Component
         // "Don't count orders with these statuses" changed in config/abtestcraft.php: no event says so (R17-R1)
         ABTestCraft::getInstance()->commerce->queueExcludedStatusesRecheck();
 
+        // Not while an update waits for `craft up`, here too: cron runs this command whatever state the site is in,
+        // and the emptied cache would fill with nothing but Craft's 503 (R17-S2, R18-X2)
+        if (Craft::$app->getUpdates()->getIsUpdatePending()) {
+            return $log;
+        }
+
         // The script on every page changed (consent settings in config/abtestcraft.php,
         // or an update): refresh Blitz's cached pages
         if (ABTestCraft::getInstance()->pageCache->clearAllIfPageScriptChanged()) {

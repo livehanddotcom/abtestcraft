@@ -379,6 +379,12 @@ class ABTestCraft extends BasePlugin
                     'Clearing tested pages',
                     fn() => $this->pageCache->clearIfSwitchedBackOn() || $this->pageCache->clearLiveTestPages()
                 );
+            } elseif ($event->plugin->handle === 'blitz') {
+                // It still has the pages it had when it was switched off: a test started, or a winner shown, since
+                // then couldn't clear its pages (R18-B7). Once Blitz has finished starting up.
+                Craft::$app->onAfterRequest(
+                    fn() => FailOpen::run('Clearing tested pages', fn() => $this->pageCache->clearLiveTestPages())
+                );
             }
         });
         Event::on(Plugins::class, Plugins::EVENT_BEFORE_DISABLE_PLUGIN, function (PluginEvent $event): void {

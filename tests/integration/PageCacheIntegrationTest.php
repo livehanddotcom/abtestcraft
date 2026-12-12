@@ -840,10 +840,159 @@ class PageCacheIntegrationTest extends Unit
         $test = $plugin->tests->getTestById($test->id);
         $this->assertTrue($plugin->tests->completeTest($test, $test->getVariants()[0]->key, true));
         $page = '<html><head><script>(function(){var A=window.ABTestCraft=window.ABTestCraft||{};})();</script></head></html>';
+        $without = '<html><head></head>Original</html>';
         $this->assertSame(0, $this->clearedAfterACheck([$parent->siteId . ':' . $parent->uri => $page]), 'Cached with it running');
         $this->assertSame(0, $this->clearedAfterACheck([$child->siteId . ':' . $child->uri => $page]));
-        $this->assertSame(1, $this->clearedAfterACheck([$parent->siteId . ':' . $parent->uri => '<html>Original</html>']), 'Cached without it');
-        $this->assertSame(1, $this->clearedAfterACheck([$child->siteId . ':' . $child->uri => '<html>Original</html>']));
+        $this->assertSame(1, $this->clearedAfterACheck([$parent->siteId . ':' . $parent->uri => $without]), 'Cached without it');
+        $this->assertSame(1, $this->clearedAfterACheck([$child->siteId . ':' . $child->uri => $without]));
+
+        // JSON and parts of pages never have the page script: they don't say it was off (R18-B2)
+        $this->assertSame(0, $this->clearedAfterACheck([$parent->siteId . ':' . $parent->uri => '{"title":"Original"}']));
+        $this->assertSame(0, $this->clearedAfterACheck([$child->siteId . ':' . $child->uri => '<header>Original</header>']));
+    }
+
+    /**
+     * R18-B2: a page moved below a tested page is only handled as the test's once the queue has mapped it. Until
+     * then Blitz rightly keeps it, and each check took that as "ABTestCraft was off" and emptied all of Blitz.
+     *
+     * @group needs-blitz
+     */
+    public function testAPageBelowThatIsntMappedYetDoesntMeanItWasOff(): void
+    {
+        if (!class_exists('putyourlightson\\blitz\\models\\SiteUriModel')) {
+            $this->markTestSkipped('Needs Blitz installed');
+        }
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        $cached = [$child->siteId . ':' . $child->uri => '<html><head></head>Original</html>'];
+        $this->assertSame(1, $this->clearedAfterACheck($cached), 'Mapped');
+
+        Craft::$app->getDb()->createCommand()
+            ->delete('{{%abtestcraft_test_descendants}}', ['testId' => $test->id, 'descendantEntryId' => $child->id])
+            ->execute();
+        $this->assertSame(0, $this->clearedAfterACheck($cached), 'Not mapped');
+    }
+
+    /**
+     * R18-B3: Blitz stores a page with a query string, its page 2 and an uppercase address as copies of their own,
+     * and only the plain address was looked at
+     *
+     * @group needs-blitz
+     */
+    public function testEveryCopyOfATestPageIsChecked(): void
+    {
+        $db = Craft::$app->getDb();
+        if (!$db->tableExists('{{%blitz_caches}}')) {
+            $this->markTestSkipped('Needs Blitz installed');
+        }
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+
+        $copies = [$parent->uri . '?utm_source=news', $parent->uri . '/p2', strtoupper($parent->uri)];
+        foreach ([...$copies, $parent->uri . '-other'] as $uri) {
+            $db->createCommand()->insert('{{%blitz_caches}}', ['siteId' => $parent->siteId, 'uri' => $uri]
+                + ($db->columnExists('{{%blitz_caches}}', 'uriHash') ? ['uriHash' => md5($uri)] : []))->execute();
+        }
+        try {
+            foreach ($copies as $uri) {
+                $this->assertSame(1, $this->clearedAfterACheck([$parent->siteId . ':' . $uri => '<html>Original</html>']), $uri);
+            }
+            $other = [$parent->siteId . ':' . $parent->uri . '-other' => '<html>Other</html>'];
+            $this->assertSame(0, $this->clearedAfterACheck($other), "Another page's address");
+        } finally {
+            $db->createCommand()->delete('{{%blitz_caches}}', ['like', 'uri', $parent->uri])->execute();
+            $db->createCommand()->delete('{{%blitz_caches}}', ['uri' => strtoupper($parent->uri)])->execute();
+        }
+    }
+
+    /**
+     * R18-X2: cron runs the checks whatever state the site is in. While an update waits for `craft up`, the site
+     * answers with Craft's 503, and an emptied cache would leave visitors with nothing else.
+     */
+    public function testTheCacheIsntClearedWhileAnUpdateWaits(): void
+    {
+        if (!class_exists('putyourlightson\\blitz\\models\\SiteUriModel')) {
+            $this->markTestSkipped('Needs Blitz installed');
+        }
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($this->createTest($parent, $variant)));
+        $cached = [$parent->siteId . ':' . $parent->uri => '<html><head></head>Original</html>'];
+
+        $original = Craft::$app->getUpdates();
+        Craft::$app->set('updates', new class extends \craft\services\Updates {
+            public function getIsUpdatePending(): bool
+            {
+                return true;
+            }
+        });
+        try {
+            $this->assertSame(0, $this->clearedAfterACheck($cached));
+        } finally {
+            Craft::$app->set('updates', $original);
+        }
+        $this->assertSame(1, $this->clearedAfterACheck($cached), 'After the update');
+    }
+
+    /**
+     * R18-B7: switching Blitz back on clears the live tests' pages: it has them as they were when it was switched off
+     */
+    public function testSwitchingBlitzBackOnClearsTestPages(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $original = $plugin->get('pageCache');
+        $recorder = new class extends \livehand\abtestcraft\services\PageCacheService {
+            public int $cleared = 0;
+
+            public function clearLiveTestPages(): void
+            {
+                $this->cleared++;
+            }
+        };
+        $plugin->set('pageCache', $recorder);
+        try {
+            foreach (['other' => 0, 'blitz' => 1] as $handle => $expected) {
+                Craft::$app->getPlugins()->trigger(
+                    \craft\services\Plugins::EVENT_AFTER_ENABLE_PLUGIN,
+                    new \craft\events\PluginEvent(['plugin' => new \craft\base\Plugin($handle, Craft::$app)])
+                );
+                Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+                $this->assertSame($expected, $recorder->cleared, $handle);
+            }
+        } finally {
+            $plugin->set('pageCache', $original);
+        }
+    }
+
+    /**
+     * R18-B1: Craft Cloud copies a template's `{% expires %}` into CDN-Cache-Control, which wins at its edge over
+     * the `private` a test page gets: one visitor's version was kept for everyone
+     */
+    public function testAPrivatePageIsPrivateForACdnToo(): void
+    {
+        foreach (['public, max-age=3600', 'private, no-cache', 'no-store'] as $cacheControl) {
+            $response = new \craft\web\Response();
+            $headers = $response->getHeaders();
+            $headers->set('Cache-Control', $cacheControl);
+            $headers->set('CDN-Cache-Control', 'public, max-age=3600');
+            $headers->set('Cloudflare-CDN-Cache-Control', 'max-age=3600');
+            $headers->set('Surrogate-Control', 'max-age=3600');
+            $headers->set('X-Accel-Expires', '3600');
+            \livehand\abtestcraft\services\PageCacheService::makeResponsePrivate($response);
+
+            $this->assertSame('private, no-cache', $headers->get('CDN-Cache-Control'), $cacheControl);
+            $this->assertSame('private, no-cache', $headers->get('Cloudflare-CDN-Cache-Control'), $cacheControl);
+            $this->assertNull($headers->get('Surrogate-Control'), $cacheControl);
+            $this->assertNull($headers->get('X-Accel-Expires'), $cacheControl);
+            $this->assertStringNotContainsString('public', (string) $headers->get('Cache-Control'), $cacheControl);
+        }
+        $response = new \craft\web\Response();
+        \livehand\abtestcraft\services\PageCacheService::makeResponsePrivate($response);
+        $this->assertFalse($response->getHeaders()->has('CDN-Cache-Control'), 'Not added where nothing sets it');
     }
 
     /**
