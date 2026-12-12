@@ -1391,9 +1391,11 @@ class CommerceIntegrationTest extends Unit
     public function testAnAddToCartSurvivesASnapshotIsolationConflict(): void
     {
         $db = Craft::$app->getDb();
+        // (MySQL has no such setting: asking for it is an error there)
         $snapshot = $db->getIsMysql()
-            ? (new Query())->select(new \yii\db\Expression('@@innodb_snapshot_isolation'))->scalar()
-            : false;
+            ? ($db->createCommand("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'")->queryOne() ?: [])['Value'] ?? ''
+            : '';
+        $snapshot = strtoupper((string) $snapshot) === 'ON';
         if (!$snapshot) {
             $this->addToAssertionCount(1); // nothing to see on this database
 
