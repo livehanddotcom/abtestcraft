@@ -66,6 +66,7 @@ use livehand\abtestcraft\widgets\TestsWidget;
 use craft\events\RegisterComponentTypesEvent;
 use craft\services\Dashboard;
 use craft\helpers\Cp;
+use craft\helpers\Html;
 use craft\helpers\UrlHelper;
 use craft\events\RegisterCpAlertsEvent;
 use craft\events\DefineHtmlEvent;
@@ -299,6 +300,38 @@ class ABTestCraft extends BasePlugin
             $message = "Keep settings for plugin “{$this->handle}” set in its config file";
             $projectConfig->set($path, $kept, $message);
         }
+    }
+
+    /**
+     * The settings page with admin changes off (production): read-only as Craft shows it, except Get help and the
+     * Help dialogs, which Craft disabled with every other button, and whose script it dropped (R16-D3)
+     */
+    public function getReadOnlySettingsResponse(): mixed
+    {
+        $settingsHtml = Craft::$app->getView()->namespaceInputs(
+            fn() => self::keepUsable((string) Html::disableInputs((string) $this->settingsHtml())),
+            'settings',
+        );
+        /** @var \craft\web\Controller $controller */
+        $controller = Craft::$app->controller;
+
+        return $controller->renderTemplate('settings/plugins/_settings.twig', [
+            'plugin' => $this,
+            'settingsHtml' => $settingsHtml,
+            'readOnly' => true,
+        ]);
+    }
+
+    /**
+     * Takes `disabled` off the elements marked `data-abtc-usable` (disableInputs() put it on every one)
+     */
+    public static function keepUsable(string $html): string
+    {
+        return (string) preg_replace_callback(
+            '/<(?:button|input|textarea)\b[^>]*\bdata-abtc-usable\b[^>]*>/i',
+            fn(array $m) => (string) preg_replace('/\sdisabled(?:=(?:""|\'\'|"disabled"))?(?=[\s>\/])/i', '', $m[0]),
+            $html,
+        );
     }
 
     protected function settingsHtml(): ?string

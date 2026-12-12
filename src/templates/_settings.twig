@@ -396,7 +396,7 @@
         <label for="minimumDetectableEffect">
             {{ "Smallest change worth detecting (minimum detectable effect)"|t('abtestcraft') }}
         </label>
-        <button type="button" class="btn small" id="mde-help-btn" style="margin-left: 8px; padding: 2px 8px; font-size: 12px;">
+        <button type="button" class="btn small" id="mde-help-btn" data-abtc-usable style="margin-left: 8px; padding: 2px 8px; font-size: 12px;">
             Help
         </button>
     </div>
@@ -466,7 +466,7 @@
         <label for="enableDataLayer">
             {{ "Enable dataLayer Integration"|t('abtestcraft') }}
         </label>
-        <button type="button" class="btn small" id="datalayer-help-btn" style="margin-left: 8px; padding: 2px 8px; font-size: 12px;">
+        <button type="button" class="btn small" id="datalayer-help-btn" data-abtc-usable style="margin-left: 8px; padding: 2px 8px; font-size: 12px;">
             Help
         </button>
     </div>
@@ -542,7 +542,7 @@
         <p>It applies to every test, including running ones. Their collected data stays valid, but their planned sample, progress and time left are recalculated. Lowering it mid-test can make a nearly finished test need much more data. Best practice: choose it before starting tests and leave it.</p>
     </div>
     <div class="footer" style="padding: 12px 24px; border-top: 1px solid #e3e5e8;">
-        <button type="button" class="btn submit" id="mde-help-close">Close</button>
+        <button type="button" class="btn submit" id="mde-help-close" data-abtc-usable>Close</button>
     </div>
 </div>
 
@@ -614,7 +614,7 @@
         </div>
     </div>
     <div class="footer" style="padding: 12px 24px; border-top: 1px solid #e3e5e8;">
-        <button type="button" class="btn submit" id="datalayer-help-close">Close</button>
+        <button type="button" class="btn submit" id="datalayer-help-close" data-abtc-usable>Close</button>
     </div>
 </div>
 

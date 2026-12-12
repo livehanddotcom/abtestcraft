@@ -477,6 +477,48 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->page('tests/index', ['status' => 'trashed']);
     }
 
+    /**
+     * R16-D3: on production (admin changes off) Craft shows plugin settings read-only, disabling every button: Get
+     * help and the Help dialogs couldn't be opened, and Copy diagnostics, on the environment where they're needed
+     */
+    public function testTheReadOnlySettingsPageKeepsGetHelpWorking(): void
+    {
+        $config = Craft::$app->getConfig()->getGeneral();
+        $allow = $config->allowAdminChanges;
+        $config->allowAdminChanges = false;
+        try {
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+        } finally {
+            $config->allowAdminChanges = $allow;
+        }
+        $this->assertMatchesRegularExpression('/<input[^>]*name="settings\[cookieDuration\]"[^>]*disabled/', $html, 'Settings stay read-only');
+        $this->assertMatchesRegularExpression('/<button[^>]*data-abtc-usable[^>]*>\s*Get help/', $html);
+        $this->assertDoesNotMatchRegularExpression('/<button[^>]*data-abtc-usable[^>]*\sdisabled/', $html, 'Get help and Help can be used');
+        $this->assertMatchesRegularExpression('/<button[^>]*abtc-help-copy[^>]*disabled/', $html, 'Copy waits for the diagnostics');
+        $this->assertStringContainsString("$('#settings-mde-help-btn')", $html, 'The Help dialogs\' script is kept');
+    }
+
+    /**
+     * R16-D4: a deployed value that isn't valid said "until you save the settings", which can't be done on an
+     * environment without admin changes
+     */
+    public function testAnInvalidDeployedValueSaysWhereToSaveIt(): void
+    {
+        $settings = new \livehand\abtestcraft\models\Settings();
+        $settings->conversionRateLimit = 101;
+        $settings->useDefaultsForInvalidValues();
+        $config = Craft::$app->getConfig()->getGeneral();
+        $allow = $config->allowAdminChanges;
+        try {
+            $config->allowAdminChanges = false;
+            $this->assertStringContainsString('where admin changes are allowed and deployed', (string) $settings->settingWarning('conversionRateLimit'));
+            $config->allowAdminChanges = true;
+            $this->assertStringContainsString('until you save the settings', (string) $settings->settingWarning('conversionRateLimit'));
+        } finally {
+            $config->allowAdminChanges = $allow;
+        }
+    }
+
     public function testNewTestForm(): void
     {
         $html = $this->page('tests/new');
