@@ -287,6 +287,70 @@ class PageCacheService extends Component
     }
 
     /**
+     * A running test's page is never kept in Blitz (it's sent private), so a copy of it there was cached while
+     * ABTestCraft wasn't running: switched off by something that fires no event, such as Craft's `disabledPlugins`
+     * or a deploy with the package missing for a while (R16-D1). Recorded as switched off, so the switched-back-on
+     * clear follows.
+     *
+     * @return bool Whether it found one
+     */
+    public function markSwitchedOffIfTestPagesCached(): bool
+    {
+        $blitz = $this->getBlitz();
+        $storage = $blitz->cacheStorage ?? null;
+        if ($storage === null || !class_exists(self::BLITZ_SITE_URI_CLASS)) {
+            return false;
+        }
+        $plugin = ABTestCraft::getInstance();
+        if ($plugin->state->get(self::SWITCHED_OFF_KEY) === '1') {
+            return false;
+        }
+        $siteUriClass = self::BLITZ_SITE_URI_CLASS;
+        foreach ($plugin->tests->getActiveTests() as $test) {
+            $uri = $test->controlEntryId
+                ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()?->uri
+                : null;
+            if ($uri === null) {
+                continue;
+            }
+            $siteUri = new $siteUriClass([
+                'siteId' => (int) $test->siteId,
+                'uri' => $uri === Entry::HOMEPAGE_URI ? '' : (string) $uri,
+            ]);
+            try {
+                $cached = $storage->get($siteUri);
+            } catch (\Throwable) {
+                continue;
+            }
+            if ($cached !== null && $cached !== '') {
+                Craft::info('ABTestCraft: a running test\'s page was in Blitz, so it was off for a while', __METHOD__);
+                $plugin->state->set(self::SWITCHED_OFF_KEY, '1');
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Everything Blitz and Craft's caches hold: on install and uninstall, pages cached without ABTestCraft, or with
+     * it, are out of date (R16-D2)
+     */
+    public function clearEverything(): void
+    {
+        try {
+            $blitz = $this->getBlitz();
+            if ($blitz !== null) {
+                $blitz->clearCache->clearAll();
+                $blitz->cachePurger->purgeAll();
+            }
+            Craft::$app->getElements()->invalidateAllCaches();
+        } catch (\Throwable $e) {
+            Craft::warning('ABTestCraft: Could not clear the page caches: ' . $e->getMessage(), __METHOD__);
+        }
+    }
+
+    /**
      * Switched back on since it was switched off: pages cached while it was
      * off were cached without the test, and are served without Craft running
      *

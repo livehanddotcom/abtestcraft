@@ -1012,6 +1012,51 @@ class CommerceIntegrationTest extends Unit
         $this->assertEquals(30, (float) $this->orderRow($second, $order)['amountTotal']);
     }
 
+    /**
+     * R16-G1: ticking a status under "Don't count orders with these statuses" (or unticking it) while a test runs
+     * left orders already in that status as they were: the results didn't follow the setting
+     */
+    public function testChangingTheExcludedStatusesRechecksOrdersAlreadyInTests(): void
+    {
+        $cancelled = $this->createStatus();
+        $test = $this->createTest();
+        $ended = $this->createTest();
+        $this->assign($test);
+        $this->assign($ended);
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        $this->changeStatus($order, $cancelled);
+        $this->assertFalse((bool) $this->orderRow($test, $order)['excluded'], 'Nothing ticked yet: it counts');
+        $this->assertSame(1, $this->buyers($test));
+        Db::update('{{%abtestcraft_tests}}', ['status' => Test::STATUS_COMPLETED], ['id' => $ended->id]);
+
+        $plugin = ABTestCraft::getInstance();
+        $plugins = Craft::$app->getPlugins();
+        $original = $plugin->getSettings()->excludedOrderStatuses;
+        try {
+            // As the settings page saves it
+            $this->assertTrue($plugins->savePluginSettings($plugin, ['excludedOrderStatuses' => [$cancelled->uid]]));
+            $this->assertTrue((bool) $this->orderRow($test, $order)['excluded'], 'Ticked: it stops counting');
+            $this->assertSame(0, $this->buyers($test));
+            $this->assertFalse((bool) $this->orderRow($ended, $order)['excluded'], 'An ended test keeps its results');
+            $this->assertSame(1, $this->buyers($ended));
+
+            $this->assertTrue($plugins->savePluginSettings($plugin, ['excludedOrderStatuses' => []]));
+            $this->assertFalse((bool) $this->orderRow($test, $order)['excluded'], 'Unticked: it counts again');
+            $this->assertSame(1, $this->buyers($test));
+
+            // As a deploy reports it: the whole plugin's config
+            Craft::$app->getProjectConfig()->trigger(\craft\services\ProjectConfig::EVENT_UPDATE_ITEM, new \craft\events\ConfigEvent([
+                'path' => 'plugins.abtestcraft',
+                'oldValue' => ['enabled' => true, 'settings' => ['excludedOrderStatuses' => []]],
+                'newValue' => ['enabled' => true, 'settings' => ['excludedOrderStatuses' => [$cancelled->uid]]],
+            ]));
+            $this->assertTrue((bool) $this->orderRow($test, $order)['excluded'], 'Deployed: it stops counting');
+        } finally {
+            $plugins->savePluginSettings($plugin, ['excludedOrderStatuses' => $original]);
+        }
+    }
+
     public function testAnOrderEditedWhileCancelledCountsAtItsNewValueWhenRestored(): void
     {
         $cancelled = $this->createStatus();
@@ -1507,6 +1552,121 @@ class CommerceIntegrationTest extends Unit
         // Without a Purchases goal there's nothing to say
         $phoneOnly = $this->createTest(['goals' => [Goal::TYPE_PHONE]]);
         $this->assertSame('', $activity->describeSettings($phoneOnly)['judgeOn']['value']);
+    }
+
+    /** Another connection holds a lock the plugin's insert of the order row waits on */
+    private function holdOrdersLock(Test $test, Order $order): \PDO
+    {
+        $db = Craft::$app->getDb();
+        $other = new \PDO($db->dsn, $db->username, $db->password);
+        $other->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $table = $db->quoteTableName($db->getSchema()->getRawTableName(CommerceService::ORDERS_TABLE));
+        $other->beginTransaction();
+        if ($db->getIsPgsql()) {
+            // As a migration's ALTER TABLE, a VACUUM FULL or a LOCK TABLE would
+            $other->exec("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE");
+        } else {
+            // A row lock on the same unique key (MySQL's LOCK TABLES would also lock Commerce's own tables)
+            $now = Db::prepareDateForDb(new DateTime());
+            $other->exec("INSERT INTO $table (testId, orderId, visitorId, variant, currency, dateOrdered, amountNet, amountTotal, excluded, countsAsPurchase, dateCreated, dateUpdated, uid) VALUES ("
+                . (int) $test->id . ', ' . (int) $order->id . ", 'other', 'control', 'USD', '$now', 0, 0, 0, 0, '$now', '$now', '" . StringHelper::UUID() . "')");
+        }
+        return $other;
+    }
+
+    /**
+     * R16-L1: an order completed while the plugin's orders table was locked lost its cart link before counting
+     * failed, and Commerce completes an order outside a transaction, so nothing undid it: the purchase was never
+     * counted, although the README says the order's next save counts it.
+     */
+    public function testAnOrderCompletedWhileTheOrdersTableIsLockedIsCountedOnItsNextSave(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+
+        $other = $this->holdOrdersLock($test, $order);
+        try {
+            $this->complete($order);
+        } finally {
+            $other->rollBack();
+        }
+
+        // README: "a purchase that couldn't be counted is counted on the order's next save". (Without validating:
+        // that would give this order, paid with no gateway, the site's default one, Dummy here)
+        unset($_COOKIE['_abtestcraft_vid']); // a later save: the control panel, a webhook
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        $this->assertSame(1, $this->buyers($test), 'Counted on the order\'s next save');
+    }
+
+    /**
+     * R16-L1: with the conversions table locked, the order was marked as the buyer's purchase and the failure came
+     * before the mark was taken back: the order said buyer, Purchases didn't count it, and its next save skipped it.
+     */
+    public function testAnOrderCompletedWhileConversionsAreLockedIsCountedOnItsNextSave(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+
+        $db = Craft::$app->getDb();
+        $other = new \PDO($db->dsn, $db->username, $db->password);
+        $other->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $table = $db->quoteTableName($db->getSchema()->getRawTableName('{{%abtestcraft_visitor_goals}}'));
+        if ($db->getIsPgsql()) {
+            $other->beginTransaction();
+            $other->exec("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE");
+        } else {
+            // A row lock on the same unique key (LOCK TABLES would reach Craft's elements table through the foreign keys)
+            $other->beginTransaction();
+            $now = Db::prepareDateForDb(new DateTime());
+            $other->exec("INSERT INTO $table (testId, visitorId, goalType, dateCreated, dateUpdated, uid) VALUES ("
+                . (int) $test->id . ", '{$this->visitorId}', '" . Goal::TYPE_PURCHASE . "', '$now', '$now', '" . StringHelper::UUID() . "')");
+        }
+        try {
+            $this->complete($order);
+        } finally {
+            $other->rollBack();
+        }
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order));
+        $row = $this->orderRow($test, $order);
+        $this->assertSame((bool) ($row['countsAsPurchase'] ?? false), $this->buyers($test) === 1,
+            'The order row says buyer exactly when the results count the purchase');
+        $this->assertSame(1, $this->buyers($test), 'Counted on the order\'s next save');
+    }
+
+    /**
+     * R16-J2: a refund made while the order's row was locked (a long report, say) wasn't counted, and the order's
+     * next save only looked at the order's value, so it never was.
+     */
+    public function testARefundMadeWhileTheOrdersRowIsLockedIsCountedOnItsNextSave(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        $this->assertNotNull($this->orderRow($test, $order));
+
+        $db = Craft::$app->getDb();
+        $other = new \PDO($db->dsn, $db->username, $db->password);
+        $other->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $table = $db->quoteTableName($db->getSchema()->getRawTableName(CommerceService::ORDERS_TABLE));
+        $other->beginTransaction();
+        if ($db->getIsPgsql()) {
+            $other->exec("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE");
+        } else {
+            $other->query("SELECT * FROM $table WHERE " . $db->quoteColumnName('orderId') . ' = ' . (int) $order->id . ' FOR UPDATE')->fetchAll();
+        }
+        try {
+            $this->refund($order, 10.0);
+        } finally {
+            $other->rollBack();
+        }
+        $this->assertEquals(0, (float) $this->orderRow($test, $order)['refundedTotal'], 'Not counted under the lock');
+
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order));
+        $this->assertEquals(10, (float) $this->orderRow($test, $order)['refundedTotal'], "Counted on the order's next save");
     }
 
     private function createTest(array $attributes = []): Test

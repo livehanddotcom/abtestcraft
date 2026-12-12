@@ -163,7 +163,7 @@ class RoutingService extends Component
             return;
         }
 
-        $previewVariant = $filter->getEditorPreviewVariant();
+        $previewVariant = $filter->getEditorPreviewVariant($test);
 
         if ($previewVariant !== null) {
             // An editor previewing a variant: shown, not assigned or counted

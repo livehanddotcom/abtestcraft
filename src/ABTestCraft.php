@@ -18,6 +18,7 @@ use craft\events\ModelEvent;
 use craft\events\PluginEvent;
 use craft\base\Element;
 use craft\services\Elements;
+use craft\services\Entries;
 use craft\services\Plugins;
 use craft\services\ProjectConfig;
 use craft\services\Structures;
@@ -65,6 +66,7 @@ use livehand\abtestcraft\widgets\TestsWidget;
 use craft\events\RegisterComponentTypesEvent;
 use craft\services\Dashboard;
 use craft\helpers\Cp;
+use craft\helpers\Html;
 use craft\helpers\UrlHelper;
 use craft\events\RegisterCpAlertsEvent;
 use craft\events\DefineHtmlEvent;
@@ -236,6 +238,25 @@ class ABTestCraft extends BasePlugin
     }
 
     /**
+     * Pages cached before it was installed have no page script, so goals counted on any page miss them (R16-D2)
+     */
+    protected function afterInstall(): void
+    {
+        parent::afterInstall();
+        $this->pageCache->clearEverything();
+    }
+
+    /**
+     * Cached pages keep its page script (which posts to actions that are gone) and a winner shown at the original's
+     * address (R16-D2)
+     */
+    protected function afterUninstall(): void
+    {
+        parent::afterUninstall();
+        $this->pageCache->clearEverything();
+    }
+
+    /**
      * Consent settings change the script on every page: refresh Blitz's
      * cache so cached pages get it
      */
@@ -279,6 +300,38 @@ class ABTestCraft extends BasePlugin
             $message = "Keep settings for plugin “{$this->handle}” set in its config file";
             $projectConfig->set($path, $kept, $message);
         }
+    }
+
+    /**
+     * The settings page with admin changes off (production): read-only as Craft shows it, except Get help and the
+     * Help dialogs, which Craft disabled with every other button, and whose script it dropped (R16-D3)
+     */
+    public function getReadOnlySettingsResponse(): mixed
+    {
+        $settingsHtml = Craft::$app->getView()->namespaceInputs(
+            fn() => self::keepUsable((string) Html::disableInputs((string) $this->settingsHtml())),
+            'settings',
+        );
+        /** @var \craft\web\Controller $controller */
+        $controller = Craft::$app->controller;
+
+        return $controller->renderTemplate('settings/plugins/_settings.twig', [
+            'plugin' => $this,
+            'settingsHtml' => $settingsHtml,
+            'readOnly' => true,
+        ]);
+    }
+
+    /**
+     * Takes `disabled` off the elements marked `data-abtc-usable` (disableInputs() put it on every one)
+     */
+    public static function keepUsable(string $html): string
+    {
+        return (string) preg_replace_callback(
+            '/<(?:button|input|textarea)\b[^>]*\bdata-abtc-usable\b[^>]*>/i',
+            fn(array $m) => (string) preg_replace('/\sdisabled(?:=(?:""|\'\'|"disabled"))?(?=[\s>\/])/i', '', $m[0]),
+            $html,
+        );
     }
 
     protected function settingsHtml(): ?string
@@ -343,6 +396,36 @@ class ABTestCraft extends BasePlugin
         $projectConfig = Craft::$app->getProjectConfig();
         $projectConfig->onUpdate(ProjectConfig::PATH_PLUGINS . '.' . $this->handle, $switchedOff);
         $projectConfig->onUpdate(ProjectConfig::PATH_PLUGINS . '.' . $this->handle . '.enabled', $switchedOff);
+
+        // "Don't count orders with these statuses" changed, on the settings page or by a deploy (reported for the
+        // plugin, its settings or the setting itself): orders already in tests follow (R16-G1). Rechecking twice
+        // changes nothing.
+        $statusesChanged = function (ConfigEvent $event): void {
+            $statuses = function (mixed $value) use ($event): array {
+                $depth = substr_count($event->path, '.');
+                $value = match (true) {
+                    $depth === 1 => is_array($value) ? ($value['settings']['excludedOrderStatuses'] ?? []) : [],
+                    $depth === 2 => is_array($value) ? ($value['excludedOrderStatuses'] ?? []) : [],
+                    default => $value,
+                };
+                return is_array($value) ? array_values(array_filter($value, 'is_string')) : [];
+            };
+            $before = $statuses($event->oldValue);
+            $after = $statuses($event->newValue);
+            if (array_diff($before, $after) !== [] || array_diff($after, $before) !== []) {
+                FailOpen::run(
+                    'Rechecking orders after the excluded statuses changed',
+                    fn() => $this->commerce->recheckExcludedStatuses($before, $after),
+                );
+            }
+        };
+        // (set for the first time, it's added; emptied, Craft may report it removed)
+        foreach (['', '.settings', '.settings.excludedOrderStatuses'] as $suffix) {
+            $path = ProjectConfig::PATH_PLUGINS . '.' . $this->handle . $suffix;
+            $projectConfig->onAdd($path, $statusesChanged);
+            $projectConfig->onUpdate($path, $statusesChanged);
+            $projectConfig->onRemove($path, $statusesChanged);
+        }
 
         // Register license alerts in CP
         if (Craft::$app->getRequest()->getIsCpRequest()) {
@@ -497,6 +580,8 @@ class ABTestCraft extends BasePlugin
                     'kind' => $context['kind'],
                     'test' => $context['test'],
                     'variantLabel' => $context['variantLabel'] ?? null,
+                    'otherSiteName' => $context['otherSiteName'] ?? null,
+                    'testSiteName' => $context['testSiteName'] ?? null,
                     'canView' => self::canViewResults($user),
                     'canManage' => self::canManageTests($user),
                 ], View::TEMPLATE_MODE_CP);
@@ -567,17 +652,40 @@ class ABTestCraft extends BasePlugin
         );
 
         // A page saved for the first time: a child page created in the
-        // control panel was in the structure only as an unpublished draft
+        // control panel was in the structure only as an unpublished draft.
+        // Any other save of a page below a tested one that isn't mapped yet:
+        // it was just added to the test's site (R14-P5)
         Event::on(
             Elements::class,
             Elements::EVENT_AFTER_SAVE_ELEMENT,
             function (ElementEvent $event) {
                 $entry = $event->element;
-                if ($entry instanceof Entry && $entry->firstSave && !$entry->propagating && $entry->structureId) {
-                    FailOpen::run('Updating a test\'s pages below', fn() => $this->cascade->handleEntryMoved($entry));
+                if (!$entry instanceof Entry || $entry->propagating || !$entry->structureId) {
+                    return;
                 }
+                FailOpen::run('Updating a test\'s pages below', fn() => $entry->firstSave
+                    ? $this->cascade->handleEntryMoved($entry)
+                    : $this->cascade->handleUnmappedEntrySaved($entry));
             }
         );
+
+        // A page moved to another section (Craft 5.3+): out of the tested page's structure, or into another's
+        // (R14-P7)
+        if (defined(Entries::class . '::EVENT_AFTER_MOVE_TO_SECTION')) {
+            Event::on(
+                Entries::class,
+                constant(Entries::class . '::EVENT_AFTER_MOVE_TO_SECTION'),
+                function (\yii\base\Event $event) {
+                    $entry = $event->entry ?? null;
+                    if ($entry instanceof Entry) {
+                        FailOpen::run(
+                            'Updating a test\'s pages below',
+                            fn() => $this->cascade->handleEntryMoved($entry)
+                        );
+                    }
+                }
+            );
+        }
 
         // A page restored from the trash: the tests it's the original or
         // variant of, or is below, get their child pages back (R13-A5)
@@ -866,9 +974,11 @@ class ABTestCraft extends BasePlugin
     /**
      * What stops a user testing this page, keyed by the form field
      * it's shown under: the plugin's permission covers every test, so Craft's
-     * own entry permissions decide which pages. The original page needs
-     * editing rights (drafts, or saving) on the test's site; an entry used as
-     * a variant needs viewing rights. Admins can do anything.
+     * own entry permissions decide which pages. A test puts its variant in
+     * front of visitors, so the original page needs saving (publishing) rights
+     * on the test's site: in Craft 5 anyone who can view an entry can make
+     * drafts of it (R16-Z1). An entry used as a variant needs viewing rights,
+     * and saving rights too if it isn't live. Admins can do anything.
      *
      * @return array<string, string>
      */
@@ -884,10 +994,7 @@ class ABTestCraft extends BasePlugin
             ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()
             : null;
         if ($page) {
-            $canEdit = method_exists($elements, 'canCreateDrafts')
-                ? $elements->canCreateDrafts($page, $user)
-                : $elements->canSave($page, $user);
-            if (!$elements->canView($page, $user) || !$canEdit) {
+            if (!$elements->canView($page, $user) || !$elements->canSave($page, $user)) {
                 $problems['controlEntryId'] = 'You can’t edit this page (on this site), so you can’t test it.';
             }
         }
@@ -900,6 +1007,12 @@ class ABTestCraft extends BasePlugin
                 if ($entry && !$elements->canView($entry, $user)) {
                     $problems['variantEntries_' . $variant->key] = $test->getVersionLabel($variant->key)
                         . ' is an entry you can’t view, so it can’t be used as a variant.';
+                } elseif (
+                    $entry && $entry->getStatus() !== Entry::STATUS_LIVE && !$elements->canSave($entry, $user)
+                ) {
+                    // Showing an entry that isn't live is publishing it
+                    $problems['variantEntries_' . $variant->key] = $test->getVersionLabel($variant->key)
+                        . ' isn’t live, and you can’t publish it, so it can’t be used as a variant.';
                 }
             }
         }

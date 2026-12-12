@@ -14,9 +14,11 @@
 <div class="abtc-editor-notice" role="note" style="margin: 0 0 14px; padding: 14px 16px; border-radius: var(--large-border-radius, 6px); {% set isVariant = kind in ['variantDraft', 'variantEntry'] %}background: {{ isVariant ? '#fff7ed' : '#eef2ff' }}; border: 1px solid {{ isVariant ? '#fed7aa' : '#c7d2fe' }}; color: {{ isVariant ? '#7c2d12' : '#312e81' }}; line-height: 1.45;">
     {% if kind == 'variantDraft' %}
         {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
-        <p style="margin: 0 0 6px;"><strong>This draft is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>
+        <p style="margin: 0 0 6px;"><strong>This draft is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}){% if otherSiteName ?? null %} on {{ testSiteName ?? 'another site' }}{% endif %}.</strong></p>
         <p style="margin: 0 0 6px;">
-            {% if test.isServingWinner() %}
+            {% if otherSiteName ?? null %}
+                This is its {{ otherSiteName }} version. The test runs on {{ testSiteName ?? 'another site' }} only, so no visitors see what you save here, but publishing the variant when the test ends publishes this version on {{ otherSiteName }} too.
+            {% elseif test.isServingWinner() %}
                 Everyone sees this draft on the page until it's published, so anything you save here changes what they see.
             {% elseif test.isRunning() %}
                 Visitors who get {{ test.isMultiVariant() ? which : 'the variant' }} are seeing this draft now, so anything you save here changes what they see right away. For bigger changes, pause the test first.

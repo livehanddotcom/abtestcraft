@@ -343,6 +343,17 @@ class ActivityService extends Component
             return;
         }
 
+        // Content the page shares with a draft, saved as part of saving the draft (CKEditor saves every entry in
+        // its field): the draft was edited, not the page (R16-J3-F2)
+        if ($entry->fieldId !== null) {
+            $owner = $entry->getOwnerId() !== null && $entry->getOwnerId() !== $entry->getPrimaryOwnerId()
+                ? $entry->getOwner()
+                : null;
+            if ($owner !== null && ($owner->getIsDraft() || $owner->getIsRevision())) {
+                return;
+            }
+        }
+
         // Content inside a page (e.g. a Matrix entry) counts as editing the page
         $ids = array_values(array_unique(array_filter([(int) $entry->id, (int) $entry->getPrimaryOwnerId()])));
 

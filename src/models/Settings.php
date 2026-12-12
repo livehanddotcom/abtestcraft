@@ -397,7 +397,12 @@ class Settings extends Model
             ]);
         }
         if ($invalid) {
-            $message = 'The saved value isn’t valid ({error}), so the default is used until you save the settings.';
+            // On an environment without admin changes (production), saving happens where the settings are deployed
+            // from (R16-D4)
+            $message = Craft::$app->getConfig()->getGeneral()->allowAdminChanges
+                ? 'The saved value isn’t valid ({error}), so the default is used until you save the settings.'
+                : 'The saved value isn’t valid ({error}), so the default is used until the settings are saved where '
+                    . 'admin changes are allowed and deployed.';
 
             return Craft::t('abtestcraft', $message, [
                 'error' => rtrim($invalid['reason'], '.'),

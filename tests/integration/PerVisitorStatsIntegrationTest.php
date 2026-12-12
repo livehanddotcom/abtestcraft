@@ -162,6 +162,22 @@ class PerVisitorStatsIntegrationTest extends Unit
     }
 
     /**
+     * R16-J1-F4: on its first day the email said "has run for 0 days" and the results page "after 1 day"
+     */
+    public function testATestDecidedOnItsFirstDaySaysLessThanADay(): void
+    {
+        $test = $this->createTest(['startedAt' => '-1 hour']);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 3000, converted: 300);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 3000, converted: 390);
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $this->assertSame(0, (int) $stats['daysRunning']);
+
+        $body = (new \ReflectionMethod(ABTestCraft::getInstance()->notifications, 'buildSignificanceEmailBody'))
+            ->invoke(ABTestCraft::getInstance()->notifications, $test, $stats, 'Variant');
+        $this->assertStringContainsString('has run for less than a day', $body);
+    }
+
+    /**
      * Low rates are compared unrounded: 0.125% against 0.129% is +3.2%, though
      * both show as 0.13% (it was +0%, and S19's 0.12% against 0.13% was +8.33%
      * for a true +3.25%)
@@ -556,7 +572,10 @@ class PerVisitorStatsIntegrationTest extends Unit
     {
         $projectConfig = Craft::$app->getProjectConfig();
         $modeBefore = $projectConfig->get('plugins.abtestcraft.settings.conversionCountingMode');
-        $backfill = function(Test $test, ?string $mode, array $phoneConversions) use ($projectConfig): array {
+        // $mode: the setting the site runs with; $configMode: the project config's (the file can differ)
+        $backfill = function(Test $test, ?string $mode, array $phoneConversions, ?string $configMode = null) use (
+            $projectConfig
+        ): array {
             $db = Craft::$app->getDb();
             $now = Db::prepareDateForDb(new DateTime());
             $today = (new DateTime('now', new \DateTimeZone(Craft::$app->getTimeZone())))->format('Y-m-d');
@@ -576,7 +595,8 @@ class PerVisitorStatsIntegrationTest extends Unit
                 ])->execute();
             }
 
-            $projectConfig->set('plugins.abtestcraft.settings.conversionCountingMode', $mode);
+            $projectConfig->set('plugins.abtestcraft.settings.conversionCountingMode', $configMode ?? $mode);
+            ABTestCraft::getInstance()->getSettings()->conversionCountingMode = $mode ?? 'per_goal_type';
             $migration = new m261126_000001_per_visitor_stats();
             foreach (['utc' => 'UTC', 'siteZone' => Craft::$app->getTimeZone()] as $property => $zone) {
                 (new \ReflectionProperty($migration, $property))->setValue($migration, new \DateTimeZone($zone));
@@ -596,6 +616,10 @@ class PerVisitorStatsIntegrationTest extends Unit
 
             // Unlimited: the counts include repeats, so only the visitor records count
             $stats = $backfill($this->createTest(), 'unlimited', ['variant' => 1]);
+            $this->assertSame(0, $stats['goalStats']['phone']['variant']['convertedVisitors'] ?? 0);
+
+            // R16-U3: unlimited set in config/abtestcraft.php, not in the project config
+            $stats = $backfill($this->createTest(), 'unlimited', ['variant' => 1], 'per_goal_type');
             $this->assertSame(0, $stats['goalStats']['phone']['variant']['convertedVisitors'] ?? 0);
 
             // More phone conversions than converted visitors: not used

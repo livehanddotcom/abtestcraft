@@ -19,6 +19,7 @@ use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\SegmentsService;
+use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -80,6 +81,37 @@ class SegmentsIntegrationTest extends Unit
             "source||{$variant}|*|1|0",
             "visitorType|new|{$variant}|*|1|0",
         ], $this->segmentRows($test));
+    }
+
+    /**
+     * R16-L2: a new visitor whose count failed (today's stats locked) was recorded anyway, so they were never counted:
+     * their next visit found them already known. Their record now goes too, and the next visit counts them, in the
+     * version their cookie shows.
+     */
+    public function testAVisitorWhoseCountFailedIsCountedOnTheirNextVisit(): void
+    {
+        $test = $this->createTest();
+        $this->visitorIn(['device' => 'mobile', 'visitorType' => 'new', 'campaign' => '', 'source' => '']);
+        $plugin = ABTestCraft::getInstance();
+        $tracking = $plugin->tracking;
+        $plugin->set('tracking', new class extends TrackingService {
+            public function recordNewVisitor(Test $test, string $variant): bool
+            {
+                return false;
+            }
+        });
+        try {
+            $variant = $plugin->assignment->getOrAssignVariant($test);
+        } finally {
+            $plugin->set('tracking', $tracking);
+        }
+        $this->assertNotNull($variant, 'Shown the test');
+        $this->assertFalse(VisitorRecord::find()->where(['testId' => $test->id])->exists(), 'Not kept uncounted');
+        $this->assertSame([], $this->segmentRows($test), 'Not in a group either');
+
+        $this->assertSame($variant, $plugin->assignment->getOrAssignVariant($test), 'The next visit keeps their version');
+        $this->assertSame(1, (int) VisitorRecord::find()->where(['testId' => $test->id])->count());
+        $this->assertSame(1, (int) DailyStatsRecord::find()->where(['testId' => $test->id, 'variant' => $variant])->sum('visitors'), 'and counts them');
     }
 
     public function testConversionsAreCreditedToTheGroupsAtAssignment(): void

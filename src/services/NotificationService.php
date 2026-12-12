@@ -564,7 +564,8 @@ class NotificationService extends Component
         $body .= $this->formatRates($stats) . "\n";
 
         $body .= 'The test has reached its planned sample of ' . number_format((int) $stats['sampleSizeNeeded'])
-            . ' visitors per version and has run for ' . self::days((int) $stats['daysRunning']) . ".\n\n";
+            . ' visitors per version and has run for '
+            . ((int) $stats['daysRunning'] > 0 ? self::days((int) $stats['daysRunning']) : 'less than a day') . ".\n\n";
 
         $body .= 'View full results: ' . $this->resultsUrl($test);
 

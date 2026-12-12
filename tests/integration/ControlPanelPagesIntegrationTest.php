@@ -178,6 +178,25 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringNotContainsString('<p class="abtc-menu-warning"', $html, 'Ready: no early-end warning');
     }
 
+    /**
+     * R16-J1-F4: a result on the test's first day said "after 1 day", while the email and the console said 0 days
+     */
+    public function testAResultOnTheFirstDaySaysLessThanADay(): void
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $minimumDays = $settings->minimumTestDays;
+        $settings->minimumTestDays = 0;
+        try {
+            $test = $this->createTest(['startedAt' => '-1 hour']);
+            $this->addStats($test, 16000, 1600, 16000, 1920);
+            $html = $this->results($test);
+        } finally {
+            $settings->minimumTestDays = $minimumDays;
+        }
+        $this->assertStringContainsString('after less than a day', $html);
+        $this->assertStringNotContainsString('after 1 day', $html);
+    }
+
     public function testResultsWhenTheOriginalIsWinning(): void
     {
         $test = $this->createTest(['startedAt' => '-20 days']);
@@ -458,6 +477,52 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->page('tests/index', ['status' => 'trashed']);
     }
 
+    /**
+     * R16-D3: on production (admin changes off) Craft shows plugin settings read-only, disabling every button: Get
+     * help and the Help dialogs couldn't be opened, and Copy diagnostics, on the environment where they're needed
+     */
+    public function testTheReadOnlySettingsPageKeepsGetHelpWorking(): void
+    {
+        $config = Craft::$app->getConfig()->getGeneral();
+        $allow = $config->allowAdminChanges;
+        $config->allowAdminChanges = false;
+        if (!method_exists(\craft\base\Plugin::class, 'getReadOnlySettingsResponse')) {
+            // Craft before read-only settings pages refuses the page itself
+            $this->expectException(\yii\web\ForbiddenHttpException::class);
+        }
+        try {
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+        } finally {
+            $config->allowAdminChanges = $allow;
+        }
+        $this->assertMatchesRegularExpression('/<input[^>]*name="settings\[cookieDuration\]"[^>]*disabled/', $html, 'Settings stay read-only');
+        $this->assertMatchesRegularExpression('/<button[^>]*data-abtc-usable[^>]*>\s*Get help/', $html);
+        $this->assertDoesNotMatchRegularExpression('/<button[^>]*data-abtc-usable[^>]*\sdisabled/', $html, 'Get help and Help can be used');
+        $this->assertMatchesRegularExpression('/<button[^>]*abtc-help-copy[^>]*disabled/', $html, 'Copy waits for the diagnostics');
+        $this->assertStringContainsString("$('#settings-mde-help-btn')", $html, 'The Help dialogs\' script is kept');
+    }
+
+    /**
+     * R16-D4: a deployed value that isn't valid said "until you save the settings", which can't be done on an
+     * environment without admin changes
+     */
+    public function testAnInvalidDeployedValueSaysWhereToSaveIt(): void
+    {
+        $settings = new \livehand\abtestcraft\models\Settings();
+        $settings->conversionRateLimit = 101;
+        $settings->useDefaultsForInvalidValues();
+        $config = Craft::$app->getConfig()->getGeneral();
+        $allow = $config->allowAdminChanges;
+        try {
+            $config->allowAdminChanges = false;
+            $this->assertStringContainsString('where admin changes are allowed and deployed', (string) $settings->settingWarning('conversionRateLimit'));
+            $config->allowAdminChanges = true;
+            $this->assertStringContainsString('until you save the settings', (string) $settings->settingWarning('conversionRateLimit'));
+        } finally {
+            $config->allowAdminChanges = $allow;
+        }
+    }
+
     public function testNewTestForm(): void
     {
         $html = $this->page('tests/new');
@@ -465,6 +530,9 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('How long will this take?', $html);
         $this->assertStringContainsString('data-z-alpha=', $html);
         $this->assertStringNotContainsString('<div class="abtc-split-started"', $html, 'No mid-test warning on a new test');
+        // R16-J1-F3: the forms list described how forms counted before 1.7.0 (unticked: only on the tested page)
+        $this->assertStringContainsString('Either way, they count where <strong>Count goals on</strong> says', $html);
+        $this->assertStringNotContainsString('only when it\'s submitted on the tested page', $html);
 
         // The Commerce goals, and what Purchases is judged on, only with Commerce
         $hasCommerce = ABTestCraft::getInstance()->commerce->isCommerceInstalled();

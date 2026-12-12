@@ -1,5 +1,6 @@
 {#
  # "Get help": where to ask, and diagnostics to paste into a support request.
+ # data-abtc-usable: kept working on a read-only settings page (production, admin changes off)
  # Variables: test (optional: the test the help is about)
  #}
 {% set test = test ?? null %}
@@ -7,7 +8,7 @@
 {% set issueUrl = 'https://github.com/livehanddotcom/abtestcraft/issues/new?template=bug_report.yml' %}
 
 {# Parts are found relative to each other, not by ID: Craft prefixes IDs on plugin settings pages #}
-<button type="button" class="btn small" onclick="this.nextElementSibling.showModal()">Get help</button>
+<button type="button" class="btn small" data-abtc-usable onclick="this.nextElementSibling.showModal()">Get help</button>
 <dialog id="abtc-help" class="abtc-help" aria-labelledby="abtc-help-title" data-test-id="{{ test ? test.id }}">
     <h2 id="abtc-help-title" tabindex="-1" autofocus>Get help</h2>
     <p>For how things work, see the <a href="https://abtestcraft.com/docs" target="_blank" rel="noopener">documentation</a>. To ask a question or report a problem:</p>
@@ -18,17 +19,17 @@
     <p>With a problem, paste the diagnostics below into your issue or email. They describe your setup{{ test ? ' and this test' }}, its recent history and the plugin's recent errors, so we can set up the same test and see the problem ourselves. They never include visitor data, email addresses, license keys or passwords.</p>
 
     <label class="abtc-help-hide">
-        <input type="checkbox" class="abtc-help-hide-input" checked>
+        <input type="checkbox" class="abtc-help-hide-input" data-abtc-usable checked>
         Hide test names, site names, addresses and URLs (keep this on for GitHub, which anyone can read)
     </label>
     <label for="abtc-help-text" class="visually-hidden">Diagnostics</label>
-    <textarea id="abtc-help-text" class="text fullwidth abtc-help-text" rows="14" readonly
+    <textarea id="abtc-help-text" class="text fullwidth abtc-help-text" rows="14" readonly data-abtc-usable
               aria-busy="true">Loading diagnostics…</textarea>
 
     <div class="abtc-help-buttons">
         <span class="abtc-help-copied" role="status"></span>
         <button type="button" class="btn abtc-help-copy" disabled>Copy diagnostics</button>
-        <button type="button" class="btn submit" onclick="this.closest('dialog').close()">Close</button>
+        <button type="button" class="btn submit" data-abtc-usable onclick="this.closest('dialog').close()">Close</button>
     </div>
 </dialog>
 <script>

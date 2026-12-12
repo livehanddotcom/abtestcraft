@@ -69,6 +69,9 @@ class CommerceService extends Component
     /** @var array<int, string> Cart links already checked in this request: order ID => visitor ID */
     private array $linked = [];
 
+    /** @var array<int, true> Orders completing in this request (their completion's own save comes first) */
+    private array $completing = [];
+
     /**
      * @var array<int, true> Carts (by object) with something added since they were last saved
      */
@@ -143,9 +146,16 @@ class CommerceService extends Component
             }
         });
 
+        // Its completion saves it first: counted at the end of completing, not in that save
+        Event::on(self::ORDER, Order::EVENT_BEFORE_COMPLETE_ORDER, function (Event $event) {
+            if ($event->sender instanceof Order && $event->sender->id) {
+                $this->completing[(int) $event->sender->id] = true;
+            }
+        });
         Event::on(self::ORDER, Order::EVENT_AFTER_COMPLETE_ORDER, function (Event $event) {
             $order = $event->sender;
             if ($order instanceof Order) {
+                unset($this->completing[(int) $order->id]);
                 $this->guard($order->id, 'Recording an order', fn() => $this->recordOrder($order));
             }
         });
@@ -290,11 +300,23 @@ class CommerceService extends Component
             return 0;
         }
         $orderId = (int) $order->id;
-
         $visitorId = $this->getCartVisitorId($orderId);
+        $counted = $this->countOrder($order, $orderId, $visitorId);
+
+        // Only once it's counted: if counting failed (the plugin's tables locked), the link stays, and the order's
+        // next save counts it (recordOrderEdit). Commerce completes an order outside a transaction, so nothing undid
+        // removing it first, and the purchase was lost (R16-L1)
         Db::delete(self::CARTS_TABLE, ['orderId' => $orderId]);
         unset($this->linked[$orderId]);
 
+        return $counted;
+    }
+
+    /**
+     * Count a completed order in each running test its visitor is in, unless already counted there
+     */
+    private function countOrder(Order $order, int $orderId, ?string $visitorId): int
+    {
         // Orders paid with Commerce's Dummy gateway are always test purchases
         if ($this->isDummyGatewayOrder($order)) {
             return 0;
@@ -437,8 +459,10 @@ class CommerceService extends Component
      * test runs, as refunds do. Its refunds stay what Commerce has, but never
      * more than the new value. Still a purchase at zero, like a full refund.
      *
-     * Runs on every save of a completed order, so it costs one query when the
-     * order isn't counted (most orders) and writes only when the value changed.
+     * Runs on every save of a completed order, so it costs two queries when the
+     * order isn't counted (most orders) and writes only when the value or its
+     * refunds changed. An order whose counting failed at completion is counted
+     * here, and a refund whose counting failed is counted.
      */
     public function recordOrderEdit(Order $order): void
     {
@@ -447,24 +471,29 @@ class CommerceService extends Component
         }
         $rows = $this->getOrderRows((int) $order->id);
         if ($rows === []) {
+            // Still linked to its visitor: counting it at completion failed (R16-L1)
+            if (!isset($this->completing[(int) $order->id]) && $this->getCartVisitorId((int) $order->id) !== null) {
+                $this->recordOrder($order);
+            }
             return;
         }
 
         $amounts = self::orderAmounts($order);
-        $money = null;
+        // Refunds too: one made while the plugin's tables were locked wasn't counted, and isn't made again (R16-J2)
+        $columns = [
+            'amountNet' => $amounts['net'],
+            'amountTotal' => $amounts['total'],
+        ] + self::refundedColumns($amounts['net'], $amounts['total'], ...$this->refundedAmount((int) $order->id));
         foreach ($rows as $row) {
             $this->countMissedPurchase($row);
-            $unchanged = round((float) $row['amountNet'], 4) === $amounts['net']
-                && round((float) $row['amountTotal'], 4) === $amounts['total'];
+            $unchanged = true;
+            foreach ($columns as $column => $value) {
+                $unchanged = $unchanged && round((float) $row[$column], 4) === round((float) $value, 4);
+            }
             if ($unchanged || $this->getAdjustableTest((int) $row['testId'], (string) $row['variant']) === null) {
                 continue;
             }
-
-            $money ??= $this->refundedAmount((int) $order->id);
-            $this->updateRow((int) $row['id'], [
-                'amountNet' => $amounts['net'],
-                'amountTotal' => $amounts['total'],
-            ] + self::refundedColumns($amounts['net'], $amounts['total'], ...$money));
+            $this->updateRow((int) $row['id'], $columns);
         }
     }
 
@@ -499,12 +528,12 @@ class CommerceService extends Component
      * counting, and moving back out counts it again (while its test runs).
      * A visitor whose only counted order stops counting is no longer a buyer.
      */
-    public function recordStatusChange(Order $order): void
+    public function recordStatusChange(Order $order, ?array $excludedStatuses = null): void
     {
         if (!$order->id) {
             return;
         }
-        $excluded = $this->isExcludedStatus($order);
+        $excluded = $this->isExcludedStatus($order, $excludedStatuses);
 
         foreach ($this->getOrderRows((int) $order->id) as $row) {
             if ((bool) $row['excluded'] === $excluded) {
@@ -545,6 +574,43 @@ class CommerceService extends Component
                 $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: null;
                 $orderId = $row['orderId'] !== null ? (int) $row['orderId'] : null;
                 $this->countAsPurchase($test, $visitor, $goal, $orderId, $date);
+            }
+        }
+    }
+
+    /**
+     * "Don't count orders with these statuses" changed (on the settings page or by a deploy): orders already in
+     * running and paused tests whose status was added or removed stop or start counting, as if they had just moved
+     * into that status (R16-G1). Ended tests keep their results.
+     *
+     * @param string[] $before Status UIDs
+     * @param string[] $after
+     */
+    public function recheckExcludedStatuses(array $before, array $after): void
+    {
+        $changed = array_values(array_unique(array_merge(array_diff($before, $after), array_diff($after, $before))));
+        if ($changed === [] || !$this->isCommerceInstalled()) {
+            return;
+        }
+        $statusIds = (new Query())
+            ->select(['id'])
+            ->from('{{%commerce_orderstatuses}}')
+            ->where(['uid' => $changed])
+            ->column();
+        if ($statusIds === []) {
+            return;
+        }
+        $orderIds = (new Query())
+            ->select(['o.orderId'])
+            ->distinct()
+            ->from(self::ORDERS_TABLE . ' o')
+            ->innerJoin('{{%abtestcraft_tests}} t', '[[t.id]] = [[o.testId]]')
+            ->innerJoin('{{%commerce_orders}} co', '[[co.id]] = [[o.orderId]]')
+            ->where(['t.status' => [Test::STATUS_RUNNING, Test::STATUS_PAUSED], 'co.orderStatusId' => $statusIds])
+            ->column();
+        foreach (array_chunk(array_map('intval', $orderIds), 100) as $ids) {
+            foreach (Order::find()->id($ids)->status(null)->all() as $order) {
+                $this->recordStatusChange($order, $after);
             }
         }
     }
@@ -1175,9 +1241,9 @@ class CommerceService extends Component
     /**
      * Whether the order's status is one the settings say not to count
      */
-    private function isExcludedStatus(Order $order): bool
+    private function isExcludedStatus(Order $order, ?array $excluded = null): bool
     {
-        $excluded = ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses;
+        $excluded ??= ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses;
         if ($excluded === []) {
             return false;
         }

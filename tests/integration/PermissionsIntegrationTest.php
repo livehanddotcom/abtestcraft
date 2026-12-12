@@ -20,6 +20,7 @@ use livehand\abtestcraft\controllers\TestsController;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\services\VisitorFilterService;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\tests\Support\TestVariants;
@@ -674,6 +675,165 @@ class PermissionsIntegrationTest extends Unit
      * @param array<string, mixed> $params
      * @return array{success: bool, message: string}
      */
+    /**
+     * R16-Z1: in Craft 5 anyone who can view an entry can make drafts of it, so "can edit" checked as "can make
+     * drafts" let someone who can only view a section start a test there (and show its winner to everyone),
+     * putting the variant in front of visitors on a page they can't publish
+     */
+    /**
+     * R16-J3-F4: `?abtestcraft=variant` showed a test's variant to anyone with control panel access, though a
+     * variant draft is unpublished content they may not be allowed to see in Craft
+     */
+    public function testPreviewingAVariantNeedsPermissionToSeeIt(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        $editor = $this->createUser([]);
+        $this->setPermissions($editor, ['accesscp']);
+        $editor = User::find()->id($editor->id)->status(null)->one();
+        Craft::$app->getUser()->setIdentity($editor);
+        $request = Craft::$app->getRequest();
+        $query = $request->getQueryParams();
+        $filter = ABTestCraft::getInstance()->visitorFilter;
+        try {
+            $request->setQueryParams(['abtestcraft' => 'variant']);
+            $this->assertFalse(Craft::$app->getElements()->canView($other, $editor));
+            $this->assertNull($filter->getEditorPreviewVariant($test), 'Not for someone who can\'t see the variant');
+
+            $request->setQueryParams(['abtestcraft' => 'control']);
+            $this->assertSame('control', $filter->getEditorPreviewVariant($test), 'The original is the live page');
+
+            $uid = $other->getSection()->uid;
+            $this->setPermissions($editor, ['accesscp', "viewentries:$uid", "viewpeerentries:$uid", 'editsite:' . $other->getSite()->uid]);
+            $editor = User::find()->id($editor->id)->status(null)->one();
+            Craft::$app->getUser()->setIdentity($editor);
+            $request->setQueryParams(['abtestcraft' => 'variant']);
+            $this->assertSame('variant', $filter->getEditorPreviewVariant($test), 'For someone who can');
+        } finally {
+            $request->setQueryParams($query);
+        }
+    }
+
+    /**
+     * R16-G4: an editor using "Log in as" to try the shop as a customer was counted as a visitor (and their test
+     * orders as purchases), though "Exclude control panel users" leaves editors out
+     */
+    public function testAnEditorLoggedInAsACustomerIsStillLeftOut(): void
+    {
+        $customer = $this->createUser([]);
+        $this->setPermissions($customer, []);
+        $customer = User::find()->id($customer->id)->status(null)->one();
+        Craft::$app->getUser()->setIdentity($customer);
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $exclude = $settings->excludeControlPanelUsers;
+        $settings->excludeControlPanelUsers = true;
+        $plugin = ABTestCraft::getInstance();
+        $filter = $plugin->visitorFilter;
+        try {
+            $this->assertFalse($filter->isExcludedControlPanelUser(), 'A customer is counted');
+
+            $admin = $this->admin();
+            $plugin->set('visitorFilter', new class($admin) extends VisitorFilterService {
+                public function __construct(private User $admin)
+                {
+                    parent::__construct();
+                }
+
+                protected function impersonator(): ?User
+                {
+                    return $this->admin;
+                }
+            });
+            $this->assertTrue($plugin->visitorFilter->isExcludedControlPanelUser(), 'An editor logged in as them isn\'t');
+        } finally {
+            $plugin->set('visitorFilter', $filter);
+            $settings->excludeControlPanelUsers = $exclude;
+        }
+    }
+
+    public function testViewingAPageIsntEnoughToTestIt(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id, 'status' => Test::STATUS_DRAFT, 'startedAt' => null]);
+        $manager = $this->createUser(['abtestcraft:managetests']);
+        $uid = $page->getSection()->uid;
+        $this->setPermissions($manager, [
+            'abtestcraft:managetests', 'accesscp', 'accessplugin-abtestcraft',
+            "viewentries:$uid", "viewpeerentries:$uid", 'editsite:' . $page->getSite()->uid,
+        ]);
+        $manager = User::find()->id($manager->id)->status(null)->one();
+        Craft::$app->getUser()->setIdentity($manager);
+        $this->assertTrue(Craft::$app->getElements()->canView($page, $manager));
+        $this->assertFalse(Craft::$app->getElements()->canSave($page, $manager));
+
+        $result = $this->post('start', ['testId' => $test->id]);
+        $this->assertFalse($result['success'], 'Started a test on a page they can only view');
+        $this->assertStringContainsString('You can’t edit this page', $result['message']);
+        $this->assertSame(Test::STATUS_DRAFT, $this->reload($test)->status);
+    }
+
+    /**
+     * R16-Z1: a variant entry that isn't live (disabled) is published by the test: it needs saving rights, not
+     * only viewing ones
+     */
+    public function testAVariantThatIsntLiveNeedsSavingRights(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $manager = $this->createUser(['abtestcraft:managetests']);
+        $uid = $page->getSection()->uid;
+        // Their own entries only: the page is theirs, the variant someone else's
+        $this->setPermissions($manager, [
+            'abtestcraft:managetests', 'accesscp', 'accessplugin-abtestcraft',
+            "viewentries:$uid", "viewpeerentries:$uid", "saveentries:$uid", 'editsite:' . $page->getSite()->uid,
+        ]);
+        $manager = User::find()->id($manager->id)->status(null)->one();
+        $elements = Craft::$app->getElements();
+        $pageAuthors = $page->getAuthorIds();
+        $wasEnabled = $other->enabled;
+        $otherAuthors = $other->getAuthorIds();
+        try {
+            $page->setAuthorIds([(int) $manager->id]);
+            $this->assertTrue($elements->saveElement($page, false));
+            $other->setAuthorIds([(int) $this->admin()->id]);
+            $other->enabled = false;
+            $this->assertTrue($elements->saveElement($other, false));
+            $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id, 'status' => Test::STATUS_DRAFT, 'startedAt' => null]);
+            Craft::$app->getUser()->setIdentity($manager);
+
+            $result = $this->post('start', ['testId' => $test->id]);
+            $this->assertFalse($result['success'], 'Published a disabled entry they can\'t save');
+            $this->assertStringContainsString('Variant isn’t live, and you can’t publish it', $result['message']);
+
+            // Live, it can be shown
+            Craft::$app->getUser()->setIdentity($this->admin());
+            $other->enabled = true;
+            $this->assertTrue($elements->saveElement($other, false));
+            Craft::$app->getUser()->setIdentity($manager);
+            $this->assertTrue($this->post('start', ['testId' => $test->id])['success']);
+        } finally {
+            Craft::$app->getUser()->setIdentity($this->admin());
+            $page->setAuthorIds($pageAuthors);
+            $elements->saveElement($page, false);
+            $other->setAuthorIds($otherAuthors);
+            $other->enabled = $wasEnabled;
+            $elements->saveElement($other, false);
+        }
+    }
+
+    private function setPermissions(User $user, array $permissions): void
+    {
+        $service = Craft::$app->getUserPermissions();
+        $service->saveUserPermissions($user->id, $permissions);
+        // Craft remembers permissions per user (reset() isn't in Craft 5.0)
+        (function () {
+            foreach (['_permissionsByUserId', '_permissionMapsByUserId'] as $property) {
+                if (property_exists($this, $property)) {
+                    $this->$property = [];
+                }
+            }
+        })->call($service);
+    }
+
     private function post(string $action, array $params, bool $json = true): array
     {
         $_SERVER['REQUEST_METHOD'] = 'POST';

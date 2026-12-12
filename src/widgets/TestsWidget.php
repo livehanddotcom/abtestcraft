@@ -10,6 +10,7 @@ use craft\base\Widget;
 use craft\helpers\Html;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\models\Test;
 
 /**
@@ -44,9 +45,9 @@ class TestsWidget extends Widget
 
         // Craft's Dashboard, where users land after logging in, renders every widget without catching: a failure
         // in the plugin's database work (a table lost in a partial restore, a lock wait timeout) must leave it
-        // working (R14-F4)
+        // working (R14-F4). And not wait long for a lock on its tables either (R16-L6)
         try {
-            return $this->renderBody();
+            return LockWait::bounded(fn() => $this->renderBody());
         } catch (\Throwable $e) {
             FailOpen::log('the A/B Tests widget', $e);
 

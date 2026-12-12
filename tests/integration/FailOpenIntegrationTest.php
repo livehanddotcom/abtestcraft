@@ -358,6 +358,39 @@ class FailOpenIntegrationTest extends Unit
      * R14-F4: Craft's Dashboard renders every widget without catching. A failure in the plugin's widget leaves the
      * Dashboard working, with a note in the widget.
      */
+    /**
+     * R16-L6: the Dashboard widget caught failures but waited out a lock on the plugin's tables, on the page users
+     * land on after logging in
+     */
+    public function testTheWidgetDoesntWaitLongForALock(): void
+    {
+        $seen = new \ArrayObject();
+        $this->swap('tests', new class($seen) extends TestsService {
+            public function __construct(private \ArrayObject $seen)
+            {
+                parent::__construct();
+            }
+
+            public function getTestsByStatus(string $filter = 'active', int|string|null $siteId = null): array
+            {
+                $db = Craft::$app->getDb();
+                $this->seen['limit'] = $db->getIsPgsql()
+                    ? (string) $db->createCommand('SHOW lock_timeout')->queryScalar()
+                    : (string) $db->createCommand('SELECT @@SESSION.innodb_lock_wait_timeout')->queryScalar();
+                return [];
+            }
+        });
+        $userService = Craft::$app->getUser();
+        $previous = $userService->getIdentity();
+        $userService->setIdentity(\craft\elements\User::find()->admin()->status(null)->one());
+        try {
+            (new TestsWidget())->getBodyHtml();
+        } finally {
+            $userService->setIdentity($previous);
+        }
+        $this->assertSame(Craft::$app->getDb()->getIsPgsql() ? '2s' : '2', $seen['limit'] ?? null);
+    }
+
     public function testAFailureInTheWidgetLeavesTheDashboardWorking(): void
     {
         $this->swap('tests', new class extends TestsService {
@@ -427,6 +460,80 @@ class FailOpenIntegrationTest extends Unit
 
         $this->assertSame($before, $settings(), 'Craft\'s own queries wait as before');
         $this->assertSame(3, LockWait::bounded(fn() => 3));
+    }
+
+    /**
+     * R16-L4: on Postgres a site's own lock_timeout was kept unless it was 0, so a longer one (20 seconds, say) made
+     * pages wait that long, though the README promises 2 seconds or the site's own shorter limit
+     */
+    public function testASitesOwnLongerLimitIsLoweredAndAShorterOneKept(): void
+    {
+        $db = Craft::$app->getDb();
+        $pg = $db->getIsPgsql();
+        $settings = fn() => $pg
+            ? [(string) $db->createCommand('SHOW lock_timeout')->queryScalar()]
+            : array_values(array_map('strval', $db->createCommand(
+                'SELECT @@SESSION.lock_wait_timeout AS a, @@SESSION.innodb_lock_wait_timeout AS b'
+            )->queryOne()));
+        // A fresh connection with the site's own limit (it's read once per connection)
+        $fresh = function (int $seconds) use ($db, $pg) {
+            $db->close();
+            $db->open();
+            if ($pg) {
+                $db->createCommand("SET SESSION lock_timeout = '{$seconds}s'")->execute();
+            } else {
+                $db->createCommand("SET SESSION lock_wait_timeout = $seconds")->execute();
+                $db->createCommand("SET SESSION innodb_lock_wait_timeout = $seconds")->execute();
+            }
+        };
+        try {
+            $fresh(20);
+            $this->assertSame($pg ? ['2s'] : ['2', '2'], LockWait::bounded($settings), 'A longer limit is lowered');
+            $this->assertSame($pg ? ['20s'] : ['20', '20'], $settings(), 'and put back');
+
+            $fresh(1);
+            $this->assertSame($pg ? ['1s'] : ['1', '1'], LockWait::bounded($settings), 'A shorter one stays');
+        } finally {
+            $db->close();
+            $db->open();
+        }
+    }
+
+    /**
+     * R16-L3: with a read replica (Craft's `replicas` setting), Craft sends SELECTs there, but only the primary's
+     * limit was lowered: a lock replayed on the replica made pages wait as long as it lasted
+     */
+    public function testAReadReplicaIsLimitedToo(): void
+    {
+        $db = Craft::$app->getDb();
+        // Yii's own (private) record of the open replica
+        $slave = fn($value = null) => \Closure::bind(function () use ($value) {
+            if ($value !== null) {
+                $this->_slave = $value;
+            }
+            return $this->_slave;
+        }, $db, \yii\db\Connection::class)();
+        $saved = [$db->slaves, $slave()];
+        // The same database as a replica, on a connection of its own
+        $db->slaves = [['dsn' => $db->dsn, 'username' => $db->username, 'password' => $db->password]];
+        $slave(false);
+        try {
+            $replica = $db->getSlave(false);
+            $this->assertNotNull($replica);
+            $this->assertNotSame($db, $replica);
+            $settings = fn() => $replica->getIsPgsql()
+                ? [(string) $replica->createCommand('SHOW lock_timeout')->queryScalar()]
+                : array_values(array_map('strval', $replica->createCommand(
+                    'SELECT @@SESSION.lock_wait_timeout AS a, @@SESSION.innodb_lock_wait_timeout AS b'
+                )->queryOne()));
+            $before = $settings();
+            $this->assertSame($replica->getIsPgsql() ? ['2s'] : ['2', '2'], LockWait::bounded($settings), 'Limited on the replica');
+            $this->assertSame($before, $settings(), 'and put back');
+        } finally {
+            $replica?->close();
+            $db->slaves = $saved[0];
+            $slave($saved[1]);
+        }
     }
 
     public function testWithoutAFailureItsResultAndWorkStand(): void
