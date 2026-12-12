@@ -27,6 +27,7 @@ use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Settings;
 use craft\elements\Entry;
 use craft\elements\User;
@@ -181,6 +182,7 @@ class ABTestCraft extends BasePlugin
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
             PageCacheService::registerBlitzRequestHandler();
         }
+        VisitorRequest::registerEventHandlers();
 
         // Defer most setup tasks until Craft is fully initialized
         Craft::$app->onInit(function () {

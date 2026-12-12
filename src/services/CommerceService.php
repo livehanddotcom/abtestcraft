@@ -18,6 +18,7 @@ use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\Statistics;
+use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\jobs\RecheckExcludedStatusesJob;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
@@ -81,7 +82,7 @@ class CommerceService extends Component
     private array $completing = [];
 
     /**
-     * @var array<int, true> Carts (by object) with something added since they were last saved
+     * @var array<int, object[]> Carts (by object) with something added since they were last saved: the line items
      */
     private array $pendingAdds = [];
 
@@ -148,7 +149,14 @@ class CommerceService extends Component
                 return;
             }
             if ($order->isCompleted) {
-                $this->guard($order->id, 'Recording an order edit', fn() => $this->recordOrderEdit($order), true);
+                // The save of its completion: counted once it's completed. Only that save, so an order whose
+                // completion another plugin broke off is counted on its next one (R18-O7)
+                if (isset($this->completing[(int) $order->id])) {
+                    unset($this->completing[(int) $order->id]);
+
+                    return;
+                }
+                $this->guardCount((int) $order->id, 'Recording an order edit', $this->recordOrderEdit(...));
             } else {
                 $this->guard($order->id, 'Linking a cart', fn() => $this->linkCart($order));
             }
@@ -164,7 +172,12 @@ class CommerceService extends Component
             $order = $event->sender;
             if ($order instanceof Order) {
                 unset($this->completing[(int) $order->id]);
-                $this->guard($order->id, 'Recording an order', fn() => $this->recordOrder($order), true);
+                $this->guardCount((int) $order->id, 'Recording an order', function (Order $current) {
+                    // Not if completing it was undone (R18-O2)
+                    if ($current->isCompleted) {
+                        $this->recordOrder($current);
+                    }
+                });
             }
         });
 
@@ -177,7 +190,7 @@ class CommerceService extends Component
             if ($order instanceof Order) {
                 $this->guard($order->id, 'Recording an add to cart', function () use ($order, $event) {
                     if ($this->isAnAdd($event)) {
-                        $this->pendingAdds[spl_object_id($order)] = true;
+                        $this->pendingAdds[spl_object_id($order)][] = $event->lineItem ?? null;
                     }
                 });
             }
@@ -186,8 +199,13 @@ class CommerceService extends Component
         Event::on(self::ORDER, 'afterSave', function (Event $event) {
             $order = $event->sender;
             if ($order instanceof Order && isset($this->pendingAdds[spl_object_id($order)])) {
+                $added = array_filter($this->pendingAdds[spl_object_id($order)]);
                 unset($this->pendingAdds[spl_object_id($order)]);
-                $this->guard($order->id, 'Recording an add to cart', fn() => $this->recordAddToCart($order), true);
+                $this->guard($order->id, 'Recording an add to cart', function () use ($order, $added) {
+                    if ($this->areInTheCart($order, $added)) {
+                        $this->recordAddToCart($order);
+                    }
+                }, true);
             }
         });
 
@@ -204,7 +222,7 @@ class CommerceService extends Component
                 $this->guard(
                     $refund->orderId,
                     'Recording a refund',
-                    fn() => $this->recordRefund($refund),
+                    fn() => $this->oneAtATime((int) $refund->orderId, fn() => $this->recordRefund($refund)),
                     true,
                 );
             }
@@ -217,7 +235,7 @@ class CommerceService extends Component
                 $this->guard(
                     $transaction->orderId,
                     'Recording a refund',
-                    fn() => $this->recordRefund($transaction),
+                    fn() => $this->oneAtATime((int) $transaction->orderId, fn() => $this->recordRefund($transaction)),
                     true,
                 );
             }
@@ -225,13 +243,18 @@ class CommerceService extends Component
         Event::on(self::ORDER_HISTORIES, 'orderStatusChange', function (Event $event) {
             $order = $event->order ?? null;
             if ($order instanceof Order) {
-                $this->guard(
-                    $order->id,
+                $this->guardCount(
+                    (int) $order->id,
                     'Recording an order status change',
-                    fn() => $this->recordStatusChange($order),
-                    true,
+                    $this->recordStatusChange(...),
                 );
             }
+        });
+
+        // A cart link written in a transaction that was rolled back is gone: written again on the cart's next save
+        // (R18-O7)
+        Event::on(\craft\db\Connection::class, \craft\db\Connection::EVENT_ROLLBACK_TRANSACTION, function () {
+            $this->linked = [];
         });
     }
 
@@ -246,8 +269,8 @@ class CommerceService extends Component
             return;
         }
 
-        // Console requests are never site requests
-        if (!Craft::$app->getRequest()->getIsSiteRequest()) {
+        // Not the console, the control panel, or a queue job a visitor's browser happens to run (R18-O1)
+        if (!VisitorRequest::isOwn()) {
             return;
         }
 
@@ -351,7 +374,7 @@ class CommerceService extends Component
         $consent = ABTestCraft::getInstance()->consent;
         if (
             $visitorId !== null
-            && Craft::$app->getRequest()->getIsSiteRequest()
+            && VisitorRequest::isOwn()
             && !$consent->hasConsent()
             && ABTestCraft::getInstance()->assignment->getVisitorId() === $visitorId
         ) {
@@ -366,18 +389,24 @@ class CommerceService extends Component
         // logged in after the cart was linked (an editor testing checkout)
         if (
             $visitorId !== null
-            && Craft::$app->getRequest()->getIsSiteRequest()
+            && VisitorRequest::isOwn()
             && ABTestCraft::getInstance()->visitorFilter->isExcludedControlPanelUser()
             && ABTestCraft::getInstance()->assignment->getVisitorId() === $visitorId
         ) {
             return 0;
         }
 
+        // No link because it's counted already, for the visitor it was linked to: in the visitor's other tests too,
+        // but never for someone else whose request this is (R18-O6)
+        if ($visitorId === null) {
+            $visitorId = $this->getOrderRows($orderId)[0]['visitorId'] ?? null;
+        }
+
         // No cart link (for example a cart created before the visitor was in
         // a test): the visitor's own cookie, in their own request
         if ($visitorId === null) {
             if (
-                !Craft::$app->getRequest()->getIsSiteRequest()
+                !VisitorRequest::isOwn()
                 || ABTestCraft::getInstance()->visitorFilter->shouldExcludeRequest()
             ) {
                 return 0;
@@ -486,7 +515,7 @@ class CommerceService extends Component
      * Runs on every save of a completed order, so it costs three queries when the
      * order isn't counted (most orders) and writes only when the value or its
      * refunds changed. An order whose counting failed at completion is counted
-     * here, and a refund whose counting failed is counted.
+     * here, and a refund or status change whose counting failed is counted.
      */
     public function recordOrderEdit(Order $order): void
     {
@@ -495,13 +524,17 @@ class CommerceService extends Component
         }
         // Still linked to its visitor: counting it at completion failed, in every test (R16-L1) or in one of them
         // (R17-R2). The tests that have it are skipped.
-        if (!isset($this->completing[(int) $order->id]) && $this->getCartVisitorId((int) $order->id) !== null) {
+        if ($this->getCartVisitorId((int) $order->id) !== null) {
             $this->recordOrder($order);
         }
         $rows = $this->getOrderRows((int) $order->id);
         if ($rows === []) {
             return;
         }
+        // A status change that wasn't recorded (the table was locked, or Commerce fired no event: it can't when the
+        // order's customer was deleted) is put right too (R18-O4)
+        $this->recordStatusChange($order);
+        $rows = $this->getOrderRows((int) $order->id);
 
         $amounts = self::orderAmounts($order);
         // Refunds too: one made while the plugin's tables were locked wasn't counted, and isn't made again (R16-J2)
@@ -716,10 +749,10 @@ class CommerceService extends Component
             ->innerJoin('{{%commerce_orders}} co', '[[co.id]] = [[o.orderId]]')
             ->where(['t.status' => [Test::STATUS_RUNNING, Test::STATUS_PAUSED], 'co.orderStatusId' => $statusIds])
             ->column();
-        foreach (array_chunk(array_map('intval', $orderIds), 100) as $ids) {
-            foreach (Order::find()->id($ids)->status(null)->all() as $order) {
-                $this->recordStatusChange($order, $after);
-            }
+        // One at a time, each read just before it's judged: staff change statuses while this runs, and an order read
+        // with a hundred others was judged by the status it had then (R18-JE1)
+        foreach (array_map('intval', $orderIds) as $orderId) {
+            $this->withCurrentOrder($orderId, fn(Order $order) => $this->recordStatusChange($order, $after));
         }
     }
 
@@ -731,7 +764,7 @@ class CommerceService extends Component
      */
     public function recordAddToCart(Order $order): int
     {
-        if (!Craft::$app->getRequest()->getIsSiteRequest()) {
+        if (!VisitorRequest::isOwn()) {
             return 0;
         }
 
@@ -1372,6 +1405,75 @@ class CommerceService extends Component
         }
 
         return false;
+    }
+
+    /**
+     * Whether any of the line items added to a cart is in it: not when saving the cart was undone (R18-O2)
+     *
+     * @param object[] $added
+     */
+    private function areInTheCart(Order $order, array $added): bool
+    {
+        foreach ($added as $lineItem) {
+            $saved = empty($lineItem->id) ? false : (new Query())->select(['qty'])->from('{{%commerce_lineitems}}')
+                ->where(['id' => $lineItem->id, 'orderId' => $order->id])->scalar();
+            if ($saved !== false && $saved !== null && (int) $saved >= (int) $lineItem->qty) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Count something about an order once its save has committed, from the order as it is in the database then. The
+     * object the event came with can be out of date by that time (staff changed the order again), or hold changes
+     * that were undone (a savepoint rolled back) (R18-O2, R18-O3).
+     *
+     * @param callable(Order): mixed $work
+     */
+    private function guardCount(int $orderId, string $what, callable $work): void
+    {
+        $this->guard($orderId, $what, fn() => $this->withCurrentOrder($orderId, $work), true);
+    }
+
+    /**
+     * @param callable(Order): mixed $work
+     */
+    private function withCurrentOrder(int $orderId, callable $work): void
+    {
+        // Most orders aren't in a test: nothing to lock or read
+        if (
+            $this->getOrderRows($orderId) === []
+            && $this->getCartVisitorId($orderId) === null
+            && (!VisitorRequest::isOwn() || ABTestCraft::getInstance()->assignment->getVisitorId() === null)
+        ) {
+            return;
+        }
+        $this->oneAtATime($orderId, function () use ($orderId, $work) {
+            $order = Order::find()->id($orderId)->status(null)->one();
+            if ($order instanceof Order) {
+                $work($order);
+            }
+        });
+    }
+
+    /**
+     * Changes to the same order are counted one after the other, so the last one to be counted has seen them all
+     * (R18-JE1). Without the lock after a few seconds it's counted all the same.
+     */
+    private function oneAtATime(int $orderId, callable $work): void
+    {
+        $mutex = Craft::$app->getMutex();
+        $lock = "abtestcraft-order-$orderId";
+        $locked = $mutex->acquire($lock, 3);
+        try {
+            $work();
+        } finally {
+            if ($locked) {
+                $mutex->release($lock);
+            }
+        }
     }
 
     /**
