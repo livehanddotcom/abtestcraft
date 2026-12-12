@@ -415,7 +415,7 @@ Visitors whose browser blocks cookies are counted too, but the plugin can't reme
 
 Visitors with JavaScript turned off see their version and are counted, since that happens on the server. Click goals (phone, email, downloads, custom events) and Page Visits goals are counted by small scripts, so those visitors can't convert through them. Ad blockers don't get in the way: everything the plugin loads and sends comes from your own site, and uBlock Origin and AdGuard with their default lists, and the lists Brave Shields uses (EasyList, EasyPrivacy and Brave's own), block none of it (checked December 2026).
 
-To see a variant on the real page while logged in, add `?abtestcraft=variant` (or `variant2`, `variant3` or `control`) to the tested page's URL. Those views are never counted, and the parameter is ignored for visitors without control panel access.
+To see a variant on the real page while logged in, add `?abtestcraft=variant` (or `variant2`, `variant3` or `control`) to the tested page's URL. Those views are never counted. The parameter is ignored for visitors without control panel access, and a variant is shown only to someone Craft lets view its draft or entry.
 
 ## Scheduling
 

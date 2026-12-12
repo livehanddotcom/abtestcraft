@@ -144,7 +144,7 @@ class VisitorFilterService extends Component
      * The variant a control panel user asked to preview with
      * `?abtestcraft=variant|control`, or null
      */
-    public function getEditorPreviewVariant(): ?string
+    public function getEditorPreviewVariant(?Test $test = null): ?string
     {
         $request = Craft::$app->getRequest();
         if (!$request instanceof Request) {
@@ -152,11 +152,21 @@ class VisitorFilterService extends Component
         }
 
         $variant = $request->getQueryParam(self::PREVIEW_PARAM);
-        if (!in_array($variant, [Test::VARIANT_CONTROL, ...Variant::KEYS], true)) {
+        if (!in_array($variant, [Test::VARIANT_CONTROL, ...Variant::KEYS], true) || !$this->isControlPanelUser()) {
             return null;
         }
+        // A test's variant only for someone who may see it in Craft: a draft is unpublished content, and control
+        // panel access alone doesn't let someone open another person's draft or an entry in a section they can't
+        // view (R16-J3-F4)
+        if ($test !== null && $variant !== Test::VARIANT_CONTROL) {
+            $entry = $test->getVariantEntry($variant);
+            $user = Craft::$app->getUser()->getIdentity();
+            if ($entry === null || $user === null || !Craft::$app->getElements()->canView($entry, $user)) {
+                return null;
+            }
+        }
 
-        return $this->isControlPanelUser() ? $variant : null;
+        return $variant;
     }
 
     private function isControlPanelUser(): bool

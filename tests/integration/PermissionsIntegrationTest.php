@@ -679,6 +679,40 @@ class PermissionsIntegrationTest extends Unit
      * drafts" let someone who can only view a section start a test there (and show its winner to everyone),
      * putting the variant in front of visitors on a page they can't publish
      */
+    /**
+     * R16-J3-F4: `?abtestcraft=variant` showed a test's variant to anyone with control panel access, though a
+     * variant draft is unpublished content they may not be allowed to see in Craft
+     */
+    public function testPreviewingAVariantNeedsPermissionToSeeIt(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        $editor = $this->createUser([]);
+        $this->setPermissions($editor, ['accesscp']);
+        $editor = User::find()->id($editor->id)->status(null)->one();
+        Craft::$app->getUser()->setIdentity($editor);
+        $request = Craft::$app->getRequest();
+        $query = $request->getQueryParams();
+        $filter = ABTestCraft::getInstance()->visitorFilter;
+        try {
+            $request->setQueryParams(['abtestcraft' => 'variant']);
+            $this->assertFalse(Craft::$app->getElements()->canView($other, $editor));
+            $this->assertNull($filter->getEditorPreviewVariant($test), 'Not for someone who can\'t see the variant');
+
+            $request->setQueryParams(['abtestcraft' => 'control']);
+            $this->assertSame('control', $filter->getEditorPreviewVariant($test), 'The original is the live page');
+
+            $uid = $other->getSection()->uid;
+            $this->setPermissions($editor, ['accesscp', "viewentries:$uid", "viewpeerentries:$uid", 'editsite:' . $other->getSite()->uid]);
+            $editor = User::find()->id($editor->id)->status(null)->one();
+            Craft::$app->getUser()->setIdentity($editor);
+            $request->setQueryParams(['abtestcraft' => 'variant']);
+            $this->assertSame('variant', $filter->getEditorPreviewVariant($test), 'For someone who can');
+        } finally {
+            $request->setQueryParams($query);
+        }
+    }
+
     public function testViewingAPageIsntEnoughToTestIt(): void
     {
         [$page, $other] = $this->twoPagesInOneSection();
