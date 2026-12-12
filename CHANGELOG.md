@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - A test that hasn't started has **Share a preview** in its settings, which opens the results page's **Share with clients** panel, so a client can approve a variant before the test starts.
 - When Craft's email settings can't deliver ABTestCraft's emails to anyone (as with Sendmail on Craft Cloud, which has no mail server), ABTestCraft's pages now warn admins and people who manage its emails, with a link to the email settings for admins. Diagnostics say whether the last email got through. The warning goes once an email is delivered.
+- Sites using Hotwire Turbo Drive or htmx's boosted links (`hx-boost`) are supported. Each tested page shown that way counts its own clicks, forms and page visits. They were lost or credited to the first tested page, a "Thank You Page Redirect" form was never counted, and hovering over a link counted people who never opened the page.
+- On a site whose Content Security Policy allows scripts by nonce, ABTestCraft's scripts get the page's nonce. The browser blocked them, so visitors were counted but their clicks, page visits and custom events weren't.
+- The test form, the results page and the scheduled-start email say when a **Change this page** variant has no changes yet, so both groups would see the same page.
+- The Tests list says when a page a test needs is deleted or in the trash, and the results page offers **Stop showing the variant** when a winner's own page is gone. The list said the winner was shown, and a new test on the page was refused without saying why.
 
 ### Changed
 - The **Share with clients** panel and the README now say that a preview link opens on the variant, with a bar to switch to the original.
@@ -21,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The once-a-minute check that runs during a page view spends at most about 0.3 s on the tests' rules, carrying on from where it stopped the next time, so a visitor no longer waits for every running test to be checked. With 150 running tests and a million orders, one visitor a minute waited up to 10 seconds. The cron command still checks every test.
 - A test's rules are checked after a conversion at most once a minute. With 400,000 buyers the check took 0.6 s for every converting visitor.
 - `abtestcraft/tests/cleanup` deletes old visitors 5,000 at a time, instead of all of a test's visitors in one statement.
+- Ending a test asks first, and says an ended test can't be started again. With one variant, one click in the **End test** menu ended it.
+- The README covers Turbo and htmx, Content Security Policy, caches that refresh in the background, goals added to a running test, and orders that staff finish, split or bring in.
 
 ### Fixed
 - ABTestCraft emails no longer send control panel links (View results, the Emails page) to addresses that can't open them, such as a client or an agency on the email list without an account. They're told the results are in the site's control panel instead.
@@ -278,6 +284,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Times in Diagnostics and the audit log name their time zone.
 - The dashboard widget shows a test the safety guardrail paused, however many tests are running. With more than eight it was left out.
 - Restoring a test that was deleted for good in another tab, or pausing one that's in the trash, goes back to the Tests list with a message instead of showing an error page.
+- With several variants, one that did clearly worse than the original is named when none won. The results page, the shared results and the list said any version was a reasonable choice, and the emails said there was no significant difference.
+- The safety guardrail no longer stops a harmless variant on an uneven traffic split. With 10% of visitors seeing the variant and a 1% conversion rate, about 1 test in 15 with two identical versions was paused. On an uneven split it now needs more visitors to act.
+- A goal added to a running test, together with a changed traffic split, no longer gives a false winner. Visitors from before the goal count as not converted on it, and one version had more of them. The results page, list and emails now say the result can't be trusted, and no winner is called. The test form says what adding a goal to a running test does.
+- An ended test shows the confidence and change of the variant recorded as its winner, and says so when the numbers give another winner. It showed the leading variant's, so a variant that did 20% worse could read "The variant won. 99.9% confidence".
+- The likely range of a winner's revenue per visitor no longer includes a loss.
+- Conversion rates under 0.01% show four decimals ("0.0033% against 0%", not "0% against 0%"), changes are rounded the same way everywhere, and currencies with three decimals keep them in the export.
+- The results chart's scale is readable for currencies with large amounts, such as the Vietnamese dong, and a day with visitors between days without any shows as a point.
+- **Stop showing the variant**, or putting the test in the trash, also clears `{% cache %}` blocks made while a **Change this page** variant was shown. They kept the variant's content.
+- Other cache headers a tested page might send (`X-LiteSpeed-Cache-Control`, a future `Expires`, a `CDN-Cache-Control` set outside Craft) no longer let a cache keep it.
+- The order of blocks in a Matrix field inside a Content Block, changed in a variant on a multi-site page, stays when the page is saved.
+- A variant keeps the content it still uses when an editor removes it from the page and Craft's clean-up runs: entries in a CKEditor field, and blocks inside a group, on sections that keep no revisions.
+- A scheduled start that falls at a moment the test or the database is busy is tried again for an hour. One short lock erased the schedule, with a "couldn't start" email.
+- With the history table locked, a scheduled or automatic change still sends its email, and its History item is added a little later. Both were lost.
+- An order cancelled while ABTestCraft's statistics are locked is taken out of the results once they're free, and one whose count was cut off halfway is counted on its next save.
+- A page saved or moved below a tested page while the test's page list is locked is added to the test by Craft's queue. It stayed out until its next save.
+- A customer's cart finished by staff counts when no gateway was chosen. Commerce gives such a cart its first gateway, and when that was **Dummy** the order was taken for a test purchase.
+- Staff who are in a test themselves can open a customer's cart without the order being lost to the results.
+- A purchase is counted when a deadlock stops Commerce's own completion of the order and Commerce saves it again.
+- An edit made by a queue job isn't put down in History to the person whose browser ran the queue, and a tested page rendered by a job is the original and counts nobody.
+- A variant edited while its test is paused is noted that way in History. It said visitors saw the change right away.
+- "Success Message Appears" forms: a message already on the page when the form is sent no longer counts a failed submission, and one that takes up to a minute to appear counts (it was 10 seconds).
+- A multi-page Freeform form sent without a page load reports its GA4 conversion after the last page, not the first, and Easy-mode forms on pages that aren't tested report theirs too.
+- A conversion the browser can't send in the background (its queue is full, or an extension refuses) is sent the ordinary way.
+- Phone and email links in image maps count, and no more dataLayer events are sent after a visitor withdraws consent.
+- Text typed in a test's learnings or a History note is no longer lost without a word when you leave the page or save the other one.
+- The results page of a deleted site's test with a results link opens. It gave an error page.
+- In a test's settings: a paused test has **Resume test** and **View results**, a scheduled one shows when it starts, and saving over changes made in your own other tab no longer says someone else made them.
+- The dashboard widget says which day a test started, when that was yesterday but less than 24 hours ago, not "Started today".
 
 ### Security
 - After a refused save (a forged request with any entry's ID), the test form showed that entry's title and address to someone who can't view it. The form now leaves out entries the person can't view.
