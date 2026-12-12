@@ -282,6 +282,7 @@ class FailOpenIntegrationTest extends Unit
      * ignores that the savepoint is gone: the caller was told nothing, and an editor's save was lost while Craft said
      * it was saved
      *
+     * @group needs-mysql
      * @dataProvider transactionLostProvider
      */
     public function testARealDeadlockReachesTheCaller(bool $pluginCatchesIt): void
@@ -346,20 +347,17 @@ class FailOpenIntegrationTest extends Unit
 
     /**
      * R18-D1 on MariaDB 11.6+'s defaults: someone else changed a row between our reading and writing it. The
-     * database undoes the whole transaction for that too.
+     * database undoes the whole transaction for that too. (On other databases the write goes through, and the
+     * caller's work is there.)
      */
     public function testARealWriteConflictReachesTheCaller(): void
     {
         $db = Craft::$app->getDb();
-        if ($db->getDriverName() !== 'mysql' || !$db->createCommand(
-            "SHOW VARIABLES LIKE 'innodb_snapshot_isolation'"
-        )->queryOne()) {
-            $this->markTestSkipped('MariaDB with snapshot isolation only');
-        }
         $state = ABTestCraft::getInstance()->state;
         [$before, $hot] = [$this->stateKey(), $this->stateKey()];
         $state->set($hot, '0');
         $table = $db->quoteTableName($db->getSchema()->getRawTableName('{{%abtestcraft_state}}'));
+        $key = $db->quoteColumnName('key');
         $other = new \PDO($db->dsn, $db->username, $db->password, [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
 
         $transaction = $db->beginTransaction();
@@ -367,7 +365,7 @@ class FailOpenIntegrationTest extends Unit
         try {
             $state->set($before, 'the caller\'s work');
             $state->get($hot);
-            $other->exec("UPDATE $table SET value = '1' WHERE `key` = '$hot'");
+            $other->exec("UPDATE $table SET value = '1' WHERE $key = '$hot'");
             FailOpen::run('R18 test', fn() => $state->set($hot, '2'));
             $transaction->commit();
         } catch (\Throwable $e) {

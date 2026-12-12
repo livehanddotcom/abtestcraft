@@ -912,6 +912,8 @@ class PageCacheIntegrationTest extends Unit
     /**
      * R18-X2: cron runs the checks whatever state the site is in. While an update waits for `craft up`, the site
      * answers with Craft's 503, and an emptied cache would leave visitors with nothing else.
+     *
+     * @group needs-blitz
      */
     public function testTheCacheIsntClearedWhileAnUpdateWaits(): void
     {

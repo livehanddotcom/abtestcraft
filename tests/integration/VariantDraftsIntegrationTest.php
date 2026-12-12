@@ -1428,6 +1428,8 @@ class VariantDraftsIntegrationTest extends Unit
     /**
      * R18-V2: the same once the test ended. The page's saves don't reach the draft any more, and bringing it up to
      * date when it was published, shown to everyone, or chosen for a new test was Craft's merge alone.
+     *
+     * @group needs-sites-and-revisions
      */
     public function testAVariantsBlockOrderSurvivesAPageSaveAfterTheTest(): void
     {
