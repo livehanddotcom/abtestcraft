@@ -412,10 +412,16 @@ class ABTestCraft extends BasePlugin
             };
             $before = $statuses($event->oldValue);
             $after = $statuses($event->newValue);
+            // A list in config/abtestcraft.php is what the site runs with, whatever the project config says (R17-R1)
+            $file = Craft::$app->getConfig()->getConfigFromFile('abtestcraft');
+            if (array_key_exists('excludedOrderStatuses', $file)) {
+                return;
+            }
             if (array_diff($before, $after) !== [] || array_diff($after, $before) !== []) {
+                // In the background: thousands of orders can take longer than the settings save should (R17-R4)
                 FailOpen::run(
-                    'Rechecking orders after the excluded statuses changed',
-                    fn() => $this->commerce->recheckExcludedStatuses($before, $after),
+                    'Queueing the recheck of orders after the excluded statuses changed',
+                    fn() => $this->commerce->queueExcludedStatusesRecheck(true, $before),
                 );
             }
         };

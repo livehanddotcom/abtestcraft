@@ -21,6 +21,7 @@ use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\jobs\RecheckExcludedStatusesJob;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
@@ -64,6 +65,13 @@ class CommerceIntegrationTest extends Unit
 
     private int $startedAt;
 
+    /** @var array<string, ?string> The recheck's state before the test */
+    private array $originalState = [];
+
+    private const RECHECK_JOB = 'Rechecking A/B test orders after the excluded order statuses changed';
+
+    private const RECHECK_STATE = ['excludedStatusesChecked', 'excludedStatusesRecheckQueued'];
+
     protected function _before(): void
     {
         if (!Craft::$app->getPlugins()->isPluginEnabled('commerce')) {
@@ -71,6 +79,9 @@ class CommerceIntegrationTest extends Unit
         }
         $this->commerce = ABTestCraft::getInstance()->commerce;
         $this->startedAt = time();
+        foreach (self::RECHECK_STATE as $key) {
+            $this->originalState[$key] = ABTestCraft::getInstance()->state->get($key);
+        }
         $this->visitorId = StringHelper::UUID();
         $settings = ABTestCraft::getInstance()->getSettings();
         $this->originalRevenue = $settings->revenueCounts;
@@ -125,6 +136,14 @@ class CommerceIntegrationTest extends Unit
             ['description' => 'Checking an A/B test after new orders'],
             ['>=', 'timePushed', $this->startedAt],
         ]);
+        Db::delete('{{%queue}}', ['and', ['description' => self::RECHECK_JOB], ['>=', 'timePushed', $this->startedAt]]);
+        foreach ($this->originalState as $key => $value) {
+            if ($value === null) {
+                Db::delete('{{%abtestcraft_state}}', ['key' => $key]);
+            } else {
+                ABTestCraft::getInstance()->state->set($key, $value);
+            }
+        }
         $settings = ABTestCraft::getInstance()->getSettings();
         $settings->revenueCounts = $this->originalRevenue;
         $settings->excludedOrderStatuses = $this->originalExcluded;
@@ -1036,21 +1055,25 @@ class CommerceIntegrationTest extends Unit
         try {
             // As the settings page saves it
             $this->assertTrue($plugins->savePluginSettings($plugin, ['excludedOrderStatuses' => [$cancelled->uid]]));
+            $this->runQueuedRecheck();
             $this->assertTrue((bool) $this->orderRow($test, $order)['excluded'], 'Ticked: it stops counting');
             $this->assertSame(0, $this->buyers($test));
             $this->assertFalse((bool) $this->orderRow($ended, $order)['excluded'], 'An ended test keeps its results');
             $this->assertSame(1, $this->buyers($ended));
 
             $this->assertTrue($plugins->savePluginSettings($plugin, ['excludedOrderStatuses' => []]));
+            $this->runQueuedRecheck();
             $this->assertFalse((bool) $this->orderRow($test, $order)['excluded'], 'Unticked: it counts again');
             $this->assertSame(1, $this->buyers($test));
 
-            // As a deploy reports it: the whole plugin's config
+            // As a deploy reports it: the whole plugin's config (the queued job runs with the new settings)
+            $plugin->getSettings()->excludedOrderStatuses = [$cancelled->uid];
             Craft::$app->getProjectConfig()->trigger(\craft\services\ProjectConfig::EVENT_UPDATE_ITEM, new \craft\events\ConfigEvent([
                 'path' => 'plugins.abtestcraft',
                 'oldValue' => ['enabled' => true, 'settings' => ['excludedOrderStatuses' => []]],
                 'newValue' => ['enabled' => true, 'settings' => ['excludedOrderStatuses' => [$cancelled->uid]]],
             ]));
+            $this->runQueuedRecheck();
             $this->assertTrue((bool) $this->orderRow($test, $order)['excluded'], 'Deployed: it stops counting');
         } finally {
             $plugins->savePluginSettings($plugin, ['excludedOrderStatuses' => $original]);
@@ -1554,22 +1577,159 @@ class CommerceIntegrationTest extends Unit
         $this->assertSame('', $activity->describeSettings($phoneOnly)['judgeOn']['value']);
     }
 
-    /** Another connection holds a lock the plugin's insert of the order row waits on */
-    private function holdOrdersLock(Test $test, Order $order): \PDO
+    /**
+     * R17-R1: "Don't count orders with these statuses" set in config/abtestcraft.php is what the site runs with,
+     * but changing it there didn't recheck orders already in tests (the recheck only listened to project config)
+     */
+    public function testAnExcludedStatusChangedInTheConfigFileRechecksOrders(): void
+    {
+        $cancelled = $this->createStatus();
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        $this->changeStatus($order, $cancelled);
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $settings->excludedOrderStatuses = [];
+        // Checked against the list the site ran with (the first check records it, and queues nothing)
+        Db::delete('{{%abtestcraft_state}}', ['key' => self::RECHECK_STATE]);
+        $this->commerce->queueExcludedStatusesRecheck();
+        $this->runQueuedRecheck(0);
+        $this->assertSame(1, $this->buyers($test));
+
+        // The file now ticks Cancelled: the once-a-minute check notices, once
+        $settings->excludedOrderStatuses = [$cancelled->uid];
+        ABTestCraft::getInstance()->rules->tick();
+        $this->commerce->queueExcludedStatusesRecheck();
+        $this->runQueuedRecheck();
+        $this->assertTrue((bool) $this->orderRow($test, $order)['excluded'], 'Ticked in the file: it stops counting');
+        $this->assertSame(0, $this->buyers($test));
+        $this->commerce->queueExcludedStatusesRecheck();
+        $this->runQueuedRecheck(0);
+
+        // And removed from it again
+        $settings->excludedOrderStatuses = [];
+        $this->commerce->queueExcludedStatusesRecheck();
+        $this->runQueuedRecheck();
+        $this->assertFalse((bool) $this->orderRow($test, $order)['excluded'], 'Unticked in the file: it counts again');
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    /**
+     * R17-R4: the recheck ran inside the settings save, once for each project config path the save reported
+     * (three), so a store with thousands of orders in a changed status waited on it, three times
+     */
+    public function testChangingTheExcludedStatusesQueuesOneRecheck(): void
+    {
+        $cancelled = $this->createStatus();
+        $plugin = ABTestCraft::getInstance();
+        $plugins = Craft::$app->getPlugins();
+        $original = $plugin->getSettings()->excludedOrderStatuses;
+        try {
+            $this->assertTrue($plugins->savePluginSettings($plugin, ['excludedOrderStatuses' => [$cancelled->uid]]));
+            $this->runQueuedRecheck(1);
+            $this->assertSame(
+                json_encode([$cancelled->uid]),
+                $plugin->state->get('excludedStatusesChecked'),
+                'Orders are checked against the new list'
+            );
+        } finally {
+            $plugins->savePluginSettings($plugin, ['excludedOrderStatuses' => $original]);
+        }
+    }
+
+    /**
+     * R17-R2: an order counted in one of its visitor's tests but not another (a lock on the other's row) kept its
+     * cart link, but its next save only counted orders that no test had, so the second test never counted it
+     */
+    public function testAnOrderThatFailedInOneOfTwoTestsIsCountedOnItsNextSave(): void
+    {
+        $first = $this->createTest();
+        $second = $this->createTest();
+        $this->assign($first);
+        $this->assign($second);
+        $order = $this->createCart(30.0);
+
+        $other = $this->holdOrdersLock($second, $order, true);
+        try {
+            $this->complete($order);
+        } finally {
+            $other->rollBack();
+        }
+        $this->assertSame(1, $this->buyers($first));
+        $this->assertSame(0, $this->buyers($second), 'Not counted under the lock');
+
+        unset($_COOKIE['_abtestcraft_vid']); // a later save: the control panel, a webhook
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        $this->assertSame(1, $this->buyers($first), 'Counted once in the first test');
+        $this->assertSame(1, $this->buyers($second), "Counted in the second test on the order's next save");
+        $this->assertFalse($this->cartLinked($order));
+    }
+
+    /**
+     * R17-R3: a purchase counted on the order's next save (its counting at completion failed) was counted on the
+     * day of that save, not the day the order was placed
+     */
+    public function testALateCountedOrderCountsOnTheDayItWasPlaced(): void
+    {
+        $test = $this->createTest();
+        $visitor = $this->assign($test);
+        Db::update('{{%abtestcraft_visitors}}', ['dateCreated' => Db::prepareDateForDb(new DateTime('-5 days'))], ['id' => $visitor->id]);
+        $order = $this->createCart(30.0);
+        $other = $this->holdOrdersLock($test, $order);
+        try {
+            $this->complete($order);
+        } finally {
+            $other->rollBack();
+        }
+        // Placed three days ago; its next save (a status change in the control panel, say) is today
+        Db::update('{{%commerce_orders}}', ['dateOrdered' => Db::prepareDateForDb(new DateTime('-3 days'))], ['id' => $order->id]);
+        $order = Order::find()->id($order->id)->status(null)->one();
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+
+        $this->assertSame(1, $this->buyers($test));
+        $row = $this->orderRow($test, $order);
+        $days = (new Query())->select(['date'])->from('{{%abtestcraft_daily_stats}}')
+            ->where(['testId' => $test->id, 'goalType' => Goal::TYPE_PURCHASE])
+            ->andWhere(['>', 'convertedVisitors', 0])
+            ->column();
+        $placed = \livehand\abtestcraft\helpers\SiteTime::date(new DateTime($row['dateOrdered'], new \DateTimeZone('UTC')));
+        $this->assertSame([$placed], array_map(fn($d) => substr((string) $d, 0, 10), $days), 'Counted on the day it was placed');
+    }
+
+    /** The recheck the settings change queued ran ($expected jobs were queued) */
+    private function runQueuedRecheck(int $expected = 1): void
+    {
+        $queued = (int) (new Query())->from('{{%queue}}')->where(['description' => self::RECHECK_JOB])->count();
+        $this->assertSame($expected, $queued, "$expected recheck(s) queued");
+        Db::delete('{{%queue}}', ['description' => self::RECHECK_JOB]);
+        if ($expected > 0) {
+            (new RecheckExcludedStatusesJob())->execute(Craft::$app->getQueue());
+        }
+    }
+
+    /**
+     * Another connection holds a lock the plugin's insert of the order row waits on: the whole table on Postgres
+     * (as a migration would), or only the test's row ($rowOnly, and always on MySQL)
+     */
+    private function holdOrdersLock(Test $test, Order $order, bool $rowOnly = false): \PDO
     {
         $db = Craft::$app->getDb();
         $other = new \PDO($db->dsn, $db->username, $db->password);
         $other->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
         $table = $db->quoteTableName($db->getSchema()->getRawTableName(CommerceService::ORDERS_TABLE));
         $other->beginTransaction();
-        if ($db->getIsPgsql()) {
+        if ($db->getIsPgsql() && !$rowOnly) {
             // As a migration's ALTER TABLE, a VACUUM FULL or a LOCK TABLE would
             $other->exec("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE");
         } else {
             // A row lock on the same unique key (MySQL's LOCK TABLES would also lock Commerce's own tables)
             $now = Db::prepareDateForDb(new DateTime());
-            $other->exec("INSERT INTO $table (testId, orderId, visitorId, variant, currency, dateOrdered, amountNet, amountTotal, excluded, countsAsPurchase, dateCreated, dateUpdated, uid) VALUES ("
-                . (int) $test->id . ', ' . (int) $order->id . ", 'other', 'control', 'USD', '$now', 0, 0, 0, 0, '$now', '$now', '" . StringHelper::UUID() . "')");
+            $columns = implode(', ', array_map(fn($c) => $db->quoteColumnName($c), ['testId', 'orderId', 'visitorId', 'variant',
+                'currency', 'dateOrdered', 'amountNet', 'amountTotal', 'excluded', 'countsAsPurchase', 'dateCreated', 'dateUpdated', 'uid']));
+            $other->exec("INSERT INTO $table ($columns) VALUES (" . (int) $test->id . ', ' . (int) $order->id
+                . ", 'other', 'control', 'USD', '$now', 0, 0, false, false, '$now', '$now', '" . StringHelper::UUID() . "')");
         }
         return $other;
     }

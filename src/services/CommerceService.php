@@ -12,11 +12,13 @@ use craft\commerce\Plugin as Commerce;
 use craft\db\Query;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
+use craft\helpers\Queue;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\Statistics;
+use livehand\abtestcraft\jobs\RecheckExcludedStatusesJob;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
@@ -52,6 +54,12 @@ class CommerceService extends Component
 
     /** Cart links are kept this long without changes (Commerce's own cart expiry by default) */
     public const CART_LINK_DAYS = 90;
+
+    /** The excluded statuses orders in tests were last checked against (JSON list of UIDs) */
+    public const CHECKED_STATUSES_KEY = 'excludedStatusesChecked';
+
+    /** When the recheck was last queued (a timestamp; empty once it ran) */
+    private const RECHECK_QUEUED_KEY = 'excludedStatusesRecheckQueued';
 
     /** The new-test form's estimate reads this many days of the store's orders... */
     public const ESTIMATE_DAYS = 90;
@@ -415,7 +423,8 @@ class CommerceService extends Component
             }
 
             if (!$excluded) {
-                $this->countAsPurchase($test, $visitor, $goal, $orderId, null);
+                // On the day it was placed, also when it's counted later (R17-R3)
+                $this->countAsPurchase($test, $visitor, $goal, $orderId, $dateOrdered);
             }
             $counted++;
         }
@@ -459,7 +468,7 @@ class CommerceService extends Component
      * test runs, as refunds do. Its refunds stay what Commerce has, but never
      * more than the new value. Still a purchase at zero, like a full refund.
      *
-     * Runs on every save of a completed order, so it costs two queries when the
+     * Runs on every save of a completed order, so it costs three queries when the
      * order isn't counted (most orders) and writes only when the value or its
      * refunds changed. An order whose counting failed at completion is counted
      * here, and a refund whose counting failed is counted.
@@ -469,12 +478,13 @@ class CommerceService extends Component
         if (!$order->id || !$order->isCompleted) {
             return;
         }
+        // Still linked to its visitor: counting it at completion failed, in every test (R16-L1) or in one of them
+        // (R17-R2). The tests that have it are skipped.
+        if (!isset($this->completing[(int) $order->id]) && $this->getCartVisitorId((int) $order->id) !== null) {
+            $this->recordOrder($order);
+        }
         $rows = $this->getOrderRows((int) $order->id);
         if ($rows === []) {
-            // Still linked to its visitor: counting it at completion failed (R16-L1)
-            if (!isset($this->completing[(int) $order->id]) && $this->getCartVisitorId((int) $order->id) !== null) {
-                $this->recordOrder($order);
-            }
             return;
         }
 
@@ -576,6 +586,89 @@ class CommerceService extends Component
                 $this->countAsPurchase($test, $visitor, $goal, $orderId, $date);
             }
         }
+    }
+
+    /**
+     * Queue the recheck of orders in tests when "Don't count orders with these statuses" changed: on the settings
+     * page or by a deploy ($changed), or in `config/abtestcraft.php`, which only the once-a-minute check notices.
+     * What counts is the setting the site runs with, the config file's over the project config's (R17-R1).
+     *
+     * @param string[]|null $before What the setting was, when a change is reported: what orders were counted with
+     *     if they haven't been checked against a setting yet (the first change after updating)
+     */
+    public function queueExcludedStatusesRecheck(bool $changed = false, ?array $before = null): void
+    {
+        if (!$this->isCommerceInstalled()) {
+            return;
+        }
+        $state = ABTestCraft::getInstance()->state;
+        if ($state->get(self::CHECKED_STATUSES_KEY) === null) {
+            $state->set(self::CHECKED_STATUSES_KEY, (string) json_encode(self::statusList(
+                $before ?? ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses
+            )));
+            if (!$changed) {
+                return;
+            }
+        }
+        if (!$changed && !$this->excludedStatusesChanged()) {
+            return;
+        }
+        // Once: a settings save reports the change at three project config paths at once, and the once-a-minute
+        // check finds it until the job has run (and again an hour later, if it failed)
+        $queued = (int) $state->get(self::RECHECK_QUEUED_KEY);
+        if ($queued > 0 && time() - $queued < ($changed ? 5 : 3600)) {
+            return;
+        }
+        $state->set(self::RECHECK_QUEUED_KEY, (string) time());
+        Queue::push(new RecheckExcludedStatusesJob());
+    }
+
+    /**
+     * Recheck orders in tests against the excluded statuses the site runs with, if they were last checked against
+     * others (the queued job)
+     */
+    public function recheckExcludedStatusesIfChanged(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $mutex = Craft::$app->getMutex();
+        $lock = 'abtestcraft-excluded-statuses';
+        if (!$this->isCommerceInstalled() || !$mutex->acquire($lock, 15)) {
+            return;
+        }
+        try {
+            $after = self::statusList(ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses);
+            $checked = $state->get(self::CHECKED_STATUSES_KEY);
+            if ($checked !== null) {
+                $before = self::statusList((array) json_decode($checked, true));
+                if ($before !== $after) {
+                    $this->recheckExcludedStatuses($before, $after);
+                }
+            }
+            $state->set(self::CHECKED_STATUSES_KEY, (string) json_encode($after));
+            $state->set(self::RECHECK_QUEUED_KEY, '');
+        } finally {
+            $mutex->release($lock);
+        }
+    }
+
+    private function excludedStatusesChanged(): bool
+    {
+        $checked = ABTestCraft::getInstance()->state->get(self::CHECKED_STATUSES_KEY);
+
+        return $checked !== null && self::statusList((array) json_decode($checked, true))
+            !== self::statusList(ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses);
+    }
+
+    /**
+     * @param array<mixed> $statuses
+     * @return string[] Sorted, without duplicates
+     */
+    private static function statusList(array $statuses): array
+    {
+        $list = array_values(array_unique(array_filter($statuses, 'is_string')));
+        sort($list);
+
+        return $list;
     }
 
     /**

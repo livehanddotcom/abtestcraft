@@ -134,6 +134,9 @@ class TestRulesService extends Component
             $log[] = 'Sent the weekly summary.';
         }
 
+        // "Don't count orders with these statuses" changed in config/abtestcraft.php: no event says so (R17-R1)
+        ABTestCraft::getInstance()->commerce->queueExcludedStatusesRecheck();
+
         // The script on every page changed (consent settings in config/abtestcraft.php,
         // or an update): refresh Blitz's cached pages
         if (ABTestCraft::getInstance()->pageCache->clearAllIfPageScriptChanged()) {
