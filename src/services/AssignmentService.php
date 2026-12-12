@@ -118,6 +118,25 @@ class AssignmentService extends Component
     }
 
     /**
+     * Counts a visitor just saved. If the count fails (today's stats locked), their record goes too, so their next
+     * visit links and counts them in the version their cookie shows (checkCookieHasVisitor()). Otherwise the record
+     * made them a known visitor who was never counted, and their purchases counted against too few visitors (R16-L2).
+     */
+    private function countNewVisitor(Test $test, VisitorRecord $record, string $variant): bool
+    {
+        if (ABTestCraft::getInstance()->tracking->recordNewVisitor($test, $variant)) {
+            return true;
+        }
+        try {
+            $record->delete();
+        } catch (\Throwable $e) {
+            Craft::error("Couldn't remove an uncounted visitor for test {$test->id}: " . $e->getMessage(), __METHOD__);
+        }
+
+        return false;
+    }
+
+    /**
      * Records a visitor in the version they already see, and counts them
      */
     private function linkVisitor(Test $test, string $visitorId, string $variant): void
@@ -131,8 +150,9 @@ class AssignmentService extends Component
         $groups = $segments->getCurrentGroups();
         $segments->applyToRecord($record, $groups);
         if ($record->save()) {
-            ABTestCraft::getInstance()->tracking->recordNewVisitor($test, $variant);
-            $segments->recordNewVisitor($test, $variant, $groups);
+            if ($this->countNewVisitor($test, $record, $variant)) {
+                $segments->recordNewVisitor($test, $variant, $groups);
+            }
         } else {
             Craft::warning(
                 "Couldn't link a visitor ID for test {$test->id}: " . json_encode($record->getErrors()),
@@ -257,8 +277,9 @@ class AssignmentService extends Component
         $segments->applyToRecord($record, $groups);
 
         if ($record->save()) {
-            ABTestCraft::getInstance()->tracking->recordNewVisitor($test, $variant);
-            $segments->recordNewVisitor($test, $variant, $groups);
+            if ($this->countNewVisitor($test, $record, $variant)) {
+                $segments->recordNewVisitor($test, $variant, $groups);
+            }
         } else {
             $errorMsg = "Failed to save visitor assignment for test {$test->id}: " .
                 json_encode($record->getErrors());
