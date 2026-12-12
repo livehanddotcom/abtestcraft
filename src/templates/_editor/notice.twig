@@ -18,7 +18,11 @@
         {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
         <p style="margin: 0 0 6px;"><strong>This draft is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}){% if otherSiteName ?? null %} on {{ testSiteName ?? 'another site' }}{% endif %}.</strong></p>
         <p style="margin: 0 0 6px;">
-            {% if otherSiteName ?? null %}
+            {% if (otherSiteName ?? null) and (sharedFields ?? []) is not empty %}
+                {% set testSite = testSiteName ?? 'another site' %}
+                {% set one = sharedFields|length == 1 %}
+                This is its {{ otherSiteName }} version. The test runs on {{ testSite }} only, but {{ otherSiteName }} shares {{ one ? 'this field' : 'these fields' }} with {{ testSite }}: {{ sharedFields|join(', ', ' and ') }}. Saving {{ one ? 'it' : 'them' }} here changes {{ one ? 'it' : 'them' }} in the variant there too{% if test.isRunning() or test.isServingWinner() %}, and visitors see the change right away{% endif %}. Your other changes stay on {{ otherSiteName }}, where no visitors are in the test, but publishing the variant when the test ends publishes this version on {{ otherSiteName }} too.
+            {% elseif otherSiteName ?? null %}
                 This is its {{ otherSiteName }} version. The test runs on {{ testSiteName ?? 'another site' }} only, so no visitors see what you save here, but publishing the variant when the test ends publishes this version on {{ otherSiteName }} too.
             {% elseif test.isServingWinner() %}
                 Everyone sees this draft on the page until it's published, so anything you save here changes what they see.

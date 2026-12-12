@@ -1188,7 +1188,12 @@ class VariantDraftsService extends Component
             return;
         }
 
-        if (in_array($test->status, [Test::STATUS_RUNNING, Test::STATUS_PAUSED], true) && !$test->isTrashed()) {
+        // Saved on another of the page's sites: its visitors see it only through fields that site shares with the
+        // test's site (R17-JB-F2)
+        $seen = (int) $draft->siteId === (int) $test->siteId
+            || $this->sharedFieldNames($draft, (int) $test->siteId, true) !== [];
+        $live = in_array($test->status, [Test::STATUS_RUNNING, Test::STATUS_PAUSED], true) && !$test->isTrashed();
+        if ($seen && $live) {
             ABTestCraft::getInstance()->activity->recordVariantDraftEdit($test, $draft);
         }
 
@@ -1196,6 +1201,80 @@ class VariantDraftsService extends Component
         if ($test->isServingWinner()) {
             ABTestCraft::getInstance()->pageCache->clearTestPages($test);
         }
+    }
+
+    /**
+     * The fields of an entry (on its site) that it shares with another of its sites, as Craft propagates them: the
+     * title and plain fields with the same translation key there (not translated per site), and fields of nested
+     * entries (Matrix, CKEditor, Addresses) whose entries are also saved to that site. Saving it changes those on
+     * $siteId too. With $changedOnly, only fields this save changed (before Craft marks them saved).
+     *
+     * @return string[] Their names
+     */
+    public function sharedFieldNames(Entry $entry, int $siteId, bool $changedOnly = false): array
+    {
+        if ((int) $entry->siteId === $siteId) {
+            return [];
+        }
+        $there = clone $entry;
+        $there->siteId = $siteId;
+        $names = [];
+        try {
+            $type = $entry->getType();
+            $titleKey = fn(Entry $on) => ElementHelper::translationKey(
+                $on,
+                $type->titleTranslationMethod,
+                $type->titleTranslationKeyFormat,
+            );
+            if (
+                $type->hasTitleField
+                && (!$changedOnly || $entry->isAttributeDirty('title'))
+                && $titleKey($entry) === $titleKey($there)
+            ) {
+                $names[] = Craft::t('app', 'Title');
+            }
+        } catch (\Throwable) {
+        }
+        foreach ($entry->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+            if ($changedOnly && !$entry->isFieldDirty($field->handle)) {
+                continue;
+            }
+            try {
+                $manager = self::nestedElementManager($field);
+                $shared = $manager !== null
+                    ? in_array($siteId, $manager->getSupportedSiteIds($entry), true)
+                    : $field->getTranslationKey($entry) === $field->getTranslationKey($there);
+                if ($shared) {
+                    $names[] = (string) ($field->layoutElement?->label() ?? $field->name);
+                }
+            } catch (\Throwable) {
+                continue;
+            }
+        }
+
+        return array_values(array_unique($names));
+    }
+
+    /**
+     * A field's manager of its nested elements (Matrix's entries, CKEditor's, Addresses'), which Craft keeps private
+     */
+    private static function nestedElementManager(object $field): ?\craft\elements\NestedElementManager
+    {
+        foreach ((new \ReflectionObject($field))->getMethods() as $method) {
+            $type = $method->getReturnType();
+            if (
+                $method->getNumberOfRequiredParameters() === 0
+                && $type instanceof \ReflectionNamedType
+                && $type->getName() === \craft\elements\NestedElementManager::class
+            ) {
+                $method->setAccessible(true);
+                $manager = $method->invoke($field);
+
+                return $manager instanceof \craft\elements\NestedElementManager ? $manager : null;
+            }
+        }
+
+        return null;
     }
 
     // ========================================
@@ -1231,6 +1310,8 @@ class VariantDraftsService extends Component
                     'test' => $test,
                     'variantLabel' => $variant ? $test->getVersionLabel($variant->key) : 'Variant',
                     'otherSiteName' => $otherSite?->getName(),
+                    // What saving here changes on the test's site too (R17-JB-F2)
+                    'sharedFields' => $otherSite ? $this->sharedFieldNames($entry, (int) $test->siteId) : [],
                     'testSiteName' => $otherSite
                         ? Craft::$app->getSites()->getSiteById((int) $test->siteId)?->getName()
                         : null,

@@ -1065,6 +1065,7 @@ class VariantDraftsIntegrationTest extends Unit
                 'test' => $test,
                 'otherSiteName' => $context['otherSiteName'],
                 'testSiteName' => $context['testSiteName'],
+                'sharedFields' => [],
             ], \craft\web\View::TEMPLATE_MODE_CP);
             $this->assertStringContainsString('no visitors see what you save here', $html);
             $this->assertStringNotContainsString('seeing this draft now', $html);
@@ -1290,6 +1291,63 @@ class VariantDraftsIntegrationTest extends Unit
     /**
      * A page of its own (title field, URL, an author), so these tests control what's in it
      */
+    /**
+     * R17-JB-F2: the variant draft opened on another of the page's sites said no visitors see what's saved there, but
+     * fields that site shares with the test's site (not translated per site, Craft's default) change the variant at
+     * once; and the History said variant visitors saw an edit made there to that site's own fields, which they don't
+     *
+     * @group needs-sites-and-revisions
+     */
+    public function testSavingTheVariantOnAnotherSiteSaysWhatReachesItsVisitors(): void
+    {
+        $sites = Craft::$app->getSites()->getAllSites();
+        if (count($sites) < 2) {
+            $this->markTestSkipped('Needs two sites');
+        }
+        $page = $this->makePage((int) $sites[1]->id);
+        $other = Entry::find()->id($page->id)->siteId($sites[1]->id)->status(null)->one();
+        if (!$other || !$other->getType()->hasTitleField) {
+            $this->markTestSkipped('Needs the page on the second site, with a title');
+        }
+        $test = $this->createTest($other, Test::STATUS_RUNNING);
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        $find = fn() => Entry::find()->draftId($test->getVariantEntry()->draftId)->siteId($sites[0]->id)->status(null)->one();
+        if ($find() === null) {
+            $this->markTestSkipped('The draft isn\'t on the first site');
+        }
+        $edits = fn() => (int) \livehand\abtestcraft\records\ActivityRecord::find()
+            ->where(['testId' => $test->id, 'type' => Activity::TYPE_PAGE_EDITED])->count();
+        $type = $other->getType();
+        $method = $type->titleTranslationMethod;
+        try {
+            // Titles translated per site: a title saved on the first site stays there
+            $type->titleTranslationMethod = \craft\base\Field::TRANSLATION_METHOD_SITE;
+            $elsewhere = $find();
+            $this->assertNotContains('Title', $drafts->sharedFieldNames($elsewhere, (int) $sites[1]->id));
+            $elsewhere->title = 'Only on the first site';
+            $this->assertTrue(Craft::$app->getElements()->saveElement($elsewhere));
+            $this->assertNotSame('Only on the first site', $test->getVariantEntry()->title);
+            $this->assertSame(0, $edits(), 'Not in the History: no variant visitor saw it');
+
+            // Titles shared by every site: the notice names it, and saving it there changes the variant
+            $type->titleTranslationMethod = \craft\base\Field::TRANSLATION_METHOD_NONE;
+            $elsewhere = $find();
+            $context = $drafts->getEditorContext($elsewhere);
+            $this->assertContains('Title', $context['sharedFields'] ?? []);
+            $html = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', $context, \craft\web\View::TEMPLATE_MODE_CP);
+            $this->assertStringContainsString($sites[0]->getName() . ' shares', $html);
+            $this->assertStringContainsString('Title', $html);
+            $this->assertStringContainsString('visitors see the change right away', $html);
+            $this->assertStringNotContainsString('no visitors see what you save here', $html);
+            $elsewhere->title = 'On every site';
+            $this->assertTrue(Craft::$app->getElements()->saveElement($elsewhere));
+            $this->assertSame('On every site', $test->getVariantEntry()->title, 'The variant changed');
+            $this->assertSame(1, $edits(), 'In the History');
+        } finally {
+            $type->titleTranslationMethod = $method;
+        }
+    }
+
     private function makePage(?int $alsoOnSiteId = null): Entry
     {
         return $this->makePageIn($this->samplePage($alsoOnSiteId));
