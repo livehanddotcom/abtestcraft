@@ -1829,11 +1829,14 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
         Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
 
-        // (from a later Craft 5 than 5.0)
-        if (property_exists(Craft::$app->getGc(), 'silent')) {
-            Craft::$app->getGc()->silent = true;
+        // (Craft 5.0 has no such clean-up, nor the setting that keeps it quiet)
+        $gc = Craft::$app->getGc();
+        if (property_exists($gc, 'silent')) {
+            $gc->silent = true;
         }
-        Craft::$app->getGc()->deleteOrphanedNestedElements(Entry::class, \craft\db\Table::ENTRIES);
+        if (method_exists($gc, 'deleteOrphanedNestedElements')) {
+            $gc->deleteOrphanedNestedElements(Entry::class, \craft\db\Table::ENTRIES);
+        }
 
         $published = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
         $this->assertSame(['X (variant)' => ['Y1', 'Y2', 'Y3'], 'K' => []], $blocks($published));
