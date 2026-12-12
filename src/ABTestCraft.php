@@ -332,15 +332,17 @@ class ABTestCraft extends BasePlugin
             }
         });
         // Switched off by a project config deploy (no plugin events fire then): the plugin is still loaded while
-        // it's applied. Switched back on the same way, it isn't, so the next check clears (R13-B3).
-        Craft::$app->getProjectConfig()->onUpdate(
-            ProjectConfig::PATH_PLUGINS . '.' . $this->handle . '.enabled',
-            function (ConfigEvent $event): void {
-                if ($event->newValue === false || $event->newValue === 'false') {
-                    FailOpen::run('Clearing tested pages', fn() => $this->pageCache->markSwitchedOff());
-                }
+        // it's applied. Switched back on the same way, it isn't, so the next check clears (R13-B3). Craft reports
+        // the change for the whole plugin (`plugins.abtestcraft`), not for its `enabled` key (R15-P1).
+        $switchedOff = function (ConfigEvent $event): void {
+            $enabled = is_array($event->newValue) ? ($event->newValue['enabled'] ?? null) : $event->newValue;
+            if ($enabled === false || $enabled === 'false' || $enabled === 0 || $enabled === '0') {
+                FailOpen::run('Clearing tested pages', fn() => $this->pageCache->markSwitchedOff());
             }
-        );
+        };
+        $projectConfig = Craft::$app->getProjectConfig();
+        $projectConfig->onUpdate(ProjectConfig::PATH_PLUGINS . '.' . $this->handle, $switchedOff);
+        $projectConfig->onUpdate(ProjectConfig::PATH_PLUGINS . '.' . $this->handle . '.enabled', $switchedOff);
 
         // Register license alerts in CP
         if (Craft::$app->getRequest()->getIsCpRequest()) {
@@ -936,6 +938,11 @@ class ABTestCraft extends BasePlugin
 
     private function chooseVersion(TemplateEvent $event): void
     {
+        // Craft's error page for a tested page that ended in an error (`{% exit 404 %}`): it renders as it is, and
+        // the visit was counted already (R15-A1)
+        if (Craft::$app->getErrorHandler()->exception !== null) {
+            return;
+        }
         $template = $event->template;
         $variables = $event->variables;
         try {

@@ -125,6 +125,10 @@ class CascadeService extends Component
             ->status(null)
             ->orderBy(['structureelements.lft' => SORT_ASC])
             ->ids();
+        // Not the test's own variant entries, if one was moved below the original after the test started: they're
+        // shown in the original's place, not as its child pages (R15-P3)
+        $variantIds = array_filter(array_map(fn($variant) => (int) $variant->entryId, $test->getVariants()));
+        $descendantIds = array_values(array_diff(array_map('intval', $descendantIds), $variantIds));
 
         if (empty($descendantIds)) {
             return 0; // No descendants to map

@@ -58,9 +58,20 @@ class PermissionsIntegrationTest extends Unit
 
     protected function _after(): void
     {
+        // The variant drafts the tests made (a draft has its page's slug: left behind, CI's checks found it, R15-X)
+        $draftIds = $this->testIds === [] ? [] : (new Query())->select(['draftId'])
+            ->from('{{%abtestcraft_variants}}')
+            ->where(['testId' => $this->testIds])->andWhere(['not', ['draftId' => null]])->column();
         foreach ($this->testIds as $id) {
             GoalRecord::deleteAll(['testId' => $id]);
             TestRecord::deleteAll(['id' => $id]);
+        }
+        // (after their tests: a test's variant draft can't be deleted while the test holds it)
+        foreach ($draftIds as $draftId) {
+            $draft = Entry::find()->draftId((int) $draftId)->site('*')->status(null)->one();
+            if ($draft) {
+                Craft::$app->getElements()->deleteElement($draft, true);
+            }
         }
         foreach ($this->userIds as $id) {
             $user = User::find()->id($id)->status(null)->one();

@@ -453,6 +453,7 @@ class CommerceService extends Component
         $amounts = self::orderAmounts($order);
         $money = null;
         foreach ($rows as $row) {
+            $this->countMissedPurchase($row);
             $unchanged = round((float) $row['amountNet'], 4) === $amounts['net']
                 && round((float) $row['amountTotal'], 4) === $amounts['total'];
             if ($unchanged || $this->getAdjustableTest((int) $row['testId'], (string) $row['variant']) === null) {
@@ -465,6 +466,32 @@ class CommerceService extends Component
                 'amountTotal' => $amounts['total'],
             ] + self::refundedColumns($amounts['net'], $amounts['total'], ...$money));
         }
+    }
+
+    /**
+     * An order row whose purchase wasn't counted because counting it failed (countAsPurchase): its visitor has no
+     * order counted as a purchase in the test
+     *
+     * @param array<string, mixed> $row
+     */
+    private function countMissedPurchase(array $row): void
+    {
+        if ($row['excluded'] || $row['countsAsPurchase']) {
+            return;
+        }
+        $testId = (int) $row['testId'];
+        $isBuyer = (new Query())
+            ->from(self::ORDERS_TABLE)
+            ->where(['testId' => $testId, 'visitorId' => $row['visitorId'], 'countsAsPurchase' => true])
+            ->exists();
+        $test = $isBuyer ? null : $this->getAdjustableTest($testId, (string) $row['variant']);
+        $visitor = $test ? VisitorRecord::findOne(['testId' => $testId, 'visitorId' => $row['visitorId']]) : null;
+        if ($test === null || $visitor === null) {
+            return;
+        }
+        $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType($testId, Goal::TYPE_PURCHASE);
+        $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: null;
+        $this->countAsPurchase($test, $visitor, $goal, $row['orderId'] !== null ? (int) $row['orderId'] : null, $date);
     }
 
     /**
@@ -966,12 +993,13 @@ class CommerceService extends Component
             ->from(self::ORDERS_TABLE)
             ->where(['testId' => $test->id, 'visitorId' => $visitor->visitorId, 'countsAsPurchase' => true])
             ->exists();
-        if (!$hasBuyerOrder && $orderId !== null) {
-            $where = ['testId' => $test->id, 'orderId' => $orderId];
+        $where = ['testId' => $test->id, 'orderId' => $orderId];
+        $flagged = !$hasBuyerOrder && $orderId !== null;
+        if ($flagged) {
             Db::update(self::ORDERS_TABLE, ['countsAsPurchase' => true], $where);
         }
 
-        ABTestCraft::getInstance()->tracking->recordVisitorConversion(
+        $counted = ABTestCraft::getInstance()->tracking->recordVisitorConversion(
             $test,
             $visitor,
             Goal::TYPE_PURCHASE,
@@ -979,6 +1007,11 @@ class CommerceService extends Component
             $date,
             true
         );
+        // The conversion failed (its tables locked): not a buyer either, so the results agree, and the order's
+        // next save counts it (recordOrderEdit) (R15-J3-3)
+        if (!$counted && $flagged && $test->isVersionActive((string) $visitor->variant)) {
+            Db::update(self::ORDERS_TABLE, ['countsAsPurchase' => false], $where);
+        }
     }
 
     /**

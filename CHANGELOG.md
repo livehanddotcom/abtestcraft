@@ -219,6 +219,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A visitor whose visitor ID cookie is gone, but who still has a test's cookie, is put back in that version only if the cookie is for this test and the version still gets visitors. A cookie for a version that was stopped, or one left from another test, put the visitor in a version the test no longer shows.
 - Showing a paused test's winner now clears the child pages from Blitz and Craft Cloud once their queued mapping has run, so they don't keep the version cached before.
 - A **Change this page** test no longer clears or maps again the pages below its page when one is moved. Only a **Use a different entry** test reaches the pages below its page.
+- A **Change this page** test whose variant edited a group block (its title, a block inside it, or a block added to it) keeps the whole group when the page removes it. The blocks inside that the variant hadn't edited were deleted with the page's group, so the variant showed an empty or partial group, and publishing the variant put that on the page.
+- Two saves of a page in the same second (an import or a script) that both edit a block the variant draft also edited now both reach the draft. The second was missed, and publishing the variant put the page's older text back.
+- A custom consent cookie whose name has a dot in it (`site.consent`) now grants consent. PHP stores such a cookie under an underscore, so the server never found it.
+- A consent banner's cookie that records a "no" now withdraws consent given earlier through Google Consent Mode or `ABTestCraft.setConsent()`.
+- A tested page whose template ends in an error (`{% exit 404 %}`) now shows Craft's error page to every visitor, counted once. Variant visitors got the variant's template without its variables (an error in production), and every visitor was counted twice.
+- On MySQL, the plugin's own queries also wait at most 2 seconds for a lock on its tables. A lock held there (a backup without `--single-transaction`, `LOCK TABLES`, a long migration) made every page, tracking request, checkout and entry save wait for it, up to 50 seconds for a row lock and without practical limit for a table lock, and other shoppers' add to cart could fail while one waited.
+- Switching ABTestCraft off and on by a project config deploy now clears the tested pages from Blitz and Craft Cloud and maps child pages again, as switching it in the control panel does. Pages cached while it was off kept being served without the test.
+- A purchase that couldn't be counted (the plugin's tables locked) is counted on the order's next save. The order made its visitor a buyer in the revenue results but never counted in the Purchases goal.
+- On Postgres, the 1.10.0 update builds its new index on the orders table without blocking it, so an order completed during the update is counted.
+- The recent problems in Diagnostics are no longer replaced by one request's when reading them failed (the plugin's tables locked).
+- A **Change this page** test can start on a page above a page with a running **Use a different entry** test, whichever starts first. Its child pages aren't in it.
+- A **Use a different entry** test's variant entry moved below its original page after the test started is no longer treated as one of the original's child pages. Visits to its own address were assigned and counted.
 
 ### Security
 - After a refused save (a forged request with any entry's ID), the test form showed that entry's title and address to someone who can't view it. The form now leaves out entries the person can't view.

@@ -78,10 +78,16 @@ function record(): void
 {
     $db = Craft::$app->getDb();
     $now = Db::prepareDateForDb(new DateTime());
-    $page = (int) (new Query())->select(['elementId'])->from('{{%elements_sites}}')
-        ->where(['slug' => 'upgrade-original'])->scalar();
-    $variantPage = (int) (new Query())->select(['elementId'])->from('{{%elements_sites}}')
-        ->where(['slug' => 'upgrade-variant'])->scalar();
+    // The pages themselves, not a draft of one a test suite left behind with the same slug (Postgres returns
+    // rows in no fixed order, so the draft came first now and then: the check's test then had no variant, R15-X)
+    $pageId = fn(string $slug): int => (int) (new Query())->select(['e.id'])
+        ->from(['e' => '{{%elements}}'])
+        ->innerJoin(['es' => '{{%elements_sites}}'], '[[es.elementId]] = [[e.id]]')
+        ->where(['es.slug' => $slug, 'e.draftId' => null, 'e.revisionId' => null, 'e.dateDeleted' => null])
+        ->orderBy(['e.id' => SORT_ASC])
+        ->scalar();
+    $page = $pageId('upgrade-original');
+    $variantPage = $pageId('upgrade-variant');
     if (!$page || !$variantPage) {
         fwrite(STDERR, "The upgrade pages are missing (tests/ci/seed.php)\n");
         exit(1);

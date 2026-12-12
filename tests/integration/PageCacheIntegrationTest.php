@@ -700,6 +700,48 @@ class PageCacheIntegrationTest extends Unit
     }
 
     /**
+     * R15-P3: a variant entry moved below its original after the test started was mapped as one of the original's
+     * child pages: visits to its own address were assigned and counted, some as the original.
+     */
+    public function testAVariantMovedBelowItsOriginalIsntOneOfItsChildPages(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+
+        $variant->setParentId((int) $parent->id);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($variant));
+        $cascade = ABTestCraft::getInstance()->cascade;
+        $this->assertTrue($cascade->doRebuildDescendants(ABTestCraft::getInstance()->tests->getTestById((int) $test->id)));
+
+        $this->assertNotNull($cascade->getCascadeInfo((int) $child->id, (int) $parent->siteId), 'The child page is mapped');
+        $this->assertNull($cascade->getCascadeInfo((int) $variant->id, (int) $parent->siteId), 'The variant isn\'t');
+    }
+
+    /**
+     * R15-P2: a "Change this page" test on a parent page was refused when a test on a child page had started first
+     * (started the other way round, both ran). Its child pages aren't in it, so the two don't overlap.
+     */
+    public function testAChangeThisPageTestDoesntOverlapATestBelowIt(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $childTest = $this->createTest($child, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($childTest));
+
+        $parentTest = new Test();
+        $parentTest->siteId = (int) $parent->siteId;
+        $parentTest->controlEntryId = (int) $parent->id;
+        $parentTest->variantType = Test::VARIANT_TYPE_DRAFT;
+        $this->assertNull(ABTestCraft::getInstance()->tests->getOverlappingRunningTest($parentTest));
+
+        // A "Use a different entry" test there does take its child pages, so it still overlaps
+        $parentTest->variantType = Test::VARIANT_TYPE_ENTRY;
+        $this->assertSame((int) $childTest->id, (int) ABTestCraft::getInstance()->tests->getOverlappingRunningTest($parentTest)?->id);
+    }
+
+    /**
      * R13-B3: switched off and on again by a project config deploy, which fires no plugin events. Pages are
      * cleared as it goes off, and by the first check once it's back.
      */
@@ -724,7 +766,10 @@ class PageCacheIntegrationTest extends Unit
         $state = $plugin->state;
         try {
             Craft::$app->getProjectConfig()->trigger(\craft\services\ProjectConfig::EVENT_UPDATE_ITEM, new \craft\events\ConfigEvent([
-                'path' => 'plugins.abtestcraft.enabled', 'oldValue' => true, 'newValue' => false,
+                // As Craft reports a deploy's change: for the whole plugin, not its `enabled` key (R15-P1)
+                'path' => 'plugins.abtestcraft',
+                'oldValue' => ['edition' => 'standard', 'enabled' => true, 'schemaVersion' => '1'],
+                'newValue' => ['edition' => 'standard', 'enabled' => false, 'schemaVersion' => '1'],
             ]));
             $this->assertContains((int) $test->id, $fake->cleared, 'Cleared as it goes off');
             $this->assertSame('1', $state->get(\livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY));

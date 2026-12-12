@@ -77,7 +77,8 @@ class ConsentService extends Component
             return false;
         }
         if ($own === '1') {
-            return true;
+            // A banner's later "no" withdraws it (R15-C2)
+            return !$this->bannerSaysNo();
         }
 
         return $this->bannerCookieGrantsConsent();
@@ -99,6 +100,17 @@ class ConsentService extends Component
             return true;
         }
 
+        return $this->bannerSaysNo();
+    }
+
+    /**
+     * Whether a banner's cookie records a choice without analytics, and none records one with it
+     */
+    private function bannerSaysNo(): bool
+    {
+        if ($this->bannerCookieGrantsConsent()) {
+            return false;
+        }
         $settings = ABTestCraft::getInstance()->getSettings();
         $presets = match ($settings->consentCookie) {
             'auto' => array_keys(self::BANNER_PRESETS),
@@ -112,7 +124,7 @@ class ConsentService extends Component
         }
         if ($settings->consentCookie === 'custom' && $settings->consentCookieName !== '') {
             // Present without the value that means yes
-            return is_string($_COOKIE[$settings->consentCookieName] ?? null);
+            return $this->customCookie() !== null;
         }
 
         return false;
@@ -139,7 +151,10 @@ class ConsentService extends Component
 
         $secure = Craft::$app->getRequest()->getIsSecureConnection();
         foreach (array_keys($_COOKIE) as $name) {
-            if (!is_string($name) || !str_starts_with($name, '_abtestcraft_') || $name === self::CONSENT_COOKIE) {
+            // The consent cookie stays when it records the "no". A "yes" a banner has since overruled goes, so the
+            // page script agrees (R15-C2).
+            $kept = $name === self::CONSENT_COOKIE && $_COOKIE[$name] !== '1';
+            if (!is_string($name) || !str_starts_with($name, '_abtestcraft_') || $kept) {
                 continue;
             }
             setcookie($name, '', [
@@ -331,12 +346,27 @@ JS;
     private function customCookieGrants(): bool
     {
         $settings = ABTestCraft::getInstance()->getSettings();
-        $value = $settings->consentCookieName !== '' ? ($_COOKIE[$settings->consentCookieName] ?? null) : null;
-        if (!is_string($value)) {
+        $value = $this->customCookie();
+        if ($value === null) {
             return false;
         }
 
         return $settings->consentCookieValue === ''
             || str_contains(rawurldecode($value), $settings->consentCookieValue);
+    }
+
+    /**
+     * The custom consent cookie's value. PHP stores a cookie whose name has a dot in it (site.consent) under an
+     * underscore (site_consent), so it's looked up both ways (R15-C1).
+     */
+    private function customCookie(): ?string
+    {
+        $name = ABTestCraft::getInstance()->getSettings()->consentCookieName;
+        if ($name === '') {
+            return null;
+        }
+        $value = $_COOKIE[$name] ?? $_COOKIE[strtr($name, '.', '_')] ?? null;
+
+        return is_string($value) ? $value : null;
     }
 }

@@ -629,6 +629,108 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * R15-M1: a group the variant edited stayed in the variant when the page removed it, but the blocks inside it
+     * that the variant didn't edit were deleted with the page's group: the variant showed an empty or partial group,
+     * and publishing put that on the page. The variant edits the group's title, a block inside it, or adds a block
+     * to it.
+     */
+    public function testAGroupTheVariantEditedKeepsItsBlocksWhenThePageRemovesIt(): void
+    {
+        foreach (['title', 'inner block', 'added block'] as $edit) {
+            [$page, $matrix] = $this->makeVersionedPage(true);
+            [$groupType, $inner, $itemType] = $this->nestedMatrix($matrix);
+            $item = fn(string $title) => ['type' => $itemType, 'enabled' => true, 'title' => $title, 'fields' => []];
+            $group = fn(string $title, ?array $innerValue) => ['type' => $groupType, 'enabled' => true, 'title' => $title, 'fields' => $innerValue === null ? [] : [$inner => $innerValue]];
+            $page->setFieldValue($matrix, ['sortOrder' => ['new1', 'new2'], 'entries' => [
+                'new1' => $group('X', ['sortOrder' => ['new1', 'new2'], 'entries' => ['new1' => $item('Y1'), 'new2' => $item('Y2')]]),
+                'new2' => $group('K', null),
+            ]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+            $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+            $draft = $test->getVariantEntry();
+            [$x, $k] = $draft->getFieldValue($matrix)->status(null)->all();
+            $ys = $x->getFieldValue($inner)->status(null)->all();
+            $order = [(string) $ys[0]->id, (string) $ys[1]->id];
+            $draftX = match ($edit) {
+                'title' => $group('X (variant)', null),
+                'inner block' => $group('X', ['sortOrder' => $order, 'entries' => [(string) $ys[0]->id => $item('Y1 (variant)')]]),
+                'added block' => $group('X', ['sortOrder' => [...$order, 'new1'], 'entries' => ['new1' => $item('Added')]]),
+            };
+            $draft->setFieldValue($matrix, ['sortOrder' => [(string) $x->id, (string) $k->id], 'entries' => [(string) $x->id => $draftX]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+
+            // The page removes the group
+            sleep(1);
+            $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $pk = $page->getFieldValue($matrix)->status(null)->all()[1];
+            $page->setFieldValue($matrix, ['sortOrder' => [(string) $pk->id], 'entries' => []]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+
+            $expected = match ($edit) {
+                'title' => ['X (variant)' => ['Y1', 'Y2'], 'K' => []],
+                'inner block' => ['X' => ['Y1 (variant)', 'Y2'], 'K' => []],
+                'added block' => ['X' => ['Y1', 'Y2', 'Added'], 'K' => []],
+            };
+            $blocks = function(Entry $owner) use ($matrix, $inner): array {
+                $out = [];
+                foreach ($owner->getFieldValue($matrix)->status(null)->all() as $b) {
+                    $out[$b->title] = array_map(fn(Entry $y) => $y->title, $b->getFieldValue($inner)->status(null)->all());
+                }
+                return $out;
+            };
+            $this->assertSame($expected, $blocks($test->getVariantEntry()), "The variant keeps the whole group ($edit)");
+
+            if ($edit === 'title') {
+                $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+                sleep(1);
+                $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+                $published = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+                $this->assertSame($expected, $blocks($published), 'Publishing puts the whole group on the page');
+            }
+        }
+    }
+
+    /**
+     * R15-M2: two saves of the page in one second that both edit a block the variant has its own copy of (an
+     * import, a script): Craft took the copy as up to date after the first, so the second never reached the
+     * variant, and publishing put the page's older text back.
+     */
+    public function testTwoQuickPageSavesBothReachABlockTheVariantEdited(): void
+    {
+        [$page, $matrix, $blockType] = $this->makeVersionedPage(true);
+        $text = $this->textField($matrix, $blockType);
+        $block = fn(string $title, ?string $value) => ['type' => $blockType, 'enabled' => true, 'title' => $title, 'fields' => $value === null ? [] : [$text => $value]];
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1'], 'entries' => ['new1' => $block('B', 't1')]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+        $draft = $test->getVariantEntry();
+        $b = $draft->getFieldValue($matrix)->status(null)->one();
+        $draft->setFieldValue($matrix, ['sortOrder' => [(string) $b->id], 'entries' => [(string) $b->id => $block('B (variant)', null)]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+
+        // Both saves at the start of one second
+        sleep(1);
+        time_nanosleep(0, (int) ((1 - fmod(microtime(true), 1)) * 1e9));
+        foreach (['t2', 't3'] as $value) {
+            $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $pb = $page->getFieldValue($matrix)->status(null)->one();
+            $page->setFieldValue($matrix, ['sortOrder' => [(string) $pb->id], 'entries' => [(string) $pb->id => $block('B', $value)]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        }
+
+        $vb = $test->getVariantEntry()->getFieldValue($matrix)->status(null)->one();
+        if (version_compare(Craft::$app->getVersion(), '5.6.2', '<')) {
+            // Before Craft 5.6.2 the page's edits to a block's fields never reach a draft's copy of the block
+            // (craftcms/cms#16519, in the README)
+            $this->assertSame(['B (variant)', 't1'], [$vb->title, (string) $vb->getFieldValue($text)]);
+            return;
+        }
+        $this->assertSame(['B (variant)', 't3'], [$vb->title, (string) $vb->getFieldValue($text)]);
+    }
+
+    /**
      * R14-M2: a revert only marked the page's own changes as new, not its blocks'. A block the variant has its own
      * copy of (it edited the block's title) kept the text the page was reverted away from, and publishing the
      * variant put it back on the page.

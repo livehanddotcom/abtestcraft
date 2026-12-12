@@ -482,6 +482,41 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertArrayNotHasKey('_abtestcraft_vid', $_COOKIE, 'Removed after a no');
     }
 
+    /**
+     * R15-C1: PHP stores a cookie whose name has a dot in it under an underscore, so a custom consent cookie named
+     * site.consent never granted consent on the server (the page script read it). R15-C2: a "yes" recorded from
+     * Consent Mode or setConsent() won over a banner cookie that later recorded a "no".
+     */
+    public function testACustomCookieWithADotAndABannersLaterNo(): void
+    {
+        $consent = ABTestCraft::getInstance()->consent;
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $settings->requireConsent = true;
+
+        $settings->consentCookie = 'custom';
+        $settings->consentCookieName = 'site.consent';
+        $settings->consentCookieValue = 'stats';
+        $_COOKIE = ['site_consent' => 'stats'];
+        $this->assertTrue($consent->hasConsent(), 'A dotted name, as PHP stores it');
+        $_COOKIE = ['site_consent' => 'none'];
+        $this->assertTrue($consent->hasWithdrawnConsent(), 'A dotted name, without the value');
+
+        $settings->consentCookie = 'auto';
+        $_COOKIE = [ConsentService::CONSENT_COOKIE => '1'];
+        $this->assertTrue($consent->hasConsent(), 'A yes, no banner cookie');
+        $_COOKIE = [ConsentService::CONSENT_COOKIE => '1', 'cmplz_statistics' => 'allow'];
+        $this->assertTrue($consent->hasConsent(), 'A yes, and the banner agrees');
+        $_COOKIE = [ConsentService::CONSENT_COOKIE => '1', 'cmplz_statistics' => 'deny', '_abtestcraft_vid' => 'x'];
+        $this->assertFalse($consent->hasConsent(), 'The banner now says no');
+        $this->assertTrue($consent->hasWithdrawnConsent());
+        $consent->removeCookiesWithoutConsent();
+        $this->assertSame(['cmplz_statistics' => 'deny'], $_COOKIE, 'The overruled yes goes with the tracking cookies');
+
+        $settings->consentCookie = 'none';
+        $_COOKIE = [ConsentService::CONSENT_COOKIE => '1', 'cmplz_statistics' => 'deny'];
+        $this->assertTrue($consent->hasConsent(), 'Banner cookies not used');
+    }
+
     public function testConsentScript(): void
     {
         $consent = ABTestCraft::getInstance()->consent;

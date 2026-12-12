@@ -969,7 +969,7 @@
                     <p class="visually-hidden">
                         {%- if chartFirst -%}
                             From {{ chartFirst.date }} to {{ chartLast.date }}, the cumulative {{ isRevenue ? 'revenue per visitor' : 'conversion rate' }} went
-                            {%- for version in versions %} {{ not loop.first and loop.last ? 'and ' }}from {{ isRevenue ? macros.money(chartFirst[version].revenuePerVisitor ?? 0, currency)|trim : chartFirst[version].rate ~ '%' }} to {{ isRevenue ? macros.money(chartLast[version].revenuePerVisitor ?? 0, currency)|trim : chartLast[version].rate ~ '%' }} for the {{ labels[version][:1]|lower ~ labels[version][1:] }}{{ loop.last ? '.' : ',' }}{% endfor %}
+                            {%- for version in versions %} {{ not loop.first and loop.last ? 'and ' }}from {{ isRevenue ? macros.money(chartFirst[version].revenuePerVisitor ?? 0, currency)|trim : chartFirst[version].rate ~ '%' }} to {{ isRevenue ? macros.money(chartLast[version].revenuePerVisitor ?? 0, currency)|trim : chartLast[version].rate ~ '%' }} for {{ labels[version] in ['Original', 'Variant'] ? 'the ' ~ labels[version]|lower : labels[version] }}{{ loop.last ? '.' : ',' }}{% endfor %}
                         {%- endif %}
                         {{- stats.dailyStats|length > 1 ? ' Every day\'s figures are in Daily figures, further down.' -}}
                     </p>
@@ -991,7 +991,7 @@
                     <p class="visually-hidden">
                         {%- if chartFirst -%}
                             From {{ chartFirst.date }} to {{ chartLast.date }}, new visitors:
-                            {%- for version in versions %} {{ stats.dailyStats|reduce((sum, d) => sum + (d[version].visitors ?? 0), 0)|number_format }} to the {{ labels[version][:1]|lower ~ labels[version][1:] }}{{ loop.last ? '.' : ',' }}{% endfor %}
+                            {%- for version in versions %} {{ stats.dailyStats|reduce((sum, d) => sum + (d[version].visitors ?? 0), 0)|number_format }} to {{ labels[version] in ['Original', 'Variant'] ? 'the ' ~ labels[version]|lower : labels[version] }}{{ loop.last ? '.' : ',' }}{% endfor %}
                         {%- endif %}
                         {{- stats.dailyStats|length > 1 ? ' Every day\'s figures are in Daily figures, further down.' -}}
                     </p>

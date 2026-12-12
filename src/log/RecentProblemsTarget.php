@@ -63,7 +63,9 @@ class RecentProblemsTarget extends Target
 
     private function save(\livehand\abtestcraft\services\StateService $state): void
     {
-        $kept = self::read();
+        // Read or fail: when the read times out (the plugin's tables are locked), writing would replace the
+        // problems kept so far with only this request's, losing the ones that explain the outage (R15-F2)
+        $kept = self::decode(ABTestCraft::getInstance()?->state->get(self::STATE_KEY));
         foreach ($this->messages as [$text, $level, $category, $timestamp]) {
             if (!is_string($text)) {
                 $text = $text instanceof \Throwable ? $text->getMessage() : Json::encode($text);
@@ -93,7 +95,15 @@ class RecentProblemsTarget extends Target
     public static function read(): array
     {
         try {
-            $json = ABTestCraft::getInstance()?->state->get(self::STATE_KEY);
+            return self::decode(ABTestCraft::getInstance()?->state->get(self::STATE_KEY));
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    private static function decode(?string $json): array
+    {
+        try {
             $kept = $json ? Json::decode($json) : [];
         } catch (\Throwable) {
             return [];
