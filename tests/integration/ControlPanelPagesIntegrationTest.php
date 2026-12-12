@@ -486,6 +486,10 @@ class ControlPanelPagesIntegrationTest extends Unit
         $config = Craft::$app->getConfig()->getGeneral();
         $allow = $config->allowAdminChanges;
         $config->allowAdminChanges = false;
+        if (!method_exists(\craft\base\Plugin::class, 'getReadOnlySettingsResponse')) {
+            // Craft before read-only settings pages refuses the page itself
+            $this->expectException(\yii\web\ForbiddenHttpException::class);
+        }
         try {
             $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
         } finally {
