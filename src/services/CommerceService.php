@@ -563,7 +563,11 @@ class CommerceService extends Component
         if ($changed === [] || !$this->isCommerceInstalled()) {
             return;
         }
-        $statusIds = (new Query())->select(['id'])->from('{{%commerce_orderstatuses}}')->where(['uid' => $changed])->column();
+        $statusIds = (new Query())
+            ->select(['id'])
+            ->from('{{%commerce_orderstatuses}}')
+            ->where(['uid' => $changed])
+            ->column();
         if ($statusIds === []) {
             return;
         }
