@@ -1012,6 +1012,51 @@ class CommerceIntegrationTest extends Unit
         $this->assertEquals(30, (float) $this->orderRow($second, $order)['amountTotal']);
     }
 
+    /**
+     * R16-G1: ticking a status under "Don't count orders with these statuses" (or unticking it) while a test runs
+     * left orders already in that status as they were: the results didn't follow the setting
+     */
+    public function testChangingTheExcludedStatusesRechecksOrdersAlreadyInTests(): void
+    {
+        $cancelled = $this->createStatus();
+        $test = $this->createTest();
+        $ended = $this->createTest();
+        $this->assign($test);
+        $this->assign($ended);
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        $this->changeStatus($order, $cancelled);
+        $this->assertFalse((bool) $this->orderRow($test, $order)['excluded'], 'Nothing ticked yet: it counts');
+        $this->assertSame(1, $this->buyers($test));
+        Db::update('{{%abtestcraft_tests}}', ['status' => Test::STATUS_COMPLETED], ['id' => $ended->id]);
+
+        $plugin = ABTestCraft::getInstance();
+        $plugins = Craft::$app->getPlugins();
+        $original = $plugin->getSettings()->excludedOrderStatuses;
+        try {
+            // As the settings page saves it
+            $this->assertTrue($plugins->savePluginSettings($plugin, ['excludedOrderStatuses' => [$cancelled->uid]]));
+            $this->assertTrue((bool) $this->orderRow($test, $order)['excluded'], 'Ticked: it stops counting');
+            $this->assertSame(0, $this->buyers($test));
+            $this->assertFalse((bool) $this->orderRow($ended, $order)['excluded'], 'An ended test keeps its results');
+            $this->assertSame(1, $this->buyers($ended));
+
+            $this->assertTrue($plugins->savePluginSettings($plugin, ['excludedOrderStatuses' => []]));
+            $this->assertFalse((bool) $this->orderRow($test, $order)['excluded'], 'Unticked: it counts again');
+            $this->assertSame(1, $this->buyers($test));
+
+            // As a deploy reports it: the whole plugin's config
+            Craft::$app->getProjectConfig()->trigger(\craft\services\ProjectConfig::EVENT_UPDATE_ITEM, new \craft\events\ConfigEvent([
+                'path' => 'plugins.abtestcraft',
+                'oldValue' => ['enabled' => true, 'settings' => ['excludedOrderStatuses' => []]],
+                'newValue' => ['enabled' => true, 'settings' => ['excludedOrderStatuses' => [$cancelled->uid]]],
+            ]));
+            $this->assertTrue((bool) $this->orderRow($test, $order)['excluded'], 'Deployed: it stops counting');
+        } finally {
+            $plugins->savePluginSettings($plugin, ['excludedOrderStatuses' => $original]);
+        }
+    }
+
     public function testAnOrderEditedWhileCancelledCountsAtItsNewValueWhenRestored(): void
     {
         $cancelled = $this->createStatus();

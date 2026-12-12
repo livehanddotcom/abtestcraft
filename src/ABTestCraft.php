@@ -345,6 +345,36 @@ class ABTestCraft extends BasePlugin
         $projectConfig->onUpdate(ProjectConfig::PATH_PLUGINS . '.' . $this->handle, $switchedOff);
         $projectConfig->onUpdate(ProjectConfig::PATH_PLUGINS . '.' . $this->handle . '.enabled', $switchedOff);
 
+        // "Don't count orders with these statuses" changed, on the settings page or by a deploy (reported for the
+        // plugin, its settings or the setting itself): orders already in tests follow (R16-G1). Rechecking twice
+        // changes nothing.
+        $statusesChanged = function (ConfigEvent $event): void {
+            $statuses = function (mixed $value) use ($event): array {
+                $depth = substr_count($event->path, '.');
+                $value = match (true) {
+                    $depth === 1 => is_array($value) ? ($value['settings']['excludedOrderStatuses'] ?? []) : [],
+                    $depth === 2 => is_array($value) ? ($value['excludedOrderStatuses'] ?? []) : [],
+                    default => $value,
+                };
+                return is_array($value) ? array_values(array_filter($value, 'is_string')) : [];
+            };
+            $before = $statuses($event->oldValue);
+            $after = $statuses($event->newValue);
+            if (array_diff($before, $after) !== [] || array_diff($after, $before) !== []) {
+                FailOpen::run(
+                    'Rechecking orders after the excluded statuses changed',
+                    fn() => $this->commerce->recheckExcludedStatuses($before, $after),
+                );
+            }
+        };
+        // (set for the first time, it's added; emptied, Craft may report it removed)
+        foreach (['', '.settings', '.settings.excludedOrderStatuses'] as $suffix) {
+            $path = ProjectConfig::PATH_PLUGINS . '.' . $this->handle . $suffix;
+            $projectConfig->onAdd($path, $statusesChanged);
+            $projectConfig->onUpdate($path, $statusesChanged);
+            $projectConfig->onRemove($path, $statusesChanged);
+        }
+
         // Register license alerts in CP
         if (Craft::$app->getRequest()->getIsCpRequest()) {
             Event::on(

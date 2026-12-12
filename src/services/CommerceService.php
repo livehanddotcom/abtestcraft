@@ -499,12 +499,12 @@ class CommerceService extends Component
      * counting, and moving back out counts it again (while its test runs).
      * A visitor whose only counted order stops counting is no longer a buyer.
      */
-    public function recordStatusChange(Order $order): void
+    public function recordStatusChange(Order $order, ?array $excludedStatuses = null): void
     {
         if (!$order->id) {
             return;
         }
-        $excluded = $this->isExcludedStatus($order);
+        $excluded = $this->isExcludedStatus($order, $excludedStatuses);
 
         foreach ($this->getOrderRows((int) $order->id) as $row) {
             if ((bool) $row['excluded'] === $excluded) {
@@ -545,6 +545,39 @@ class CommerceService extends Component
                 $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: null;
                 $orderId = $row['orderId'] !== null ? (int) $row['orderId'] : null;
                 $this->countAsPurchase($test, $visitor, $goal, $orderId, $date);
+            }
+        }
+    }
+
+    /**
+     * "Don't count orders with these statuses" changed (on the settings page or by a deploy): orders already in
+     * running and paused tests whose status was added or removed stop or start counting, as if they had just moved
+     * into that status (R16-G1). Ended tests keep their results.
+     *
+     * @param string[] $before Status UIDs
+     * @param string[] $after
+     */
+    public function recheckExcludedStatuses(array $before, array $after): void
+    {
+        $changed = array_values(array_unique(array_merge(array_diff($before, $after), array_diff($after, $before))));
+        if ($changed === [] || !$this->isCommerceInstalled()) {
+            return;
+        }
+        $statusIds = (new Query())->select(['id'])->from('{{%commerce_orderstatuses}}')->where(['uid' => $changed])->column();
+        if ($statusIds === []) {
+            return;
+        }
+        $orderIds = (new Query())
+            ->select(['o.orderId'])
+            ->distinct()
+            ->from(self::ORDERS_TABLE . ' o')
+            ->innerJoin('{{%abtestcraft_tests}} t', '[[t.id]] = [[o.testId]]')
+            ->innerJoin('{{%commerce_orders}} co', '[[co.id]] = [[o.orderId]]')
+            ->where(['t.status' => [Test::STATUS_RUNNING, Test::STATUS_PAUSED], 'co.orderStatusId' => $statusIds])
+            ->column();
+        foreach (array_chunk(array_map('intval', $orderIds), 100) as $ids) {
+            foreach (Order::find()->id($ids)->status(null)->all() as $order) {
+                $this->recordStatusChange($order, $after);
             }
         }
     }
@@ -1175,9 +1208,9 @@ class CommerceService extends Component
     /**
      * Whether the order's status is one the settings say not to count
      */
-    private function isExcludedStatus(Order $order): bool
+    private function isExcludedStatus(Order $order, ?array $excluded = null): bool
     {
-        $excluded = ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses;
+        $excluded ??= ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses;
         if ($excluded === []) {
             return false;
         }
