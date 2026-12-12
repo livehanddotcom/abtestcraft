@@ -779,6 +779,7 @@ class VariantDraftsService extends Component
                 if ($draft) {
                     // Covers every site; Craft only does this itself when someone opens the draft
                     $this->settleRemovedBlocks($draft);
+                    $this->shareChangedNestedFields((int) $draft->id);
                     $before = $this->blockOrder((int) $draft->id);
                     Craft::$app->getElements()->mergeCanonicalChanges($draft);
                     $this->untieBlockOrder((int) $draft->id, $before);
@@ -789,6 +790,53 @@ class VariantDraftsService extends Component
             if ($merged && $test->isServingWinner()) {
                 ABTestCraft::getInstance()->pageCache->clearTestPages($test);
             }
+        }
+    }
+
+    /**
+     * A field of nested entries (Matrix, CKEditor) the variant changed on one site counts as changed on every site
+     * its entries are shared with, at every level. The entries' order is one for all those sites, but Craft records
+     * the change on the site it was made on only, and its merge starts with the draft's other sites: on one where
+     * the field wasn't changed it copies the page's entries in the page's order, so a variant that reordered blocks
+     * (on the test's site) got the page's order back at the page's next save (R17-JB-F1). Plain Craft drafts lose
+     * a reorder the same way when they're opened after the page changed.
+     */
+    private function shareChangedNestedFields(int $elementId, int $depth = 0): void
+    {
+        if ($depth > 10) {
+            return;
+        }
+        $rows = (new Query())->from(Table::CHANGEDFIELDS)->where(['elementId' => $elementId])->all();
+        $fields = Craft::$app->getFields();
+        foreach ($rows as $row) {
+            $field = $fields->getFieldById((int) $row['fieldId']);
+            $manager = $field ? self::nestedElementManager($field) : null;
+            if ($manager === null) {
+                continue;
+            }
+            $owner = Entry::find()->id($elementId)->siteId((int) $row['siteId'])
+                ->drafts(null)->provisionalDrafts(null)->status(null)->one();
+            if ($owner === null) {
+                continue;
+            }
+            foreach ($manager->getSupportedSiteIds($owner) as $siteId) {
+                if ((int) $siteId === (int) $row['siteId']) {
+                    continue;
+                }
+                Db::upsert(Table::CHANGEDFIELDS, array_merge($row, ['siteId' => (int) $siteId]), false, [], false);
+            }
+        }
+
+        // The draft's own copies of blocks, whose fields can hold blocks too
+        $copies = (new Query())
+            ->select(['o.elementId'])
+            ->from(['o' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+            ->where(['o.ownerId' => $elementId])
+            ->andWhere(['not', ['e.canonicalId' => null]])
+            ->column();
+        foreach ($copies as $copyId) {
+            $this->shareChangedNestedFields((int) $copyId, $depth + 1);
         }
     }
 

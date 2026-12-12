@@ -1348,6 +1348,92 @@ class VariantDraftsIntegrationTest extends Unit
         }
     }
 
+    /**
+     * R17-JB-F1: a variant that reordered the page's blocks got the page's order back at the page's next save. Block
+     * order is one for every site the blocks are shared with, but Craft records the change on the site it was made
+     * on, and its merge copied the page's blocks, in the page's order, on the draft's other site. Fails on the old
+     * code with three sites, two of them in a group (R17's JB site); two sites alone don't make Craft copy them.
+     *
+     * @group needs-sites-and-revisions
+     */
+    public function testAVariantsBlockOrderSurvivesThePagesNextSave(): void
+    {
+        $sites = Craft::$app->getSites()->getAllSites();
+        if (count($sites) < 2) {
+            $this->markTestSkipped('Needs two sites');
+        }
+        $page = $this->makePage((int) $sites[1]->id);
+        $page = Entry::find()->id($page->id)->siteId($sites[1]->id)->status(null)->one();
+        $matrix = null;
+        $blockType = null;
+        foreach ($page?->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+            if (
+                $field instanceof \craft\fields\Matrix
+                && in_array((int) $sites[0]->id, array_map('intval', array_map(
+                    fn($site) => is_array($site) ? $site['siteId'] : $site,
+                    \craft\helpers\ElementHelper::supportedSitesForElement($page)
+                )), true)
+                && $field->propagationMethod === \craft\enums\PropagationMethod::All
+            ) {
+                $matrix = $field->handle;
+                $blockType = $field->getEntryTypes()[0] ?? null;
+                break;
+            }
+        }
+        if ($matrix === null || $blockType === null) {
+            $this->markTestSkipped('Needs a Matrix field shared by both sites');
+        }
+        $block = fn() => array_filter([
+            'type' => $blockType->handle,
+            'enabled' => true,
+            'title' => $blockType->hasTitleField ? 'Block ' . StringHelper::randomString(4) : null,
+            'fields' => [],
+        ], fn($v) => $v !== null);
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1', 'new2', 'new3'], 'entries' => [
+            'new1' => $block(), 'new2' => $block(), 'new3' => $block(),
+        ]]);
+        if (!Craft::$app->getElements()->saveElement($page)) {
+            $this->markTestSkipped('Couldn\'t add blocks: ' . json_encode($page->getErrors()));
+        }
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $key = fn(Entry $b) => (int) ($b->getCanonicalId() ?? $b->id);
+        $order = fn() => array_map($key, $test->getVariantEntry()->getFieldValue($matrix)->status(null)->all());
+
+        // The variant moves the last block to the top, and changes nothing else
+        $draft = $test->getVariantEntry();
+        [$a, $b, $c] = array_map(fn(Entry $e) => (string) $e->id, $draft->getFieldValue($matrix)->status(null)->all());
+        $draft->setFieldValue($matrix, ['sortOrder' => [$c, $a, $b]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+        $reordered = $order();
+        $this->assertSame(3, count($reordered));
+
+        // A translator edits a text in one of the page's blocks on the test's site, in the entry editor: through a
+        // provisional draft, applied to the page
+        $text = null;
+        foreach ($blockType->getFieldLayout()->getCustomFields() as $field) {
+            if ($field instanceof \craft\fields\PlainText) {
+                $text = $field->handle;
+                break;
+            }
+        }
+        if ($text === null) {
+            $this->markTestSkipped('Needs a block type with a plain text field');
+        }
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $provisional = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id, null, null, [], true);
+        $blocks = $provisional->getFieldValue($matrix)->status(null)->all();
+        $provisional->setFieldValue($matrix, [
+            'sortOrder' => array_map(fn(Entry $e) => (string) $e->id, $blocks),
+            'entries' => [
+                $blocks[0]->id => array_merge($block(), ['fields' => [$text => 'Edited by a translator']]),
+            ],
+        ]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($provisional), json_encode($provisional->getErrors()));
+        Craft::$app->getDrafts()->applyDraft($provisional);
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+        $this->assertSame($reordered, $order(), 'The variant keeps its own order');
+    }
+
     private function makePage(?int $alsoOnSiteId = null): Entry
     {
         return $this->makePageIn($this->samplePage($alsoOnSiteId));
