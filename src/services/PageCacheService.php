@@ -297,7 +297,7 @@ class PageCacheService extends Component
     public function markSwitchedOffIfTestPagesCached(): bool
     {
         $blitz = $this->getBlitz();
-        $storage = $blitz?->cacheStorage ?? null;
+        $storage = $blitz->cacheStorage ?? null;
         if ($storage === null || !class_exists(self::BLITZ_SITE_URI_CLASS)) {
             return false;
         }
