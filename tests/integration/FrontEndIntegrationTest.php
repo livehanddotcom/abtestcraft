@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\db\Query;
+use craft\db\Table;
 use craft\elements\Entry;
 use craft\helpers\App;
 use craft\helpers\Db;
@@ -160,6 +161,35 @@ class FrontEndIntegrationTest extends Unit
         $switchedOff = $this->get('/pages/original-page', [$cookie => $this->cookieFor($test, 'variant')]);
         $this->assertSame('Original page', $this->title($switchedOff));
         $this->assertSame(['control' => 1, 'variant' => 1], $this->dailyVisitors($test), 'Counted for the original');
+    }
+
+    /**
+     * R17-JC-1: a cookie from before 1.10.0 has no code, and 1.9.0 never renewed the visitor ID, so it often expired
+     * first. Those visitors were split again after the update, and many saw the other version.
+     */
+    public function testAVisitorFromBeforeTheUpdateKeepsTheirVersion(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $cookie = "_abtestcraft_{$test->siteId}_{$test->handle}";
+        $where = ['track' => 'plugin:abtestcraft', 'name' => 'm261210_000001_orders_revenue_index'];
+        $applied = (new Query())->select(['applyTime'])->from(Table::MIGRATIONS)->where($where)->scalar();
+        $this->assertNotFalse($applied, 'The 1.10.0 migration has run');
+        try {
+            // The test was running before the site updated
+            Db::update(Table::MIGRATIONS, ['applyTime' => Db::prepareDateForDb(new \DateTime('+1 day'))], $where, [], false);
+            $before = $this->get('/pages/original-page', [$cookie => 'control']);
+            $this->assertSame('Original page', $this->title($before), 'Keeps the version they saw');
+            $this->assertSame($this->cookieFor($test, 'control'), $before['newCookies'][$cookie] ?? null);
+            $this->assertSame(['control' => 1, 'variant' => 0], $this->dailyVisitors($test));
+
+            // A test created since: a cookie without a code isn't its own
+            Db::update(Table::MIGRATIONS, ['applyTime' => Db::prepareDateForDb(new \DateTime('-1 day'))], $where, [], false);
+            $since = $this->get('/pages/original-page', [$cookie => 'control']);
+            $this->assertSame('Variant page', $this->title($since), 'Split as a new visitor');
+            $this->assertSame(['control' => 1, 'variant' => 1], $this->dailyVisitors($test));
+        } finally {
+            Db::update(Table::MIGRATIONS, ['applyTime' => $applied], $where, [], false);
+        }
     }
 
     public function testTheOriginalIsShownToItsVisitors(): void
