@@ -554,7 +554,11 @@ class ABTestCraft extends BasePlugin
 
         // Edits to a running or paused test's pages go in its history
         Event::on(Entry::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
-            FailOpen::run('Recording an edit in a test\'s history', fn() => $this->activity->handleEntrySaved($event));
+            // After the save: inside it, a colleague saving the test at that moment could undo it (R18-D1)
+            FailOpen::afterCommit(
+                'Recording an edit in a test\'s history',
+                fn() => $this->activity->handleEntrySaved($event)
+            );
         });
 
         // Variant drafts: merging, safeguards, and what the entry editor says about tests
