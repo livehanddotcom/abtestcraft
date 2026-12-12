@@ -890,9 +890,11 @@ class ABTestCraft extends BasePlugin
     /**
      * What stops a user testing this page, keyed by the form field
      * it's shown under: the plugin's permission covers every test, so Craft's
-     * own entry permissions decide which pages. The original page needs
-     * editing rights (drafts, or saving) on the test's site; an entry used as
-     * a variant needs viewing rights. Admins can do anything.
+     * own entry permissions decide which pages. A test puts its variant in
+     * front of visitors, so the original page needs saving (publishing) rights
+     * on the test's site: in Craft 5 anyone who can view an entry can make
+     * drafts of it (R16-Z1). An entry used as a variant needs viewing rights,
+     * and saving rights too if it isn't live. Admins can do anything.
      *
      * @return array<string, string>
      */
@@ -908,10 +910,7 @@ class ABTestCraft extends BasePlugin
             ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()
             : null;
         if ($page) {
-            $canEdit = method_exists($elements, 'canCreateDrafts')
-                ? $elements->canCreateDrafts($page, $user)
-                : $elements->canSave($page, $user);
-            if (!$elements->canView($page, $user) || !$canEdit) {
+            if (!$elements->canView($page, $user) || !$elements->canSave($page, $user)) {
                 $problems['controlEntryId'] = 'You can’t edit this page (on this site), so you can’t test it.';
             }
         }
@@ -924,6 +923,12 @@ class ABTestCraft extends BasePlugin
                 if ($entry && !$elements->canView($entry, $user)) {
                     $problems['variantEntries_' . $variant->key] = $test->getVersionLabel($variant->key)
                         . ' is an entry you can’t view, so it can’t be used as a variant.';
+                } elseif (
+                    $entry && $entry->getStatus() !== Entry::STATUS_LIVE && !$elements->canSave($entry, $user)
+                ) {
+                    // Showing an entry that isn't live is publishing it
+                    $problems['variantEntries_' . $variant->key] = $test->getVersionLabel($variant->key)
+                        . ' isn’t live, and you can’t publish it, so it can’t be used as a variant.';
                 }
             }
         }
