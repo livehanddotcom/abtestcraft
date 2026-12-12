@@ -547,6 +547,8 @@ class ABTestCraft extends BasePlugin
                     'kind' => $context['kind'],
                     'test' => $context['test'],
                     'variantLabel' => $context['variantLabel'] ?? null,
+                    'otherSiteName' => $context['otherSiteName'] ?? null,
+                    'testSiteName' => $context['testSiteName'] ?? null,
                     'canView' => self::canViewResults($user),
                     'canManage' => self::canManageTests($user),
                 ], View::TEMPLATE_MODE_CP);

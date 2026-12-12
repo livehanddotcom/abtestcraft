@@ -1018,6 +1018,25 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame((int) $sites[1]->id, (int) $draft->siteId, 'The draft in the test\'s site');
         $this->assertSame((int) $other->id, (int) $draft->getCanonicalId());
 
+        // R16-J3-F1: the same draft opened on the page's first site said its visitors were seeing it, though the
+        // test runs on the other site only (and publishing the variant publishes that version too)
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        $elsewhere = Entry::find()->draftId($test->getVariantEntry()->draftId)->siteId($sites[0]->id)->status(null)->one();
+        if ($elsewhere) {
+            $context = $drafts->getEditorContext($elsewhere);
+            $this->assertSame('variantDraft', $context['kind'] ?? null);
+            $this->assertSame($sites[0]->getName(), $context['otherSiteName'] ?? null);
+            $html = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
+                'kind' => 'variantDraft',
+                'test' => $test,
+                'otherSiteName' => $context['otherSiteName'],
+                'testSiteName' => $context['testSiteName'],
+            ], \craft\web\View::TEMPLATE_MODE_CP);
+            $this->assertStringContainsString('no visitors see what you save here', $html);
+            $this->assertStringNotContainsString('seeing this draft now', $html);
+        }
+        $this->assertNull($drafts->getEditorContext($test->getVariantEntry())['otherSiteName'] ?? null, 'On its own site');
+
         // A change on that site's page reaches that site's draft
         if ($other->getType()->hasTitleField && $other->getIsTitleTranslatable()) {
             $other->title = 'Titre modifié';

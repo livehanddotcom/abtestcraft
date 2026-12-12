@@ -83,6 +83,8 @@ Running tests keep running through an update: visitors keep their versions and n
 
 On a multi-site install, a test runs on one site: the one chosen in the site menu on the Tests page when you click **New Test** (or the site you're editing the entry on). The form says which. To test the same page on two sites, create a test on each; their results are separate.
 
+A **Change this page** variant is a Craft draft, and a draft has a version on each of the page's sites. Only the test's site's version is tested; the entry editor says so on the others. Publishing the variant applies the draft as Craft does, so it publishes every site's version, including edits made on another site (where that site's own test, if it has one, compares against the page). Edit the variant only on the test's site, or revert other sites' edits before publishing.
+
 ### 2. Make the Variant
 
 For **Change this page**, click **Edit the draft** on the test's settings page and change what you want to test, such as a heading, an image or a block, with Live Preview as usual.

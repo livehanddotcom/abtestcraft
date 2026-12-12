@@ -1218,10 +1218,18 @@ class VariantDraftsService extends Component
             if ($test && $test->locksDraft((int) $entry->draftId)) {
                 $variant = $test->getVariantByDraftId((int) $entry->draftId);
 
+                // Opened on another of the page's sites: its visitors aren't in this test, but publishing the
+                // variant publishes this site's version too (R16-J3-F1)
+                $otherSite = (int) $entry->siteId !== (int) $test->siteId
+                    ? Craft::$app->getSites()->getSiteById((int) $entry->siteId)
+                    : null;
+
                 return [
                     'kind' => 'variantDraft',
                     'test' => $test,
                     'variantLabel' => $variant ? $test->getVersionLabel($variant->key) : 'Variant',
+                    'otherSiteName' => $otherSite?->getName(),
+                    'testSiteName' => $otherSite ? Craft::$app->getSites()->getSiteById((int) $test->siteId)?->getName() : null,
                 ];
             }
         }
