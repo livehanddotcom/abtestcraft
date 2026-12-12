@@ -692,6 +692,77 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * R16-N1: the R15-M1 fix made the variant's copy of the group the owner of the page's blocks inside it. Craft
+     * deletes a draft for good when it's published or deleted, and the blocks went with it: a revision of the page
+     * from before the test came back with an empty group. R16-N4: the copy kept the removed group's place, and so
+     * did the next block, so their order was a toss-up.
+     */
+    public function testThePagesRevisionsKeepTheBlocksOfAGroupTheVariantKept(): void
+    {
+        foreach (['publish', 'delete'] as $end) {
+            [$page, $matrix] = $this->makeVersionedPage(true);
+            [$groupType, $inner, $itemType] = $this->nestedMatrix($matrix);
+            $item = fn(string $title) => ['type' => $itemType, 'enabled' => true, 'title' => $title, 'fields' => []];
+            $group = fn(string $title, ?array $innerValue) => ['type' => $groupType, 'enabled' => true, 'title' => $title, 'fields' => $innerValue === null ? [] : [$inner => $innerValue]];
+            $blocks = function(Entry $owner) use ($matrix, $inner): array {
+                $out = [];
+                foreach ($owner->getFieldValue($matrix)->status(null)->all() as $b) {
+                    $out[$b->title] = array_map(fn(Entry $y) => $y->title, $b->getFieldValue($inner)->status(null)->all());
+                }
+                return $out;
+            };
+            sleep(1);
+            $page->setFieldValue($matrix, ['sortOrder' => ['new1', 'new2'], 'entries' => [
+                'new1' => $group('X', ['sortOrder' => ['new1', 'new2'], 'entries' => ['new1' => $item('Y1'), 'new2' => $item('Y2')]]),
+                'new2' => $group('K', null),
+            ]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+            $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)->orderBy(['elements.id' => SORT_DESC])->one();
+            $this->assertSame(['X' => ['Y1', 'Y2'], 'K' => []], $blocks($revision));
+            sleep(1);
+            $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+            // The variant renames the group and removes Y2 from it; the page removes the group
+            $draft = $test->getVariantEntry();
+            [$x, $k] = $draft->getFieldValue($matrix)->status(null)->all();
+            $y1 = $x->getFieldValue($inner)->status(null)->one();
+            $draft->setFieldValue($matrix, ['sortOrder' => [(string) $x->id, (string) $k->id], 'entries' => [
+                (string) $x->id => $group('X (variant)', ['sortOrder' => [(string) $y1->id], 'entries' => []]),
+            ]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+            sleep(1);
+            $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $pk = $page->getFieldValue($matrix)->status(null)->all()[1];
+            $page->setFieldValue($matrix, ['sortOrder' => [(string) $pk->id], 'entries' => []]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+
+            $draftId = (int) $test->getVariantEntry()->id;
+            $places = (new \craft\db\Query())->select(['sortOrder'])->from(\craft\db\Table::ELEMENTS_OWNERS)->where(['ownerId' => $draftId])->orderBy(['sortOrder' => SORT_ASC])->column();
+            $this->assertSame([1, 2], array_map('intval', $places), "The kept group and the next block don't share a place ($end)");
+            $this->assertSame(['X (variant)', 'K'], array_keys($blocks($test->getVariantEntry())));
+
+            $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, $end === 'publish' ? Test::VARIANT_VARIANT : Test::VARIANT_CONTROL));
+            sleep(1);
+            $this->assertTrue($end === 'publish'
+                ? ABTestCraft::getInstance()->variantDrafts->publish($test)
+                : ABTestCraft::getInstance()->variantDrafts->delete($test));
+            Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            if ($end === 'publish') {
+                $published = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+                $this->assertSame(['X (variant)' => ['Y1'], 'K' => []], $blocks($published), "Publishing puts the variant's group on the page");
+            }
+
+            $revision = Entry::find()->id($revision->id)->revisions()->siteId($page->siteId)->status(null)->one();
+            $this->assertSame(['X' => ['Y1', 'Y2'], 'K' => []], $blocks($revision), "The revision from before the test keeps the group's blocks ($end)");
+            sleep(1);
+            Craft::$app->getRevisions()->revertToRevision($revision, (int) $this->admin->id);
+            Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            $reverted = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $this->assertSame(['X' => ['Y1', 'Y2'], 'K' => []], $blocks($reverted), "Reverting brings the group back as it was ($end)");
+        }
+    }
+
+    /**
      * R15-M2: two saves of the page in one second that both edit a block the variant has its own copy of (an
      * import, a script): Craft took the copy as up to date after the first, so the second never reached the
      * variant, and publishing put the page's older text back.

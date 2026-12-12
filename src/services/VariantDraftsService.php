@@ -13,6 +13,7 @@ use craft\elements\Entry;
 use craft\elements\User;
 use craft\errors\InvalidElementException;
 use craft\events\AuthorizationCheckEvent;
+use craft\events\DeleteElementEvent;
 use craft\events\DraftEvent;
 use craft\events\ElementEvent;
 use craft\events\ModelEvent;
@@ -655,6 +656,18 @@ class VariantDraftsService extends Component
             }
         });
 
+        // Deleting a copy the variant kept (the draft published or deleted): the page's blocks inside it go back
+        // to the page's block first, or Craft deletes them with the copy, and with them the page's revisions' (R16-N1)
+        Event::on(Elements::class, Elements::EVENT_BEFORE_DELETE_ELEMENT, function (DeleteElementEvent $event) {
+            $element = $event->element;
+            if ($element->id && $this->hasKeptBlocks((int) $element->id)) {
+                FailOpen::run(
+                    'Giving the page back its blocks before a variant copy is deleted',
+                    fn() => $this->giveBackKeptBlocks((int) $element->id)
+                );
+            }
+        });
+
         // Safeguards: a variant draft can't be deleted or applied while its test holds it
         Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE, function (AuthorizationCheckEvent $event) {
             if (!$this->pluginChange && $event->element instanceof Entry && $this->lockingTestOrNone($event->element)) {
@@ -766,13 +779,64 @@ class VariantDraftsService extends Component
                 if ($draft) {
                     // Covers every site; Craft only does this itself when someone opens the draft
                     $this->settleRemovedBlocks($draft);
+                    $before = $this->blockOrder((int) $draft->id);
                     Craft::$app->getElements()->mergeCanonicalChanges($draft);
+                    $this->untieBlockOrder((int) $draft->id, $before);
                     $merged = true;
                 }
             }
 
             if ($merged && $test->isServingWinner()) {
                 ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+            }
+        }
+    }
+
+    /**
+     * The draft's blocks' places, per field: [ownerId][fieldId][elementId] => sortOrder
+     *
+     * @return array<int, array<int, array<int, int>>>
+     */
+    private function blockOrder(int $draftId): array
+    {
+        $rows = (new Query())
+            ->select(['o.elementId', 'o.sortOrder', 'e.fieldId'])
+            ->from(['o' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['e' => Table::ENTRIES], '[[e.id]] = [[o.elementId]]')
+            ->where(['o.ownerId' => $draftId])
+            ->all();
+        $order = [];
+        foreach ($rows as $row) {
+            $order[$draftId][(int) $row['fieldId']][(int) $row['elementId']] = (int) $row['sortOrder'];
+        }
+
+        return $order;
+    }
+
+    /**
+     * When the page removes a block, Craft's merge gives the draft's next block the removed one's place; a copy the
+     * variant kept still has it, so the two tied and their order on the page was a toss-up (R16-N4). Ties are
+     * broken by the order before the merge, and the field renumbered.
+     *
+     * @param array<int, array<int, array<int, int>>> $before
+     */
+    private function untieBlockOrder(int $draftId, array $before): void
+    {
+        foreach ($this->blockOrder($draftId)[$draftId] ?? [] as $fieldId => $places) {
+            if (count(array_unique($places)) === count($places)) {
+                continue;
+            }
+            $previous = $before[$draftId][$fieldId] ?? [];
+            $ids = array_keys($places);
+            usort($ids, fn(int $a, int $b) => [$places[$a], $previous[$a] ?? PHP_INT_MAX, $a]
+                <=> [$places[$b], $previous[$b] ?? PHP_INT_MAX, $b]);
+            foreach ($ids as $i => $id) {
+                if ($places[$id] !== $i + 1) {
+                    Db::update(Table::ELEMENTS_OWNERS, ['sortOrder' => $i + 1], [
+                        'elementId' => $id,
+                        'ownerId' => $draftId,
+                    ], [], false);
+                }
             }
         }
     }
@@ -853,39 +917,170 @@ class VariantDraftsService extends Component
     }
 
     /**
+     * State key: the blocks brought back inside each copy the variant kept, with the owner each had (R16-N1)
+     */
+    public const KEPT_BLOCKS_KEY = 'keptBlocks';
+
+    /** @var array<string, array{owners: array<string, int>, restored: int[]}>|null */
+    private ?array $keptBlocks = null;
+
+    /**
      * A copy the variant keeps shares the blocks inside it that the variant didn't edit with the page's block, and
      * Craft deleted those with the page's block: they're brought back, owned by the copy, at any depth. Otherwise
      * the variant kept an empty or partial group, and publishing put it on the page (R15-M1). Craft does the same
-     * for a revision's blocks when their owner is deleted.
+     * for a revision's blocks when their owner is deleted. Entries, addresses and content blocks alike (R16-N2).
+     *
+     * What each had as its owner is recorded: when the copy is deleted (the draft published or deleted), they go
+     * back to the page's block, as Craft left them, so the page's revisions keep them (R16-N1).
      */
     private function keepBlocksInsideCopy(int $copyId): void
     {
         $owners = [$copyId];
+        $previousOwners = [];
+        $restoredIds = [];
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $rows = (new Query())
-                ->select(['o.elementId', 'o.ownerId', 'n.primaryOwnerId', 'primaryDeleted' => 'p.dateDeleted'])
+                ->select(['o.elementId', 'o.ownerId'])
                 ->from(['o' => Table::ELEMENTS_OWNERS])
                 ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
-                ->innerJoin(['n' => Table::ENTRIES], '[[n.id]] = [[o.elementId]]')
-                ->leftJoin(['p' => Table::ELEMENTS], '[[p.id]] = [[n.primaryOwnerId]]')
                 ->where(['o.ownerId' => $owners, 'e.deletedWithOwner' => true])
                 ->andWhere(['not', ['e.dateDeleted' => null]])
                 ->all();
             $owners = [];
-            foreach ($rows as $row) {
-                $id = (int) $row['elementId'];
+            if ($rows === []) {
+                break;
+            }
+            $ownerOf = array_column($rows, 'ownerId', 'elementId');
+            foreach (self::primaryOwners(array_map('intval', array_keys($ownerOf))) as $id => [$table, $primaryOwnerId]) {
                 // Its owner was the page's deleted block: the copy (or a block brought back inside it) owns it now
-                if ($row['primaryOwnerId'] === null || $row['primaryDeleted'] !== null) {
-                    Db::update(Table::ENTRIES, ['primaryOwnerId' => (int) $row['ownerId']], ['id' => $id], [], false);
+                $primaryDeleted = $primaryOwnerId === null || (new Query())
+                    ->from(Table::ELEMENTS)
+                    ->where(['id' => $primaryOwnerId])
+                    ->andWhere(['not', ['dateDeleted' => null]])
+                    ->exists();
+                if ($primaryDeleted && $primaryOwnerId !== (int) $ownerOf[$id]) {
+                    if ($primaryOwnerId !== null) {
+                        $previousOwners[(string) $id] = $primaryOwnerId;
+                    }
+                    Db::update($table, ['primaryOwnerId' => (int) $ownerOf[$id]], ['id' => $id], [], false);
                 }
                 $owners[] = $id;
             }
             if ($owners !== []) {
                 $restored = ['dateDeleted' => null, 'deletedWithOwner' => null];
                 Db::update(Table::ELEMENTS, $restored, ['id' => $owners], [], false);
+                array_push($restoredIds, ...$owners);
+            }
+        }
+        if ($restoredIds === []) {
+            // Nothing brought back: no need to clear every entry cache on the site (R16-N5)
+            return;
+        }
+
+        $kept = $this->keptBlocks();
+        $entry = $kept[(string) $copyId] ?? ['owners' => [], 'restored' => []];
+        $entry['owners'] = $previousOwners + $entry['owners'];
+        $entry['restored'] = array_values(array_unique(array_merge($entry['restored'], $restoredIds)));
+        $kept[(string) $copyId] = $entry;
+        $this->saveKeptBlocks($kept);
+        Craft::$app->getElements()->invalidateCachesForElementType(Entry::class);
+    }
+
+    /**
+     * A copy the variant kept is being deleted (the draft published or deleted, or the variant removed it): the
+     * blocks brought back inside it go back to the page's block, and are deleted with it again if it still is.
+     * Otherwise Craft deleted them with the copy for good, and with them their place in the page's revisions: a
+     * revision from before the test came back with an empty group (R16-N1).
+     */
+    public function giveBackKeptBlocks(int $copyId): void
+    {
+        $kept = $this->keptBlocks();
+        $entry = $kept[(string) $copyId] ?? null;
+        if ($entry === null) {
+            return;
+        }
+        unset($kept[(string) $copyId]);
+        $this->saveKeptBlocks($kept);
+
+        $owners = array_map('intval', $entry['owners']);
+        $existing = array_map('intval', (new Query())
+            ->select(['id'])
+            ->from(Table::ELEMENTS)
+            ->where(['id' => array_values($owners)])
+            ->column());
+        foreach (self::primaryOwners(array_map('intval', array_keys($owners))) as $id => [$table]) {
+            if (in_array($owners[(string) $id], $existing, true)) {
+                Db::update($table, ['primaryOwnerId' => $owners[(string) $id]], ['id' => $id], [], false);
+            }
+        }
+        // In the order they were brought back, so a block's owner is settled before the blocks inside it
+        $now = Db::prepareDateForDb(new \DateTime());
+        foreach ($entry['restored'] as $id) {
+            $primary = self::primaryOwners([(int) $id])[(int) $id][1] ?? null;
+            $ownerDeleted = $primary !== null && (new Query())
+                ->from(Table::ELEMENTS)
+                ->where(['id' => $primary])
+                ->andWhere(['not', ['dateDeleted' => null]])
+                ->exists();
+            if ($ownerDeleted) {
+                Db::update(Table::ELEMENTS, ['dateDeleted' => $now, 'deletedWithOwner' => true], ['id' => (int) $id], [], false);
             }
         }
         Craft::$app->getElements()->invalidateCachesForElementType(Entry::class);
+    }
+
+    /**
+     * Whether a copy the variant kept has blocks brought back inside it (cheap: read once per request)
+     */
+    public function hasKeptBlocks(int $copyId): bool
+    {
+        return isset($this->keptBlocks()[(string) $copyId]);
+    }
+
+    /**
+     * @return array<string, array{owners: array<string, int>, restored: int[]}>
+     */
+    private function keptBlocks(): array
+    {
+        if ($this->keptBlocks === null) {
+            $value = json_decode((string) ABTestCraft::getInstance()->state->get(self::KEPT_BLOCKS_KEY), true);
+            $this->keptBlocks = is_array($value) ? $value : [];
+        }
+
+        return $this->keptBlocks;
+    }
+
+    private function saveKeptBlocks(array $kept): void
+    {
+        $this->keptBlocks = $kept;
+        ABTestCraft::getInstance()->state->set(self::KEPT_BLOCKS_KEY, (string) json_encode($kept));
+    }
+
+    /**
+     * Each nested element's table and primary owner: entries, addresses and (Craft 5.8+) content blocks
+     *
+     * @param int[] $ids
+     * @return array<int, array{string, int|null}>
+     */
+    private static function primaryOwners(array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+        $found = [];
+        $schema = Craft::$app->getDb()->getSchema();
+        foreach ([Table::ENTRIES, Table::ADDRESSES, '{{%contentblocks}}'] as $table) {
+            if ($schema->getTableSchema($table) === null) {
+                continue;
+            }
+            $rows = (new Query())->select(['id', 'primaryOwnerId'])->from($table)->where(['id' => $ids])->all();
+            foreach ($rows as $row) {
+                $owner = $row['primaryOwnerId'];
+                $found[(int) $row['id']] = [$table, $owner === null ? null : (int) $owner];
+            }
+        }
+
+        return $found;
     }
 
     /**
