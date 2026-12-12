@@ -244,6 +244,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `abtestcraft/tests/list` widens its handle column for long handles, which ran into the name.
 - An editor using Craft's **Log in as** to try the site as a customer is left out like other control panel users. They were counted, and so were their test orders.
 - On an environment without admin changes (production), the settings page's **Get help**, **Copy diagnostics** and **Help** buttons work. Craft's read-only view had disabled them with the settings. A saved value that isn't valid there says to save the settings where admin changes are allowed.
+- Saving a variant draft with entries in a CKEditor field is no longer recorded in the test's history as an edit of the original page. CKEditor saves those entries again, including the ones the draft shares with the page.
 - A new visitor whose count failed (today's stats locked by a long report, say) is counted on their next visit. They were shown the test and recorded, but never counted, so the test's conversion rates and revenue per visitor came out too high.
 - Importing many pages below a tested page with more than 50 child pages queues one mapping job, not one per page, and no longer clears the test's pages from Blitz and Craft Cloud for each page.
 

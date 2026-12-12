@@ -261,6 +261,40 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertCount(1, $variantEdits);
     }
 
+    /**
+     * R16-J3-F2: saving a variant draft whose CKEditor field holds entries re-saves the entries it shares with the
+     * page, and History said "Original page edited"
+     */
+    public function testContentSavedWithTheVariantDraftIsntAnEditOfThePage(): void
+    {
+        [$page, $matrix] = $this->makeVersionedPage(true);
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1'], 'entries' => [
+            'new1' => ['type' => $this->nestedMatrix($matrix)[0], 'enabled' => true, 'title' => 'K', 'fields' => []],
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $pageEdits = fn() => count(array_filter(
+            ABTestCraft::getInstance()->activity->getForTest((int) $test->id),
+            fn(Activity $item) => $item->type === Activity::TYPE_PAGE_EDITED && ($item->data['role'] ?? null) === Test::VARIANT_CONTROL,
+        ));
+        $block = $draft->getFieldValue($matrix)->status(null)->one();
+        $this->assertSame((int) $page->id, (int) $block->getPrimaryOwnerId(), "The page's own block, shared with the draft");
+
+        // Saved by the draft
+        $block->setOwner($draft);
+        ABTestCraft::getInstance()->activity->handleEntrySaved(new \craft\events\ModelEvent(['sender' => $block]));
+        $this->assertSame(0, $pageEdits(), 'Not an edit of the page');
+
+        // Saved by the page
+        sleep(1);
+        $block = Entry::find()->id($block->id)->status(null)->one();
+        $block->setOwner(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one());
+        $block->dateUpdated = new \DateTime();
+        ABTestCraft::getInstance()->activity->handleEntrySaved(new \craft\events\ModelEvent(['sender' => $block]));
+        $this->assertSame(1, $pageEdits(), 'An edit of the page');
+    }
+
     public function testDeletingTheTestLeavesTheDraft(): void
     {
         $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
