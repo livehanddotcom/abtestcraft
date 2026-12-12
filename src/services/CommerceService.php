@@ -114,6 +114,16 @@ class CommerceService extends Component
     }
 
     /**
+     * Whether a test is judged on purchases that can't be counted (Commerce is gone): more visitors won't give it a
+     * result, so there's no time to estimate
+     */
+    public function cantReachResult(Test $test): bool
+    {
+        return $test->primaryGoalType === Goal::TYPE_PURCHASE
+            && $this->testsMissingCommerce([(int) $test->id]) !== [];
+    }
+
+    /**
      * Of these tests, the ones with a Purchases or Added to cart goal switched
      * on while Commerce isn't installed, so those goals aren't being counted.
      * One query, and none at all with Commerce installed (Tests list, weekly summary).

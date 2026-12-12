@@ -52,7 +52,9 @@ class ReportController extends Controller
         return $this->renderTemplate('abtestcraft/report/_index', [
             'test' => $test,
             'stats' => $stats,
-            'timeEstimate' => $stats['timeEstimate'],
+            'timeEstimate' => ABTestCraft::getInstance()->commerce->cantReachResult($test)
+                ? null
+                : $stats['timeEstimate'],
             // The name the control panel shows for the whole install
             'siteName' => Craft::$app->getSystemName(),
         ], View::TEMPLATE_MODE_CP);

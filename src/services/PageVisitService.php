@@ -11,6 +11,7 @@ use craft\helpers\Json;
 use craft\helpers\UrlHelper;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Test;
 
 /**
  * Counts page-visit goals on any page of the site.
@@ -41,30 +42,35 @@ class PageVisitService extends Component
             return [];
         }
 
-        $rows = (new Query())
-            ->select(['testId', 'variant'])
-            ->from('{{%abtestcraft_visitors}}')
-            ->where(['visitorId' => $visitorId])
-            ->all();
-
         $counted = [];
-        foreach ($rows as $row) {
-            $test = ABTestCraft::getInstance()->tests->getTestById((int) $row['testId']);
-            if (!$test || !$test->isRunning()) {
-                continue;
-            }
-
-            $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, Goal::TYPE_PAGE);
-            if (!$goal || !$goal->isEnabled || !$goal->matchesPageUrl($url, $this->getSitePath((int) $test->siteId))) {
+        foreach ($this->runningTestsWithGoals($visitorId) as [$test, $variant, $goals]) {
+            // A test has at most one of each type
+            $goal = array_column($goals, null, 'goalType')[Goal::TYPE_PAGE] ?? null;
+            if ($goal === null || !$goal->matchesPageUrl($url, $this->getSitePath((int) $test->siteId))) {
                 continue;
             }
 
             if (ABTestCraft::getInstance()->tracking->recordConversion($test, Goal::TYPE_PAGE, $goal->id)) {
-                $counted[] = ['testHandle' => (string) $test->handle, 'variant' => (string) $row['variant']];
+                $counted[] = ['testHandle' => (string) $test->handle, 'variant' => $variant];
             }
         }
 
         return $counted;
+    }
+
+    /**
+     * The running tests a visitor is in, with the version they see and the test's enabled goals
+     *
+     * @return array<array{0: Test, 1: string, 2: Goal[]}>
+     */
+    private function runningTestsWithGoals(string $visitorId): array
+    {
+        $tests = ABTestCraft::getInstance()->tests->getRunningTestsOfVisitor($visitorId);
+        $goals = ABTestCraft::getInstance()->goals->getEnabledGoalsByTestIds(
+            array_map(fn(array $found) => (int) $found[0]->id, $tests)
+        );
+
+        return array_map(fn(array $found) => [...$found, $goals[(int) $found[0]->id]], $tests);
     }
 
     /**
@@ -159,17 +165,10 @@ class PageVisitService extends Component
             return [];
         }
 
-        $rows = (new Query())
-            ->select(['testId', 'variant'])
-            ->from('{{%abtestcraft_visitors}}')
-            ->where(['visitorId' => $visitorId])
-            ->all();
-
         $configs = [];
-        foreach ($rows as $row) {
-            $test = ABTestCraft::getInstance()->tests->getTestById((int) $row['testId']);
-            $usable = $test && $test->isRunning() && $test->countsGoalsAnywhere()
-                && $test->isVersionActive((string) $row['variant'])
+        foreach ($this->runningTestsWithGoals($visitorId) as [$test, $variant, $goals]) {
+            $usable = $test->countsGoalsAnywhere()
+                && $test->isVersionActive($variant)
                 && $this->isOnTestsSite((int) $test->siteId, $pageUrl);
             if (!$usable) {
                 continue;
@@ -179,7 +178,7 @@ class PageVisitService extends Component
             // Easy-mode forms on the server: only start the script when
             // something else needs it
             $needsScript = false;
-            foreach ($test->getEnabledGoals() as $goal) {
+            foreach ($goals as $goal) {
                 // A page on another site is counted by the script, as a click on a link to it (R13-C3)
                 $countedElsewhere = ($goal->goalType === Goal::TYPE_PAGE
                         && preg_match('#^https?://#i', trim((string) $goal->getPageUrl())) !== 1)
@@ -189,7 +188,7 @@ class PageVisitService extends Component
                 }
             }
             if ($needsScript) {
-                $configs[] = ABTestCraft::getInstance()->getTrackingConfig($test, (string) $row['variant']);
+                $configs[] = ABTestCraft::getInstance()->getTrackingConfig($test, $variant, $goals);
             }
         }
 

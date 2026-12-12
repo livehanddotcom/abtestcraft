@@ -92,6 +92,36 @@ class SegmentsService extends Component
     }
 
     /**
+     * The current visitor's groups as this database can store them. One that isn't utf8mb4 refuses an emoji, and the
+     * visitor was left out of the test for the one in their campaign's name (R18-D5): it's stored as Craft stores one
+     * there, such as ":tada:".
+     *
+     * @return array{device: string, visitorType: string, campaign: string, source: string}
+     */
+    public function getCurrentGroupsToStore(): array
+    {
+        $groups = $this->getCurrentGroups();
+        foreach ([VisitorGroups::DIMENSION_CAMPAIGN, VisitorGroups::DIMENSION_SOURCE] as $dimension) {
+            $value = $groups[$dimension];
+            if (preg_match('/[\x{10000}-\x{10FFFF}]/u', $value) === 1 && !$this->storesEmoji()) {
+                $groups[$dimension] = self::utmValue(
+                    StringHelper::encodeMb4(StringHelper::emojiToShortcodes($value))
+                );
+            }
+        }
+
+        return $groups;
+    }
+
+    private function storesEmoji(): bool
+    {
+        /** @var \craft\db\Connection $db */
+        $db = Craft::$app->getDb();
+
+        return $db->getIsPgsql() || (in_array($db->charset, [null, 'utf8mb4'], true) && $db->getSupportsMb4());
+    }
+
+    /**
      * Forget the cached groups (tests, and console scripts handling several
      * simulated requests)
      */
@@ -206,7 +236,7 @@ class SegmentsService extends Component
 
         try {
             foreach (VisitorGroups::DIMENSIONS as $dimension) {
-                Craft::$app->getDb()->createCommand()->update(self::TABLE, [
+                self::retried(fn() => Craft::$app->getDb()->createCommand()->update(self::TABLE, [
                     'convertedVisitors' => new Expression('[[convertedVisitors]] - 1'),
                 ], [
                     'and',
@@ -219,7 +249,7 @@ class SegmentsService extends Component
                         'goalType' => $goalType,
                     ],
                     ['>', 'convertedVisitors', 0],
-                ])->execute();
+                ])->execute());
             }
         } catch (\Throwable $e) {
             Craft::error(
@@ -310,9 +340,14 @@ class SegmentsService extends Component
 
         // Revenue: each buyer's capped spend, in their groups
         if ($revenue !== null) {
+            $shown = [];
+            foreach ($keep as $dimension => $top) {
+                $shown[$dimension] = array_keys($top ?? $counts[$dimension] ?? []);
+            }
+            $stored = $this->storedTagNames($test, $shown);
             foreach ($this->loadBuyerSpend($test, $revenue['cap'] ?? null) as [$variant, $groups, $amount]) {
                 foreach ($groups as $dimension => $value) {
-                    $value = self::keptValue($keep, $dimension, $value);
+                    $value = self::keptValue($keep, $dimension, $stored[$dimension][$value] ?? $value);
                     // Appended in place: copying the cell each time would copy its spend list too (quadratic)
                     $counts[$dimension][$value][$variant] ??= ['visitors' => 0, 'converted' => 0];
                     $counts[$dimension][$value][$variant]['spend'][] = $amount;
@@ -773,6 +808,53 @@ class SegmentsService extends Component
     }
 
     /**
+     * Buyers' campaigns and sources whose visitors are counted under another spelling. MySQL and MariaDB take names
+     * that differ only by an accent (or, with some collations, an emoji) as the same, so "été" and "ete" share one
+     * row of visitors, named as the first one seen; the buyers were matched exactly, in a row of their own without
+     * visitors (R18-D4). Postgres keeps them apart everywhere.
+     *
+     * @param array<string, array<int|string>> $shownValues By dimension, the campaigns and sources shown
+     * @return array<string, array<string, string>> By dimension, the buyer's spelling => the one that's counted
+     */
+    private function storedTagNames(Test $test, array $shownValues): array
+    {
+        if (Craft::$app->getDb()->getIsPgsql()) {
+            return [];
+        }
+        $names = [];
+        $columns = [
+            VisitorGroups::DIMENSION_CAMPAIGN => 'utmCampaign',
+            VisitorGroups::DIMENSION_SOURCE => 'utmSource',
+        ];
+        foreach ($columns as $dimension => $column) {
+            $shown = array_map('strval', $shownValues[$dimension] ?? []);
+            if ($shown === []) {
+                continue;
+            }
+            // The database's own comparison finds every spelling of the ones shown (as bytes: the column alone would
+            // give one of them)
+            $spellings = (new Query())
+                ->select(['name' => new Expression("CAST([[{$column}]] AS BINARY)")])
+                ->distinct()
+                ->from(CommerceService::ORDERS_TABLE)
+                ->where(['testId' => $test->id, 'excluded' => false, $column => $shown])
+                ->column();
+            foreach (array_diff(array_map(self::utmValue(...), $spellings), $shown) as $spelling) {
+                $value = (new Query())
+                    ->select(['value'])
+                    ->from(self::TABLE)
+                    ->where(['testId' => $test->id, 'dimension' => $dimension, 'value' => $spelling])
+                    ->scalar();
+                if (is_string($value)) {
+                    $names[$dimension][$spelling] = $value;
+                }
+            }
+        }
+
+        return $names;
+    }
+
+    /**
      * A campaign or source as the breakdown stores it
      */
     private static function utmValue(mixed $value): string
@@ -848,14 +930,26 @@ class SegmentsService extends Component
         }
 
         // Two requests counting the same groups at once can deadlock on MySQL (R10: about 2% of new visitors at 200
-        // at once, their group counts lost). The database undoes the statement that loses, so it's safe to run again;
-        // not inside a transaction, which the database would have undone as a whole.
+        // at once, their group counts lost)
+        self::retried(fn() => $db->createCommand($sql, $params)->execute());
+    }
+
+    /**
+     * Run one statement, again if the database undid it for another request's (a deadlock, or on a database set to
+     * repeatable read a conflict with a change made since: R18-D2). It undoes the statement that loses, so it's safe
+     * to run again; not inside a transaction, which the database would have undone as a whole.
+     *
+     * @template T
+     * @param callable(): T $statement
+     * @return T
+     */
+    public static function retried(callable $statement): mixed
+    {
         for ($attempt = 1;; $attempt++) {
             try {
-                $db->createCommand($sql, $params)->execute();
-                return;
+                return $statement();
             } catch (\yii\db\Exception $e) {
-                if ($attempt >= 5 || $db->getTransaction() !== null || !self::isDeadlock($e)) {
+                if ($attempt >= 5 || Craft::$app->getDb()->getTransaction() !== null || !self::isDeadlock($e)) {
                     throw $e;
                 }
                 usleep(random_int(2000, 20000) * $attempt);

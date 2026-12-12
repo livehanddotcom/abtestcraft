@@ -76,8 +76,9 @@
     <h2>Test Pages</h2>
     {% set pageProblem = pageProblem ?? null %}
     {% if pageProblem %}
-        {# Saving and starting are refused for pages this person can't edit: say so before they try #}
-        <p class="warning with-icon" id="abtc-page-problem" style="margin-top: -8px;">{{ pageProblem }} Saving or starting it needs someone who can.</p>
+        {# Saving and starting are refused for pages this person can't edit: say so before they try. With only the
+           variant draft out of reach, the rest of the settings can be saved (R18-X5) #}
+        <p class="warning with-icon" id="abtc-page-problem" style="margin-top: -8px;">{{ pageProblem }} {{ canSaveTest ?? false ? 'Starting the test, giving it a start time or setting it to show its winner needs someone who can.' : 'Saving or starting it needs someone who can.' }}</p>
     {% endif %}
     {% if test.siteId and not testSite %}
         {# Its site was deleted (Craft keeps the test, and its results) #}
@@ -1393,7 +1394,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
                 <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}" class="btn">View results</a>
             {% elseif test.status == 'draft' and currentUser.can('abtestcraft:shareTests') %}
                 {# A client can approve the variant before the test starts: the share panel is on the results page #}
-                <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}#abtc-share-title" class="btn">Share a preview</a>
+                <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results', { panel: 'share' }) }}" class="btn">Share a preview</a>
             {% endif %}
         </div>
 

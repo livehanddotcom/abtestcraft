@@ -641,8 +641,9 @@ class PageCacheService extends Component
         // preview token in previews), and the check runs in all of them
         // (with the action trigger, which changes the URL the cached script posts to: R13-B6)
         $trigger = trim((string) Craft::$app->getConfig()->getGeneral()->actionTrigger, '/');
-        $beacon = $plugin->pageVisits->getBeaconScript('/' . $trigger . '/abtestcraft/track/page');
-        $fingerprint = md5($plugin->consent->getConsentScript() . $beacon);
+        $endpoint = '/' . $trigger . '/abtestcraft/track/page';
+        $beacon = $plugin->pageVisits->getBeaconScript($endpoint);
+        $fingerprint = md5($plugin->consent->getConsentScript($endpoint) . $beacon);
         // Not recorded yet: before 1.3.0 pages had no consent script
         $recorded = $plugin->state->get('pageScriptFingerprint');
         $previous = $recorded ?? md5($beacon);

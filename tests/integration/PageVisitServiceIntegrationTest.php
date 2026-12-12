@@ -248,6 +248,53 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertStringContainsString("d.append('formRedirect',f)", $script);
     }
 
+    /**
+     * R18-JF3: the page script asks on every page view, and each test the visitor had ever been in cost 4 to 6 queries
+     */
+    public function testAVisitorInManyTestsCostsNoMoreQueries(): void
+    {
+        $add = function (string $status): void {
+            $id = $this->createTest('/thank-you', $status);
+            TestRecord::updateAll(['goalScope' => Test::GOAL_SCOPE_ANY], ['id' => $id]);
+            $goal = new GoalRecord();
+            $goal->setAttributes(['testId' => $id, 'goalType' => Goal::TYPE_PHONE, 'isEnabled' => true, 'sortOrder' => 1], false);
+            $goal->save(false);
+            $this->assignVisitor($id, 'variant');
+        };
+        $db = Craft::$app->getDb();
+        $before = $db->commandClass;
+        $console = Craft::$app->getRequest()->getIsConsoleRequest();
+        $queries = function () use ($db, $before, $console): array {
+            ABTestCraft::getInstance()->variants->forget();
+            CountingCommand::$count = 0;
+            $db->commandClass = CountingCommand::class;
+            // As on a page view: variants aren't remembered in the console
+            Craft::$app->getRequest()->setIsConsoleRequest(false);
+            try {
+                $this->assertSame([], $this->service->recordPageVisit('https://example.com/about'));
+                $configs = $this->service->getAnyPageTrackingConfigs();
+            } finally {
+                Craft::$app->getRequest()->setIsConsoleRequest($console);
+                $db->commandClass = $before;
+            }
+
+            return [CountingCommand::$count, count($configs), array_keys($configs[0]['goals'] ?? [])];
+        };
+
+        $add(Test::STATUS_RUNNING);
+        $queries(); // The tables' columns are looked up once
+        [$one, $configs, $goals] = $queries();
+        $this->assertSame([1, ['page', 'phone']], [$configs, $goals]);
+        $this->assertGreaterThan(0, $one);
+        foreach ([1, 2, 3] as $ignored) {
+            $add(Test::STATUS_RUNNING);
+            $add(Test::STATUS_COMPLETED);
+        }
+        [$many, $configs] = $queries();
+        $this->assertSame(4, $configs, 'The ended ones are left out');
+        $this->assertSame($one, $many);
+    }
+
     private function createFormTest(string $successMethod, string $successSelector, string $status = Test::STATUS_RUNNING): int
     {
         $testId = $this->createTest('/unused', $status);
@@ -324,5 +371,17 @@ class PageVisitServiceIntegrationTest extends Unit
     private function handle(int $testId): string
     {
         return (string) TestRecord::findOne($testId)->handle;
+    }
+}
+
+class CountingCommand extends \craft\db\Command
+{
+    public static int $count = 0;
+
+    protected function queryInternal($method, $fetchMode = null)
+    {
+        self::$count++;
+
+        return parent::queryInternal($method, $fetchMode);
     }
 }

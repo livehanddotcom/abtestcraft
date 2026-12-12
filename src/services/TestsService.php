@@ -245,6 +245,42 @@ class TestsService extends Component
     }
 
     /**
+     * The running tests a visitor is in, each with the version they see. Two or three queries however many tests
+     * they've been in: the page script asks on every page view (R18-JF3).
+     *
+     * @return array<array{0: Test, 1: string}>
+     */
+    public function getRunningTestsOfVisitor(string $visitorId): array
+    {
+        $versions = (new Query())
+            ->select(['v.testId', 'v.variant'])
+            ->from(['v' => '{{%abtestcraft_visitors}}'])
+            ->innerJoin(['t' => '{{%abtestcraft_tests}}'], '[[t.id]] = [[v.testId]]')
+            ->where(['v.visitorId' => $visitorId, 't.status' => Test::STATUS_RUNNING, 't.dateDeleted' => null])
+            ->orderBy(['v.id' => SORT_ASC])
+            ->pairs();
+        if ($versions === []) {
+            return [];
+        }
+        ABTestCraft::getInstance()->variants->preload(array_keys($versions));
+
+        $tests = [];
+        /** @var TestRecord $record */
+        foreach (TestRecord::find()->where(['id' => array_keys($versions)])->indexBy('id')->all() as $id => $record) {
+            $tests[$id] = $this->createModelFromRecord($record);
+        }
+
+        $found = [];
+        foreach ($versions as $id => $variant) {
+            if (isset($tests[$id]) && $tests[$id]->isRunning()) {
+                $found[] = [$tests[$id], (string) $variant];
+            }
+        }
+
+        return $found;
+    }
+
+    /**
      * Completed tests showing their winning variant to everyone (or to a group)
      *
      * @return Test[]

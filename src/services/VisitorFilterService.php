@@ -38,7 +38,8 @@ class VisitorFilterService extends Component
      */
     private const BOT_PATTERN = '/(?<!cu)bot\b|bot\/|crawl|spider|slurp|scrape|archiver|headless|phantomjs'
         . '|lighthouse|pagespeed|gtmetrix|pingdom|uptime|monitor|statuscake|site24x7|datadog|newrelic'
-        . '|health.?check|kube-probe|siteimprove|sitebulb|prerender|google-read-aloud|google favicon'
+        . '|health.?(?:check|probe)|googlehc\/|envoy\/hc|load.?balancer.?agent|kube-probe'
+        . '|siteimprove|sitebulb|prerender|google-read-aloud|google favicon'
         . '|facebookexternalhit|facebookcatalog|embedly|quora link preview|outbrain|vkshare'
         . '|whatsapp\/|skypeuripreview|bingpreview|preview|cardyb|iframely|google-pagerenderer|mastodon\/'
         . '|validator|w3c_|feedfetcher|feedly|rss|curl\/|wget|python|httpclient|http_client|go-http'

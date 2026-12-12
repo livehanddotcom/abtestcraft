@@ -85,6 +85,39 @@ class ConsentScriptIntegrationTest extends Unit
     }
 
     /**
+     * R18-A2: the visitor's cookies went only on their next page view, not "at once" as the README says: the script
+     * now asks the server to remove them, unless the visitor isn't in a test or the banner puts the "no" right
+     *
+     * @dataProvider withdrawalProvider
+     */
+    public function testWithdrawingAsksTheServerToRemoveTheCookies(array $input, int $requests): void
+    {
+        $result = $this->run_($input + ['requests' => true]);
+        $this->assertCount($requests, $result['requests'], json_encode($result));
+        foreach ($result['requests'] as [$url, $method, $fields]) {
+            $this->assertSame(ABTestCraft::getInstance()->pageVisits->actionPath('abtestcraft/track/page'), $url);
+            $this->assertSame(['POST', ['url' => 'https://example.com/page']], [$method, $fields]);
+        }
+    }
+
+    public static function withdrawalProvider(): array
+    {
+        $in = [self::C => '1', '_abtestcraft_on' => '1'];
+        $update = fn(string $v) => ['consent', 'update', ['analytics_storage' => $v]];
+
+        return [
+            'setConsent(false)' => [['cookies' => $in, 'setConsent' => [false]], 1],
+            'Consent Mode' => [['cookies' => $in, 'after' => [$update('denied')]], 1],
+            'not in a test' => [['cookies' => [self::C => '1'], 'setConsent' => [false]], 0],
+            'put right at once' => [
+                ['cookies' => $in, 'after' => [$update('denied')], 'later' => [$update('granted')]],
+                0,
+            ],
+            'consent given' => [['cookies' => ['_abtestcraft_on' => '1'], 'setConsent' => [true]], 0],
+        ];
+    }
+
+    /**
      * R14-C4: a banner's callback can call ABTestCraft.setConsent() before the end-of-body script (or on a site that
      * doesn't require consent) without an error, and the choice is recorded once the script loads
      */

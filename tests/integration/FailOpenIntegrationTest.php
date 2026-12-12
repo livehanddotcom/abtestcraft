@@ -146,7 +146,7 @@ class FailOpenIntegrationTest extends Unit
         $consent = new class extends ConsentService {
             public bool $called = false;
 
-            public function getConsentScript(): string
+            public function getConsentScript(?string $endpoint = null): string
             {
                 $this->called = true;
                 throw new \RuntimeException('R10 test: the plugin\'s tables are unreadable');

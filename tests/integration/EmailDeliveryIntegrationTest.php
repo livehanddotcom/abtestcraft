@@ -22,7 +22,7 @@ use livehand\abtestcraft\services\NotificationService;
  */
 class EmailDeliveryIntegrationTest extends Unit
 {
-    private const STATE_KEYS = ['emailDeliveryFailure', 'emailWeeklySummary', 'emailListOnDevelopmentSites'];
+    private const STATE_KEYS = ['emailDeliveryFailure', 'emailWeeklySummary', 'emailListOnDevelopmentSites', 'weeklySummarySentOn', 'weeklySummaryTime', 'weeklySummaryOutcome'];
 
     /** @var array<string, string|null> */
     private array $stateBefore = [];
@@ -314,6 +314,75 @@ class EmailDeliveryIntegrationTest extends Unit
             $plugin->set('notifications', $notificationsBefore);
             $plugin->getSettings()->sendSignificanceEmail = $significanceBefore;
         }
+    }
+
+    /**
+     * R18-JD-1: the weekly summary listed tests that ended in the 7 times 24 hours before it went out, with the first
+     * visit after 8: a test that ended in between was in no summary, or in two. R18-JD-2, JF-1: and what it says.
+     */
+    public function testTheWeeklySummaryCoversTheTimeSinceTheLastOne(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $plugin->getSettings()->notificationEmails = 'client@example.com';
+        $plugin->state->set('emailWeeklySummary', '1');
+        $zone = \livehand\abtestcraft\helpers\SiteTime::zone();
+        $at = fn(string $time) => new \DateTime($time, new \DateTimeZone($zone instanceof \DateTimeZone ? $zone->getName() : $zone));
+        $bodies = [];
+        $before = $plugin->notifications;
+        $plugin->set('notifications', new class($bodies) extends NotificationService {
+            public function __construct(private array &$bodies)
+            {
+                parent::__construct();
+            }
+
+            public function send(string $subject, string $body, string $context): bool
+            {
+                $this->bodies[] = $body;
+                return true;
+            }
+        });
+        $ids = [];
+        try {
+            $entryId = (int) \craft\elements\Entry::find()->status(null)->ids()[0];
+            $tests = [
+                // After the first summary's week began, before and after it went out at 8:02
+                'R18 ended Sunday' => '2030-03-10 12:00',
+                'R18 ended Monday early' => '2030-03-11 08:01',
+                'R18 ended Monday late' => '2030-03-11 08:30',
+            ];
+            foreach ($tests as $name => $ended) {
+                $record = new \livehand\abtestcraft\records\TestRecord();
+                $record->siteId = Craft::$app->getSites()->getPrimarySite()->id;
+                $record->name = $name;
+                $record->handle = 'summary' . StringHelper::randomString(8);
+                $record->status = \livehand\abtestcraft\models\Test::STATUS_COMPLETED;
+                $record->controlEntryId = $entryId;
+                $record->goalType = 'phone';
+                $record->startedAt = Db::prepareDateForDb($at('2030-03-01 12:00'));
+                $record->endedAt = Db::prepareDateForDb($at($ended));
+                $record->save(false);
+                $ids[] = (int) $record->id;
+            }
+            // The last one's winner is shown to phones only
+            $record->winnerVariant = 'variant';
+            $record->serveWinner = true;
+            $record->serveWinnerToGroup = true;
+            $record->targeting = ['device' => 'mobile'];
+            $record->save(false);
+
+            // 8:02 one Monday, and not until 11 the next
+            $this->assertTrue($plugin->notifications->sendWeeklySummaryIfDue($at('2030-03-11 08:02')));
+            $this->assertTrue($plugin->notifications->sendWeeklySummaryIfDue($at('2030-03-18 11:00')));
+        } finally {
+            $plugin->set('notifications', $before);
+            \livehand\abtestcraft\records\TestRecord::deleteAll(['id' => $ids]);
+        }
+
+        $this->assertCount(2, $bodies);
+        $in = fn(string $body) => array_values(array_filter(array_keys($tests), fn(string $name) => str_contains($body, $name)));
+        $this->assertSame(['R18 ended Sunday', 'R18 ended Monday early'], $in($bodies[0]));
+        $this->assertSame(['R18 ended Monday late'], $in($bodies[1]));
+        $this->assertStringContainsString('R18 ended Monday late: Variant won (shown to mobile', $bodies[1]);
     }
 
     /**

@@ -155,9 +155,9 @@ class Settings extends Model
 
     /**
      * Settings whose value can't be used (from config/abtestcraft.php, or saved in project config by hand), with
-     * why and where it came from ('file' or 'saved'). The default is used for them instead.
+     * why and where it came from ('file' or 'saved'). The default is used for them instead, except where it's 'kept'.
      *
-     * @var array<string, array{reason: string, source: string}>
+     * @var array<string, array{reason: string, source: string, kept?: bool}>
      */
     private array $invalidSettings = [];
 
@@ -167,8 +167,7 @@ class Settings extends Model
     /**
      * Settings that can't work with an invalid value (a number out of range, or a choice that doesn't exist),
      * so the default is used instead. Their rules haven't changed since they were added, so a value an earlier
-     * release saved is still valid. (Not the consent cookie name or OneTrust group, whose checks are newer:
-     * those keep their value.)
+     * release saved is still valid.
      */
     private const FALLBACK_SETTINGS = [
         'cookieDuration',
@@ -182,10 +181,20 @@ class Settings extends Model
         'conversionCountingMode',
     ];
 
+    /**
+     * Settings whose value is kept when it isn't valid, and reported (R18-A10). Their checks are newer than they are,
+     * so one that fails may have worked for years, and the default could count visitors who didn't agree to it.
+     */
+    private const REPORTED_SETTINGS = ['consentOneTrustGroup', 'consentCookieName', 'excludedOrderStatuses'];
+
     public function setAttributes($values, $safeOnly = true): void
     {
         if (is_array($values) && array_key_exists('excludedOrderStatuses', $values)) {
             $statuses = $values['excludedOrderStatuses'];
+            if (is_string($statuses)) {
+                // From an environment variable, or one status without the list around it (it was ignored: R18)
+                $statuses = preg_split('/[\s,]+/', $statuses) ?: [];
+            }
             $values['excludedOrderStatuses'] = is_array($statuses)
                 ? array_values(array_filter($statuses, fn($uid) => is_string($uid) && $uid !== ''))
                 : [];
@@ -365,10 +374,24 @@ class Settings extends Model
                     . 'are saved',
             }, __METHOD__);
         }
+        foreach (self::REPORTED_SETTINGS as $name) {
+            $this->validate([$name]);
+            if (isset($this->invalidSettings[$name]) || !$this->hasErrors($name)) {
+                continue;
+            }
+            $source = in_array($name, $fromFile, true) ? 'file' : 'saved';
+            $reason = (string) $this->getFirstError($name);
+            $this->invalidSettings[$name] = ['reason' => $reason, 'source' => $source, 'kept' => true];
+            Craft::warning(
+                ($source === 'file' ? "config/abtestcraft.php sets {$name}" : "The saved {$name} is set")
+                    . " to a value that isn't valid ({$reason})",
+                __METHOD__
+            );
+        }
         $this->clearErrors();
     }
 
-    /** @return array<string, array{reason: string, source: string}> Settings whose value couldn't be used */
+    /** @return array<string, array{reason: string, source: string, kept?: bool}> Settings whose value isn't valid */
     public function getInvalidSettings(): array
     {
         return $this->invalidSettings;
@@ -387,6 +410,16 @@ class Settings extends Model
                 'Set in {file} without a value (is its environment variable set?), so the default is used.',
                 ['file' => $file]
             );
+        }
+        if ($invalid && !empty($invalid['kept'])) {
+            $message = $invalid['source'] === 'file'
+                ? 'Set in {file} to a value that isn’t valid ({error}).'
+                : 'The saved value isn’t valid ({error}).';
+
+            return Craft::t('abtestcraft', $message, [
+                'file' => $file,
+                'error' => rtrim($invalid['reason'], '.'),
+            ]);
         }
         if ($invalid && $invalid['source'] === 'file') {
             $message = 'Set in {file} to a value that isn’t valid ({error}), so the default is used.';

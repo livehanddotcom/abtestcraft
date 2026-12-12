@@ -89,7 +89,8 @@ class TestsWidget extends Widget
     }
 
     /**
-     * Order: winner found, running, paused by the guardrail, paused
+     * Order: winner found, paused by the guardrail, running, paused. The guardrail's come before the running ones: with
+     * more tests running than the widget shows, they were never in it (R18-JF-5).
      *
      * @param array{test: Test, stats: array<string, mixed>} $row
      */
@@ -97,9 +98,9 @@ class TestsWidget extends Widget
     {
         $test = $row['test'];
         if ($test->isRunning()) {
-            return !empty($row['stats']['isSignificant']) ? 0 : 1;
+            return !empty($row['stats']['isSignificant']) ? 0 : 2;
         }
 
-        return $test->guardrailTriggeredAt ? 2 : 3;
+        return $test->guardrailTriggeredAt ? 1 : 3;
     }
 }

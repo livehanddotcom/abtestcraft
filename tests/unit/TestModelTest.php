@@ -525,5 +525,10 @@ class TestModelTest extends Unit
         $test->status = Test::STATUS_RUNNING;
         $test->dateDeleted = new \DateTime();
         $this->assertStringContainsString('restore the test from ABTestCraft’s trash', $test->getDraftReleaseAdvice());
+
+        // Never started: there's nothing to end
+        $test->status = Test::STATUS_DRAFT;
+        $this->assertStringContainsString('delete the test there for good', $test->getDraftReleaseAdvice());
+        $this->assertStringNotContainsString('end it', $test->getDraftReleaseAdvice());
     }
 }

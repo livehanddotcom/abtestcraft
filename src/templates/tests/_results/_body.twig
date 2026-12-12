@@ -262,10 +262,10 @@
                     {# The days the test ran by the site's clock, like the day count and the chart #}
                     {% set siteTimeZone = craft.abtestcraft.siteTimeZone %}
                     {% if duration %}
-                        <span>Ran {{ duration }} day{{ duration != 1 ? 's' }}{% if test.startedAt and test.endedAt %}, {{ test.startedAt|date('M j', siteTimeZone) }} to {{ test.endedAt|date('M j, Y', siteTimeZone) }}{% endif %}{% if test.pausedLabel %} (not counting {{ test.pausedLabel }} paused){% endif %}</span>
+                        <span>Ran {{ duration|number_format }} day{{ duration != 1 ? 's' }}{% if test.startedAt and test.endedAt %}, {{ test.startedAt|date('M j', siteTimeZone) }} to {{ test.endedAt|date('M j, Y', siteTimeZone) }}{% endif %}{% if test.pausedLabel %} (not counting {{ test.pausedLabel }} paused){% endif %}</span>
                     {% endif %}
                 {% elseif test.startedAt %}
-                    <span>{% if stats.daysRunning %}Day {{ stats.daysRunning }}{% if not stats.durationReached %} of at least {{ stats.minimumDays }}{% endif %}{% else %}Started today{% if not stats.durationReached %} (runs at least {{ stats.minimumDays }} days){% endif %}{% endif %}{% if test.pausedLabel %} ({{ test.pausedLabel }} paused, not counted){% endif %}</span>
+                    <span>{% if stats.daysRunning %}Day {{ stats.daysRunning|number_format }}{% if not stats.durationReached %} of at least {{ stats.minimumDays }}{% endif %}{% else %}Started {{ test.startedAt|date('Y-m-d', craft.abtestcraft.siteTimeZone) == now|date('Y-m-d', craft.abtestcraft.siteTimeZone) ? 'today' : test.startedAt|date('M j', craft.abtestcraft.siteTimeZone) }}{% if not stats.durationReached %} (runs at least {{ stats.minimumDays }} day{{ stats.minimumDays != 1 ? 's' }}){% endif %}{% endif %}{% if test.pausedLabel %} ({{ test.pausedLabel }} paused, not counted){% endif %}</span>
                 {% endif %}
                 {% if groupPhrase %}
                     <span title="Who's in the test">For {{ groupPhrase }}</span>
@@ -347,7 +347,7 @@
                         'This test hasn\'t reached '
                         ~ (not stats.sampleReached ? 'its planned sample (' ~ stats.progressPercent ~ '% of ' ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version)' : '')
                         ~ (not stats.sampleReached and not stats.durationReached ? ' or ' : '')
-                        ~ (not stats.durationReached ? 'its minimum of ' ~ stats.minimumDays ~ ' days' : '')
+                        ~ (not stats.durationReached ? 'its minimum of ' ~ stats.minimumDays ~ ' day' ~ (stats.minimumDays != 1 ? 's') : '')
                         ~ ' yet. Early differences often shrink or disappear, so a winner chosen now may not hold.'
                     ) : null %}
                     {% if isMulti %}
@@ -726,7 +726,8 @@
                 <div style="flex: 1;">
                     {% if test.isServingWinner() %}
                         <strong>{{ winnerName }} is shown to {{ test.isServingWinnerToGroup() ? groupPhrase : 'everyone' }}</strong> on
-                        {% set controlUrl = test.controlEntry ? test.controlEntry.url : null %}
+                        {# (its address only for someone who can view it: R18-X3) #}
+                        {% set controlUrl = test.controlEntry and (isReport or (currentUser and test.controlEntry.canView(currentUser))) ? test.controlEntry.url : null %}
                         {% if controlUrl %}<a href="{{ controlUrl }}" target="_blank">the original page</a>{% else %}the original page{% endif %},
                         with no cookies or tracking.{% if test.isServingWinnerToGroup() %} Everyone else sees the original, and the page can't be cached while this is on.{% endif %}{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry, then stop showing it.{% endif %}{% endif %}
                         {% elseif winnerHeldBy %}
@@ -783,8 +784,8 @@
                     <strong>{{ isMulti ? draftWho ~ "'s draft" : 'The variant draft' }} is used by another test now</strong>:
                     <a href="{{ url('abtestcraft/tests/' ~ heldBy.id ~ '/results') }}">{{ heldBy.name }}</a>.
                 {% else %}
-                    <strong>{{ draftWho|ucfirst }} is kept as a regular draft</strong> of the page:
-                    <a href="{{ draft.cpEditUrl }}">{{ draft.draftName }}</a>.
+                    <strong>{{ draftWho|ucfirst }} is kept as a regular draft</strong> of the page{% if currentUser and draft.canView(currentUser) %}:
+                    <a href="{{ draft.cpEditUrl }}">{{ draft.draftName }}</a>{% endif %}.
                 {% endif %}
                 {% if isMulti %}The other variants' drafts are kept as regular drafts of the page.{% endif %}
             </div>

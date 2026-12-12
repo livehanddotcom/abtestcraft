@@ -273,6 +273,36 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertSame(2010, $stats['breakdown']['device']['total']['buyers']['variant']);
     }
 
+    /**
+     * R18-D4: MySQL and MariaDB count visitors from "été" and "ete" in one row, and their buyers belong in it too
+     */
+    public function testBuyersAreCountedWithTheirCampaignsVisitorsHoweverItsSpelled(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 100, 'variant' => 100]);
+        $this->segment($test, 'control', 'campaign', 'été', 100);
+        $this->segment($test, 'control', 'campaign', 'plain', 50);
+        $this->buyers($test, 'control', [10.0, 20.0], 'mobile');
+        $this->buyers($test, 'control', [30.0, 40.0, 50.0], 'desktop');
+        foreach (['mobile' => 'été', 'desktop' => 'ete'] as $device => $campaign) {
+            Db::update(CommerceService::ORDERS_TABLE, ['utmCampaign' => $campaign], [
+                'testId' => $test->id, 'device' => $device,
+            ]);
+        }
+
+        $rows = array_column(
+            ABTestCraft::getInstance()->segments->getBreakdown($test, ['cap' => null])['campaign']['rows'],
+            null,
+            'value'
+        );
+        $buyers = array_map(fn(array $row) => $row['buyers']['control'], $rows);
+        if (Craft::$app->getDb()->getIsPgsql()) {
+            $this->assertSame(['été' => 2, 'plain' => 0, 'ete' => 3], $buyers, 'Two names on Postgres');
+        } else {
+            $this->assertSame(['été' => 5, 'plain' => 0], $buyers);
+        }
+    }
+
     public function testBreakdownOnTheRateWhenJudgedOnTheRate(): void
     {
         $test = $this->createTest(Goal::JUDGE_RATE);

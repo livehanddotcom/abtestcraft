@@ -41,6 +41,8 @@ class NotificationService extends Component
 {
     private const WEEKLY_SUMMARY_KEY = 'weeklySummarySentOn';
     private const WEEKLY_SUMMARY_OUTCOME_KEY = 'weeklySummaryOutcome';
+    /** The moment the last one was made (a timestamp): the next one's tests ended after it */
+    private const WEEKLY_SUMMARY_TIME_KEY = 'weeklySummaryTime';
 
     /** The weekly summary's context, so its delivery records the outcome */
     private const WEEKLY_SUMMARY_CONTEXT = 'weekly summary';
@@ -361,10 +363,7 @@ class NotificationService extends Component
         if ($test->winnerVariant) {
             $body .= 'Winner: ' . $test->getVersionLabel($test->winnerVariant) . "\n";
             if ($test->isServingWinner()) {
-                $who = $test->isServingWinnerToGroup()
-                    ? lcfirst((string) $test->getTargetingDescription())
-                    : 'everyone';
-                $body .= 'It is now shown to ' . $who
+                $body .= 'It is now shown to ' . self::winnerAudience($test)
                     . " on the original page.\n";
             }
         } elseif ($stats['verdictReady']) {
@@ -376,7 +375,7 @@ class NotificationService extends Component
                     . ' visitors per version)';
             }
             if (!$stats['durationReached']) {
-                $missing[] = "the minimum duration ({$stats['minimumDays']} days)";
+                $missing[] = 'the minimum duration (' . self::days((int) $stats['minimumDays']) . ')';
             }
             $body .= "The test ended before a result could be called: it hadn't reached "
                 . implode(' or ', $missing) . ".\n";
@@ -413,7 +412,15 @@ class NotificationService extends Component
         // Claim today's summary first, so simultaneous checks don't both send it
         ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_KEY, $today);
 
-        $body = $this->buildWeeklySummary();
+        // Tests that ended since the last summary, not in the last 7 times 24 hours: the summary goes out with the
+        // first visit after 8, so a test could be in none, or in two (R18-JD-1). A week when there's no recent one.
+        $last = ABTestCraft::getInstance()->state->get(self::WEEKLY_SUMMARY_TIME_KEY);
+        $since = is_numeric($last) && (int) $last > $now->getTimestamp() - 15 * 86400
+            ? (new DateTime())->setTimestamp((int) $last)
+            : null;
+        ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_TIME_KEY, (string) $now->getTimestamp());
+
+        $body = $this->buildWeeklySummary($now, $since);
         if ($body === null) {
             ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, 'nothing to report');
             return false;
@@ -447,12 +454,16 @@ class NotificationService extends Component
 
     /**
      * The weekly summary text, or null when there are no tests to report
+     *
+     * @param DateTime|null $now When it's for (now)
+     * @param DateTime|null $since Tests that ended after this are in it (a week before)
      */
-    public function buildWeeklySummary(): ?string
+    public function buildWeeklySummary(?DateTime $now = null, ?DateTime $since = null): ?string
     {
         $tests = ABTestCraft::getInstance()->tests;
         $stats = ABTestCraft::getInstance()->stats;
-        $weekAgo = (new DateTime())->modify('-7 days');
+        $now ??= new DateTime();
+        $since ??= (clone $now)->modify('-7 days');
 
         $active = array_filter(
             $tests->getTestsByStatus('active'),
@@ -460,7 +471,7 @@ class NotificationService extends Component
         );
         $recentlyCompleted = array_filter(
             $tests->getTestsByStatus('completed'),
-            fn(Test $test) => $test->endedAt !== null && $test->endedAt >= $weekAgo
+            fn(Test $test) => $test->endedAt !== null && $test->endedAt > $since && $test->endedAt <= $now
         );
 
         if ($active === [] && $recentlyCompleted === []) {
@@ -488,7 +499,7 @@ class NotificationService extends Component
             foreach ($recentlyCompleted as $test) {
                 $body .= "\n- {$test->name}: "
                     . ($test->winnerVariant ? $test->getVersionLabel($test->winnerVariant) . ' won' : 'no winner')
-                    . ($test->isServingWinner() ? ' (shown to everyone)' : '') . "\n";
+                    . ($test->isServingWinner() ? ' (shown to ' . self::winnerAudience($test) . ')' : '') . "\n";
             }
         }
 
@@ -594,7 +605,9 @@ class NotificationService extends Component
         $estimate = $commerceMissing && $test->primaryGoalType === Goal::TYPE_PURCHASE ? null : $stats['timeEstimate'];
 
         $line = "- {$test->name} (" . ($test->status === Test::STATUS_PAUSED ? 'paused' : 'running')
-            . ", day {$stats['daysRunning']}): ";
+            . ', ' . ((int) $stats['daysRunning'] > 0
+                ? 'day ' . number_format((int) $stats['daysRunning'])
+                : 'less than a day') . '): ';
 
         if ($stats['isSignificant']) {
             $line .= self::label($stats, (string) $stats['winner']) . ' is winning, and the result can be called.';
@@ -637,6 +650,12 @@ class NotificationService extends Component
         }
 
         return $line . $commerceNote . "\n";
+    }
+
+    /** Who sees an ended test's winner: "everyone", or the visitors the test was for */
+    private static function winnerAudience(Test $test): string
+    {
+        return $test->isServingWinnerToGroup() ? lcfirst((string) $test->getTargetingDescription()) : 'everyone';
     }
 
     private function formatRates(array $stats): string
@@ -791,11 +810,16 @@ class NotificationService extends Component
     private function bodyFor(string $body, string $email): string
     {
         $user = Craft::$app->getUsers()->getUserByUsernameOrEmail($email);
-        $canOpen = $user !== null && $user->getStatus() === User::STATUS_ACTIVE && ABTestCraft::canAccessPlugin($user);
+        $user = $user?->getStatus() === User::STATUS_ACTIVE ? $user : null;
 
-        return (string) preg_replace(
+        return (string) preg_replace_callback(
             '/' . self::CP_LINK . '(.*?)' . self::CP_LINK . '/u',
-            $canOpen ? '$1' : "in the site's control panel, for people with an account there",
+            // Each page has its own permission (R18-X4)
+            fn(array $link) => match (true) {
+                str_contains($link[1], 'abtestcraft/emails') => ABTestCraft::canManageEmails($user),
+                preg_match('~abtestcraft/tests/\d+(?:$|[?&])~', $link[1]) === 1 => ABTestCraft::canManageTests($user),
+                default => ABTestCraft::canViewResults($user),
+            } ? $link[1] : "in the site's control panel, for people with an account there",
             $body
         );
     }

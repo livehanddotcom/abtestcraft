@@ -803,8 +803,10 @@ class ABTestCraft extends BasePlugin
      * The tracking script's settings for one test and version: on its tested
      * page, and (for tests whose goals count on any page) on other pages too,
      * handed to the page script by the page-visit endpoint
+     *
+     * @param models\Goal[]|null $goals The test's enabled goals, when they're loaded already
      */
-    public function getTrackingConfig(Test $test, string $variant): array
+    public function getTrackingConfig(Test $test, string $variant, ?array $goals = null): array
     {
         $settings = $this->getSettings();
 
@@ -827,7 +829,7 @@ class ABTestCraft extends BasePlugin
             'testName' => $settings->enableDataLayer ? $test->name : null,
             'experienceVariant' => self::experienceVariant($test, $variant),
             // New multi-goal configuration
-            'goals' => $test->getGoalsJsConfig(),
+            'goals' => $test->getGoalsJsConfig($goals),
             // Keep legacy fields for backward compatibility
             'goalType' => $test->goalType,
             'goalValue' => $test->goalValue,
@@ -982,7 +984,8 @@ class ABTestCraft extends BasePlugin
         if (self::canManageEmails($user)) {
             $alert .= ' <a class="go" href="' . UrlHelper::cpUrl('abtestcraft/emails') . '">'
                 . Craft::t('abtestcraft', 'Choose who gets them') . '</a>';
-        } elseif (self::canViewResults($user)) {
+        } elseif ($listHere && self::canViewResults($user) && !$this->recipients->hasUser((int) $user?->id)) {
+            // (not where the list isn't emailed from, and not for someone on it already)
             $alert .= ' ' . Craft::t('abtestcraft', 'Use “Email me” on the Tests page to get them yourself.');
         }
 

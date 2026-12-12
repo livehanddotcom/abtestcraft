@@ -180,7 +180,7 @@ class AssignmentService extends Component
         $record->variant = $variant;
         $record->converted = false;
         $segments = ABTestCraft::getInstance()->segments;
-        $groups = $segments->getCurrentGroups();
+        $groups = $segments->getCurrentGroupsToStore();
         $segments->applyToRecord($record, $groups);
         $saved = $this->saveVisitor($record);
         if (is_string($saved)) {
@@ -345,7 +345,7 @@ class AssignmentService extends Component
 
         // The visitor's groups now, for results by group
         $segments = ABTestCraft::getInstance()->segments;
-        $groups = $segments->getCurrentGroups();
+        $groups = $segments->getCurrentGroupsToStore();
         $segments->applyToRecord($record, $groups);
 
         $saved = $this->saveVisitor($record);

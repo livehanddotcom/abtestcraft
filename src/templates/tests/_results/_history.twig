@@ -5,7 +5,7 @@
  #}
 {% import '_includes/forms' as forms %}
 {% set shown = 15 %}
-{% set redirect = 'abtestcraft/tests/' ~ test.id ~ '/results#abtc-history' %}
+{% set redirect = 'abtestcraft/tests/' ~ test.id ~ '/results?panel=history' %}
 
 {% macro noteForm(test, redirect, item, value, label) %}
     <form method="post" class="abtc-tl-form">
@@ -49,7 +49,8 @@
             <span class="abtc-tl-title">{{ item.summary }}</span>
             {% if by %}<span class="abtc-tl-by">by {{ by }}</span>{% endif %}
             <time class="abtc-tl-time" datetime="{{ item.eventAt|atom }}">
-                {{- item.data.dateOnly ?? false ? item.eventAt|date('short') : item.eventAt|datetime('short') -}}
+                {# (a note for a day says that day wherever it's read: R18-JD-4) #}
+                {{- item.day ? (item.day ~ 'T12:00:00Z')|date('short', 'UTC') : (item.data.dateOnly ?? false ? item.eventAt|date('short') : item.eventAt|datetime('short')) -}}
             </time>
         </div>
 
@@ -57,9 +58,10 @@
             <p class="abtc-tl-detail">{{ item.data.message }}</p>
         {% endif %}
 
-        {% if item.changes is not empty %}
+        {% set changes = item.getChangesFor(currentUser) %}
+        {% if changes is not empty %}
             <ul class="abtc-tl-changes">
-                {% for change in item.changes %}
+                {% for change in changes %}
                     <li>
                         <strong>{{ change.label }}</strong>
                         {%- if change.from == '' and change.to == '' %} changed
@@ -99,7 +101,7 @@
                 {% elseif entry %}
                     <a href="{{ entry.cpEditUrl }}">{{ entry.title }}</a><span class="light">: its revisions show what changed</span>
                 {% else %}
-                    {{ item.data.title ?? 'The page' }} <span class="light">(since deleted)</span>
+                    {{ item.canSeeEntryName(currentUser, item.data.entryId ?? null) ? (item.data.title ?? 'The page') : 'The page' }} <span class="light">(since deleted)</span>
                 {% endif %}
             </p>
         {% endif %}

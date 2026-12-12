@@ -159,6 +159,55 @@ class SegmentsIntegrationTest extends Unit
      * to the day's rows, and a campaign is stored as sent, whatever characters it has (values are bound, never
      * written into the SQL).
      */
+    /**
+     * R18-D2: on a database set to repeatable read, a count another request changed first is refused, and the daily
+     * stats lost it (the groups' counts were tried again)
+     */
+    public function testARefusedDailyCountIsTriedAgain(): void
+    {
+        $test = $this->createTest();
+        $tracking = ABTestCraft::getInstance()->tracking;
+        $count = fn(): int => (int) (new Query())->from('{{%abtestcraft_daily_stats}}')
+            ->where(['testId' => $test->id, 'variant' => 'control', 'goalType' => null])->sum('[[impressions]]');
+        $db = Craft::$app->getDb();
+        $before = $db->commandClass;
+        $db->commandClass = RefusingCommand::class;
+        try {
+            // The day's first (a new row), then one added to it
+            foreach ([1, 2] as $views) {
+                RefusingCommand::$refuse = 2;
+                $tracking->recordImpression($test, 'control');
+                $this->assertSame(0, RefusingCommand::$refuse, 'The statement was refused twice');
+                $this->assertSame($views, $count());
+            }
+        } finally {
+            RefusingCommand::$refuse = 0;
+            $db->commandClass = $before;
+        }
+    }
+
+    /**
+     * R18-D5: a database that isn't utf8mb4 refuses an emoji, and the visitor was left out of the test
+     */
+    public function testAnEmojiCampaignIsStoredInWordsWhereTheDatabaseCantHoldIt(): void
+    {
+        $segments = ABTestCraft::getInstance()->segments;
+        $db = Craft::$app->getDb();
+        $this->visitorIn(['device' => 'mobile', 'visitorType' => 'new', 'campaign' => 'sale 🎉', 'source' => 'é']);
+        $this->assertSame('sale 🎉', $segments->getCurrentGroupsToStore()['campaign']);
+        if ($db->getIsPgsql()) {
+            return;
+        }
+        $db->setSupportsMb4(false);
+        try {
+            $groups = $segments->getCurrentGroupsToStore();
+            $this->assertSame(['sale :tada:', 'é'], [$groups['campaign'], $groups['source']]);
+            $this->assertSame('sale 🎉', $segments->getCurrentGroups()['campaign'], 'Targeting compares it as it came');
+        } finally {
+            $db->setSupportsMb4(true);
+        }
+    }
+
     public function testLaterVisitorsAddToTheDaysRowsAndOddCampaignsAreKept(): void
     {
         $test = $this->createTest();
@@ -555,5 +604,23 @@ class SegmentsIntegrationTest extends Unit
         return array_map(fn($r) => implode('|', [
             $r['dimension'], $r['value'], $r['variant'], $r['goalType'], (int) $r['visitors'], (int) $r['convertedVisitors'],
         ]), $rows);
+    }
+}
+
+/**
+ * Refuses the next statements on the daily stats, as a database set to repeatable read does
+ */
+class RefusingCommand extends \craft\db\Command
+{
+    public static int $refuse = 0;
+
+    public function execute(): int
+    {
+        if (self::$refuse > 0 && str_contains($this->getRawSql(), 'abtestcraft_daily_stats')) {
+            self::$refuse--;
+            throw new \yii\db\Exception('could not serialize access due to concurrent update', ['40001', 7, 'refused']);
+        }
+
+        return parent::execute();
     }
 }

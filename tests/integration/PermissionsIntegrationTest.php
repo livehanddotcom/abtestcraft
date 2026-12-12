@@ -651,8 +651,8 @@ class PermissionsIntegrationTest extends Unit
         $this->post('save-learnings', ['testId' => $test->id, 'learnings' => ['a']], false);
         $this->post('add-note', ['testId' => $test->id, 'note' => 'A note', 'date' => ['date' => ['a']]], false);
         $this->post('complete', ['testId' => $test->id, 'winner' => ['a']], false);
-        $this->assertSame(Test::STATUS_COMPLETED, $this->reload((int) $test->id)->status);
-        $this->assertNull($this->reload((int) $test->id)->winnerVariant);
+        // (not the same as "no winner", which ended the test: R18)
+        $this->assertSame(Test::STATUS_RUNNING, $this->reload((int) $test->id)->status);
 
         // Plugin settings (saved by Craft's own controller): reported, and the setting is left as it was
         $settings = new Settings();
@@ -862,6 +862,140 @@ class PermissionsIntegrationTest extends Unit
     }
 
     /**
+     * R18-X1: the check above runs when the test is started or its winner shown by hand. Someone without rights to the
+     * draft could have the plugin do either for them: with a start time, or "show the winner to everyone".
+     *
+     * @dataProvider showsLaterProvider
+     */
+    public function testHavingSomeoneElsesDraftShownLaterNeedsRightsToIt(array $setting, bool $allowed): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $draft = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin()->id, 'R18 someone else\'s draft');
+        $test = $this->createTest([
+            'controlEntryId' => $page->id, 'variantEntryId' => $other->id, 'status' => Test::STATUS_DRAFT, 'startedAt' => null,
+        ]);
+        Db::update('{{%abtestcraft_tests}}', ['variantType' => Test::VARIANT_TYPE_DRAFT], ['id' => $test->id]);
+        Db::update('{{%abtestcraft_variants}}', ['entryId' => null, 'draftId' => (int) $draft->draftId], ['testId' => $test->id]);
+
+        $manager = $this->createUser(['abtestcraft:managetests']);
+        $this->grantSection($manager, $page);
+        $uid = $page->getSection()->uid;
+        $all = Craft::$app->getUserPermissions()->getPermissionsByUserId($manager->id);
+        $this->grantSection($manager, null, array_diff($all, ["viewpeerentrydrafts:$uid", "savepeerentrydrafts:$uid"]));
+
+        $save = fn(): array => $this->post('save', $setting + [
+            'testId' => $test->id, 'name' => $test->name, 'handle' => $test->handle, 'hypothesis' => 'Saved by the manager',
+            'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_DRAFT, 'variantDraftId' => (int) $draft->draftId,
+            'goalType' => Goal::TYPE_FORM, 'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+        ], false);
+        $save();
+        $this->assertSame($allowed, $this->reload($test)->hypothesis === 'Saved by the manager');
+        if (!$allowed) {
+            $refused = Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
+            $this->assertStringContainsString('someone else’s draft you can’t edit', json_encode($refused?->getErrors(), JSON_UNESCAPED_UNICODE));
+
+            // With the rights it's saved, and from then on their other changes are too
+            $this->grantSection($manager, $page);
+            $save();
+            $this->assertSame('Saved by the manager', $this->reload($test)->hypothesis);
+        }
+    }
+
+    public static function showsLaterProvider(): array
+    {
+        return [
+            'a start time' => [['scheduledStartAt' => ['date' => '2099-01-05', 'time' => '09:00']], false],
+            'show the winner' => [['whenWinnerFound' => Test::WINNER_SERVE], false],
+            'neither' => [['whenWinnerFound' => Test::WINNER_NOTIFY], true],
+            'an end time' => [['scheduledEndAt' => ['date' => '2099-02-05', 'time' => '09:00']], true],
+        ];
+    }
+
+    /**
+     * R18-A1: a button on a page opened before the test was trashed, or deleted for good, gave an error page
+     */
+    public function testAButtonForATestThatsGoneGivesAMessage(): void
+    {
+        $test = $this->createTest();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertTrue($tests->deleteTest($test));
+        $session = Craft::$app->getSession();
+
+        $this->post('pause', ['testId' => $test->id], false);
+        $this->assertSame(302, Craft::$app->getResponse()->getStatusCode());
+        $this->assertStringContainsString('This test is in the trash. Restore it first.', (string) $session->getFlash('cp-error', '', true) . $session->getError());
+        $this->assertStringContainsString('status=trashed', (string) Craft::$app->getResponse()->getHeaders()->get('Location'));
+
+        $this->assertTrue($tests->hardDeleteTest($this->reload($test)));
+        $this->post('restore', ['testId' => $test->id], false);
+        $this->assertSame(302, Craft::$app->getResponse()->getStatusCode());
+
+        // A script's request still gets the error
+        $this->expectException(\yii\web\NotFoundHttpException::class);
+        $this->post('restore', ['testId' => $test->id]);
+    }
+
+    /**
+     * R18-X3: the history named the entries a test was changed from and to for anyone who can see results
+     */
+    public function testTheHistoryNamesOnlyEntriesTheViewerCanView(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        $activity = ABTestCraft::getInstance()->activity;
+        $before = $activity->describeSettings($test);
+        $test->getFirstVariant()->entryId = (int) $page->id;
+        $item = $activity->recordSettingsChanges($test, $before);
+        $this->assertNotNull($item);
+
+        $viewer = $this->createUser(['abtestcraft:viewresults']);
+        $hidden = 'An entry you can’t view';
+        $this->assertSame([['label' => 'Variant', 'from' => $hidden, 'to' => $hidden]], $item->getChangesFor($viewer));
+        $this->grantSection($viewer, $page, ['abtestcraft:viewresults']);
+        $named = [['label' => 'Variant', 'from' => (string) $other->title, 'to' => (string) $page->title]];
+        $this->assertSame($named, $item->getChangesFor(Craft::$app->getUser()->getIdentity()));
+        $this->assertSame($named, $item->getChangesFor($this->admin()));
+    }
+
+    /**
+     * R18-X4: an email linked to a page its reader can open the plugin for, but not that page
+     */
+    public function testEmailsLinkOnlyToPagesTheReaderCanOpen(): void
+    {
+        $notifications = ABTestCraft::getInstance()->notifications;
+        $mark = (new \ReflectionClassConstant($notifications, 'CP_LINK'))->getValue();
+        $bodyFor = new \ReflectionMethod($notifications, 'bodyFor');
+        $body = implode("\n", array_map(fn(string $path) => "{$mark}https://example.com/admin/{$path}{$mark}", [
+            'results' => 'abtestcraft/tests/7/results', 'form' => 'abtestcraft/tests/7', 'emails' => 'abtestcraft/emails',
+        ]));
+        $links = fn(User $user): array => array_map(
+            fn(string $line) => str_starts_with($line, 'https://'),
+            explode("\n", $bodyFor->invoke($notifications, $body, (string) $user->email))
+        );
+        $this->assertSame([true, false, false], $links($this->createUser(['abtestcraft:viewresults'])));
+        $this->assertSame([true, true, false], $links($this->createUser(['abtestcraft:managetests'])));
+        $this->assertSame([false, false, false], $links($this->createUser([])));
+        $this->assertSame([true, true, true], $links($this->admin()));
+    }
+
+    /**
+     * R18-JD-7: the time field can't say which of the two 1:30s of the night the clocks go back is meant, so saving
+     * the form unchanged moved a time in the second one an hour earlier
+     */
+    public function testSavingAnUnchangedTimeKeepsIt(): void
+    {
+        $posted = new \ReflectionMethod(TestsController::class, 'postedDate');
+        $stored = new DateTime('2026-11-01 06:30', new \DateTimeZone('UTC')); // the second 1:30 in New York
+        $field = fn(string $time) => ['date' => '2026-11-01', 'time' => $time, 'timezone' => 'America/New_York'];
+
+        $this->assertSame($stored->getTimestamp(), $posted->invoke(null, $field('01:30'), $stored)?->getTimestamp());
+        $this->assertSame($stored->getTimestamp() + 3600, $posted->invoke(null, $field('02:30'), $stored)?->getTimestamp());
+        $this->assertNull($posted->invoke(null, ['date' => '', 'time' => ''], $stored), 'Cleared');
+    }
+
+    /**
      * R17-P1: the Share panel listed every link's address to anyone who can share, so someone refused a preview link
      * (the test's entries are ones they can't view) could copy one made by someone who can
      */
@@ -918,6 +1052,53 @@ class PermissionsIntegrationTest extends Unit
 
         $this->assertStringContainsString('pause the test first', $render(true));
         $this->assertStringContainsString('ask someone who manages A/B tests to pause it first', $render(false));
+    }
+
+    /**
+     * R18-A3: on a paused test's page the notice said some visitors see the variant. R18-JF-1: with the winner shown
+     * to a group only, it said everyone sees the variant.
+     */
+    public function testTheEditorNoticeSaysWhoSeesTheVariant(): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_PAUSED, 'pausedAt' => '-1 day']);
+        $render = fn(string $kind) => (string) preg_replace('/\s+/', ' ', Craft::$app->getView()->renderTemplate(
+            'abtestcraft/_editor/notice',
+            ['kind' => $kind, 'test' => $test, 'canView' => true, 'canManage' => true],
+            View::TEMPLATE_MODE_CP
+        ));
+        $this->assertStringContainsString('While the test is paused, everyone sees this page. Once it\'s resumed, some visitors see another entry instead.', html_entity_decode($render('original'), ENT_QUOTES));
+        $test->status = Test::STATUS_RUNNING;
+        $this->assertStringContainsString('> Some visitors see another entry instead.', $render('original'));
+
+        $test->status = Test::STATUS_COMPLETED;
+        $test->winnerVariant = Test::VARIANT_VARIANT;
+        $test->serveWinner = true;
+        $this->assertStringContainsString('(ended, shown to everyone)', $render('variantEntry'));
+        $this->assertStringContainsString('Everyone sees this entry', $render('variantEntry'));
+        $test->targeting = ['device' => 'mobile', 'visitorType' => 'all', 'campaigns' => [], 'sources' => []];
+        $test->serveWinnerToGroup = true;
+        $who = lcfirst((string) $test->getTargetingDescription());
+        $this->assertStringContainsString("(ended, shown to {$who})", $render('variantEntry'));
+        $this->assertStringNotContainsString('veryone sees', $render('variantEntry') . $render('variantDraft'));
+    }
+
+    /**
+     * R18-JF-5: with more tests running than the dashboard widget shows, one the safety guardrail paused was never in it
+     */
+    public function testTheWidgetShowsAGuardrailPauseBeforeRunningTests(): void
+    {
+        $rank = new \ReflectionMethod(\livehand\abtestcraft\widgets\TestsWidget::class, 'rank');
+        $row = fn(string $status, bool $guardrail = false, bool $won = false): int => $rank->invoke(null, [
+            'test' => new Test(['status' => $status, 'guardrailTriggeredAt' => $guardrail ? new DateTime() : null]),
+            'stats' => ['isSignificant' => $won],
+        ]);
+        $order = [
+            $row(Test::STATUS_RUNNING, false, true), $row(Test::STATUS_PAUSED, true), $row(Test::STATUS_RUNNING), $row(Test::STATUS_PAUSED),
+        ];
+        $sorted = $order;
+        sort($sorted);
+        $this->assertSame($sorted, $order);
+        $this->assertCount(4, array_unique($order));
     }
 
     private function setPermissions(User $user, array $permissions): void

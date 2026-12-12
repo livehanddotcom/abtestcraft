@@ -446,11 +446,14 @@ class TrackingService extends Component
             foreach ($columns as $name) {
                 $counters[$name] = 1;
             }
-            Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_daily_stats}}', $condition + $counters + [
+            $row = $condition + $counters + [
                 'dateCreated' => $now,
                 'dateUpdated' => $now,
                 'uid' => StringHelper::UUID(),
-            ])->execute();
+            ];
+            SegmentsService::retried(
+                fn() => Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_daily_stats}}', $row)->execute()
+            );
         } finally {
             $mutex->release($lockName);
         }
@@ -470,7 +473,7 @@ class TrackingService extends Component
             throw new \InvalidArgumentException("Invalid stats column: {$column}");
         }
 
-        Craft::$app->getDb()->createCommand()
+        SegmentsService::retried(fn() => Craft::$app->getDb()->createCommand()
             ->update('{{%abtestcraft_daily_stats}}', [
                 $column => new Expression("[[{$column}]] - 1"),
                 'dateUpdated' => Db::prepareDateForDb(new DateTime()),
@@ -479,7 +482,7 @@ class TrackingService extends Component
                 ['testId' => $testId, 'date' => self::statsDate($date), 'variant' => $variant, 'goalType' => $goalType],
                 ['>', $column, 0],
             ])
-            ->execute();
+            ->execute());
     }
 
     /**
@@ -506,11 +509,11 @@ class TrackingService extends Component
             $set[$column] = new Expression("[[{$column}]] + 1");
         }
 
-        return Craft::$app->getDb()->createCommand()
+        return SegmentsService::retried(fn() => Craft::$app->getDb()->createCommand()
             ->update('{{%abtestcraft_daily_stats}}', $set + [
                 'dateUpdated' => Db::prepareDateForDb(new DateTime()),
             ], $condition)
-            ->execute() > 0;
+            ->execute()) > 0;
     }
 
     /**
