@@ -572,7 +572,10 @@ class PerVisitorStatsIntegrationTest extends Unit
     {
         $projectConfig = Craft::$app->getProjectConfig();
         $modeBefore = $projectConfig->get('plugins.abtestcraft.settings.conversionCountingMode');
-        $backfill = function(Test $test, ?string $mode, array $phoneConversions) use ($projectConfig): array {
+        // $mode: the setting the site runs with; $configMode: the project config's (the file can differ)
+        $backfill = function(Test $test, ?string $mode, array $phoneConversions, ?string $configMode = null) use (
+            $projectConfig
+        ): array {
             $db = Craft::$app->getDb();
             $now = Db::prepareDateForDb(new DateTime());
             $today = (new DateTime('now', new \DateTimeZone(Craft::$app->getTimeZone())))->format('Y-m-d');
@@ -592,7 +595,8 @@ class PerVisitorStatsIntegrationTest extends Unit
                 ])->execute();
             }
 
-            $projectConfig->set('plugins.abtestcraft.settings.conversionCountingMode', $mode);
+            $projectConfig->set('plugins.abtestcraft.settings.conversionCountingMode', $configMode ?? $mode);
+            ABTestCraft::getInstance()->getSettings()->conversionCountingMode = $mode ?? 'per_goal_type';
             $migration = new m261126_000001_per_visitor_stats();
             foreach (['utc' => 'UTC', 'siteZone' => Craft::$app->getTimeZone()] as $property => $zone) {
                 (new \ReflectionProperty($migration, $property))->setValue($migration, new \DateTimeZone($zone));
@@ -612,6 +616,10 @@ class PerVisitorStatsIntegrationTest extends Unit
 
             // Unlimited: the counts include repeats, so only the visitor records count
             $stats = $backfill($this->createTest(), 'unlimited', ['variant' => 1]);
+            $this->assertSame(0, $stats['goalStats']['phone']['variant']['convertedVisitors'] ?? 0);
+
+            // R16-U3: unlimited set in config/abtestcraft.php, not in the project config
+            $stats = $backfill($this->createTest(), 'unlimited', ['variant' => 1], 'per_goal_type');
             $this->assertSame(0, $stats['goalStats']['phone']['variant']['convertedVisitors'] ?? 0);
 
             // More phone conversions than converted visitors: not used

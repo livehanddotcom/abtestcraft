@@ -11,6 +11,7 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use DateTimeZone;
+use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\SiteTime;
 
 /**
@@ -192,13 +193,18 @@ class m261126_000001_per_visitor_stats extends Migration
      * type and first conversion modes those counts are one per visitor and
      * goal, so a goal's day count is raised to them where the visitor records
      * fall short. Not in unlimited mode, which counted every repeat; nor where
-     * a goal would then count more visitors than converted at all.
+     * a goal would then count more visitors than converted at all. 1.0.0
+     * compared a conversion with the visitor's last one only, so a visitor
+     * who went back and forth between two goals is counted more than once
+     * for them: those records can't tell that visitor from several (README).
      *
      * @param array<string, array<string, array<string, array<string, int>>>> $counts
      */
     private function addConversionsWithoutSlots(int $testId, array &$counts): void
     {
-        $mode = Craft::$app->getProjectConfig()->get('plugins.abtestcraft.settings.conversionCountingMode');
+        // The setting the site runs with: config/abtestcraft.php over the project config (R16-U3)
+        $mode = ABTestCraft::getInstance()?->getSettings()->conversionCountingMode
+            ?? Craft::$app->getProjectConfig()->get('plugins.abtestcraft.settings.conversionCountingMode');
         if ($mode === 'unlimited') {
             return;
         }

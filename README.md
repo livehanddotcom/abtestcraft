@@ -67,7 +67,7 @@ Install it locally as above, then commit `composer.json`, `composer.lock` and `c
 4. **Restart long-running queue workers** (`./craft queue/listen`, or one run by Supervisor or systemd): they keep the old code in memory.
 5. **Caches**: when an update changes the small script on every page, the plugin clears Blitz's cached pages once by itself. Other full-page caches and CDNs (Cloudflare, Varnish, nginx) keep serving pages with the old script until they expire: purge them after deploying.
 
-Running tests keep running through an update: visitors keep their versions and nothing is reset. Updating from 1.0.x or 1.1.0 rewrites every visitor's record, which takes a while on a big site: run `./craft up` from the command line rather than the browser. Each version's notes are in [CHANGELOG.md](CHANGELOG.md).
+Running tests keep running through an update: visitors keep their versions and nothing is reset. Updating from 1.0.x or 1.1.0 rewrites every visitor's record, which takes a while on a big site: run `./craft up` from the command line rather than the browser. 1.0.x recorded only each visitor's last conversion, so after that update each goal's converted visitors come from 1.0.x's daily counts. A visitor who went back and forth between two goals (phone, email, phone) is counted more than once for them. The **Any goal** results are exact. Each version's notes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick Start
 
