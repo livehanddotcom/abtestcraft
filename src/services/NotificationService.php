@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\services;
 
 use Craft;
 use craft\base\Component;
+use craft\elements\User;
 use craft\helpers\Db;
 use craft\helpers\Queue as QueueHelper;
 use craft\helpers\UrlHelper;
@@ -138,7 +139,7 @@ class NotificationService extends Component
                 $delivered = Craft::$app->getMailer()->compose()
                     ->setTo($email)
                     ->setSubject($subject)
-                    ->setTextBody($body . "\n\n--\n" . $this->whyYouGetThis($recipient))
+                    ->setTextBody($this->bodyFor($body, $email) . "\n\n--\n" . $this->whyYouGetThis($recipient))
                     ->send();
                 if ($delivered) {
                     $sent++;
@@ -345,7 +346,7 @@ class NotificationService extends Component
     {
         $body = "The A/B test '{$test->name}' was scheduled to start, but couldn't:\n\n{$reason}\n\n";
         $body .= "The schedule has been cleared. Fix the problem, then start the test or schedule it again.\n\n";
-        $body .= 'Edit the test: ' . $this->linkUrl("abtestcraft/tests/{$test->id}");
+        $body .= 'Edit the test: ' . $this->cpLink($this->linkUrl("abtestcraft/tests/{$test->id}"));
 
         $this->send("A/B test '{$test->name}' couldn't start", $body, 'scheduled start failed');
     }
@@ -492,7 +493,7 @@ class NotificationService extends Component
         }
 
         $body .= "\nPeople who choose who gets ABTestCraft emails can switch the weekly summary off "
-            . 'on the Emails page: ' . $this->linkUrl('abtestcraft/emails');
+            . 'on the Emails page: ' . $this->cpLink($this->linkUrl('abtestcraft/emails'));
 
         return $body;
     }
@@ -770,7 +771,33 @@ class NotificationService extends Component
      */
     private function resultsUrl(Test $test): string
     {
-        return $this->linkUrl("abtestcraft/tests/{$test->id}/results");
+        return $this->cpLink($this->linkUrl("abtestcraft/tests/{$test->id}/results"));
+    }
+
+    /**
+     * Marks a control panel link in an email, around it: it goes only to recipients who can open the plugin there.
+     * Others (a client, an agency on the email list) got a link to a login they don't have (R17-JA1).
+     */
+    private const CP_LINK = "\u{2063}";
+
+    private function cpLink(string $url): string
+    {
+        return self::CP_LINK . $url . self::CP_LINK;
+    }
+
+    /**
+     * The email as this recipient gets it: control panel links only if they can open them
+     */
+    private function bodyFor(string $body, string $email): string
+    {
+        $user = Craft::$app->getUsers()->getUserByUsernameOrEmail($email);
+        $canOpen = $user !== null && $user->getStatus() === User::STATUS_ACTIVE && ABTestCraft::canAccessPlugin($user);
+
+        return (string) preg_replace(
+            '/' . self::CP_LINK . '(.*?)' . self::CP_LINK . '/u',
+            $canOpen ? '$1' : "in the site's control panel, for people with an account there",
+            $body
+        );
     }
 
     /**

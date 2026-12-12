@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `abtestcraft/tests/cleanup` deletes old visitors 5,000 at a time, instead of all of a test's visitors in one statement.
 
 ### Fixed
+- ABTestCraft emails no longer send control panel links (View results, the Emails page) to addresses that can't open them, such as a client or an agency on the email list without an account. They're told the results are in the site's control panel instead.
 - The results page and History name and link only entries the viewer can view (as the test's settings already did). Someone with results access saw the titles, editing links and addresses of variants in sections they can't open.
 - The entry editor's notice tells people who can't pause a test to ask someone who manages A/B tests to pause it, instead of telling them to pause it.
 - On Craft before 5.12.6, reverting a page to an earlier revision while its test ran could leave the variant draft with the content the page was reverted away from. Older Craft doesn't record a revert's changes as new, so its merge skipped them.
