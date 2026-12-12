@@ -8,7 +8,7 @@
 {% set redirect = 'abtestcraft/tests/' ~ test.id ~ '/results?panel=history' %}
 
 {% macro noteForm(test, redirect, item, value, label) %}
-    <form method="post" class="abtc-tl-form">
+    <form method="post" class="abtc-tl-form" data-confirm-unload>
         {{ csrfInput() }}
         {{ actionInput(item ? 'abtestcraft/tests/save-note' : 'abtestcraft/tests/add-note') }}
         {{ redirectInput(redirect) }}
@@ -77,11 +77,12 @@
 
         {% if item.type == 'pageEdited' and (item.data.draftId ?? false) %}
             {% set draft = craft.entries.draftId(item.data.draftId).siteId(test.siteId).status(null).one() %}
+            {% set seenWhen = (item.data.paused ?? false) ? 'while the test was paused, so nobody saw it then' : 'variant visitors saw the change right away' %}
             <p class="abtc-tl-detail">
                 {% if draft and currentUser and draft.canView(currentUser) %}
-                    <a href="{{ draft.cpEditUrl }}">{{ draft.draftName }}</a><span class="light">: variant visitors saw the change right away</span>
+                    <a href="{{ draft.cpEditUrl }}">{{ draft.draftName }}</a><span class="light">: {{ seenWhen }}</span>
                 {% elseif draft %}
-                    The variant draft<span class="light">: variant visitors saw the change right away</span>
+                    The variant draft<span class="light">: {{ seenWhen }}</span>
                 {% else %}
                     The variant draft <span class="light">(since published or deleted)</span>
                 {% endif %}
@@ -121,7 +122,7 @@
 
         {% if canManage %}
             <div class="abtc-tl-tools{{ not item.note ? ' is-empty' }}">
-                <details class="abtc-tl-edit">
+                <details class="abtc-tl-edit" ontoggle="if (this.open) { this.querySelector('textarea').focus(); }">
                     <summary class="abtc-tl-link">{{ item.note ? 'Edit note' : 'Add a note' }}<span class="visually-hidden"> to “{{ item.summary }}”</span></summary>
                     {{ m.noteForm(test, redirect, item, item.note, (item.note ? 'Edit note' : 'Add a note') ~ ' to “' ~ item.summary ~ '”') }}
                 </details>
@@ -149,9 +150,9 @@
         </div>
 
         {% if canManage %}
-            <details class="abtc-history-add">
+            <details class="abtc-history-add" ontoggle="if (this.open) { this.querySelector('textarea').focus(); }">
                 <summary class="btn small">Add a note</summary>
-                <form method="post" class="abtc-history-add-form">
+                <form method="post" class="abtc-history-add-form" data-confirm-unload>
                     {{ csrfInput() }}
                     {{ actionInput('abtestcraft/tests/add-note') }}
                     {{ redirectInput(redirect) }}

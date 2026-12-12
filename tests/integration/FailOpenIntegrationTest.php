@@ -12,6 +12,7 @@ use craft\events\TemplateEvent;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\LockWait;
+use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\services\CascadeService;
 use livehand\abtestcraft\services\ConsentService;
 use livehand\abtestcraft\services\StateService;
@@ -402,6 +403,91 @@ class FailOpenIntegrationTest extends Unit
         $transaction->commit();
 
         $this->assertSame(['first', 'second'], $ran->getArrayCopy());
+    }
+
+    /**
+     * R19-R3: what another plugin saves once the transaction is committed (Craft's onAfterTransaction(), or its own
+     * commit listener) is a transaction of its own. Its beginning dropped the work waiting for the one before: the
+     * add to cart of every shopper wasn't counted.
+     */
+    public function testWorkWaitingForACommitSurvivesAnotherPluginsWorkAfterIt(): void
+    {
+        $db = Craft::$app->getDb();
+        $ran = new \ArrayObject();
+        $transaction = $db->beginTransaction();
+        $db->onAfterTransaction(function () use ($db, $ran) {
+            $other = $db->beginTransaction();
+            FailOpen::afterCommit('R19 test', fn() => $ran->append('the other plugin\'s'));
+            $other->commit();
+        });
+        FailOpen::afterCommit('R19 test', fn() => $ran->append('ours'));
+        $transaction->commit();
+
+        $this->assertSame(['the other plugin\'s', 'ours'], $ran->getArrayCopy());
+
+        $transaction = $db->beginTransaction();
+        FailOpen::afterCommit('R19 test', fn() => $ran->append('rolled back'));
+        $transaction->rollBack();
+        $db->beginTransaction()->commit();
+        $this->assertNotContains('rolled back', $ran->getArrayCopy());
+    }
+
+    /**
+     * R19-R2: MySQL commits by itself at a CREATE TABLE, while Yii still counts itself in a transaction. Taking that
+     * for a deadlock, the plugin stopped a site's own migration that creates a table and then saves an entry.
+     */
+    public function testACallerWhoseTransactionTheDatabaseAlreadyCommittedGoesOn(): void
+    {
+        $db = Craft::$app->getDb();
+        $state = ABTestCraft::getInstance()->state;
+        $key = $this->stateKey();
+        $table = '{{%abtestcraft_r19_test}}';
+        $transaction = $db->beginTransaction();
+        try {
+            $db->createCommand()->createTable($table, ['id' => 'integer'])->execute();
+            $this->assertSame('done', FailOpen::run('R19 test', function () use ($state, $key) {
+                $state->set($key, 'the plugin\'s part');
+
+                return 'done';
+            }));
+            $this->assertSame('fallback', FailOpen::run(
+                'R19 test',
+                fn() => (new Query())->from('{{%abtestcraft_r19_no_such_table}}')->all(),
+                'fallback',
+            ));
+            $transaction->commit();
+        } finally {
+            if ($transaction->getIsActive()) {
+                $transaction->rollBack();
+            }
+            $db->createCommand()->dropTableIfExists($table)->execute();
+        }
+        $this->assertSame('the plugin\'s part', $state->get($key));
+    }
+
+    /**
+     * R19-Q1: whose doing something is, is decided when it happens, not when its transaction commits; and a job that
+     * runs another one is still a job when that one is done
+     */
+    public function testWorkAJobLeavesForTheCommitIsStillTheJobs(): void
+    {
+        $queue = Craft::$app->getQueue();
+        $event = new \yii\queue\ExecEvent(['id' => 'r19', 'ttr' => 300, 'attempt' => 1]);
+        $inJob = new \ArrayObject();
+        $note = fn() => $inJob->append(VisitorRequest::inJob());
+
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        $queue->trigger(\yii\queue\Queue::EVENT_BEFORE_EXEC, $event);
+        $queue->trigger(\yii\queue\Queue::EVENT_BEFORE_EXEC, $event);
+        $queue->trigger(\yii\queue\Queue::EVENT_AFTER_EXEC, $event);
+        $note();
+        FailOpen::afterCommit('R19 test', $note);
+        $queue->trigger(\yii\queue\Queue::EVENT_AFTER_EXEC, $event);
+        FailOpen::afterCommit('R19 test', $note);
+        $transaction->commit();
+        $note();
+
+        $this->assertSame([true, true, false, false], $inJob->getArrayCopy());
     }
 
     public static function transactionLostProvider(): array

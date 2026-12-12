@@ -9,6 +9,8 @@ use craft\db\Query;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
+use livehand\abtestcraft\jobs\CheckTestRulesJob;
+use livehand\abtestcraft\records\TestRecord;
 
 /**
  * Small key/value store for plugin state that isn't a setting, such as when
@@ -17,6 +19,14 @@ use DateTime;
 class StateService extends Component
 {
     private const TABLE = '{{%abtestcraft_state}}';
+
+    /** Keys that end in a test's ID */
+    private const TEST_PREFIXES = [
+        CheckTestRulesJob::STATE_PREFIX,
+        TrackingService::RULES_CHECKED_KEY,
+        TestRulesService::START_RETRY_STATE_KEY,
+        CascadeService::QUEUED_REBUILD_KEY,
+    ];
 
     public function get(string $key): ?string
     {
@@ -43,5 +53,30 @@ class StateService extends Component
             [],
             false
         );
+    }
+
+    public function delete(string $key): void
+    {
+        Db::delete(self::TABLE, ['key' => $key]);
+    }
+
+    /**
+     * What's remembered about one test ("rulesQueued.12"), for tests that no longer exist (R19-JG-7)
+     */
+    public function deleteForDeletedTests(): int
+    {
+        $ids = [];
+        foreach ((new Query())->select(['key'])->from(self::TABLE)->column() as $key) {
+            if (preg_match('/^(\w+\.)(\d+)$/', (string) $key, $match) && in_array($match[1], self::TEST_PREFIXES, true)) {
+                $ids[(string) $key] = (int) $match[2];
+            }
+        }
+        if ($ids === []) {
+            return 0;
+        }
+        $existing = TestRecord::find()->select(['id'])->where(['id' => array_values(array_unique($ids))])->column();
+        $gone = array_keys(array_diff($ids, array_map('intval', $existing)));
+
+        return $gone === [] ? 0 : Db::delete(self::TABLE, ['key' => array_map('strval', $gone)]);
     }
 }

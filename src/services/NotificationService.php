@@ -14,8 +14,9 @@ use craft\i18n\Formatter;
 use craft\i18n\Locale;
 use DateTime;
 use DateTimeZone;
-use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\Percent;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\jobs\SendEmailJob;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -336,6 +337,14 @@ class NotificationService extends Component
     public function sendScheduledStart(Test $test): void
     {
         $body = "The A/B test '{$test->name}' started on schedule, and visitors are now being split.\n\n";
+        $unchanged = array_map(
+            fn(string $key) => $test->isMultiVariant() ? $test->getVersionLabel($key) : 'The variant',
+            ABTestCraft::getInstance()->variantDrafts->getUnchangedVariants($test)
+        );
+        if ($unchanged !== []) {
+            $body .= 'NOTE: ' . implode(' and ', $unchanged) . (count($unchanged) > 1 ? ' have' : ' has')
+                . " no changes yet, so its visitors see the same page as the original.\n\n";
+        }
         $body .= 'View results: ' . $this->resultsUrl($test);
 
         $this->send("A/B test '{$test->name}' started", $body, 'scheduled start');
@@ -367,7 +376,10 @@ class NotificationService extends Component
                     . " on the original page.\n";
             }
         } elseif ($stats['verdictReady']) {
-            $body .= "There was no significant difference between the versions.\n";
+            $body .= self::noWinner($stats) . "\n";
+        } elseif (!empty($stats['unevenGoalSince'])) {
+            $body .= "No result could be called: a goal was added and the traffic split changed during the test, so its "
+                . "versions can't be compared fairly.\n";
         } else {
             $missing = [];
             if (!$stats['sampleReached']) {
@@ -524,14 +536,9 @@ class NotificationService extends Component
             $revenue = $stats['revenue'];
             $comparison = $revenue['comparisons'][$compared] ?? [];
             $relativeLift = (float) ($comparison['lift'] ?? 0);
-            $range = $comparison['liftRange'] ?? null;
-            // Only a range whose ends differ as shown ("between -100% and -100%" says nothing)
-            if ($range !== null && round($range['upper']) <= round($range['lower'])) {
-                $range = null;
-            }
+            $range = Percent::range($comparison['liftRange'] ?? null);
             $relativeLiftFormatted = self::lift($relativeLift)
-                . ($range !== null ? ' (likely between ' . self::signed($range['lower']) . ' and '
-                    . self::signed($range['upper']) . ')' : '');
+                . ($range !== null ? " (likely between {$range[0]} and {$range[1]})" : '');
             $absoluteDiff = $revenue['versions'][$compared]['revenuePerVisitor']
                 - $revenue['versions']['control']['revenuePerVisitor'];
             $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '-')
@@ -549,7 +556,9 @@ class NotificationService extends Component
 
             // Absolute difference (percentage points)
             $absoluteDiff = $rate($compared) - $rate(Test::VARIANT_CONTROL);
-            $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '') . number_format($absoluteDiff, 2) . ' pp';
+            // (two decimals; four for very low rates, which showed "+0.00 pp")
+            $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '')
+                . number_format($absoluteDiff, abs($absoluteDiff) < 0.01 ? 4 : 2) . ' pp';
         }
 
         $body = "Your A/B test '{$test->name}' has a result you can act on.\n\n";
@@ -612,7 +621,9 @@ class NotificationService extends Component
         if ($stats['isSignificant']) {
             $line .= self::label($stats, (string) $stats['winner']) . ' is winning, and the result can be called.';
         } elseif ($stats['verdictReady']) {
-            $line .= 'no significant difference.';
+            $line .= empty($stats['clearlyWorse']) ? 'no significant difference.' : lcfirst(self::noWinner($stats));
+        } elseif (!empty($stats['unevenGoalSince'])) {
+            $line .= "can't be trusted, as a goal was added and the split changed during the test (see its results).";
         } elseif ($test->status === Test::STATUS_PAUSED) {
             // Not collecting anything while paused, so no estimate either
             $line .= 'too early to call.';
@@ -650,6 +661,18 @@ class NotificationService extends Component
         }
 
         return $line . $commerceNote . "\n";
+    }
+
+    /** The planned sample reached with no winner, naming the variants that did clearly worse (R19-N2) */
+    private static function noWinner(array $stats): string
+    {
+        $worse = array_map(fn(string $key) => self::label($stats, $key), $stats['clearlyWorse'] ?? []);
+        if ($worse === []) {
+            return 'There was no significant difference between the versions.';
+        }
+        $did = ($stats['judgedOn'] ?? null) === 'revenue' ? 'earned less per visitor' : 'converted worse';
+
+        return 'No variant beat the original, and ' . implode(' and ', $worse) . " {$did} than it.";
     }
 
     /** Who sees an ended test's winner: "everyone", or the visitors the test was for */
@@ -714,11 +737,6 @@ class NotificationService extends Component
         $shown = rtrim(rtrim(number_format(round($percent, 2), 2, '.', ''), '0'), '.');
 
         return ($percent > 0 ? '+' : '') . ($shown === '-0' ? '0' : $shown) . '%';
-    }
-
-    private static function signed(float $percent): string
-    {
-        return ($percent > 0 ? '+' : '') . round($percent) . '%';
     }
 
     /**

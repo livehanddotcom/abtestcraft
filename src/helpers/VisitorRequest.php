@@ -17,23 +17,52 @@ use yii\queue\Queue;
  */
 final class VisitorRequest
 {
-    private static bool $inJob = false;
+    /** How many queue jobs are running, one inside the other (a job can run the queue itself: R19-Q1) */
+    private static int $jobs = 0;
+
+    /** @var bool|null Work left for later, while it runs: whether a job left it */
+    private static ?bool $leftByJob = null;
 
     public static function registerEventHandlers(): void
     {
         Event::on(Queue::class, Queue::EVENT_BEFORE_EXEC, static function () {
-            self::$inJob = true;
+            self::$jobs++;
         });
         foreach ([Queue::EVENT_AFTER_EXEC, Queue::EVENT_AFTER_ERROR] as $name) {
             Event::on(Queue::class, $name, static function () {
-                self::$inJob = false;
+                self::$jobs = max(0, self::$jobs - 1);
             });
+        }
+    }
+
+    /**
+     * Whether a queue job is at work: one is running, or the whole request is there to run the queue (what listens
+     * for the end of a job runs after it)
+     */
+    public static function inJob(): bool
+    {
+        return self::$leftByJob
+            ?? (self::$jobs > 0 || Craft::$app->controller?->action?->getUniqueId() === 'queue/run');
+    }
+
+    /**
+     * Run work that was left for later as whoever left it: a job's work can wait for a transaction of the visitor's
+     * that commits after the job (R19-Q1)
+     */
+    public static function runLeftWork(bool $leftByJob, callable $work): mixed
+    {
+        $before = self::$leftByJob;
+        self::$leftByJob = $leftByJob;
+        try {
+            return $work();
+        } finally {
+            self::$leftByJob = $before;
         }
     }
 
     /** A site request (never the console or control panel), outside any queue job */
     public static function isOwn(): bool
     {
-        return !self::$inJob && Craft::$app->getRequest()->getIsSiteRequest();
+        return !self::inJob() && Craft::$app->getRequest()->getIsSiteRequest();
     }
 }

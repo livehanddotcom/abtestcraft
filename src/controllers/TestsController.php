@@ -91,6 +91,9 @@ class TestsController extends Controller
                 array_filter($tests, fn(Test $test) => !$test->isCompleted())
             ));
 
+        // Tests nobody is assigned to, or whose winner isn't shown, because a page is deleted or in the trash
+        $missingPages = $statusFilter === 'trashed' ? [] : ABTestCraft::getInstance()->tests->getMissingPages($tests);
+
         $testsWithStats = [];
         foreach ($tests as $test) {
             $stats = $batchStats[$test->id] ?? [];
@@ -105,6 +108,7 @@ class TestsController extends Controller
                     ? ($stats['timeEstimate'] ?? null)
                     : null,
                 'commerceMissing' => $commerceMissing,
+                'missingPages' => $missingPages[$test->id] ?? [],
             ];
         }
 
@@ -245,6 +249,7 @@ class TestsController extends Controller
             'stats' => $stats,
             'timeEstimate' => $timeEstimate,
             'shareLinks' => $shareLinks,
+            'unchangedVariants' => ABTestCraft::getInstance()->variantDrafts->getUnchangedVariants($test),
             'expiryOptions' => ShareLink::EXPIRY_OPTIONS,
             'history' => ABTestCraft::getInstance()->activity->getForTest((int) $test->id),
         ]);
@@ -449,8 +454,9 @@ class TestsController extends Controller
             }
             if ($savedSince || $test->hasErrors('savedAt')) {
                 if (!$test->hasErrors('savedAt')) {
-                    $test->addError('savedAt', 'Someone else saved this test after you opened it, so saving would '
-                        . 'undo their changes. Reload the page to see them, then make your changes again.');
+                    $test->addError('savedAt', 'This test was saved after you opened it (by someone else, or by you in '
+                        . 'another tab), so saving would undo those changes. Reload the page to see them, then make '
+                        . 'your changes again.');
                 }
                 // The form keeps the time it was opened, so saving again is refused too
                 $test->dateUpdated = (new \DateTime())->setTimestamp((int) $openedAt);
@@ -1339,6 +1345,9 @@ class TestsController extends Controller
         return [
             'test' => $test,
             'pageProblem' => $test->controlEntryId ? $this->pageProblem($test) : null,
+            'unchangedVariants' => $test->id && !$test->isCompleted()
+                ? ABTestCraft::getInstance()->variantDrafts->getUnchangedVariants($test)
+                : [],
             // Whether it stops saving too, or only what shows the variant to visitors (see actionSave())
             'canSaveTest' => !$test->controlEntryId || $this->entryAccessProblems($test, false) === [],
             'isNew' => $isNew,

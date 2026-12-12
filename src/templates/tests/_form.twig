@@ -648,6 +648,12 @@
         errors: test.getErrors('goalScope'),
     }) }}
 
+    {% if hasStarted %}
+        <div class="abtc-split-started" role="note">
+            {{ "This test has started. A goal you add now counts only from now on, and visitors already in the test count as not having converted on it. Judging the test on a new goal makes every version look worse, and if you change the traffic split as well, the versions can't be compared fairly. To measure something else, end this test and start a new one."|t('abtestcraft') }}
+        </div>
+    {% endif %}
+
     {# Prepare goals data from existing test #}
     {# (after a failed save, the goals as they were posted) #}
     {% set existingGoals = {} %}
@@ -1351,6 +1357,13 @@ ABTestCraft.trackConversion('your-event-name');</code>
                 </dd>
             </div>
 
+            {% if test.scheduledStartAt and test.status in ['draft', 'paused'] %}
+                <div class="data">
+                    <dt class="heading">Starts</dt>
+                    <dd class="value">{{ test.scheduledStartAt|datetime('short') }}</dd>
+                </div>
+            {% endif %}
+
             {% if test.startedAt %}
                 <div class="data">
                     <dt class="heading">Started</dt>
@@ -1376,13 +1389,19 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
                 {% if not hasEnabledGoals %}
                     <div id="abtc-start-needs-goal" style="flex-basis: 100%; padding: 8px 12px; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 6px; color: #9a3412; font-size: 13px;">
-                        Enable at least one conversion goal to start the test.
+                        Enable at least one conversion goal and save to start the test.
+                    </div>
+                {% endif %}
+
+                {% if unchangedVariants ?? [] %}
+                    <div id="abtc-start-unchanged" style="flex-basis: 100%; padding: 8px 12px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; color: #92400e; font-size: 13px;">
+                        {{ test.isMultiVariant() ? unchangedVariants|map(k => test.getVersionLabel(k))|join(' and ') ~ (unchangedVariants|length > 1 ? ' have' : ' has') : 'The variant has' }} no changes yet, so its visitors would see the same page as the original. Edit its draft first, unless the page's template shows the difference itself.
                     </div>
                 {% endif %}
 
                 {# Use a link styled as button to avoid nested form issues #}
                 {# Without a goal: shown as unavailable to everyone, keyboard and screen reader users included #}
-                <a href="#" role="button" class="btn submit start-test-btn" data-test-id="{{ test.id }}" {{ not hasEnabledGoals ? 'aria-disabled="true" aria-describedby="abtc-start-needs-goal" style="opacity: 0.5; cursor: not-allowed;"' : (pageProblem ? 'aria-disabled="true" aria-describedby="abtc-page-problem" style="opacity: 0.5; cursor: not-allowed;"' : '') }}>Start test</a>
+                <a href="#" role="button" class="btn submit start-test-btn" data-test-id="{{ test.id }}" {{ not hasEnabledGoals ? 'aria-disabled="true" aria-describedby="abtc-start-needs-goal" style="opacity: 0.5; cursor: not-allowed;"' : (pageProblem ? 'aria-disabled="true" aria-describedby="abtc-page-problem" style="opacity: 0.5; cursor: not-allowed;"' : '') }}>{{ test.status == 'paused' ? 'Resume test' : 'Start test' }}</a>
             {% endif %}
 
             {% if test.canPause %}
@@ -1390,7 +1409,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
                 <a href="#" role="button" class="btn pause-test-btn" data-test-id="{{ test.id }}">Pause test</a>
             {% endif %}
 
-            {% if test.isRunning %}
+            {% if test.isRunning or test.status == 'paused' %}
                 <a href="{{ url('abtestcraft/tests/' ~ test.id ~ '/results') }}" class="btn">View results</a>
             {% elseif test.status == 'draft' and currentUser.can('abtestcraft:shareTests') %}
                 {# A client can approve the variant before the test starts: the share panel is on the results page #}
@@ -1620,7 +1639,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
             Craft.sendActionRequest('POST', 'abtestcraft/tests/start', {
                 data: { testId: testId }
             }).then(function(response) {
-                Craft.cp.displayNotice('Test started.');
+                Craft.cp.displayNotice(response.data?.message || 'Test started.');
                 window.location.reload();
             }).catch(function(error) {
                 Craft.cp.displayError(error.response?.data?.message || 'Could not start test.');

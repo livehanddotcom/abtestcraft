@@ -17,10 +17,13 @@ use Craft;
  */
 final class FailOpen
 {
-    /** @var array<int, array{string, callable}> Work waiting for the caller's transaction to commit */
-    private static array $deferred = [];
+    /**
+     * @var \WeakMap<\yii\db\Transaction, list<array{string, callable, bool}>>|null Work waiting for the caller's
+     *     transaction to commit, by that transaction
+     */
+    private static ?\WeakMap $deferred = null;
 
-    /** @var array<int, true> Connections (by object ID) whose commit and rollback are listened to */
+    /** @var array<int, true> Connections (by object ID) whose commits are listened to */
     private static array $listening = [];
 
     /**
@@ -36,33 +39,50 @@ final class FailOpen
     public static function afterCommit(string $what, callable $work): void
     {
         $db = Craft::$app->getDb();
-        if ($db->getTransaction() === null) {
+        $transaction = $db->getTransaction();
+        if ($transaction === null) {
             self::run($what, $work);
 
             return;
         }
-        self::$deferred[] = [$what, $work];
+        // Kept with its own transaction, so nothing but that one's commit runs it: not the next transaction after a
+        // commit that failed or a connection that dropped, which fire no event (in a queue worker, another job's:
+        // R18-O5). And another plugin's transaction, begun by what it does after this commit, doesn't drop it: that
+        // can run before the listener below (R19-R3).
+        self::$deferred ??= new \WeakMap();
+        $waiting = self::$deferred[$transaction] ?? [];
+        $waiting[] = [$what, $work, VisitorRequest::inJob()];
+        self::$deferred[$transaction] = $waiting;
+
         $id = spl_object_id($db);
         if (isset(self::$listening[$id])) {
             return;
         }
         self::$listening[$id] = true;
         $db->on(\yii\db\Connection::EVENT_COMMIT_TRANSACTION, static function () {
-            // Taken first: work that uses a transaction of its own doesn't run, or drop, what's left here
-            $deferred = self::$deferred;
-            self::$deferred = [];
-            foreach ($deferred as [$what, $work]) {
-                self::run($what, $work);
+            $committed = self::transactionCommitting();
+            if ($committed === null) {
+                return;
+            }
+            $waiting = self::$deferred[$committed] ?? [];
+            unset(self::$deferred[$committed]);
+            foreach ($waiting as [$what, $work, $leftByJob]) {
+                VisitorRequest::runLeftWork($leftByJob, static fn() => self::run($what, $work));
             }
         });
-        // A commit that failed, or a connection that dropped, fires neither event. What was waiting for it was never
-        // saved, so it mustn't run after the next transaction, in a queue worker another job's (R18-O5)
-        $db->on(\yii\db\Connection::EVENT_BEGIN_TRANSACTION, static function () {
-            self::$deferred = [];
-        });
-        $db->on(\yii\db\Connection::EVENT_ROLLBACK_TRANSACTION, static function () {
-            self::$deferred = [];
-        });
+    }
+
+    /** The transaction whose commit the event listener calling this hears about: the event doesn't say */
+    private static function transactionCommitting(): ?\yii\db\Transaction
+    {
+        $trace = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS, 12);
+        foreach ($trace as $call) {
+            if (($call['object'] ?? null) instanceof \yii\db\Transaction && $call['function'] === 'commit') {
+                return $call['object'];
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -89,7 +109,9 @@ final class FailOpen
         $savepoint = null;
         $level = 0;
         try {
-            if ($db->getTransaction() !== null) {
+            // (MySQL commits by itself at a CREATE or ALTER TABLE, in a site's own migration say. Yii still counts itself
+            // in the transaction then, but there's none to lose: R19-R2)
+            if ($db->getTransaction() !== null && $db->getMasterPdo()?->inTransaction()) {
                 $savepoint = $db->beginTransaction();
                 $level = $savepoint->level;
                 self::mark($db, $level);
@@ -151,7 +173,7 @@ final class FailOpen
      */
     private static function mark(\yii\db\Connection $db, int $level): void
     {
-        if ($db->getDriverName() === 'mysql' && $db->getMasterPdo()?->inTransaction()) {
+        if ($db->getDriverName() === 'mysql') {
             $db->createCommand("SAVEPOINT abtestcraft$level")->execute();
         }
     }

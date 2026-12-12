@@ -310,6 +310,29 @@ class FormSubmissionServiceIntegrationTest extends Unit
     }
 
     /**
+     * R19-B6: an Easy-mode form on another page is counted on the server, but its analytics event is pushed by the
+     * page script: without it, GA4 had fewer form conversions than the results
+     */
+    public function testAnyPageStartsTheScriptForFormsWhenAnalyticsGetEvents(): void
+    {
+        $testId = $this->createRunningTest([], goalScope: Test::GOAL_SCOPE_ANY);
+        $this->assignVisitor($testId);
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $pageVisits = ABTestCraft::getInstance()->pageVisits;
+        $before = $settings->enableDataLayer;
+        try {
+            $settings->enableDataLayer = false;
+            $this->assertSame([], $pageVisits->getAnyPageTrackingConfigs(), 'Counted on the server: no script');
+            $settings->enableDataLayer = true;
+            $this->assertCount(1, $pageVisits->getAnyPageTrackingConfigs(), 'Its event needs the script');
+            $settings->trackFormSubmissions = false;
+            $this->assertSame([], $pageVisits->getAnyPageTrackingConfigs(), 'Forms switched off');
+        } finally {
+            $settings->enableDataLayer = $before;
+        }
+    }
+
+    /**
      * "Any page of the site" means the test's own site: a form sent on another
      * site of the install doesn't count, a page of the test's site does, and
      * a URL no site matches (a proxy's host) still counts

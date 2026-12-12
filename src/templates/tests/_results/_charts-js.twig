@@ -75,8 +75,11 @@
                         // Not colour alone: each variant also has its own line style (for print and colour blindness)
                         borderDash: { control: [], variant: [], variant2: [6, 4], variant3: [2, 3] }[version] || [],
                         tension: 0.3,
-                        // A line needs two days: on the first, show the one point
-                        pointRadius: dailyStats.length === 1 ? 4 : 0,
+                        // A line needs two days in a row: a day with none beside it is shown as a point
+                        pointRadius: dailyStats.map(function(d, i) {
+                            var has = function(day) { return !!day && rateOf(day, version) !== null; };
+                            return has(d) && !has(dailyStats[i - 1]) && !has(dailyStats[i + 1]) ? 4 : 0;
+                        }),
                         pointHoverRadius: 4
                     };
                 })

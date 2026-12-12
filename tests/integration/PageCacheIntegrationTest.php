@@ -42,6 +42,9 @@ class PageCacheIntegrationTest extends Unit
     /** @var string[] tags seen by Elements::EVENT_INVALIDATE_CACHES handlers */
     private array $invalidatedTags = [];
 
+    /** @var string[] What the last clearedAfterACheck() cleared by itself */
+    private array $clearedUris = [];
+
     private ?User $admin = null;
 
     protected function _before(): void
@@ -793,6 +796,7 @@ class PageCacheIntegrationTest extends Unit
         $original = $plugin->get('pageCache');
         $plugin->set('pageCache', $service);
         $key = \livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY;
+        $plugin->state->delete('switchedOffFoundAt');
         try {
             // A page script that changed since it was recorded (another test can leave it so) clears everything once
             $plugin->rules->tick();
@@ -998,16 +1002,246 @@ class PageCacheIntegrationTest extends Unit
     }
 
     /**
+     * R19-R1: the address of a test's page that's in the trash, switched off, scheduled or expired can belong to
+     * another page. Blitz keeps that one, and each check took it for the test's and emptied all of Blitz.
+     *
+     * @group needs-blitz
+     */
+    public function testAnotherPageAtATestPagesAddressDoesntMeanItWasOff(): void
+    {
+        if (!class_exists('putyourlightson\\blitz\\models\\SiteUriModel')) {
+            $this->markTestSkipped('Needs Blitz installed');
+        }
+        $elements = Craft::$app->getElements();
+        $without = '<html><head></head>Another page</html>';
+        $make = function () {
+            [$parent, $child] = $this->makeParentAndChild();
+            $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+            $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($this->createTest($parent, $variant)));
+
+            return [$parent, $child, $variant];
+        };
+        $at = fn(Entry $page) => [$page->siteId . ':' . $page->uri => $without];
+
+        [$parent, $child, $variant] = $make();
+        $this->assertSame(1, $this->clearedAfterACheck($at($child)), 'While it\'s the test\'s');
+        $child->enabled = false;
+        $this->assertTrue($elements->saveElement($child));
+        $this->assertSame(0, $this->clearedAfterACheck($at($child)), 'Switched off');
+        $child->enabled = true;
+        $child->postDate = new \DateTime('+1 day');
+        $this->assertTrue($elements->saveElement($child));
+        $this->assertSame(0, $this->clearedAfterACheck($at($child)), 'Scheduled');
+        $child->postDate = new \DateTime('-2 days');
+        $child->expiryDate = new \DateTime('-1 day');
+        $this->assertTrue($elements->saveElement($child));
+        $this->assertSame(0, $this->clearedAfterACheck($at($child)), 'Expired');
+        $this->assertTrue($elements->deleteElement($variant));
+        $this->assertSame(0, $this->clearedAfterACheck($at($variant)), 'A variant in the trash');
+
+        [$parent, , $variant] = $make();
+        $this->assertTrue($elements->deleteElement($parent));
+        $this->assertSame(0, $this->clearedAfterACheck($at($parent)), 'The original in the trash');
+        $this->assertSame(0, $this->clearedAfterACheck($at($variant)), 'Its variant\'s page is an ordinary page then');
+    }
+
+    /**
+     * R19-R1: if the check is ever wrong about a page, only that page is cleared from then on, not all of Blitz every
+     * minute. And a test page cached while ABTestCraft was on (it has the page script) is all that needs clearing.
+     *
+     * @group needs-blitz
+     */
+    public function testBlitzIsntEmptiedAgainAndAgain(): void
+    {
+        if (!class_exists('putyourlightson\\blitz\\models\\SiteUriModel')) {
+            $this->markTestSkipped('Needs Blitz installed');
+        }
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($this->createTest($parent, $variant)));
+        $at = $parent->siteId . ':' . $parent->uri;
+        $without = '<html><head></head>Original</html>';
+
+        $this->assertSame(1, $this->clearedAfterACheck([$at => $without]));
+        foreach ([1, 2] as $again) {
+            $this->assertSame(0, $this->clearedAfterACheck([$at => $without], false), "Again ($again)");
+            $this->assertSame([$parent->uri], $this->clearedUris);
+        }
+        ABTestCraft::getInstance()->state->set('switchedOffFoundAt', (string) (time() - 3700));
+        $this->assertSame(1, $this->clearedAfterACheck([$at => $without], false), 'An hour later');
+
+        $with = '<html><head><script>(function(){var A=window.ABTestCraft=window.ABTestCraft||{};})();</script></head></html>';
+        $this->assertSame(0, $this->clearedAfterACheck([$at => $with]), 'Cached as the test started, say');
+        $this->assertSame([$parent->uri], $this->clearedUris);
+    }
+
+    /**
+     * R19-R5: Blitz switched off and on by a deploy fires no plugin event, and it still had the live tests' pages
+     */
+    public function testBlitzSwitchedBackOnByADeployIsNoticedByTheCheck(): void
+    {
+        $service = new class extends \livehand\abtestcraft\services\PageCacheService {
+            public bool $on = true;
+            public int $cleared = 0;
+
+            protected function getBlitz(): ?object
+            {
+                return $this->on ? new \stdClass() : null;
+            }
+
+            public function clearLiveTestPages(): void
+            {
+                $this->cleared++;
+            }
+        };
+        $state = ABTestCraft::getInstance()->state;
+        $before = $state->get('blitzOn');
+        try {
+            $state->delete('blitzOn');
+            $seen = [];
+            foreach ([true, true, false, false, true, true] as $on) {
+                $service->on = $on;
+                $service->clearIfBlitzIsBackOn();
+                $seen[] = $service->cleared;
+            }
+            $this->assertSame([0, 0, 0, 0, 1, 1], $seen);
+        } finally {
+            $before === null ? $state->delete('blitzOn') : $state->set('blitzOn', $before);
+        }
+    }
+
+    /**
+     * R19-C2: `{% cache %}` blocks of a page showing a variant draft as the winner are tagged with the draft, so they
+     * went on showing it after "Stop showing the variant"
+     */
+    public function testNoLongerShowingADraftWinnerClearsItsCachedBlocks(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $test = new Test();
+        $test->siteId = (int) $parent->siteId;
+        $test->name = 'Page cache draft test ' . StringHelper::randomString(6);
+        $test->handle = 'pageCacheDraft' . StringHelper::randomString(8);
+        $test->controlEntryId = (int) $parent->id;
+        $test->variantType = Test::VARIANT_TYPE_DRAFT;
+        $test->createVariantDraft = true;
+        $test->goalType = Goal::TYPE_PHONE;
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertTrue($tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+        (new GoalRecord(['testId' => $test->id, 'goalType' => Goal::TYPE_PHONE, 'isEnabled' => true]))->save(false);
+        $this->assertTrue($tests->startTest($test));
+        $this->assertTrue($tests->completeTest($test, $test->getVariants()[0]->key, true));
+        $draft = $test->getVariantEntry();
+        $this->assertNotNull($draft);
+
+        $cache = Craft::$app->getCache();
+        $cache->set('r19-c2', 'the variant', 60, new TagDependency(['tags' => ["element::{$draft->id}"]]));
+        $this->assertTrue($tests->setServeWinner($tests->getTestById((int) $test->id), false));
+        $this->assertFalse($cache->get('r19-c2'));
+    }
+
+    /**
+     * R19-C1: what ESI needs stays on a tested page: without it visitors got Blitz's and Craft Cloud's bare
+     * <esi:include> tags. And headers that still let a cache keep the page go (R19-C6, C7).
+     */
+    public function testAPrivatePageKeepsItsEsiAndNothingThatCachesIt(): void
+    {
+        $after = function (array $set): array {
+            $response = new \craft\web\Response();
+            foreach ($set as $name => $values) {
+                foreach ((array) $values as $value) {
+                    $response->getHeaders()->add($name, $value);
+                }
+            }
+            \livehand\abtestcraft\services\PageCacheService::makeResponsePrivate($response);
+
+            return array_map(fn($values) => implode(' + ', $values), $response->getHeaders()->toArray());
+        };
+        $private = ['cache-control' => 'private, no-cache'];
+
+        foreach (['content="ESI/1.0"', ['content="ESI/1.0"', 'content="ESI/1.0"'], 'max-age=3600, content="ESI/1.0"'] as $value) {
+            $this->assertSame(['surrogate-control' => 'content="ESI/1.0"'] + $private, $after(['Surrogate-Control' => $value]));
+        }
+        $this->assertSame($private, $after(['Surrogate-Control' => 'max-age=3600, stale-while-revalidate=30']));
+        $this->assertSame($private, $after(['X-LiteSpeed-Cache-Control' => 'public, max-age=3600']));
+        $this->assertSame($private, $after(['Expires' => gmdate('D, d M Y H:i:s', time() + 3600) . ' GMT']));
+        $this->assertSame($private, $after(['Cache-Control' => 'private="Set-Cookie", s-maxage=3600']));
+        $this->assertSame($private, $after(['Cache-Control' => 'private, s-maxage=3600']));
+        foreach (['no-store', 'private, max-age=60', 'private'] as $kept) {
+            $this->assertSame(['cache-control' => $kept], $after(['Cache-Control' => $kept]));
+        }
+    }
+
+    /**
+     * R19-C5: a site module setting the header on Yii's response class had the last word, and a shared cache kept one
+     * visitor's version for everyone
+     */
+    public function testATestedPageStaysPrivateWhateverAModuleSets(): void
+    {
+        $public = function (Event $event) {
+            $event->sender->getHeaders()->set('Cache-Control', 'public, max-age=3600');
+        };
+        $general = Craft::$app->getConfig()->getGeneral();
+        $caching = $general->enableTemplateCaching;
+        Event::on(\yii\web\Response::class, \yii\web\Response::EVENT_AFTER_PREPARE, $public);
+        $pageCache = new \livehand\abtestcraft\services\PageCacheService();
+        try {
+            $pageCache->excludeCurrentRequest();
+            $response = new \craft\web\Response();
+            $response->trigger(\yii\web\Response::EVENT_AFTER_PREPARE);
+            $this->assertSame('private, no-cache', $response->getHeaders()->get('Cache-Control'));
+        } finally {
+            Event::off(\yii\web\Response::class, \yii\web\Response::EVENT_AFTER_PREPARE, $public);
+            $general->enableTemplateCaching = $caching;
+            $blitz = class_exists('putyourlightson\\blitz\\Blitz') ? \putyourlightson\blitz\Blitz::$plugin : null;
+            if ($blitz !== null) {
+                $blitz->generateCache->options->cachingEnabled = true;
+                (new \ReflectionProperty($pageCache, 'keptOutOfBlitz'))->setValue($pageCache, false);
+            }
+        }
+    }
+
+    /**
+     * R19-R6: finding every cached copy of a test's pages took seconds with many of both
+     *
+     * @group needs-blitz
+     */
+    public function testEveryCachedCopyOfAPageIsFound(): void
+    {
+        $db = Craft::$app->getDb();
+        if (!$db->tableExists('{{%blitz_caches}}')) {
+            $this->markTestSkipped('Needs Blitz installed');
+        }
+        $siteId = (int) Craft::$app->getSites()->getPrimarySite()->id;
+        $base = 'r19-r6-' . strtolower(StringHelper::randomString(6));
+        $copies = [$base, "$base?a=1", strtoupper($base) . '?b=2', "$base/p2", "$base/p34?c=3", strtoupper("$base/p5")];
+        $others = ["$base/press", "$base/p2x", "$base-2", "$base/below", "$base/below/p2", "other/$base", "other?x=$base"];
+        $hasHash = $db->columnExists('{{%blitz_caches}}', 'uriHash');
+        foreach ([...$copies, ...$others] as $uri) {
+            $db->createCommand()->insert('{{%blitz_caches}}', ['siteId' => $siteId, 'uri' => $uri]
+                + ($hasHash ? ['uriHash' => md5($uri)] : []))->execute();
+        }
+        try {
+            $find = new \ReflectionMethod(\livehand\abtestcraft\services\PageCacheService::class, 'withCachedVariants');
+            $found = $find->invoke(new \livehand\abtestcraft\services\PageCacheService(), $siteId, [$base, "$base-none"]);
+            $this->assertEqualsCanonicalizing([...$copies, "$base-none"], $found);
+        } finally {
+            $db->createCommand()->delete('{{%blitz_caches}}', ['like', 'lower([[uri]])', $base])->execute();
+        }
+    }
+
+    /**
      * How often everything was cleared in one once-a-minute check, with Blitz holding $cached ("siteId:uri" => HTML)
      *
      * @param array<string, string> $cached
      */
-    private function clearedAfterACheck(array $cached): int
+    private function clearedAfterACheck(array $cached, bool $forget = true): int
     {
         $plugin = ABTestCraft::getInstance();
         $blitz = new class {
             public array $cached = [];
             public int $clearedAll = 0;
+            public array $clearedUris = [];
             public object $cacheStorage;
             public object $clearCache;
             public object $cachePurger;
@@ -1034,6 +1268,13 @@ class PageCacheIntegrationTest extends Unit
                     {
                         $this->owner->clearedAll++;
                         $this->owner->cached = [];
+                    }
+
+                    public function clearUris(array $siteUris): void
+                    {
+                        foreach ($siteUris as $siteUri) {
+                            $this->owner->clearedUris[] = $siteUri->uri;
+                        }
                     }
 
                     public function __call(string $name, array $arguments): void
@@ -1064,12 +1305,18 @@ class PageCacheIntegrationTest extends Unit
             // A page script that changed since it was recorded (another test can leave it so) clears everything once
             $plugin->rules->tick();
             $blitz->clearedAll = 0;
+            $blitz->clearedUris = [];
             $blitz->cached = $cached;
+            if ($forget) {
+                $plugin->state->delete('switchedOffFoundAt');
+            }
             $plugin->rules->tick();
         } finally {
             $plugin->set('pageCache', $original);
             $plugin->state->set(\livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY, '');
         }
+
+        $this->clearedUris = $blitz->clearedUris;
 
         return $blitz->clearedAll;
     }
@@ -1129,6 +1376,102 @@ class PageCacheIntegrationTest extends Unit
             ABTestCraft::getInstance()->cascade->getCascadeInfo((int) $child->id, (int) $parent->siteId),
             'Mapped once saved'
         );
+    }
+
+    /**
+     * R19-Q8: a child page saved or moved while the mappings were locked stayed out of the test until its next save.
+     * The save still goes on without waiting; the queue maps it.
+     */
+    public function testAPageSavedWhileTheMappingsAreLockedIsMappedByTheQueue(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        \craft\helpers\Db::delete('{{%abtestcraft_test_descendants}}', ['descendantEntryId' => $child->id]);
+        $other = Entry::find()->id($variant->id)->siteId($parent->siteId)->status(null)->one();
+        \craft\helpers\Db::insert('{{%abtestcraft_test_descendants}}', [
+            'testId' => $test->id, 'controlEntryId' => $parent->id, 'descendantEntryId' => $other->id,
+            'variantAncestorId' => $variant->id, 'depth' => 1, 'siteId' => $parent->siteId,
+        ]);
+        $description = 'Rebuilding A/B test cascade mappings';
+        \craft\helpers\Db::delete('{{%queue}}', ['description' => $description]);
+
+        $db = Craft::$app->getDb();
+        $lock = new \PDO($db->dsn, $db->username, $db->password, [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+        $lock->beginTransaction();
+        $table = $db->getSchema()->getRawTableName('{{%abtestcraft_test_descendants}}');
+        $lock->query($db->getIsPgsql()
+            ? "LOCK TABLE $table IN EXCLUSIVE MODE"
+            : "SELECT * FROM $table WHERE testId = {$test->id} FOR UPDATE");
+        try {
+            $child = Entry::find()->id($child->id)->siteId($parent->siteId)->status(null)->one();
+            $this->assertTrue(Craft::$app->getElements()->saveElement($child), 'The save goes on');
+        } finally {
+            $lock->rollBack();
+        }
+        $cascade = ABTestCraft::getInstance()->cascade;
+        $this->assertNull($cascade->getCascadeInfo((int) $child->id, (int) $parent->siteId));
+
+        $jobs = (new \craft\db\Query())->select(['job'])->from('{{%queue}}')->where(['description' => $description])->column();
+        \craft\helpers\Db::delete('{{%queue}}', ['description' => $description]);
+        $this->assertCount(1, $jobs, 'Left to the queue');
+        $queue = Craft::$app->getQueue();
+        $queue->serializer->unserialize(is_resource($jobs[0]) ? stream_get_contents($jobs[0]) : $jobs[0])->execute($queue);
+        $this->assertNotNull($cascade->getCascadeInfo((int) $child->id, (int) $parent->siteId), 'Mapped');
+    }
+
+    /**
+     * R19-Q4: a page rendered by a queue job that a visitor's browser runs isn't that visitor's: it got the variant
+     * they were assigned, and counted a page view
+     */
+    public function testAPageRenderedByAQueueJobIsTheOriginal(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        $asked = new \ArrayObject();
+        $fake = new class($asked) extends \livehand\abtestcraft\services\PageCacheService {
+            public function __construct(private \ArrayObject $asked)
+            {
+                parent::__construct();
+            }
+
+            public function excludeCurrentRequest(): void
+            {
+                $this->asked[] = 'a visitor of the test';
+            }
+
+            // (so the visitor isn't really assigned)
+            public function isCacheGeneratorRequest(): bool
+            {
+                return true;
+            }
+        };
+        $plugin = ABTestCraft::getInstance();
+        $cache = $plugin->get('pageCache');
+        $plugin->set('pageCache', $fake);
+        $urls = Craft::$app->getUrlManager();
+        $matched = $urls->getMatchedElement();
+        $urls->setMatchedElement($parent);
+        $render = fn() => $plugin->routing->handleBeforeRender(new \craft\events\TemplateEvent(['template' => 'x', 'variables' => ['entry' => $parent]]));
+        $queue = Craft::$app->getQueue();
+        $event = new \yii\queue\ExecEvent(['id' => 'r19', 'ttr' => 300, 'attempt' => 1]);
+        try {
+            $queue->trigger(\yii\queue\Queue::EVENT_BEFORE_EXEC, $event);
+            try {
+                $render();
+            } finally {
+                $queue->trigger(\yii\queue\Queue::EVENT_AFTER_EXEC, $event);
+            }
+            $this->assertCount(0, $asked, 'In a job');
+            $render();
+            $this->assertCount(1, $asked, 'Not in a job');
+        } finally {
+            $plugin->set('pageCache', $cache);
+            $urls->setMatchedElement($matched);
+        }
     }
 
     /**

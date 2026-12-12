@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\db\Query;
+use craft\events\TemplateEvent;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Goal;
@@ -246,6 +247,46 @@ class PageVisitServiceIntegrationTest extends Unit
 
         $this->assertStringContainsString("sessionStorage.removeItem(F)", $script);
         $this->assertStringContainsString("d.append('formRedirect',f)", $script);
+    }
+
+    /**
+     * R19-B4: on a site that allows scripts by nonce, the browser blocked ours: visitors were counted and their goals
+     * weren't. They get the nonce of the page's own scripts, or the policy's
+     */
+    public function testScriptsGetThePagesNonce(): void
+    {
+        $inject = function (string $html): string {
+            $event = new TemplateEvent(['template' => '_page', 'output' => $html]);
+            (new \ReflectionMethod(ABTestCraft::class, 'injectTrackingScript'))->invoke(ABTestCraft::getInstance(), $event);
+
+            return $event->output;
+        };
+        $ours = fn(string $html): array => array_values(array_filter(
+            preg_match_all('/<script[^>]*>(?=.)/', $html, $tags) > 0 ? $tags[0] : [],
+            fn(string $tag) => !str_contains($tag, 'data-own')
+        ));
+        $page = '<html><head>%s</head><body>%s</body></html>';
+        $headers = Craft::$app->getResponse()->getHeaders();
+        $sent = $headers->get('Content-Security-Policy', null, false);
+        $headers->remove('Content-Security-Policy');
+
+        try {
+            $this->assertSame(['<script>', '<script>'], $ours($inject(sprintf($page, '', ''))), 'No policy: no nonce');
+
+            $own = $inject(sprintf($page, '', '<script data-own nonce="cGFnZQ==">var a;</script>'));
+            $this->assertSame(['<script nonce="cGFnZQ==">', '<script nonce="cGFnZQ==">'], $ours($own), 'The page\'s own scripts\'');
+
+            $meta = '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'nonce-bWV0YQ\'">';
+            $this->assertSame(['<script nonce="bWV0YQ">', '<script nonce="bWV0YQ">'], $ours($inject(sprintf($page, $meta, ''))), 'Its meta tag\'s');
+
+            $headers->set('Content-Security-Policy', "style-src 'nonce-c3R5bGU'; script-src 'self' 'nonce-aGVhZGVy'");
+            $this->assertSame(['<script nonce="aGVhZGVy">', '<script nonce="aGVhZGVy">'], $ours($inject(sprintf($page, '', ''))), 'The header\'s, for scripts');
+        } finally {
+            $headers->remove('Content-Security-Policy');
+            foreach ((array) $sent as $policy) {
+                $headers->add('Content-Security-Policy', $policy);
+            }
+        }
     }
 
     /**

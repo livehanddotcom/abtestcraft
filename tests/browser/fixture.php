@@ -5,9 +5,10 @@
  * built by tests/ci/setup-site.sh.
  *
  *   php fixture.php <site root> setup
- *       Creates three pages (tested, goal, plain), a running 50/50 draft test on
- *       the tested page with Phone Clicks and Page Visits goals, and a static page
- *       whose speculation rules prefetch the tested page. Prints them as JSON.
+ *       Creates four pages (tested, goal, plain, second), a running 50/50 draft
+ *       test on the tested page with Phone Clicks, Page Visits and form goals, one
+ *       on the second with Phone Clicks counted on that page only, and a static
+ *       page whose speculation rules prefetch the tested page. Prints them as JSON.
  *   php fixture.php <site root> count <test id>
  *       Prints the test's visitors, impressions and converted visitors per goal.
  */
@@ -65,6 +66,7 @@ $page = static function (string $title) use ($section, $admin, $fail): Entry {
 $tested = $page("Browser tested {$run}");
 $goal = $page("Browser goal {$run}");
 $plain = $page("Browser plain {$run}");
+$second = $page("Browser second {$run}");
 $path = static fn(Entry $e): string => (string) parse_url((string) $e->getUrl(), PHP_URL_PATH);
 
 $test = new Test([
@@ -101,6 +103,24 @@ $draft->title = $tested->title . ' (B)';
 Craft::$app->getElements()->saveElement($draft) || $fail('draft: ' . json_encode($draft->getErrors()));
 ($started = $plugin->tests->startTest($plugin->tests->getTestById($test->id))) === true || $fail("start: {$started}");
 
+// A second test, whose goal counts on its own page only
+$other = new Test([
+    'siteId' => $second->siteId,
+    'name' => "Browser check, second {$run}",
+    'handle' => "browserCheckSecond{$run}",
+    'controlEntryId' => $second->id,
+    'variantType' => Test::VARIANT_TYPE_DRAFT,
+    'goalScope' => Test::GOAL_SCOPE_TESTED,
+]);
+$other->setVariants([new Variant(['key' => 'variant', 'sortOrder' => 0, 'trafficShare' => 50, 'createDraft' => true])]);
+$plugin->tests->saveTest($other) || $fail('second test: ' . json_encode($other->getErrors()));
+$plugin->goals->saveGoalsForTest($other, [['goalType' => Goal::TYPE_PHONE, 'isEnabled' => true, 'config' => []]]);
+$draft2 = Entry::find()->draftId($plugin->tests->getTestById($other->id)->getVariants()[0]->draftId)->status(null)->one()
+    ?? $fail('no second variant draft');
+$draft2->title = $second->title . ' (B)';
+Craft::$app->getElements()->saveElement($draft2) || $fail('second draft: ' . json_encode($draft2->getErrors()));
+($started = $plugin->tests->startTest($plugin->tests->getTestById($other->id))) === true || $fail("start second: {$started}");
+
 // A static page that prefetches the tested page with speculation rules, as a site might for likely next pages
 $rules = json_encode(
     ['prefetch' => [['source' => 'list', 'urls' => [$path($tested)], 'eagerness' => 'immediate']]],
@@ -113,6 +133,8 @@ file_put_contents($root . '/web/' . $spec, '<!DOCTYPE html><html><head><meta cha
 
 echo json_encode([
     'testId' => $test->id,
+    'secondId' => $other->id,
+    'second' => $path($second),
     'tested' => $path($tested),
     'goal' => $path($goal),
     'plain' => $path($plain),

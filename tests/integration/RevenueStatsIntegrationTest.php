@@ -198,7 +198,7 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertGreaterThan(1e-6, abs($exact - round($exact, 2)), 'A cap that rounding would change');
         // The exact cap is what the chart and breakdown get; the rounded one is for showing
         $this->assertSame($exact, $stats['revenue']['capExact']);
-        $this->assertSame(round($exact, 2), $stats['revenue']['cap']);
+        $this->assertSame(round($exact, 4), $stats['revenue']['cap']);
         $day = end($stats['dailyStats']);
         foreach (['control', 'variant'] as $version) {
             $this->assertEqualsWithDelta(

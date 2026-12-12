@@ -548,12 +548,17 @@ class ABTestCraft extends BasePlugin
         // Commerce goals: Purchases (with each order's value) and Added to cart
         $this->commerce->registerEventHandlers();
 
-        // Garbage collection: cart links of abandoned carts
+        // Garbage collection: cart links of abandoned carts, and what's remembered about deleted tests
         Event::on(\craft\services\Gc::class, \craft\services\Gc::EVENT_RUN, function () {
             try {
                 $this->commerce->deleteStaleCartLinks();
             } catch (\Throwable $e) {
                 Craft::warning('Removing old cart links failed: ' . $e->getMessage(), __METHOD__);
+            }
+            try {
+                $this->state->deleteForDeletedTests();
+            } catch (\Throwable $e) {
+                Craft::warning('Removing the state of deleted tests failed: ' . $e->getMessage(), __METHOD__);
             }
         });
 
@@ -761,6 +766,10 @@ class ABTestCraft extends BasePlugin
         // Preview links show a small bar to switch versions
         $script .= $this->routing->getClientPreviewBar();
 
+        $nonce = self::scriptNonce($event->output);
+        $tag = $nonce !== null ? '<script nonce="' . $nonce . '">' : '<script>';
+        $script = str_replace('<script>', $tag, $script);
+
         // Inject before </body> - use strrpos to only replace the last occurrence
         $pos = strrpos($event->output, '</body>');
         if ($pos !== false) {
@@ -771,8 +780,40 @@ class ABTestCraft extends BasePlugin
         // scripts can call it before the beacon (above) has run
         if (preg_match('/<head(?:\s[^>]*)?>/i', $event->output, $m, PREG_OFFSET_CAPTURE)) {
             $at = $m[0][1] + strlen($m[0][0]);
-            $event->output = substr_replace($event->output, $this->pageVisits->getQueueScript(), $at, 0);
+            $first = $this->routing->getTurboReloadTags()
+                . str_replace('<script>', $tag, $this->pageVisits->getQueueScript());
+            $event->output = substr_replace($event->output, $first, $at, 0);
         }
+    }
+
+    /**
+     * On a site whose Content Security Policy allows scripts by nonce, ours need it too, or the browser blocks them:
+     * visitors were counted and their goals weren't (R19-B4). It's the one the page's own scripts have, or the
+     * policy's (sent by the page so far, or in its <meta> tag).
+     */
+    private static function scriptNonce(string $html): ?string
+    {
+        if (preg_match('/<script\b[^>]*?\snonce=(["\'])([\w+\/=-]+)\1/i', $html, $m) === 1) {
+            return $m[2];
+        }
+        $headers = Craft::$app->getResponse()->getHeaders();
+        $policies = array_merge(
+            (array) $headers->get('Content-Security-Policy', [], false),
+            array_filter(headers_list(), fn(string $header) => stripos($header, 'Content-Security-Policy:') === 0)
+        );
+        if (preg_match_all('/<meta\b[^>]*http-equiv=["\']?Content-Security-Policy\b[^>]*>/i', $html, $tags) > 0) {
+            array_push($policies, ...array_map('html_entity_decode', $tags[0]));
+        }
+        foreach ($policies as $policy) {
+            foreach (['script-src', 'default-src'] as $directive) {
+                $pattern = '/(?:^|[\s;:"])' . $directive . '\s[^;]*\'nonce-([\w+\/=-]+)\'/i';
+                if (preg_match($pattern, (string) $policy, $m) === 1) {
+                    return $m[1];
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

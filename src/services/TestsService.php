@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\services;
 use Craft;
 use craft\base\Component;
 use craft\db\Query;
+use craft\db\Table;
 use craft\elements\Entry;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
@@ -32,6 +33,17 @@ class TestsService extends Component
 
     /** The locks this request holds (see exclusively()) */
     private array $heldLocks = [];
+
+    /**
+     * Whether the last start failed for a reason that passes by itself: someone else was changing the test, or the
+     * database was busy (a locked table, a deadlock). The schedule tries those again (R19-Q5).
+     */
+    private bool $failedForNow = false;
+
+    public function didStartFailForNow(): bool
+    {
+        return $this->failedForNow;
+    }
 
     /**
      * Change a test with no one else changing it. Two people, or a person and the scheduled check, the
@@ -61,6 +73,7 @@ class TestsService extends Component
             return $fn();
         });
         if ($result === null && !$test->hasErrors('status')) {
+            $this->failedForNow = !$gone;
             $test->addError('status', $gone
                 ? Craft::t('abtestcraft', 'This test no longer exists.')
                 : Craft::t('abtestcraft', 'Someone else is changing this test. Reload the page and try again.'));
@@ -592,6 +605,8 @@ class TestsService extends Component
             }
         } catch (\Throwable $e) {
             Craft::error("Couldn't save test '{$test->handle}': " . $e->getMessage(), __METHOD__);
+            // (a locked table or a deadlock, not a row the database refuses)
+            $this->failedForNow = $e instanceof \yii\db\Exception && !$e instanceof \yii\db\IntegrityException;
             if ($savingVariants) {
                 $test->addError(
                     'variantEntries_' . Variant::KEY_FIRST,
@@ -749,8 +764,70 @@ class TestsService extends Component
         return null;
     }
 
+    /**
+     * Which of the pages that tests need right now are gone (deleted, or in the trash): the original, and the variants
+     * still in a running, paused or draft test, or the winner being shown
+     *
+     * @param Test[] $tests
+     * @return array<int, string[]> Version keys by test ID, only for tests missing any
+     */
+    public function getMissingPages(array $tests): array
+    {
+        $needed = [];
+        $entryIds = $draftIds = [];
+        foreach ($tests as $test) {
+            if ($test->isTrashed() || ($test->isCompleted() && !$test->isServingWinner())) {
+                continue;
+            }
+            $keys = $test->isCompleted()
+                ? [Test::VARIANT_CONTROL, (string) $test->winnerVariant]
+                : $test->getActiveVersionKeys();
+            foreach ($keys as $key) {
+                $variant = $test->getVariant($key);
+                $draft = $key !== Test::VARIANT_CONTROL && $test->isDraftVariant();
+                $id = (int) match (true) {
+                    $key === Test::VARIANT_CONTROL => $test->controlEntryId,
+                    $draft => $variant?->draftId,
+                    default => $variant?->entryId,
+                };
+                // Not chosen yet, in a test that hasn't started: the form asks for it
+                if ($id === 0 && $test->status === Test::STATUS_DRAFT) {
+                    continue;
+                }
+                $needed[(int) $test->id][$key] = ($draft ? 'draft' : 'entry') . ":{$id}:{$test->siteId}";
+                $draft ? $draftIds[] = $id : $entryIds[] = $id;
+            }
+        }
+        if ($needed === []) {
+            return [];
+        }
+
+        $rows = (new Query())
+            ->select(['s.elementId', 's.siteId', 'e.draftId'])
+            ->from(['s' => Table::ELEMENTS_SITES])
+            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[s.elementId]]')
+            ->where(['e.type' => Entry::class, 'e.dateDeleted' => null])
+            ->andWhere(['or', ['e.id' => array_unique($entryIds)], ['e.draftId' => array_unique($draftIds)]])
+            ->all();
+        $found = [];
+        foreach ($rows as $row) {
+            $found["entry:{$row['elementId']}:{$row['siteId']}"] = true;
+            $found["draft:{$row['draftId']}:{$row['siteId']}"] = true;
+        }
+
+        return array_filter(array_map(
+            fn(array $pages) => array_keys(array_filter($pages, fn(string $page) => !isset($found[$page]))),
+            $needed
+        ));
+    }
+
     private function overlapMessage(Test $overlapping): string
     {
+        // (Its own page may be gone: nobody sees it, but restoring it would show it again)
+        if ($overlapping->isServingWinner() && $this->getMissingPages([$overlapping]) !== []) {
+            return "The test \"{$overlapping->name}\" is set to show its winner on this page or a page above it, though one of "
+                . 'its pages was deleted. Stop showing that winner first, on its results page.';
+        }
         // The overlap can be this page, or a page above or below it (child pages follow their parent's test)
         if ($overlapping->isServingWinner()) {
             $who = $overlapping->isServingWinnerToGroup()
@@ -1003,11 +1080,13 @@ class TestsService extends Component
      */
     public function startTest(Test $test): bool|string
     {
-        $result = $this->changeExclusively(
-            $test,
-            fn() => $this->exclusively(self::PAGES_LOCK, fn() => $this->start($test))
-                ?? Craft::t('abtestcraft', 'Another test is starting. Try again in a moment.'),
-        );
+        $this->failedForNow = false;
+        $result = $this->changeExclusively($test, function () use ($test): bool|string {
+            $started = $this->exclusively(self::PAGES_LOCK, fn() => $this->start($test));
+            $this->failedForNow = $this->failedForNow || $started === null;
+
+            return $started ?? Craft::t('abtestcraft', 'Another test is starting. Try again in a moment.');
+        });
 
         return $result ?? (string) $test->getFirstError('status');
     }

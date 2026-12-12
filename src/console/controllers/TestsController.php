@@ -352,11 +352,12 @@ class TestsController extends Controller
         }
         // Purchases (1.9.0): plain numbers in the store's currency
         $revenue = $stats['revenue'] ?? null;
+        $decimals = self::currencyDecimals($revenue['currency'] ?? null);
         if ($revenue !== null) {
             $field = fn(string $key) => array_map(fn($v) => $revenue['versions'][$v][$key], $versions);
             $amount = fn(string $key) => array_map(
                 fn($v) => $revenue['versions'][$v][$key] !== null
-                    ? round((float) $revenue['versions'][$v][$key], 2)
+                    ? round((float) $revenue['versions'][$v][$key], $decimals)
                     : '',
                 $versions
             );
@@ -380,7 +381,7 @@ class TestsController extends Controller
                 'Revenue counts',
                 $revenue['revenueCounts'] === 'total' ? 'Order total' : 'Products after discounts',
             ];
-            $rows[] = ['Spend capped at', $revenue['cap'] !== null ? round((float) $revenue['cap'], 2) : 'No cap'];
+            $rows[] = ['Spend capped at', $revenue['cap'] !== null ? round((float) $revenue['cap'], $decimals) : 'No cap'];
         }
         // As the results page shows it: rounded down, at most 99.9
         $rows[] = [
@@ -436,7 +437,7 @@ class TestsController extends Controller
                     $line[] = $row['rates'][$version];
                     if ($byRevenue) {
                         $line[] = $row['buyers'][$version] ?? '';
-                        $line[] = isset($row['revenuePerVisitor']) ? round($row['revenuePerVisitor'][$version], 2) : '';
+                        $line[] = isset($row['revenuePerVisitor']) ? round($row['revenuePerVisitor'][$version], $decimals) : '';
                     }
                 }
                 foreach ($variants as $version) {
@@ -484,6 +485,21 @@ class TestsController extends Controller
         }
 
         return ExitCode::OK;
+    }
+
+    /**
+     * Decimals an amount is exported with: the currency's, such as three for the Kuwaiti dinar, and at least two
+     * (averages of whole yen aren't whole)
+     */
+    private static function currencyDecimals(?string $currency): int
+    {
+        if (!$currency) {
+            return 2;
+        }
+        $money = new \Money\Currency($currency);
+        $currencies = new \Money\Currencies\ISOCurrencies();
+
+        return $currencies->contains($money) ? max(2, $currencies->subunitFor($money)) : 2;
     }
 
     /**

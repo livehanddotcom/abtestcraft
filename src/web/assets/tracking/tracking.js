@@ -8,6 +8,11 @@
  * visitor's tests whose goals count on any page (configurations handed over
  * by the page-visit script, which loads this file when it needs it).
  *
+ * Turbo Drive and htmx's boosted links show the next page in the same
+ * document: its scripts run, and this file's is already there. Each page's
+ * page-visit script stops the page before (A._newPage), and each page then
+ * starts its own tests (R19-B1).
+ *
  * Sent with comment lines, blank lines and indentation removed
  * (ABTestCraft::compactJs()): no multi-line strings or template literals,
  * and a block comment only on lines of its own.
@@ -17,9 +22,12 @@
 
     var A = window.ABTestCraft = window.ABTestCraft || {};
 
-    // Already loaded (inline on a tested page): just start anything waiting
-    if (A._start) {
-        A._startPending();
+    // Turbo shows its copy of a page it had before, until the page itself arrives and runs its scripts
+    if (document.documentElement.hasAttribute('data-turbo-preview')) return;
+
+    // Already loaded (another page before this one in the same document, or for tests of other pages)
+    if (A._startPage) {
+        A._startPage();
         return;
     }
 
@@ -79,6 +87,27 @@
     // Track active MutationObservers for cleanup
     var activeObservers = [];
 
+    // What stop() undoes: event listeners, and what's still to do when the visitor leaves the page
+    var listeners = [];
+    var whenLeaving = [];
+
+    function listen(target, type, handler, capture) {
+        target.addEventListener(type, handler, capture);
+        listeners.push([target, type, handler, capture]);
+    }
+
+    /**
+     * Another page took this one's place in the same document
+     */
+    function stop() {
+        stopped = true;
+        listeners.forEach(function(l) { l[0].removeEventListener(l[1], l[2], l[3]); });
+        listeners = [];
+        activeObservers.slice().forEach(function(active) { active.cleanup(); });
+        whenLeaving.slice().forEach(function(leave) { leave(); });
+    }
+    var stopped = false;
+
     // Default file extensions
     var defaultExtensions = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'zip', 'rar', 'gz', 'tar'];
 
@@ -101,7 +130,9 @@
             postConversion(goalType, goalId);
         }
 
-        // Push to dataLayer for GA4 if enabled
+        // Push to dataLayer for GA4 if enabled (hasConsent is there when consent is required: withdrawn on this page,
+        // the server doesn't count it either)
+        if (A.hasConsent && !A.hasConsent()) return;
         pushToDataLayer('abtestcraft_conversion', { 'conversion_type': goalType });
     }
 
@@ -116,15 +147,21 @@
             data.append('goalId', goalId);
         }
 
-        // Use sendBeacon for reliability (fires even on page unload)
-        if (navigator.sendBeacon) {
-            navigator.sendBeacon(trackingEndpoint, data);
-        } else {
-            // Fallback to XMLHttpRequest
-            var xhr = new XMLHttpRequest();
-            xhr.open('POST', trackingEndpoint, true);
-            xhr.send(data);
+        // Use sendBeacon for reliability (fires even on page unload). It returns false when the browser's queue is
+        // full, and some privacy extensions make it throw: sent another way then
+        var sent = false;
+        try {
+            sent = !!navigator.sendBeacon && navigator.sendBeacon(trackingEndpoint, data);
+        } catch (e) { /* sent below */ }
+        if (sent) return;
+        if (window.fetch) {
+            window.fetch(trackingEndpoint, { method: 'POST', body: data, credentials: 'same-origin', keepalive: true })
+                .catch(function() {});
+            return;
         }
+        var xhr = new XMLHttpRequest();
+        xhr.open('POST', trackingEndpoint, true);
+        xhr.send(data);
     }
 
     /**
@@ -136,6 +173,13 @@
         if (event.form && event.form.nodeType === 1) return event.form;
         if (event.target && event.target.nodeType === 1) return event.target;
         return null;
+    }
+
+    /**
+     * Whether Freeform's answer is to the whole form: it says the same after each page of a multi-page one
+     */
+    function isFreeformFinished(event) {
+        return !event.response || event.response.finished !== false;
     }
 
     /**
@@ -457,8 +501,8 @@
     function handleClick(event) {
         var target = event.target;
 
-        // Walk up the DOM to find the link (an SVG link's tag name is lowercase)
-        while (target && String(target.tagName).toUpperCase() !== 'A') {
+        // Walk up the DOM to find the link (an SVG link's tag name is lowercase), or an image map's area
+        while (target && !/^(A|AREA)$/i.test(String(target.tagName))) {
             target = target.parentElement;
         }
 
@@ -522,10 +566,19 @@
                 }
                 // The page's own script cancelled the submit: failed validation (it stays on the page), or a
                 // script that submits the form itself after checks of its own (reCAPTCHA v3, jQuery Validate:
-                // form.submit() fires no submit event). Remembered only if the page is left soon after.
-                var leaving = function() { rememberFormRedirect(formGoal.id); };
-                window.addEventListener('pagehide', leaving, { once: true });
-                setTimeout(function() { window.removeEventListener('pagehide', leaving); }, 30000);
+                // form.submit() fires no submit event), or Turbo or htmx, which send the form and show the next page
+                // in this document (stop(), R19-B3). Remembered only if the page is left soon after.
+                var forget = function() {
+                    window.removeEventListener('pagehide', leaving);
+                    whenLeaving = whenLeaving.filter(function(leave) { return leave !== leaving; });
+                };
+                var leaving = function() {
+                    forget();
+                    rememberFormRedirect(formGoal.id);
+                };
+                window.addEventListener('pagehide', leaving);
+                whenLeaving.push(leaving);
+                setTimeout(forget, 30000);
             }, 0);
         } else if (successMethod === 'element') {
             // Wait for success element to appear (AJAX forms)
@@ -579,56 +632,35 @@
         }
 
         // Cleanup any existing observer for this form
-        var existingIndex = -1;
-        for (var i = 0; i < activeObservers.length; i++) {
-            if (activeObservers[i].form === form) {
-                existingIndex = i;
-                break;
-            }
-        }
-        if (existingIndex !== -1) {
-            activeObservers[existingIndex].observer.disconnect();
-            clearTimeout(activeObservers[existingIndex].timeout);
-            activeObservers.splice(existingIndex, 1);
-        }
-
-        var timeout = null;
-        var observer = null;
-
-        function checkSuccess() {
-            // In the form first, then the page; any match that's visible (not just the first: R13-C7)
-            var candidates = Array.prototype.slice.call(form.querySelectorAll(selector))
-                .concat(Array.prototype.slice.call(document.querySelectorAll(selector)));
-            for (var i = 0; i < candidates.length; i++) {
-                if (isVisible(candidates[i])) {
-                    cleanup();
-                    callback();
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        function cleanup() {
-            if (observer) observer.disconnect();
-            if (timeout) clearTimeout(timeout);
-            // Remove from active observers array
-            for (var i = 0; i < activeObservers.length; i++) {
-                if (activeObservers[i].form === form) {
-                    activeObservers.splice(i, 1);
-                    break;
-                }
-            }
-        }
-
-        // Check immediately
-        if (checkSuccess()) return;
-
-        // Observe for DOM changes
-        observer = new MutationObserver(function() {
-            checkSuccess();
+        activeObservers.slice().forEach(function(active) {
+            if (active.form === form) active.cleanup();
         });
 
+        // In the form, and on the page; any match that's visible (not just the first: R13-C7)
+        function visibleMatches() {
+            return Array.prototype.slice.call(document.querySelectorAll(selector)).filter(isVisible);
+        }
+
+        // A message that's there already (an earlier submission's, or another form's) says nothing about this one,
+        // which may well fail (R19-B7). It counts once it's shown again, or written anew.
+        var shownBefore = visibleMatches();
+
+        function checkSuccess(changes) {
+            var visible = visibleMatches();
+            shownBefore = shownBefore.filter(function(el) {
+                return visible.indexOf(el) !== -1 && !changes.some(function(change) {
+                    return change.type === 'childList' && (el.contains(change.target) ||
+                        Array.prototype.some.call(change.addedNodes, function(added) { return added.contains(el); }));
+                });
+            });
+            var isNew = visible.some(function(el) { return shownBefore.indexOf(el) === -1; });
+            if (!isNew) return;
+            cleanup();
+            callback();
+        }
+
+        // Observe for DOM changes
+        var observer = new MutationObserver(checkSuccess);
         observer.observe(document.body, {
             childList: true,
             subtree: true,
@@ -637,18 +669,16 @@
             attributeFilter: ['class', 'style', 'hidden', 'open']
         });
 
-        // Track this observer for cleanup
-        activeObservers.push({ form: form, observer: observer, timeout: timeout });
+        // A slow answer (a large upload, a payment) can take a while (R19-B9)
+        var timeout = setTimeout(cleanup, 60000);
 
-        // Timeout after 10 seconds
-        timeout = setTimeout(cleanup, 10000);
+        var active = { form: form, cleanup: cleanup };
+        activeObservers.push(active);
 
-        // Update the timeout reference in our tracked observer
-        for (var i = 0; i < activeObservers.length; i++) {
-            if (activeObservers[i].form === form) {
-                activeObservers[i].timeout = timeout;
-                break;
-            }
+        function cleanup() {
+            observer.disconnect();
+            clearTimeout(timeout);
+            activeObservers = activeObservers.filter(function(other) { return other !== active; });
         }
     }
 
@@ -695,9 +725,9 @@
         if (mode !== 'smart') return;
 
         // Freeform tracking using native event
-        document.addEventListener('freeform-ajax-success', function(event) {
+        listen(document, 'freeform-ajax-success', function(event) {
             var form = getEventForm(event);
-            if (!form) return;
+            if (!form || !isFreeformFinished(event)) return;
             var formHandle = getFreeformHandle(form);
 
             if (!shouldTrackSmartForm(goalConfig, 'freeform', formHandle)) {
@@ -750,10 +780,10 @@
             sendConversion('form', formGoal.id, false);
         }
 
-        document.addEventListener('onFormieSubmit', handleFormiePageReloadSubmit, true);
-        document.addEventListener('formie:submit:after', handleFormiePageReloadSubmit, true);
-        document.addEventListener('onAfterFormieSubmit', handleFormieAjaxResult, true);
-        document.addEventListener('formie:submit:result', handleFormieAjaxResult, true);
+        listen(document, 'onFormieSubmit', handleFormiePageReloadSubmit, true);
+        listen(document, 'formie:submit:after', handleFormiePageReloadSubmit, true);
+        listen(document, 'onAfterFormieSubmit', handleFormieAjaxResult, true);
+        listen(document, 'formie:submit:result', handleFormieAjaxResult, true);
     }
 
     /**
@@ -770,7 +800,8 @@
         // In smart mode, use the dedicated smart tracking instead
         if (mode === 'smart') return;
 
-        document.addEventListener('freeform-ajax-success', function(event) {
+        listen(document, 'freeform-ajax-success', function(event) {
+            if (!isFreeformFinished(event)) return;
             var formSelector = goalConfig.formSelector;
             var form = getEventForm(event);
 
@@ -817,22 +848,23 @@
      * Initialize tracking
      */
     function init() {
+        if (stopped) return;
         if (!testHandle) {
             console.warn('ABTestCraft: No test handle configured');
             return;
         }
 
         // Add click listener for phone, email, download, and page goals
-        document.addEventListener('click', handleClick, true);
+        listen(document, 'click', handleClick, true);
         // A middle click (open in a new tab) fires auxclick, not click
-        document.addEventListener('auxclick', function(event) {
+        listen(document, 'auxclick', function(event) {
             if (event.button === 1) handleClick(event);
         }, true);
 
         // Add form submit listeners (capture for advanced mode; bubble on
         // window for smart mode so cancelled submits can be skipped)
-        document.addEventListener('submit', handleFormSubmit, true);
-        window.addEventListener('submit', handleSmartSubmit, false);
+        listen(document, 'submit', handleFormSubmit, true);
+        listen(window, 'submit', handleSmartSubmit, false);
 
         // Setup smart form tracking (for 'smart' mode)
         setupSmartFormTracking();
@@ -878,7 +910,7 @@
         init();
     }
 
-    return { trackCustom: trackCustom };
+    return { trackCustom: trackCustom, stop: stop };
     }
 
     function startOnce(config, offPage) {
@@ -887,19 +919,20 @@
         instances.push(start(config, offPage));
     }
 
+    // Custom events reported on this page, kept for tests the page-visit script starts later (their goals count on
+    // any page, and the request that finds them ends after the event: R13-C4)
+    var earlyEvents = [];
+
     /**
      * Public API for custom event goals: counts for every test on the page
      * that has a custom goal with this event name
      */
     A.trackConversion = function(eventName) {
+        earlyEvents.push(eventName);
         for (var i = 0; i < instances.length; i++) {
             instances[i].trackCustom(eventName);
         }
     };
-
-    // Custom events reported before this script was ready, kept for tests the page-visit script starts later
-    // (their goals count on any page, and the request that finds them ends after the queue was read: R13-C4)
-    var earlyEvents = [];
 
     function startLate(config) {
         var first = instances.length;
@@ -912,8 +945,6 @@
     }
 
     /** Used by the page-visit script to start tests whose goals count on any page */
-    A._start = function(config) { startLate(config); };
-
     A._startPending = function() {
         var pending = A._pending || [];
         A._pending = [];
@@ -924,11 +955,27 @@
         var queued = A._q || [];
         A._q = [];
         for (var j = 0; j < queued.length; j++) {
-            earlyEvents.push(queued[j]);
             A.trackConversion(queued[j]);
         }
     };
 
-    startOnce(window.ABTestCraftConfig, false);
-    A._startPending();
+    /** The page's own test, and those waiting */
+    A._startPage = function() {
+        startOnce(window.ABTestCraftConfig, false);
+        A._startPending();
+    };
+
+    /** Used by the page-visit script as a page starts: the one before it in this document is gone */
+    A._newPage = function() {
+        var before = instances;
+        instances = [];
+        startedHandles = {};
+        earlyEvents = [];
+        A._pending = [];
+        for (var i = 0; i < before.length; i++) {
+            before[i].stop();
+        }
+    };
+
+    A._startPage();
 })();

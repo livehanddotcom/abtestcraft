@@ -23,6 +23,7 @@ use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\PageLocalized;
 use livehand\abtestcraft\helpers\PrivatePage;
+use livehand\abtestcraft\helpers\VisitorRequest;
 
 /**
  * Routing service - handles template/content swapping for split tests
@@ -119,7 +120,9 @@ class RoutingService extends Component
             }
         }
 
-        if (!$test || !$test->isRunning()) {
+        // (Nor for a page a queue job renders, to store or send, while a visitor's browser runs the queue: it isn't that
+        // visitor's, so it's the original, and nobody is counted. R19-Q4)
+        if (!$test || !$test->isRunning() || VisitorRequest::inJob()) {
             // No running test here: the page may be showing a finished
             // test's winning variant to everyone
             $this->showServedWinner($event, $element);
@@ -444,10 +447,29 @@ class RoutingService extends Component
     private function refusePrefetch(): void
     {
         $response = Craft::$app->getResponse();
-        if ($response instanceof Response) {
-            $response->setStatusCode(503);
-            $response->getHeaders()->set('Cache-Control', 'no-store');
+        if (!$response instanceof Response) {
+            return;
         }
+        $response->getHeaders()->set('Cache-Control', 'no-store');
+        if (ABTestCraft::getInstance()->visitorFilter->isTurboPrefetchRequest()) {
+            // Turbo would show the 503 as the page (R19-B2)
+            $this->isRefusedTurboPrefetch = true;
+            return;
+        }
+        $response->setStatusCode(503);
+    }
+
+    private bool $isRefusedTurboPrefetch = false;
+
+    /**
+     * Tags for the <head> of a tested page Turbo prefetched: they make it load
+     * the page for real, counted as usual, if the visitor does click the link
+     */
+    public function getTurboReloadTags(): string
+    {
+        return $this->isRefusedTurboPrefetch
+            ? '<meta name="turbo-visit-control" content="reload"><meta name="turbo-cache-control" content="no-cache">'
+            : '';
     }
 
     /**
@@ -611,7 +633,11 @@ class RoutingService extends Component
         $controlEntry = $this->controlEntry;
 
         if (!$variantEntry) {
-            Craft::warning("ABTestCraft: Variant entry not found for test '{$test->handle}'", __METHOD__);
+            // (A served winner's own page in the trash is on its results page and the Tests list, not in the log on
+            // every view: R19-JG-2)
+            if (!$test->isCompleted()) {
+                Craft::warning("ABTestCraft: Variant entry not found for test '{$test->handle}'", __METHOD__);
+            }
             return;
         }
 

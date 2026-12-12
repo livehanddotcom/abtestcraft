@@ -437,6 +437,35 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(200, $plain['status']);
     }
 
+    /**
+     * R19-B2: Turbo fetches a link's page when the mouse is over it, and shows that answer if the link is clicked. A
+     * 503 was shown as the page, and a page with a version in it would be a visit nobody made: it gets the page with
+     * tags that make Turbo load it for real. htmx's preload extension drops a 503, as browsers do.
+     */
+    public function testLinksFetchedOnHoverAreLoadedAgainWhenClicked(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+
+        $turbo = $this->request('GET', '/pages/original-page', [], [], self::BROWSER, ['X-Sec-Purpose: prefetch'], true);
+        $this->assertSame(200, $turbo['status']);
+        $this->assertStringContainsString('<meta name="turbo-visit-control" content="reload">', $turbo['body']);
+        $this->assertStringContainsString('<meta name="turbo-cache-control" content="no-cache">', $turbo['body']);
+        $this->assertStringContainsString('no-store', $turbo['headers']['cache-control'] ?? '');
+        $this->assertSame([], $this->abtestcraftCookies($turbo));
+
+        $htmx = $this->request('GET', '/pages/original-page', [], [], self::BROWSER, ['HX-Request: true', 'HX-Preloaded: true'], true);
+        $this->assertSame(503, $htmx['status']);
+        $this->assertSame([], $this->abtestcraftCookies($htmx));
+        $this->assertSame(0, $this->visitorCount($test));
+
+        // The click itself, and a page with no test
+        $click = $this->get('/pages/original-page');
+        $this->assertStringNotContainsString('turbo-visit-control', $click['body']);
+        $this->assertSame(1, $this->visitorCount($test));
+        $plain = $this->request('GET', '/pages/contact', [], [], self::BROWSER, ['X-Sec-Purpose: prefetch']);
+        $this->assertStringNotContainsString('turbo-visit-control', $plain['body']);
+    }
+
     public function testConsentIsRequiredWhenSwitchedOn(): void
     {
         $this->useSiteConfig(['requireConsent' => true]);

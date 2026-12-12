@@ -26,6 +26,9 @@ use DateTime;
  */
 class TrackingService extends Component
 {
+    /** When a conversion last had the test's rules checked, in the plugin's state (then the test's ID) */
+    public const RULES_CHECKED_KEY = 'rulesAfterConversion.';
+
     /** Visitor goal slot for a visitor's first conversion of any goal type */
     public const ANY_GOAL = '*';
 
@@ -231,6 +234,8 @@ class TrackingService extends Component
      * first conversion only), so counting the order again later doesn't
      * count it twice; counting every conversion, see takeBackEvent(). Each
      * counted on the day its slot was claimed (see claimConversionSlot).
+     *
+     * Run it in a transaction: an error is thrown, so that all of it happens or nothing (R19-Q7).
      */
     public function takeBackConversion(Test $test, VisitorRecord $visitorRecord, string $conversionType): void
     {
@@ -257,35 +262,27 @@ class TrackingService extends Component
             : null;
 
         $mode = ABTestCraft::getInstance()->getSettings()->conversionCountingMode ?? Settings::COUNTING_PER_GOAL_TYPE;
-        try {
-            $this->releaseConversionSlot($testId, $visitorId, $conversionType);
-            $this->decrementDailyStat($testId, $variant, $conversionType, 'convertedVisitors', $date);
-            $segments = ABTestCraft::getInstance()->segments;
-            $segments->takeBackConversion($test, $visitorRecord, $conversionType, $date);
-            if ($mode === Settings::COUNTING_PER_GOAL_TYPE) {
-                $this->decrementDailyStat($testId, $variant, $conversionType, 'conversions', $date);
-                $this->decrementDailyStat($testId, $variant, null, 'conversions', $date);
-            }
-
-            if ($anyDate instanceof DateTime) {
-                $this->releaseConversionSlot($testId, $visitorId, self::ANY_GOAL);
-                $this->decrementDailyStat($testId, $variant, null, 'convertedVisitors', $anyDate);
-                $segments->takeBackConversion($test, $visitorRecord, self::ANY_GOAL, $anyDate);
-                if ($mode === Settings::COUNTING_FIRST_ONLY) {
-                    $this->decrementDailyStat($testId, $variant, $conversionType, 'conversions', $anyDate);
-                    $this->decrementDailyStat($testId, $variant, null, 'conversions', $anyDate);
-                }
-                $visitorRecord->converted = false;
-                $visitorRecord->save(false);
-            }
-        } catch (\Throwable $e) {
-            Craft::error(
-                "Failed to take back a conversion for test '{$test->handle}': " . $e->getMessage(),
-                __METHOD__
-            );
+        $this->deleteConversionSlot($testId, $visitorId, $conversionType);
+        $this->decrementDailyStat($testId, $variant, $conversionType, 'convertedVisitors', $date);
+        $segments = ABTestCraft::getInstance()->segments;
+        $segments->takeBackConversion($test, $visitorRecord, $conversionType, $date);
+        if ($mode === Settings::COUNTING_PER_GOAL_TYPE) {
+            $this->decrementDailyStat($testId, $variant, $conversionType, 'conversions', $date);
+            $this->decrementDailyStat($testId, $variant, null, 'conversions', $date);
         }
 
-        $this->queueRulesCheck($test);
+        if ($anyDate instanceof DateTime) {
+            $this->deleteConversionSlot($testId, $visitorId, self::ANY_GOAL);
+            $this->decrementDailyStat($testId, $variant, null, 'convertedVisitors', $anyDate);
+            $segments->takeBackConversion($test, $visitorRecord, self::ANY_GOAL, $anyDate);
+            if ($mode === Settings::COUNTING_FIRST_ONLY) {
+                $this->decrementDailyStat($testId, $variant, $conversionType, 'conversions', $anyDate);
+                $this->decrementDailyStat($testId, $variant, null, 'conversions', $anyDate);
+            }
+            // (not the record's save(): run again after a deadlock, it would think it's saved)
+            VisitorRecord::updateAll(['converted' => false], ['id' => $visitorRecord->id]);
+            $visitorRecord->converted = false;
+        }
     }
 
     /**
@@ -306,15 +303,8 @@ class TrackingService extends Component
             return;
         }
 
-        try {
-            $this->decrementDailyStat((int) $test->id, $visitorRecord->variant, $conversionType, 'conversions', $date);
-            $this->decrementDailyStat((int) $test->id, $visitorRecord->variant, null, 'conversions', $date);
-        } catch (\Throwable $e) {
-            Craft::error(
-                "Failed to take back an event for test '{$test->handle}': " . $e->getMessage(),
-                __METHOD__
-            );
-        }
+        $this->decrementDailyStat((int) $test->id, $visitorRecord->variant, $conversionType, 'conversions', $date);
+        $this->decrementDailyStat((int) $test->id, $visitorRecord->variant, null, 'conversions', $date);
     }
 
     /**
@@ -377,14 +367,19 @@ class TrackingService extends Component
     private function releaseConversionSlot(int $testId, string $visitorId, string $slot): void
     {
         try {
-            Craft::$app->getDb()->createCommand()->delete('{{%abtestcraft_visitor_goals}}', [
-                'testId' => $testId,
-                'visitorId' => $visitorId,
-                'goalType' => $slot,
-            ])->execute();
+            $this->deleteConversionSlot($testId, $visitorId, $slot);
         } catch (\Throwable $e) {
             Craft::error("Failed to release conversion slot: " . $e->getMessage(), __METHOD__);
         }
+    }
+
+    private function deleteConversionSlot(int $testId, string $visitorId, string $slot): void
+    {
+        Craft::$app->getDb()->createCommand()->delete('{{%abtestcraft_visitor_goals}}', [
+            'testId' => $testId,
+            'visitorId' => $visitorId,
+            'goalType' => $slot,
+        ])->execute();
     }
 
     /**
@@ -634,7 +629,7 @@ class TrackingService extends Component
             // A cache that keeps nothing would check on every conversion (R13 J4): the database has the time too,
             // read only when the cache doesn't have it
             $state = ABTestCraft::getInstance()->state;
-            $stateKey = "rulesAfterConversion.{$test->id}";
+            $stateKey = self::RULES_CHECKED_KEY . $test->id;
             $stored = $last === false ? $state->get($stateKey) : null;
             if (is_numeric($stored) && (int) $stored > time() - 60) {
                 return;

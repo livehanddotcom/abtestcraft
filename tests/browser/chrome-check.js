@@ -1,8 +1,9 @@
 // Real-browser check of the tracking script: a visitor in headless Chrome is assigned and counted once,
 // keeps their version, has a phone click, a Page Visits goal and a form (once its thank-you message appears, shown by
 // removing `hidden` or as a fixed toast; never for a failed submission) counted, comes Back without being counted
-// again, and a speculation-rules prefetch of the tested page counts nobody. Counts are read from the
-// site's database (fixture.php). Uses Node's own fetch and WebSocket (Node 22+), no packages.
+// again, and a speculation-rules prefetch of the tested page counts nobody. Pages shown in the same document, as
+// Turbo Drive and htmx's boosted links do, are each counted for their own test. Counts are read from the site's
+// database (fixture.php). Uses Node's own fetch and WebSocket (Node 22+), no packages.
 //
 //   node tests/browser/chrome-check.js <base url> <site root>
 //
@@ -88,6 +89,19 @@ async function newVisitor(port) {
       await send('Page.navigateToHistoryEntry', { entryId: h.entries[h.currentIndex - 1].id });
       await Promise.race([l, sleep(3000)]);
     },
+    // The next page in the same document, as Turbo Drive does: its content takes the place of this page's, its scripts run
+    async swap(url) {
+      await this.js(`return fetch(${JSON.stringify(url)}).then(function(r){return r.text();}).then(function(html){
+        var next=new DOMParser().parseFromString(html,'text/html');
+        history.pushState({},'',${JSON.stringify(url)});
+        function run(old){var s=document.createElement('script');
+          for(var i=0;i<old.attributes.length;i++){s.setAttribute(old.attributes[i].name,old.attributes[i].value);}
+          s.textContent=old.textContent;old.replaceWith(s);}
+        next.head.querySelectorAll('script').forEach(function(s){var c=document.importNode(s,true);document.head.append(c);run(c);});
+        document.body.replaceWith(document.importNode(next.body,true));
+        document.body.querySelectorAll('script').forEach(run);return 1;});`);
+      await sleep(1200);
+    },
     async js(code) {
       const r = await send('Runtime.evaluate', { expression: `(function(){${code}})()`, awaitPromise: true, returnByValue: true });
       return r.result.value;
@@ -97,12 +111,13 @@ async function newVisitor(port) {
 }
 
 // Add a form to the page and submit it; it answers like an AJAX form: its thank-you message is shown by removing the
-// hidden attribute ('hidden'), as a fixed-position toast ('toast'), or never ('never', a failed submission).
+// hidden attribute ('hidden'), as a fixed-position toast ('toast'), or never ('never', a failed submission; 'already',
+// one on a page that still shows an earlier message).
 // Returns the counts from before the submission.
 async function submitForm(v, how) {
   const before = JSON.parse(php('count', String(submitForm.testId)));
   await v.js(`var f=document.createElement('form');f.className='abtc-check';f.innerHTML='<input name="email" value="a@example.com"><button>Send</button>';
-    var ok=document.createElement('p');ok.className='abtc-thanks';ok.hidden=true;ok.textContent='Thanks';
+    var ok=document.createElement('p');ok.className='abtc-thanks';ok.hidden=${JSON.stringify(how)}!=='already';ok.textContent='Thanks';
     document.querySelectorAll('form.abtc-check,.abtc-thanks').forEach(function(e){e.remove();});document.body.append(f,ok);
     f.addEventListener('submit',function(e){e.preventDefault();setTimeout(function(){
       if(${JSON.stringify(how)}==='hidden'){ok.hidden=false;}
@@ -154,6 +169,10 @@ async function submitForm(v, how) {
     const c4f = await submitForm(v, 'never');
     const c4g = counts();
     check('a form whose thank-you message never appears is not counted', (c4g.form || 0) === (c4f.form || 0), JSON.stringify([c4f, c4g]));
+    await v.go(fx.tested);
+    await submitForm(v, 'already');
+    const c4i = counts();
+    check('…nor one that fails while an earlier message is still shown', (c4i.form || 0) === (c4f.form || 0), JSON.stringify([c4f, c4i]));
     await submitForm(v, 'hidden');
     const c4h = counts();
     check('…and is counted once its message appears (shown by removing the hidden attribute)', (c4h.form || 0) === (c4g.form || 0) + 1, JSON.stringify([c4g, c4h]));
@@ -178,6 +197,36 @@ async function submitForm(v, how) {
     const t0 = await submitForm(v, 'toast');
     const t1 = counts();
     check('a form whose thank-you message is a fixed-position toast is counted', (t1.form || 0) === (t0.form || 0) + 1, JSON.stringify([t0, t1]));
+    await v.close();
+
+    // Pages shown in the same document (Turbo Drive, htmx's boosted links): a click counts for the page it's on
+    const second = () => JSON.parse(php('count', String(fx.secondId)));
+    const phone = async () => {
+      await v.js("window.addEventListener('click',function(e){e.preventDefault();},{once:true});document.querySelector('a[href^=\"tel:\"]').click();return 1;");
+      await sleep(1200);
+    };
+    v = await newVisitor(chrome.port);
+    await v.go(fx.tested);
+    const s0 = second();
+    await v.swap(fx.second);
+    await phone();
+    const s1 = second();
+    check('the next tested page, shown in the same document, counts its visitor and their phone click',
+      s1.visitors === s0.visitors + 1 && (s1.phone || 0) === (s0.phone || 0) + 1, JSON.stringify([s0, s1]));
+    await v.close();
+    v = await newVisitor(chrome.port);
+    await v.go(fx.second);
+    await v.swap(fx.plain);
+    await phone();
+    const s2 = second();
+    check('…and a page after it, with no test, does not count for a goal of that page only',
+      s2.visitors === s1.visitors + 1 && (s2.phone || 0) === (s1.phone || 0), JSON.stringify([s1, s2]));
+    // The browser's queue for sendBeacon is full
+    await v.go(fx.second);
+    await v.js('navigator.sendBeacon=function(){return false;};return 1;');
+    await phone();
+    const s3 = second();
+    check('a click sendBeacon refuses to send is sent another way', (s3.phone || 0) === (s2.phone || 0) + 1, JSON.stringify([s2, s3]));
     await v.close();
 
     // A new visitor on a page that prefetches the tested page: nobody counted until they open it

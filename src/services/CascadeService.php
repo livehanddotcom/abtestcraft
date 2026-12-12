@@ -8,6 +8,7 @@ use Craft;
 use craft\base\Component;
 use craft\db\Query;
 use craft\elements\Entry;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestDescendantRecord;
@@ -72,28 +73,38 @@ class CascadeService extends Component
             ->count();
 
         if ($descendantCount > self::ASYNC_THRESHOLD) {
-            // Many pages saved in a row below a big tested page (an import): a queued rebuild that hasn't started
-            // yet reads the structure when it runs, so it covers them all. One job, not one per page (R14-P10).
-            $state = ABTestCraft::getInstance()->state;
-            $key = self::QUEUED_REBUILD_KEY . $test->id;
-            $waiting = json_decode((string) $state->get($key), true);
-            if (
-                is_array($waiting)
-                && (int) ($waiting['at'] ?? 0) > time() - self::QUEUED_REBUILD_FOR
-                && (!empty($waiting['clear']) || !$clearPageCacheWhenQueued)
-            ) {
-                return 'waiting';
-            }
-            $state->set($key, (string) json_encode(['at' => time(), 'clear' => $clearPageCacheWhenQueued]));
-            Craft::$app->getQueue()->push(new RebuildCascadeJob([
-                'testId' => $test->id,
-                'clearPageCache' => $clearPageCacheWhenQueued,
-            ]));
-            return 'queued';
+            return $this->queueRebuild($test, $clearPageCacheWhenQueued);
         }
 
         // Process synchronously
         return $this->doRebuildDescendants($test) ? 'done' : 'failed';
+    }
+
+    /**
+     * Many pages saved in a row below a big tested page (an import): a queued rebuild that hasn't started yet reads
+     * the structure when it runs, so it covers them all. One job, not one per page (R14-P10).
+     *
+     * @return string 'queued' or 'waiting'
+     */
+    private function queueRebuild(Test $test, bool $clearPageCache): string
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $key = self::QUEUED_REBUILD_KEY . $test->id;
+        $waiting = json_decode((string) $state->get($key), true);
+        if (
+            is_array($waiting)
+            && (int) ($waiting['at'] ?? 0) > time() - self::QUEUED_REBUILD_FOR
+            && (!empty($waiting['clear']) || !$clearPageCache)
+        ) {
+            return 'waiting';
+        }
+        $state->set($key, (string) json_encode(['at' => time(), 'clear' => $clearPageCache]));
+        Craft::$app->getQueue()->push(new RebuildCascadeJob([
+            'testId' => $test->id,
+            'clearPageCache' => $clearPageCache,
+        ]));
+
+        return 'queued';
     }
 
     /**
@@ -377,13 +388,6 @@ class CascadeService extends Component
     }
 
     /**
-     * Rebuild the mappings of the running tests, and those showing their
-     * winner, among $testIds, then clear their pages: a page that moved
-     * under a tested page may be cached as an ordinary page (R13-B2)
-     *
-     * @param int[] $testIds
-     */
-    /**
      * Every running test's, and shown winner's, child pages mapped again: after the plugin was switched off, when
      * nothing kept them up to date (R14-P6)
      */
@@ -395,6 +399,13 @@ class CascadeService extends Component
             ->column()));
     }
 
+    /**
+     * Rebuild the mappings of the running tests, and those showing their
+     * winner, among $testIds, then clear their pages: a page that moved
+     * under a tested page may be cached as an ordinary page (R13-B2)
+     *
+     * @param int[] $testIds
+     */
     private function rebuildLive(array $testIds): void
     {
         $plugin = ABTestCraft::getInstance();
@@ -405,7 +416,15 @@ class CascadeService extends Component
             }
             // A queued rebuild clears them again once it's done. One that was already waiting has cleared them
             // since it was queued, and clears them when it's done: an import isn't a full purge per page (R14-P10).
-            if ($this->rebuildOrQueue($test, true) !== 'waiting') {
+            try {
+                $result = $this->rebuildOrQueue($test, true);
+            } catch (\yii\db\Exception $e) {
+                // The mappings were locked: the page's save goes on without waiting, so a job does it. Left alone, the
+                // page stayed out of the test until its next save (R19-Q8).
+                FailOpen::log("Updating the pages below test #{$test->id} now", $e);
+                $result = $this->queueRebuild($test, true);
+            }
+            if ($result !== 'waiting') {
                 $plugin->pageCache->clearTestPages($test);
             }
         }

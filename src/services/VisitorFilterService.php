@@ -90,8 +90,9 @@ class VisitorFilterService extends Component
     /**
      * A browser fetching or rendering the page ahead of a possible visit:
      * speculation rules (prefetch and prerender), `<link rel="prefetch">`,
-     * the address bar's prerender, and older browsers' prefetch headers. The
-     * visitor may never open the page.
+     * the address bar's prerender, and older browsers' prefetch headers; or a
+     * script doing so when the mouse is over a link (Turbo, htmx's preload
+     * extension). The visitor may never open the page.
      */
     public function isPrefetchRequest(): bool
     {
@@ -100,6 +101,9 @@ class VisitorFilterService extends Component
             return false;
         }
         $headers = $request->getHeaders();
+        if ($headers->get('HX-Preloaded') !== null || $this->isTurboPrefetchRequest()) {
+            return true;
+        }
         foreach (['Sec-Purpose', 'Purpose', 'X-Purpose', 'X-Moz'] as $name) {
             $value = strtolower((string) $headers->get($name, ''));
             if (str_contains($value, 'prefetch') || str_contains($value, 'prerender') || $value === 'preview') {
@@ -108,6 +112,18 @@ class VisitorFilterService extends Component
         }
 
         return false;
+    }
+
+    /**
+     * Turbo's prefetch (on by default since Turbo 8): whatever answer it gets
+     * is what it shows if the visitor clicks the link, with no other request
+     */
+    public function isTurboPrefetchRequest(): bool
+    {
+        $request = Craft::$app->getRequest();
+
+        return $request instanceof Request
+            && str_contains(strtolower((string) $request->getHeaders()->get('X-Sec-Purpose', '')), 'prefetch');
     }
 
     /**

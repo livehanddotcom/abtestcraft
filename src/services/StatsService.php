@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\helpers\DateTimeHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\Statistics;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -363,6 +364,9 @@ class StatsService extends Component
         $sampleReached = $visitorsReached && (!$judgeOnRevenue || $revenueStats['buyersReached']);
         $durationReached = $daysRunning >= $minimumDays;
         $verdictReady = $sampleReached && $durationReached;
+        // No verdict on numbers that don't compare the same visitors
+        $unevenGoalSince = $verdictReady ? $this->unevenGoalSince($test, $activeVisitors) : null;
+        $verdictReady = $verdictReady && $unevenGoalSince === null;
 
         $alpha = 1 - $settings->significanceThreshold;
         foreach ($comparisons as $key => $comparison) {
@@ -379,6 +383,11 @@ class StatsService extends Component
                 $bestVariant = $key;
             }
         }
+        // Those that did clearly worse: never "a reasonable choice", whatever the others did (R19-N2)
+        $clearlyWorse = array_values(array_filter(
+            $activeVariants,
+            fn(string $key) => $comparisons[$key]['significant'] && !$comparisons[$key]['better']
+        ));
         $winner = null;
         foreach ($activeVariants as $key) {
             $c = $comparisons[$key];
@@ -436,6 +445,20 @@ class StatsService extends Component
         $headlinePValue = $headline !== null ? ($adjusted[$headline] ?? $adjustedAll[$headline] ?? 1.0) : 1.0;
         $totalVisitors = array_sum($visitors);
 
+        // An ended test's confidence and change are its recorded winner's, as its results page names it: the
+        // person ending it can pick another variant than the best (R19-N4)
+        $reported = $headline;
+        $reportedPValue = $headlinePValue;
+        if (
+            $test->isCompleted()
+            && Variant::isVariantKey($test->winnerVariant)
+            && isset($comparisons[$test->winnerVariant])
+        ) {
+            $reported = $test->winnerVariant;
+            $reportedPValue = $adjusted[$reported] ?? $adjustedAll[$reported] ?? 1.0;
+        }
+        $reportedComparison = $reported !== null ? $comparisons[$reported] : null;
+
         $stats = [
             'primaryGoalType' => $test->primaryGoalType,
             'primaryGoalLabel' => $test->getPrimaryGoalLabel(),
@@ -456,23 +479,25 @@ class StatsService extends Component
             'bestVariant' => $bestVariant,
             // The variant the headline numbers (improvement, confidence) are about
             'headlineVariant' => $headline,
-            'confidence' => $headlineComparison['confidence'] ?? 0.0,
+            // The variant the confidence is about: an ended test's recorded winner, else the headline's
+            'reportedVariant' => $reported,
+            'confidence' => $reportedComparison['confidence'] ?? 0.0,
             // For display: a percentage rounded down to 0.1 (never up to the threshold) and at most 99.9
-            'confidencePercent' => self::confidencePercent($headlinePValue),
+            'confidencePercent' => self::confidencePercent($reportedPValue),
+            'headlineConfidencePercent' => self::confidencePercent($headlinePValue),
             'threshold' => $settings->significanceThreshold,
-            'pValue' => $headlinePValue,
-            'chiSquared' => $headlineComparison['chiSquared'] ?? 0.0,
+            'pValue' => $reportedPValue,
+            'chiSquared' => $reportedComparison['chiSquared'] ?? 0.0,
             'isSignificant' => $winner !== null,
             'improvement' => $headlineComparison['improvement'] ?? null,
-            // An ended test's recorded winning variant's change, as its results page shows it (the person ending
-            // it can pick another variant than the best); otherwise the headline's
-            'reportedImprovement' => $test->isCompleted() && Variant::isVariantKey($test->winnerVariant)
-                && isset($comparisons[$test->winnerVariant])
-                ? $comparisons[$test->winnerVariant]['improvement']
-                : ($headlineComparison['improvement'] ?? null),
+            // The same for the change
+            'reportedImprovement' => $reportedComparison['improvement'] ?? null,
             'winner' => $winner,
             'runnerUp' => $runnerUp,
+            'clearlyWorse' => $clearlyWorse,
             'verdictReady' => $verdictReady,
+            // When the goal was added, if one version has more visitors from before it: no verdict then
+            'unevenGoalSince' => $unevenGoalSince,
             'sampleReached' => $sampleReached,
             'durationReached' => $durationReached,
             'sampleSizeNeeded' => $sampleSizeNeeded,
@@ -567,7 +592,8 @@ class StatsService extends Component
                 'buyers' => $b['n'],
                 'orders' => (int) $b['sumO'],
                 // Every counted order's revenue, uncapped
-                'revenue' => round($total, 2),
+                // (four decimals: some currencies have three)
+                'revenue' => round($total, 4),
                 // Judged: capped, per visitor (including those who bought nothing)
                 'revenuePerVisitor' => $n > 0 ? $g['sum'] / $n : 0.0,
                 'range' => [
@@ -650,7 +676,7 @@ class StatsService extends Component
             'currency' => $revenue['currency']
                 ?? ABTestCraft::getInstance()->commerce->getSiteCurrency((int) $test->siteId),
             'revenueCounts' => $settings->revenueCounts,
-            'cap' => $cap !== null ? round($cap, 2) : null,
+            'cap' => $cap !== null ? round($cap, 4) : null,
             // Unrounded, so the chart and breakdown cap exactly as the verdict does
             'capExact' => $cap,
             'cappedBuyers' => $cappedCount,
@@ -777,6 +803,10 @@ class StatsService extends Component
                 ];
             }
         }
+
+        // Always in the same order, not the database's (R19-JG-4)
+        $order = array_flip(array_keys(Goal::getGoalTypeOptions()));
+        uksort($goalStats, fn($a, $b) => [$order[$a] ?? PHP_INT_MAX, $a] <=> [$order[$b] ?? PHP_INT_MAX, $b]);
 
         $empty = ['convertedVisitors' => 0, 'rate' => 0.0, 'conversions' => 0];
         $rate = fn(string $version, int $converted) => $visitors[$version] > 0 ? $converted / $visitors[$version] : 0.0;
@@ -939,6 +969,43 @@ class StatsService extends Component
     }
 
     /**
+     * A goal added to a running test counts from then on, so visitors from before haven't converted on it. That's
+     * the same for every version, until the traffic split is changed too: then one version has more of those visitors
+     * and looks worse than it is (R19-JH-1). When the goal was added, if the versions' shares of earlier visitors
+     * differ more than chance explains; null otherwise.
+     *
+     * @param array<string, int> $visitors The versions still in the test
+     */
+    private function unevenGoalSince(Test $test, array $visitors): ?DateTime
+    {
+        $addedAt = ABTestCraft::getInstance()->activity->judgedGoalAddedAt($test);
+        if ($addedAt === null) {
+            return null;
+        }
+        $before = (new Query())
+            ->select(['variant', 'visitors' => 'SUM([[visitors]])'])
+            ->from('{{%abtestcraft_daily_stats}}')
+            ->where(['testId' => $test->id, 'goalType' => null])
+            ->andWhere(['<', 'date', SiteTime::at($addedAt)->format('Y-m-d')])
+            ->groupBy(['variant'])
+            ->pairs();
+        $control = Test::VARIANT_CONTROL;
+        foreach (array_diff_key($visitors, [$control => 0]) as $key => $count) {
+            $chiSquared = Statistics::chiSquared2x2(
+                $visitors[$control],
+                min($visitors[$control], (int) ($before[$control] ?? 0)),
+                $count,
+                min($count, (int) ($before[$key] ?? 0))
+            );
+            if ($chiSquared !== null && Statistics::chiSquaredPValue($chiSquared) < 0.01) {
+                return $addedAt;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Sample ratio mismatch: visitors split noticeably differently from the
      * configured traffic split. Usually caching, redirects or bots, and it
      * makes the comparison unreliable.
@@ -983,6 +1050,9 @@ class StatsService extends Component
      */
     private function estimateTime(Test $test, array $stats, array $visitors): ?array
     {
+        if ($stats['unevenGoalSince'] !== null) {
+            return null;
+        }
         if ($stats['verdictReady']) {
             return ['reached' => true, 'daysRemaining' => 0];
         }
@@ -1154,7 +1224,10 @@ class StatsService extends Component
             return 0.0;
         }
 
-        return round(($converted / $visitors) * 100, 2);
+        $rate = $converted / $visitors * 100;
+
+        // Two decimals; four below 0.01%, which would show as "0%" (R19-N10)
+        return round($rate, $rate < 0.01 ? 4 : 2);
     }
 
     /**
@@ -1212,11 +1285,12 @@ class StatsService extends Component
     private function calculateConfidenceInterval(float $rate, int $n): array
     {
         $interval = Statistics::proportionInterval($rate, $n);
+        $decimals = $rate > 0 && $rate < 0.0001 ? 4 : 2;
 
         return [
-            'lower' => round($interval['lower'] * 100, 2),
-            'upper' => round($interval['upper'] * 100, 2),
-            'margin' => round($interval['margin'] * 100, 2),
+            'lower' => round($interval['lower'] * 100, $decimals),
+            'upper' => round($interval['upper'] * 100, $decimals),
+            'margin' => round($interval['margin'] * 100, $decimals),
         ];
     }
 

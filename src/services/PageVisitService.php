@@ -176,13 +176,15 @@ class PageVisitService extends Component
 
             // Page-visit goals are already counted by this endpoint, and
             // Easy-mode forms on the server: only start the script when
-            // something else needs it
+            // something else needs it (the dataLayer does, for those forms)
             $needsScript = false;
+            $settings = ABTestCraft::getInstance()->getSettings();
+            $pushesForms = $settings->enableDataLayer && $settings->trackFormSubmissions;
             foreach ($goals as $goal) {
                 // A page on another site is counted by the script, as a click on a link to it (R13-C3)
                 $countedElsewhere = ($goal->goalType === Goal::TYPE_PAGE
                         && preg_match('#^https?://#i', trim((string) $goal->getPageUrl())) !== 1)
-                    || ($goal->goalType === Goal::TYPE_FORM && $goal->isSmartMode());
+                    || ($goal->goalType === Goal::TYPE_FORM && $goal->isSmartMode() && !$pushesForms);
                 if (!$countedElsewhere) {
                     $needsScript = true;
                 }
@@ -286,6 +288,10 @@ class PageVisitService extends Component
      * A page the browser prerenders ahead of a possible visit (speculation
      * rules, the address bar) waits until it's actually shown, so a goal page
      * the visitor never opens isn't counted.
+     *
+     * With Turbo Drive or htmx's boosted links it runs again for each page, in
+     * the same document: it stops the page before (its test's settings too),
+     * and leaves Turbo's own copy of a page, shown until the page arrives.
      */
     public function getBeaconScript(?string $endpoint = null): string
     {
@@ -306,6 +312,9 @@ class PageVisitService extends Component
 <script>(function(){
 var A=window.ABTestCraft=window.ABTestCraft||{};
 A.trackConversion=A.trackConversion||function(n){(A._q=A._q||[]).push(n);};
+var me=document.currentScript,page=A._page=(A._page||0)+1;
+if(A._newPage){A._newPage();}window.ABTestCraftConfig=null;
+if(document.documentElement.hasAttribute('data-turbo-preview'))return;
 function go(){
 if((!A.hasConsent||A.hasConsent())&&!/(?:^|;\\s*){$first}=/.test(document.cookie)){
 document.cookie='{$first}='+Math.floor(Date.now()/1000)+';path=/;max-age={$maxAge};SameSite=Lax'
@@ -318,11 +327,12 @@ fetch({$endpointJson},{method:'POST',body:d,credentials:'same-origin',keepalive:
 .then(function(j){if(!j){return;}
 if(j.events&&j.events.length){window.dataLayer=window.dataLayer||[];
 j.events.forEach(function(e){window.dataLayer.push(e);});}
+if(page!==A._page){return;}
 var c=window.ABTestCraftConfig,t=(j.tests||[]).filter(function(x){return !c||x.testHandle!==c.testHandle;});
 if(!t.length){return;}
 A._pending=(A._pending||[]).concat(t);
 if(A._startPending){A._startPending();}else if(j.script&&!A._loading){A._loading=1;
-var s=document.createElement('script');s.src=j.script;s.async=true;document.head.appendChild(s);}})
+var s=document.createElement('script');s.src=j.script;s.async=true;if(me&&me.nonce){s.nonce=me.nonce;}document.head.appendChild(s);}})
 .catch(function(){});
 }
 if(document.prerendering){document.addEventListener('prerenderingchange',go,{once:true});}else{go();}

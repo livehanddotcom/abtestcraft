@@ -9,9 +9,10 @@ use craft\elements\Entry;
 use craft\i18n\Locale;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
-use livehand\abtestcraft\models\Settings;
+use livehand\abtestcraft\helpers\Percent;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\Statistics;
+use livehand\abtestcraft\models\Settings;
 
 /**
  * ABTestCraft Twig variable class
@@ -272,6 +273,17 @@ class ABTestCraftVariable
         $options = $whole ? [\NumberFormatter::MAX_FRACTION_DIGITS => 0] : [];
 
         return $formatter->asCurrency((float) $value, $currency, $options);
+    }
+
+    /**
+     * The two ends of a range on a change, as shown ("+3%", "+31%"); null when they'd be the same
+     *
+     * @param array{lower: float, upper: float}|null $range
+     * @return array{0: string, 1: string}|null
+     */
+    public function percentRange(?array $range): ?array
+    {
+        return Percent::range($range);
     }
 
     /**

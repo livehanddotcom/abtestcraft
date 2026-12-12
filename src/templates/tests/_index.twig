@@ -229,6 +229,12 @@
                                     <span class="abtc-name">{{ test.name }}</span>
                                 {% endif %}
                                 <div class="abtc-sub"><code>{{ test.handle }}</code>{% if test.targetingLabel %} <span class="abtc-target" title="{{ test.targetingDescription }}">{{ test.targetingLabel }}</span>{% endif %}</div>
+                                {% if item.missingPages %}
+                                    {# As the results page says (R19-JG-2, JG-3) #}
+                                    <div class="abtc-sub abtc-missing-page"><span class="status {{ test.isRunning ? 'red' : 'orange' }}" aria-hidden="true"></span> <span>
+                                        {{- item.missingPages|map(k => k == 'control' ? 'The original page' : (test.isMultiVariant() ? test.getVersionLabel(k) : 'The variant') ~ "'s " ~ (test.isDraftVariant() ? 'draft' : 'page'))|join(' and ') }} {{ item.missingPages|length > 1 ? 'are' : 'is' }} deleted or in the trash
+                                        {{- test.isRunning ? ', so nobody is being assigned' : (test.isCompleted ? ", so the winner isn't shown") }}.</span></div>
+                                {% endif %}
                                 {% if item.commerceMissing %}
                                     {# Commerce removed (1.10.0): the results page and the test form say the same #}
                                     <div class="abtc-sub abtc-no-commerce"><span class="status orange" aria-hidden="true"></span><span>{{ craft.abtestcraft.commerceMissingReason() }}, so purchases and carts aren't being counted.</span></div>
@@ -248,7 +254,8 @@
                                 {% elseif test.status == 'completed' %}
                                     <div class="abtc-sub">
                                         {%- set winnerLabel = test.winnerVariant ? test.getVersionLabel(test.winnerVariant) : null -%}
-                                        {%- if test.isServingWinnerToGroup() -%}{{ winnerLabel }} shown to {{ test.getTargetingDescription()|lcfirst }}
+                                        {%- if item.missingPages and test.isServingWinner() -%}{{ winnerLabel }} won
+                                        {%- elseif test.isServingWinnerToGroup() -%}{{ winnerLabel }} shown to {{ test.getTargetingDescription()|lcfirst }}
                                         {%- elseif test.isServingWinner() -%}{{ winnerLabel }} shown to everyone
                                         {%- elseif test.winnerVariant -%}{{ winnerLabel }} won
                                         {%- else -%}No winner{%- endif -%}
@@ -287,7 +294,9 @@
                                     </span>
                                     <div class="abtc-sub">
                                         {%- if stats.isSignificant -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence
+                                        {%- elseif stats.verdictReady and (stats.clearlyWorse ?? []) -%}No winner; {{ stats.clearlyWorse|map(v => stats.versionLabels[v])|join(', ', ' and ') }} clearly worse
                                         {%- elseif stats.verdictReady -%}No significant difference
+                                        {%- elseif (stats.unevenGoalSince ?? null) -%}Can't be trusted: see its results
                                         {%- elseif test.status != 'completed' -%}Too early to call
                                         {#- Ended before its sample and duration: as the results page says it -#}
                                         {%- else -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence (provisional){%- endif -%}

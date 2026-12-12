@@ -234,28 +234,21 @@ class SegmentsService extends Component
             return;
         }
 
-        try {
-            foreach (VisitorGroups::DIMENSIONS as $dimension) {
-                self::retried(fn() => Craft::$app->getDb()->createCommand()->update(self::TABLE, [
-                    'convertedVisitors' => new Expression('[[convertedVisitors]] - 1'),
-                ], [
-                    'and',
-                    [
-                        'testId' => (int) $test->id,
-                        'date' => TrackingService::statsDate($date),
-                        'variant' => (string) $visitor->variant,
-                        'dimension' => $dimension,
-                        'value' => mb_substr($groups[$dimension], 0, VisitorGroups::UTM_MAX_LENGTH),
-                        'goalType' => $goalType,
-                    ],
-                    ['>', 'convertedVisitors', 0],
-                ])->execute());
-            }
-        } catch (\Throwable $e) {
-            Craft::error(
-                "Failed to take back a conversion by group for test '{$test->handle}': " . $e->getMessage(),
-                __METHOD__
-            );
+        foreach (VisitorGroups::DIMENSIONS as $dimension) {
+            self::retried(fn() => Craft::$app->getDb()->createCommand()->update(self::TABLE, [
+                'convertedVisitors' => new Expression('[[convertedVisitors]] - 1'),
+            ], [
+                'and',
+                [
+                    'testId' => (int) $test->id,
+                    'date' => TrackingService::statsDate($date),
+                    'variant' => (string) $visitor->variant,
+                    'dimension' => $dimension,
+                    'value' => mb_substr($groups[$dimension], 0, VisitorGroups::UTM_MAX_LENGTH),
+                    'goalType' => $goalType,
+                ],
+                ['>', 'convertedVisitors', 0],
+            ])->execute());
         }
     }
 
@@ -584,7 +577,7 @@ class SegmentsService extends Component
             }
             // Relative to the original: none when it has no rate to be relative to, or the variant no visitors
             $differences[$version] = $controlRate > 0 && $counts['visitors'] > 0
-                ? round(($rate - $controlRate) / $controlRate * 100, 1)
+                ? round(($rate - $controlRate) / $controlRate * 100, 2)
                 : null;
             // Which way the variant differs, also when the original has no conversions in the group
             $gaps[$version] = $rate - $controlRate;
@@ -656,7 +649,7 @@ class SegmentsService extends Component
                 continue;
             }
             $differences[$version] = $control['mean'] > 0 && $sums[$version]['n'] > 0
-                ? round(($perVisitor[$version] - $control['mean']) / $control['mean'] * 100, 1)
+                ? round(($perVisitor[$version] - $control['mean']) / $control['mean'] * 100, 2)
                 : null;
             $gaps[$version] = $perVisitor[$version] - $control['mean'];
             $enoughVisitors = min($visitors[Test::VARIANT_CONTROL], $visitors[$version]) >= $sampleNeeded;
@@ -958,13 +951,14 @@ class SegmentsService extends Component
     }
 
     /**
-     * Whether the database chose this statement to undo because of a deadlock (MySQL 1213, SQLSTATE 40001 or
-     * Postgres's 40P01)
+     * Whether the database chose this statement to undo because of another's: a deadlock (MySQL 1213, SQLSTATE 40001 or
+     * Postgres's 40P01), or a row changed since a transaction first read (MariaDB 11.6+'s 1020)
      */
     public static function isDeadlock(\yii\db\Exception $e): bool
     {
         $info = is_array($e->errorInfo) ? $e->errorInfo : [];
 
-        return in_array($info[0] ?? null, ['40001', '40P01'], true) || ($info[1] ?? null) === 1213;
+        return in_array($info[0] ?? null, ['40001', '40P01'], true)
+            || in_array($info[1] ?? null, [1213, 1020], true);
     }
 }

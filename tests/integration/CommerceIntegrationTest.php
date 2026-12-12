@@ -1707,6 +1707,191 @@ class CommerceIntegrationTest extends Unit
         $this->assertTrue($this->cartLinked($cart));
     }
 
+    /**
+     * R19-JI-F1: staff finish a customer's order in the control panel with no gateway chosen, and Commerce gives it
+     * the first enabled one. When that was Dummy the order wasn't counted, though nothing was paid with it.
+     */
+    public function testAnOrderStaffFinishCountsThoughItsGatewayIsDummy(): void
+    {
+        $dummy = null;
+        foreach (Commerce::getInstance()->getGateways()->getAllGateways() as $gateway) {
+            $dummy = $gateway instanceof \craft\commerce\gateways\Dummy ? $gateway : $dummy;
+        }
+        if ($dummy === null) {
+            $this->markTestIncomplete('No Dummy gateway on this site');
+        }
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $order->gatewayId = $dummy->id;
+        $paid = $this->createCart(40.0);
+        $paid->gatewayId = $dummy->id;
+
+        // (a job is as little the visitor's own request as the control panel is)
+        $this->inAQueueJob(function () use ($order, $paid, $dummy) {
+            $this->complete($order);
+            $transaction = new Transaction();
+            $transaction->orderId = (int) $paid->id;
+            $transaction->gatewayId = (int) $dummy->id;
+            $transaction->type = 'purchase';
+            $transaction->status = 'success';
+            $transaction->amount = $transaction->paymentAmount = 40.0;
+            $transaction->currency = $transaction->paymentCurrency = $paid->currency;
+            $transaction->paymentRate = 1;
+            $this->assertTrue(Commerce::getInstance()->getTransactions()->saveTransaction($transaction));
+            $fresh = Commerce::getInstance()->getOrders()->getOrderById((int) $paid->id);
+            if (!$fresh->isCompleted) {
+                $this->complete($fresh);
+            }
+        });
+
+        $this->assertNotNull($this->orderRow($test, $order), 'Finished by staff: counted');
+        $this->assertNull($this->orderRow($test, $paid), 'Paid with Dummy: a test purchase');
+    }
+
+    /**
+     * R19-JI-F2: staff who were once visitors in a test opened a customer's cart link, and the customer's link to
+     * their own order was deleted: the purchase was never counted.
+     */
+    public function testStaffSavingACustomersCartLeaveItTheCustomers(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $customer = $this->visitorId;
+
+        $admin = \craft\elements\User::find()->admin()->status(null)->one();
+        $user = Craft::$app->getUser();
+        $previous = $user->getIdentity();
+        $user->setIdentity($admin);
+        $_COOKIE['_abtestcraft_vid'] = StringHelper::UUID();
+        $this->resetVisitorFilter();
+        try {
+            $this->addItem($order, 5.0, 'STAFF');
+        } finally {
+            $user->setIdentity($previous);
+            $this->resetVisitorFilter();
+        }
+        $this->assertTrue($this->cartLinked($order), 'Still the customer\'s');
+
+        unset($_COOKIE['_abtestcraft_vid']);
+        $this->complete($order);
+        $this->assertSame($customer, $this->orderRow($test, $order)['visitorId'] ?? null);
+    }
+
+    /**
+     * R19-JI-F3: the save of an order's completion was undone (a deadlock), and the order was saved again as
+     * completed without Commerce's completion: not counted until the save after that one.
+     */
+    public function testACompletionUndoneByTheDatabaseIsCountedByTheNextSave(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+
+        $order->trigger(Order::EVENT_BEFORE_COMPLETE_ORDER, new Event());
+        Craft::$app->getDb()->beginTransaction()->rollBack();
+        $order->isCompleted = true;
+        $order->dateOrdered = new DateTime();
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+
+        $this->assertNotNull($this->orderRow($test, $order));
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    /**
+     * R19-Q7: an order cancelled while the results were locked stayed a purchase in them for good, and counted twice
+     * when it was put back.
+     */
+    public function testAnOrderCancelledWhileTheResultsAreLockedIsPutRightOnItsNextSave(): void
+    {
+        $cancelled = $this->createStatus();
+        ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses = [$cancelled->uid];
+        foreach (['{{%abtestcraft_daily_stats}}', '{{%abtestcraft_segment_stats}}', '{{%abtestcraft_visitor_goals}}'] as $locked) {
+            $this->visitorId = StringHelper::UUID();
+            $test = $this->createTest();
+            $this->assign($test);
+            $order = $this->createCart(30.0);
+            $this->complete($order);
+            $this->assertSame([1, 1], [$this->buyers($test), $this->segmentBuyers($test)]);
+
+            $other = $this->holdLock($locked, $test);
+            try {
+                $this->changeStatus($order, $cancelled);
+            } finally {
+                $other->rollBack();
+            }
+            $this->assertFalse((bool) $this->orderRow($test, $order)['excluded'], "$locked: all of it or nothing");
+            $this->assertSame([1, 1, 1], [$this->buyers($test), $this->segmentBuyers($test), $this->events($test)], $locked);
+
+            $fresh = Commerce::getInstance()->getOrders()->getOrderById((int) $order->id);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($fresh, false));
+            $this->assertTrue((bool) $this->orderRow($test, $order)['excluded'], $locked);
+            $this->assertSame([0, 0, 0], [$this->buyers($test), $this->segmentBuyers($test), $this->events($test)], $locked);
+            $this->assertFalse((bool) VisitorRecord::findOne(['testId' => $test->id])->converted, $locked);
+
+            $fresh->orderStatusId = null;
+            $this->assertTrue(Craft::$app->getElements()->saveElement($fresh, false));
+            $this->assertSame([1, 1, 1], [$this->buyers($test), $this->segmentBuyers($test), $this->events($test)], "$locked: once");
+        }
+    }
+
+    /**
+     * R19-Q9: the connection was lost after an order was marked as its buyer's purchase and before that was counted.
+     */
+    public function testAPurchaseMarkedButNeverCountedIsCountedOnTheOrdersNextSave(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $tracking = $plugin->tracking;
+        $plugin->set('tracking', new class extends TrackingService {
+            public function recordVisitorConversion(
+                Test $test,
+                VisitorRecord $visitorRecord,
+                string $conversionType,
+                ?int $goalId = null,
+                ?DateTime $date = null,
+                bool $checkLater = false,
+            ): bool {
+                throw new \RuntimeException('R19 test: the connection is gone');
+            }
+        });
+        try {
+            $this->complete($order);
+        } finally {
+            $plugin->set('tracking', $tracking);
+        }
+        $this->assertTrue((bool) $this->orderRow($test, $order)['countsAsPurchase']);
+        $this->assertSame(0, $this->buyers($test));
+
+        foreach (['counted', 'and once'] as $which) {
+            $fresh = Commerce::getInstance()->getOrders()->getOrderById((int) $order->id);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($fresh, false));
+            $this->assertSame([1, 1], [$this->buyers($test), $this->segmentBuyers($test)], $which);
+        }
+    }
+
+    /**
+     * Another connection holds the test's rows in one of the plugin's tables (on Postgres, the whole table)
+     */
+    private function holdLock(string $table, Test $test): \PDO
+    {
+        $db = Craft::$app->getDb();
+        $other = new \PDO($db->dsn, $db->username, $db->password);
+        $other->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $name = $db->quoteTableName($db->getSchema()->getRawTableName($table));
+        $other->beginTransaction();
+        if ($db->getIsPgsql()) {
+            $other->exec("LOCK TABLE $name IN EXCLUSIVE MODE");
+        } else {
+            $other->query("SELECT * FROM $name WHERE testId = " . (int) $test->id . ' FOR UPDATE')->fetchAll();
+        }
+
+        return $other;
+    }
+
     private function inAQueueJob(callable $work): void
     {
         $queue = Craft::$app->getQueue();

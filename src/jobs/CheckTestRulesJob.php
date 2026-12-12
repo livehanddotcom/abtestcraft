@@ -17,6 +17,9 @@ use livehand\abtestcraft\ABTestCraft;
  */
 class CheckTestRulesJob extends BaseJob
 {
+    /** The key in the plugin's state table, then the test's ID */
+    public const STATE_PREFIX = 'rulesQueued.';
+
     public int $testId;
 
     public static function cacheKey(int $testId): string
@@ -27,7 +30,7 @@ class CheckTestRulesJob extends BaseJob
     /** The same, in the plugin's state table, for a cache that keeps nothing */
     public static function stateKey(int $testId): string
     {
-        return "rulesQueued.{$testId}";
+        return self::STATE_PREFIX . $testId;
     }
 
     public function execute($queue): void

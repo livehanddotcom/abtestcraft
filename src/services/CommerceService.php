@@ -265,6 +265,8 @@ class CommerceService extends Component
         // (R18-O7)
         Event::on(\craft\db\Connection::class, \craft\db\Connection::EVENT_ROLLBACK_TRANSACTION, function () {
             $this->linked = [];
+            // So is a completion that was undone (a deadlock in Commerce's save of it, say): the next save counts it
+            $this->completing = [];
         });
     }
 
@@ -298,7 +300,8 @@ class CommerceService extends Component
                 // An editor who logged in after their cart was linked: it's
                 // theirs, wherever it's completed (a payment webhook, the
                 // control panel), so it never counts (R13-D3)
-                Db::delete(self::CARTS_TABLE, ['orderId' => (int) $order->id]);
+                // Only their own link: staff open customers' carts too, to finish them (R19-JI-F2)
+                Db::delete(self::CARTS_TABLE, ['orderId' => (int) $order->id, 'visitorId' => $visitorId]);
                 unset($this->linked[(int) $order->id]);
             }
             return;
@@ -573,11 +576,13 @@ class CommerceService extends Component
      */
     private function countMissedPurchase(array $row): void
     {
-        if ($row['excluded'] || $row['countsAsPurchase']) {
+        $testId = (int) $row['testId'];
+        if ($row['excluded'] || ($row['countsAsPurchase'] && $this->hasPurchase($testId, (string) $row['visitorId']))) {
             return;
         }
-        $testId = (int) $row['testId'];
-        $isBuyer = (new Query())
+        // Marked as the buyer's purchase, but never counted: the connection was lost in between (R19-Q9)
+        $marked = (bool) $row['countsAsPurchase'];
+        $isBuyer = !$marked && (new Query())
             ->from(self::ORDERS_TABLE)
             ->where(['testId' => $testId, 'visitorId' => $row['visitorId'], 'countsAsPurchase' => true])
             ->exists();
@@ -589,6 +594,15 @@ class CommerceService extends Component
         $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType($testId, Goal::TYPE_PURCHASE);
         $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: null;
         $this->countAsPurchase($test, $visitor, $goal, $row['orderId'] !== null ? (int) $row['orderId'] : null, $date);
+    }
+
+    /** Whether the results have a purchase by this visitor (TrackingService's claim on it) */
+    private function hasPurchase(int $testId, string $visitorId): bool
+    {
+        return (new Query())
+            ->from('{{%abtestcraft_visitor_goals}}')
+            ->where(['testId' => $testId, 'visitorId' => $visitorId, 'goalType' => Goal::TYPE_PURCHASE])
+            ->exists();
     }
 
     /**
@@ -613,36 +627,53 @@ class CommerceService extends Component
                 continue;
             }
 
-            $this->updateRow((int) $row['id'], ['excluded' => $excluded]);
-
             if ($excluded) {
-                // Out of the "all events" total, when that counts every order
-                $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: new DateTime();
-                ABTestCraft::getInstance()->tracking->takeBackEvent($test, $visitor, Goal::TYPE_PURCHASE, $date);
-                if (!$row['countsAsPurchase']) {
-                    continue;
-                }
-                $this->updateRow((int) $row['id'], ['countsAsPurchase' => false]);
-
-                // Another counted order keeps them a buyer
-                $otherId = (new Query())
-                    ->select(['id'])
-                    ->from(self::ORDERS_TABLE)
-                    ->where(['testId' => $test->id, 'visitorId' => $row['visitorId'], 'excluded' => false])
-                    ->andWhere(['not', ['id' => $row['id']]])
-                    ->orderBy(['dateOrdered' => SORT_ASC])
-                    ->scalar();
-                if ($otherId) {
-                    $this->updateRow((int) $otherId, ['countsAsPurchase' => true]);
-                } else {
-                    ABTestCraft::getInstance()->tracking->takeBackConversion($test, $visitor, Goal::TYPE_PURCHASE);
-                }
+                // All of it or nothing: if any of it fails (a table locked), the order still says it counts, as the
+                // results do, and its next save tries again (recordOrderEdit). Half of it left a buyer in the
+                // results for good, and counted them twice when the order was put back (R19-Q7)
+                SegmentsService::retried(fn() => Craft::$app->getDb()->transaction(
+                    fn() => $this->stopCounting($test, $visitor, $row)
+                ));
+                ABTestCraft::getInstance()->tracking->queueRulesCheck($test);
             } else {
+                $this->updateRow((int) $row['id'], ['excluded' => false]);
                 $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, Goal::TYPE_PURCHASE);
                 $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: null;
                 $orderId = $row['orderId'] !== null ? (int) $row['orderId'] : null;
                 $this->countAsPurchase($test, $visitor, $goal, $orderId, $date);
             }
+        }
+    }
+
+    /**
+     * An order in a test that no longer counts (see recordStatusChange, which runs this in a transaction)
+     *
+     * @param array<string, mixed> $row
+     */
+    private function stopCounting(Test $test, VisitorRecord $visitor, array $row): void
+    {
+        $tracking = ABTestCraft::getInstance()->tracking;
+        $this->updateRow((int) $row['id'], ['excluded' => true, 'countsAsPurchase' => false]);
+
+        // Out of the "all events" total, when that counts every order
+        $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: new DateTime();
+        $tracking->takeBackEvent($test, $visitor, Goal::TYPE_PURCHASE, $date);
+        if (!$row['countsAsPurchase']) {
+            return;
+        }
+
+        // Another counted order keeps them a buyer
+        $otherId = (new Query())
+            ->select(['id'])
+            ->from(self::ORDERS_TABLE)
+            ->where(['testId' => $test->id, 'visitorId' => $row['visitorId'], 'excluded' => false])
+            ->andWhere(['not', ['id' => $row['id']]])
+            ->orderBy(['dateOrdered' => SORT_ASC])
+            ->scalar();
+        if ($otherId) {
+            $this->updateRow((int) $otherId, ['countsAsPurchase' => true]);
+        } else {
+            $tracking->takeBackConversion($test, $visitor, Goal::TYPE_PURCHASE);
         }
     }
 
@@ -698,8 +729,8 @@ class CommerceService extends Component
             $checked = $state->get(self::CHECKED_STATUSES_KEY);
             if ($checked !== null) {
                 $before = self::statusList((array) json_decode($checked, true));
-                if ($before !== $after) {
-                    $this->recheckExcludedStatuses($before, $after);
+                if ($before !== $after && !$this->recheckExcludedStatuses($before, $after)) {
+                    return; // the once-a-minute check queues it again in an hour
                 }
             }
             $state->set(self::CHECKED_STATUSES_KEY, (string) json_encode($after));
@@ -736,12 +767,13 @@ class CommerceService extends Component
      *
      * @param string[] $before Status UIDs
      * @param string[] $after
+     * @return bool Whether every order could be rechecked
      */
-    public function recheckExcludedStatuses(array $before, array $after): void
+    public function recheckExcludedStatuses(array $before, array $after): bool
     {
         $changed = array_values(array_unique(array_merge(array_diff($before, $after), array_diff($after, $before))));
         if ($changed === [] || !$this->isCommerceInstalled()) {
-            return;
+            return true;
         }
         $statusIds = (new Query())
             ->select(['id'])
@@ -749,7 +781,7 @@ class CommerceService extends Component
             ->where(['uid' => $changed])
             ->column();
         if ($statusIds === []) {
-            return;
+            return true;
         }
         $orderIds = (new Query())
             ->select(['o.orderId'])
@@ -761,9 +793,17 @@ class CommerceService extends Component
             ->column();
         // One at a time, each read just before it's judged: staff change statuses while this runs, and an order read
         // with a hundred others was judged by the status it had then (R18-JE1)
+        $done = true;
         foreach (array_map('intval', $orderIds) as $orderId) {
-            $this->withCurrentOrder($orderId, fn(Order $order) => $this->recordStatusChange($order, $after));
+            try {
+                $this->withCurrentOrder($orderId, fn(Order $order) => $this->recordStatusChange($order, $after));
+            } catch (\Throwable $e) {
+                $done = false;
+                FailOpen::log("Rechecking the status of order #{$orderId}", $e);
+            }
         }
+
+        return $done;
     }
 
     /**
@@ -1403,9 +1443,14 @@ class CommerceService extends Component
         return $uid !== null && in_array($uid, $excluded, true);
     }
 
+    /**
+     * An order paid with Commerce's Dummy gateway. Its gateway alone says so only when the buyer completed it
+     * themselves (nothing to pay, so no transaction): an order staff finish without choosing a gateway gets the
+     * first enabled one, which can be Dummy, though nothing was paid with it (R19-JI-F1).
+     */
     private function isDummyGatewayOrder(Order $order): bool
     {
-        if (is_a($order->getGateway(), self::DUMMY_GATEWAY)) {
+        if (VisitorRequest::isOwn() && is_a($order->getGateway(), self::DUMMY_GATEWAY)) {
             return true;
         }
         foreach ($order->getTransactions() as $transaction) {

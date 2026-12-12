@@ -571,7 +571,7 @@ class PermissionsIntegrationTest extends Unit
         $this->post('save', $fields('Opened before', $savedAt - 60), false);
         $refused = Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
         $this->assertInstanceOf(Test::class, $refused);
-        $this->assertStringStartsWith('Someone else saved this test after you opened it', (string) $refused->getFirstError('savedAt'));
+        $this->assertStringStartsWith('This test was saved after you opened it', (string) $refused->getFirstError('savedAt'));
         $this->assertSame($savedAt - 60, $refused->dateUpdated->getTimestamp(), 'The form keeps the time it was opened');
         $this->assertSame($test->name, $stored()->name, 'Nothing saved');
 

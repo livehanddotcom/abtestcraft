@@ -6,13 +6,18 @@ namespace livehand\abtestcraft\services;
 
 use Craft;
 use craft\base\Component;
+use craft\db\Query;
 use craft\elements\Entry;
 use craft\events\ModelEvent;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
 use craft\helpers\Json;
+use craft\helpers\Queue;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\VisitorRequest;
+use livehand\abtestcraft\jobs\RecordActivityJob;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -59,7 +64,9 @@ class ActivityService extends Component
     }
 
     /**
-     * Add an item to a test's history
+     * Add an item to a test's history. Failing to (its table locked) never stops what it's about: the change is
+     * made already, and the email or the rest of a scheduled check comes after. A queue job adds it then, with the
+     * time and person of now (R19-Q6).
      */
     public function record(Test $test, string $type, array $data = []): ?Activity
     {
@@ -77,7 +84,14 @@ class ActivityService extends Component
         $record->userId = isset($data['by']) ? null : $this->currentUserId();
         $record->data = $data ?: null;
         $record->eventAt = Db::prepareDateForDb(new DateTime());
-        $record->save(false);
+        $what = "Recording '$type' in the history of test #{$test->id}";
+        if (!FailOpen::run($what, fn() => $record->save(false), false)) {
+            FailOpen::run($what . ' later', fn() => Queue::push(new RecordActivityJob([
+                'attributes' => $record->getAttributes(['testId', 'type', 'userId', 'data', 'eventAt']),
+            ])));
+
+            return null;
+        }
 
         return $this->createModel($record);
     }
@@ -343,6 +357,39 @@ class ActivityService extends Component
     }
 
     /**
+     * When the goal a test is judged on was last added after the test started (with "Any goal", the last one added),
+     * or null: visitors from before count as not having converted on it
+     */
+    public function judgedGoalAddedAt(Test $test): ?DateTime
+    {
+        if ($test->id === null || $test->startedAt === null) {
+            return null;
+        }
+        $judged = $test->primaryGoalType ? self::goalLabel($test->primaryGoalType) : null;
+        $rows = (new Query())
+            ->select(['eventAt', 'data'])
+            ->from('{{%abtestcraft_activity}}')
+            ->where(['testId' => $test->id, 'type' => Activity::TYPE_SETTINGS])
+            ->andWhere(['>', 'eventAt', Db::prepareDateForDb($test->startedAt)])
+            ->orderBy(['eventAt' => SORT_DESC, 'id' => SORT_DESC])
+            ->all();
+        foreach ($rows as $row) {
+            $data = Json::decodeIfJson($row['data']);
+            foreach (is_array($data) ? $data['changes'] ?? [] : [] as $change) {
+                if (($change['label'] ?? '') !== 'Goals') {
+                    continue;
+                }
+                $added = array_diff(explode(', ', $change['to'] ?? ''), explode(', ', $change['from'] ?? ''), ['None']);
+                if ($judged === null ? $added !== [] : in_array($judged, $added, true)) {
+                    return DateTimeHelper::toDateTime($row['eventAt']) ?: null;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Variants given another draft of the page
      *
      * @param array<string, int|null> $before Variant key => draft ID
@@ -470,7 +517,7 @@ class ActivityService extends Component
                 'role' => $role,
                 'entryId' => $pageId,
                 'title' => $this->entryName($pageId, (int) $testRecord->siteId),
-            ]);
+            ] + ($testRecord->status === Test::STATUS_PAUSED ? ['paused' => true] : []));
         }
     }
 
@@ -499,7 +546,7 @@ class ActivityService extends Component
             'role' => Test::VARIANT_VARIANT,
             'draftId' => (int) $draft->draftId,
             'title' => (string) VariantDraftsService::draftBehavior($draft)?->draftName,
-        ]);
+        ] + ($test->status === Test::STATUS_PAUSED ? ['paused' => true] : []));
     }
 
     // ========================================
@@ -508,7 +555,8 @@ class ActivityService extends Component
 
     private function currentUserId(): ?int
     {
-        if (Craft::$app->getRequest()->getIsConsoleRequest()) {
+        // (Nor the person whose browser happens to run a queue job: R19-Q2)
+        if (Craft::$app->getRequest()->getIsConsoleRequest() || VisitorRequest::inJob()) {
             return null;
         }
 

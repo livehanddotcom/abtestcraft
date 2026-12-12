@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\helpers\Db;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
@@ -42,6 +43,12 @@ class TestRulesService extends Component
     public const REQUEST_BUDGET = 0.3;
     /** The last test a budgeted check got to */
     public const CURSOR_STATE_KEY = 'rulesTickCursor';
+
+    /** When a scheduled start first failed because the test or the database was busy (then the test's ID) */
+    public const START_RETRY_STATE_KEY = 'scheduledStartRetry.';
+
+    /** How long such a start is tried again */
+    private const START_RETRY_SECONDS = 3600;
 
     /**
      * Run the checks if they haven't run in the last minute. Called during
@@ -133,7 +140,8 @@ class TestRulesService extends Component
      */
     public function tick(?float $budget = null): array
     {
-        $log = $this->runSchedules();
+        // (a lock is waited for a moment, not for as long as it's held: the next check tries again)
+        $log = LockWait::bounded(fn() => $this->runSchedules());
         array_push($log, ...$this->checkRunningTests($budget));
 
         if (ABTestCraft::getInstance()->notifications->sendWeeklySummaryIfDue()) {
@@ -153,6 +161,10 @@ class TestRulesService extends Component
         // or an update): refresh Blitz's cached pages
         if (ABTestCraft::getInstance()->pageCache->clearAllIfPageScriptChanged()) {
             $log[] = 'The script on every page changed, so Blitz\'s cache was cleared.';
+        }
+
+        if (ABTestCraft::getInstance()->pageCache->clearIfBlitzIsBackOn()) {
+            $log[] = 'Blitz was switched back on, so the tests\' cached pages were cleared.';
         }
 
         // Switched back on by a deploy: pages cached while it was off. Or off without any event, which shows as a
@@ -299,13 +311,22 @@ class TestRulesService extends Component
             }
 
             $result = $activity->by(Activity::BY_SCHEDULE, fn() => $tests->startTest($test));
+            if ($result !== true && $tests->didStartFailForNow() && $this->triesStartAgain((int) $test->id)) {
+                Craft::warning(
+                    "Scheduled start of test '{$test->handle}' failed, trying again in a minute: {$result}",
+                    __METHOD__
+                );
+                $log[] = "'{$test->name}' couldn't start yet: {$result}";
+                continue;
+            }
+            ABTestCraft::getInstance()->state->delete(self::START_RETRY_STATE_KEY . $test->id);
             if ($result === true) {
                 $notifications->sendScheduledStart($test);
                 $log[] = "'{$test->name}' started on schedule.";
                 continue;
             }
 
-            // Don't retry every minute: clear the schedule and say why
+            // Don't retry every minute for something that stays wrong: clear the schedule and say why
             $test->scheduledStartAt = null;
             TestRecord::updateAll(['scheduledStartAt' => null], ['id' => $test->id]);
             $notifications->sendScheduledStartFailed($test, (string) $result);
@@ -338,6 +359,25 @@ class TestRulesService extends Component
         }
 
         return $log;
+    }
+
+    /**
+     * Whether a scheduled start that failed because the test or the database was busy is tried again at the next
+     * check: for an hour after it first failed, not after its time (the checks may have stopped for a while). One
+     * lock held for a few seconds used to cancel the start for good (R19-Q5).
+     */
+    private function triesStartAgain(int $testId): bool
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $since = (int) $state->get(self::START_RETRY_STATE_KEY . $testId);
+        // (left from an earlier schedule of this test: a new one starts its own hour)
+        if ($since === 0 || $since < time() - 2 * self::START_RETRY_SECONDS) {
+            $state->set(self::START_RETRY_STATE_KEY . $testId, (string) time());
+
+            return true;
+        }
+
+        return $since > time() - self::START_RETRY_SECONDS;
     }
 
     /**
