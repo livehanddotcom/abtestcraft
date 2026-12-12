@@ -1829,7 +1829,10 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
         Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
 
-        Craft::$app->getGc()->silent = true;
+        // (from a later Craft 5 than 5.0)
+        if (property_exists(Craft::$app->getGc(), 'silent')) {
+            Craft::$app->getGc()->silent = true;
+        }
         Craft::$app->getGc()->deleteOrphanedNestedElements(Entry::class, \craft\db\Table::ENTRIES);
 
         $published = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();

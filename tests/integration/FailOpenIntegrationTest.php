@@ -444,7 +444,8 @@ class FailOpenIntegrationTest extends Unit
         $table = '{{%abtestcraft_r19_test}}';
         $transaction = $db->beginTransaction();
         try {
-            $db->createCommand()->createTable($table, ['id' => 'integer'])->execute();
+            // (not createTable(): its charset and collation from Craft 5.0 can clash)
+            $db->createCommand("CREATE TABLE $table ([[id]] INTEGER)")->execute();
             $this->assertSame('done', FailOpen::run('R19 test', function () use ($state, $key) {
                 $state->set($key, 'the plugin\'s part');
 
