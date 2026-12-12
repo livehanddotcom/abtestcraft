@@ -720,6 +720,113 @@ class PageCacheIntegrationTest extends Unit
     }
 
     /**
+     * R14-P5: a page below a tested one is mapped for the test's site only. One added to that site later (saved, not
+     * moved) was never mapped. Now any save of an unmapped page below it maps it; a mapped one rebuilds nothing.
+     */
+    public function testAPageBelowATestedOneIsMappedWhenSavedUnmapped(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        $rowIds = fn() => array_map('intval', (new \craft\db\Query())->select(['id'])
+            ->from('{{%abtestcraft_test_descendants}}')->where(['testId' => $test->id])->column());
+        $before = $rowIds();
+        $this->assertNotSame([], $before);
+
+        // A mapped page saved: the same rows
+        $this->assertTrue(Craft::$app->getElements()->saveElement($child));
+        $this->assertSame($before, $rowIds(), 'Not rebuilt for an ordinary save');
+
+        // Its row gone, as for a page that wasn't on the test's site: saving it maps it
+        \craft\helpers\Db::delete('{{%abtestcraft_test_descendants}}', ['descendantEntryId' => $child->id]);
+        $this->assertNull(ABTestCraft::getInstance()->cascade->getCascadeInfo((int) $child->id, (int) $parent->siteId));
+        $child = Entry::find()->id($child->id)->siteId($parent->siteId)->status(null)->one();
+        $this->assertTrue(Craft::$app->getElements()->saveElement($child));
+        $this->assertNotNull(
+            ABTestCraft::getInstance()->cascade->getCascadeInfo((int) $child->id, (int) $parent->siteId),
+            'Mapped once saved'
+        );
+    }
+
+    /**
+     * R14-P7: "Move to section" (Craft 5.3+) takes a page out of its structure without a structure event, so a page
+     * below a tested one moved into a channel stayed mapped as its child page
+     */
+    public function testAPageMovedToAnotherSectionIsNoLongerAChildPage(): void
+    {
+        if (!defined(\craft\services\Entries::class . '::EVENT_AFTER_MOVE_TO_SECTION')) {
+            $this->markTestSkipped('Moving entries between sections came in Craft 5.3');
+        }
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        $cascade = ABTestCraft::getInstance()->cascade;
+        $this->assertNotNull($cascade->getCascadeInfo((int) $child->id, (int) $parent->siteId));
+
+        // What Craft's move does to the structure (its sections need entry types in common, which this site's may
+        // not have), then its event
+        Craft::$app->getStructures()->remove((int) $child->structureId, $child);
+        Craft::$app->getEntries()->trigger(
+            constant(\craft\services\Entries::class . '::EVENT_AFTER_MOVE_TO_SECTION'),
+            new \craft\events\MoveEntryEvent(['entry' => $child, 'section' => $child->getSection()]),
+        );
+
+        $this->assertNull($cascade->getCascadeInfo((int) $child->id, (int) $parent->siteId));
+    }
+
+    /**
+     * R14-P10: with more than 50 pages below a tested one, every page an import added below it queued its own
+     * rebuild and cleared the test's pages. A rebuild that's queued and hasn't started covers them all.
+     */
+    public function testPagesAddedBelowABigTestedPageShareOneQueuedRebuild(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        for ($i = 0; $i < 50; $i++) {
+            $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $parent->id);
+        }
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $queue = Craft::$app->getQueue();
+        $lastId = (int) (new \craft\db\Query())->from('{{%queue}}')->max('id');
+        $rebuilds = function() use ($lastId, $queue, $test): array {
+            $ids = [];
+            $rows = (new \craft\db\Query())->select(['id', 'job'])->from('{{%queue}}')->where(['>', 'id', $lastId])->all();
+            foreach ($rows as $row) {
+                $job = $queue->serializer->unserialize(is_resource($row['job']) ? stream_get_contents($row['job']) : $row['job']);
+                if ($job instanceof \livehand\abtestcraft\jobs\RebuildCascadeJob && $job->testId === (int) $test->id) {
+                    $ids[] = (int) $row['id'];
+                }
+            }
+            return $ids;
+        };
+        try {
+            $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+            $this->assertCount(1, $rebuilds(), 'Starting the test queues the rebuild');
+
+            $this->invalidatedTags = [];
+            for ($i = 0; $i < 3; $i++) {
+                $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $parent->id);
+            }
+            $this->assertCount(1, $rebuilds(), 'Pages added while it waits share it');
+            $this->assertNotContains("element::{$parent->id}", $this->invalidatedTags, 'No purge per page');
+
+            // Once it has started, a page added after it read the structure queues another
+            (new \livehand\abtestcraft\jobs\RebuildCascadeJob(['testId' => (int) $test->id, 'clearPageCache' => true]))
+                ->execute($queue);
+            $this->invalidatedTags = [];
+            $added = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $parent->id);
+            $this->assertCount(2, $rebuilds());
+            $this->assertContains("element::{$parent->id}", $this->invalidatedTags);
+            $this->assertNull(ABTestCraft::getInstance()->cascade->getCascadeInfo((int) $added->id, (int) $parent->siteId), 'Mapped by the next run');
+        } finally {
+            \craft\helpers\Db::delete('{{%queue}}', ['id' => $rebuilds()]);
+            ABTestCraft::getInstance()->state->set(\livehand\abtestcraft\services\CascadeService::QUEUED_REBUILD_KEY . $test->id, '');
+        }
+    }
+
+    /**
      * R15-P2: a "Change this page" test on a parent page was refused when a test on a child page had started first
      * (started the other way round, both ran). Its child pages aren't in it, so the two don't overlap.
      */

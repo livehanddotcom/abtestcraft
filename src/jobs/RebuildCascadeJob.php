@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\jobs;
 use Craft;
 use craft\queue\BaseJob;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\services\CascadeService;
 
 /**
  * Queue job for rebuilding cascade descendant mappings asynchronously
@@ -31,6 +32,8 @@ class RebuildCascadeJob extends BaseJob
      */
     public function execute($queue): void
     {
+        // Started: pages saved from now on may come after this run reads the structure, so they queue another
+        ABTestCraft::getInstance()->state->set(CascadeService::QUEUED_REBUILD_KEY . $this->testId, '');
         $test = ABTestCraft::getInstance()->tests->getTestById($this->testId);
 
         if (!$test) {

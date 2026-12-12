@@ -231,6 +231,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The recent problems in Diagnostics are no longer replaced by one request's when reading them failed (the plugin's tables locked).
 - A **Change this page** test can start on a page above a page with a running **Use a different entry** test, whichever starts first. Its child pages aren't in it.
 - A **Use a different entry** test's variant entry moved below its original page after the test started is no longer treated as one of the original's child pages. Visits to its own address were assigned and counted.
+- A page below a **Use a different entry** test's original that's added to the test's site later now follows the test once it's saved. It wasn't mapped until the test's pages next changed.
+- A page moved out of a tested page's structure with **Move to** (another section, Craft 5.3 and later) no longer follows the test.
+- Importing many pages below a tested page with more than 50 child pages queues one mapping job, not one per page, and no longer clears the test's pages from Blitz and Craft Cloud for each page.
 
 ### Security
 - After a refused save (a forged request with any entry's ID), the test form showed that entry's title and address to someone who can't view it. The form now leaves out entries the person can't view.

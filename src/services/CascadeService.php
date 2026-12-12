@@ -25,6 +25,13 @@ class CascadeService extends Component
     private const ASYNC_THRESHOLD = 50;
 
     /**
+     * State key (plus the test's ID) of a queued rebuild that hasn't started yet: when, and whether it clears the
+     * test's pages when done. Ignored after an hour, in case the job was lost.
+     */
+    public const QUEUED_REBUILD_KEY = 'cascadeRebuildQueued.';
+    private const QUEUED_REBUILD_FOR = 3600;
+
+    /**
      * Rebuild all descendant mappings for a test
      * Called when test is saved or entry structure changes
      *
@@ -34,8 +41,17 @@ class CascadeService extends Component
      */
     public function rebuildDescendants(Test $test, bool $clearPageCacheWhenQueued = false): bool
     {
+        return $this->rebuildOrQueue($test, $clearPageCacheWhenQueued) !== 'failed';
+    }
+
+    /**
+     * @return string 'done' (rebuilt now), 'queued', 'waiting' (a queued rebuild that hasn't started yet covers it)
+     * or 'failed'
+     */
+    private function rebuildOrQueue(Test $test, bool $clearPageCacheWhenQueued): string
+    {
         if (!$test->id || !$test->controlEntryId || !self::variantPageId($test)) {
-            return false;
+            return 'failed';
         }
 
         $controlEntry = Entry::find()
@@ -45,7 +61,7 @@ class CascadeService extends Component
             ->one();
 
         if (!$controlEntry) {
-            return false;
+            return 'failed';
         }
 
         // Count descendants to decide sync vs async
@@ -56,16 +72,28 @@ class CascadeService extends Component
             ->count();
 
         if ($descendantCount > self::ASYNC_THRESHOLD) {
-            // Push to queue for async processing
+            // Many pages saved in a row below a big tested page (an import): a queued rebuild that hasn't started
+            // yet reads the structure when it runs, so it covers them all. One job, not one per page (R14-P10).
+            $state = ABTestCraft::getInstance()->state;
+            $key = self::QUEUED_REBUILD_KEY . $test->id;
+            $waiting = json_decode((string) $state->get($key), true);
+            if (
+                is_array($waiting)
+                && (int) ($waiting['at'] ?? 0) > time() - self::QUEUED_REBUILD_FOR
+                && (!empty($waiting['clear']) || !$clearPageCacheWhenQueued)
+            ) {
+                return 'waiting';
+            }
+            $state->set($key, (string) json_encode(['at' => time(), 'clear' => $clearPageCacheWhenQueued]));
             Craft::$app->getQueue()->push(new RebuildCascadeJob([
                 'testId' => $test->id,
                 'clearPageCache' => $clearPageCacheWhenQueued,
             ]));
-            return true;
+            return 'queued';
         }
 
         // Process synchronously
-        return $this->doRebuildDescendants($test);
+        return $this->doRebuildDescendants($test) ? 'done' : 'failed';
     }
 
     /**
@@ -302,6 +330,53 @@ class CascadeService extends Component
     }
 
     /**
+     * A page below a tested one saved, though it isn't mapped under that test: it was just added to the test's site
+     * (it was mapped only for the sites it was on). Mapped ones are left alone, so an ordinary save rebuilds nothing
+     * (R14-P5).
+     */
+    public function handleUnmappedEntrySaved(Entry $entry): void
+    {
+        if (!$entry->id || !$entry->getIsCanonical()) {
+            return;
+        }
+        $plugin = ABTestCraft::getInstance();
+        $tests = array_filter(
+            array_merge($plugin->tests->getActiveTests(), $plugin->tests->getServingTests()),
+            fn(Test $test) => $test->controlEntryId && !$test->isDraftVariant()
+                && (int) $test->controlEntryId !== (int) $entry->id,
+        );
+        if ($tests === []) {
+            return;
+        }
+        $mapped = array_map('intval', (new Query())
+            ->select(['testId'])
+            ->distinct()
+            ->from('{{%abtestcraft_test_descendants}}')
+            ->where(['descendantEntryId' => $entry->id])
+            ->column());
+
+        $affected = [];
+        foreach ($tests as $test) {
+            // (the test's own variant entries are never mapped: see replaceDescendants)
+            $variantIds = array_map(fn($variant) => (int) $variant->entryId, $test->getVariants());
+            if (in_array((int) $test->id, $mapped, true) || in_array((int) $entry->id, $variantIds, true)) {
+                continue;
+            }
+            $isDescendant = Entry::find()
+                ->descendantOf($test->controlEntryId)
+                ->id($entry->id)
+                ->siteId($test->siteId)
+                ->status(null)
+                ->exists();
+            if ($isDescendant) {
+                $affected[] = (int) $test->id;
+            }
+        }
+
+        $this->rebuildLive($affected);
+    }
+
+    /**
      * Rebuild the mappings of the running tests, and those showing their
      * winner, among $testIds, then clear their pages: a page that moved
      * under a tested page may be cached as an ordinary page (R13-B2)
@@ -328,9 +403,11 @@ class CascadeService extends Component
             if (!$test || $test->isTrashed() || !($test->isRunning() || $test->isServingWinner())) {
                 continue;
             }
-            // A queued rebuild clears them again once it's done
-            $this->rebuildDescendants($test, true);
-            $plugin->pageCache->clearTestPages($test);
+            // A queued rebuild clears them again once it's done. One that was already waiting has cleared them
+            // since it was queued, and clears them when it's done: an import isn't a full purge per page (R14-P10).
+            if ($this->rebuildOrQueue($test, true) !== 'waiting') {
+                $plugin->pageCache->clearTestPages($test);
+            }
         }
     }
 

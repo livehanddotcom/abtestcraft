@@ -18,6 +18,7 @@ use craft\events\ModelEvent;
 use craft\events\PluginEvent;
 use craft\base\Element;
 use craft\services\Elements;
+use craft\services\Entries;
 use craft\services\Plugins;
 use craft\services\ProjectConfig;
 use craft\services\Structures;
@@ -567,17 +568,40 @@ class ABTestCraft extends BasePlugin
         );
 
         // A page saved for the first time: a child page created in the
-        // control panel was in the structure only as an unpublished draft
+        // control panel was in the structure only as an unpublished draft.
+        // Any other save of a page below a tested one that isn't mapped yet:
+        // it was just added to the test's site (R14-P5)
         Event::on(
             Elements::class,
             Elements::EVENT_AFTER_SAVE_ELEMENT,
             function (ElementEvent $event) {
                 $entry = $event->element;
-                if ($entry instanceof Entry && $entry->firstSave && !$entry->propagating && $entry->structureId) {
-                    FailOpen::run('Updating a test\'s pages below', fn() => $this->cascade->handleEntryMoved($entry));
+                if (!$entry instanceof Entry || $entry->propagating || !$entry->structureId) {
+                    return;
                 }
+                FailOpen::run('Updating a test\'s pages below', fn() => $entry->firstSave
+                    ? $this->cascade->handleEntryMoved($entry)
+                    : $this->cascade->handleUnmappedEntrySaved($entry));
             }
         );
+
+        // A page moved to another section (Craft 5.3+): out of the tested page's structure, or into another's
+        // (R14-P7)
+        if (defined(Entries::class . '::EVENT_AFTER_MOVE_TO_SECTION')) {
+            Event::on(
+                Entries::class,
+                constant(Entries::class . '::EVENT_AFTER_MOVE_TO_SECTION'),
+                function (\yii\base\Event $event) {
+                    $entry = $event->entry ?? null;
+                    if ($entry instanceof Entry) {
+                        FailOpen::run(
+                            'Updating a test\'s pages below',
+                            fn() => $this->cascade->handleEntryMoved($entry)
+                        );
+                    }
+                }
+            );
+        }
 
         // A page restored from the trash: the tests it's the original or
         // variant of, or is below, get their child pages back (R13-A5)
