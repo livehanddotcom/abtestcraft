@@ -343,7 +343,7 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test));
 
         $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
-        $this->assertStringEndsWith('(ended)', (string) $this->behavior($draft)->draftName);
+        $this->assertStringEndsWith('(replaced)', (string) $this->behavior($draft)->draftName, 'Its test hasn\'t ended (R18-JF-4)');
         $this->assertTrue(Craft::$app->getElements()->canDelete($draft, $this->admin));
     }
 
@@ -1422,6 +1422,22 @@ class VariantDraftsIntegrationTest extends Unit
      */
     public function testAVariantsBlockOrderSurvivesThePagesNextSave(): void
     {
+        $this->checkBlockOrderSurvivesAPageSave('during');
+    }
+
+    /**
+     * R18-V2: the same once the test ended. The page's saves don't reach the draft any more, and bringing it up to
+     * date when it was published, shown to everyone, or chosen for a new test was Craft's merge alone.
+     */
+    public function testAVariantsBlockOrderSurvivesAPageSaveAfterTheTest(): void
+    {
+        foreach (['publish', 'serve', 'reuse'] as $then) {
+            $this->checkBlockOrderSurvivesAPageSave($then);
+        }
+    }
+
+    private function checkBlockOrderSurvivesAPageSave(string $then): void
+    {
         $sites = Craft::$app->getSites()->getAllSites();
         if (count($sites) < 2) {
             $this->markTestSkipped('Needs two sites');
@@ -1470,6 +1486,11 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
         $reordered = $order();
         $this->assertSame(3, count($reordered));
+        $draftId = (int) $test->getFirstVariant()->draftId;
+        if ($then !== 'during') {
+            $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+            sleep(1);
+        }
 
         // A translator edits a text in one of the page's blocks on the test's site, in the entry editor: through a
         // provisional draft, applied to the page
@@ -1495,7 +1516,210 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertTrue(Craft::$app->getElements()->saveElement($provisional), json_encode($provisional->getErrors()));
         Craft::$app->getDrafts()->applyDraft($provisional);
         Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
-        $this->assertSame($reordered, $order(), 'The variant keeps its own order');
+        if ($then === 'serve') {
+            $this->assertTrue(ABTestCraft::getInstance()->tests->setServeWinner($test, true));
+        } elseif ($then === 'reuse') {
+            $test = $this->newTest($page);
+            $test->createVariantDraft = false;
+            $test->getFirstVariant()->draftId = $draftId;
+            $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+            $this->testIds[] = (int) $test->id;
+        } elseif ($then === 'publish') {
+            $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+            Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            $published = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $this->assertSame($reordered, array_map($key, $published->getFieldValue($matrix)->status(null)->all()), 'Published in its own order');
+
+            return;
+        }
+        $this->assertSame($reordered, $order(), "The variant keeps its own order ($then)");
+    }
+
+    /**
+     * A page with a group (X: Y1, Y2, Y3) and a block after it (K), and a running test on it
+     *
+     * @return array{page: Entry, test: Test, matrix: string, inner: string, revision: Entry, group: \Closure, item: \Closure, blocks: \Closure}
+     */
+    private function testOnAPageWithAGroup(int $variants = 1): array
+    {
+        [$page, $matrix] = $this->makeVersionedPage(true);
+        [$groupType, $inner, $itemType] = $this->nestedMatrix($matrix);
+        $item = fn(string $title) => ['type' => $itemType, 'enabled' => true, 'title' => $title, 'fields' => []];
+        $group = fn(string $title, ?array $items) => ['type' => $groupType, 'enabled' => true, 'title' => $title, 'fields' => $items === null ? [] : [$inner => $items]];
+        $blocks = function(Entry $owner) use ($matrix, $inner): array {
+            $out = [];
+            foreach ($owner->getFieldValue($matrix)->status(null)->all() as $b) {
+                $out[$b->title] = array_map(fn(Entry $y) => $y->title, $b->getFieldValue($inner)->status(null)->all());
+            }
+            return $out;
+        };
+        sleep(1);
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1', 'new2'], 'entries' => [
+            'new1' => $group('X', ['sortOrder' => ['new1', 'new2', 'new3'], 'entries' => ['new1' => $item('Y1'), 'new2' => $item('Y2'), 'new3' => $item('Y3')]]),
+            'new2' => $group('K', null),
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)->orderBy(['elements.id' => SORT_DESC])->one();
+        sleep(1);
+        $test = $this->newTest($page);
+        if ($variants === 2) {
+            $test->setVariants([...$test->getVariants(), new \livehand\abtestcraft\models\Variant([
+                'key' => 'variant2', 'sortOrder' => 1, 'createDraft' => true, 'trafficShare' => 33,
+            ])]);
+        }
+        $test->status = Test::STATUS_RUNNING;
+        $test->startedAt = new \DateTime('-1 day');
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+
+        return compact('page', 'test', 'matrix', 'inner', 'revision', 'group', 'item', 'blocks');
+    }
+
+    /** Save an entry's blocks: those of $keep (by title), with the changes in $changes (title => block data) */
+    private function saveBlocks(Entry $entry, string $matrix, array $keep, array $changes = []): void
+    {
+        $ids = [];
+        foreach ($entry->getFieldValue($matrix)->status(null)->all() as $block) {
+            $ids[$block->title] = (string) $block->id;
+        }
+        $entries = [];
+        foreach ($changes as $title => $data) {
+            $entries[$ids[$title]] = $data;
+        }
+        $entry->setFieldValue($matrix, ['sortOrder' => array_map(fn($title) => $ids[$title], $keep), 'entries' => $entries]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($entry), json_encode($entry->getErrors()));
+        sleep(1);
+    }
+
+    /**
+     * R18-V1: "Save as a new entry" on a variant draft that kept a group (or pasting the group into another page)
+     * made the page's revisions from before the test copies of the new entry's blocks
+     */
+    public function testCopyingAKeptGroupLeavesThePagesRevisionsAlone(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'revision' => $revision, 'group' => $group, 'inner' => $inner, 'blocks' => $blocks] = $this->testOnAPageWithAGroup();
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group('X (variant)', null)]);
+        $this->saveBlocks($page, $matrix, ['K']);
+        $this->assertSame(['X (variant)' => ['Y1', 'Y2', 'Y3'], 'K' => []], $blocks($test->getVariantEntry()));
+
+        $canonicals = function () use ($revision, $matrix, $inner): array {
+            $x = Entry::find()->id($revision->id)->revisions()->siteId($revision->siteId)->status(null)->one()
+                ->getFieldValue($matrix)->status(null)->one();
+            $ids = array_map(fn(Entry $y) => $y->id, $x->getFieldValue($inner)->status(null)->all());
+
+            return array_map('intval', (new \craft\db\Query())->select(['canonicalId'])->from(\craft\db\Table::ELEMENTS)
+                ->where(['id' => $ids])->orderBy(['id' => SORT_ASC])->column());
+        };
+        $before = $canonicals();
+        $this->assertCount(3, $before);
+        $draft = $test->getVariantEntry();
+        $draft->getAuthorIds();
+        $copy = Craft::$app->getElements()->duplicateElement($draft, [
+            'draftId' => null, 'isProvisionalDraft' => false, 'slug' => null, 'canonicalId' => null,
+        ]);
+        $this->assertSame(['X (variant)' => ['Y1', 'Y2', 'Y3'], 'K' => []], $blocks($copy));
+        $this->assertSame($before, $canonicals());
+    }
+
+    /**
+     * R18-V3: two variants kept the group the page removed. They share the blocks in it, and deleting one's draft
+     * deleted them: the winner shown to everyone had an empty group.
+     */
+    public function testDeletingOneVariantsDraftLeavesTheOthersKeptGroup(): void
+    {
+        foreach (['delete', 'publish'] as $end) {
+            ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'revision' => $revision, 'group' => $group, 'blocks' => $blocks] = $this->testOnAPageWithAGroup(2);
+            $keys = $test->getVariantKeys();
+            $this->assertCount(2, $keys);
+            foreach ($keys as $key) {
+                $this->saveBlocks($test->getVariantEntry($key), $matrix, ['X', 'K'], ['X' => $group("X ($key)", null)]);
+            }
+            $this->saveBlocks($page, $matrix, ['K']);
+            $seen = fn(string $key) => ["X ($key)" => ['Y1', 'Y2', 'Y3'], 'K' => []];
+            foreach ($keys as $key) {
+                $this->assertSame($seen($key), $blocks($test->getVariantEntry($key)));
+            }
+            // The first is the one the blocks were brought back for
+            $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, $keys[$end === 'publish' ? 0 : 1], $end === 'delete'));
+            $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->$end($test, null, $keys[0]));
+            Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            $this->assertSame($seen($keys[1]), $blocks($test->getVariantEntry($keys[1])), "The other variant's group ($end)");
+
+            // And the page's revisions still get them back once both are gone
+            $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->delete($test, null, $keys[1]));
+            $revision = Entry::find()->id($revision->id)->revisions()->siteId($page->siteId)->status(null)->one();
+            $this->assertSame(['X' => ['Y1', 'Y2', 'Y3'], 'K' => []], $blocks($revision));
+            Craft::$app->getRevisions()->revertToRevision($revision, (int) $this->admin->id);
+            Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            $reverted = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $this->assertSame(['X' => ['Y1', 'Y2', 'Y3'], 'K' => []], $blocks($reverted), "Reverted ($end)");
+        }
+    }
+
+    /**
+     * R18-V4: a page's block saved by itself (its own editor page, or a field shown as cards) didn't reach a variant
+     * with its own copy of the block until the page's next save. Nor one deleted by itself.
+     */
+    public function testAPagesBlockSavedByItselfReachesTheVariant(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'blocks' => $blocks] = $this->testOnAPageWithAGroup();
+        $draft = $test->getVariantEntry();
+        $x = $draft->getFieldValue($matrix)->status(null)->one();
+        $ys = $x->getFieldValue($inner)->status(null)->all();
+        // The variant has its own X and Y1
+        $type = $ys[0]->getType()->handle;
+        $draft->setFieldValue($matrix, ['sortOrder' => array_map(fn(Entry $b) => (string) $b->id, $draft->getFieldValue($matrix)->status(null)->all()), 'entries' => [
+            (string) $x->id => ['type' => $x->getType()->handle, 'enabled' => true, 'fields' => [$inner => [
+                'sortOrder' => array_map(fn(Entry $y) => (string) $y->id, $ys),
+                'entries' => [(string) $ys[0]->id => ['type' => $type, 'enabled' => true, 'title' => 'Y1 (variant)', 'fields' => []]],
+            ]]],
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+        $this->assertSame(['Y1 (variant)', 'Y2', 'Y3'], $blocks($test->getVariantEntry())['X']);
+        sleep(1);
+
+        $block = $page->getFieldValue($matrix)->status(null)->one();
+        $block->title = 'X, new title';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($block), json_encode($block->getErrors()));
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+        $this->assertSame(['X, new title', 'K'], array_keys($blocks($test->getVariantEntry())));
+        $this->assertSame(['Y1 (variant)', 'Y2', 'Y3'], $blocks($test->getVariantEntry())['X, new title'], "The variant's own changes stay");
+
+        sleep(1);
+        $y3 = $page->getFieldValue($matrix)->status(null)->one()->getFieldValue($inner)->status(null)->all()[2];
+        $this->assertTrue(Craft::$app->getElements()->deleteElement($y3));
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+        $this->assertSame(['Y1 (variant)', 'Y2'], $blocks($test->getVariantEntry())['X, new title']);
+    }
+
+    /**
+     * R18-V5: the same tie as in the page's own blocks (R16-N4), between the blocks in a group: the page removes a
+     * block the variant edited, and the next block got its place
+     */
+    public function testAKeptBlockInAGroupDoesntShareItsPlace(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item, 'blocks' => $blocks] = $this->testOnAPageWithAGroup();
+        $ids = fn(Entry $owner) => array_column(array_map(
+            fn(Entry $y) => [$y->title, (string) $y->id],
+            $owner->getFieldValue($matrix)->status(null)->one()->getFieldValue($inner)->status(null)->all()
+        ), 1, 0);
+        $draft = $test->getVariantEntry();
+        $y = $ids($draft);
+        $this->saveBlocks($draft, $matrix, ['X', 'K'], ['X' => $group('X', ['sortOrder' => array_values($y), 'entries' => [$y['Y1'] => $item('Y1 (variant)')]])]);
+        $y = $ids($page);
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', ['sortOrder' => [$y['Y2'], $y['Y3']], 'entries' => []])]);
+
+        // ...and adds one as its second
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', ['sortOrder' => [$y['Y2'], 'new1', $y['Y3']], 'entries' => ['new1' => $item('Y4')]])]);
+
+        $draft = $test->getVariantEntry();
+        $this->assertSame(['Y1 (variant)', 'Y2', 'Y4', 'Y3'], $blocks($draft)['X']);
+        $places = (new \craft\db\Query())->select(['o.sortOrder'])->from(['o' => \craft\db\Table::ELEMENTS_OWNERS])
+            ->where(['o.ownerId' => $draft->getFieldValue($matrix)->status(null)->one()->id])
+            ->orderBy(['o.sortOrder' => SORT_ASC])->column();
+        $this->assertSame([1, 2, 3, 4], array_map('intval', $places));
     }
 
     private function makePage(?int $alsoOnSiteId = null): Entry
