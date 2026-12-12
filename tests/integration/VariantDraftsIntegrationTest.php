@@ -721,6 +721,12 @@ class VariantDraftsIntegrationTest extends Unit
         }
 
         $vb = $test->getVariantEntry()->getFieldValue($matrix)->status(null)->one();
+        if (version_compare(Craft::$app->getVersion(), '5.6.2', '<')) {
+            // Before Craft 5.6.2 the page's edits to a block's fields never reach a draft's copy of the block
+            // (craftcms/cms#16519, in the README)
+            $this->assertSame(['B (variant)', 't1'], [$vb->title, (string) $vb->getFieldValue($text)]);
+            return;
+        }
         $this->assertSame(['B (variant)', 't3'], [$vb->title, (string) $vb->getFieldValue($text)]);
     }
 
