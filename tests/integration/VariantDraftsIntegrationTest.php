@@ -793,6 +793,70 @@ class VariantDraftsIntegrationTest extends Unit
             Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
             $reverted = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
             $this->assertSame(['X' => ['Y1', 'Y2'], 'K' => []], $blocks($reverted), "Reverting brings the group back as it was ($end)");
+
+            // R17-V1: after publishing, the reverted page's blocks inside the group were that revision's own, so the
+            // page's next edit changed the revision from before the test too
+            sleep(1);
+            [$rx, $rk] = $reverted->getFieldValue($matrix)->status(null)->all();
+            $ys = $rx->getFieldValue($inner)->status(null)->all();
+            $reverted->setFieldValue($matrix, ['sortOrder' => [(string) $rx->id, (string) $rk->id], 'entries' => [
+                (string) $rx->id => $group('X', [
+                    'sortOrder' => array_map(fn(Entry $y) => (string) $y->id, $ys),
+                    'entries' => [(string) $ys[0]->id => $item('Y1 later')],
+                ]),
+            ]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($reverted), json_encode($reverted->getErrors()));
+            $edited = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $this->assertSame(['X' => ['Y1 later', 'Y2'], 'K' => []], $blocks($edited));
+            $revision = Entry::find()->id($revision->id)->revisions()->siteId($page->siteId)->status(null)->one();
+            $this->assertSame(['X' => ['Y1', 'Y2'], 'K' => []], $blocks($revision), "The revision from before the test stays as it was ($end)");
+        }
+    }
+
+    /**
+     * R17-V3: the record of kept blocks was read once per request and written back whole, so a record another
+     * request saved in between was lost, and publishing that test's variant later took its page's blocks from its
+     * revisions (as R16-N1)
+     */
+    public function testAKeptBlocksRecordSavedByAnotherRequestIsKept(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $key = \livehand\abtestcraft\services\VariantDraftsService::KEPT_BLOCKS_KEY;
+        $before = $state->get($key);
+        try {
+            [$page, $matrix] = $this->makeVersionedPage(true);
+            [$groupType, $inner, $itemType] = $this->nestedMatrix($matrix);
+            $page->setFieldValue($matrix, ['sortOrder' => ['new1'], 'entries' => [
+                'new1' => ['type' => $groupType, 'enabled' => true, 'title' => 'X', 'fields' => [$inner => [
+                    'sortOrder' => ['new1'],
+                    'entries' => ['new1' => ['type' => $itemType, 'enabled' => true, 'title' => 'Y1', 'fields' => []]],
+                ]]],
+            ]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+            $test = $this->createTest($page, Test::STATUS_RUNNING);
+            $draft = $test->getVariantEntry();
+            $x = $draft->getFieldValue($matrix)->status(null)->one();
+            $draft->setFieldValue($matrix, ['sortOrder' => [(string) $x->id], 'entries' => [
+                (string) $x->id => ['type' => $groupType, 'enabled' => true, 'title' => 'X (variant)', 'fields' => []],
+            ]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+
+            // This request reads the record; another request records its own kept group meanwhile
+            ABTestCraft::getInstance()->variantDrafts->hasKeptBlocks(0);
+            $other = ['999999' => ['owners' => [], 'restored' => []]];
+            $state->set($key, (string) json_encode($other));
+
+            // Then the page removes the group the variant kept, and this request records it
+            $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $page->setFieldValue($matrix, ['sortOrder' => [], 'entries' => []]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+            Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+
+            $kept = json_decode((string) $state->get($key), true);
+            $this->assertArrayHasKey('999999', $kept, "The other request's record is kept");
+            $this->assertCount(2, $kept, "This request's record is there too");
+        } finally {
+            $state->set($key, $before ?? '{}');
         }
     }
 

@@ -10,11 +10,13 @@ use craft\base\Element;
 use craft\behaviors\DraftBehavior;
 use craft\db\Table;
 use craft\elements\Entry;
+use craft\elements\NestedElementManager;
 use craft\elements\User;
 use craft\errors\InvalidElementException;
 use craft\events\AuthorizationCheckEvent;
 use craft\events\DeleteElementEvent;
 use craft\events\DraftEvent;
+use craft\events\DuplicateNestedElementsEvent;
 use craft\events\ElementEvent;
 use craft\events\ModelEvent;
 use craft\events\RevisionEvent;
@@ -668,6 +670,24 @@ class VariantDraftsService extends Component
             }
         });
 
+        // Publishing the variant copies the blocks brought back inside a copy it kept onto the page, and Craft deletes
+        // them with the copy. The page's revisions from before the test were still copies of those: reverting to one
+        // made the revision's own blocks the page's, and the page's next edit changed the revision too (R17-V1).
+        // They become copies of the blocks now on the page instead, as if the page had kept its own.
+        Event::on(
+            NestedElementManager::class,
+            NestedElementManager::EVENT_AFTER_DUPLICATE_NESTED_ELEMENTS,
+            function (DuplicateNestedElementsEvent $event) {
+                if ($event->target->getIsDerivative() || $this->keptBlocks() === []) {
+                    return;
+                }
+                FailOpen::run(
+                    "Pointing the page's revisions at the blocks published from the variant",
+                    fn() => $this->pointCopiesAtPublishedBlocks($event->newElementIds)
+                );
+            }
+        );
+
         // Safeguards: a variant draft can't be deleted or applied while its test holds it
         Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE, function (AuthorizationCheckEvent $event) {
             if (!$this->pluginChange && $event->element instanceof Entry && $this->lockingTestOrNone($event->element)) {
@@ -972,6 +992,8 @@ class VariantDraftsService extends Component
     /** @var array<int|string, array{owners: array<int|string, int>, restored: int[]}>|null */
     private ?array $keptBlocks = null;
 
+    private float $keptBlocksReadAt = 0.0;
+
     /**
      * A copy the variant keeps shares the blocks inside it that the variant didn't edit with the page's block, and
      * Craft deleted those with the page's block: they're brought back, owned by the copy, at any depth. Otherwise
@@ -1026,12 +1048,14 @@ class VariantDraftsService extends Component
             return;
         }
 
-        $kept = $this->keptBlocks();
-        $entry = $kept[(string) $copyId] ?? ['owners' => [], 'restored' => []];
-        $entry['owners'] = $previousOwners + $entry['owners'];
-        $entry['restored'] = array_values(array_unique(array_merge($entry['restored'], $restoredIds)));
-        $kept[(string) $copyId] = $entry;
-        $this->saveKeptBlocks($kept);
+        $this->updateKeptBlocks(function (array $kept) use ($copyId, $previousOwners, $restoredIds) {
+            $entry = $kept[(string) $copyId] ?? ['owners' => [], 'restored' => []];
+            $entry['owners'] = $previousOwners + $entry['owners'];
+            $entry['restored'] = array_values(array_unique(array_merge($entry['restored'], $restoredIds)));
+            $kept[(string) $copyId] = $entry;
+
+            return $kept;
+        });
         Craft::$app->getElements()->invalidateCachesForElementType(Entry::class);
     }
 
@@ -1043,13 +1067,16 @@ class VariantDraftsService extends Component
      */
     public function giveBackKeptBlocks(int $copyId): void
     {
-        $kept = $this->keptBlocks();
-        $entry = $kept[(string) $copyId] ?? null;
+        $entry = null;
+        $this->updateKeptBlocks(function (array $kept) use ($copyId, &$entry) {
+            $entry = $kept[(string) $copyId] ?? null;
+            unset($kept[(string) $copyId]);
+
+            return $kept;
+        });
         if ($entry === null) {
             return;
         }
-        unset($kept[(string) $copyId]);
-        $this->saveKeptBlocks($kept);
 
         $owners = array_map('intval', $entry['owners']);
         $existing = array_map('intval', (new Query())
@@ -1080,6 +1107,28 @@ class VariantDraftsService extends Component
     }
 
     /**
+     * The revisions' (and drafts') copies of blocks brought back inside a copy the variant kept become copies of
+     * the blocks published in their place (R17-V1)
+     *
+     * @param array<int|string, int|string> $newElementIds Each block's ID => its published copy's
+     */
+    private function pointCopiesAtPublishedBlocks(array $newElementIds): void
+    {
+        $restored = [];
+        foreach ($this->keptBlocks() as $entry) {
+            foreach ($entry['restored'] as $id) {
+                $restored[(int) $id] = true;
+            }
+        }
+        foreach ($newElementIds as $oldId => $newId) {
+            if ((int) $oldId !== (int) $newId && isset($restored[(int) $oldId])) {
+                $copy = ['canonicalId' => (int) $newId];
+                Db::update(Table::ELEMENTS, $copy, ['canonicalId' => (int) $oldId], [], false);
+            }
+        }
+    }
+
+    /**
      * Whether a copy the variant kept has blocks brought back inside it (cheap: read once per request)
      */
     public function hasKeptBlocks(int $copyId): bool
@@ -1088,22 +1137,53 @@ class VariantDraftsService extends Component
     }
 
     /**
+     * Read at most once a second (a delete asks about every element deleted), so a long-running process (a queue
+     * worker) sees what other requests recorded since (R17-V3)
+     *
      * @return array<int|string, array{owners: array<int|string, int>, restored: int[]}>
      */
     private function keptBlocks(): array
     {
-        if ($this->keptBlocks === null) {
-            $value = json_decode((string) ABTestCraft::getInstance()->state->get(self::KEPT_BLOCKS_KEY), true);
-            $this->keptBlocks = is_array($value) ? $value : [];
+        if ($this->keptBlocks === null || microtime(true) - $this->keptBlocksReadAt > 1) {
+            $this->keptBlocks = $this->readKeptBlocks();
+            $this->keptBlocksReadAt = microtime(true);
         }
 
         return $this->keptBlocks;
     }
 
-    private function saveKeptBlocks(array $kept): void
+    /**
+     * @return array<int|string, array{owners: array<int|string, int>, restored: int[]}>
+     */
+    private function readKeptBlocks(): array
     {
-        $this->keptBlocks = $kept;
-        ABTestCraft::getInstance()->state->set(self::KEPT_BLOCKS_KEY, (string) json_encode($kept));
+        $value = json_decode((string) ABTestCraft::getInstance()->state->get(self::KEPT_BLOCKS_KEY), true);
+
+        return is_array($value) ? $value : [];
+    }
+
+    /**
+     * Change the record of kept blocks as it is now, one request at a time: each wrote back the whole record it had
+     * read earlier, so a record saved by another request in between was lost, and with it that page's blocks at
+     * publish or delete (R17-V3)
+     *
+     * @param callable(array): array $change
+     */
+    private function updateKeptBlocks(callable $change): void
+    {
+        $mutex = Craft::$app->getMutex();
+        $lock = 'abtestcraft-kept-blocks';
+        $locked = $mutex->acquire($lock, 15);
+        try {
+            $kept = $change($this->readKeptBlocks());
+            ABTestCraft::getInstance()->state->set(self::KEPT_BLOCKS_KEY, (string) json_encode($kept));
+            $this->keptBlocks = $kept;
+            $this->keptBlocksReadAt = microtime(true);
+        } finally {
+            if ($locked) {
+                $mutex->release($lock);
+            }
+        }
     }
 
     /**
@@ -1306,19 +1386,19 @@ class VariantDraftsService extends Component
     /**
      * A field's manager of its nested elements (Matrix's entries, CKEditor's, Addresses'), which Craft keeps private
      */
-    private static function nestedElementManager(object $field): ?\craft\elements\NestedElementManager
+    private static function nestedElementManager(object $field): ?NestedElementManager
     {
         foreach ((new \ReflectionObject($field))->getMethods() as $method) {
             $type = $method->getReturnType();
             if (
                 $method->getNumberOfRequiredParameters() === 0
                 && $type instanceof \ReflectionNamedType
-                && $type->getName() === \craft\elements\NestedElementManager::class
+                && $type->getName() === NestedElementManager::class
             ) {
                 $method->setAccessible(true);
                 $manager = $method->invoke($field);
 
-                return $manager instanceof \craft\elements\NestedElementManager ? $manager : null;
+                return $manager instanceof NestedElementManager ? $manager : null;
             }
         }
 
