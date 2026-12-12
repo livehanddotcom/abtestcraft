@@ -460,6 +460,10 @@ class PerVisitorStatsIntegrationTest extends Unit
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 '
                 . 'Safari/537.36 SiteImprove.com',
             'ELB-HealthChecker/2.0',
+            'GoogleHC/1.0',
+            'Edge Health Probe',
+            'Load Balancer Agent',
+            'Envoy/HC',
             'kube-probe/1.30',
             '',
         ];

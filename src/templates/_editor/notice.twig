@@ -9,7 +9,10 @@
 {# Pausing is for people who manage tests; anyone else who edits the page is told to ask them (R17-P4) #}
 {% set pauseFirst = canManage ? 'pause the test first' : 'ask someone who manages A/B tests to pause it first' %}
 {% set resultsUrl = url('abtestcraft/tests/' ~ test.id ~ '/results') %}
-{% set statusLabel = test.isServingWinner() ? 'ended, shown to everyone' : {
+{# Who sees an ended test's winner: everyone, or only the visitors the test was for #}
+{% set toGroup = test.isServingWinnerToGroup() %}
+{% set audience = toGroup ? test.getTargetingDescription()|lcfirst : 'everyone' %}
+{% set statusLabel = test.isServingWinner() ? 'ended, shown to ' ~ audience : {
     draft: 'not started', running: 'running', paused: 'paused', completed: 'ended',
 }[test.status] ?? test.status %}
 
@@ -25,7 +28,7 @@
             {% elseif otherSiteName ?? null %}
                 This is its {{ otherSiteName }} version. The test runs on {{ testSiteName ?? 'another site' }} only, so no visitors see what you save here, but publishing the variant when the test ends publishes this version on {{ otherSiteName }} too.
             {% elseif test.isServingWinner() %}
-                Everyone sees this draft on the page until it's published, so anything you save here changes what they see.
+                {{ toGroup ? audience|ucfirst ~ ' see' : 'Everyone sees' }} this draft on the page until it's published, so anything you save here changes what they see.
             {% elseif test.isRunning() %}
                 Visitors who get {{ test.isMultiVariant() ? which : 'the variant' }} are seeing this draft now, so anything you save here changes what they see right away. For bigger changes, {{ pauseFirst }}.
             {% elseif test.status == 'paused' %}
@@ -40,7 +43,7 @@
         <p style="margin: 0 0 6px;"><strong>This entry is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>
         <p style="margin: 0;">
             {% if test.isServingWinner() %}
-                Everyone sees this entry at the original page's address while the test shows it, so anything you save here changes what they see.
+                {{ toGroup ? audience|ucfirst ~ ' see' : 'Everyone sees' }} this entry at the original page's address while the test shows it, so anything you save here changes what they see.
             {% elseif test.isRunning() %}
                 Visitors who get {{ which }} see this entry at the original page's address now, so anything you save here changes what they see right away. For bigger changes, {{ pauseFirst }}, or the results mix two versions of it.
             {% else %}
@@ -50,14 +53,16 @@
     {% elseif kind == 'original' %}
         <p style="margin: 0 0 6px;"><strong>This page is in {{ test.isRunning() ? 'a running' : 'a paused' }} A/B test, “{{ test.name }}”.</strong></p>
         <p style="margin: 0;">
+            {# Nobody sees a variant while the test is paused (R18-A3) #}
+            {% set sees = test.isRunning() ? 'Some visitors see ' : 'While the test is paused, everyone sees this page. Once it\'s resumed, some visitors see ' %}
             {% if test.isDraftVariant() %}
                 {% if test.isMultiVariant() %}
-                    Some visitors see one of the variant drafts instead. Changes you save here also appear in the variants, except in the parts each variant changed, and are noted in the test's history.
+                    {{ sees }}one of the variant drafts instead. Changes you save here also appear in the variants, except in the parts each variant changed, and are noted in the test's history.
                 {% else %}
-                    Some visitors see the variant draft instead. Changes you save here also appear in the variant, except in the parts the variant changed, and are noted in the test's history.
+                    {{ sees }}the variant draft instead. Changes you save here also appear in the variant, except in the parts the variant changed, and are noted in the test's history.
                 {% endif %}
             {% else %}
-                Some visitors see {{ test.isMultiVariant() ? 'other entries' : 'another entry' }} instead. Changes you save here are noted in the test's history.
+                {{ sees }}{{ test.isMultiVariant() ? 'other entries' : 'another entry' }} instead. Changes you save here are noted in the test's history.
             {% endif %}
             {% if test.isRunning() %}For bigger changes, {{ pauseFirst }}: the variants are being compared against this page.{% endif %}
         </p>

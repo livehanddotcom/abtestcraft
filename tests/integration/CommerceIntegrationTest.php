@@ -20,6 +20,7 @@ use craft\helpers\Db;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use DateTime;
+use yii\base\Event;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\jobs\RecheckExcludedStatusesJob;
 use livehand\abtestcraft\models\Goal;
@@ -1527,6 +1528,218 @@ class CommerceIntegrationTest extends Unit
             $db->createCommand()->renameTable('{{%abtestcraft_orders_away}}', CommerceService::ORDERS_TABLE)->execute();
         }
         $this->assertTrue($order->isCompleted);
+    }
+
+    /**
+     * R18-O1: a visitor's browser runs the queue (Craft's default), in a site request with their cookies. An order a
+     * payment plugin's job completed was credited to them, and a cart saved in a job became theirs.
+     */
+    public function testAQueueJobInAVisitorsRequestIsntThatVisitorsDoing(): void
+    {
+        $buyersTest = $this->createTest();
+        $this->assign($buyersTest);
+        $order = $this->createCart(30.0);
+        $nobodys = $this->createOrderWithoutAVisitor();
+
+        $buyer = $this->visitorId;
+        $this->visitorId = StringHelper::UUID();
+        $runnersTest = $this->createTest(['goals' => [Goal::TYPE_PURCHASE, Goal::TYPE_ADD_TO_CART]]);
+        $this->assign($runnersTest);
+
+        $this->inAQueueJob(function () use ($order, $nobodys) {
+            $this->addItem($order, 10.0, 'ABTC-JOB');
+            $this->complete($order);
+            $this->complete($nobodys);
+        });
+
+        $this->assertSame($buyer, $this->orderRow($buyersTest, $order)['visitorId'] ?? null, 'The buyer\'s');
+        $this->assertNull($this->orderRow($runnersTest, $order));
+        $this->assertNull($this->orderRow($runnersTest, $nobodys), 'Not credited to whoever runs the queue');
+        $this->assertSame(0, $this->buyers($runnersTest, Goal::TYPE_ADD_TO_CART));
+
+        // Afterwards the request is the visitor's own again
+        $own = $this->createCart(12.0);
+        $this->complete($own);
+        $this->assertSame($this->visitorId, $this->orderRow($runnersTest, $own)['visitorId'] ?? null);
+        Db::delete(CommerceService::CARTS_TABLE, ['visitorId' => $buyer]);
+    }
+
+    /**
+     * R18-O2: code that tries each order in a transaction of its own, inside a bigger one, undoes only that part when
+     * it fails. No event tells, and the undone work was still counted after the bigger one committed.
+     */
+    public function testWorkUndoneInsideABiggerTransactionIsntCounted(): void
+    {
+        $test = $this->createTest(['goals' => [Goal::TYPE_PURCHASE, Goal::TYPE_ADD_TO_CART]]);
+        $cancelled = $this->createStatus();
+        ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses = [$cancelled->uid];
+        $db = Craft::$app->getDb();
+        $undone = function (callable $work) use ($db) {
+            $outer = $db->beginTransaction();
+            $inner = $db->beginTransaction();
+            $work();
+            $inner->rollBack();
+            $outer->commit();
+        };
+
+        $empty = $this->createOrderWithoutAVisitor(false);
+        $this->assign($test);
+        $undone(fn() => $this->addItem($empty, 30.0, 'ABTC-UNDONE'));
+        $this->assertSame(0, $this->buyers($test, Goal::TYPE_ADD_TO_CART), 'An add to cart that never happened');
+
+        $order = $this->createCart(30.0);
+        $undone(fn() => $this->complete($order));
+        $this->assertNull($this->orderRow($test, $order), 'An order that isn\'t complete');
+
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        $edited = Commerce::getInstance()->getOrders()->getOrderById((int) $order->id);
+        $undone(fn() => $this->addItem($edited, 70.0, 'ABTC-UNDONE'));
+        $this->assertEqualsWithDelta(30.0, (float) $this->orderRow($test, $order)['amountNet'], 0.001, 'An edit');
+        $moved = Commerce::getInstance()->getOrders()->getOrderById((int) $order->id);
+        $undone(fn() => $this->changeStatus($moved, $cancelled));
+        $this->assertFalse((bool) $this->orderRow($test, $order)['excluded'], 'A cancellation');
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    /**
+     * R18-O3, R18-JE1: counted from the order as it is now, not as it was in the request or job that counts it
+     */
+    public function testAnOrderIsJudgedByItsStatusNow(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $cancelled = $this->createStatus();
+        ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses = [$cancelled->uid];
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        $default = (int) $order->orderStatusId;
+
+        // Someone else restores the order between this cancellation and its counting
+        $db = Craft::$app->getDb();
+        $other = new \PDO($db->dsn, $db->username, $db->password, [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+        $restore = fn() => $other->exec($db->quoteSql(
+            "UPDATE {{%commerce_orders}} SET [[orderStatusId]] = $default WHERE [[id]] = {$order->id}"
+        ));
+        $db->on(\yii\db\Connection::EVENT_COMMIT_TRANSACTION, $restore, null, false);
+        $transaction = $db->beginTransaction();
+        try {
+            $this->changeStatus($order, $cancelled);
+            $transaction->commit();
+        } finally {
+            $db->off(\yii\db\Connection::EVENT_COMMIT_TRANSACTION, $restore);
+        }
+        $this->assertFalse((bool) $this->orderRow($test, $order)['excluded']);
+        $this->assertSame(1, $this->buyers($test));
+    }
+
+    /**
+     * R18-O4: a status change that was never recorded (Commerce fires no event when the order's customer was deleted,
+     * or the plugin's table was locked) stayed wrong for good
+     */
+    public function testAMissedCancellationIsPutRightOnTheOrdersNextSave(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $cancelled = $this->createStatus();
+        ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses = [$cancelled->uid];
+        $order = $this->createCart(30.0);
+        $this->complete($order);
+        $this->assertSame(1, $this->buyers($test));
+
+        Db::update('{{%commerce_orders}}', ['orderStatusId' => $cancelled->id], ['id' => $order->id], [], false);
+        $fresh = Commerce::getInstance()->getOrders()->getOrderById((int) $order->id);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($fresh, false));
+
+        $this->assertTrue((bool) $this->orderRow($test, $order)['excluded']);
+        $this->assertSame(0, $this->buyers($test));
+    }
+
+    /**
+     * R18-O6: completed in a transaction in someone else's request, the order counted for its buyer and then for them
+     */
+    public function testAnOrderCompletedInSomeoneElsesRequestCountsOnlyForItsBuyer(): void
+    {
+        $buyersTest = $this->createTest();
+        $this->assign($buyersTest);
+        $order = $this->createCart(30.0);
+        $buyer = $this->visitorId;
+        $this->visitorId = StringHelper::UUID();
+        $othersTest = $this->createTest();
+        $this->assign($othersTest);
+
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        $this->complete($order);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        $transaction->commit();
+
+        $this->assertSame($buyer, $this->orderRow($buyersTest, $order)['visitorId'] ?? null);
+        $this->assertNull($this->orderRow($othersTest, $order));
+        $this->assertSame(0, $this->buyers($othersTest));
+    }
+
+    /**
+     * R18-O7: what the plugin remembers within a process (a worker runs many jobs) doesn't outlive a failure
+     */
+    public function testAFailureElsewhereDoesntStopLaterCounting(): void
+    {
+        $test = $this->createTest();
+        $this->assign($test);
+        $order = $this->createCart(30.0);
+        $throws = fn() => throw new \RuntimeException('R18 test: another plugin\'s listener');
+        Event::on(Order::class, Order::EVENT_AFTER_COMPLETE_ORDER, $throws, null, false);
+        try {
+            $order->markAsComplete();
+            $this->fail('The listener threw');
+        } catch (\RuntimeException) {
+        } finally {
+            Event::off(Order::class, Order::EVENT_AFTER_COMPLETE_ORDER, $throws);
+        }
+        $fresh = Commerce::getInstance()->getOrders()->getOrderById((int) $order->id);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($fresh, false));
+        $this->assertNotNull($this->orderRow($test, $order), 'Counted on its next save in the same process');
+
+        // A cart link that was rolled back with its transaction is written again
+        $cart = $this->createCart(12.0);
+        Db::delete(CommerceService::CARTS_TABLE, ['orderId' => $cart->id]);
+        Craft::$app->getDb()->beginTransaction()->rollBack();
+        $this->assertTrue(Craft::$app->getElements()->saveElement($cart, false));
+        $this->assertTrue($this->cartLinked($cart));
+    }
+
+    private function inAQueueJob(callable $work): void
+    {
+        $queue = Craft::$app->getQueue();
+        $event = new \yii\queue\ExecEvent(['id' => 'r18', 'ttr' => 300, 'attempt' => 1]);
+        $queue->trigger(\yii\queue\Queue::EVENT_BEFORE_EXEC, $event);
+        try {
+            $work();
+        } finally {
+            $queue->trigger(\yii\queue\Queue::EVENT_AFTER_EXEC, $event);
+        }
+    }
+
+    /**
+     * A cart saved without any visitor's cookie, so it's linked to nobody
+     */
+    private function createOrderWithoutAVisitor(bool $withItem = true): Order
+    {
+        $cookie = $_COOKIE['_abtestcraft_vid'] ?? null;
+        unset($_COOKIE['_abtestcraft_vid']);
+        if ($withItem) {
+            $order = $this->createCart(30.0);
+        } else {
+            $order = new Order();
+            $order->number = Commerce::getInstance()->getCarts()->generateCartNumber();
+            $order->storeId = Commerce::getInstance()->getStores()->getPrimaryStore()->id;
+            $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+            $this->orders[] = $order;
+        }
+        if ($cookie !== null) {
+            $_COOKIE['_abtestcraft_vid'] = $cookie;
+        }
+
+        return $order;
     }
 
     public function testCompletingAnOrderStaysFast(): void

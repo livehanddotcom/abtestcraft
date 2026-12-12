@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - ABTestCraft emails no longer send control panel links (View results, the Emails page) to addresses that can't open them, such as a client or an agency on the email list without an account. They're told the results are in the site's control panel instead.
-- The results page and History name and link only entries the viewer can view (as the test's settings already did). Someone with results access saw the titles, editing links and addresses of variants in sections they can't open.
+- The results page and History name and link only entries the viewer can view (as the test's settings already did). Someone with results access saw the titles, editing links and addresses of variants in sections they can't open, also in History's list of settings changes.
 - The entry editor's notice tells people who can't pause a test to ask someone who manages A/B tests to pause it, instead of telling them to pause it.
 - On Craft before 5.12.6, reverting a page to an earlier revision while its test ran could leave the variant draft with the content the page was reverted away from. Older Craft doesn't record a revert's changes as new, so its merge skipped them.
 - A test with a very large number of campaigns or sources (200,000 different `utm_campaign` values, say, which any visitor can add) no longer runs its results page out of memory. The Breakdown by group adds up everything past the top ten as it reads.
@@ -93,7 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Page Visits goals now count on sites with `omitScriptNameInUrls` off, where Craft's links (and so the visitor's address) are `/index.php?p=thank-you`, and for addresses with a trailing slash (`/thank-you/`, as on sites with `addTrailingSlashesToUrls`). Neither matched a goal for `/thank-you`, so the goal never counted.
 - Singular and plural wording ("About 1 day left", "1 visitor"), and thousands separators in emails.
 - Revenue lift ranges whose two ends round to the same value ("likely -100% to -100%", for a variant with visitors but no buyers yet) are no longer shown: on the results page, in its revenue table, or in emails. The conversion-rate chart's scale no longer goes past 100%.
-- People who can manage tests can now open the Tests list and results pages; they needed **View results** as well, and got a 403 without it. They also get the dashboard widget and **Email me**. The permission screen says so.
+- People who can manage tests can now open the Tests list and results pages; they needed **View test results** as well, and got a 403 without it. They also get the dashboard widget and **Email me**. The permission screen says so.
 - The **Settings** link under ABTestCraft is only shown to admins. Craft only lets admins open plugin settings, so everyone else got a 403.
 - Starting a paused test says "Test resumed.", not "Test started."
 - Adding or removing a goal is no longer also recorded in the test's History as "Goal settings changed". That line is now kept for changes to a kept goal's settings.
@@ -125,7 +125,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Phone, email, form, download and custom-event conversions are counted on sites with their own `actionTrigger` or installed in a subfolder. The page script posted them to `/actions/abtestcraft/track/convert` whatever the site's action URL, so on those sites they were never counted. It now uses the address Craft gives, as page-visit goals already did.
 - The test form's Safety guardrail section says its email goes to everyone who gets ABTestCraft emails, with a link to the Emails page. It said only the Notification Emails in the settings got it, as before 1.9.0.
 - Someone who can manage tests but can't edit a test's page (on another site, say) no longer gets buttons that only fail: the results page offers pausing and ending, with a note saying who can resume it or show or publish a variant, and the test form says that saving or starting it needs someone who can edit the page.
-- The **ABTestCraft** item in the control panel's menu is only shown to people who can open its pages. Someone with **Access the control panel** and **View results** but not **Access ABTestCraft** got a 403 from it.
+- The **ABTestCraft** item in the control panel's menu is only shown to people who can open its pages. Someone with **Access the control panel** and **View test results** but not **Access ABTestCraft** got a 403 from it.
 - When the plugin's settings can't be saved because the confidence threshold is out of range, the settings page shows the message instead of an error page (its example table used the refused value). The **Smallest change worth detecting** field and the on/off switches now show their own messages.
 - A value sent as a list where one value belongs (a hand-made request, never the plugin's own forms) gives a validation message instead of an error page, on the test form, the Emails page, the results page's notes, learnings and **End test**, and the plugin's settings.
 - For someone whose Craft account formats numbers another way (French, say), ABTestCraft's control panel pages showed counts that way ("4 402 visitors") beside rates the English way ("35.84%"). Numbers and amounts on these pages, the dashboard widget and the settings page's examples are now all formatted the English way, like their words and like ABTestCraft's emails and shared pages. Dates still follow the person's settings.
@@ -254,6 +254,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a variant draft with entries in a CKEditor field is no longer recorded in the test's history as an edit of the original page. CKEditor saves those entries again, including the ones the draft shares with the page.
 - A new visitor whose count failed (today's stats locked by a long report, say) is counted on their next visit. They were shown the test and recorded, but never counted, so the test's conversion rates and revenue per visitor came out too high.
 - Importing many pages below a tested page with more than 50 child pages queues one mapping job, not one per page, and no longer clears the test's pages from Blitz and Craft Cloud for each page.
+- Orders and carts another plugin or a payment gateway saves in a queue job are no longer credited to whichever visitor's browser runs the queue (Craft's `runQueueAutomatically`, on by default). They counted for that visitor's version, or not at all if that person is left out of tests.
+- An order counts only in the test of the person who placed it, and as it's saved in the end: a status changed while another change is being handled is respected, and a cancellation ABTestCraft missed (its tables locked) is put right on the order's next save.
+- On a tested page that sets a CDN's own cache headers (`CDN-Cache-Control`, `Surrogate-Control`, as Craft's `{% expires %}` tag does on Craft Cloud), those now say private too, as `Cache-Control` already did. A CDN could keep one visitor's version and serve it to everyone.
+- With Blitz, copies of a tested page cached at its address in capitals (`/About`) are cleared with the page. A winner first shown while Blitz is switched off replaces the original once Blitz is back on.
+- A **Change this page** variant that reorders the page's blocks keeps its order when it's published, shown to everyone or chosen again after the page was edited once the test had ended, and for blocks inside a group.
+- A change to one of the page's blocks saved by itself (from the element index's or a card's own editor) reaches the variant draft right away, not at the page's next save.
+- On Postgres set to a stricter isolation level (`repeatable read`), visitors and conversions arriving at the same moment are no longer missing from the daily counts.
+- On MySQL and MariaDB, the Breakdown by group keeps the revenue of campaigns whose names differ only by an accent or an emoji with the visitors it counts them with.
+- On a MySQL database connected without full emoji support, a visitor whose `utm_campaign` has an emoji takes part in the test. The emoji is stored as its short name (`:tada:`).
+- The page-visit request makes a handful of database queries however many tests the visitor has been in. It made 4 to 6 for each.
+- Withdrawing consent with Google Consent Mode or `ABTestCraft.setConsent(false)` removes ABTestCraft's cookies about half a second later. The visitor ID and test cookies stayed until the visitor's next page view.
+- Google Cloud, Azure and Envoy health checks are now treated as bots.
+- A consent cookie name, OneTrust group or excluded order status that isn't valid is now pointed out on the settings page and in Diagnostics. (It's still used as it is: the default could count visitors who didn't agree to it.) `excludedOrderStatuses` in `config/abtestcraft.php` can also be text, with commas between statuses; text was ignored.
+- The weekly summary lists each ended test once. It looked back exactly seven days from when it was sent, so a test could be in two summaries, or in none.
+- A winner shown only to the visitors its test was for is described that way in the weekly summary and the entry editor's notice, not as "shown to everyone".
+- The entry editor's notice on a paused test's page says visitors see the original. It said some see the variant.
+- The results page gives no time left for a test judged on purchases while Craft Commerce is off, as the Tests list does.
+- Choosing another draft as a running test's variant is now recorded in its History. The draft it replaces is named "(replaced)", not "(ended)".
+- Dates in History show in the reader's own time zone, not that of the person who made the change, and a note keeps the day it was given for people further west. (Changes recorded before this update keep their text.)
+- Saving a test's settings no longer moves a start or end time an hour earlier when it's in the hour that repeats as the clocks go back.
+- "Started today" goes by the calendar day. It showed for 24 hours.
+- Times in Diagnostics and the audit log name their time zone.
+- The dashboard widget shows a test the safety guardrail paused, however many tests are running. With more than eight it was left out.
+- Restoring a test that was deleted for good in another tab, or pausing one that's in the trash, goes back to the Tests list with a message instead of showing an error page.
 
 ### Security
 - After a refused save (a forged request with any entry's ID), the test form showed that entry's title and address to someone who can't view it. The form now leaves out entries the person can't view.
@@ -269,6 +293,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The conversion endpoint only counts goals the test has, turned on, and counted in the browser. Anyone can call it, and a made-up report of another type (a custom event, say) used to count towards "any goal", even on a test whose goals are all counted on the server (Purchases, Easy-mode forms).
 - Requests anyone can send (an unknown visitor ID, a malformed cookie, the rate limit) are no longer logged as warnings, so they can't fill the plugin's list of recent problems in Diagnostics and push out real ones. The rate-limit message no longer includes the visitor's IP address, and the bad-cookie message no longer quotes the cookie.
 - "Create A/B test" links (`tests/new?controlEntryId=…`) only fill in a page the person can view, so an entry's title can't be read by its ID.
+- Giving a test a start time, or setting it to show its winner to everyone, now needs the same rights as starting it. When its variant was someone else's draft, a person who couldn't start the test could still schedule it, which showed the draft to visitors.
+- ABTestCraft's emails link only to pages the person receiving them can open. Someone with control panel access but not **View test results** got links that gave a 403.
 
 ## [1.9.0] - 2026-12-07
 

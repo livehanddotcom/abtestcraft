@@ -30,6 +30,30 @@ class TestsController extends Controller
 {
     use RequiresPluginAccess;
 
+    /** Why the posted test can't be acted on (deleted or trashed in another tab), see getPostedTest() */
+    private ?string $postedTestProblem = null;
+
+    /**
+     * A button on a page opened before the test was trashed or deleted for good gets a message on the Tests page, not
+     * an error page (R18-A1). Requests from scripts keep the error.
+     */
+    public function runAction($id, $params = []): mixed
+    {
+        try {
+            return parent::runAction($id, $params);
+        } catch (\Throwable $e) {
+            if ($this->postedTestProblem === null || $this->request->getAcceptsJson()) {
+                throw $e;
+            }
+            Craft::$app->getSession()->setError($this->postedTestProblem);
+
+            return $this->redirect(UrlHelper::cpUrl(
+                'abtestcraft/tests',
+                $e instanceof BadRequestHttpException ? ['status' => 'trashed'] : []
+            ));
+        }
+    }
+
     /**
      * List all tests
      */
@@ -196,7 +220,8 @@ class TestsController extends Controller
         }
 
         $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
-        $timeEstimate = $stats['timeEstimate'];
+        // None for a test judged on purchases that can't be counted, as on the Tests page (R18-A4)
+        $timeEstimate = ABTestCraft::getInstance()->commerce->cantReachResult($test) ? null : $stats['timeEstimate'];
 
         // Links shared with people without control panel access, with their URLs
         $shareLinks = [];
@@ -342,10 +367,12 @@ class TestsController extends Controller
         // Schedule (date/time fields post in the editor's timezone). A running
         // test has already started; a start time left on it would restart it
         // if it were paused later.
+        $previousStartAt = $test->scheduledStartAt;
+        $previousWinnerRule = $test->whenWinnerFound;
         $test->scheduledStartAt = $test->isRunning()
             ? null
-            : self::postedDate($request->getBodyParam('scheduledStartAt'));
-        $test->scheduledEndAt = self::postedDate($request->getBodyParam('scheduledEndAt'));
+            : self::postedDate($request->getBodyParam('scheduledStartAt'), $previousStartAt);
+        $test->scheduledEndAt = self::postedDate($request->getBodyParam('scheduledEndAt'), $test->scheduledEndAt);
 
         $test->whenWinnerFound = self::text($request->getBodyParam('whenWinnerFound')) ?? Test::WINNER_NOTIFY;
 
@@ -388,8 +415,12 @@ class TestsController extends Controller
                 $goalProblems[$goalData['goalType']] = $problem;
             }
         }
-        // Only pages this user may edit can be tested, and only entries they can see used as variants
-        $entryProblems = $this->entryAccessProblems($test, false);
+        // Only pages this user may edit can be tested, and only entries they can see used as variants. A new start
+        // time, or "show the winner to everyone", shows the variant to visitors later with nobody to check then: it
+        // needs the same rights as starting the test or showing its winner (R18-X1).
+        $showsLater = ($test->scheduledStartAt !== null && $test->scheduledStartAt != $previousStartAt)
+            || ($test->whenWinnerFound === Test::WINNER_SERVE && $previousWinnerRule !== Test::WINNER_SERVE);
+        $entryProblems = $this->entryAccessProblems($test, $showsLater);
         // Saved by someone else since this form was opened: saving would undo their changes (the form sends
         // every setting as it was then). Refused until the page is reloaded.
         $openedAt = $request->getBodyParam('savedAt');
@@ -737,10 +768,15 @@ class TestsController extends Controller
         $test = ABTestCraft::getInstance()->tests->getTestById($this->getTestIdParam());
 
         if (!$test) {
+            $this->postedTestProblem = Craft::t(
+                'abtestcraft',
+                'This test doesn’t exist any more: it was permanently deleted, maybe in another tab.'
+            );
             throw new NotFoundHttpException('Test not found');
         }
 
         if ($test->isTrashed() && !$allowTrashed) {
+            $this->postedTestProblem = Craft::t('abtestcraft', 'This test is in the trash. Restore it first.');
             throw new BadRequestHttpException(
                 Craft::t('abtestcraft', 'This test is in the trash. Restore it first.')
             );
@@ -1058,6 +1094,11 @@ class TestsController extends Controller
         $this->requirePermission('abtestcraft:manageTests');
 
         $test = $this->getPostedTest();
+        // A list (a hand-made request): not the same as no winner, which would end the test
+        if (is_array(Craft::$app->getRequest()->getBodyParam('winner'))) {
+            Craft::$app->getSession()->setError('Choose one winner.');
+            return $this->redirectToPostedUrl($test);
+        }
         $winner = self::text(Craft::$app->getRequest()->getBodyParam('winner')) ?: null;
         $serveWinner = (bool) Craft::$app->getRequest()->getBodyParam('serveWinner');
         $serveToGroup = (bool) Craft::$app->getRequest()->getBodyParam('serveToGroup');
@@ -1298,6 +1339,8 @@ class TestsController extends Controller
         return [
             'test' => $test,
             'pageProblem' => $test->controlEntryId ? $this->pageProblem($test) : null,
+            // Whether it stops saving too, or only what shows the variant to visitors (see actionSave())
+            'canSaveTest' => !$test->controlEntryId || $this->entryAccessProblems($test, false) === [],
             'isNew' => $isNew,
             'controlEntry' => $viewable($controlEntry),
             'variantEntry' => $test->isDraftVariant() ? null : $viewable($variantEntry),
@@ -1356,15 +1399,30 @@ class TestsController extends Controller
 
     /**
      * A posted date and time field, or null when it's empty or not a date (a list where the date or time
-     * should be counts as empty, as in text())
+     * should be counts as empty, as in text()). The stored time when it's the same one.
      */
-    private static function postedDate(mixed $value): ?\DateTime
+    private static function postedDate(mixed $value, ?\DateTime $stored = null): ?\DateTime
     {
         if (is_array($value) && array_filter($value, fn($part) => $part !== null && !is_scalar($part))) {
             return null;
         }
+        $posted = DateTimeHelper::toDateTime($value) ?: null;
 
-        return DateTimeHelper::toDateTime($value) ?: null;
+        // The field has no room for which of the two 1:30s of the night the clocks go back is meant, so saving the
+        // form unchanged moved a time in the second one an hour earlier (R18-JD-7)
+        if ($posted !== null && $stored !== null) {
+            // On the form's own clock, the editor's
+            $zone = is_array($value) ? ($value['timezone'] ?? null) : null;
+            $zone = is_string($zone) ? DateTimeHelper::normalizeTimeZone($zone) : false;
+            $zone = new \DateTimeZone($zone ?: Craft::$app->getTimeZone());
+            $sameOnTheClock = (clone $stored)->setTimezone($zone)->format('Y-m-d H:i')
+                === (clone $posted)->setTimezone($zone)->format('Y-m-d H:i');
+            if ($sameOnTheClock) {
+                return $stored;
+            }
+        }
+
+        return $posted;
     }
 
     private function pageProblem(Test $test): ?string

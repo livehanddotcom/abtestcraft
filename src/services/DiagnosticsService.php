@@ -82,6 +82,8 @@ class DiagnosticsService extends Component
             $why = rtrim($invalid[$key]['reason'] ?? '', '.');
 
             return match (true) {
+                !empty($invalid[$key]['kept']) => " (this value isn't valid: {$why})"
+                    . ($settings->isSetInConfigFile($key) ? ' (from config/abtestcraft.php)' : ''),
                 $why === 'no value' => ' (config/abtestcraft.php gives no value, so the default is used: '
                     . 'is its environment variable set?)',
                 ($invalid[$key]['source'] ?? null) === 'file' => ' (config/abtestcraft.php gives an invalid value: '
@@ -494,7 +496,7 @@ class DiagnosticsService extends Component
 
     private function date(?DateTime $date): string
     {
-        return $date ? $date->format('Y-m-d H:i') : '-';
+        return $date ? $date->format('Y-m-d H:i T') : '-';
     }
 
     private function safe(callable $fn, mixed $fallback = '?'): mixed

@@ -125,7 +125,7 @@
 
 {{ forms.lightswitchField({
     label: "Require Consent"|t('abtestcraft'),
-    instructions: "Only include visitors who've given consent. Everyone else sees the original page, gets no cookies and isn't counted, and visitors who withdraw consent are taken out of tests. Results then only reflect visitors who consented, and a conversion on the page where someone first consents isn't counted (they join tests from their next page view)."|t('abtestcraft'),
+    instructions: "Only include visitors who've given consent. Everyone else sees the original page, gets no cookies and isn't counted, and visitors who withdraw consent are taken out of tests. Results then only reflect visitors who consented, and a conversion on the page where someone first consents isn't counted (they join a test on their next view of a tested page)."|t('abtestcraft'),
     id: 'requireConsent',
     name: 'requireConsent',
     on: settings.requireConsent,
@@ -296,7 +296,7 @@
 
     <div class="field" id="excludedOrderStatuses-field">
         <div class="heading"><label id="excludedOrderStatuses-label">{{ "Don't count orders with these statuses"|t('abtestcraft') }}</label></div>
-        <div class="instructions"><p>{{ "For example Cancelled, or Awaiting payment. An order that moves into one of these while its test runs stops counting, and counts again if it moves out. Applies to orders placed or changing status from now on."|t('abtestcraft') }}</p></div>
+        <div class="instructions"><p>{{ "For example Cancelled, or Awaiting payment. An order that moves into one of these while its test runs stops counting, and counts again if it moves out. Changing this updates every test's results, past orders included."|t('abtestcraft') }}</p></div>
         <div class="input" role="group" aria-labelledby="excludedOrderStatuses-label">
             {% if not settings.isSetInConfigFile('excludedOrderStatuses') %}{{ hiddenInput('excludedOrderStatuses', '') }}{% endif %}
             {% for store in commerceStores %}

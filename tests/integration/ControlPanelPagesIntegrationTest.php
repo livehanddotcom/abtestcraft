@@ -560,7 +560,8 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertMatchesRegularExpression('/<a [^>]*role="button"[^>]*class="[^"]*start-test-btn[^>]*aria-disabled="true"[^>]*aria-describedby="abtc-start-needs-goal"/', $html);
         $this->assertStringContainsString('id="abtc-start-needs-goal"', $html, 'The reason it points to is on the page');
         // Before it starts, a preview link can be made for a client
-        $this->assertStringContainsString('/results#abtc-share-title" class="btn">Share a preview</a>', $html);
+        $this->assertStringContainsString('" class="btn">Share a preview</a>', $html);
+        $this->assertMatchesRegularExpression('/results\?(?:[^"]*&amp;|[^"]*&)?panel=share|results&amp;panel=share/', $html, 'Craft drops a #hash (R18-A8)');
         // Space presses it, as it would a button, and a disabled one does nothing
         $this->assertMatchesRegularExpression("/\\.start-test-btn[^;]*\\.on\\('keydown'[\\s\\S]{0,200}e\\.key === ' '/", $html);
         $this->assertMatchesRegularExpression("/\\\$startBtn\\.on\\('click'[\\s\\S]{0,150}aria-disabled'\\) === 'true'\\) \\{\\s*return;/", $html);
@@ -939,7 +940,11 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertSame(7, $settings->minimumTestDays, 'Not set: the default, not 0');
             $this->assertSame(10, $settings->conversionRateLimit, 'An invalid saved value: the default');
             $this->assertSame('C0002 C0004', $settings->consentOneTrustGroup, 'Kept: only values that can\'t work fall back');
-            $this->assertSame(['significanceThreshold', 'minimumTestDays', 'conversionRateLimit'], array_keys($settings->getInvalidSettings()));
+            $this->assertSame(
+                ['significanceThreshold', 'minimumTestDays', 'conversionRateLimit', 'consentOneTrustGroup'],
+                array_keys($settings->getInvalidSettings()),
+                'A kept one is reported too (R18-A10)'
+            );
 
             $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
             $tag = function(string $name) use ($html): string {
@@ -955,10 +960,11 @@ class ControlPanelPagesIntegrationTest extends Unit
                 // (conversionRateLimit's saved value was replaced: it can be saved again here)
                 $this->assertStringNotContainsString('disabled', $tag($name), "{$name} isn't in the file");
             }
-            $this->assertSame(4, substr_count($html, 'on this environment, so it can’t be changed here.'));
+            $this->assertSame(3, substr_count($html, 'on this environment, so it can’t be changed here.'));
             $this->assertStringContainsString('The saved value isn’t valid (Conversion Rate Limit must be no greater than 100), so the default is used until you save the settings.', $html);
             $this->assertStringContainsString('to a value that isn’t valid (Significance Threshold must be no greater than 0.99), so the default is used.', $html);
             $this->assertStringContainsString('<code>config/abtestcraft.php</code>', $html);
+            $this->assertStringContainsString('to a value that isn’t valid (Use the group ID exactly as OneTrust shows it, such as C0002).', $html);
 
             $this->assertStringContainsString('without a value (is its environment variable set?), so the default is used.', $html);
 
@@ -1487,6 +1493,37 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('</html>', $html, "{$route} rendered a whole page");
 
         return $html;
+    }
+
+    /**
+     * R18-A4: the results page gave the days left for a test judged on purchases that can't be counted any more (the
+     * Tests page already left them out)
+     */
+    public function testNoTimeLeftForATestWhosePurchasesArentCounted(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $purchases = $this->createTest(['goals' => [Goal::TYPE_PURCHASE], 'primaryGoalType' => Goal::TYPE_PURCHASE]);
+        $forms = $this->createTest(['goals' => [Goal::TYPE_FORM, Goal::TYPE_PURCHASE], 'primaryGoalType' => Goal::TYPE_FORM]);
+        $before = $plugin->commerce;
+        try {
+            foreach ([false => true, true => false] as $installed => $cantReach) {
+                $plugin->set('commerce', new class((bool) $installed) extends \livehand\abtestcraft\services\CommerceService {
+                    public function __construct(private bool $installed)
+                    {
+                        parent::__construct();
+                    }
+
+                    public function isCommerceInstalled(): bool
+                    {
+                        return $this->installed;
+                    }
+                });
+                $this->assertSame($cantReach, $plugin->commerce->cantReachResult($purchases));
+                $this->assertFalse($plugin->commerce->cantReachResult($forms), 'Its forms are still counted');
+            }
+        } finally {
+            $plugin->set('commerce', $before);
+        }
     }
 
     /**

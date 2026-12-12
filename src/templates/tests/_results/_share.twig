@@ -17,7 +17,7 @@
         <form method="post" class="abtc-share-form">
             {{ csrfInput() }}
             {{ actionInput('abtestcraft/tests/create-share-link') }}
-            {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results#abtc-share-title') }}
+            {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results?panel=share') }}
             {{ hiddenInput('testId', test.id) }}
 
             {{ forms.selectField({
@@ -100,7 +100,7 @@
                                 <form method="post" style="margin: 0;">
                                     {{ csrfInput() }}
                                     {{ actionInput('abtestcraft/tests/revoke-share-link') }}
-                                    {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results#abtc-share-title') }}
+                                    {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results?panel=share') }}
                                     {{ hiddenInput('testId', test.id) }}
                                     {{ hiddenInput('linkId', link.id) }}
                                     <button type="submit" class="btn small"

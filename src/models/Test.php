@@ -661,6 +661,8 @@ class Test extends Model
             : 'choose “Variant wins, publish it”';
 
         return match (true) {
+            $this->isTrashed() && $this->status === self::STATUS_DRAFT => 'The test is in ABTestCraft’s trash: to use '
+                . 'it as a regular draft, delete the test there for good (its drafts are kept as regular drafts).',
             $this->isTrashed() => 'To publish it, restore the test from ABTestCraft’s trash and end it, '
                 . 'or delete the test there for good (its drafts are kept as regular drafts).',
             $this->status === self::STATUS_COMPLETED => 'To publish it, use “Publish” on the test’s results page.',
@@ -1094,13 +1096,15 @@ class Test extends Model
 
     /**
      * Get goals configuration for JavaScript tracking
+     *
+     * @param Goal[]|null $goals The enabled goals, when they're loaded already
      */
-    public function getGoalsJsConfig(): array
+    public function getGoalsJsConfig(?array $goals = null): array
     {
         if (!$this->id) {
             return [];
         }
 
-        return ABTestCraft::getInstance()->goals->getGoalsJsConfig($this->id);
+        return ABTestCraft::getInstance()->goals->getGoalsJsConfig($this->id, $goals);
     }
 }

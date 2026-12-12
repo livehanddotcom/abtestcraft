@@ -27,6 +27,7 @@ use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Settings;
 use craft\elements\Entry;
 use craft\elements\User;
@@ -181,6 +182,7 @@ class ABTestCraft extends BasePlugin
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
             PageCacheService::registerBlitzRequestHandler();
         }
+        VisitorRequest::registerEventHandlers();
 
         // Defer most setup tasks until Craft is fully initialized
         Craft::$app->onInit(function () {
@@ -377,6 +379,12 @@ class ABTestCraft extends BasePlugin
                     'Clearing tested pages',
                     fn() => $this->pageCache->clearIfSwitchedBackOn() || $this->pageCache->clearLiveTestPages()
                 );
+            } elseif ($event->plugin->handle === 'blitz') {
+                // It still has the pages it had when it was switched off: a test started, or a winner shown, since
+                // then couldn't clear its pages (R18-B7). Once Blitz has finished starting up.
+                Craft::$app->onAfterRequest(
+                    fn() => FailOpen::run('Clearing tested pages', fn() => $this->pageCache->clearLiveTestPages())
+                );
             }
         });
         Event::on(Plugins::class, Plugins::EVENT_BEFORE_DISABLE_PLUGIN, function (PluginEvent $event): void {
@@ -554,7 +562,11 @@ class ABTestCraft extends BasePlugin
 
         // Edits to a running or paused test's pages go in its history
         Event::on(Entry::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
-            FailOpen::run('Recording an edit in a test\'s history', fn() => $this->activity->handleEntrySaved($event));
+            // After the save: inside it, a colleague saving the test at that moment could undo it (R18-D1)
+            FailOpen::afterCommit(
+                'Recording an edit in a test\'s history',
+                fn() => $this->activity->handleEntrySaved($event)
+            );
         });
 
         // Variant drafts: merging, safeguards, and what the entry editor says about tests
@@ -791,8 +803,10 @@ class ABTestCraft extends BasePlugin
      * The tracking script's settings for one test and version: on its tested
      * page, and (for tests whose goals count on any page) on other pages too,
      * handed to the page script by the page-visit endpoint
+     *
+     * @param models\Goal[]|null $goals The test's enabled goals, when they're loaded already
      */
-    public function getTrackingConfig(Test $test, string $variant): array
+    public function getTrackingConfig(Test $test, string $variant, ?array $goals = null): array
     {
         $settings = $this->getSettings();
 
@@ -815,7 +829,7 @@ class ABTestCraft extends BasePlugin
             'testName' => $settings->enableDataLayer ? $test->name : null,
             'experienceVariant' => self::experienceVariant($test, $variant),
             // New multi-goal configuration
-            'goals' => $test->getGoalsJsConfig(),
+            'goals' => $test->getGoalsJsConfig($goals),
             // Keep legacy fields for backward compatibility
             'goalType' => $test->goalType,
             'goalValue' => $test->goalValue,
@@ -970,7 +984,8 @@ class ABTestCraft extends BasePlugin
         if (self::canManageEmails($user)) {
             $alert .= ' <a class="go" href="' . UrlHelper::cpUrl('abtestcraft/emails') . '">'
                 . Craft::t('abtestcraft', 'Choose who gets them') . '</a>';
-        } elseif (self::canViewResults($user)) {
+        } elseif ($listHere && self::canViewResults($user) && !$this->recipients->hasUser((int) $user?->id)) {
+            // (not where the list isn't emailed from, and not for someone on it already)
             $alert .= ' ' . Craft::t('abtestcraft', 'Use “Email me” on the Tests page to get them yourself.');
         }
 

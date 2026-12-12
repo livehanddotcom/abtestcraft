@@ -130,7 +130,8 @@ class ActivityService extends Component
         // A day picked for it (not in the future: a note says what happened)
         $dated = $at !== null && $at < $now;
         $record->eventAt = Db::prepareDateForDb($dated ? $at : $now);
-        $record->data = $dated ? ['dateOnly' => true] : null;
+        // (the day as picked: the moment alone is the day before for people further west)
+        $record->data = $dated ? ['dateOnly' => true, 'day' => $at->format('Y-m-d')] : null;
         $record->save(false);
 
         return $this->createModel($record);
@@ -166,7 +167,18 @@ class ActivityService extends Component
     /**
      * A test's settings as people read them, to compare before and after a save
      *
-     * @return array<string, array{label: string, value: string, detail?: bool, keptOnly?: bool}>
+     * Entries come with their IDs too (a reader who can't view one doesn't get its name), dates with the moment itself
+     * (each reader sees it in their own time zone), and variant drafts with theirs (all named alike by the plugin).
+     *
+     * @return array<string, array{
+     *     label: string,
+     *     value: string,
+     *     detail?: bool,
+     *     keptOnly?: bool,
+     *     entries?: array<int, array{id: int, name: string}>,
+     *     date?: string|null,
+     *     drafts?: array<string, int|null>
+     * }>
      */
     public function describeSettings(Test $test): array
     {
@@ -186,6 +198,7 @@ class ActivityService extends Component
             'controlEntryId' => [
                 'label' => 'Original page',
                 'value' => $this->entryName($test->controlEntryId, $test->siteId),
+                'entries' => $this->namedEntries([$test->controlEntryId], $test->siteId),
             ],
             'variantEntryId' => [
                 'label' => $test->isMultiVariant() ? 'Variants' : 'Variant',
@@ -197,6 +210,16 @@ class ActivityService extends Component
                         fn($variant) => $this->entryName($variant->entryId, $test->siteId),
                         $test->getVariants()
                     )),
+                'entries' => $test->isDraftVariant() ? [] : $this->namedEntries(array_map(
+                    fn($variant) => $variant->entryId,
+                    $test->getVariants()
+                ), $test->siteId),
+                'drafts' => $test->isDraftVariant()
+                    ? array_column(array_map(
+                        fn($variant) => ['key' => $variant->key, 'draftId' => $variant->draftId],
+                        $test->getVariants()
+                    ), 'draftId', 'key')
+                    : [],
             ],
             'trafficSplit' => [
                 'label' => 'Traffic split',
@@ -251,8 +274,16 @@ class ActivityService extends Component
                     ? ''
                     : ($purchase->getJudgeOn() === Goal::JUDGE_RATE ? 'Purchase rate' : 'Revenue per visitor'),
             ],
-            'scheduledStartAt' => ['label' => 'Scheduled start', 'value' => self::formatDate($test->scheduledStartAt)],
-            'scheduledEndAt' => ['label' => 'Scheduled end', 'value' => self::formatDate($test->scheduledEndAt)],
+            'scheduledStartAt' => [
+                'label' => 'Scheduled start',
+                'value' => self::formatDate($test->scheduledStartAt),
+                'date' => $test->scheduledStartAt ? DateTimeHelper::toIso8601($test->scheduledStartAt) ?: null : null,
+            ],
+            'scheduledEndAt' => [
+                'label' => 'Scheduled end',
+                'value' => self::formatDate($test->scheduledEndAt),
+                'date' => $test->scheduledEndAt ? DateTimeHelper::toIso8601($test->scheduledEndAt) ?: null : null,
+            ],
             'whenWinnerFound' => [
                 'label' => 'When a winner is found',
                 'value' => match ($test->whenWinnerFound) {
@@ -282,8 +313,7 @@ class ActivityService extends Component
     /**
      * Record what a save of the test's settings changed, if anything
      *
-     * @param array<string, array{label: string, value: string, detail?: bool, keptOnly?: bool}> $before
-     *        From describeSettings()
+     * @param array<string, array<string, mixed>> $before From describeSettings()
      */
     public function recordSettingsChanges(Test $test, array $before): ?Activity
     {
@@ -291,15 +321,60 @@ class ActivityService extends Component
         foreach ($this->describeSettings($test) as $key => $after) {
             $old = $before[$key]['value'] ?? '';
             $keptOnly = $after['keptOnly'] ?? false;
+            if ($key === 'variantEntryId' && $old === $after['value']) {
+                // The test compares something else from then on (R18-JF-2)
+                $draftsBefore = $before[$key]['drafts'] ?? [];
+                array_push($changes, ...self::draftChanges($test, $draftsBefore, $after['drafts'] ?? []));
+            }
             if ($old === $after['value'] || ($keptOnly && self::sameForKept($old, $after['value']))) {
                 continue;
             }
             $changes[] = ($after['detail'] ?? true)
-                ? ['label' => $after['label'], 'from' => $old, 'to' => $after['value']]
+                ? ['label' => $after['label'], 'from' => $old, 'to' => $after['value']] + array_filter([
+                    'fromEntries' => $before[$key]['entries'] ?? null,
+                    'toEntries' => $after['entries'] ?? null,
+                    'fromDate' => $before[$key]['date'] ?? null,
+                    'toDate' => $after['date'] ?? null,
+                ])
                 : ['label' => $after['label'], 'from' => '', 'to' => ''];
         }
 
         return $changes ? $this->record($test, Activity::TYPE_SETTINGS, ['changes' => $changes]) : null;
+    }
+
+    /**
+     * Variants given another draft of the page
+     *
+     * @param array<string, int|null> $before Variant key => draft ID
+     * @param array<string, int|null> $after
+     * @return array<int, array{label: string, from: string, to: string}>
+     */
+    private static function draftChanges(Test $test, array $before, array $after): array
+    {
+        $changes = [];
+        foreach (array_intersect_key($after, $before) as $key => $draftId) {
+            if ($draftId !== null && (int) $draftId !== (int) $before[$key]) {
+                $changes[] = [
+                    'label' => $test->isMultiVariant() ? $test->getVersionLabel((string) $key) : 'Variant',
+                    'from' => $before[$key] === null ? 'None' : 'A draft of the original page',
+                    'to' => 'Another draft of the original page',
+                ];
+            }
+        }
+
+        return $changes;
+    }
+
+    /**
+     * @param array<int|null> $ids
+     * @return array<int, array{id: int, name: string}>
+     */
+    private function namedEntries(array $ids, ?int $siteId): array
+    {
+        return array_values(array_map(
+            fn(int $id) => ['id' => $id, 'name' => $this->entryName($id, $siteId)],
+            array_map('intval', array_filter($ids))
+        ));
     }
 
     /**

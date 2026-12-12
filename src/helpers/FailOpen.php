@@ -29,6 +29,9 @@ final class FailOpen
      * editor's save, and inside it a conflict with a page view counting at the same moment (a deadlock, or on
      * MariaDB 11.6+ a snapshot isolation conflict, which rolls back the whole transaction) failed the save itself
      * (R17-K1). If the caller's transaction is rolled back, so is the work it would have counted: it's dropped.
+     *
+     * Nothing tells when only a part of the transaction (a savepoint) was rolled back, so $work reads what it counts
+     * from the database again rather than trusting what it was given (R18-O2).
      */
     public static function afterCommit(string $what, callable $work): void
     {
@@ -45,10 +48,17 @@ final class FailOpen
         }
         self::$listening[$id] = true;
         $db->on(\yii\db\Connection::EVENT_COMMIT_TRANSACTION, static function () {
-            // In order; work that commits a transaction of its own runs what's left from here
-            while (($next = array_shift(self::$deferred)) !== null) {
-                self::run($next[0], $next[1]);
+            // Taken first: work that uses a transaction of its own doesn't run, or drop, what's left here
+            $deferred = self::$deferred;
+            self::$deferred = [];
+            foreach ($deferred as [$what, $work]) {
+                self::run($what, $work);
             }
+        });
+        // A commit that failed, or a connection that dropped, fires neither event. What was waiting for it was never
+        // saved, so it mustn't run after the next transaction, in a queue worker another job's (R18-O5)
+        $db->on(\yii\db\Connection::EVENT_BEGIN_TRANSACTION, static function () {
+            self::$deferred = [];
         });
         $db->on(\yii\db\Connection::EVENT_ROLLBACK_TRANSACTION, static function () {
             self::$deferred = [];
@@ -82,10 +92,11 @@ final class FailOpen
             if ($db->getTransaction() !== null) {
                 $savepoint = $db->beginTransaction();
                 $level = $savepoint->level;
+                self::mark($db, $level);
             }
             $result = $work();
         } catch (\Throwable $e) {
-            if ($savepoint !== null && self::callerTransactionLost($db, $savepoint, $level)) {
+            if ($savepoint !== null && self::callerTransactionLost($db, $savepoint, $level, 'ROLLBACK TO')) {
                 throw $e;
             }
             if ($savepoint !== null && $savepoint->getIsActive() && $savepoint->level === $level) {
@@ -103,7 +114,7 @@ final class FailOpen
         if ($savepoint === null) {
             return $result;
         }
-        if (self::callerTransactionLost($db, $savepoint, $level)) {
+        if (self::callerTransactionLost($db, $savepoint, $level, 'RELEASE')) {
             throw new \yii\db\Exception(sprintf(
                 'ABTestCraft: the database transaction was rolled back during %s (a deadlock or a write conflict), '
                 . 'so the work around it was stopped.',
@@ -135,17 +146,45 @@ final class FailOpen
     }
 
     /**
-     * The caller's transaction is gone when the connection is no longer in one: MySQL rolls back the whole
-     * transaction on a deadlock, and Yii's commit and rollBack then skip their savepoint SQL without a word (R14-F1).
+     * MySQL and MariaDB: a savepoint of our own inside Yii's, to ask the database afterwards whether the transaction
+     * is still the one we started in (callerTransactionLost)
+     */
+    private static function mark(\yii\db\Connection $db, int $level): void
+    {
+        if ($db->getDriverName() === 'mysql' && $db->getMasterPdo()?->inTransaction()) {
+            $db->createCommand("SAVEPOINT abtestcraft$level")->execute();
+        }
+    }
+
+    /**
+     * Whether the caller's transaction is gone: MySQL rolls back the whole transaction on a deadlock, and MariaDB
+     * 11.6+ on a snapshot isolation conflict too.
+     *
+     * PDO can't tell: after either error it still says it's in a transaction (R18-D1; only an explicit ROLLBACK, which
+     * R14-F1 was tested with, changes its mind), and Craft ignores "SAVEPOINT does not exist". So the database is
+     * asked: its savepoints went with the transaction. On Postgres neither error undoes more than the savepoint.
+     *
      * The savepoint is unwound in Yii's bookkeeping so the caller's own rollBack works at its level.
+     *
+     * @param string $statement What to do with our own savepoint if it's there: `ROLLBACK TO` or `RELEASE`
      */
     private static function callerTransactionLost(
         \yii\db\Connection $db,
         \yii\db\Transaction $savepoint,
         int $level,
+        string $statement,
     ): bool {
         if ($db->getMasterPdo()?->inTransaction() !== false) {
-            return false;
+            if ($db->getDriverName() !== 'mysql') {
+                return false;
+            }
+            try {
+                $db->createCommand("$statement SAVEPOINT abtestcraft$level")->execute();
+
+                return false;
+            } catch (\Throwable) {
+                // Gone, with the caller's work (or the connection is)
+            }
         }
         while ($savepoint->getIsActive() && $savepoint->level >= $level) {
             try {

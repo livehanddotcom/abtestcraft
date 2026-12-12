@@ -146,7 +146,7 @@ class FailOpenIntegrationTest extends Unit
         $consent = new class extends ConsentService {
             public bool $called = false;
 
-            public function getConsentScript(): string
+            public function getConsentScript(?string $endpoint = null): string
             {
                 $this->called = true;
                 throw new \RuntimeException('R10 test: the plugin\'s tables are unreadable');
@@ -275,6 +275,133 @@ class FailOpenIntegrationTest extends Unit
         $transaction->rollBack();
         $this->assertFalse($transaction->getIsActive());
         $this->assertNull($state->get($before));
+    }
+
+    /**
+     * R18-D1: after a real deadlock PDO still says it's in a transaction (unlike after the ROLLBACK above), and Craft
+     * ignores that the savepoint is gone: the caller was told nothing, and an editor's save was lost while Craft said
+     * it was saved
+     *
+     * @group needs-mysql
+     * @dataProvider transactionLostProvider
+     */
+    public function testARealDeadlockReachesTheCaller(bool $pluginCatchesIt): void
+    {
+        $db = Craft::$app->getDb();
+        if ($db->getDriverName() !== 'mysql') {
+            $this->markTestSkipped('On Postgres a deadlock undoes only the savepoint');
+        }
+        $state = ABTestCraft::getInstance()->state;
+        [$before, $mine, $theirs] = [$this->stateKey(), $this->stateKey(), $this->stateKey()];
+        $state->set($mine, '0');
+        $state->set($theirs, '0');
+
+        // The other side of the deadlock. It has changed more rows, so InnoDB picks our transaction to roll back
+        $table = $db->quoteTableName($db->getSchema()->getRawTableName('{{%abtestcraft_state}}'));
+        $child = proc_open([PHP_BINARY, '-r', <<<'PHP'
+            [$table, $mine, $theirs, $prefix] = array_slice($argv, 1);
+            $pdo = new PDO(getenv('R18_DSN'), getenv('R18_USER'), getenv('R18_PASSWORD'), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            $pdo->beginTransaction();
+            for ($i = 0; $i < 300; $i++) {
+                $pdo->exec("INSERT INTO $table (`key`, value, dateCreated, dateUpdated) VALUES ('$prefix-$i', '', NOW(), NOW())");
+            }
+            $pdo->exec("UPDATE $table SET value = '1' WHERE `key` = '$theirs'");
+            echo "locked\n";
+            usleep(700000);
+            try {
+                $pdo->exec("UPDATE $table SET value = '1' WHERE `key` = '$mine'");
+            } catch (Throwable) {
+            }
+            $pdo->rollBack();
+            PHP, $table, $mine, $theirs, $before], [1 => ['pipe', 'w']], $pipes, null, [
+            'R18_DSN' => $db->dsn, 'R18_USER' => $db->username, 'R18_PASSWORD' => $db->password,
+        ] + getenv());
+        $this->assertSame("locked\n", fgets($pipes[1]));
+
+        $transaction = $db->beginTransaction();
+        $thrown = null;
+        try {
+            $state->set($before, 'the caller\'s work');
+            $state->set($mine, '2');
+            FailOpen::run('R18 test', function () use ($state, $theirs, $pluginCatchesIt) {
+                try {
+                    $state->set($theirs, '2');
+                } catch (\Throwable $e) {
+                    if (!$pluginCatchesIt) {
+                        throw $e;
+                    }
+                }
+            });
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            $thrown = $e;
+            $this->assertSame(1, $transaction->level);
+            $transaction->rollBack();
+        } finally {
+            proc_close($child);
+        }
+
+        $this->assertNotNull($thrown, 'The caller was told nothing, and its work is gone');
+        $this->assertNull($state->get($before));
+    }
+
+    /**
+     * R18-D1 on MariaDB 11.6+'s defaults: someone else changed a row between our reading and writing it. The
+     * database undoes the whole transaction for that too. (On other databases the write goes through, and the
+     * caller's work is there.)
+     */
+    public function testARealWriteConflictReachesTheCaller(): void
+    {
+        $db = Craft::$app->getDb();
+        $state = ABTestCraft::getInstance()->state;
+        [$before, $hot] = [$this->stateKey(), $this->stateKey()];
+        $state->set($hot, '0');
+        $table = $db->quoteTableName($db->getSchema()->getRawTableName('{{%abtestcraft_state}}'));
+        $key = $db->quoteColumnName('key');
+        $other = new \PDO($db->dsn, $db->username, $db->password, [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+
+        $transaction = $db->beginTransaction();
+        $thrown = null;
+        try {
+            $state->set($before, 'the caller\'s work');
+            $state->get($hot);
+            $other->exec("UPDATE $table SET value = '1' WHERE $key = '$hot'");
+            FailOpen::run('R18 test', fn() => $state->set($hot, '2'));
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            $thrown = $e;
+            $transaction->rollBack();
+        }
+        $this->assertTrue(
+            $thrown !== null || $state->get($before) !== null,
+            'The caller was told nothing, and its work is gone'
+        );
+    }
+
+    /**
+     * R18-O5: a commit that fails fires no event, so work waiting for it stayed, and ran after the next transaction:
+     * an order that was never saved was counted
+     */
+    public function testWorkWaitingForACommitThatFailedIsDropped(): void
+    {
+        $db = Craft::$app->getDb();
+        $ran = new \ArrayObject();
+        $db->beginTransaction();
+        FailOpen::afterCommit('R18 test', fn() => $ran->append('never saved'));
+        // The connection drops inside the transaction
+        $db->close();
+        $db->open();
+
+        $transaction = $db->beginTransaction();
+        FailOpen::afterCommit('R18 test', function () use ($ran, $db) {
+            $ran->append('first');
+            // A transaction of its own doesn't drop what's left
+            $db->beginTransaction()->commit();
+        });
+        FailOpen::afterCommit('R18 test', fn() => $ran->append('second'));
+        $transaction->commit();
+
+        $this->assertSame(['first', 'second'], $ran->getArrayCopy());
     }
 
     public static function transactionLostProvider(): array

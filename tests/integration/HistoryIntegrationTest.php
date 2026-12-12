@@ -259,6 +259,66 @@ class HistoryIntegrationTest extends Unit
     // Notes
     // ========================================
 
+    /**
+     * R18-JF-2: giving a variant another draft of the page changes what's compared, and wasn't in the history (every
+     * draft reads "A draft of the original page")
+     */
+    public function testGivingAVariantAnotherDraftIsRecorded(): void
+    {
+        $activity = ABTestCraft::getInstance()->activity;
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        $test->variantType = Test::VARIANT_TYPE_DRAFT;
+        $variant = $test->getFirstVariant();
+        $variant->entryId = null;
+        $variant->draftId = 101;
+        $before = $activity->describeSettings($test);
+        $this->assertNull($activity->recordSettingsChanges($test, $before));
+
+        $variant->draftId = 102;
+        $this->assertSame([[
+            'label' => 'Variant', 'from' => 'A draft of the original page', 'to' => 'Another draft of the original page',
+        ]], $activity->recordSettingsChanges($test, $before)?->getChanges());
+    }
+
+    /**
+     * R18-JD-3: a changed start time was stored as text in the editor's time zone, and read as if it were the reader's
+     */
+    public function testAChangedTimeIsShownInTheReadersTimeZone(): void
+    {
+        $activity = ABTestCraft::getInstance()->activity;
+        $test = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null]);
+        $before = $activity->describeSettings($test);
+        $test->scheduledStartAt = new DateTime('2099-03-02 14:00', new \DateTimeZone('UTC'));
+        $item = $activity->recordSettingsChanges($test, $before);
+        $this->assertNotNull($item);
+        $item = $activity->getById((int) $item->id);
+
+        $formatter = Craft::$app->getFormatter();
+        $zone = $formatter->timeZone;
+        $shown = [];
+        try {
+            foreach (['UTC', 'America/Los_Angeles'] as $formatter->timeZone) {
+                $shown[] = $item?->getChangesFor(null)[0]['to'];
+                $this->assertSame($formatter->asDatetime($test->scheduledStartAt, 'short'), end($shown));
+            }
+        } finally {
+            $formatter->timeZone = $zone;
+        }
+        $this->assertNotSame($shown[0], $shown[1]);
+    }
+
+    /**
+     * R18-JD-4: a note for a day was shown as the day before to people further west
+     */
+    public function testANoteForADayKeepsItsDay(): void
+    {
+        $activity = ABTestCraft::getInstance()->activity;
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        $note = $activity->addNote($test, 'Sent the newsletter', new DateTime('2026-03-10 00:00', new \DateTimeZone('Europe/Berlin')));
+        $this->assertSame('2026-03-10', $activity->getById((int) $note?->id)?->getDay());
+        $this->assertNull($activity->addNote($test, 'Now')?->getDay());
+    }
+
     public function testNotes(): void
     {
         $activity = ABTestCraft::getInstance()->activity;

@@ -124,7 +124,7 @@ class MultiVariantIntegrationTest extends Unit
         foreach ($oldDraftIds as $i => $draftId) {
             $draft = Entry::find()->draftId($draftId)->status(null)->one();
             $this->assertSame(
-                'Variant ' . ['A', 'B'][$i] . ' from A/B test “' . $test->name . '” (ended)',
+                'Variant ' . ['A', 'B'][$i] . ' from A/B test “' . $test->name . '” (replaced)',
                 VariantDraftsService::draftBehavior($draft)->draftName,
                 'The old drafts stay, as regular drafts of the old page'
             );

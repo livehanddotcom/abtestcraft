@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\elements\Entry;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use yii\base\Event;
@@ -214,13 +215,13 @@ class FormSubmissionService extends Component
 
     /**
      * Handle a form plugin's success event: front-end requests only, so
-     * control panel actions (e.g. Formie's "mark complete") and console
-     * commands never count, and a failure here never breaks the submission.
+     * control panel actions (e.g. Formie's "mark complete"), console commands
+     * and queue jobs never count, and a failure here never breaks the submission.
      */
     private function handleSubmissionEvent(string $pluginHandle, string $formHandle): void
     {
         $request = Craft::$app->getRequest();
-        if (!$request->getIsSiteRequest()) {
+        if (!VisitorRequest::isOwn()) {
             return;
         }
 

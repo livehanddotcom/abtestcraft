@@ -22,4 +22,19 @@
         canManage: currentUser.can('abtestcraft:manageTests'),
         canShare: currentUser.can('abtestcraft:shareTests'),
     } %}
+    {# Straight to a panel ("Share a preview", a saved note). Not a #hash: Craft's control panel takes those for its
+       tabs, and drops them (R18-A8) #}
+    {% js %}
+        (function () {
+            var url = new URL(window.location.href);
+            var ids = { share: 'abtc-share-title', history: 'abtc-history-title' };
+            var title = document.getElementById(ids[url.searchParams.get('panel')] || '');
+            if (!title) { return; }
+            title.setAttribute('tabindex', '-1');
+            title.scrollIntoView();
+            title.focus({ preventScroll: true });
+            url.searchParams.delete('panel');
+            window.history.replaceState(window.history.state, '', url.href);
+        })();
+    {% endjs %}
 {% endblock %}

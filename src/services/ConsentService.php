@@ -183,11 +183,17 @@ class ConsentService extends Component
      * only when the page sets no default for a region (R14-C1): with
      * `default: denied` for the EU and `default: granted` everywhere else,
      * the script can't tell where the visitor is, so it waits for the
-     * visitor's choice. Withdrawing consent keeps the marker cookie, so the
-     * next page's beacon reaches the server, which removes the visitor's
-     * cookies (R14-C2).
+     * visitor's choice.
+     *
+     * Withdrawing consent asks the server to remove the visitor's cookies
+     * there and then (the visitor ID and the test cookies are HttpOnly: the
+     * script can't), half a second later in case the banner corrects itself.
+     * The marker cookie stays until the server has, so if they leave first,
+     * the next page's beacon does it (R14-C2, R18-A2).
+     *
+     * @param string|null $endpoint A fixed stand-in for the page-visit endpoint, for comparing the script itself
      */
-    public function getConsentScript(): string
+    public function getConsentScript(?string $endpoint = null): string
     {
         if (!$this->isRequired()) {
             return '';
@@ -199,13 +205,19 @@ class ConsentService extends Component
         $signal = Json::encode($settings->consentModeSignal, $flags);
         $maxAge = max(1, $settings->cookieDuration) * 86400;
         $banner = $this->getBannerCheckScript();
+        $marker = AssignmentService::MARKER_COOKIE;
+        $endpoint ??= ABTestCraft::getInstance()->pageVisits->actionPath('abtestcraft/track/page');
+        $url = Json::encode($endpoint, $flags | JSON_UNESCAPED_SLASHES);
 
         return <<<JS
 <script>(function(){
 var C={$cookie},S={$signal};
 function set(v){var c=C+'='+(v?'1':'0')+';path=/;max-age={$maxAge};SameSite=Lax';
 if(location.protocol==='https:'){c+=';Secure';}document.cookie=c;
-if(!v){document.cookie='_abtestcraft_first=;path=/;max-age=0';}}
+if(!v){document.cookie='_abtestcraft_first=;path=/;max-age=0';setTimeout(gone,500);}}
+function gone(){if(ck(C)!=='0'||ck('{$marker}')!=='1'||document.prerendering||!window.fetch){return;}
+var d=new FormData();d.append('url',location.href);
+fetch({$url},{method:'POST',body:d,credentials:'same-origin',keepalive:true}).catch(function(){});}
 function ck(n){var a=document.cookie.split(';');for(var i=0;i<a.length;i++){var p=a[i].replace(/^\s+/,'');
 if(p.indexOf(n+'=')===0){var v=p.substring(n.length+1);
 try{return decodeURIComponent(v);}catch(e){return v;}}}return null;}
