@@ -76,15 +76,17 @@
         {% if item.type == 'pageEdited' and (item.data.draftId ?? false) %}
             {% set draft = craft.entries.draftId(item.data.draftId).siteId(test.siteId).status(null).one() %}
             <p class="abtc-tl-detail">
-                {% if draft %}
+                {% if draft and currentUser and draft.canView(currentUser) %}
                     <a href="{{ draft.cpEditUrl }}">{{ draft.draftName }}</a><span class="light">: variant visitors saw the change right away</span>
+                {% elseif draft %}
+                    The variant draft<span class="light">: variant visitors saw the change right away</span>
                 {% else %}
                     The variant draft <span class="light">(since published or deleted)</span>
                 {% endif %}
             </p>
         {% elseif item.type in ['variantPublished', 'variantDeleted'] %}
             {% set entry = craft.entries.id(item.data.entryId ?? 0).siteId(test.siteId).status(null).one() %}
-            {% if entry %}
+            {% if entry and currentUser and entry.canView(currentUser) %}
                 <p class="abtc-tl-detail">
                     <a href="{{ entry.cpEditUrl }}">{{ entry.title }}</a>{% if item.type == 'variantPublished' %}<span class="light">: its revisions can undo it</span>{% endif %}
                 </p>
@@ -92,7 +94,9 @@
         {% elseif item.type == 'pageEdited' %}
             {% set entry = craft.entries.id(item.data.entryId ?? 0).siteId(test.siteId).status(null).one() %}
             <p class="abtc-tl-detail">
-                {% if entry %}
+                {% if entry and not (currentUser and entry.canView(currentUser)) %}
+                    The page <span class="light">(an entry you can’t view)</span>
+                {% elseif entry %}
                     <a href="{{ entry.cpEditUrl }}">{{ entry.title }}</a><span class="light">: its revisions show what changed</span>
                 {% else %}
                     {{ item.data.title ?? 'The page' }} <span class="light">(since deleted)</span>

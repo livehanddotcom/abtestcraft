@@ -793,6 +793,70 @@ class VariantDraftsIntegrationTest extends Unit
             Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
             $reverted = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
             $this->assertSame(['X' => ['Y1', 'Y2'], 'K' => []], $blocks($reverted), "Reverting brings the group back as it was ($end)");
+
+            // R17-V1: after publishing, the reverted page's blocks inside the group were that revision's own, so the
+            // page's next edit changed the revision from before the test too
+            sleep(1);
+            [$rx, $rk] = $reverted->getFieldValue($matrix)->status(null)->all();
+            $ys = $rx->getFieldValue($inner)->status(null)->all();
+            $reverted->setFieldValue($matrix, ['sortOrder' => [(string) $rx->id, (string) $rk->id], 'entries' => [
+                (string) $rx->id => $group('X', [
+                    'sortOrder' => array_map(fn(Entry $y) => (string) $y->id, $ys),
+                    'entries' => [(string) $ys[0]->id => $item('Y1 later')],
+                ]),
+            ]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($reverted), json_encode($reverted->getErrors()));
+            $edited = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $this->assertSame(['X' => ['Y1 later', 'Y2'], 'K' => []], $blocks($edited));
+            $revision = Entry::find()->id($revision->id)->revisions()->siteId($page->siteId)->status(null)->one();
+            $this->assertSame(['X' => ['Y1', 'Y2'], 'K' => []], $blocks($revision), "The revision from before the test stays as it was ($end)");
+        }
+    }
+
+    /**
+     * R17-V3: the record of kept blocks was read once per request and written back whole, so a record another
+     * request saved in between was lost, and publishing that test's variant later took its page's blocks from its
+     * revisions (as R16-N1)
+     */
+    public function testAKeptBlocksRecordSavedByAnotherRequestIsKept(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $key = \livehand\abtestcraft\services\VariantDraftsService::KEPT_BLOCKS_KEY;
+        $before = $state->get($key);
+        try {
+            [$page, $matrix] = $this->makeVersionedPage(true);
+            [$groupType, $inner, $itemType] = $this->nestedMatrix($matrix);
+            $page->setFieldValue($matrix, ['sortOrder' => ['new1'], 'entries' => [
+                'new1' => ['type' => $groupType, 'enabled' => true, 'title' => 'X', 'fields' => [$inner => [
+                    'sortOrder' => ['new1'],
+                    'entries' => ['new1' => ['type' => $itemType, 'enabled' => true, 'title' => 'Y1', 'fields' => []]],
+                ]]],
+            ]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+            $test = $this->createTest($page, Test::STATUS_RUNNING);
+            $draft = $test->getVariantEntry();
+            $x = $draft->getFieldValue($matrix)->status(null)->one();
+            $draft->setFieldValue($matrix, ['sortOrder' => [(string) $x->id], 'entries' => [
+                (string) $x->id => ['type' => $groupType, 'enabled' => true, 'title' => 'X (variant)', 'fields' => []],
+            ]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+
+            // This request reads the record; another request records its own kept group meanwhile
+            ABTestCraft::getInstance()->variantDrafts->hasKeptBlocks(0);
+            $other = ['999999' => ['owners' => [], 'restored' => []]];
+            $state->set($key, (string) json_encode($other));
+
+            // Then the page removes the group the variant kept, and this request records it
+            $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $page->setFieldValue($matrix, ['sortOrder' => [], 'entries' => []]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+            Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+
+            $kept = json_decode((string) $state->get($key), true);
+            $this->assertArrayHasKey('999999', $kept, "The other request's record is kept");
+            $this->assertCount(2, $kept, "This request's record is there too");
+        } finally {
+            $state->set($key, $before ?? '{}');
         }
     }
 
@@ -1065,6 +1129,7 @@ class VariantDraftsIntegrationTest extends Unit
                 'test' => $test,
                 'otherSiteName' => $context['otherSiteName'],
                 'testSiteName' => $context['testSiteName'],
+                'sharedFields' => [],
             ], \craft\web\View::TEMPLATE_MODE_CP);
             $this->assertStringContainsString('no visitors see what you save here', $html);
             $this->assertStringNotContainsString('seeing this draft now', $html);
@@ -1290,6 +1355,149 @@ class VariantDraftsIntegrationTest extends Unit
     /**
      * A page of its own (title field, URL, an author), so these tests control what's in it
      */
+    /**
+     * R17-JB-F2: the variant draft opened on another of the page's sites said no visitors see what's saved there, but
+     * fields that site shares with the test's site (not translated per site, Craft's default) change the variant at
+     * once; and the History said variant visitors saw an edit made there to that site's own fields, which they don't
+     *
+     * @group needs-sites-and-revisions
+     */
+    public function testSavingTheVariantOnAnotherSiteSaysWhatReachesItsVisitors(): void
+    {
+        $sites = Craft::$app->getSites()->getAllSites();
+        if (count($sites) < 2) {
+            $this->markTestSkipped('Needs two sites');
+        }
+        $page = $this->makePage((int) $sites[1]->id);
+        $other = Entry::find()->id($page->id)->siteId($sites[1]->id)->status(null)->one();
+        if (!$other || !$other->getType()->hasTitleField) {
+            $this->markTestSkipped('Needs the page on the second site, with a title');
+        }
+        $test = $this->createTest($other, Test::STATUS_RUNNING);
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        $find = fn() => Entry::find()->draftId($test->getVariantEntry()->draftId)->siteId($sites[0]->id)->status(null)->one();
+        if ($find() === null) {
+            $this->markTestSkipped('The draft isn\'t on the first site');
+        }
+        $edits = fn() => (int) \livehand\abtestcraft\records\ActivityRecord::find()
+            ->where(['testId' => $test->id, 'type' => Activity::TYPE_PAGE_EDITED])->count();
+        $type = $other->getType();
+        $method = $type->titleTranslationMethod;
+        try {
+            // Titles translated per site: a title saved on the first site stays there
+            $type->titleTranslationMethod = \craft\base\Field::TRANSLATION_METHOD_SITE;
+            $elsewhere = $find();
+            $this->assertNotContains('Title', $drafts->sharedFieldNames($elsewhere, (int) $sites[1]->id));
+            $elsewhere->title = 'Only on the first site';
+            $this->assertTrue(Craft::$app->getElements()->saveElement($elsewhere));
+            $this->assertNotSame('Only on the first site', $test->getVariantEntry()->title);
+            $this->assertSame(0, $edits(), 'Not in the History: no variant visitor saw it');
+
+            // Titles shared by every site: the notice names it, and saving it there changes the variant
+            $type->titleTranslationMethod = \craft\base\Field::TRANSLATION_METHOD_NONE;
+            $elsewhere = $find();
+            $context = $drafts->getEditorContext($elsewhere);
+            $this->assertContains('Title', $context['sharedFields'] ?? []);
+            $html = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', $context, \craft\web\View::TEMPLATE_MODE_CP);
+            $this->assertStringContainsString($sites[0]->getName() . ' shares', $html);
+            $this->assertStringContainsString('Title', $html);
+            $this->assertStringContainsString('visitors see the change right away', $html);
+            $this->assertStringNotContainsString('no visitors see what you save here', $html);
+            $elsewhere->title = 'On every site';
+            $this->assertTrue(Craft::$app->getElements()->saveElement($elsewhere));
+            $this->assertSame('On every site', $test->getVariantEntry()->title, 'The variant changed');
+            $this->assertSame(1, $edits(), 'In the History');
+        } finally {
+            $type->titleTranslationMethod = $method;
+        }
+    }
+
+    /**
+     * R17-JB-F1: a variant that reordered the page's blocks got the page's order back at the page's next save. Block
+     * order is one for every site the blocks are shared with, but Craft records the change on the site it was made
+     * on, and its merge copied the page's blocks, in the page's order, on the draft's other site. Fails on the old
+     * code with three sites, two of them in a group (R17's JB site); two sites alone don't make Craft copy them.
+     *
+     * @group needs-sites-and-revisions
+     */
+    public function testAVariantsBlockOrderSurvivesThePagesNextSave(): void
+    {
+        $sites = Craft::$app->getSites()->getAllSites();
+        if (count($sites) < 2) {
+            $this->markTestSkipped('Needs two sites');
+        }
+        $page = $this->makePage((int) $sites[1]->id);
+        $page = Entry::find()->id($page->id)->siteId($sites[1]->id)->status(null)->one();
+        $matrix = null;
+        $blockType = null;
+        foreach ($page?->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+            if (
+                $field instanceof \craft\fields\Matrix
+                && in_array((int) $sites[0]->id, array_map('intval', array_map(
+                    fn($site) => is_array($site) ? $site['siteId'] : $site,
+                    \craft\helpers\ElementHelper::supportedSitesForElement($page)
+                )), true)
+                && $field->propagationMethod === \craft\enums\PropagationMethod::All
+            ) {
+                $matrix = $field->handle;
+                $blockType = $field->getEntryTypes()[0] ?? null;
+                break;
+            }
+        }
+        if ($matrix === null || $blockType === null) {
+            $this->markTestSkipped('Needs a Matrix field shared by both sites');
+        }
+        $block = fn() => array_filter([
+            'type' => $blockType->handle,
+            'enabled' => true,
+            'title' => $blockType->hasTitleField ? 'Block ' . StringHelper::randomString(4) : null,
+            'fields' => [],
+        ], fn($v) => $v !== null);
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1', 'new2', 'new3'], 'entries' => [
+            'new1' => $block(), 'new2' => $block(), 'new3' => $block(),
+        ]]);
+        if (!Craft::$app->getElements()->saveElement($page)) {
+            $this->markTestSkipped('Couldn\'t add blocks: ' . json_encode($page->getErrors()));
+        }
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $key = fn(Entry $b) => (int) ($b->getCanonicalId() ?? $b->id);
+        $order = fn() => array_map($key, $test->getVariantEntry()->getFieldValue($matrix)->status(null)->all());
+
+        // The variant moves the last block to the top, and changes nothing else
+        $draft = $test->getVariantEntry();
+        [$a, $b, $c] = array_map(fn(Entry $e) => (string) $e->id, $draft->getFieldValue($matrix)->status(null)->all());
+        $draft->setFieldValue($matrix, ['sortOrder' => [$c, $a, $b]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+        $reordered = $order();
+        $this->assertSame(3, count($reordered));
+
+        // A translator edits a text in one of the page's blocks on the test's site, in the entry editor: through a
+        // provisional draft, applied to the page
+        $text = null;
+        foreach ($blockType->getFieldLayout()->getCustomFields() as $field) {
+            if ($field instanceof \craft\fields\PlainText) {
+                $text = $field->handle;
+                break;
+            }
+        }
+        if ($text === null) {
+            $this->markTestSkipped('Needs a block type with a plain text field');
+        }
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $provisional = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id, null, null, [], true);
+        $blocks = $provisional->getFieldValue($matrix)->status(null)->all();
+        $provisional->setFieldValue($matrix, [
+            'sortOrder' => array_map(fn(Entry $e) => (string) $e->id, $blocks),
+            'entries' => [
+                $blocks[0]->id => array_merge($block(), ['fields' => [$text => 'Edited by a translator']]),
+            ],
+        ]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($provisional), json_encode($provisional->getErrors()));
+        Craft::$app->getDrafts()->applyDraft($provisional);
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+        $this->assertSame($reordered, $order(), 'The variant keeps its own order');
+    }
+
     private function makePage(?int $alsoOnSiteId = null): Entry
     {
         return $this->makePageIn($this->samplePage($alsoOnSiteId));

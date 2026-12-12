@@ -6,6 +6,8 @@
 {# From ABTestCraft::canViewResults() and canManageTests(): the plugin's permissions count only for someone who can open ABTestCraft #}
 {% set canView = canView ?? false %}
 {% set canManage = canManage ?? false %}
+{# Pausing is for people who manage tests; anyone else who edits the page is told to ask them (R17-P4) #}
+{% set pauseFirst = canManage ? 'pause the test first' : 'ask someone who manages A/B tests to pause it first' %}
 {% set resultsUrl = url('abtestcraft/tests/' ~ test.id ~ '/results') %}
 {% set statusLabel = test.isServingWinner() ? 'ended, shown to everyone' : {
     draft: 'not started', running: 'running', paused: 'paused', completed: 'ended',
@@ -16,12 +18,16 @@
         {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
         <p style="margin: 0 0 6px;"><strong>This draft is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}){% if otherSiteName ?? null %} on {{ testSiteName ?? 'another site' }}{% endif %}.</strong></p>
         <p style="margin: 0 0 6px;">
-            {% if otherSiteName ?? null %}
+            {% if (otherSiteName ?? null) and (sharedFields ?? []) is not empty %}
+                {% set testSite = testSiteName ?? 'another site' %}
+                {% set one = sharedFields|length == 1 %}
+                This is its {{ otherSiteName }} version. The test runs on {{ testSite }} only, but {{ otherSiteName }} shares {{ one ? 'this field' : 'these fields' }} with {{ testSite }}: {{ sharedFields|join(', ', ' and ') }}. Saving {{ one ? 'it' : 'them' }} here changes {{ one ? 'it' : 'them' }} in the variant there too{% if test.isRunning() or test.isServingWinner() %}, and visitors see the change right away{% endif %}. Your other changes stay on {{ otherSiteName }}, where no visitors are in the test, but publishing the variant when the test ends publishes this version on {{ otherSiteName }} too.
+            {% elseif otherSiteName ?? null %}
                 This is its {{ otherSiteName }} version. The test runs on {{ testSiteName ?? 'another site' }} only, so no visitors see what you save here, but publishing the variant when the test ends publishes this version on {{ otherSiteName }} too.
             {% elseif test.isServingWinner() %}
                 Everyone sees this draft on the page until it's published, so anything you save here changes what they see.
             {% elseif test.isRunning() %}
-                Visitors who get {{ test.isMultiVariant() ? which : 'the variant' }} are seeing this draft now, so anything you save here changes what they see right away. For bigger changes, pause the test first.
+                Visitors who get {{ test.isMultiVariant() ? which : 'the variant' }} are seeing this draft now, so anything you save here changes what they see right away. For bigger changes, {{ pauseFirst }}.
             {% elseif test.status == 'paused' %}
                 No visitors see it while the test is paused.
             {% else %}
@@ -36,7 +42,7 @@
             {% if test.isServingWinner() %}
                 Everyone sees this entry at the original page's address while the test shows it, so anything you save here changes what they see.
             {% elseif test.isRunning() %}
-                Visitors who get {{ which }} see this entry at the original page's address now, so anything you save here changes what they see right away. For bigger changes, pause the test first, or the results mix two versions of it.
+                Visitors who get {{ which }} see this entry at the original page's address now, so anything you save here changes what they see right away. For bigger changes, {{ pauseFirst }}, or the results mix two versions of it.
             {% else %}
                 No visitors see it while the test is paused.
             {% endif %}
@@ -53,7 +59,7 @@
             {% else %}
                 Some visitors see {{ test.isMultiVariant() ? 'other entries' : 'another entry' }} instead. Changes you save here are noted in the test's history.
             {% endif %}
-            {% if test.isRunning() %}For bigger changes, pause the test first: the variants are being compared against this page.{% endif %}
+            {% if test.isRunning() %}For bigger changes, {{ pauseFirst }}: the variants are being compared against this page.{% endif %}
         </p>
     {% else %}
         <p style="margin: 0 0 6px;"><strong>This page is in {{ test.isRunning() ? 'a running' : 'a paused' }} A/B test, “{{ test.name }}”.</strong></p>

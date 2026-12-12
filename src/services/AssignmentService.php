@@ -6,6 +6,8 @@ namespace livehand\abtestcraft\services;
 
 use Craft;
 use craft\base\Component;
+use craft\db\Query;
+use craft\db\Table;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
@@ -82,8 +84,9 @@ class AssignmentService extends Component
      *   restored from a backup made before they came, or their row couldn't
      *   be saved): linked to the version they already see, and counted
      * - Either, with a cookie from another test (a deleted test's handle
-     *   reused on the same site) or from before 1.10.0, or for a version the
-     *   guardrail switched off: they're new to this test (R14-C3)
+     *   reused on the same site), or from before 1.10.0 for a test created
+     *   since, or for a version the guardrail switched off: they're new to
+     *   this test (R14-C3, R17-JC-1)
      *
      * @return string|null Their version, or null to assign one
      */
@@ -101,11 +104,12 @@ class AssignmentService extends Component
         // deleted test whose handle was reused) and that version still gets visitors: a version the guardrail
         // switched off gains none (R14-C3). Otherwise they're new to the test.
         $code = $this->getTestCode($test);
-        if (
-            $code === null
-            || $this->splitCookieValue($this->getRawTestCookie($test))[1] !== $code
-            || !$test->isVersionActive($variant)
-        ) {
+        $cookieCode = $this->splitCookieValue($this->getRawTestCookie($test))[1];
+        // A cookie from before 1.10.0 has no code. 1.9.0 never renewed the visitor ID, so it often expired first:
+        // for a test that was running before the update, the cookie is taken as this test's, or most of its
+        // visitors were split again after the update, and many saw the other version (R17-JC-1).
+        $fromThisTest = $cookieCode === null ? $this->predatesCookieCodes($test) : $cookieCode === $code;
+        if ($code === null || !$fromThisTest || !$test->isVersionActive($variant)) {
             return null;
         }
         if ($visitorId === null) {
@@ -113,8 +117,37 @@ class AssignmentService extends Component
             $this->setVisitorIdCookie($visitorId);
         }
         $this->linkVisitor($test, $visitorId, $variant);
+        if ($cookieCode === null) {
+            // With this test's code from now on
+            $this->setVariantCookie($test, $variant);
+        }
 
         return $variant;
+    }
+
+    /**
+     * The 1.10.0 update's migration, which came with codes in test cookies
+     */
+    private const COOKIE_CODES_MIGRATION = 'm261210_000001_orders_revenue_index';
+
+    /**
+     * Whether the test was created before the site updated to 1.10.0 (cookies without a code can be its own)
+     */
+    private function predatesCookieCodes(Test $test): bool
+    {
+        if ($test->dateCreated === null) {
+            return false;
+        }
+        $applied = (new Query())
+            ->select(['applyTime'])
+            ->from(Table::MIGRATIONS)
+            ->where(['track' => 'plugin:abtestcraft', 'name' => self::COOKIE_CODES_MIGRATION])
+            ->scalar();
+        if (!is_string($applied) || $applied === '') {
+            return false;
+        }
+
+        return $test->dateCreated < new \DateTime($applied, new \DateTimeZone('UTC'));
     }
 
     /**
@@ -149,7 +182,11 @@ class AssignmentService extends Component
         $segments = ABTestCraft::getInstance()->segments;
         $groups = $segments->getCurrentGroups();
         $segments->applyToRecord($record, $groups);
-        if ($record->save()) {
+        $saved = $this->saveVisitor($record);
+        if (is_string($saved)) {
+            return; // recorded by the visitor's parallel request
+        }
+        if ($saved) {
             if ($this->countNewVisitor($test, $record, $variant)) {
                 $segments->recordNewVisitor($test, $variant, $groups);
             }
@@ -158,6 +195,41 @@ class AssignmentService extends Component
                 "Couldn't link a visitor ID for test {$test->id}: " . json_encode($record->getErrors()),
                 __METHOD__
             );
+        }
+    }
+
+    /**
+     * Save a new visitor record: true if saved, false if not valid, or the version already stored when the
+     * visitor's parallel request recorded them first (R17-K2). That request's insert of the same test and visitor
+     * made this one fail, the page then showed without the test, and the failure was logged as an error.
+     */
+    private function saveVisitor(VisitorRecord $record): bool|string
+    {
+        $db = Craft::$app->getDb();
+        // Inside a transaction, a failed insert on Postgres would abort it: only the savepoint goes
+        $savepoint = $db->getTransaction() !== null ? $db->beginTransaction() : null;
+        try {
+            $saved = $record->save();
+            $savepoint?->commit();
+
+            return $saved;
+        } catch (\Throwable $e) {
+            if ($savepoint?->getIsActive()) {
+                $savepoint->rollBack();
+            }
+            if (!$e instanceof \yii\db\IntegrityException) {
+                throw $e;
+            }
+            $stored = (new Query())
+                ->select(['variant'])
+                ->from(VisitorRecord::tableName())
+                ->where(['testId' => $record->testId, 'visitorId' => $record->visitorId])
+                ->scalar();
+            if (!is_string($stored)) {
+                throw $e;
+            }
+
+            return $stored;
         }
     }
 
@@ -276,7 +348,14 @@ class AssignmentService extends Component
         $groups = $segments->getCurrentGroups();
         $segments->applyToRecord($record, $groups);
 
-        if ($record->save()) {
+        $saved = $this->saveVisitor($record);
+        if (is_string($saved)) {
+            // The visitor's parallel request (the page and its images, two tabs) recorded them first: that version
+            $this->setVariantCookie($test, $saved);
+
+            return $saved;
+        }
+        if ($saved) {
             if ($this->countNewVisitor($test, $record, $variant)) {
                 $segments->recordNewVisitor($test, $variant, $groups);
             }

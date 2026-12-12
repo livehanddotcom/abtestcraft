@@ -425,13 +425,17 @@ class MultiVariantIntegrationTest extends Unit
         $context = ABTestCraft::getInstance()->variantDrafts->getEditorContext($variantB);
         $this->assertSame('variantEntry', $context['kind'] ?? null);
         $this->assertSame('Variant B', $context['variantLabel']);
-        $html = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
+        $render = fn(bool $canManage) => Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
             'kind' => $context['kind'],
             'test' => $context['test'],
             'variantLabel' => $context['variantLabel'],
+            'canManage' => $canManage,
         ], \craft\web\View::TEMPLATE_MODE_CP);
+        $html = $render(true);
         $this->assertStringContainsString('This entry is Variant B in the A/B test', $html);
         $this->assertStringContainsString('pause the test first', $html);
+        // Someone who can't pause it is told who can (R17-P4)
+        $this->assertStringContainsString('ask someone who manages A/B tests to pause it first', $render(false));
 
         // Not once the test has ended (and isn't showing it)
         $test->status = Test::STATUS_COMPLETED;

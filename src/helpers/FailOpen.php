@@ -17,6 +17,44 @@ use Craft;
  */
 final class FailOpen
 {
+    /** @var array<int, array{string, callable}> Work waiting for the caller's transaction to commit */
+    private static array $deferred = [];
+
+    /** @var array<int, true> Connections (by object ID) whose commit and rollback are listened to */
+    private static array $listening = [];
+
+    /**
+     * Run $work as run() does, but once the caller's database transaction has committed, if there is one: work
+     * that only counts (an add to cart, an order, a refund) has no reason to be part of a checkout's or an
+     * editor's save, and inside it a conflict with a page view counting at the same moment (a deadlock, or on
+     * MariaDB 11.6+ a snapshot isolation conflict, which rolls back the whole transaction) failed the save itself
+     * (R17-K1). If the caller's transaction is rolled back, so is the work it would have counted: it's dropped.
+     */
+    public static function afterCommit(string $what, callable $work): void
+    {
+        $db = Craft::$app->getDb();
+        if ($db->getTransaction() === null) {
+            self::run($what, $work);
+
+            return;
+        }
+        self::$deferred[] = [$what, $work];
+        $id = spl_object_id($db);
+        if (isset(self::$listening[$id])) {
+            return;
+        }
+        self::$listening[$id] = true;
+        $db->on(\yii\db\Connection::EVENT_COMMIT_TRANSACTION, static function () {
+            // In order; work that commits a transaction of its own runs what's left from here
+            while (($next = array_shift(self::$deferred)) !== null) {
+                self::run($next[0], $next[1]);
+            }
+        });
+        $db->on(\yii\db\Connection::EVENT_ROLLBACK_TRANSACTION, static function () {
+            self::$deferred = [];
+        });
+    }
+
     /**
      * Run $work; on failure log it under $what and return $fallback.
      *
@@ -67,7 +105,7 @@ final class FailOpen
         }
         if (self::callerTransactionLost($db, $savepoint, $level)) {
             throw new \yii\db\Exception(sprintf(
-                'ABTestCraft: the database transaction was rolled back during %s (a deadlock), '
+                'ABTestCraft: the database transaction was rolled back during %s (a deadlock or a write conflict), '
                 . 'so the work around it was stopped.',
                 $what,
             ));

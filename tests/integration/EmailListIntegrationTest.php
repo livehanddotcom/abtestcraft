@@ -142,6 +142,40 @@ class EmailListIntegrationTest extends Unit
         $this->assertCount(2, $entries, 'Email me twice is one entry');
     }
 
+    /**
+     * R17-JA1: everyone got the control panel links, though the list is for people without an account too (a
+     * client, an agency): a link to a login they don't have
+     */
+    public function testControlPanelLinksGoOnlyToPeopleWhoCanOpenThem(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $plugin->getSettings()->notificationEmails = 'Dev@Example.com';
+        $this->assertNull($plugin->recipients->addAddress('client@example.com'));
+        $viewer = $this->createUser(['abtestcraft:viewresults']);
+        $plugin->recipients->addUser($viewer);
+        $admin = $this->createUser([]);
+        $admin->admin = true;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($admin, false));
+        $this->assertNull($plugin->recipients->addAddress((string) $admin->email));
+
+        $test = new \livehand\abtestcraft\models\Test(['id' => 7]);
+        $link = (new \ReflectionMethod($plugin->notifications, 'resultsUrl'))->invoke($plugin->notifications, $test);
+        $this->assertTrue($plugin->notifications->send('Subject', "View results: {$link}", 'test'));
+
+        $byAddress = array_column($this->sent, 'body', 'to');
+        $url = $plugin->notifications->linkUrl('abtestcraft/tests/7/results');
+        foreach ([$viewer->email, $admin->email] as $email) {
+            $this->assertStringStartsWith("View results: {$url}\n", $byAddress[$email], "{$email} can open it");
+        }
+        foreach (['Dev@Example.com', 'client@example.com'] as $email) {
+            $this->assertStringStartsWith(
+                "View results: in the site's control panel, for people with an account there\n",
+                $byAddress[$email],
+                "{$email} has no account"
+            );
+        }
+    }
+
     public function testAddingAnAddress(): void
     {
         $recipients = ABTestCraft::getInstance()->recipients;
@@ -422,7 +456,7 @@ class EmailListIntegrationTest extends Unit
         if ($plugin->notifications->buildWeeklySummary() !== null) {
             $this->assertTrue($plugin->notifications->sendWeeklySummaryIfDue($monday));
             $this->assertSame('client@example.com', $this->sent[0]['to']);
-            $this->assertStringContainsString('abtestcraft/emails', $this->sent[0]['body']);
+            $this->assertStringContainsString("on the Emails page: in the site's control panel", $this->sent[0]['body']);
         }
 
         // sendWeeklySummary in config/abtestcraft.php wins (per environment, on a copy of the live database)

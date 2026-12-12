@@ -77,7 +77,7 @@ use yii\base\Event;
  * ABTestCraft plugin for CraftCMS 5
  * A/B testing for CraftCMS - test page variations and track conversions
  *
- * @author Livehand Inc.
+ * @author LiveHand Inc.
  * @property Settings $settings
  * @property TestsService $tests
  * @property GoalsService $goals
@@ -412,10 +412,16 @@ class ABTestCraft extends BasePlugin
             };
             $before = $statuses($event->oldValue);
             $after = $statuses($event->newValue);
+            // A list in config/abtestcraft.php is what the site runs with, whatever the project config says (R17-R1)
+            $file = Craft::$app->getConfig()->getConfigFromFile('abtestcraft');
+            if (array_key_exists('excludedOrderStatuses', $file)) {
+                return;
+            }
             if (array_diff($before, $after) !== [] || array_diff($after, $before) !== []) {
+                // In the background: thousands of orders can take longer than the settings save should (R17-R4)
                 FailOpen::run(
-                    'Rechecking orders after the excluded statuses changed',
-                    fn() => $this->commerce->recheckExcludedStatuses($before, $after),
+                    'Queueing the recheck of orders after the excluded statuses changed',
+                    fn() => $this->commerce->queueExcludedStatusesRecheck(true, $before),
                 );
             }
         };
@@ -978,11 +984,13 @@ class ABTestCraft extends BasePlugin
      * front of visitors, so the original page needs saving (publishing) rights
      * on the test's site: in Craft 5 anyone who can view an entry can make
      * drafts of it (R16-Z1). An entry used as a variant needs viewing rights,
-     * and saving rights too if it isn't live. Admins can do anything.
+     * and saving rights too if it isn't live; a variant draft needs both
+     * to be shown (R17-P2), not to save the test's settings ($showing false).
+     * Admins can do anything.
      *
      * @return array<string, string>
      */
-    public static function pageAccessProblems(Test $test, ?User $user): array
+    public static function pageAccessProblems(Test $test, ?User $user, bool $showing = true): array
     {
         if (!$user || $user->admin) {
             return [];
@@ -999,7 +1007,17 @@ class ABTestCraft extends BasePlugin
             }
         }
 
-        if (!$test->isDraftVariant()) {
+        if ($test->isDraftVariant()) {
+            // Showing a draft to visitors is publishing it: someone else's draft needs rights to view and save it,
+            // as publishing it does (R17-P2). Saving the test's settings keeps the draft it has (R13).
+            foreach ($showing ? $test->getVariants() : [] as $variant) {
+                $draft = $test->getVariantEntry($variant->key);
+                if ($draft && (!$elements->canView($draft, $user) || !$elements->canSave($draft, $user))) {
+                    $problems['variantDraftIds'] = $test->getVersionLabel($variant->key)
+                        . ' is someone else’s draft you can’t edit, so it can’t be shown to visitors.';
+                }
+            }
+        } else {
             foreach ($test->getVariants() as $variant) {
                 $entry = $variant->entryId
                     ? Entry::find()->id($variant->entryId)->siteId($test->siteId)->status(null)->one()

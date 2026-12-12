@@ -794,6 +794,9 @@ class PageCacheIntegrationTest extends Unit
         $plugin->set('pageCache', $service);
         $key = \livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY;
         try {
+            // A page script that changed since it was recorded (another test can leave it so) clears everything once
+            $plugin->rules->tick();
+            $blitz->clearedAll = 0;
             // Nothing in Blitz: nothing to do
             $plugin->rules->tick();
             $this->assertSame(0, $blitz->clearedAll);
@@ -810,6 +813,114 @@ class PageCacheIntegrationTest extends Unit
             $plugin->set('pageCache', $original);
             $plugin->state->set($key, '');
         }
+    }
+
+    /**
+     * R17-S1: only a running test's own page was checked, so a winner's page, a page below a tested page or a
+     * variant's page cached while ABTestCraft was off stayed in Blitz once it was back
+     *
+     * @group needs-blitz
+     */
+    public function testAnyTestPageCachedWhileOffMeansItWasOff(): void
+    {
+        if (!class_exists('putyourlightson\\blitz\\models\\SiteUriModel')) {
+            $this->markTestSkipped('Needs Blitz installed');
+        }
+        $plugin = ABTestCraft::getInstance();
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue($plugin->tests->startTest($test));
+
+        $this->assertSame(0, $this->clearedAfterACheck([]), 'Nothing in Blitz');
+        $this->assertSame(1, $this->clearedAfterACheck([$child->siteId . ':' . $child->uri => '<html>Original</html>']), 'A page below it');
+        $this->assertSame(1, $this->clearedAfterACheck([$variant->siteId . ':' . $variant->uri => '<html>Variant</html>']), "The variant's page");
+
+        // Its winner shown to everyone: its pages are kept in Blitz, with the page script while it runs
+        $test = $plugin->tests->getTestById($test->id);
+        $this->assertTrue($plugin->tests->completeTest($test, $test->getVariants()[0]->key, true));
+        $page = '<html><head><script>(function(){var A=window.ABTestCraft=window.ABTestCraft||{};})();</script></head></html>';
+        $this->assertSame(0, $this->clearedAfterACheck([$parent->siteId . ':' . $parent->uri => $page]), 'Cached with it running');
+        $this->assertSame(0, $this->clearedAfterACheck([$child->siteId . ':' . $child->uri => $page]));
+        $this->assertSame(1, $this->clearedAfterACheck([$parent->siteId . ':' . $parent->uri => '<html>Original</html>']), 'Cached without it');
+        $this->assertSame(1, $this->clearedAfterACheck([$child->siteId . ':' . $child->uri => '<html>Original</html>']));
+    }
+
+    /**
+     * How often everything was cleared in one once-a-minute check, with Blitz holding $cached ("siteId:uri" => HTML)
+     *
+     * @param array<string, string> $cached
+     */
+    private function clearedAfterACheck(array $cached): int
+    {
+        $plugin = ABTestCraft::getInstance();
+        $blitz = new class {
+            public array $cached = [];
+            public int $clearedAll = 0;
+            public object $cacheStorage;
+            public object $clearCache;
+            public object $cachePurger;
+
+            public function __construct()
+            {
+                $owner = $this;
+                $this->cacheStorage = new class ($owner) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function get(object $siteUri): ?string
+                    {
+                        return $this->owner->cached[$siteUri->siteId . ':' . $siteUri->uri] ?? null;
+                    }
+                };
+                $this->clearCache = new class ($owner) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function clearAll(): void
+                    {
+                        $this->owner->clearedAll++;
+                        $this->owner->cached = [];
+                    }
+
+                    public function __call(string $name, array $arguments): void
+                    {
+                    }
+                };
+                $this->cachePurger = new class {
+                    public function __call(string $name, array $arguments): void
+                    {
+                    }
+                };
+            }
+        };
+        $service = new class ($blitz) extends \livehand\abtestcraft\services\PageCacheService {
+            public function __construct(private object $fakeBlitz)
+            {
+                parent::__construct();
+            }
+
+            protected function getBlitz(): ?object
+            {
+                return $this->fakeBlitz;
+            }
+        };
+        $original = $plugin->get('pageCache');
+        $plugin->set('pageCache', $service);
+        try {
+            // A page script that changed since it was recorded (another test can leave it so) clears everything once
+            $plugin->rules->tick();
+            $blitz->clearedAll = 0;
+            $blitz->cached = $cached;
+            $plugin->rules->tick();
+        } finally {
+            $plugin->set('pageCache', $original);
+            $plugin->state->set(\livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY, '');
+        }
+
+        return $blitz->clearedAll;
     }
 
     /**
