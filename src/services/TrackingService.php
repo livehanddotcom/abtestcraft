@@ -124,8 +124,20 @@ class TrackingService extends Component
             return false;
         }
 
-        $firstOfType = $this->claimConversionSlot($testId, $visitorId, $conversionType, $date);
-        $firstOfAny = $this->claimConversionSlot($testId, $visitorId, self::ANY_GOAL, $date);
+        // Claimed together: if the second claim fails (its table locked), the first is let go, so a later attempt
+        // counts both. Failing here returns false like a failed count, so an order's purchase isn't left marked as
+        // counted (R16-L1)
+        $firstOfType = false;
+        try {
+            $firstOfType = $this->claimConversionSlot($testId, $visitorId, $conversionType, $date);
+            $firstOfAny = $this->claimConversionSlot($testId, $visitorId, self::ANY_GOAL, $date);
+        } catch (\Throwable $e) {
+            if ($firstOfType) {
+                $this->releaseConversionSlot($testId, $visitorId, $conversionType);
+            }
+            Craft::error("Failed to record conversion for test '{$test->handle}': " . $e->getMessage(), __METHOD__);
+            return false;
+        }
 
         $mode = ABTestCraft::getInstance()->getSettings()->conversionCountingMode ?? Settings::COUNTING_PER_GOAL_TYPE;
         $countConversion = match ($mode) {
