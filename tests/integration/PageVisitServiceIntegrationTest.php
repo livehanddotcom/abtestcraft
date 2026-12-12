@@ -263,18 +263,22 @@ class PageVisitServiceIntegrationTest extends Unit
         };
         $db = Craft::$app->getDb();
         $before = $db->commandClass;
-        $console = Craft::$app->getRequest()->getIsConsoleRequest();
-        $queries = function () use ($db, $before, $console): array {
+        $request = Craft::$app->getRequest();
+        $console = $request->getIsConsoleRequest();
+        $cookieKey = $request->cookieValidationKey;
+        $queries = function () use ($db, $before, $request, $console, $cookieKey): array {
             ABTestCraft::getInstance()->variants->forget();
             CountingCommand::$count = 0;
             $db->commandClass = CountingCommand::class;
             // As on a page view: variants aren't remembered in the console
-            Craft::$app->getRequest()->setIsConsoleRequest(false);
+            $request->setIsConsoleRequest(false);
+            $request->cookieValidationKey = 'abtestcraft-test-cookie-key';
             try {
                 $this->assertSame([], $this->service->recordPageVisit('https://example.com/about'));
                 $configs = $this->service->getAnyPageTrackingConfigs();
             } finally {
-                Craft::$app->getRequest()->setIsConsoleRequest($console);
+                $request->setIsConsoleRequest($console);
+                $request->cookieValidationKey = $cookieKey;
                 $db->commandClass = $before;
             }
 
