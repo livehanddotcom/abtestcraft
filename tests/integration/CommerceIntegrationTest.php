@@ -1352,6 +1352,78 @@ class CommerceIntegrationTest extends Unit
     }
 
     /**
+     * R17-K1: counting ran inside the cart's save transaction, so a conflict with a page view counting at the same
+     * moment failed the save. Counting waits for the save to commit, and a save that's rolled back counts nothing.
+     */
+    public function testCountingWaitsForTheCartsSaveToCommit(): void
+    {
+        $test = $this->createTest(['goals' => [Goal::TYPE_ADD_TO_CART]]);
+        $this->assign($test);
+        $db = Craft::$app->getDb();
+
+        $transaction = $db->beginTransaction();
+        $order = $this->createCart(30.0);
+        $this->assertSame(0, $this->buyers($test, Goal::TYPE_ADD_TO_CART), 'Not counted inside the transaction');
+        $transaction->commit();
+        $this->assertSame(1, $this->buyers($test, Goal::TYPE_ADD_TO_CART), 'Counted once it committed');
+
+        $other = $this->createTest(['goals' => [Goal::TYPE_ADD_TO_CART]]);
+        $this->visitorId = StringHelper::UUID();
+        $this->assign($other);
+        $transaction = $db->beginTransaction();
+        $this->createCart(30.0);
+        $transaction->rollBack();
+        $this->orders = array_filter($this->orders, fn(Order $o) => $o === $order);
+        $this->assertSame(0, $this->buyers($other, Goal::TYPE_ADD_TO_CART), 'Rolled back: nothing counted');
+
+        // Later work in the same request still counts
+        $this->visitorId = StringHelper::UUID();
+        $this->assign($other);
+        $this->createCart(30.0);
+        $this->assertSame(1, $this->buyers($other, Goal::TYPE_ADD_TO_CART));
+    }
+
+    /**
+     * R17-K1 as found: on MariaDB 11.6 and later (innodb_snapshot_isolation on by default), updating today's stats
+     * row inside the cart's save after a page view had updated it failed with "Record has changed since last read",
+     * and MariaDB rolled back the whole save: add to cart failed. Only MariaDB with snapshot isolation can show it.
+     */
+    public function testAnAddToCartSurvivesASnapshotIsolationConflict(): void
+    {
+        $db = Craft::$app->getDb();
+        $snapshot = $db->getIsMysql()
+            ? (new Query())->select(new \yii\db\Expression('@@innodb_snapshot_isolation'))->scalar()
+            : false;
+        if (!$snapshot) {
+            $this->addToAssertionCount(1); // nothing to see on this database
+
+            return;
+        }
+        $test = $this->createTest(['goals' => [Goal::TYPE_ADD_TO_CART]]);
+        $this->assign($test);
+        $this->createCart(30.0); // today's stats rows exist
+        $this->visitorId = StringHelper::UUID();
+        $this->assign($test);
+
+        $transaction = $db->beginTransaction();
+        try {
+            (new Query())->from('{{%abtestcraft_daily_stats}}')->where(['testId' => $test->id])->all(); // its snapshot
+            // A page view counts meanwhile
+            $other = new \PDO($db->dsn, $db->username, $db->password);
+            $table = $db->quoteTableName($db->getSchema()->getRawTableName('{{%abtestcraft_daily_stats}}'));
+            $other->exec("UPDATE $table SET impressions = impressions + 1 WHERE testId = " . (int) $test->id);
+            $this->createCart(30.0);
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            if ($transaction->getIsActive()) {
+                $transaction->rollBack();
+            }
+            throw $e;
+        }
+        $this->assertSame(2, $this->buyers($test, Goal::TYPE_ADD_TO_CART));
+    }
+
+    /**
      * R11-C1: Commerce's "update cart" form puts every line item back in the
      * cart (the same event as an add), so changing a quantity, removing
      * another item or entering a coupon counted as an add. Only a new item or

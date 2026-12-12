@@ -148,7 +148,7 @@ class CommerceService extends Component
                 return;
             }
             if ($order->isCompleted) {
-                $this->guard($order->id, 'Recording an order edit', fn() => $this->recordOrderEdit($order));
+                $this->guard($order->id, 'Recording an order edit', fn() => $this->recordOrderEdit($order), true);
             } else {
                 $this->guard($order->id, 'Linking a cart', fn() => $this->linkCart($order));
             }
@@ -164,7 +164,7 @@ class CommerceService extends Component
             $order = $event->sender;
             if ($order instanceof Order) {
                 unset($this->completing[(int) $order->id]);
-                $this->guard($order->id, 'Recording an order', fn() => $this->recordOrder($order));
+                $this->guard($order->id, 'Recording an order', fn() => $this->recordOrder($order), true);
             }
         });
 
@@ -187,7 +187,7 @@ class CommerceService extends Component
             $order = $event->sender;
             if ($order instanceof Order && isset($this->pendingAdds[spl_object_id($order)])) {
                 unset($this->pendingAdds[spl_object_id($order)]);
-                $this->guard($order->id, 'Recording an add to cart', fn() => $this->recordAddToCart($order));
+                $this->guard($order->id, 'Recording an add to cart', fn() => $this->recordAddToCart($order), true);
             }
         });
 
@@ -201,7 +201,7 @@ class CommerceService extends Component
         Event::on(self::PAYMENTS, 'afterRefundTransaction', function (Event $event) {
             $refund = $event->refundTransaction ?? null;
             if ($refund instanceof Transaction) {
-                $this->guard($refund->orderId, 'Recording a refund', fn() => $this->recordRefund($refund));
+                $this->guard($refund->orderId, 'Recording a refund', fn() => $this->recordRefund($refund), true);
             }
         });
 
@@ -209,13 +209,13 @@ class CommerceService extends Component
         Event::on(self::TRANSACTIONS, 'afterSaveTransaction', function (Event $event) {
             $transaction = $event->transaction ?? null;
             if ($transaction instanceof Transaction && $transaction->type === 'refund') {
-                $this->guard($transaction->orderId, 'Recording a refund', fn() => $this->recordRefund($transaction));
+                $this->guard($transaction->orderId, 'Recording a refund', fn() => $this->recordRefund($transaction), true);
             }
         });
         Event::on(self::ORDER_HISTORIES, 'orderStatusChange', function (Event $event) {
             $order = $event->order ?? null;
             if ($order instanceof Order) {
-                $this->guard($order->id, 'Recording an order status change', fn() => $this->recordStatusChange($order));
+                $this->guard($order->id, 'Recording an order status change', fn() => $this->recordStatusChange($order), true);
             }
         });
     }
@@ -1362,11 +1362,17 @@ class CommerceService extends Component
     /**
      * Run a handler without letting a failure reach Commerce, even inside its
      * database transaction (see FailOpen). Orders are named by ID only, so logs
-     * (and Get help) hold no customer details.
+     * (and Get help) hold no customer details. Counting ($afterCommit) waits
+     * for the order's save to commit (R17-K1).
      */
-    private function guard(mixed $orderId, string $what, callable $handler): void
+    private function guard(mixed $orderId, string $what, callable $handler, bool $afterCommit = false): void
     {
         $id = is_numeric($orderId) ? (int) $orderId : '?';
+        if ($afterCommit) {
+            FailOpen::afterCommit("{$what} for order #{$id}", $handler);
+
+            return;
+        }
         FailOpen::run("{$what} for order #{$id}", $handler);
     }
 }

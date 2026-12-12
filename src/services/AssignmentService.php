@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\services;
 
 use Craft;
 use craft\base\Component;
+use craft\db\Query;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
@@ -149,7 +150,11 @@ class AssignmentService extends Component
         $segments = ABTestCraft::getInstance()->segments;
         $groups = $segments->getCurrentGroups();
         $segments->applyToRecord($record, $groups);
-        if ($record->save()) {
+        $saved = $this->saveVisitor($record);
+        if (is_string($saved)) {
+            return; // recorded by the visitor's parallel request
+        }
+        if ($saved) {
             if ($this->countNewVisitor($test, $record, $variant)) {
                 $segments->recordNewVisitor($test, $variant, $groups);
             }
@@ -158,6 +163,41 @@ class AssignmentService extends Component
                 "Couldn't link a visitor ID for test {$test->id}: " . json_encode($record->getErrors()),
                 __METHOD__
             );
+        }
+    }
+
+    /**
+     * Save a new visitor record: true if saved, false if not valid, or the version already stored when the
+     * visitor's parallel request recorded them first (R17-K2). That request's insert of the same test and visitor
+     * made this one fail, the page then showed without the test, and the failure was logged as an error.
+     */
+    private function saveVisitor(VisitorRecord $record): bool|string
+    {
+        $db = Craft::$app->getDb();
+        // Inside a transaction, a failed insert on Postgres would abort it: only the savepoint goes
+        $savepoint = $db->getTransaction() !== null ? $db->beginTransaction() : null;
+        try {
+            $saved = $record->save();
+            $savepoint?->commit();
+
+            return $saved;
+        } catch (\Throwable $e) {
+            if ($savepoint?->getIsActive()) {
+                $savepoint->rollBack();
+            }
+            if (!$e instanceof \yii\db\IntegrityException) {
+                throw $e;
+            }
+            $stored = (new Query())
+                ->select(['variant'])
+                ->from(VisitorRecord::tableName())
+                ->where(['testId' => $record->testId, 'visitorId' => $record->visitorId])
+                ->scalar();
+            if (!is_string($stored)) {
+                throw $e;
+            }
+
+            return $stored;
         }
     }
 
@@ -276,7 +316,14 @@ class AssignmentService extends Component
         $groups = $segments->getCurrentGroups();
         $segments->applyToRecord($record, $groups);
 
-        if ($record->save()) {
+        $saved = $this->saveVisitor($record);
+        if (is_string($saved)) {
+            // The visitor's parallel request (the page and its images, two tabs) recorded them first: that version
+            $this->setVariantCookie($test, $saved);
+
+            return $saved;
+        }
+        if ($saved) {
             if ($this->countNewVisitor($test, $record, $variant)) {
                 $segments->recordNewVisitor($test, $variant, $groups);
             }
