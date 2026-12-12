@@ -16,8 +16,8 @@ use Craft;
  * the plugin falls back as it does for any other failure: the page shows without it, a tracking request answers 503
  * (R14-J4, R15-F1 for MySQL).
  *
- * Only lowered, never raised: a site's own shorter limit stays. On the primary connection and a read replica. The connection's settings are put back afterwards,
- * so Craft's own queries wait as they always have.
+ * Only lowered, never raised: a site's own shorter limit stays. On the primary connection and a read replica. The
+ * connection's settings are put back afterwards, so Craft's own queries wait as they always have.
  */
 final class LockWait
 {
@@ -93,12 +93,16 @@ final class LockWait
             return;
         }
         self::$sessionValues ??= new \WeakMap();
-        self::$sessionValues[$pdo] ??= $db->getIsPgsql()
-            ? ['lock_timeout' => (string) $db->createCommand('SHOW lock_timeout')->queryScalar()]
-            : array_map('strval', (array) $db->createCommand(
-                'SELECT @@SESSION.lock_wait_timeout AS lock_wait_timeout, '
-                . '@@SESSION.innodb_lock_wait_timeout AS innodb_lock_wait_timeout'
-            )->queryOne());
+        if (!isset(self::$sessionValues[$pdo])) {
+            /** @var array<string, string> $values */
+            $values = $db->getIsPgsql()
+                ? ['lock_timeout' => (string) $db->createCommand('SHOW lock_timeout')->queryScalar()]
+                : array_map('strval', (array) $db->createCommand(
+                    'SELECT @@SESSION.lock_wait_timeout AS lock_wait_timeout, '
+                    . '@@SESSION.innodb_lock_wait_timeout AS innodb_lock_wait_timeout'
+                )->queryOne());
+            self::$sessionValues[$pdo] = $values;
+        }
 
         $changes = [];
         foreach (self::$sessionValues[$pdo] as $name => $value) {
@@ -129,7 +133,8 @@ final class LockWait
         if (!preg_match('/^\s*(\d+(?:\.\d+)?)\s*(us|ms|s|min|h|d)?\s*$/', $value, $m)) {
             return null;
         }
-        $factor = ['us' => 0.001, 'ms' => 1, 's' => 1000, 'min' => 60000, 'h' => 3600000, 'd' => 86400000][$m[2] ?? 'ms'] ?? 1;
+        $factors = ['us' => 0.001, 'ms' => 1, 's' => 1000, 'min' => 60000, 'h' => 3600000, 'd' => 86400000];
+        $factor = $factors[($m[2] ?? '') === '' ? 'ms' : $m[2]];
 
         return (float) $m[1] * $factor;
     }

@@ -921,7 +921,7 @@ class VariantDraftsService extends Component
      */
     public const KEPT_BLOCKS_KEY = 'keptBlocks';
 
-    /** @var array<string, array{owners: array<string, int>, restored: int[]}>|null */
+    /** @var array<int|string, array{owners: array<int|string, int>, restored: int[]}>|null */
     private ?array $keptBlocks = null;
 
     /**
@@ -951,7 +951,8 @@ class VariantDraftsService extends Component
                 break;
             }
             $ownerOf = array_column($rows, 'ownerId', 'elementId');
-            foreach (self::primaryOwners(array_map('intval', array_keys($ownerOf))) as $id => [$table, $primaryOwnerId]) {
+            $found = self::primaryOwners(array_map('intval', array_keys($ownerOf)));
+            foreach ($found as $id => [$table, $primaryOwnerId]) {
                 // Its owner was the page's deleted block: the copy (or a block brought back inside it) owns it now
                 $primaryDeleted = $primaryOwnerId === null || (new Query())
                     ->from(Table::ELEMENTS)
@@ -1023,7 +1024,8 @@ class VariantDraftsService extends Component
                 ->andWhere(['not', ['dateDeleted' => null]])
                 ->exists();
             if ($ownerDeleted) {
-                Db::update(Table::ELEMENTS, ['dateDeleted' => $now, 'deletedWithOwner' => true], ['id' => (int) $id], [], false);
+                $deleted = ['dateDeleted' => $now, 'deletedWithOwner' => true];
+                Db::update(Table::ELEMENTS, $deleted, ['id' => (int) $id], [], false);
             }
         }
         Craft::$app->getElements()->invalidateCachesForElementType(Entry::class);
@@ -1038,7 +1040,7 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * @return array<string, array{owners: array<string, int>, restored: int[]}>
+     * @return array<int|string, array{owners: array<int|string, int>, restored: int[]}>
      */
     private function keptBlocks(): array
     {
@@ -1229,7 +1231,9 @@ class VariantDraftsService extends Component
                     'test' => $test,
                     'variantLabel' => $variant ? $test->getVersionLabel($variant->key) : 'Variant',
                     'otherSiteName' => $otherSite?->getName(),
-                    'testSiteName' => $otherSite ? Craft::$app->getSites()->getSiteById((int) $test->siteId)?->getName() : null,
+                    'testSiteName' => $otherSite
+                        ? Craft::$app->getSites()->getSiteById((int) $test->siteId)?->getName()
+                        : null,
                 ];
             }
         }

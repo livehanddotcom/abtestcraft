@@ -68,7 +68,8 @@ class TestsController extends Controller
         // As wide as the longest handle, so a long one doesn't run into the name (R16-J1-F5)
         $handleWidth = max(30, ...array_map(fn(Test $test) => mb_strlen((string) $test->handle) + 2, $tests));
         $this->stdout("\n");
-        $this->stdout(str_pad('ID', 6) . str_pad('Status', 12) . str_pad('Handle', $handleWidth) . "Name\n", Console::BOLD);
+        $heading = str_pad('ID', 6) . str_pad('Status', 12) . str_pad('Handle', $handleWidth) . "Name\n";
+        $this->stdout($heading, Console::BOLD);
         $this->stdout(str_repeat('-', 80) . "\n");
 
         foreach ($tests as $test) {
