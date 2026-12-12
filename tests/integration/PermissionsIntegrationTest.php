@@ -20,6 +20,7 @@ use livehand\abtestcraft\controllers\TestsController;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\services\VisitorFilterService;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\tests\Support\TestVariants;
@@ -710,6 +711,43 @@ class PermissionsIntegrationTest extends Unit
             $this->assertSame('variant', $filter->getEditorPreviewVariant($test), 'For someone who can');
         } finally {
             $request->setQueryParams($query);
+        }
+    }
+
+    /**
+     * R16-G4: an editor using "Log in as" to try the shop as a customer was counted as a visitor (and their test
+     * orders as purchases), though "Exclude control panel users" leaves editors out
+     */
+    public function testAnEditorLoggedInAsACustomerIsStillLeftOut(): void
+    {
+        $customer = $this->createUser([]);
+        $this->setPermissions($customer, []);
+        $customer = User::find()->id($customer->id)->status(null)->one();
+        Craft::$app->getUser()->setIdentity($customer);
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $exclude = $settings->excludeControlPanelUsers;
+        $settings->excludeControlPanelUsers = true;
+        $plugin = ABTestCraft::getInstance();
+        $filter = $plugin->visitorFilter;
+        try {
+            $this->assertFalse($filter->isExcludedControlPanelUser(), 'A customer is counted');
+
+            $admin = $this->admin();
+            $plugin->set('visitorFilter', new class($admin) extends VisitorFilterService {
+                public function __construct(private User $admin)
+                {
+                    parent::__construct();
+                }
+
+                protected function impersonator(): ?User
+                {
+                    return $this->admin;
+                }
+            });
+            $this->assertTrue($plugin->visitorFilter->isExcludedControlPanelUser(), 'An editor logged in as them isn\'t');
+        } finally {
+            $plugin->set('visitorFilter', $filter);
+            $settings->excludeControlPanelUsers = $exclude;
         }
     }
 

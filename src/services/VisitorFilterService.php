@@ -179,7 +179,29 @@ class VisitorFilterService extends Component
         // Reads the session only when the visitor already has a session
         // cookie, so anonymous visitors don't get a session started
         $user = Craft::$app->getUser()->getIdentity();
+        if ($user === null) {
+            return false;
+        }
 
-        return $user !== null && $user->can('accessCp');
+        // An editor using "Log in as" to see the site as a customer is still an editor (R16-G4)
+        return $user->can('accessCp') || (bool) $this->impersonator()?->can('accessCp');
+    }
+
+    /**
+     * Who is using "Log in as", if the signed-in user is being impersonated
+     */
+    protected function impersonator(): ?\craft\elements\User
+    {
+        try {
+            $userService = Craft::$app->getUser();
+            if (method_exists($userService, 'getImpersonator')) {
+                return $userService->getImpersonator(); // Craft 5.6+
+            }
+            $id = Craft::$app->getSession()->get(\craft\elements\User::IMPERSONATE_KEY);
+
+            return $id ? \craft\elements\User::find()->id((int) $id)->status(null)->one() : null;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 }
