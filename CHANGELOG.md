@@ -234,6 +234,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A page below a **Use a different entry** test's original that's added to the test's site later now follows the test once it's saved. It wasn't mapped until the test's pages next changed.
 - A page moved out of a tested page's structure with **Move to** (another section, Craft 5.3 and later) no longer follows the test.
 - Changing **Don't count orders with these statuses** (on the settings page or by a deploy) now applies to orders already in running and paused tests. An order already Cancelled kept counting after Cancelled was ticked, and one in a status that was unticked stayed left out.
+- ABTestCraft switched off without a plugin event (Craft's `disabledPlugins` setting, or a deploy with its package missing for a while) is now noticed once it's back: a running test's page found in Blitz means it was off, so the next check clears what was cached meanwhile. Blitz kept serving the tested page as the original.
+- Installing and uninstalling ABTestCraft clear Blitz and Craft's caches. After uninstalling, cached pages kept the page script (posting to actions that no longer exist) and a winner shown at the original's address; after reinstalling, pages cached while it was gone had no page script.
 - Importing many pages below a tested page with more than 50 child pages queues one mapping job, not one per page, and no longer clears the test's pages from Blitz and Craft Cloud for each page.
 
 ### Security

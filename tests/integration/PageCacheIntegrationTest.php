@@ -720,6 +720,124 @@ class PageCacheIntegrationTest extends Unit
     }
 
     /**
+     * R16-D1: switched off without any event (Craft's `disabledPlugins`, or a deploy with the package missing for a
+     * while), so nothing recorded it: Blitz kept serving the tested page cached as the original after it was back. A
+     * running test's page is never in Blitz while the plugin runs, so a copy of it there means it was off.
+     */
+    public function testARunningTestsPageFoundInBlitzMeansItWasOff(): void
+    {
+        if (!class_exists('putyourlightson\\blitz\\models\\SiteUriModel')) {
+            $this->markTestSkipped('Needs Blitz installed');
+        }
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $test = $this->createTest($parent, $variant);
+        $plugin = ABTestCraft::getInstance();
+        $this->assertTrue($plugin->tests->startTest($test));
+
+        $blitz = new class {
+            public array $cached = [];
+            public int $clearedAll = 0;
+            public object $cacheStorage;
+            public object $clearCache;
+            public object $cachePurger;
+
+            public function __construct()
+            {
+                $owner = $this;
+                $this->cacheStorage = new class ($owner) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function get(object $siteUri): ?string
+                    {
+                        return $this->owner->cached[$siteUri->siteId . ':' . $siteUri->uri] ?? null;
+                    }
+                };
+                $this->clearCache = new class ($owner) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function clearAll(): void
+                    {
+                        $this->owner->clearedAll++;
+                        $this->owner->cached = [];
+                    }
+
+                    public function __call(string $name, array $arguments): void
+                    {
+                    }
+                };
+                $this->cachePurger = new class {
+                    public function __call(string $name, array $arguments): void
+                    {
+                    }
+                };
+            }
+        };
+        $service = new class ($blitz) extends \livehand\abtestcraft\services\PageCacheService {
+            public function __construct(private object $fakeBlitz)
+            {
+                parent::__construct();
+            }
+
+            protected function getBlitz(): ?object
+            {
+                return $this->fakeBlitz;
+            }
+        };
+        $original = $plugin->get('pageCache');
+        $plugin->set('pageCache', $service);
+        $key = \livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY;
+        try {
+            // Nothing in Blitz: nothing to do
+            $plugin->rules->tick();
+            $this->assertSame(0, $blitz->clearedAll);
+
+            // The tested page cached as the original while it was off
+            $blitz->cached[$parent->siteId . ':' . $parent->uri] = '<html>Original</html>';
+            $plugin->rules->tick();
+            $this->assertSame(1, $blitz->clearedAll, 'Everything cleared, as when switched back on');
+            $this->assertNotSame('1', $plugin->state->get($key));
+
+            $plugin->rules->tick();
+            $this->assertSame(1, $blitz->clearedAll, 'Once');
+        } finally {
+            $plugin->set('pageCache', $original);
+            $plugin->state->set($key, '');
+        }
+    }
+
+    /**
+     * R16-D2: uninstalling left Blitz serving pages with the page script (posting to actions that are gone) and a
+     * winner shown at the original's address; reinstalling left pages cached while it was gone without the script
+     */
+    public function testInstallingAndUninstallingClearEverything(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $fake = new class extends \livehand\abtestcraft\services\PageCacheService {
+            public int $cleared = 0;
+
+            public function clearEverything(): void
+            {
+                $this->cleared++;
+            }
+        };
+        $original = $plugin->get('pageCache');
+        $plugin->set('pageCache', $fake);
+        try {
+            foreach (['afterInstall', 'afterUninstall'] as $i => $hook) {
+                (new \ReflectionMethod($plugin, $hook))->invoke($plugin);
+                $this->assertSame($i + 1, $fake->cleared, $hook);
+            }
+        } finally {
+            $plugin->set('pageCache', $original);
+        }
+    }
+
+    /**
      * R14-P5: a page below a tested one is mapped for the test's site only. One added to that site later (saved, not
      * moved) was never mapped. Now any save of an unmapped page below it maps it; a mapped one rebuilds nothing.
      */

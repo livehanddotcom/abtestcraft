@@ -237,6 +237,25 @@ class ABTestCraft extends BasePlugin
     }
 
     /**
+     * Pages cached before it was installed have no page script, so goals counted on any page miss them (R16-D2)
+     */
+    protected function afterInstall(): void
+    {
+        parent::afterInstall();
+        $this->pageCache->clearEverything();
+    }
+
+    /**
+     * Cached pages keep its page script (which posts to actions that are gone) and a winner shown at the original's
+     * address (R16-D2)
+     */
+    protected function afterUninstall(): void
+    {
+        parent::afterUninstall();
+        $this->pageCache->clearEverything();
+    }
+
+    /**
      * Consent settings change the script on every page: refresh Blitz's
      * cache so cached pages get it
      */
