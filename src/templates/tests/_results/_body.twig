@@ -1349,7 +1349,9 @@
                         <th>Original entry</th>
                         <td>
                             {% set controlEntry = test.controlEntry %}
-                            {% if controlEntry %}
+                            {% if controlEntry and not (currentUser and controlEntry.canView(currentUser)) %}
+                                <em class="light">An entry you can’t view</em>
+                            {% elseif controlEntry %}
                                 <a href="{{ controlEntry.cpEditUrl }}">{{ controlEntry.title }}</a>
                                 {% if controlEntry.url %}<span class="light">&nbsp;&middot;&nbsp;</span><a href="{{ controlEntry.url }}" target="_blank">View</a>{% endif %}
                             {% else %}
@@ -1362,7 +1364,10 @@
                         <tr>
                             <th>{{ isMulti ? labels[variant.key] : (test.isDraftVariant() ? 'Variant' : 'Variant entry') }}</th>
                             <td>
-                                {% if test.isDraftVariant() %}
+                                {% if variantEntry and not (currentUser and variantEntry.canView(currentUser)) %}
+                                    {# Its name and addresses only for someone who can view it (R17-P3) #}
+                                    <em class="light">{{ test.isDraftVariant() ? 'A draft of the original page you can’t view' : 'An entry you can’t view' }}</em>
+                                {% elseif test.isDraftVariant() %}
                                     {% if variantEntry %}
                                         A draft of the original page:
                                         <a href="{{ variantEntry.cpEditUrl }}">{{ variantEntry.draftName }}</a>

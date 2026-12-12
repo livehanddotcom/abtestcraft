@@ -820,6 +820,106 @@ class PermissionsIntegrationTest extends Unit
         }
     }
 
+    /**
+     * R17-P2: a "Change this page" test shows its draft to visitors, which is publishing it. Someone who can save the
+     * page but not view or save another person's drafts could start the test, or show the draft to everyone.
+     */
+    public function testShowingSomeoneElsesDraftNeedsRightsToIt(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $draft = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin()->id, 'R17 someone else\'s draft');
+        $test = $this->createTest([
+            'controlEntryId' => $page->id, 'variantEntryId' => $other->id, 'status' => Test::STATUS_DRAFT, 'startedAt' => null,
+        ]);
+        Db::update('{{%abtestcraft_tests}}', ['variantType' => Test::VARIANT_TYPE_DRAFT], ['id' => $test->id]);
+        Db::update('{{%abtestcraft_variants}}', ['entryId' => null, 'draftId' => (int) $draft->draftId], ['testId' => $test->id]);
+
+        $manager = $this->createUser(['abtestcraft:managetests']);
+        $this->grantSection($manager, $page);
+        $uid = $page->getSection()->uid;
+        $all = Craft::$app->getUserPermissions()->getPermissionsByUserId($manager->id);
+        $this->grantSection($manager, null, array_diff($all, ["viewpeerentrydrafts:$uid", "savepeerentrydrafts:$uid"]));
+        $manager = Craft::$app->getUser()->getIdentity();
+        $this->assertTrue(Craft::$app->getElements()->canSave($page, $manager), 'Can publish the page');
+        $this->assertFalse(Craft::$app->getElements()->canView($draft, $manager), 'Can\'t view the draft');
+
+        $result = $this->post('start', ['testId' => $test->id]);
+        $this->assertFalse($result['success'], 'Showed someone else\'s draft to visitors');
+        $this->assertStringContainsString('someone else’s draft you can’t edit', $result['message']);
+        $this->assertSame(Test::STATUS_DRAFT, $this->reload($test)->status);
+
+        Db::update('{{%abtestcraft_tests}}', [
+            'status' => Test::STATUS_COMPLETED, 'winnerVariant' => Test::VARIANT_VARIANT,
+            'startedAt' => Db::prepareDateForDb(new DateTime('-10 days')),
+        ], ['id' => $test->id]);
+        $this->post('serve-winner', ['testId' => $test->id, 'serve' => '1'], false);
+        $this->assertFalse($this->reload($test)->isServingWinner(), 'Showed someone else\'s draft to everyone');
+
+        $this->grantSection($manager, $page);
+        $this->post('serve-winner', ['testId' => $test->id, 'serve' => '1'], false);
+        $this->assertTrue($this->reload($test)->isServingWinner(), 'With rights to the draft');
+    }
+
+    /**
+     * R17-P1: the Share panel listed every link's address to anyone who can share, so someone refused a preview link
+     * (the test's entries are ones they can't view) could copy one made by someone who can
+     */
+    public function testAPreviewLinksAddressIsOnlyForPeopleWhoCouldMakeIt(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        $service = ABTestCraft::getInstance()->shareLinks;
+        $preview = $service->getUrl($service->create($test, 'preview', 7), $test);
+        $report = $service->getUrl($service->create($test, 'report', 7), $test);
+
+        $sharer = $this->createUser(['abtestcraft:viewresults', 'abtestcraft:sharetests']);
+        Craft::$app->getUser()->setIdentity($sharer);
+        $html = (string) $this->runPage('results', ['testId' => $test->id])->content;
+        $this->assertStringNotContainsString(htmlspecialchars($preview), $html, 'The preview link\'s address');
+        $this->assertStringContainsString('Only people who can view the page and its variants see this link', $html);
+        $this->assertStringContainsString(htmlspecialchars($report), $html, 'Results links stay');
+
+        $this->grantSection($sharer, $page, ['abtestcraft:viewresults', 'abtestcraft:sharetests']);
+        $html = (string) $this->runPage('results', ['testId' => $test->id])->content;
+        $this->assertStringContainsString(htmlspecialchars($preview), $html);
+    }
+
+    /**
+     * R17-P3: the results page and History named and linked the test's entries for anyone with results access,
+     * where the test form shows only entries the person can view
+     */
+    public function testTheResultsPageNamesOnlyEntriesTheViewerCanView(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        $viewer = $this->createUser(['abtestcraft:viewresults']);
+        Craft::$app->getUser()->setIdentity($viewer);
+
+        $html = (string) $this->runPage('results', ['testId' => $test->id])->content;
+        $this->assertStringNotContainsString(htmlspecialchars((string) $other->getCpEditUrl()), $html);
+        $this->assertStringNotContainsString(htmlspecialchars((string) $page->getCpEditUrl()), $html);
+        $this->assertStringContainsString('An entry you can’t view', $html);
+
+        $this->grantSection($viewer, $page, ['abtestcraft:viewresults']);
+        $html = (string) $this->runPage('results', ['testId' => $test->id])->content;
+        $this->assertStringContainsString(htmlspecialchars((string) $other->getCpEditUrl()), $html);
+    }
+
+    /**
+     * R17-P4: the entry editor's notice told people who can't pause the test to pause it first
+     */
+    public function testTheEditorNoticeAsksSomeoneWhoCanPauseIt(): void
+    {
+        $test = $this->createTest();
+        $render = fn(bool $canManage) => Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
+            'kind' => 'original', 'test' => $test, 'canView' => $canManage, 'canManage' => $canManage,
+        ], View::TEMPLATE_MODE_CP);
+
+        $this->assertStringContainsString('pause the test first', $render(true));
+        $this->assertStringContainsString('ask someone who manages A/B tests to pause it first', $render(false));
+    }
+
     private function setPermissions(User $user, array $permissions): void
     {
         $service = Craft::$app->getUserPermissions();

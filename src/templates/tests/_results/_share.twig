@@ -73,6 +73,8 @@
                                 <div class="abtc-share-type" id="share-link-{{ link.id }}-type">{{ link.isPreview ? 'Preview' : 'Results' }}</div>
                                 {% if link.isExpired %}
                                     <span class="light">Expired</span>
+                                {% elseif item.hidden ?? false %}
+                                    <span class="light">Only people who can view the page and its variants see this link</span>
                                 {% elseif item.url %}
                                     {{ forms.copytext({
                                         id: 'share-link-' ~ link.id,

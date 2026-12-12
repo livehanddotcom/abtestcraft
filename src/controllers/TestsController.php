@@ -202,8 +202,15 @@ class TestsController extends Controller
         $shareLinks = [];
         if (ABTestCraft::canShareTests(static::currentUser())) {
             $service = ABTestCraft::getInstance()->shareLinks;
+            // A preview link shows the variants' content, drafts included: its address only for someone who could
+            // create it (R17-P1). Anyone who can share can still revoke it.
+            $canPreview = $this->canViewTestEntries($test);
             foreach ($service->getLinksForTest((int) $test->id) as $link) {
-                $shareLinks[] = ['link' => $link, 'url' => $service->getUrl($link, $test)];
+                $shareLinks[] = [
+                    'link' => $link,
+                    'url' => $link->isPreview() && !$canPreview ? null : $service->getUrl($link, $test),
+                    'hidden' => $link->isPreview() && !$canPreview,
+                ];
             }
         }
 
@@ -382,7 +389,7 @@ class TestsController extends Controller
             }
         }
         // Only pages this user may edit can be tested, and only entries they can see used as variants
-        $entryProblems = $this->entryAccessProblems($test);
+        $entryProblems = $this->entryAccessProblems($test, false);
         // Saved by someone else since this form was opened: saving would undo their changes (the form sends
         // every setting as it was then). Refused until the page is reloaded.
         $openedAt = $request->getBodyParam('savedAt');
@@ -1411,8 +1418,8 @@ class TestsController extends Controller
      *
      * @return array<string, string>
      */
-    private function entryAccessProblems(Test $test): array
+    private function entryAccessProblems(Test $test, bool $showing = true): array
     {
-        return ABTestCraft::pageAccessProblems($test, static::currentUser());
+        return ABTestCraft::pageAccessProblems($test, static::currentUser(), $showing);
     }
 }
