@@ -77,7 +77,7 @@ use yii\base\Event;
  * ABTestCraft plugin for CraftCMS 5
  * A/B testing for CraftCMS - test page variations and track conversions
  *
- * @author Livehand Inc.
+ * @author LiveHand Inc.
  * @property Settings $settings
  * @property TestsService $tests
  * @property GoalsService $goals
