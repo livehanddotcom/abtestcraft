@@ -178,6 +178,25 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringNotContainsString('<p class="abtc-menu-warning"', $html, 'Ready: no early-end warning');
     }
 
+    /**
+     * R16-J1-F4: a result on the test's first day said "after 1 day", while the email and the console said 0 days
+     */
+    public function testAResultOnTheFirstDaySaysLessThanADay(): void
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $minimumDays = $settings->minimumTestDays;
+        $settings->minimumTestDays = 0;
+        try {
+            $test = $this->createTest(['startedAt' => '-1 hour']);
+            $this->addStats($test, 16000, 1600, 16000, 1920);
+            $html = $this->results($test);
+        } finally {
+            $settings->minimumTestDays = $minimumDays;
+        }
+        $this->assertStringContainsString('after less than a day', $html);
+        $this->assertStringNotContainsString('after 1 day', $html);
+    }
+
     public function testResultsWhenTheOriginalIsWinning(): void
     {
         $test = $this->createTest(['startedAt' => '-20 days']);
@@ -465,6 +484,9 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('How long will this take?', $html);
         $this->assertStringContainsString('data-z-alpha=', $html);
         $this->assertStringNotContainsString('<div class="abtc-split-started"', $html, 'No mid-test warning on a new test');
+        // R16-J1-F3: the forms list described how forms counted before 1.7.0 (unticked: only on the tested page)
+        $this->assertStringContainsString('Either way, they count where <strong>Count goals on</strong> says', $html);
+        $this->assertStringNotContainsString('only when it\'s submitted on the tested page', $html);
 
         // The Commerce goals, and what Purchases is judged on, only with Commerce
         $hasCommerce = ABTestCraft::getInstance()->commerce->isCommerceInstalled();

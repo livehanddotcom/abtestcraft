@@ -162,6 +162,22 @@ class PerVisitorStatsIntegrationTest extends Unit
     }
 
     /**
+     * R16-J1-F4: on its first day the email said "has run for 0 days" and the results page "after 1 day"
+     */
+    public function testATestDecidedOnItsFirstDaySaysLessThanADay(): void
+    {
+        $test = $this->createTest(['startedAt' => '-1 hour']);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 3000, converted: 300);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 3000, converted: 390);
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $this->assertSame(0, (int) $stats['daysRunning']);
+
+        $body = (new \ReflectionMethod(ABTestCraft::getInstance()->notifications, 'buildSignificanceEmailBody'))
+            ->invoke(ABTestCraft::getInstance()->notifications, $test, $stats, 'Variant');
+        $this->assertStringContainsString('has run for less than a day', $body);
+    }
+
+    /**
      * Low rates are compared unrounded: 0.125% against 0.129% is +3.2%, though
      * both show as 0.13% (it was +0%, and S19's 0.12% against 0.13% was +8.33%
      * for a true +3.25%)

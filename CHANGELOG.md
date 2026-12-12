@@ -239,6 +239,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A **Change this page** variant draft opened on another of the page's sites no longer says visitors are seeing it. The test runs on its own site only; the notice now says that, and that publishing the variant publishes that site's version too.
 - An order completed while ABTestCraft's tables were locked (by a long report, a backup or a migration) is counted on the order's next save, as the README says. Its link to the visitor was removed before counting failed, so it never was. Likewise a refund made then, and an order whose conversion couldn't be counted no longer stays marked as the buyer's purchase.
 - The 2-second limit on waiting for a lock now also lowers a longer `lock_timeout` a Postgres site sets itself (only none was lowered), applies to a read replica (Craft's `replicas` setting), and covers the Dashboard widget.
+- The test form's forms list says forms count where **Count goals on** says, as they have since 1.7.0. It said unticked forms count only on the tested page.
+- A test decided on its first day says "after less than a day" on the results page and in the email, not "after 1 day" and "0 days".
+- `abtestcraft/tests/list` widens its handle column for long handles, which ran into the name.
 - A new visitor whose count failed (today's stats locked by a long report, say) is counted on their next visit. They were shown the test and recorded, but never counted, so the test's conversion rates and revenue per visitor came out too high.
 - Importing many pages below a tested page with more than 50 child pages queues one mapping job, not one per page, and no longer clears the test's pages from Blitz and Craft Cloud for each page.
 

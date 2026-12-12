@@ -34,7 +34,9 @@
 {% set headlineValue = isRevenue ? macros.money(rev.versions[liftKey].revenuePerVisitor ?? 0, currency)|trim : (stats.conversionRates[liftKey] ?? 0) ~ '%' %}
 {% set controlValue = isRevenue ? macros.money(rev.versions.control.revenuePerVisitor ?? 0, currency)|trim : (stats.conversionRates.control ?? 0) ~ '%' %}
 {% set liftDecided = stats.isSignificant or (test.isCompleted and test.winnerVariant) %}
-{% set daysRunning = test.startedAt ? max(1, stats.daysRunning) : 0 %}
+{# As the email, Diagnostics and the console say it: whole days, "less than a day" on the first (R16-J1-F4) #}
+{% set daysRunning = test.startedAt ? stats.daysRunning : 0 %}
+{% set daysPhrase = daysRunning ? daysRunning|number_format ~ ' day' ~ (daysRunning != 1 ? 's') : 'less than a day' %}
 {% set ci = stats.confidenceIntervals %}
 {# Never "100%": a result is never certain (99.96% would round up) #}
 {# Rounded down, so a result just short of the threshold never shows it #}
@@ -539,7 +541,7 @@
                         <h2 id="abtc-verdict-title">The original {{ isRevenue ? 'earns more per visitor: the variant earns ' ~ lift|abs ~ '% less' : 'converts better: the variant converts ' ~ lift|abs ~ '% worse' }}</h2>
                     {% endif %}
                     <p>
-                        On {{ goalName }}, at {{ confidencePct }}% confidence after {{ daysRunning }} day{{ daysRunning != 1 ? 's' }}
+                        On {{ goalName }}, at {{ confidencePct }}% confidence after {{ daysPhrase }}
                         and {{ stats.totalVisitors|number_format }} visitors. The test has reached its planned sample, so this result is safe to act on.
                     </p>
                     {% if isRevenue and statsVariantWins %}
@@ -554,7 +556,7 @@
                 {% elseif stats.verdictReady %}
                     <h2 id="abtc-verdict-title">{{ isMulti ? 'No variant beat the original' : 'No significant difference' }}</h2>
                     <p>
-                        After {{ daysRunning }} day{{ daysRunning != 1 ? 's' }} and {{ stats.totalVisitors|number_format }} visitors, the test has reached
+                        After {{ daysPhrase }} and {{ stats.totalVisitors|number_format }} visitors, the test has reached
                         its planned sample. {{ isMulti ? 'Any version is a reasonable choice: no variant made a measurable difference to ' ~ goalName : 'Either version is a reasonable choice: the change didn\'t make a measurable difference to ' ~ goalName }}.
                     </p>
                 {% else %}
