@@ -158,6 +158,38 @@ class ScheduledCheckIntegrationTest extends Unit
     }
 
     /** The check last ran over a minute ago, by the time kept in the database */
+    /**
+     * R17-S2: in an update's 503 window (the new code in place, `craft up` not run yet) a request reaching Craft ran
+     * the check, which emptied Blitz for the changed page script: the whole site was then served Craft's 503
+     */
+    public function testTheCheckWaitsForAPendingUpdate(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $schema = $plugin->schemaVersion;
+        $rules = new class extends TestRulesService {
+            public int $runs = 0;
+
+            public function tick(?float $budget = null): array
+            {
+                $this->runs++;
+                return [];
+            }
+        };
+        try {
+            // A newer schema than the one installed: an update waiting for `craft up`
+            $plugin->schemaVersion = '999.0.0';
+            Craft::$app->getCache()->delete('abtestcraft_rules_tick');
+            $this->minuteIsUp();
+            $rules->maybeTick();
+            $this->assertSame(0, $rules->runs, 'Not while the update is pending');
+        } finally {
+            $plugin->schemaVersion = $schema;
+        }
+        $rules->maybeTick();
+        $this->assertSame(1, $rules->runs, 'Once it has run');
+        $this->minuteIsUp();
+    }
+
     private function minuteIsUp(): void
     {
         ABTestCraft::getInstance()->state->set(TestRulesService::TICK_STATE_KEY, (string) (time() - 61));

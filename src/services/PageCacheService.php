@@ -286,11 +286,24 @@ class PageCacheService extends Component
         $this->clearLiveTestPages();
     }
 
+    /** At most this many cached pages are read in each once-a-minute check */
+    private const SWITCHED_OFF_CHECKS = 100;
+
+    /** In every page ABTestCraft renders (PageVisitService::getQueueScript()) */
+    private const PAGE_SCRIPT_MARKER = 'window.ABTestCraft=window.ABTestCraft';
+
     /**
-     * A running test's page is never kept in Blitz (it's sent private), so a copy of it there was cached while
-     * ABTestCraft wasn't running: switched off by something that fires no event, such as Craft's `disabledPlugins`
-     * or a deploy with the package missing for a while (R16-D1). Recorded as switched off, so the switched-back-on
-     * clear follows.
+     * Pages cached while ABTestCraft wasn't running, switched off by something that fires no event, such as Craft's
+     * `disabledPlugins` or a deploy with the package missing for a while (R16-D1): recorded as switched off, so the
+     * switched-back-on clear follows.
+     *
+     * - A running test's pages (the tested page, its variants' pages, and for **Use a different entry** the pages
+     *   below it) are never kept in Blitz (they're sent private), so any copy there was cached while it was off.
+     * - A winner shown to everyone is kept in Blitz, so its pages count only when the copy lacks the page script.
+     *
+     * Only the tested page was checked, so pages showing a winner, pages below a tested page and variants' pages
+     * cached while it was off were served as they were, and once the tested page was visited again the check never
+     * found anything (R17-S1).
      *
      * @return bool Whether it found one
      */
@@ -306,30 +319,80 @@ class PageCacheService extends Component
             return false;
         }
         $siteUriClass = self::BLITZ_SITE_URI_CLASS;
+        $checks = self::SWITCHED_OFF_CHECKS;
+        $tests = [];
         foreach ($plugin->tests->getActiveTests() as $test) {
-            $uri = $test->controlEntryId
-                ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()?->uri
-                : null;
-            if ($uri === null) {
-                continue;
-            }
-            $siteUri = new $siteUriClass([
-                'siteId' => (int) $test->siteId,
-                'uri' => $uri === Entry::HOMEPAGE_URI ? '' : (string) $uri,
-            ]);
-            try {
-                $cached = $storage->get($siteUri);
-            } catch (\Throwable) {
-                continue;
-            }
-            if ($cached !== null && $cached !== '') {
-                Craft::info('ABTestCraft: a running test\'s page was in Blitz, so it was off for a while', __METHOD__);
-                $plugin->state->set(self::SWITCHED_OFF_KEY, '1');
-                return true;
+            $tests[] = [$test, true];
+        }
+        foreach ($plugin->tests->getServingTests() as $test) {
+            $tests[] = [$test, false];
+        }
+        // The tested pages and their variants first, then the pages below them
+        foreach ([false, true] as $below) {
+            foreach ($tests as [$test, $running]) {
+                foreach ($this->switchedOffUris($test, $below, $checks) as $uri) {
+                    if ($checks-- <= 0) {
+                        return false;
+                    }
+                    try {
+                        $cached = $storage->get(new $siteUriClass(['siteId' => (int) $test->siteId, 'uri' => $uri]));
+                    } catch (\Throwable) {
+                        continue;
+                    }
+                    if (!is_string($cached) || $cached === '') {
+                        continue;
+                    }
+                    $private = $running || $test->isServingWinnerToGroup();
+                    if ($private || !str_contains($cached, self::PAGE_SCRIPT_MARKER)) {
+                        Craft::info('ABTestCraft: a test page in Blitz was cached while it was off', __METHOD__);
+                        $plugin->state->set(self::SWITCHED_OFF_KEY, '1');
+
+                        return true;
+                    }
+                }
             }
         }
 
         return false;
+    }
+
+    /**
+     * A test's pages (as Blitz stores them) for the switched-off check: the tested page and its variants' pages, or
+     * ($below) the pages below the tested page, which follow a **Use a different entry** test
+     *
+     * @return string[]
+     */
+    private function switchedOffUris(Test $test, bool $below, int $limit): array
+    {
+        if (!$test->controlEntryId || $limit <= 0) {
+            return [];
+        }
+        $siteId = (int) $test->siteId;
+        $uris = [];
+        if ($below) {
+            if ($test->isDraftVariant()) {
+                return [];
+            }
+            $control = Entry::find()->id($test->controlEntryId)->siteId($siteId)->status(null)->one();
+            if ($control === null) {
+                return [];
+            }
+            $uris = Entry::find()->descendantOf($control)->siteId($siteId)->status('live')
+                ->select(['elements_sites.uri'])->limit($limit)->column();
+        } else {
+            $ids = [$test->controlEntryId];
+            foreach ($test->getVariants() as $variant) {
+                if ($variant->entryId) {
+                    $ids[] = $variant->entryId;
+                }
+            }
+            $uris = Entry::find()->id($ids)->siteId($siteId)->status(null)->select(['elements_sites.uri'])->column();
+        }
+
+        return array_values(array_map(
+            fn($uri) => $uri === Entry::HOMEPAGE_URI ? '' : (string) $uri,
+            array_filter($uris, fn($uri) => $uri !== null)
+        ));
     }
 
     /**

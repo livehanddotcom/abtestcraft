@@ -201,7 +201,12 @@ class CommerceService extends Component
         Event::on(self::PAYMENTS, 'afterRefundTransaction', function (Event $event) {
             $refund = $event->refundTransaction ?? null;
             if ($refund instanceof Transaction) {
-                $this->guard($refund->orderId, 'Recording a refund', fn() => $this->recordRefund($refund), true);
+                $this->guard(
+                    $refund->orderId,
+                    'Recording a refund',
+                    fn() => $this->recordRefund($refund),
+                    true,
+                );
             }
         });
 
@@ -209,13 +214,23 @@ class CommerceService extends Component
         Event::on(self::TRANSACTIONS, 'afterSaveTransaction', function (Event $event) {
             $transaction = $event->transaction ?? null;
             if ($transaction instanceof Transaction && $transaction->type === 'refund') {
-                $this->guard($transaction->orderId, 'Recording a refund', fn() => $this->recordRefund($transaction), true);
+                $this->guard(
+                    $transaction->orderId,
+                    'Recording a refund',
+                    fn() => $this->recordRefund($transaction),
+                    true,
+                );
             }
         });
         Event::on(self::ORDER_HISTORIES, 'orderStatusChange', function (Event $event) {
             $order = $event->order ?? null;
             if ($order instanceof Order) {
-                $this->guard($order->id, 'Recording an order status change', fn() => $this->recordStatusChange($order), true);
+                $this->guard(
+                    $order->id,
+                    'Recording an order status change',
+                    fn() => $this->recordStatusChange($order),
+                    true,
+                );
             }
         });
     }

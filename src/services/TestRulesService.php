@@ -58,6 +58,12 @@ class TestRulesService extends Component
             if ($this->ranRecently()) {
                 return;
             }
+            // While an update waits for `craft up` (Craft answers its own 503 then, but any request reaching it would
+            // run this), the check would empty Blitz for a page script that's about to change, and the whole site
+            // would then be served from Craft's 503 until the update ran (R17-S2). The first check after it runs.
+            if (Craft::$app->getUpdates()->getIsUpdatePending()) {
+                return;
+            }
             $mutex = Craft::$app->getMutex();
             if (!$mutex->acquire(self::TICK_CACHE_KEY)) {
                 return; // Another request is running it
