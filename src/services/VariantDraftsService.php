@@ -1066,7 +1066,8 @@ class VariantDraftsService extends Component
                 $attributes = match (true) {
                     // The page itself, when it's reverted
                     $block instanceof Entry && $block->sectionId !== null => self::PAGE_ATTRIBUTES,
-                    $block instanceof Entry => ['title', 'slug', 'enabled', 'enabledForSite', 'typeId', 'fieldLayoutId'],
+                    $block instanceof Entry =>
+                        ['title', 'slug', 'enabled', 'enabledForSite', 'typeId', 'fieldLayoutId'],
                     $block instanceof Address => ['enabled', ...self::ADDRESS_ATTRIBUTES],
                     default => ['enabled'],
                 };
@@ -1860,8 +1861,8 @@ class VariantDraftsService extends Component
             Db::update(Table::CHANGEDFIELDS, ['dateUpdated' => $now], ['elementId' => $chunk], [], false);
         }
 
-        // Craft's clean-up (`gc`) deletes a page's records while it has no drafts. Changes from before the test that the
-        // revert undoes had none left to mark, so the variant kept them and publishing put them back (R21-E-F2).
+        // Craft's clean-up (`gc`) deletes a page's records while it has no drafts. Changes from before the test that
+        // the revert undoes had none left to mark: the variant kept them, and publishing put them back (R21-E-F2).
         $this->markChangedInFull([(int) $page->id]);
 
         // The revert's own save of the page already merged into the drafts' copies of its blocks, so Craft sees them
