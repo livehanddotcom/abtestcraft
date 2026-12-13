@@ -330,6 +330,7 @@ class AgencyWorkflowIntegrationTest extends Unit
     {
         $test = $this->createTest(['scheduledEndAt' => '-1 minute', 'whenWinnerFound' => Test::WINNER_SERVE]);
         $this->addStats($test, 3000, 300, 3000, 390);
+        $this->captureEmails();
 
         ABTestCraft::getInstance()->rules->runSchedules();
 
@@ -337,6 +338,8 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertSame(Test::STATUS_COMPLETED, $test->status);
         $this->assertSame(Test::VARIANT_VARIANT, $test->winnerVariant);
         $this->assertTrue($test->isServingWinner());
+        $this->assertStringContainsString('Judged on: ', $this->sentBodies[0]);
+        $this->assertStringContainsString('(Variant: +30% against the original)', $this->sentBodies[0]);
     }
 
     public function testScheduledEndWithoutACallableResult(): void

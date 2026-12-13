@@ -366,6 +366,10 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertStringContainsString('Relative lift: +20% (likely between', $body);
         $this->assertMatchesRegularExpression('/Absolute lift: \+\D*0\.50 per visitor/', $body);
         $this->assertStringContainsString('REVENUE (revenue per visitor, buyers, orders, revenue)', $body);
+        // R22-JV-3, JV-4
+        $this->assertStringContainsString('let it run until most returns are in', $body);
+        $judged = (new \ReflectionMethod($notifications, 'judgedOn'))->invoke($notifications, $stats);
+        $this->assertSame("Judged on: Purchases, by revenue per visitor (Variant: +20% against the original)\n", $judged);
         $this->assertMatchesRegularExpression('/Variant: \D*3\.00 per visitor \(2,000 buyers, 2,000 orders/', $body);
 
         $line = (new \ReflectionMethod($notifications, 'summariseTest'))->invoke($notifications, $test, $stats);

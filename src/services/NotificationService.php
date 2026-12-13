@@ -418,7 +418,8 @@ class NotificationService extends Component
                 . "the result can't be trusted:\n{$stats['doubt']['text']}\n";
         } elseif ($test->winnerVariant) {
             $body .= 'Winner: ' . $test->getVersionLabel($test->winnerVariant) . "\n"
-                . 'Confidence: ' . number_format($stats['confidencePercent'], 1) . '%' . self::faded($stats) . "\n";
+                . 'Confidence: ' . number_format($stats['confidencePercent'], 1) . '%' . self::faded($stats) . "\n"
+                . self::judgedOn($stats);
             if ($test->isServingWinner()) {
                 $body .= 'It is now shown to ' . self::winnerAudience($test)
                     . " on the original page.\n";
@@ -647,6 +648,11 @@ class NotificationService extends Component
         $body .= 'The test has reached its planned sample of ' . number_format((int) $stats['sampleSizeNeeded'])
             . ' visitors per version and has run for '
             . ((int) $stats['daysRunning'] > 0 ? self::days((int) $stats['daysRunning']) : 'less than a day') . ".\n\n";
+        // Goods come back for weeks, and an ended test's result no longer follows (R22-JV-3)
+        if ($byRevenue && $doubt === null && !$test->isCompleted()) {
+            $body .= 'Refunds made while the test runs are still taken off. If many orders are returned, '
+                . "let it run until most returns are in before you end it.\n\n";
+        }
 
         $body .= 'View full results: ' . $this->resultsUrl($test);
 
@@ -735,6 +741,27 @@ class NotificationService extends Component
         }
 
         return $line . $commerceNote . "\n";
+    }
+
+    /**
+     * What an ended test was judged on and by how much the variant differed, which the conversion rates below it don't
+     * show when that's revenue: the winner can have the lower one (R22-JV-4)
+     */
+    private static function judgedOn(array $stats): string
+    {
+        $compared = Variant::isVariantKey($stats['winner'] ?? null)
+            ? $stats['winner']
+            : ($stats['bestVariant'] ?? Test::VARIANT_VARIANT);
+        $byRevenue = ($stats['judgedOn'] ?? null) === 'revenue' && !empty($stats['revenue']);
+        $lift = $byRevenue
+            ? $stats['revenue']['comparisons'][$compared]['lift'] ?? null
+            : $stats['comparisons'][$compared]['improvement'] ?? null;
+
+        return "Judged on: {$stats['primaryGoalLabel']}" . ($byRevenue ? ', by revenue per visitor' : '')
+            . ($lift !== null
+                ? ' (' . self::label($stats, $compared) . ': ' . self::lift((float) $lift) . ' against the original)'
+                : '')
+            . "\n";
     }
 
     /** After a winner's confidence: what it was when it was called, if it has dropped since */

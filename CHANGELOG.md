@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A goal whose settings or **Count goals on** were changed during a test is treated like a goal added then: with a changed traffic split too, the result isn't trusted.
 - A running or paused test can't be saved without any goal, and a test whose end time has passed can't be started: it ended a minute later, for good.
 - Publishing a variant no longer deletes a block from the page that the variant had lost on 1.9.0, where a block added to the page while the variant's draft was open in a tab was dropped by that tab's next save.
+- The email about a test that ended on schedule says what it was judged on and by how much the variant differed. Judged on revenue, the winner can have the lower conversion rate, which looked like a mistake.
+- When a test judged on revenue has a winner, the results page and the email say that later refunds can still change it, and to wait for most returns before ending it.
 - The form goal's help suggested a selector for one Freeform form that Freeform 5 doesn't have, so nothing was counted. It's `form[data-handle="contact"]`. If a test uses `form[data-freeform-form="…"]`, change it.
 - A Form Selector with a comma inside brackets, such as `form:not(.search, .newsletter)`, matches what it says. It was split at the comma, so it could count forms it excludes, or none.
 - Shared results and the unsubscribe page write dates the way the site does when its language is English: on a British site, 4 January was "1/4/2027".

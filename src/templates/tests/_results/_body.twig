@@ -614,6 +614,8 @@
                             It was called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%, and the difference has become less clear since. If much depends on it, test it again before you act on it.
                         {% else %}
                             The test has reached its planned sample, so this result is safe to act on.
+                            {# Goods come back for weeks, and an ended test's result no longer follows (R22-JV-3) #}
+                            {% if isRevenue and not test.isCompleted %}Refunds made while the test runs are still taken off: if many orders are returned, let it run until most returns are in.{% endif %}
                         {% endif %}
                     </p>
                     {% if doubt %}
