@@ -78,7 +78,7 @@
                     {{ sees }}the variant draft instead. Changes you save here also appear in the variant, except in the parts the variant changed, and are noted in the test's history.
                 {% endif %}
             {% else %}
-                {{ sees }}{{ test.isMultiVariant() ? 'other entries' : 'another entry' }} instead. Changes you save here are noted in the test's history.
+                {{ sees }}{{ test.isMultiVariant() ? 'other entries' : 'another entry' }} instead. Changes you save here don't reach {{ test.isMultiVariant() ? 'those entries' : 'that entry' }}, and are noted in the test's history.
             {% endif %}
             {% if test.isRunning() %}For bigger changes, {{ pauseFirst }}: the variants are being compared against this page.{% endif %}
         </p>

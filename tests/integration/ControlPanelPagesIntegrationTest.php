@@ -830,6 +830,33 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertTrue($tests->setServeWinner($this->lastTest(), true));
     }
 
+    /**
+     * R24-JZ-4, JZ-5: a running test whose page had expired looked healthy, and "didn't make a measurable difference to
+     * any goal" read as "to none of the goals"
+     */
+    public function testARunningTestSaysItsPageIsntLiveAndWhatAnyGoalMeans(): void
+    {
+        $test = $this->createTest(['startedAt' => '-30 days', 'endedAt' => null]);
+        $this->addStats($test, 40000, 4800, 40000, 4810);
+        $results = fn(): string => html_entity_decode((string) preg_replace('/\s+/', ' ', $this->results($this->lastTest())), ENT_QUOTES);
+        $this->assertStringContainsString("make a measurable difference to the share of visitors who converted on any goal.", $results());
+
+        $control = $this->lastTest()->getControlEntry();
+        $wasEnabled = $control->enabled;
+        $elements = Craft::$app->getElements();
+        try {
+            $control->enabled = true;
+            $this->assertTrue($elements->saveElement($control, false));
+            $this->assertStringNotContainsString("The original page isn't live", $results());
+            $control->enabled = false;
+            $this->assertTrue($elements->saveElement($control, false));
+            $this->assertStringContainsString("The original page isn't live, so nobody sees it or joins the test.", strip_tags($results()));
+        } finally {
+            $control->enabled = $wasEnabled;
+            $elements->saveElement($control, false);
+        }
+    }
+
     public function testResultsForACompletedTestServingTheVariant(): void
     {
         $test = $this->createTest([

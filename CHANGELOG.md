@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - While a winner is shown to everyone, the variant entry's own page no longer tells search engines to leave it out once the original page is switched off. If you gave the variant entry the original's place and address, the live page stayed out of Google until you clicked **Stop showing the variant**. The results page now tells you to, and so does the entry editor.
 - A variant draft that's open in a tab no longer undoes a block's title or status that someone changed on the page meanwhile, or switches a page back on that was switched off. A draft whose tab was already open when it became a test's variant is protected in the same way.
 - Editing an ended test's draft in an old tab no longer renames it back to "A/B test variant".
+- The results page of a running test says when its original page isn't live (expired or switched off). It looked like any running test.
+- A test judged on any goal no longer says the change "didn't make a measurable difference to any goal", which read as "to none of the goals". It says what it compares, and that single goals can still differ.
 - The Tests list and the results page no longer say a winner is shown when the original page isn't live, or its entry is gone. A variant entry that's in the trash can't be shown to everyone.
 - Variant entries that lost are no longer kept out of search engines while another variant is shown as the winner.
 - Applying an ended test's variant draft in the entry editor counts as publishing the variant. The results page said the draft was deleted and everyone saw the original.

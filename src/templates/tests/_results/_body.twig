@@ -20,6 +20,8 @@
 {% set isRevenue = (stats.judgedOn ?? 'rate') == 'revenue' and rev %}
 {% set currency = rev.currency ?? null %}
 {% if isRevenue %}{% set goalName = 'revenue per visitor' %}{% endif %}
+{# "No difference to any goal" read as "to none of the goals", while two could move in opposite directions (R24-JZ-5) #}
+{% set goalMeasure = goalName == 'any goal' ? 'the share of visitors who converted on any goal' : goalName %}
 {# Versions (1.8.0: up to three variants), their names, and which variant the headline is about #}
 {% set versions = stats.versions ?? ['control', 'variant'] %}
 {% set labels = stats.versionLabels ?? { control: 'Original', variant: 'Variant' } %}
@@ -658,9 +660,9 @@
                             {{ worseText|replace({' than it': ' than the original'}) }} on {{ goalName }}.
                             {% if not stats.isNearMiss and othersLeft > 1 %}There's no measurable difference between the others.{% endif %}
                         {% elseif offText %}
-                            {{ offText }}. {% if othersLeft < 2 %}The original is the safe choice.{% elseif not stats.isNearMiss %}Any of the others is a reasonable choice: none made a measurable difference to {{ goalName }}.{% endif %}
+                            {{ offText }}. {% if othersLeft < 2 %}The original is the safe choice.{% elseif not stats.isNearMiss %}Any of the others is a reasonable choice: none made a measurable difference to {{ goalMeasure }}.{% endif %}
                         {% elseif not stats.isNearMiss %}
-                            {{ isMulti ? 'Any version is a reasonable choice: no variant made a measurable difference to ' ~ goalName : 'Either version is a reasonable choice: the change didn\'t make a measurable difference to ' ~ goalName }}.
+                            {{ isMulti ? 'Any version is a reasonable choice: no variant made a measurable difference to ' ~ goalMeasure : 'Either version is a reasonable choice: the change didn\'t make a measurable difference to ' ~ goalMeasure }}.{% if goalName == 'any goal' and test.getGoals()|length > 1 %} Single goals can still differ: see “Results by goal” below.{% endif %}
                         {% endif %}
                     </p>
                     {% if stats.isNearMiss %}
@@ -1020,6 +1022,16 @@
                 Restore the entry from the trash, or choose another entry on the test's settings page.
                 Permanently deleting the original entry also deletes the test and its results.
                 {% endif %}
+            </div>
+        </div>
+    {% endif %}
+
+    {# Expired, switched off or scheduled for later while the test runs: it looked healthy (R24-JZ-4) #}
+    {% if not isReport and test.isRunning and test.controlEntry and test.controlEntry.status != 'live' %}
+        <div class="abtc-note" id="abtc-original-off" role="status">
+            <span class="status orange" aria-hidden="true"></span>
+            <div>
+                <strong>The original page isn't live</strong>, so nobody sees it or joins the test. Publish the page again to go on, or end the test.
             </div>
         </div>
     {% endif %}
