@@ -549,6 +549,7 @@ class NotificationService extends Component
             }
         }
 
+        $body .= "\nResults: " . $this->cpLink($this->linkUrl('abtestcraft/tests')) . "\n";
         $body .= "\nPeople who choose who gets ABTestCraft emails can switch the weekly summary off "
             . 'on the Emails page: ' . $this->cpLink($this->linkUrl('abtestcraft/emails'));
 

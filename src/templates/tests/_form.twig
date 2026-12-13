@@ -801,6 +801,19 @@
                         <p><strong>If the original and the variants use different forms, tick every one of them</strong> (or leave all unchecked). A version whose form isn't ticked has its submissions ignored, and looks like it never converts.</p>
                     </div>
                     <div class="input" style="padding: 12px; background: #fff; border: 1px solid #e3e5e8; border-radius: 6px;">
+                        {# One that's ticked but not listed (deleted, switched off, or not for this user to see) stays
+                           ticked: saving the test dropped it, and any form counted then (R21-JN-1) #}
+                        {% set unlistedForms = selectedForms|filter(f => f not in availableForms|map(form => form.plugin ~ ':' ~ form.handle)) %}
+                        {% for unlisted in unlistedForms %}
+                            <div style="margin-bottom: 8px;">
+                                {{ forms.checkbox({
+                                    label: (unlisted|split(':')|last) ~ ' (not among the forms you can see; untick it if it has been deleted)',
+                                    name: 'goals[form][config][forms][]',
+                                    value: unlisted,
+                                    checked: true,
+                                }) }}
+                            </div>
+                        {% endfor %}
                         {% if availableForms|length > 0 %}
                             {% for form in availableForms %}
                                 <div style="margin-bottom: 8px;">
@@ -813,7 +826,7 @@
                                     }) }}
                                 </div>
                             {% endfor %}
-                        {% else %}
+                        {% elseif unlistedForms is empty %}
                             <p class="light" style="margin: 0;">No forms found. Create forms in Freeform or Formie first.</p>
                         {% endif %}
                     </div>

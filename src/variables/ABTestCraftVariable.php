@@ -205,6 +205,12 @@ class ABTestCraftVariable
         ];
     }
 
+    /** The smallest change tests are planned to find, in percent (10.0) */
+    public function getMinimumDetectablePercent(): float
+    {
+        return round(ABTestCraft::getInstance()->getSettings()->minimumDetectableEffect * 100, 1);
+    }
+
     /**
      * The site's time zone name, for dates that go with the day count and the
      * chart's days: those follow the site's clock, not the person's own zone

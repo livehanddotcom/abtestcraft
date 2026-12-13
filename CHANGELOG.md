@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The results page, the Tests list and the test's settings say when the last five or more people who sent a form didn't reach the goal's thank-you page, and which page they arrived on. The form no longer fills in `/thank-you`, and asks for the address.
 - The results page and the weekly summary say when a test's scheduled end comes before it can be judged.
 - **Results by goal** shows a difference in green or red only for the test's own result. Any other difference there may be chance.
+- The results page says what to do when a test would take more than three months, and that a test without a winner at its planned sample can be ended. A variant that was chosen as the winner without a significant result no longer has the headline "The variant won".
+- The weekly summary links to the Tests list.
 - The CSV export says which test it is: its name, site, status and dates.
 - **A result that can't be relied on is no longer called safe to act on.** With visitors not split as the test is set to, or a version that had no conversions on the goal because it doesn't have the tracked form, the results page said "safe to act on" above its own red warning, and **When a Winner Is Found** ended the test and could show the variant to everyone. Now the results, the Tests list, the dashboard widget, shared links and emails say not to act on it yet and why, nothing is applied automatically, and a scheduled end records no winner.
 - Changing the traffic split while a test runs no longer sets off the warning that visitors aren't split as configured: only the days after the change are checked.
@@ -56,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Editing two variants' drafts within half an hour records both in the test's History, not only the first.
 - The safety guardrail can no longer be set to watch a goal the test doesn't have on.
 - After uninstalling, the variant drafts left on a page are named after their variant, instead of all having the same name.
+- A block added to the page while its test runs, and then removed from the variant draft, stays removed. It came back in the variant at the page's next save, and on the page when the variant was published.
+- Reverting a page to a revision from before its test started reaches the variant draft after Craft's clean-up (`gc`) too. Publishing the variant put the undone changes back.
+- With Formie 4, someone who can manage tests but not open forms no longer loses a form goal's ticked forms by saving the test. They saw "No forms found", and any form counted after they saved. A ticked form that isn't listed stays ticked until it's unticked.
 - The Tests list no longer shows a result in green or red because a winner was recorded by hand when the numbers show no significant difference.
 - The History still names someone whose account has been deleted.
 - Publishing a variant with a changed address in an Addresses field keeps the page's newer street and city after Craft's clean-up (`gc`).

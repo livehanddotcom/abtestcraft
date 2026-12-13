@@ -2088,6 +2088,70 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * R21-E-F2: Craft's clean-up (`gc`) deletes a page's record of changes while it has no drafts. Reverting an edit
+     * from before the test then didn't reach the variant, and publishing it undid the revert
+     */
+    public function testARevertReachesTheVariantAfterCraftsCleanUp(): void
+    {
+        [$page] = $this->makeVersionedPage();
+        $firstTitle = $page->title;
+        $firstDate = $page->postDate->getTimestamp();
+        sleep(1);
+        $page->title = 'A later title';
+        $page->postDate = new \DateTime('-40 days');
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+        \craft\helpers\Db::delete(\craft\db\Table::CHANGEDATTRIBUTES, ['elementId' => $page->id]);
+        \craft\helpers\Db::delete(\craft\db\Table::CHANGEDFIELDS, ['elementId' => $page->id]);
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+
+        $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)
+            ->orderBy(['elements.id' => SORT_ASC])->all()[0] ?? null;
+        $this->assertNotNull($revision);
+        sleep(1);
+        Craft::$app->getRevisions()->revertToRevision($revision, (int) $this->admin->id);
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+
+        $draft = $test->getVariantEntry();
+        $this->assertSame([$firstTitle, $firstDate], [$draft->title, $draft->postDate->getTimestamp()]);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        $this->assertSame($firstTitle, Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one()?->title);
+    }
+
+    /**
+     * R21-E-F4: Craft's merge gives a draft every block of the page that's newer than it, each time. One the variant
+     * had removed came back at the page's next save, and on the page when the variant was published
+     */
+    public function testABlockTheVariantRemovedStaysRemoved(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'item' => $item, 'group' => $group, 'blocks' => $blocks] = $this->testOnAPageWithAGroup();
+        $add = function (Entry $entry, string $title) use ($matrix, $group): void {
+            $ids = array_map(fn(Entry $b) => (string) $b->id, $entry->getFieldValue($matrix)->status(null)->all());
+            $entry->setFieldValue($matrix, ['sortOrder' => [...$ids, 'new1'], 'entries' => ['new1' => $group($title, null)]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($entry), json_encode($entry->getErrors()));
+            sleep(1);
+        };
+        $fresh = fn(): Entry => Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $names = fn(Entry $owner): array => array_map('strval', array_keys($blocks($owner)));
+
+        sleep(1);
+        $add($fresh(), 'Q');
+        $this->assertSame(['X', 'K', 'Q'], $names($test->getVariantEntry()), 'The page\'s new block reaches the variant');
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K']);
+        $this->assertSame(['X', 'K'], $names($test->getVariantEntry()));
+
+        // Another block, after the variant last changed the field: that one is new to it
+        $add($fresh(), 'R');
+        $this->assertSame(['X', 'K', 'R'], $names($test->getVariantEntry()));
+        $this->assertSame(['X', 'K', 'Q', 'R'], $names($fresh()), 'The page keeps its own');
+
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+        $this->assertSame(['X', 'K', 'R'], $names($fresh()), 'Published without the one it removed');
+    }
+
+    /**
      * R19-R4: a group on the page edited in its own editor, its title and a block inside it: the block inside asked
      * for the merge before Craft asked to record the new title, so the title never reached the variant, and
      * publishing put the old one back

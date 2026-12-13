@@ -440,7 +440,11 @@ class VariantDraftsService extends Component
         $this->markChangedInFull($this->settleRemovedBlocks($draft));
         $this->shareChangedNestedFields((int) $draft->id);
         $before = $this->blockOrder((int) $draft->id);
+        $removed = $this->blocksDraftRemoved((int) $draft->id);
         Craft::$app->getElements()->mergeCanonicalChanges($draft);
+        foreach ($removed as $ownerId => $ids) {
+            Db::delete(Table::ELEMENTS_OWNERS, ['ownerId' => $ownerId, 'elementId' => $ids]);
+        }
         $this->untieBlockOrder((int) $draft->id, $before);
     }
 
@@ -936,6 +940,9 @@ class VariantDraftsService extends Component
         'addressLine2', 'addressLine3', 'latitude', 'longitude',
     ];
 
+    /** What a revert brings back on the page itself, beside its fields */
+    private const PAGE_ATTRIBUTES = ['title', 'slug', 'typeId', 'fieldLayoutId', 'postDate', 'expiryDate', 'authorIds'];
+
     /** Whether mergePagesWithSavedBlocks() runs at the end of this request */
     private bool $mergesAfterRequest = false;
 
@@ -1056,9 +1063,13 @@ class VariantDraftsService extends Component
                 Craft::$app->getElements()->getElementTypeById($id) ?? Entry::class
             )->id($id)->site('*')->status(null)->all();
             foreach ($blocks as $block) {
-                $attributes = $block instanceof Entry
-                    ? ['title', 'slug', 'enabled', 'enabledForSite', 'typeId', 'fieldLayoutId']
-                    : ['enabled', ...($block instanceof Address ? self::ADDRESS_ATTRIBUTES : [])];
+                $attributes = match (true) {
+                    // The page itself, when it's reverted
+                    $block instanceof Entry && $block->sectionId !== null => self::PAGE_ATTRIBUTES,
+                    $block instanceof Entry => ['title', 'slug', 'enabled', 'enabledForSite', 'typeId', 'fieldLayoutId'],
+                    $block instanceof Address => ['enabled', ...self::ADDRESS_ATTRIBUTES],
+                    default => ['enabled'],
+                };
                 $key = ['elementId' => $id, 'siteId' => (int) $block->siteId];
                 $values = ['dateUpdated' => $now, 'propagated' => false];
                 foreach ($attributes as $attribute) {
@@ -1106,6 +1117,81 @@ class VariantDraftsService extends Component
         }
 
         return $order;
+    }
+
+    /**
+     * Blocks the page got during the test and the variant has removed since. Craft's merge gives a draft every block of
+     * the page that's newer than the draft, each time: one the variant removed came back at the page's next save, and
+     * when the variant was published, as that merges too (R21-E-F4).
+     *
+     * @return array<int, int[]> Block IDs by the ID of the draft, or of the draft's copy of a block they were in
+     */
+    private function blocksDraftRemoved(int $draftId): array
+    {
+        $removed = [];
+        $owners = [$draftId];
+        $seen = [];
+        for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
+            $seen += array_flip($owners);
+            $rows = (new Query())
+                ->select(['id', 'canonicalId', 'dateCreated', 'dateLastMerged'])
+                ->from(Table::ELEMENTS)
+                ->where(['id' => $owners])
+                ->andWhere(['not', ['canonicalId' => null]])
+                ->all();
+            $next = [];
+            foreach ($rows as $owner) {
+                $ownerId = (int) $owner['id'];
+                // What the draft has, as the page's own block or as its copy of it
+                $has = [];
+                $own = (new Query())
+                    ->select(['e.id', 'e.canonicalId'])
+                    ->from(['o' => Table::ELEMENTS_OWNERS])
+                    ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+                    ->where(['o.ownerId' => $ownerId])
+                    ->all();
+                foreach ($own as $row) {
+                    $has[(int) $row['id']] = $has[(int) ($row['canonicalId'] ?? $row['id'])] = true;
+                    if ($row['canonicalId'] !== null && !isset($seen[(int) $row['id']])) {
+                        $next[] = (int) $row['id'];
+                    }
+                }
+                if ($owner['dateLastMerged'] === null) {
+                    continue; // It never got any of the page's later blocks
+                }
+                // When the draft last changed each field's blocks itself: one added after that isn't one it removed
+                $changedAt = (new Query())
+                    ->select(['fieldId', 'at' => 'MAX([[dateUpdated]])'])
+                    ->from(Table::CHANGEDFIELDS)
+                    ->where(['elementId' => $ownerId])
+                    ->groupBy(['fieldId'])
+                    ->pairs();
+                foreach ($changedAt === [] ? [] : self::nestedElementTables() as $table) {
+                    $blocks = (new Query())
+                        ->select(['e.id', 'n.fieldId', 'e.dateCreated'])
+                        ->from(['o' => Table::ELEMENTS_OWNERS])
+                        ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+                        ->innerJoin(['n' => $table], '[[n.id]] = [[e.id]]')
+                        ->where([
+                            'o.ownerId' => (int) $owner['canonicalId'],
+                            'e.dateDeleted' => null,
+                            'n.fieldId' => array_keys($changedAt),
+                        ])
+                        ->andWhere(['>', 'e.dateCreated', $owner['dateCreated']])
+                        ->andWhere(['<=', 'e.dateCreated', $owner['dateLastMerged']])
+                        ->all();
+                    foreach ($blocks as $block) {
+                        $id = (int) $block['id'];
+                        if (!isset($has[$id]) && $changedAt[$block['fieldId']] >= $block['dateCreated']) {
+                            $removed[$ownerId][] = $id;
+                        }
+                    }
+                }
+            }
+            $owners = $next;
+        }
+
+        return $removed;
     }
 
     /**
@@ -1773,6 +1859,10 @@ class VariantDraftsService extends Component
             Db::update(Table::CHANGEDATTRIBUTES, ['dateUpdated' => $now], ['elementId' => $chunk], [], false);
             Db::update(Table::CHANGEDFIELDS, ['dateUpdated' => $now], ['elementId' => $chunk], [], false);
         }
+
+        // Craft's clean-up (`gc`) deletes a page's records while it has no drafts. Changes from before the test that the
+        // revert undoes had none left to mark, so the variant kept them and publishing put them back (R21-E-F2).
+        $this->markChangedInFull([(int) $page->id]);
 
         // The revert's own save of the page already merged into the drafts' copies of its blocks, so Craft sees them
         // as up to date and skips them: they're marked as not merged since they were made

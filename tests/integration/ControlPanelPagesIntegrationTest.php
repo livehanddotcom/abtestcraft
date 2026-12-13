@@ -654,6 +654,48 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertMatchesRegularExpression('/<span class="abtc-muted">\s*\+13%/', $this->page('tests/index', ['status' => 'completed']));
     }
 
+    /** R21-JN-4: "The variant won, converting 5.59% better", in green, over "no significant difference" */
+    public function testAVariantChosenWithoutAResultIsntSaidToHaveWon(): void
+    {
+        $ended = ['status' => Test::STATUS_COMPLETED, 'startedAt' => '-30 days', 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT];
+        $chosen = $this->createTest($ended);
+        $this->addStats($chosen, 1000, 100, 1000, 106);
+        $html = $this->results($chosen);
+        $this->assertStringContainsString('The variant was chosen as the winner</h2>', $html);
+        $this->assertStringContainsString('<div class="abtc-verdict" data-tone="neutral">', $html);
+
+        $won = $this->createTest($ended);
+        $this->addStats($won, 50000, 5000, 50000, 6000);
+        $html = $this->results($won);
+        $this->assertStringContainsString('The variant won, converting 20% better</h2>', $html);
+        $this->assertStringContainsString('<div class="abtc-verdict" data-tone="win">', $html);
+    }
+
+    /** R21-JN-2 and JN-3: what to do about a very long test, and about one that's done without a winner */
+    public function testTheResultsSayWhatToDoNext(): void
+    {
+        $slow = $this->createTest(['startedAt' => '-20 days']);
+        $this->addStats($slow, 100, 5, 100, 5);
+        $this->assertStringContainsString('an admin can raise <strong>Minimum Detectable Effect</strong>', $this->results($slow));
+
+        $done = $this->createTest(['startedAt' => '-30 days']);
+        $this->addStats($done, 50000, 5000, 50000, 5030);
+        $html = $this->results($done);
+        $this->assertStringContainsString("It's usually best to end the test", html_entity_decode($html, ENT_QUOTES));
+        $this->assertStringNotContainsString('Minimum Detectable Effect</strong> in', $html);
+    }
+
+    /** R21-JN-1: Formie 4 leaves out forms the user may not open; saving the test then dropped them, so any form counted */
+    public function testATickedFormThatIsntListedStaysTicked(): void
+    {
+        $test = $this->createTest(['goals' => [Goal::TYPE_FORM]]);
+        Db::update('{{%abtestcraft_goals}}', ['config' => json_encode(['mode' => Goal::MODE_SMART, 'forms' => ['formie:goneForm']])], ['testId' => $test->id]);
+        $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertMatchesRegularExpression('/<input[^>]*value="formie:goneForm"[^>]*checked/', $html);
+        $this->assertStringContainsString('goneForm (not among the forms you can see', $html);
+        $this->assertStringNotContainsString('No forms found', $html);
+    }
+
     /** R21-U1: a form goal whose thank-you page nobody reaches looked like a form nobody sends */
     public function testAThankYouPageNobodyReachesIsSaidOnEveryPage(): void
     {
@@ -778,7 +820,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $test = $this->createTest($ended + ['winnerVariant' => Test::VARIANT_VARIANT]);
         $this->addStats($test, 16000, 2000, 16000, 1600);
         $html = preg_replace('/\s+/', ' ', $this->results($test));
-        $this->assertSame('The variant won', $this->headline($html));
+        $this->assertSame('The variant was chosen as the winner', $this->headline($html));
         $this->assertStringContainsString('By the numbers, the original won on any goal, at 99.9% confidence from 32,000 visitors; the variant was chosen when the test ended.', $html);
         $this->assertStringContainsString('The variant converted 20% worse than the original (99.9% confidence).', $html);
 

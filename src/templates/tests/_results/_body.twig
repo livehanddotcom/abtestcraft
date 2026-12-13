@@ -39,7 +39,10 @@
 {% set worseText = worseNames ? worseNames|join(', ', ' and ') ~ (isRevenue ? ' earned less per visitor' : ' converted worse') ~ ' than it' : null %}
 {# An ended test whose recorded winner isn't the one the numbers give: whoever ended it chose it, so both are said (R19-N4) #}
 {% set numbersDiffer = test.isCompleted and stats.isSignificant and stats.winner != test.winnerVariant %}
-{% set liftDecided = stats.isSignificant or (test.isCompleted and test.winnerVariant) %}
+{# A variant someone chose as the winner without the numbers to say so: "The variant won, converting 5.59% better" stood
+   over "no significant difference" (R21-JN-4) #}
+{% set chosenOnly = test.isCompleted and variantWon and not (stats.isSignificant and stats.winner == test.winnerVariant) %}
+{% set liftDecided = stats.isSignificant or (test.isCompleted and test.winnerVariant and not chosenOnly) %}
 {# As the email, Diagnostics and the console say it: whole days, "less than a day" on the first (R16-J1-F4) #}
 {% set daysRunning = test.startedAt ? stats.daysRunning : 0 %}
 {% set daysPhrase = daysRunning ? daysRunning|number_format ~ ' day' ~ (daysRunning != 1 ? 's') : 'less than a day' %}
@@ -71,7 +74,7 @@
 
 {# Outcome drives the verdict's accent: win, loss, no difference, waiting or idle #}
 {% if test.isCompleted %}
-    {% set tone = test.winnerVariant ? 'win' : 'neutral' %}
+    {% set tone = test.winnerVariant and not chosenOnly ? 'win' : 'neutral' %}
 {% elseif test.status == 'paused' and test.guardrailTriggeredAt %}
     {% set tone = 'loss' %}
 {% elseif stats.totalVisitors == 0 %}
@@ -523,7 +526,9 @@
         <div class="abtc-verdict" data-tone="{{ tone }}">
             <div>
                 {% if test.isCompleted %}
-                    {% if variantWon %}
+                    {% if chosenOnly %}
+                        <h2 id="abtc-verdict-title">{{ winnerName }} was chosen as the winner</h2>
+                    {% elseif variantWon %}
                         <h2 id="abtc-verdict-title">{{ winnerName }} won{% if lift > 0 %}, {{ isRevenue ? 'earning ' ~ lift ~ '% more per visitor' : 'converting ' ~ lift ~ '% better' }}{% elseif aheadOfNothing %}: {{ headlineValue }} against the original's {{ controlValue }}{% endif %}</h2>
                     {% elseif test.winnerVariant == 'control' %}
                         <h2 id="abtc-verdict-title">The original won{% if isMulti %}{% if stats.winner == 'control' %}: every variant {{ isRevenue ? 'earned less per visitor' : 'converted worse' }}{% endif %}{% elseif lift < 0 %}: the variant {{ isRevenue ? 'earned ' ~ lift|abs ~ '% less per visitor' : 'converted ' ~ lift|abs ~ '% worse' }}{% endif %}</h2>
@@ -649,6 +654,8 @@
                     {% endif %}
                     {% if doubt %}<p><strong>Don't rely on this result yet.</strong> {{ doubt.text }}</p>{% endif %}
                     {% if pastWinner %}<p>{{ pastWinnerText }}</p>{% endif %}
+                    {# "A winner needs 99.9%" beside it read as "keep waiting" (R21-JN-3) #}
+                    {% if not isReport and not doubt %}<p>It has reached its planned sample, so a winner is unlikely now. It's usually best to end the test and keep the version you prefer.</p>{% endif %}
                 {% else %}
                     <h2 id="abtc-verdict-title">Too early to call</h2>
                     <p>
@@ -684,6 +691,10 @@
                     </p>
                     {% if test.isRunning and timeEstimate and not timeEstimate.reached %}
                         <p>That's about <strong>{{ timeEstimate.daysRemaining|number_format }} more day{{ timeEstimate.daysRemaining != 1 ? 's' }}</strong> at the current traffic.</p>
+                        {# "1,001 more days", and nothing said what to do about it (R21-JN-2) #}
+                        {% if not isReport and timeEstimate.daysRemaining > 90 %}
+                            <p>That's long because the test is planned to find a change of {{ craft.abtestcraft.getMinimumDetectablePercent() }}%. A test for a larger change needs far fewer visitors: an admin can raise <strong>Minimum Detectable Effect</strong> in ABTestCraft's settings, for every test. Or test a bolder change, or a goal more visitors reach.</p>
+                        {% endif %}
                         {# Found out from the end email, otherwise (R21-JQ-1) #}
                         {% if test.scheduledEndAt and test.scheduledEndAt < now|date_modify('+' ~ timeEstimate.daysRemaining ~ ' days') %}
                             <p>The test is set to end before that, on {{ test.scheduledEndAt|date('short') }}. {{ isReport ? 'It may end without a clear result.' : 'To get a result, give it a later end in its settings.' }}</p>
@@ -703,7 +714,7 @@
                         <div class="abtc-meter-fill" style="width: {{ stats.confidencePercent ?? 0 }}%;{% if not stats.verdictReady %} background: #cbd5e1;{% endif %}"></div>
                         {% if not stats.winnerCalledAt %}<div class="abtc-meter-tick" style="left: calc({{ stats.neededPercent }}% - 1px);"></div>{% endif %}
                     </div>
-                    <div class="abtc-meter-note">{% if stats.winnerCalledAt %}Called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%{% else %}A winner needs {{ neededPct }}{% endif %}</div>
+                    <div class="abtc-meter-note">{% if stats.winnerCalledAt %}Called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%{% else %}A winner needs {{ neededPct }}{{ stats.verdictReady ? '' : ' at the planned sample' }}{% endif %}</div>
 
                     {% if not stats.verdictReady and waitingForBaseline %}
                         <div class="abtc-meter-label">
