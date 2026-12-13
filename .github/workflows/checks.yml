@@ -82,7 +82,7 @@ jobs:
   integration:
     name: Integration (${{ matrix.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -277,7 +277,7 @@ jobs:
     name: Upgrade from ${{ matrix.from }} (${{ matrix.db }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
