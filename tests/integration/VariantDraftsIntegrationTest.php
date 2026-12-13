@@ -8,6 +8,7 @@ use Codeception\Test\Unit;
 use Craft;
 use craft\elements\Entry;
 use craft\elements\User;
+use craft\db\Query;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\ABTestCraft;
@@ -2149,6 +2150,35 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
         Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
         $this->assertSame(['X', 'K', 'R'], $names($fresh()), 'Published without the one it removed');
+    }
+
+    /**
+     * R22-JU-1: on 1.9.0 a tab with the draft open dropped a block the page got meanwhile. Nobody removed it, but after
+     * the update it counted as removed, and publishing the variant took it off the page
+     */
+    public function testABlockTheVariantLostBeforeTheUpdateComesBack(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'blocks' => $blocks] = $on = $this->testOnAPageWithAGroup();
+        $fresh = fn(): Entry => Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $names = fn(Entry $owner): array => array_map('strval', array_keys($blocks($owner)));
+        sleep(1);
+        $this->addBlock($on, $fresh(), 'Q');
+        sleep(1);
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K']);
+        $this->assertSame(['X', 'K'], $names($test->getVariantEntry()));
+
+        // The update came after that
+        $where = ['track' => 'plugin:abtestcraft', 'name' => 'm261210_000001_orders_revenue_index'];
+        $applied = (new Query())->select(['applyTime'])->from('{{%migrations}}')->where($where)->scalar();
+        Db::update('{{%migrations}}', ['applyTime' => Db::prepareDateForDb(new \DateTime('+1 minute'))], $where, [], false);
+        try {
+            $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+            $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+            Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            $this->assertSame(['X', 'K', 'Q'], $names($fresh()));
+        } finally {
+            Db::update('{{%migrations}}', ['applyTime' => $applied], $where, [], false);
+        }
     }
 
     /** The page, or its variant, with block $title added at the end of the Matrix field (or in group X's own) */

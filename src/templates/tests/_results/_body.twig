@@ -39,9 +39,9 @@
 {% set worseText = worseNames ? worseNames|join(', ', ' and ') ~ (isRevenue ? ' earned less per visitor' : ' converted worse') ~ ' than it' : null %}
 {# An ended test whose recorded winner isn't the one the numbers give: whoever ended it chose it, so both are said (R19-N4) #}
 {% set numbersDiffer = test.isCompleted and stats.isSignificant and stats.winner != test.winnerVariant %}
-{# A variant someone chose as the winner without the numbers to say so: "The variant won, converting 5.59% better" stood
-   over "no significant difference" (R21-JN-4) #}
-{% set chosenOnly = test.isCompleted and variantWon and not (stats.isSignificant and stats.winner == test.winnerVariant) %}
+{# A version someone chose as the winner without the numbers to say so: "The variant won, converting 5.59% better" stood
+   over "no significant difference" (R21-JN-4), and so did "The original won" (R22-JU-3) #}
+{% set chosenOnly = test.isCompleted and test.winnerVariant and not (stats.isSignificant and stats.winner == test.winnerVariant) %}
 {% set liftDecided = stats.isSignificant or (test.isCompleted and test.winnerVariant and not chosenOnly) %}
 {# As the email, Diagnostics and the console say it: whole days, "less than a day" on the first (R16-J1-F4) #}
 {% set daysRunning = test.startedAt ? stats.daysRunning : 0 %}
@@ -527,7 +527,7 @@
             <div>
                 {% if test.isCompleted %}
                     {% if chosenOnly %}
-                        <h2 id="abtc-verdict-title">{{ winnerName }} was chosen as the winner</h2>
+                        <h2 id="abtc-verdict-title">{{ winnerName ?? 'The original' }} was chosen as the winner</h2>
                     {% elseif variantWon %}
                         <h2 id="abtc-verdict-title">{{ winnerName }} won{% if lift > 0 %}, {{ isRevenue ? 'earning ' ~ lift ~ '% more per visitor' : 'converting ' ~ lift ~ '% better' }}{% elseif aheadOfNothing %}: {{ headlineValue }} against the original's {{ controlValue }}{% endif %}</h2>
                     {% elseif test.winnerVariant == 'control' %}

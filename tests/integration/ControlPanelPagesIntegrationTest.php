@@ -665,6 +665,13 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('The variant was chosen as the winner</h2>', $html);
         $this->assertStringContainsString('<div class="abtc-verdict" data-tone="neutral">', $html);
 
+        // Nor the original (R22-JU-3)
+        $kept = $this->createTest(['winnerVariant' => Test::VARIANT_CONTROL] + $ended);
+        $this->addStats($kept, 1000, 100, 1000, 101);
+        $html = $this->results($kept);
+        $this->assertStringContainsString('The original was chosen as the winner</h2>', $html);
+        $this->assertStringContainsString('<div class="abtc-verdict" data-tone="neutral">', $html);
+
         $won = $this->createTest($ended);
         $this->addStats($won, 50000, 5000, 50000, 6000);
         $html = $this->results($won);
@@ -1838,6 +1845,16 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringContainsString('16,000', $html, 'Thousands with a comma, as in English');
             $this->assertStringNotContainsString("16\u{202F}000", $html);
             $this->assertStringNotContainsString("16\u{00A0}000", $html);
+
+            // A British site's dates are its own (R22-JU-2)
+            $british = $app->getI18n()->getLocaleById('en-GB');
+            $app->language = 'en-GB';
+            $app->set('locale', $british);
+            $app->set('formattingLocale', $british);
+            $app->set('formatter', $british->getFormatter());
+            $html = $this->report($link->token)['html'];
+            $this->assertStringContainsString('<html lang="en-GB">', $html);
+            $this->assertStringContainsString((new DateTime())->format('d/m/Y'), $html);
         } finally {
             $app->language = $language;
             foreach ($components as $id => $component) {

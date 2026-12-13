@@ -7,8 +7,8 @@ namespace livehand\abtestcraft\services;
 use Craft;
 use craft\base\Component;
 use craft\db\Query;
-use craft\db\Table;
 use craft\helpers\StringHelper;
+use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
@@ -136,28 +136,17 @@ class AssignmentService extends Component
     }
 
     /**
-     * The 1.10.0 update's migration, which came with codes in test cookies
-     */
-    private const COOKIE_CODES_MIGRATION = 'm261210_000001_orders_revenue_index';
-
-    /**
-     * Whether the test was created before the site updated to 1.10.0 (cookies without a code can be its own)
+     * Whether the test was created before the site updated to 1.10.0, which came with codes in test cookies (cookies
+     * without a code can be its own)
      */
     private function predatesCookieCodes(Test $test): bool
     {
         if ($test->dateCreated === null) {
             return false;
         }
-        $applied = (new Query())
-            ->select(['applyTime'])
-            ->from(Table::MIGRATIONS)
-            ->where(['track' => 'plugin:abtestcraft', 'name' => self::COOKIE_CODES_MIGRATION])
-            ->scalar();
-        if (!is_string($applied) || $applied === '') {
-            return false;
-        }
+        $applied = UpdateTime::of110();
 
-        return $test->dateCreated < new \DateTime($applied, new \DateTimeZone('UTC'));
+        return $applied !== null && $test->dateCreated < new \DateTime($applied, new \DateTimeZone('UTC'));
     }
 
     /**

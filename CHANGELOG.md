@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deleting a test whose winner is shown to visitors says that they go back to the original page.
 - A goal whose settings or **Count goals on** were changed during a test is treated like a goal added then: with a changed traffic split too, the result isn't trusted.
 - A running or paused test can't be saved without any goal, and a test whose end time has passed can't be started: it ended a minute later, for good.
+- Publishing a variant no longer deletes a block from the page that the variant had lost on 1.9.0, where a block added to the page while the variant's draft was open in a tab was dropped by that tab's next save.
+- Shared results and the unsubscribe page write dates the way the site does when its language is English: on a British site, 4 January was "1/4/2027".
+- An original page chosen as the winner without a significant result has the headline "The original was chosen as the winner", not "The original won".
 - A variant draft has the original page's address also after the page moves or its slug changes. Links the template makes from `entry.url`, such as a canonical link, led visitors of the variant to the old address.
 - The Tests list and the results page say when an ended test's original page is in the trash: the test and its results are deleted with it when Craft empties its trash.
 - `abtestcraft/tests/cleanup` also removes old visitor records of ended tests in the plugin's trash.

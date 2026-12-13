@@ -33,6 +33,7 @@ use craft\services\Revisions;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\OpenDraftForm;
+use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
@@ -1172,10 +1173,14 @@ class VariantDraftsService extends Component
      * the page that's newer than the draft, each time: one the variant removed came back at the page's next save, and
      * when the variant was published, as that merges too (R21-E-F4).
      *
+     * Not what a variant last changed on 1.9.0 or earlier lacks: there, a block the page got while the draft was open
+     * in a tab was dropped by the tab's next save, and nobody removed it (R22-JU-1). Those come back, as they did then.
+     *
      * @return array<int, int[]> Block IDs by the ID of the draft, or of the draft's copy of a block they were in
      */
     private function blocksDraftRemoved(int $draftId): array
     {
+        $updatedAt = UpdateTime::of110();
         $removed = [];
         $owners = [$draftId];
         $seen = [];
@@ -1214,6 +1219,7 @@ class VariantDraftsService extends Component
                     ->where(['elementId' => $ownerId])
                     ->groupBy(['fieldId'])
                     ->pairs();
+                $changedAt = array_filter($changedAt, fn(string $at) => $updatedAt === null || $at >= $updatedAt);
                 foreach ($changedAt === [] ? [] : self::nestedElementTables() as $table) {
                     $blocks = (new Query())
                         ->select(['e.id', 'n.fieldId', 'e.dateCreated'])
