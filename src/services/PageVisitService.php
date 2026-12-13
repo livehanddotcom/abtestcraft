@@ -52,7 +52,9 @@ class PageVisitService extends Component
         foreach ($this->runningTestsWithGoals($visitorId) as [$test, $variant, $goals]) {
             // A test has at most one of each type
             $goal = array_column($goals, null, 'goalType')[Goal::TYPE_PAGE] ?? null;
-            if ($goal === null || !$goal->matchesPageUrl($url, $this->getSitePath((int) $test->siteId))) {
+            $isReached = $goal !== null && !$this->isElsewhere($goal, $url)
+                && $goal->matchesPageUrl($url, $this->getSitePath((int) $test->siteId));
+            if (!$isReached) {
                 continue;
             }
 
@@ -62,6 +64,41 @@ class PageVisitService extends Component
         }
 
         return $counted;
+    }
+
+    /**
+     * Whether a goal is a page on a site that isn't one of Craft's, nor the one this visit is on. Clicks through to it
+     * are counted by the script. Compared by path alone, every view of the site's own home page counted for a goal of
+     * https://partner.example/ (R24-R-2).
+     */
+    private function isElsewhere(Goal $goal, string $url): bool
+    {
+        $host = self::hostOf((string) $goal->getPageUrl());
+        if ($host === null || $host === self::hostOf($url)) {
+            return false;
+        }
+        foreach (Craft::$app->getSites()->getAllSites() as $site) {
+            if ($host === self::hostOf((string) $site->getBaseUrl())) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** An address's host and port, as the tracking script compares them: without "www." or a scheme's own port */
+    private static function hostOf(string $url): ?string
+    {
+        if (preg_match('#^(https?):/{2}([^/?\#]+)#i', trim($url), $m) !== 1) {
+            return null;
+        }
+        $host = mb_strtolower((string) preg_replace('/^.*@/', '', $m[2]));
+        $host = (string) preg_replace(strtolower($m[1]) === 'https' ? '/:443$/' : '/:80$/', '', $host);
+        [$name, $port] = array_pad(explode(':', $host, 2), 2, null);
+        // Browsers send müller.example as xn--mller-kva.example
+        $name = function_exists('idn_to_ascii') && $name !== '' ? (idn_to_ascii($name) ?: $name) : $name;
+
+        return preg_replace('/^www\./', '', $name) . ($port !== null ? ":{$port}" : '');
     }
 
     /**

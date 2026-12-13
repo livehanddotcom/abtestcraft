@@ -570,6 +570,14 @@ class NotificationService extends Component
                 // A winner picked by hand isn't one the numbers gave, and "no winner" says nothing about why
                 $result = $stats->getSummaryStats($test);
                 $won = ($result['winner'] ?? null) === $test->winnerVariant ? ' won' : ' was chosen as the winner';
+                // Nobody chose it: the variant did much worse
+                $byGuardrail = $test->guardrailTriggeredAt !== null
+                    && $test->getGuardrail()['action'] === Test::GUARDRAIL_END
+                    && $test->winnerVariant === Test::VARIANT_CONTROL;
+                if ($byGuardrail) {
+                    $body .= "\n- {$test->name}: ended by the safety guardrail, Original kept\n";
+                    continue;
+                }
                 $body .= "\n- {$test->name}: "
                     . ($test->winnerVariant ? $test->getVersionLabel($test->winnerVariant) . $won : 'no winner')
                     . ($test->isServingWinner() ? ' (shown to ' . self::winnerAudience($test) . ')' : '')

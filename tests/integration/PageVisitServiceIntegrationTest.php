@@ -92,6 +92,35 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertSame(0, $this->conversions($testId));
     }
 
+    /**
+     * R24-R-2: a goal of another site's front page was compared by its path: every view of the own home page counted
+     */
+    public function testAPageOnAnotherSiteIsntCountedAsAVisitToThisOne(): void
+    {
+        foreach (['https://partner.example/', 'www.partner.example', 'partner.example/?hotel=12', 'https://book.example.com'] as $address) {
+            $testId = $this->createTest($address);
+            $this->assignVisitor($testId);
+            $this->assertSame([], $this->service->recordPageVisit('https://example.com/'), $address);
+        }
+        $testId = $this->createTest('https://partner.example:8506/contact');
+        $this->assignVisitor($testId);
+        $this->assertSame([], $this->service->recordPageVisit('https://example.com/contact'));
+        $this->assertSame(0, $this->conversions($testId));
+
+        // The site's own address, as typed: the domain the visitor is on, or the one Craft has for the site
+        $own = (string) Craft::$app->getSites()->getPrimarySite()->getBaseUrl();
+        $goals = ['https://example.com/offer', 'www.example.com/offer', 'http://example.com:80/offer', rtrim($own, '/') . '/offer'];
+        foreach ($goals as $address) {
+            $testId = $this->createTest($address);
+            $this->assignVisitor($testId);
+        }
+        $this->assertCount(4, $this->service->recordPageVisit('https://www.example.com/offer'));
+
+        $testId = $this->createTest('https://müller.example/danke');
+        $this->assignVisitor($testId);
+        $this->assertCount(1, $this->service->recordPageVisit('https://xn--mller-kva.example/danke'));
+    }
+
     public function testOnlyRunningTestsWithAnEnabledGoalCount(): void
     {
         $paused = $this->createTest('/thank-you', Test::STATUS_PAUSED);

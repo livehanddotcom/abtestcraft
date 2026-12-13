@@ -227,7 +227,10 @@ final class OpenDraftForm
                 $value = $update($value);
                 $pageBlockId = $byKey[StringHelper::removeLeft((string) $key, 'uid:')] ?? null;
                 // (posted blocks say their type; another key that happens to be a block's ID doesn't)
-                if ($pageBlockId !== null && isset($value['type'], $old[$pageBlockId])) {
+                // A block the variant made itself is only ever changed here: all of it is the editor's (R24-R-1)
+                $isPages = $pageBlockId !== null && isset($value['type'], $old[$pageBlockId])
+                    && self::isOfPage($pageBlockId, (int) $draft->getCanonicalId());
+                if ($isPages) {
                     $value = self::currentBlockValues($value, $old[$pageBlockId], $blocks[$pageBlockId], $draft);
                 }
                 $values[$key] = $value;
@@ -247,7 +250,7 @@ final class OpenDraftForm
      */
     private static function currentBlockValues(array $posted, array $old, array $block, Entry $draft): array
     {
-        // The page's own block has no changes of the variant's
+        // The page's own block, shared with the draft until it's edited there, has no changes of the variant's
         $own = $block['isCopy'] ? self::ownAttributes($block['id']) : [];
         foreach (self::BLOCK_ATTRIBUTES as $name) {
             if (!isset($posted[$name]) || !array_key_exists($name, $old) || $old[$name] === $block[$name]) {

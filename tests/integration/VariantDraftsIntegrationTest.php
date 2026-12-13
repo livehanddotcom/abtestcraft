@@ -2270,6 +2270,44 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * R24-R-1: a block the variant made itself, hidden and shown again (or renamed and back) in one tab stayed hidden
+     */
+    public function testAnOpenVariantFormSavesWhatItShowsOfTheVariantsOwnBlock(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $this->testOnAPageWithAGroup();
+        $draft = $test->getVariantEntry();
+        $ids = array_map(fn(Entry $b) => (string) $b->id, $draft->getFieldValue($matrix)->status(null)->all());
+        $draft->setFieldValue($matrix, ['sortOrder' => [...$ids, 'new1'], 'entries' => ['new1' => $group('Mine', null)]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        sleep(1);
+        $opened = json_decode(OpenDraftForm::opened($test->getVariantEntry()), true);
+
+        // A block of the variant's own, and one of the page's: changed and changed back in one tab
+        foreach (['Mine' => 2, 'K' => 1] as $title => $position) {
+            $steps = [['enabled' => ''] + $group($title, null), $group($title, null), $group("{$title}, longer", null), $group($title, null)];
+            $saved = [];
+            foreach ($steps as $posted) {
+                $draft = $test->getVariantEntry();
+                $blocks = $draft->getFieldValue($matrix)->status(null)->all();
+                $params = OpenDraftForm::withNewBlocks(['fields' => [$matrix => [
+                    'sortOrder' => array_map(fn(Entry $b) => $b->uid, $blocks),
+                    'entries' => ['uid:' . $blocks[$position]->uid => $posted],
+                ]]], $opened, $draft);
+                $draft->setFieldValue($matrix, $params['fields'][$matrix]);
+                $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+                sleep(1);
+                $block = $test->getVariantEntry()->getFieldValue($matrix)->status(null)->all()[$position];
+                $saved[] = [$block->title, $block->enabled];
+            }
+            $this->assertSame([[$title, false], [$title, true], ["{$title}, longer", true], [$title, true]], $saved);
+        }
+
+        $this->publishWinner($test);
+        $live = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one()->getFieldValue($matrix)->status(null)->all();
+        $this->assertSame([['X', true], ['K', true], ['Mine', true]], array_map(fn(Entry $b) => [$b->title, $b->enabled], $live));
+    }
+
+    /**
      * R23-E-F2, F3: the page switched off (one site posts `enabled`), and the draft's name once the test has ended
      */
     public function testAnOpenVariantFormLeavesThePagesStatusAndTheDraftsName(): void
