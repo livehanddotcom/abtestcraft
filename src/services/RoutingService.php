@@ -499,6 +499,9 @@ class RoutingService extends Component
         if ($variantParent) {
             $this->overrideTestedPageAsParent($element, $variantParent, (int) $cascadeInfo['depth']);
             $this->servedTest = $test;
+            // `isCascaded()` answers as it did for the variant's visitors (R23-H2)
+            $this->isCascaded = true;
+            $this->cascadeInfo = $cascadeInfo;
         }
     }
 
@@ -509,6 +512,13 @@ class RoutingService extends Component
      */
     public function getTemplateTest(): ?Test
     {
+        // A `{% cache %}` block that asks, and has nothing of the entry's in it, is cleared with the page too: one from
+        // before the winner was shown kept the old design, and one from after "Stop showing" the new (R23-R-F3)
+        $page = Craft::$app->getUrlManager()->getMatchedElement();
+        if ($page instanceof Entry && $page->id) {
+            Craft::$app->getElements()->collectCacheTags(["element::{$page->id}"]);
+        }
+
         $test = $this->activeTest ?? $this->servedTest;
         if ($test !== null) {
             $this->noteTemplateUse($test);

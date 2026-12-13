@@ -340,6 +340,19 @@ class ActivityService extends Component
                 $draftsBefore = $before[$key]['drafts'] ?? [];
                 array_push($changes, ...self::draftChanges($test, $draftsBefore, $after['drafts'] ?? []));
             }
+            // Another entry with the same title is another page all the same (R23-R-F5)
+            $idsBefore = array_column($before[$key]['entries'] ?? [], 'id');
+            $idsAfter = array_column($after['entries'] ?? [], 'id');
+            if ($old === $after['value'] && $idsBefore !== $idsAfter && $idsBefore !== [] && $idsAfter !== []) {
+                $withId = fn(array $entries) => array_map(
+                    fn(array $entry) => ['id' => $entry['id'], 'name' => "{$entry['name']} (entry {$entry['id']})"],
+                    $entries
+                );
+                $before[$key]['entries'] = $withId($before[$key]['entries'] ?? []);
+                $after['entries'] = $withId($after['entries'] ?? []);
+                $old = implode(', ', array_column($before[$key]['entries'], 'name'));
+                $after['value'] = implode(', ', array_column($after['entries'], 'name'));
+            }
             if ($old === $after['value'] || ($keptOnly && self::sameForKept($old, $after['value']))) {
                 continue;
             }
@@ -347,6 +360,8 @@ class ActivityService extends Component
                 ? ['label' => $after['label'], 'from' => $old, 'to' => $after['value']] + array_filter([
                     'fromEntries' => $before[$key]['entries'] ?? null,
                     'toEntries' => $after['entries'] ?? null,
+                    'fromDrafts' => $before[$key]['drafts'] ?? null,
+                    'toDrafts' => $after['drafts'] ?? null,
                     'fromDate' => $before[$key]['date'] ?? null,
                     'toDate' => $after['date'] ?? null,
                 ])
@@ -412,18 +427,46 @@ class ActivityService extends Component
     }
 
     /**
-     * When the test was last given another original page or variant after it started, or null: visitors from before
-     * saw something else (R22-F-5)
+     * The times since its start when the test had another original page or variant than it has now: visitors from then
+     * saw something else (R22-F-5). Not the time before a mistake that was put right: they saw what it has now
+     * (R23-R-F2).
+     *
+     * @return array<array{0: DateTime, 1: DateTime}> From and to
      */
-    public function pagesChangedAt(Test $test): ?DateTime
+    public function otherPagesShown(Test $test): array
     {
-        $found = [];
-        foreach (['Original page', 'Variant', 'Variants', ...$test->getVersionLabels()] as $label) {
-            $found[] = $this->changesSinceStart($test, $label)[0][0] ?? null;
+        $times = [];
+        foreach (array_unique(['Original page', 'Variant', 'Variants', ...$test->getVersionLabels()]) as $label) {
+            $changes = array_reverse($this->changesSinceStart($test, $label));
+            $now = $changes === [] ? null : self::pagesOf($changes[array_key_last($changes)][1], 'to');
+            $since = $test->startedAt;
+            foreach ($changes as [$at, $change]) {
+                $pages = self::pagesOf($change, 'from');
+                if ($since !== null && ($pages === null || $pages !== $now)) {
+                    $times[] = [$since, $at];
+                }
+                $since = $at;
+            }
         }
-        $found = array_filter($found);
 
-        return $found === [] ? null : max($found);
+        return $times;
+    }
+
+    /**
+     * The entries or drafts on one side of a recorded change, or null when it isn't known which (before 1.10.0)
+     *
+     * @param array<string, mixed> $change
+     */
+    private static function pagesOf(array $change, string $side): ?string
+    {
+        $entries = array_column((array) ($change[$side . 'Entries'] ?? []), 'id');
+        $drafts = array_values(array_filter((array) ($change[$side . 'Drafts'] ?? [])));
+
+        return match (true) {
+            $entries !== [] => 'entries ' . implode(',', $entries),
+            $drafts !== [] => 'drafts ' . implode(',', $drafts),
+            default => null,
+        };
     }
 
     /**
@@ -494,7 +537,7 @@ class ActivityService extends Component
      *
      * @param array<string, int|null> $before Variant key => draft ID
      * @param array<string, int|null> $after
-     * @return array<int, array{label: string, from: string, to: string}>
+     * @return array<int, array<string, mixed>>
      */
     private static function draftChanges(Test $test, array $before, array $after): array
     {
@@ -505,6 +548,8 @@ class ActivityService extends Component
                     'label' => $test->isMultiVariant() ? $test->getVersionLabel((string) $key) : 'Variant',
                     'from' => $before[$key] === null ? 'None' : 'A draft of the original page',
                     'to' => 'Another draft of the original page',
+                    'fromDrafts' => [$before[$key]],
+                    'toDrafts' => [$draftId],
                 ];
             }
         }

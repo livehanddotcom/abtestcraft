@@ -449,6 +449,57 @@ class FrontEndIntegrationTest extends Unit
         $this->assertPrivate($response);
     }
 
+    /**
+     * R23-H1: the winning entry given the original's place, with the original switched off: the live page told search
+     * engines to leave it out until someone clicked "Stop showing"
+     */
+    public function testAShownWinnerThatTookTheOriginalsPlaceIsIndexed(): void
+    {
+        $this->createTest([
+            'status' => Test::STATUS_COMPLETED,
+            'winnerVariant' => Test::VARIANT_VARIANT,
+            'serveWinner' => true,
+            'endedAt' => '-1 day',
+        ]);
+        $variant = $this->pages['variant-page'];
+        $seo = fn() => new \livehand\abtestcraft\services\SeoService();
+        $this->assertStringContainsString('noindex', $this->get('/pages/variant-page')['body'], 'A copy while both are live');
+        $this->assertTrue($seo()->isUnlistedEntry((int) $variant->id, (int) $variant->siteId));
+
+        $original = Entry::find()->id($this->pages['original-page']->id)->status(null)->one();
+        $original->enabled = false;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($original));
+        try {
+            $response = $this->get('/pages/variant-page');
+            $this->assertSame('Variant page', $this->title($response));
+            $this->assertStringNotContainsString('noindex', $response['body']);
+            $this->assertArrayNotHasKey('x-robots-tag', $response['headers']);
+            $this->assertFalse($seo()->isUnlistedEntry((int) $variant->id, (int) $variant->siteId));
+        } finally {
+            $original->enabled = true;
+            Craft::$app->getElements()->saveElement($original);
+        }
+    }
+
+    /**
+     * R23-H6: another variant than the one shown is a page like any other
+     */
+    public function testAVariantThatLostIsIndexedWhileAnotherIsShown(): void
+    {
+        $test = $this->createTest([
+            'status' => Test::STATUS_COMPLETED,
+            'winnerVariant' => 'variant2',
+            'serveWinner' => true,
+            'endedAt' => '-1 day',
+        ]);
+        Db::insert('{{%abtestcraft_variants}}', [
+            'testId' => $test->id, 'key' => 'variant2', 'sortOrder' => 1, 'trafficShare' => 25,
+            'entryId' => $this->pages['contact']->id,
+        ]);
+        $this->assertStringNotContainsString('noindex', $this->get('/pages/variant-page')['body']);
+        $this->assertStringContainsString('noindex', $this->get('/pages/contact')['body']);
+    }
+
     // ========================================
     // Visitors who aren't counted
     // ========================================
@@ -956,12 +1007,23 @@ class FrontEndIntegrationTest extends Unit
         $this->assertStringContainsString('<p id="page-parent">Guide child</p>', $grandResponse['body']);
         $this->assertStringContainsString('<p id="page-grandparent">Guide layout C</p>', $grandResponse['body']);
 
+        $this->assertStringContainsString('variant2, showing the variant, below the tested page', $childResponse['body']);
+
         // Someone not in the test sees the real parent
         $plain = $this->get('/guides/' . $child->slug, [], 'curl/8.5.0');
         $this->assertStringContainsString('<p id="page-parent">Guide original</p>', $plain['body']);
         $plainGrand = $this->get('/guides/' . $grandchild->slug, [], 'curl/8.5.0');
         $this->assertStringContainsString('<p id="page-parent">Guide child</p>', $plainGrand['body']);
         $this->assertStringContainsString('<p id="page-grandparent">Guide original</p>', $plainGrand['body']);
+
+        // Once its winner is shown, the template is told the same on child pages (R23-H2)
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, 'variant2', true));
+        foreach ([$child, $grandchild] as $below) {
+            $this->assertStringContainsString(
+                'variant2, showing the variant, below the tested page',
+                $this->get('/guides/' . $below->slug, [], 'curl/8.5.0')['body']
+            );
+        }
     }
 
     public function testAnalyticsGetTheVersionsName(): void
@@ -1038,6 +1100,25 @@ class FrontEndIntegrationTest extends Unit
         $this->assertStringNotContainsString('"testHandle"', $response['body']);
         $this->assertTrue(ABTestCraft::getInstance()->routing->isUsedInTemplates($test));
         $this->assertStringContainsString('<p id="page-version">none</p>', $this->get('/pages/contact')['body']);
+    }
+
+    /**
+     * R23-R-F3: a `{% cache %}` block that asks which version is shown, with nothing of the entry's in it, kept the old
+     * design once the winner was shown: it's cleared with the page now
+     */
+    public function testACachedBlockThatAsksForTheVersionBelongsToThePage(): void
+    {
+        $page = $this->pages['original-page'];
+        $elements = Craft::$app->getElements();
+        Craft::$app->getUrlManager()->setMatchedElement($page);
+        $elements->startCollectingCacheInfo();
+        try {
+            (new \livehand\abtestcraft\variables\ABTestCraftVariable())->isShowingVariant();
+        } finally {
+            [$dependency] = $elements->stopCollectingCacheInfo();
+            Craft::$app->getUrlManager()->setMatchedElement(false);
+        }
+        $this->assertContains("element::{$page->id}", $dependency->tags ?? []);
     }
 
     public function testAWinnerThatIsntServedLeavesTheOriginal(): void

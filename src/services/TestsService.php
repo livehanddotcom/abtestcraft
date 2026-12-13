@@ -1371,6 +1371,9 @@ class TestsService extends Component
             if ($test->isDraftVariant() && !$test->getVariantEntry($winner)) {
                 return 'The variant draft no longer exists (it may have been published), so there\'s nothing to show.';
             }
+            if (!$test->getVariantEntry($winner)) {
+                return 'The variant\'s page was deleted or is in the trash. Restore it to show it.';
+            }
             if ($other = $test->getOtherTestHoldingDraft($winner)) {
                 return "The test \"{$other->name}\" uses this variant draft now.";
             }

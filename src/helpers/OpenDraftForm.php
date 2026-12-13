@@ -40,6 +40,10 @@ final class OpenDraftForm
 
     private const LAST_ID = 'lastElementId';
 
+    /** Craft 5.8 and up */
+    private const CONTENT_BLOCK = 'craft\\fields\\ContentBlock';
+    private const CONTENT_BLOCKS = '{{%contentblocks}}';
+
     private const ATTRIBUTES = [
         'title', 'slug', 'typeId', 'parentId', 'authorIds', 'enabledForSite', 'postDate', 'expiryDate',
     ];
@@ -170,6 +174,16 @@ final class OpenDraftForm
     ): array {
         foreach ($values as $handle => $value) {
             $field = $owner->getFieldLayout()?->getFieldByHandle((string) $handle);
+            if ($field && get_class($field) === self::CONTENT_BLOCK && $depth <= 10) {
+                $block = is_array($value) && is_array($value['fields'] ?? null)
+                    ? self::contentBlock($owner, (int) $field->id)
+                    : null;
+                if ($block) {
+                    $values[$handle]['fields'] =
+                        self::fieldsWithNewBlocks($value['fields'], $block, $pageId, $lastId, $depth + 1);
+                }
+                continue;
+            }
             if (!$field instanceof Matrix || ($value !== '' && !is_array($value)) || $depth > 10) {
                 continue;
             }
@@ -270,12 +284,30 @@ final class OpenDraftForm
         return null;
     }
 
+    /** An element's one block in a Content Block field, where lists of blocks can be too (R23-R-F1) */
+    private static function contentBlock(ElementInterface $owner, int $fieldId): ?ElementInterface
+    {
+        $id = (new Query())
+            ->select(['e.id'])
+            ->from(['o' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+            ->innerJoin(['b' => self::CONTENT_BLOCKS], '[[b.id]] = [[e.id]]')
+            ->where(['o.ownerId' => $owner->id, 'b.fieldId' => $fieldId, 'e.dateDeleted' => null])
+            ->orderBy(['e.id' => SORT_DESC])
+            ->scalar();
+
+        return $id ? Craft::$app->getElements()->getElementById((int) $id, null, $owner->siteId) : null;
+    }
+
     /** Whether a block was made on the page, at any depth, not in the draft (which the form may have removed itself) */
     private static function isOfPage(int $blockId, int $pageId): bool
     {
+        $hasContentBlocks = class_exists(self::CONTENT_BLOCK);
         $id = $blockId;
         for ($depth = 0; $depth < 10; $depth++) {
-            $id = (int) (new Query())->select(['primaryOwnerId'])->from(Table::ENTRIES)->where(['id' => $id])->scalar();
+            $ownerOf = fn(string $table) => (int) (new Query())
+                ->select(['primaryOwnerId'])->from($table)->where(['id' => $id])->scalar();
+            $id = $ownerOf(Table::ENTRIES) ?: ($hasContentBlocks ? $ownerOf(self::CONTENT_BLOCKS) : 0);
             if ($id === 0 || $id === $pageId) {
                 return $id === $pageId;
             }

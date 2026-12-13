@@ -838,12 +838,18 @@
                 <span class="status {{ test.wasVariantPublished() ? 'green' : 'disabled' }}" aria-hidden="true"></span>
                 <div style="flex: 1;">
                     {% if test.wasVariantPublished() %}
-                        <strong>{{ winnerName }} was published to the page</strong>, so everyone sees it there now.
+                        {# (the page may have been changed since, or gone back to an earlier revision: R23-H4) #}
+                        <strong>{{ winnerName }} was published to the page</strong>, so it's the page's own content now, with any change made to the page since.
                         {% if templateNote %}{{ templateNote }}That part isn't published: ask your developer to make it the page's own design.{% endif %}
                     {% else %}
                         {{ isMulti ? winnerName ~ "'s draft" : 'The variant draft' }} was deleted, so everyone sees the original page.
                     {% endif %}
                 </div>
+            </div>
+        {% elseif test.isCompleted and not variantWon and test.isDraftVariant() and test.wasVariantPublished() %}
+            <div class="abtc-note" style="margin: 0 24px 22px;">
+                <span class="status green" aria-hidden="true"></span>
+                <div style="flex: 1;">{{ isMulti ? 'A variant' : 'The variant' }} was published to the page after the test, so it's the page's own content now, with any change made to the page since.</div>
             </div>
         {% elseif test.isServingWinner() and (not test.controlEntry or not test.getVariantEntry(test.winnerVariant)) %}
             {# Set to be shown, but there's nothing to show (or nowhere to show it): R19-JG-2 #}
@@ -871,15 +877,19 @@
         {% elseif test.isCompleted and variantWon %}
             {# Another test uses the winning draft now: it can't be shown from here #}
             {% set winnerHeldBy = not test.isServingWinner() and test.isDraftVariant() ? test.getOtherTestHoldingDraft(test.winnerVariant) : null %}
-            <div class="abtc-note" style="margin: 0 24px 22px; {{ test.isServingWinner() ? 'background: #f0fdf4; border-color: #bbf7d0; color: #14532d;' }}">
-                <span class="status {{ test.isServingWinner() ? 'green' : 'disabled' }}" aria-hidden="true"></span>
+            {% set originalOff = test.isServingWinner() and test.controlEntry.status != 'live' %}
+            <div class="abtc-note" style="margin: 0 24px 22px; {{ test.isServingWinner() and not originalOff ? 'background: #f0fdf4; border-color: #bbf7d0; color: #14532d;' }}">
+                <span class="status {{ test.isServingWinner() ? (originalOff ? 'orange' : 'green') : 'disabled' }}" aria-hidden="true"></span>
                 <div style="flex: 1;">
-                    {% if test.isServingWinner() %}
+                    {% if originalOff %}
+                        {# R23-H1, H8 #}
+                        <strong>The original page isn't live</strong>, so {{ winnerName|lcfirst }} isn't shown there to anyone. {{ test.isDraftVariant() ? 'Publish the original page again to show it' : "If the variant's entry has taken the original's place, stop showing it here. Otherwise, publish the original page again" }}.
+                    {% elseif test.isServingWinner() %}
                         <strong>{{ winnerName }} is shown to {{ test.isServingWinnerToGroup() ? groupPhrase : 'everyone' }}</strong> on
                         {# (its address only for someone who can view it: R18-X3) #}
                         {% set controlUrl = test.controlEntry and (isReport or (currentUser and test.controlEntry.canView(currentUser))) ? test.controlEntry.url : null %}
                         {% if controlUrl %}<a href="{{ controlUrl }}" target="_blank">the original page</a>{% else %}the original page{% endif %},
-                        with no cookies or tracking.{% if test.isServingWinnerToGroup() %} Everyone else sees the original, and the page can't be cached while this is on.{% endif %}{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry (and give it the variant's entry type or template, if it has its own), then stop showing it.{% endif %}{% if templateNote %}{{ templateNote }}Before you do that, ask your developer to make the variant's design the page's own.{% endif %}{% endif %}
+                        with no cookies or tracking.{% if test.isServingWinnerToGroup() %} Everyone else sees the original, and the page can't be cached while this is on.{% endif %}{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry (and give it the variant's entry type or template, if it has its own), then stop showing it. Until then, the variant's own page is kept out of search engines.{% endif %}{% if templateNote %}{{ templateNote }}Before you do that, ask your developer to make the variant's design the page's own.{% endif %}{% endif %}
                         {% elseif winnerHeldBy %}
                             {# The note on the draft below says which test uses it #}
                             Everyone sees the original page. Another test uses {{ isMulti ? winnerName ~ "'s draft" : 'the variant draft' }} now, so it can't be shown from here.
@@ -971,8 +981,13 @@
         <div class="abtc-note" id="abtc-page-gone" role="status">
             <span class="status orange" aria-hidden="true"></span>
             <div>
-                <strong>This test's original page was deleted.</strong>
-                When Craft empties its trash, this test and its results are deleted with the page. To keep them, restore the page, or export the results first.
+                {% if test.isControlOffSite() %}
+                    <strong>This test's original page isn't on the test's site any more.</strong>
+                    The results are kept. Turn the page on for that site again to show a winner there.
+                {% else %}
+                    <strong>This test's original page was deleted.</strong>
+                    When Craft empties its trash, this test and its results are deleted with the page. To keep them, restore the page, or export the results first.
+                {% endif %}
             </div>
         </div>
     {% endif %}

@@ -1077,18 +1077,22 @@ class StatsService extends Component
      */
     private function pagesChangedSince(Test $test, array $activeVisitors): ?DateTime
     {
-        $changedAt = ABTestCraft::getInstance()->activity->pagesChangedAt($test);
-        if ($changedAt === null) {
+        $times = ABTestCraft::getInstance()->activity->otherPagesShown($test);
+        if ($times === []) {
             return null;
         }
-        $before = (int) (new Query())
+        $day = fn(\DateTime $at) => SiteTime::at($at)->format('Y-m-d');
+        $saw = (int) (new Query())
             ->from('{{%abtestcraft_daily_stats}}')
             ->where(['testId' => $test->id, 'goalType' => null])
             ->andWhere(['variant' => array_map('strval', array_keys($activeVisitors))])
-            ->andWhere(['<', 'date', SiteTime::at($changedAt)->format('Y-m-d')])
+            ->andWhere(['or', ...array_map(
+                fn(array $time) => ['and', ['>=', 'date', $day($time[0])], ['<', 'date', $day($time[1])]],
+                $times
+            )])
             ->sum('[[visitors]]');
 
-        return $before >= max(1, array_sum($activeVisitors) * self::CHANGE_MATTERS) ? $changedAt : null;
+        return $saw >= max(1, array_sum($activeVisitors) * self::CHANGE_MATTERS) ? max(array_column($times, 1)) : null;
     }
 
     /**

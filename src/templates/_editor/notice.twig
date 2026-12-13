@@ -50,7 +50,7 @@
         <p style="margin: 0 0 6px;"><strong>This entry is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>
         <p style="margin: 0;">
             {% if test.isServingWinner() %}
-                {{ toGroup ? audienceStart ~ ' see' : 'Everyone sees' }} this entry at the original page's address while the test shows it, so anything you save here changes what they see.
+                {{ toGroup ? audienceStart ~ ' see' : 'Everyone sees' }} this entry at the original page's address while the test shows it, so anything you save here changes what they see. Its own address is kept out of search engines until then: before you give this entry the original page's place, stop showing the variant on the test's results page.
             {% elseif test.isRunning() %}
                 Visitors who get {{ which }} see this entry at the original page's address now, so anything you save here changes what they see right away. For bigger changes, {{ pauseFirst }}, or the results mix two versions of it.
             {% else %}

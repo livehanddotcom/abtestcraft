@@ -821,6 +821,22 @@ class AgencyWorkflowIntegrationTest extends Unit
     }
 
     /**
+     * R23-H7: "applied automatically" for a test that was only ended, with everyone back on the original
+     */
+    public function testTheEmailSaysWhatWasDoneWithTheWinner(): void
+    {
+        foreach ([Test::WINNER_END => 'ended automatically', Test::WINNER_SERVE => 'applied automatically'] as $rule => $says) {
+            $this->captureEmails();
+            $this->sentBodies = [];
+            $test = $this->createTest(['whenWinnerFound' => $rule]);
+            $this->addStats($test, 3000, 300, 3000, 390);
+            ABTestCraft::getInstance()->rules->checkTest($test);
+            $this->assertCount(1, $this->sentBodies);
+            $this->assertStringContainsString("has a winner, " . ($rule === Test::WINNER_END ? 'so' : 'and') . " it was {$says}", $this->sentBodies[0]);
+        }
+    }
+
+    /**
      * A test ended on schedule before its planned sample says how big that
      * sample was, with thousands separators
      */

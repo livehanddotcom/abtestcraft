@@ -296,7 +296,9 @@ class NotificationService extends Component
 
         $body = str_replace(
             "has a result you can act on.\n\n",
-            "has a winner, and it was applied automatically.\n{$action}\n\n",
+            $test->isServingWinner()
+                ? "has a winner, and it was applied automatically.\n{$action}\n\n"
+                : "has a winner, so it was ended automatically.\n{$action}\n\n",
             $this->buildSignificanceEmailBody($test, $stats, $winner)
         );
 

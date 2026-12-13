@@ -874,8 +874,37 @@ class VariantDraftsService extends Component
                 $draft->addError('draftId', $message);
                 throw new InvalidElementException($draft, $message);
             }
+            // An ended test's draft can be applied here: that publishes the variant (its results said the draft was
+            // deleted and everyone saw the original, R23-H3)
+            if (!$this->pluginChange && $draft instanceof Entry && $draft->draftId && !$draft->isProvisionalDraft) {
+                $draftId = (int) $draft->draftId;
+                FailOpen::run('Noting that a variant is published', function () use ($draftId) {
+                    $test = $this->getTestUsingDraft($draftId);
+                    $variant = $test?->isCompleted() && !$test->isTrashed()
+                        ? $test->getVariantByDraftId($draftId)
+                        : null;
+                    if ($test && $variant) {
+                        $this->endedDraftsApplied[$draftId] = [$test, $variant->key];
+                    }
+                });
+            }
+        });
+        Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function (DraftEvent $event) {
+            $draft = $event->draft;
+            $draftId = $draft instanceof Entry ? (int) $draft->draftId : 0;
+            [$test, $key] = $this->endedDraftsApplied[$draftId] ?? [null, null];
+            unset($this->endedDraftsApplied[$draftId]);
+            if ($test !== null) {
+                FailOpen::run(
+                    'Noting that a variant was published',
+                    fn() => $this->afterDraftGone($test, Activity::TYPE_VARIANT_PUBLISHED, (string) $key)
+                );
+            }
         });
     }
+
+    /** @var array<int, array{0: Test, 1: string}> Ended tests' drafts being applied: the test and its variant */
+    private array $endedDraftsApplied = [];
 
     /**
      * The test holding a variant draft, for the safeguards on every entry save, delete and draft apply. If the plugin

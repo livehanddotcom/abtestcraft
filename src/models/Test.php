@@ -294,6 +294,16 @@ class Test extends Model
     }
 
     /**
+     * Whether the original page still exists, but not on the test's site (switched off for it, not deleted)
+     */
+    public function isControlOffSite(): bool
+    {
+        return $this->controlEntryId
+            && !$this->getControlEntry()
+            && Entry::find()->id($this->controlEntryId)->site('*')->status(null)->exists();
+    }
+
+    /**
      * The variants: at most three, each with its own page, and shares that
      * leave the original something (or nothing) without going over 100%
      */

@@ -767,6 +767,44 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertNull(ABTestCraft::getInstance()->variantDrafts->getEditorContext($control));
     }
 
+    /**
+     * R23-H1, H5, H8: the original switched off, or the winner's own page gone: what was said wasn't what visitors saw
+     */
+    public function testAWinnerWithoutALiveOriginalIsntSaidToBeShown(): void
+    {
+        $ids = (new Query())->select(['id'])->from('{{%entries}}')->orderBy(['id' => SORT_ASC])->limit(2)->column();
+        [$control, $variant] = array_map(fn($id) => Entry::find()->id($id)->status(null)->one(), $ids);
+        $test = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT, 'serveWinner' => true]);
+        $this->addStats($test, 16000, 1600, 16000, 1920);
+        $elements = Craft::$app->getElements();
+        $this->assertStringContainsString('kept out of search engines', $this->results($test));
+        $this->assertStringContainsString('shown to everyone', $this->page('tests/index', ['status' => 'completed']));
+
+        $control->enabled = false;
+        $this->assertTrue($elements->saveElement($control));
+        try {
+            $html = html_entity_decode($this->results($this->lastTest()), ENT_QUOTES);
+            $this->assertStringContainsString("The original page isn't live", $html);
+            $this->assertStringContainsString('stop showing it here', $html);
+            $this->assertStringNotContainsString('The variant is shown to everyone', $html);
+            $this->assertStringNotContainsString('shown to everyone', $this->page('tests/index', ['status' => 'completed']));
+        } finally {
+            $control->enabled = true;
+            $elements->saveElement($control);
+        }
+
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertTrue($tests->setServeWinner($this->lastTest(), false));
+        $this->assertTrue($elements->deleteElement($variant));
+        try {
+            $this->assertStringContainsString('in the trash', (string) $tests->setServeWinner($this->lastTest(), true));
+            $this->assertFalse($this->lastTest()->isServingWinner());
+        } finally {
+            $elements->restoreElement($variant);
+        }
+        $this->assertTrue($tests->setServeWinner($this->lastTest(), true));
+    }
+
     public function testResultsForACompletedTestServingTheVariant(): void
     {
         $test = $this->createTest([
@@ -1037,6 +1075,19 @@ class ControlPanelPagesIntegrationTest extends Unit
         // On its first day: nearly everyone saw the new one
         $at('-20 days +1 minute');
         $this->assertNull($doubt());
+
+        // R23-R-F2: the wrong variant, put right the same day: everyone saw what it has now
+        $change = fn(int $from, int $to) => ['changes' => [['label' => 'Variant', 'from' => "Page {$from}", 'to' => "Page {$to}",
+            'fromEntries' => [['id' => $from, 'name' => "Page {$from}"]], 'toEntries' => [['id' => $to, 'name' => "Page {$to}"]]]]];
+        Db::update('{{%abtestcraft_activity}}', ['data' => $change(1, 2)], ['id' => $item->id]);
+        $at('-8 days');
+        $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
+        $back = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, $change(2, 1));
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-8 days +1 second'))], ['id' => $back->id]);
+        $this->assertNull($doubt());
+        // Put right days later: those days' visitors saw another
+        $at('-15 days');
+        $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
     }
 
     /**

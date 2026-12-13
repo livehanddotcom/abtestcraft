@@ -2166,6 +2166,11 @@ class VariantDraftsIntegrationTest extends Unit
         sleep(1);
         $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K']);
         $this->assertSame(['X', 'K'], $names($test->getVariantEntry()));
+        // Before Craft 5.10 the variant got a copy of the page's block, and Craft itself keeps a deleted copy deleted
+        $onPage = $fresh()->getFieldValue($matrix)->status(null)->all();
+        $q = array_column(array_map(fn(Entry $b) => [$b->title, $b->id], $onPage), 1, 0)['Q'];
+        $copyDeleted = (new Query())->from('{{%elements}}')->where(['canonicalId' => $q])
+            ->andWhere(['not', ['dateDeleted' => null]])->exists();
 
         // The update came after that
         $where = ['track' => 'plugin:abtestcraft', 'name' => 'm261210_000001_orders_revenue_index'];
@@ -2175,7 +2180,7 @@ class VariantDraftsIntegrationTest extends Unit
             $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
             $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
             Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
-            $this->assertSame(['X', 'K', 'Q'], $names($fresh()));
+            $this->assertSame($copyDeleted ? ['X', 'K'] : ['X', 'K', 'Q'], $names($fresh()));
         } finally {
             Db::update('{{%migrations}}', ['applyTime' => $applied], $where, [], false);
         }
@@ -2205,6 +2210,95 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
         $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
         Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+    }
+
+    /**
+     * R23-R-F1: the same for a list of blocks inside a Content Block field
+     */
+    public function testAnOpenVariantFormKeepsNewBlocksInAContentBlock(): void
+    {
+        if (!class_exists('craft\\fields\\ContentBlock')) {
+            $this->assertTrue(version_compare(Craft::$app->getVersion(), '5.8.0', '<'), 'Craft has them from 5.8');
+
+            return;
+        }
+        [$page] = $this->makeVersionedPage(true);
+        $panel = $list = $type = null;
+        foreach ($page->getFieldLayout()->getCustomFields() as $field) {
+            foreach ($field instanceof \craft\fields\ContentBlock ? $field->getFieldLayout()->getCustomFields() : [] as $inner) {
+                if ($inner instanceof \craft\fields\Matrix && $inner->getEntryTypes()[0]->hasTitleField) {
+                    [$panel, $list, $type] = [$field->handle, $inner->handle, $inner->getEntryTypes()[0]->handle];
+                }
+            }
+        }
+        if ($panel === null) {
+            $this->markTestSkipped('Needs a Content Block field with a Matrix field (the CI site\'s Panel)');
+        }
+        $fresh = fn(): Entry => Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $uids = fn(Entry $owner) => array_column(array_map(
+            fn(Entry $b) => [$b->title, $b->uid],
+            $owner->getFieldValue($panel)->getFieldValue($list)->status(null)->all()
+        ), 1, 0);
+        $save = function (Entry $entry, array $sortOrder, array $new) use ($panel, $list, $type): void {
+            $entries = array_map(fn($title) => ['type' => $type, 'enabled' => true, 'title' => $title, 'fields' => []], $new);
+            $entry->setFieldValue($panel, ['fields' => [$list => ['sortOrder' => $sortOrder, 'entries' => $entries]]]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($entry), json_encode($entry->getErrors()));
+            sleep(1);
+        };
+        $ids = fn(Entry $owner) => array_map(
+            fn(Entry $b) => (string) $b->id,
+            $owner->getFieldValue($panel)->getFieldValue($list)->status(null)->all()
+        );
+        $save($fresh(), ['new1', 'new2'], ['new1' => 'A', 'new2' => 'B']);
+        $test = $this->createTest($fresh(), Test::STATUS_RUNNING);
+        sleep(1);
+
+        $opened = json_decode(OpenDraftForm::opened($test->getVariantEntry()), true);
+        $before = $uids($test->getVariantEntry());
+        $this->assertSame(['A', 'B'], array_keys($before));
+        $page = $fresh();
+        $save($page, [...$ids($page), 'new1'], ['new1' => 'Q']);
+        $draft = $test->getVariantEntry();
+        $this->assertSame(['A', 'B', 'Q'], array_keys($uids($draft)), 'The page\'s new block reaches the variant');
+
+        // The tab from before deletes B
+        $posted = ['fields' => [$panel => ['fields' => [$list => ['sortOrder' => [$before['A']]]]]]];
+        $kept = OpenDraftForm::withNewBlocks($posted, $opened, $draft);
+        $this->assertSame([$before['A'], $uids($draft)['Q']], $kept['fields'][$panel]['fields'][$list]['sortOrder']);
+        $draft->setFieldValue($panel, $kept['fields'][$panel]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+        sleep(1);
+        $this->publishWinner($test);
+        $this->assertSame(['A', 'Q'], array_keys($uids($fresh())));
+    }
+
+    /**
+     * R23-H3: an ended test's draft applied with Craft's own button. The results said it was deleted and that everyone
+     * saw the original
+     */
+    public function testApplyingAnEndedTestsDraftInTheEntryEditorIsPublishingIt(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $draft->title = 'Applied by hand';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $this->assertFalse($test->wasVariantPublished());
+
+        Craft::$app->getDrafts()->applyDraft($test->getVariantEntry());
+        $this->assertSame('Applied by hand', Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one()?->title);
+        $this->assertTrue($test->wasVariantPublished());
+        $this->assertNull(ABTestCraft::getInstance()->tests->getTestById((int) $test->id)->getFirstVariant()->draftId);
+
+        // Another draft of the page isn't the variant
+        $other = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id);
+        Craft::$app->getDrafts()->applyDraft($other);
+        $published = array_filter(
+            ABTestCraft::getInstance()->activity->getForTest((int) $test->id),
+            fn(Activity $item) => $item->type === Activity::TYPE_VARIANT_PUBLISHED
+        );
+        $this->assertCount(1, $published);
     }
 
     /**

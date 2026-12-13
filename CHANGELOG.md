@@ -45,6 +45,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README has a section on sites that run on several servers, says what a visitor's record holds and how to find one visitor's data, and covers Turbo and htmx, Content Security Policy, caches that refresh in the background, goals added to a running test, and orders that staff finish, split or bring in.
 
 ### Fixed
+- While a winner is shown to everyone, the variant entry's own page no longer tells search engines to leave it out once the original page is switched off. If you gave the variant entry the original's place and address, the live page stayed out of Google until you clicked **Stop showing the variant**. The results page now tells you to, and so does the entry editor.
+- The Tests list and the results page no longer say a winner is shown when the original page isn't live, or its entry is gone. A variant entry that's in the trash can't be shown to everyone.
+- Variant entries that lost are no longer kept out of search engines while another variant is shown as the winner.
+- Applying an ended test's variant draft in the entry editor counts as publishing the variant. The results page said the draft was deleted and everyone saw the original.
+- `craft.abtestcraft.isCascaded()` is also true on child pages while a winner is shown, as it was for the variant's visitors. A `{% cache %}` block that uses these functions is refreshed when you start or stop showing a winner.
+- A wrong page or variant chosen on a running test and put right the same day no longer stops the test from calling a winner. Another entry with the same title as the one before is now noticed, and is in the test's history.
+- The email about a test that ended by itself says it was ended, not that the winner was applied, when nothing else was set to happen.
+- The results page of an ended test whose original page is switched off for the test's site no longer says the page was deleted.
 - A test's settings page that was open in another tab no longer undoes goals, a traffic split or variants saved since. Only changes to the test's other settings were noticed; now any save is.
 - On **Any goal**, a goal switched off while the test runs no longer decides the winner without a word: its earlier conversions still count, so the results say so, and nothing acts on them until you choose one goal. The same goes for a test that's given another original page or variant after many visitors saw the first one.
 - Saving an ended test's settings with "Create a new draft of the original page when saving" chosen no longer stops showing its winner to visitors, and no longer changes the split it ran with.
@@ -65,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Tests list and the results page say when an ended test's original page is in the trash: the test and its results are deleted with it when Craft empties its trash.
 - `abtestcraft/tests/cleanup` also removes old visitor records of ended tests in the plugin's trash.
 - The test form says that a Page Visits goal's address has to follow the page when it moves, and that no winner is called before the Minimum Test Duration, whatever the scheduled end.
-- Publishing a variant no longer deletes a block the page got while the variant's draft was open in a tab. Adding, removing or moving a block in that tab posted the list of blocks from before, so the new one left the variant, and publishing took it off the page.
+- Publishing a variant no longer deletes a block the page got while the variant's draft was open in a tab. Adding, removing or moving a block in that tab posted the list of blocks from before, so the new one left the variant, and publishing took it off the page. This includes lists of blocks inside a Content Block field.
 - A test keeps its form goal's Easy Mode and ticked forms when it's saved while Freeform or Formie is switched off.
 - The results page's Revenue panel says which goal the result is judged on. It said the purchase rate for every test not judged on revenue, also when that was any goal or another one.
 - Results shared with a link, and their PDF, no longer print the charts' descriptions for screen readers as text.

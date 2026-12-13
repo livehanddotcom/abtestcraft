@@ -48,6 +48,14 @@ class SeoService extends Component
             return;
         }
 
+        // While an ended test's winner is shown, its own page is a copy of the original's. Not once the original
+        // is switched off and this entry has taken its place: the live page stayed out of search engines until someone
+        // thought of "Stop showing" (R23-H1)
+        $isLive = $controlEntry->getStatus() === Entry::STATUS_LIVE;
+        if ($test->isCompleted() && !$isLive) {
+            return;
+        }
+
         $controlUrl = $controlEntry->getUrl();
 
         // noindex/canonical only apply while the test runs, so don't let a
@@ -55,7 +63,7 @@ class SeoService extends Component
         ABTestCraft::getInstance()->pageCache->excludeCurrentRequest();
 
         // Only to a live control page (a disabled or scheduled control would make it point at a 404)
-        $canonicalUrl = $controlUrl && $controlEntry->getStatus() === Entry::STATUS_LIVE ? $controlUrl : null;
+        $canonicalUrl = $controlUrl && $isLive ? $controlUrl : null;
         $this->protection = ['canonical' => $canonicalUrl];
 
         // In the headers too, once the response is final (SEO plugins set their own X-Robots-Tag and canonical
@@ -184,18 +192,35 @@ class SeoService extends Component
     public function isUnlistedEntry(int $entryId, int $siteId): bool
     {
         if (!isset($this->unlistedEntryIds[$siteId])) {
-            $ids = (new \craft\db\Query())
-                ->select(['v.entryId'])
+            $rows = (new \craft\db\Query())
+                ->select(['v.entryId', 't.status', 't.controlEntryId'])
                 ->from(['v' => VariantsService::TABLE])
                 ->innerJoin(['t' => TestRecord::tableName()], '[[t.id]] = [[v.testId]]')
                 ->where(['t.siteId' => $siteId, 't.dateDeleted' => null, 't.variantType' => Test::VARIANT_TYPE_ENTRY])
                 ->andWhere(['not', ['v.entryId' => null]])
                 ->andWhere(['or',
                     ['t.status' => [Test::STATUS_RUNNING, Test::STATUS_PAUSED]],
-                    ['t.status' => Test::STATUS_COMPLETED, 't.serveWinner' => true, 't.winnerVariant' => Variant::KEYS],
+                    // (only the winner shown, not the variants that lost)
+                    ['and',
+                        ['t.status' => Test::STATUS_COMPLETED, 't.serveWinner' => true],
+                        '[[t.winnerVariant]] = [[v.key]]',
+                    ],
                 ])
-                ->column();
-            $this->unlistedEntryIds[$siteId] = array_fill_keys(array_map('intval', $ids), true);
+                ->all();
+            // A shown winner's entry may have taken the place of an original that's no longer live (R23-H1)
+            $served = array_filter($rows, fn(array $row) => $row['status'] === Test::STATUS_COMPLETED);
+            $originals = array_unique(array_map('intval', array_column($served, 'controlEntryId')));
+            $live = $originals === [] ? [] : Entry::find()->id($originals)->siteId($siteId)->ids();
+            $ids = [];
+            foreach ($rows as $row) {
+                if (
+                    $row['status'] !== Test::STATUS_COMPLETED
+                    || in_array((int) $row['controlEntryId'], array_map('intval', $live), true)
+                ) {
+                    $ids[] = (int) $row['entryId'];
+                }
+            }
+            $this->unlistedEntryIds[$siteId] = array_fill_keys($ids, true);
         }
 
         return isset($this->unlistedEntryIds[$siteId][$entryId]);
@@ -255,7 +280,8 @@ class SeoService extends Component
         // Direct query instead of iterating all tests
         // While a test runs, and while its winning variant is shown on the
         // original URL, the variant's own URL is a duplicate of that page
-        $record = TestRecord::find()
+        $ids = TestRecord::find()
+            ->select(['id'])
             ->where([
                 'siteId' => $entry->siteId,
                 'dateDeleted' => null,
@@ -265,13 +291,21 @@ class SeoService extends Component
                 ['status' => Test::STATUS_RUNNING],
                 ['status' => Test::STATUS_COMPLETED, 'serveWinner' => true, 'winnerVariant' => Variant::KEYS],
             ])
-            ->one();
+            // A running test's first
+            ->orderBy(['status' => SORT_DESC, 'id' => SORT_DESC])
+            ->column();
 
-        if (!$record) {
-            return null;
+        foreach ($ids as $id) {
+            $test = ABTestCraft::getInstance()->tests->getTestById((int) $id);
+            // Only the winner is shown at the original's address: the variants that lost are pages like any other (H6)
+            $isShown = $test?->isCompleted() === false
+                || (int) $test?->getVariant((string) $test->winnerVariant)?->entryId === (int) $entry->id;
+            if ($test && $isShown) {
+                return $test;
+            }
         }
 
-        return ABTestCraft::getInstance()->tests->getTestById($record->id);
+        return null;
     }
 
     /**

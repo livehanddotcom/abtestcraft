@@ -299,7 +299,33 @@ class HistoryIntegrationTest extends Unit
         $variant->draftId = 102;
         $this->assertSame([[
             'label' => 'Variant', 'from' => 'A draft of the original page', 'to' => 'Another draft of the original page',
+            'fromDrafts' => [101], 'toDrafts' => [102],
         ]], $activity->recordSettingsChanges($test, $before)?->getChanges());
+    }
+
+    /**
+     * R23-R-F5: another entry with the same title (copies of a page keep it) is another page: it wasn't in the history,
+     * and nothing said the results mixed two
+     */
+    public function testAnotherEntryWithTheSameTitleIsRecorded(): void
+    {
+        $activity = ABTestCraft::getInstance()->activity;
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        $entry = Entry::find()->id($test->getFirstVariant()->entryId)->siteId($test->siteId)->status(null)->one();
+        $copy = Craft::$app->getElements()->duplicateElement($entry);
+        try {
+            $before = $activity->describeSettings($test);
+            $this->assertNull($activity->recordSettingsChanges($test, $before));
+            $test->getFirstVariant()->entryId = (int) $copy->id;
+            $change = $activity->recordSettingsChanges($test, $before)?->getChanges()[0] ?? [];
+            $this->assertSame(
+                ['Variant', "{$entry->title} (entry {$entry->id})", "{$copy->title} (entry {$copy->id})"],
+                [$change['label'] ?? null, $change['from'] ?? null, $change['to'] ?? null]
+            );
+            $this->assertCount(1, $activity->otherPagesShown($test));
+        } finally {
+            Craft::$app->getElements()->deleteElement($copy, true);
+        }
     }
 
     /**
