@@ -1088,6 +1088,24 @@ class ControlPanelPagesIntegrationTest extends Unit
     }
 
     /**
+     * R23-JY-3: the weekly email said so, and the results page, the list and the widget only at the planned sample
+     */
+    public function testAGoalSwitchedOffIsSaidBeforeThePlannedSample(): void
+    {
+        $name = '000 Goal off ' . StringHelper::randomString(4);
+        $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days', 'goals' => [Goal::TYPE_FORM]]);
+        $this->addStats($test, 1000, 100, 1000, 110, Goal::TYPE_PHONE);
+        $this->addGoalStats($test, Goal::TYPE_FORM, 30, 30);
+        $html = html_entity_decode($this->results($this->lastTest()), ENT_QUOTES);
+        $this->assertSame('Too early to call', $this->headline($html));
+        $this->assertStringContainsString('Check its goals.</strong> Phone Clicks is switched off', $html);
+        $said = "/{$name}[\s\S]{0,3000}Too early to call\. Check its goals: see its results/";
+        $this->assertMatchesRegularExpression($said, $this->page('tests/index', ['status' => 'all']));
+        Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+        $this->assertMatchesRegularExpression($said, (string) (new TestsWidget())->getBodyHtml());
+    }
+
+    /**
      * R22-F-5: given another page or variant, the test added up visitors who saw two different things
      */
     public function testAnotherPageOrVariantMidTestIsSaid(): void
@@ -2066,6 +2084,16 @@ class ControlPanelPagesIntegrationTest extends Unit
             $html = $this->results(ABTestCraft::getInstance()->tests->getTestById((int) $test->id));
             $this->assertStringContainsString('The variant is kept as a regular draft', $html);
             $this->assertStringContainsString('abtestcraft/tests/publish-variant', $html);
+            // R23-JY-1: only the buttons that also end the test said what a template's own design does
+            $this->assertStringNotContainsString('The template of the page asks', $html);
+            $state = ABTestCraft::getInstance()->state;
+            $use = \livehand\abtestcraft\services\RoutingService::TEMPLATE_USE_KEY . $test->id;
+            $state->add($use, '1');
+            try {
+                $this->assertMatchesRegularExpression('/Apply this draft to the page\?[^"]+The template of the page asks/', $this->results($test));
+            } finally {
+                $state->delete($use);
+            }
             $this->assertStringContainsString('Delete the variant draft', $html);
             $this->assertStringContainsString('Show the variant to everyone', $html);
 

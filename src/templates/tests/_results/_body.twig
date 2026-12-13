@@ -706,6 +706,8 @@
                             <p>The test is set to end before that, on {{ test.scheduledEndAt|date('short') }}. {{ isReport ? 'It may end without a clear result.' : 'To get a result, give it a later end in its settings.' }}</p>
                         {% endif %}
                     {% endif %}
+                    {# The other reasons have their own warning on this page, or wait for the planned sample (R23-JY-3) #}
+                    {% if doubt and doubt.reason == 'goalOff' %}<p><strong>Check its goals.</strong> {{ doubt.text }}</p>{% endif %}
                     {% if pastWinner %}<p>{{ pastWinnerText }}</p>{% endif %}
                 {% endif %}
             </div>
@@ -841,7 +843,7 @@
                     {% if test.wasVariantPublished() %}
                         {# (the page may have been changed since, or gone back to an earlier revision: R23-H4) #}
                         <strong>{{ winnerName }} was published to the page</strong>, so it's the page's own content now, with any change made to the page since.
-                        {% if templateNote %}{{ templateNote }}That part isn't published: ask your developer to make it the page's own design.{% endif %}
+                        {% if templateNote %}{{ templateNote }}That part isn't published: your developer makes it the page's own design, if they haven't yet.{% endif %}
                     {% else %}
                         {{ isMulti ? winnerName ~ "'s draft" : 'The variant draft' }} was deleted, so everyone sees the original page.
                     {% endif %}
@@ -959,7 +961,7 @@
                         {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
                         <input type="hidden" name="testId" value="{{ test.id }}">
                         <input type="hidden" name="variant" value="{{ draftKey }}">
-                        <button type="submit" class="btn small submit" onclick="return confirm('Apply this draft to the page? The page\'s revisions can undo it.');">Publish {{ draftWho }}</button>
+                        <button type="submit" class="btn small submit" onclick="return confirm('Apply this draft to the page? The page\'s revisions can undo it.{{ publishWarning }}');">Publish {{ draftWho }}</button>
                     </form>
                     {% endif %}
                     {% if not test.isServingWinner() %}

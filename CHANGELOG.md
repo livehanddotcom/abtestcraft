@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A Page Visits goal (or a form's thank-you page) entered without `https://`, such as `partner.example/landing`, now counts. It was taken for a path on your own site, so it was accepted and never counted anything.
 - "This result can't be trusted" (a goal was added or changed while the test ran, and the traffic split too) is said as soon as it's known. It came only once the test reached its planned sample.
+- A test judged on **Any goal** whose goal was switched off while it ran says so on the results page, the Tests list and the dashboard widget before it reaches its planned sample. Only the weekly summary did.
 - The days left follow the traffic split as it is now. After a change from 5% to 50% they were still worked out from the average since the start.
 - While a winner is shown to everyone, the variant entry's own page no longer tells search engines to leave it out once the original page is switched off. If you gave the variant entry the original's place and address, the live page stayed out of Google until you clicked **Stop showing the variant**. The results page now tells you to, and so does the entry editor.
 - A variant draft that's open in a tab no longer undoes a block's title or status that someone changed on the page meanwhile, or switches a page back on that was switched off. A draft whose tab was already open when it became a test's variant is protected in the same way.

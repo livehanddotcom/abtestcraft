@@ -302,7 +302,7 @@
                                         {%- elseif stats.verdictReady and (stats.clearlyWorse ?? []) -%}{{ stats.isNearMiss ? 'No clear winner' : 'No winner' }}; {{ stats.clearlyWorse|map(v => stats.versionLabels[v])|join(', ', ' and ') }} clearly worse
                                         {%- elseif stats.verdictReady -%}{{ stats.isNearMiss ? 'No clear winner' : 'No significant difference' }}
                                         {%- elseif (stats.unevenGoalSince ?? null) -%}Can't be trusted: see its results
-                                        {%- elseif test.status != 'completed' -%}Too early to call
+                                        {%- elseif test.status != 'completed' -%}Too early to call{{ (stats.doubt.reason ?? null) == 'goalOff' ? '. Check its goals: see its results' }}
                                         {#- Ended before its sample and duration: as the results page says it -#}
                                         {%- else -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence (provisional){%- endif -%}
                                     </div>
