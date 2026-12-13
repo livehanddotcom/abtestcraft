@@ -591,7 +591,8 @@ class PermissionsIntegrationTest extends Unit
         [$page, $other] = $this->twoPagesInOneSection();
         Craft::$app->getUser()->setIdentity($this->admin());
         $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
-        $openedAt = (new DateTime('-5 minutes'))->getTimestamp();
+        $opened = new DateTime('-5 minutes');
+        $openedAt = $opened->getTimestamp();
         $goal = fn(string $type) => [$type => ['isEnabled' => '1', 'goalType' => $type, 'mode' => 'smart']];
         $save = fn(array $goals, string $share, ?int $savedAt) => $this->post('save', [
             'testId' => $test->id, 'savedAt' => $savedAt, 'name' => $test->name, 'handle' => $test->handle,
@@ -602,7 +603,7 @@ class PermissionsIntegrationTest extends Unit
 
         // Two forms open since then: the first one adds a goal and changes the split, and nothing else
         $save($goal(Goal::TYPE_FORM), '50', null);
-        Db::update('{{%abtestcraft_tests}}', ['dateUpdated' => Db::prepareDateForDb(new DateTime('-5 minutes'))], ['id' => $test->id]);
+        Db::update('{{%abtestcraft_tests}}', ['dateUpdated' => Db::prepareDateForDb($opened)], ['id' => $test->id]);
         $save($goal(Goal::TYPE_FORM) + $goal(Goal::TYPE_PHONE), '30', $openedAt);
         $this->assertCount(2, $this->reload($test)->getEnabledGoals());
         $save($goal(Goal::TYPE_FORM), '50', $openedAt);
