@@ -45,6 +45,30 @@ class GoalsService extends Component
     }
 
     /**
+     * Several tests' enabled goals, in one query
+     *
+     * @param int[] $testIds
+     * @return array<int, Goal[]> By test ID, in each test's order
+     */
+    public function getEnabledGoalsByTestIds(array $testIds): array
+    {
+        $goals = array_fill_keys($testIds, []);
+        if ($testIds === []) {
+            return [];
+        }
+        /** @var GoalRecord[] $records */
+        $records = GoalRecord::find()
+            ->where(['testId' => $testIds, 'isEnabled' => true])
+            ->orderBy(['sortOrder' => SORT_ASC, 'id' => SORT_ASC])
+            ->all();
+        foreach ($records as $record) {
+            $goals[(int) $record->testId][] = $this->createModelFromRecord($record);
+        }
+
+        return $goals;
+    }
+
+    /**
      * Get a goal by ID
      */
     public function getGoalById(int $id): ?Goal
@@ -183,10 +207,12 @@ class GoalsService extends Component
 
     /**
      * Get goals config for JavaScript tracking
+     *
+     * @param Goal[]|null $goals The test's enabled goals, when they're loaded already
      */
-    public function getGoalsJsConfig(int $testId): array
+    public function getGoalsJsConfig(int $testId, ?array $goals = null): array
     {
-        $goals = $this->getEnabledGoalsByTestId($testId);
+        $goals ??= $this->getEnabledGoalsByTestId($testId);
 
         $config = [];
         foreach ($goals as $goal) {

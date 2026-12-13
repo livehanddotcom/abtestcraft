@@ -16,6 +16,7 @@ use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\controllers\ReportController;
 use livehand\abtestcraft\controllers\TestsController;
+use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\models\Test;
@@ -100,6 +101,45 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('The test starts', $html);
     }
 
+    /** R19-N1: what a winner needs once the test has been judged, and when one was called */
+    public function testResultsSayWhatAWinnerNeedsAndWhenItWasCalled(): void
+    {
+        $text = fn(Test $test) => trim((string) preg_replace('/\s+/', ' ', strip_tags($this->results($test))));
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->addStats($test, 1200, 120, 1200, 140);
+        $this->assertStringContainsString('A winner needs 96% ', $text($test));
+        // (the bar was always full: its width was the percentage times 100)
+        $percent = ABTestCraft::getInstance()->stats->getTestStats($test)['confidencePercent'];
+        $this->assertStringContainsString('<div class="abtc-meter-fill" style="width: ' . $percent . '%;', $this->results($test));
+
+        // At its planned sample with no winner; then at 99.1%, more than 95% isn't enough any more
+        DailyStatsRecord::deleteAll(['testId' => $test->id]);
+        $this->addStats($test, 20000, 2000, 20000, 2100);
+        $this->assertSame('No significant difference', $this->headline($this->results($test)));
+        $this->assertStringNotContainsString('came close', $text($test));
+        DailyStatsRecord::deleteAll(['testId' => $test->id]);
+        $this->addStats($test, 20000, 2000, 20000, 2160);
+        $this->assertSame('No clear winner', $this->headline($this->results($test)));
+        $html = $text($test);
+        $this->assertStringNotContainsString('reasonable choice', $html);
+        $this->assertStringContainsString('It came close, at 99.1% confidence, but a winner needs 99.9% now.', $html);
+        $this->assertStringContainsString('a winner needs 96% the first time the test is judged, at its planned sample, and 99.9% after that', $html);
+
+        // Called, then a little less sure
+        DailyStatsRecord::deleteAll(['testId' => $test->id]);
+        $this->addStats($test, 20000, 2000, 20000, 2210);
+        $html = $text($test);
+        $this->assertStringContainsString('this result is safe to act on', $html);
+        $this->assertStringContainsString('at 99.9%', $html);
+        $this->assertStringContainsString('Called on ', $html);
+        DailyStatsRecord::deleteAll(['testId' => $test->id]);
+        $this->addStats($test, 20000, 2000, 20000, 2110);
+        $html = $text($test);
+        $this->assertStringContainsString('converts 5.5% better', $html);
+        $this->assertStringContainsString('the difference has become less clear since', $html);
+        $this->assertStringNotContainsString('safe to act on', $html);
+    }
+
     public function testResultsTooEarlyToCall(): void
     {
         $test = $this->createTest(['startedAt' => '-2 days']);
@@ -120,6 +160,53 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('Copy diagnostics', $html);
     }
 
+    /**
+     * R10: "Get help"'s diagnostics read whole tables (about a second with a
+     * million orders), so they're loaded when the dialog opens, not with
+     * every results and settings page
+     */
+    public function testDiagnosticsAreLoadedWhenGetHelpOpens(): void
+    {
+        $test = $this->createTest(['startedAt' => '-2 days']);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('data-test-id="' . $test->id . '"', $html);
+        $this->assertStringNotContainsString('## Environment', $html, 'Not built with the page');
+
+        $request = Craft::$app->getRequest();
+        $request->setQueryParams(['testId' => $test->id]);
+        $request->getHeaders()->set('Accept', 'application/json');
+        $request->setAcceptableContentTypes(null);
+        try {
+            $response = (new TestsController('tests', ABTestCraft::getInstance()))->runAction('diagnostics');
+        } finally {
+            $request->getHeaders()->remove('Accept');
+            $request->setAcceptableContentTypes(null);
+        }
+        $this->assertInstanceOf(Response::class, $response);
+        $data = (array) $response->data;
+        $this->assertStringContainsString('## Environment', (string) $data['full']);
+        $this->assertStringContainsString($test->name, (string) $data['full']);
+        $this->assertStringNotContainsString($test->name, (string) $data['hidden'], 'Names hidden');
+    }
+
+    /**
+     * A canvas chart has nothing for a screen reader: each chart is hidden from it and told in words instead
+     */
+    public function testResultsChartsAreToldInWords(): void
+    {
+        $test = $this->createTest(['startedAt' => '-2 days']);
+        $this->addStats($test, 120, 12, 118, 13);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('<canvas id="conversionRateChart" aria-hidden="true">', $html);
+        $this->assertStringContainsString('<canvas id="trafficChart" aria-hidden="true">', $html);
+        $text = preg_replace('/\s+/', ' ', strip_tags($html));
+        $this->assertMatchesRegularExpression('/the cumulative conversion rate went from [\d.]+% to [\d.]+% for the original, and from [\d.]+% to [\d.]+% for the variant\./', $text);
+        $this->assertStringContainsString('new visitors: 120 to the original, 118 to the variant.', $text);
+        $this->assertStringContainsString("Every day's figures are in Daily figures, further down.", html_entity_decode($text, ENT_QUOTES));
+    }
+
     public function testResultsWhenTheVariantIsWinning(): void
     {
         $test = $this->createTest(['startedAt' => '-20 days']);
@@ -129,6 +216,25 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringStartsWith('The variant converts 20', $this->headline($html));
         $this->assertStringContainsString('Show the variant to everyone', $html);
         $this->assertStringNotContainsString('<p class="abtc-menu-warning"', $html, 'Ready: no early-end warning');
+    }
+
+    /**
+     * R16-J1-F4: a result on the test's first day said "after 1 day", while the email and the console said 0 days
+     */
+    public function testAResultOnTheFirstDaySaysLessThanADay(): void
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $minimumDays = $settings->minimumTestDays;
+        $settings->minimumTestDays = 0;
+        try {
+            $test = $this->createTest(['startedAt' => '-1 hour']);
+            $this->addStats($test, 16000, 1600, 16000, 1920);
+            $html = $this->results($test);
+        } finally {
+            $settings->minimumTestDays = $minimumDays;
+        }
+        $this->assertStringContainsString('after less than a day', $html);
+        $this->assertStringNotContainsString('after 1 day', $html);
     }
 
     public function testResultsWhenTheOriginalIsWinning(): void
@@ -291,6 +397,24 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('The variant converted 40% worse on any goal', $html);
     }
 
+    /**
+     * On its first day a test says it started today, not "Day 0"; a test ended before its sample shows its
+     * confidence as provisional on the Tests list, as on its results page
+     */
+    public function testFirstDayAndProvisionalWording(): void
+    {
+        $test = $this->createTest(['startedAt' => '-1 hour']);
+        $this->addStats($test, 50, 5, 50, 6);
+        $html = $this->results($test);
+        $this->assertStringContainsString('Started today (runs at least', $html);
+        $this->assertStringNotContainsString('Day 0', $html);
+
+        $ended = $this->createTest(['name' => 'Ended early test', 'status' => Test::STATUS_COMPLETED, 'startedAt' => '-3 days', 'endedAt' => '-1 day']);
+        $this->addStats($ended, 300, 30, 300, 33);
+        $list = $this->page('tests/index', ['status' => 'completed']);
+        $this->assertMatchesRegularExpression('/\d% confidence \(provisional\)/', $list);
+    }
+
     public function testResultsWhileTheGuardrailIsWaitingForData(): void
     {
         $test = $this->createTest(['startedAt' => '-2 days', 'guardrail' => ['enabled' => true]]);
@@ -307,6 +431,12 @@ class ControlPanelPagesIntegrationTest extends Unit
 
         $html = $this->results($test);
         $this->assertStringContainsString('Safety guardrail is watching.', $html);
+        $this->assertStringContainsString('It pauses the test if the variant converts', $html);
+
+        // Set to end the test: the note says so
+        $ending = $this->createTest(['startedAt' => '-3 days', 'guardrail' => ['enabled' => true, 'minVisitors' => 100, 'minConversions' => 10, 'action' => Test::GUARDRAIL_END]]);
+        $this->addStats($ending, 400, 40, 400, 42);
+        $this->assertStringContainsString('It ends the test if the variant converts', $this->results($ending));
     }
 
     public function testResultsWithASampleRatioMismatch(): void
@@ -360,6 +490,181 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertSame('Ended with no winner', $this->headline($html));
     }
 
+    /**
+     * R19-N2: one variant clearly worse and the other level was "Any version is a reasonable choice" on the results
+     * page, "no significant difference" in the emails and the list, and "No clear difference" in the widget
+     */
+    public function testAVariantThatDidClearlyWorseIsNeverAReasonableChoice(): void
+    {
+        $name = '000 Worse ' . StringHelper::randomString(4);
+        $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days']);
+        TestVariants::add($test->id, $test->getVariants()[0]->entryId, share: 25, key: 'variant2');
+        $this->addStats($test, 20000, 2400, 20000, 2000);
+        $this->insertStats($test, (new DateTime())->format('Y-m-d'), 'variant2', null, 20000, 2390);
+        $test = $this->lastTest();
+
+        $html = preg_replace('/\s+/', ' ', $this->results($test));
+        $this->assertSame('No variant beat the original', $this->headline($html));
+        $this->assertStringContainsString('Variant A converted worse than the original on any goal.', $html);
+        $this->assertStringContainsString('no measurable difference between the others', $html);
+        $this->assertStringNotContainsString('reasonable choice', $html);
+
+        $this->assertStringContainsString('No winner; Variant A clearly worse', $this->page('tests/index', ['status' => 'all']));
+        Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+        $this->assertMatchesRegularExpression(
+            '/' . $name . '[\s\S]{0,1500}No winner; Variant A clearly worse/',
+            (string) (new TestsWidget())->getBodyHtml()
+        );
+        preg_match('/^- ' . $name . ' .*/m', (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary(), $line);
+        $this->assertStringContainsString('no variant beat the original, and Variant A converted worse than it.', $line[0] ?? '');
+
+        Db::update('{{%abtestcraft_tests}}', ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())], ['id' => $test->id]);
+        $html = preg_replace('/\s+/', ' ', $this->results($this->lastTest()));
+        $this->assertStringContainsString('No variant beat the original on any goal, and Variant A converted worse than it.', $html);
+        $this->assertStringNotContainsString('reasonable choice', $html);
+    }
+
+    /**
+     * R19-N4: ended by hand with another winner than the numbers give: "The variant won. 99.9% confidence" for one
+     * that did 20% worse
+     */
+    public function testAnEndedTestSaysWhenItsRecordedWinnerIsntTheNumbers(): void
+    {
+        $ended = ['status' => Test::STATUS_COMPLETED, 'startedAt' => '-30 days', 'endedAt' => '-2 days'];
+        $test = $this->createTest($ended + ['winnerVariant' => Test::VARIANT_VARIANT]);
+        $this->addStats($test, 16000, 2000, 16000, 1600);
+        $html = preg_replace('/\s+/', ' ', $this->results($test));
+        $this->assertSame('The variant won', $this->headline($html));
+        $this->assertStringContainsString('By the numbers, the original won on any goal, at 99.9% confidence from 32,000 visitors; The variant was chosen when the test ended.', $html);
+        $this->assertStringContainsString('The variant converted 20% worse than the original (99.9% confidence).', $html);
+
+        // The recorded winner is level with the original, another variant is clearly better: the confidence is the winner's
+        $test = $this->createTest($ended + ['winnerVariant' => Test::VARIANT_VARIANT]);
+        TestVariants::add($test->id, $test->getVariants()[0]->entryId, share: 25, key: 'variant2');
+        $this->addStats($test, 20000, 2000, 20000, 2010);
+        $this->insertStats($test, $test->startedAt->format('Y-m-d'), 'variant2', null, 20000, 2400);
+        $test = $this->lastTest();
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $this->assertSame(['variant2', 'variant'], [$stats['winner'], $stats['reportedVariant']]);
+        $this->assertLessThan(50, $stats['confidencePercent']);
+        $this->assertSame(99.9, $stats['headlineConfidencePercent']);
+        $html = preg_replace('/\s+/', ' ', $this->results($test));
+        $this->assertStringContainsString('By the numbers, Variant B won', $html);
+        $this->assertStringContainsString('Confidence (Variant A)', $html);
+    }
+
+    /**
+     * R19-N6, N7, N10: amounts in the millions, an original without visitors, and rates below 0.01%
+     */
+    public function testResultsAtTheExtremes(): void
+    {
+        $test = $this->createTest(['goals' => [Goal::TYPE_PURCHASE], 'primaryGoalType' => Goal::TYPE_PURCHASE]);
+        $this->addStats($test, 100, 60, 100, 60, Goal::TYPE_PURCHASE);
+        foreach ([Test::VARIANT_CONTROL, Test::VARIANT_VARIANT] as $version) {
+            $this->addOrders($test, $version, 60);
+        }
+        Db::update('{{%abtestcraft_orders}}', ['currency' => 'VND', 'amountNet' => 2500000], ['testId' => $test->id]);
+        preg_match('/<div class="abtc-axis-scale">([\s\S]*?)<\/div>/', $this->results($test), $axis);
+        $this->assertLessThanOrEqual(6, substr_count($axis[1] ?? '', '<span'), 'At most five steps');
+        $this->assertStringContainsString('500,000', $axis[1]);
+
+        $test = $this->createTest();
+        $this->addStats($test, 0, 0, 40, 4);
+        $this->assertStringContainsString('The original has no visitors yet, so there\'s nothing to compare.', $this->results($test));
+
+        $test = $this->createTest(['startedAt' => '-2 days']);
+        $this->addStats($test, 30000, 0, 30000, 1);
+        $this->assertStringContainsString('so far: 0.0033% against the original\'s 0%.', preg_replace('/\s+/', ' ', $this->results($test)));
+    }
+
+    /**
+     * R19-JH-1: a goal added to a running test and a changed traffic split: one version had most of the visitors from
+     * before the goal, who count as not converted, so the other "won" at 99.9%
+     */
+    public function testAGoalAddedLaterWithAnotherSplitCantBeTrusted(): void
+    {
+        $name = '000 Uneven ' . StringHelper::randomString(4);
+        $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days', 'goals' => [Goal::TYPE_PHONE, Goal::TYPE_FORM], 'primaryGoalType' => Goal::TYPE_FORM]);
+        // Five days at 80/20 before the form goal, then 50/50: both versions convert 12% of the visitors since
+        foreach ([[-19, 32000, 8000, 0, 0], [-5, 24000, 24000, 2880, 2880]] as [$day, $original, $variant, $a, $b]) {
+            $date = (new DateTime("{$day} days"))->format('Y-m-d');
+            foreach ([[Test::VARIANT_CONTROL, $original, $a], [Test::VARIANT_VARIANT, $variant, $b]] as [$version, $visitors, $converted]) {
+                $this->insertStats($test, $date, $version, null, $visitors, $converted);
+                $this->insertStats($test, $date, $version, Goal::TYPE_FORM, 0, $converted);
+            }
+        }
+        $test = $this->lastTest();
+        $stats = fn() => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest());
+        $this->assertSame([true, true, null], [$stats()['verdictReady'], $stats()['isSignificant'], $stats()['unevenGoalSince'] ?? null], 'A goal there from the start');
+
+        $goalsChanged = function(string $from, string $to, string $when) use ($test): void {
+            $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Goals', 'from' => $from, 'to' => $to]]]);
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime($when))], ['id' => $item->id]);
+        };
+        // Another goal than the one judged: no matter
+        $goalsChanged('Form Submissions', 'Phone Clicks, Form Submissions', '-12 days');
+        $this->assertNull($stats()['unevenGoalSince']);
+        $goalsChanged('Phone Clicks', 'Phone Clicks, Form Submissions', '-10 days');
+        $this->assertNotNull($stats()['unevenGoalSince']);
+        $this->assertFalse($stats()['verdictReady'], 'No winner, so nothing ends the test or emails about one');
+
+        $html = preg_replace('/\s+/', ' ', $this->results($test));
+        $this->assertSame("This result can't be trusted", $this->headline($html));
+        $this->assertStringContainsString('s judged on (form submissions) was added on ' . (new DateTime('-10 days'))->format('M j'), $html);
+        $this->assertStringContainsString("Can't be trusted: see its results", html_entity_decode($this->page('tests/index', ['status' => 'all']), ENT_QUOTES));
+        Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+        $this->assertMatchesRegularExpression("/{$name}[\s\S]{0,1500}Can't be trusted/", html_entity_decode((string) (new TestsWidget())->getBodyHtml(), ENT_QUOTES));
+        preg_match('/^- ' . $name . ' .*/m', (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary(), $line);
+        $this->assertStringContainsString("can't be trusted", $line[0] ?? '');
+        $this->assertStringContainsString('A goal you add now counts only from now on', $this->page('tests/edit', [], ['testId' => $test->id]));
+
+        // The split stayed the same: every version has as many of those visitors, so the comparison is fair
+        Db::update('{{%abtestcraft_daily_stats}}', ['visitors' => 20000], ['and', ['testId' => $test->id, 'goalType' => null], ['<', 'date', (new DateTime('-10 days'))->format('Y-m-d')]]);
+        $this->assertNull($stats()['unevenGoalSince']);
+        $this->assertTrue($stats()['verdictReady']);
+    }
+
+    /**
+     * R19-JG-1: a deleted site's tests stay until Craft removes the site, and their results with a link shared were a 500
+     */
+    public function testResultsOfADeletedSitesTestWithALink(): void
+    {
+        $test = $this->createTest();
+        $links = ABTestCraft::getInstance()->shareLinks;
+        $link = $links->create($test, ShareLink::TYPE_REPORT, 7);
+        $this->assertNotNull($links->getUrl($link, $test));
+        // An ID no site has, as a deleted site's is
+        $test->siteId = 999999;
+        $this->assertNull($links->getUrl($link, $test));
+    }
+
+    /**
+     * R19-JG-2, JG-3: the winner's page, or a running test's, deleted or in the trash: the list said "shown" and nothing,
+     * and a new test on the page was refused with no word of why the winner isn't there
+     */
+    public function testPagesInTheTrashAreSaidSo(): void
+    {
+        $gone = $this->missingElementId();
+        $name = '000 Gone ' . StringHelper::randomString(4);
+        $running = $this->createTest(['name' => $name, 'variantEntryId' => $gone]);
+        $ended = $this->createTest(['name' => $name . ' ended', 'variantEntryId' => $gone, 'status' => Test::STATUS_COMPLETED,
+            'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT, 'serveWinner' => true]);
+        $notShown = $this->createTest(['variantEntryId' => $gone, 'status' => Test::STATUS_COMPLETED, 'endedAt' => '-1 day']);
+        $fine = $this->createTest();
+        $this->assertSame(
+            [$running->id => ['variant'], $ended->id => ['variant']],
+            ABTestCraft::getInstance()->tests->getMissingPages([$running, $ended, $notShown, $fine])
+        );
+
+        $html = html_entity_decode(preg_replace('/\s+/', ' ', $this->page('tests/index', ['status' => 'all'])), ENT_QUOTES);
+        $this->assertStringContainsString("The variant's page is deleted or in the trash, so nobody is being assigned.", $html);
+        $this->assertStringContainsString("The variant's page is deleted or in the trash, so the winner isn't shown.", $html);
+
+        $html = html_entity_decode(preg_replace('/\s+/', ' ', $this->results($ended)), ENT_QUOTES);
+        $this->assertStringContainsString("The variant's page was deleted or is in the trash, so everyone sees the original page.", $html);
+        $this->assertStringContainsString('Stop showing the variant', $html);
+    }
+
     public function testResultsWhenTheVariantEntryIsGone(): void
     {
         $test = $this->createTest(['startedAt' => '-5 days', 'variantEntryId' => $this->missingElementId()]);
@@ -387,6 +692,52 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->page('tests/index', ['status' => 'trashed']);
     }
 
+    /**
+     * R16-D3: on production (admin changes off) Craft shows plugin settings read-only, disabling every button: Get
+     * help and the Help dialogs couldn't be opened, and Copy diagnostics, on the environment where they're needed
+     */
+    public function testTheReadOnlySettingsPageKeepsGetHelpWorking(): void
+    {
+        $config = Craft::$app->getConfig()->getGeneral();
+        $allow = $config->allowAdminChanges;
+        $config->allowAdminChanges = false;
+        if (!method_exists(\craft\base\Plugin::class, 'getReadOnlySettingsResponse')) {
+            // Craft before read-only settings pages refuses the page itself
+            $this->expectException(\yii\web\ForbiddenHttpException::class);
+        }
+        try {
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+        } finally {
+            $config->allowAdminChanges = $allow;
+        }
+        $this->assertMatchesRegularExpression('/<input[^>]*name="settings\[cookieDuration\]"[^>]*disabled/', $html, 'Settings stay read-only');
+        $this->assertMatchesRegularExpression('/<button[^>]*data-abtc-usable[^>]*>\s*Get help/', $html);
+        $this->assertDoesNotMatchRegularExpression('/<button[^>]*data-abtc-usable[^>]*\sdisabled/', $html, 'Get help and Help can be used');
+        $this->assertMatchesRegularExpression('/<button[^>]*abtc-help-copy[^>]*disabled/', $html, 'Copy waits for the diagnostics');
+        $this->assertStringContainsString("$('#settings-mde-help-btn')", $html, 'The Help dialogs\' script is kept');
+    }
+
+    /**
+     * R16-D4: a deployed value that isn't valid said "until you save the settings", which can't be done on an
+     * environment without admin changes
+     */
+    public function testAnInvalidDeployedValueSaysWhereToSaveIt(): void
+    {
+        $settings = new \livehand\abtestcraft\models\Settings();
+        $settings->conversionRateLimit = 101;
+        $settings->useDefaultsForInvalidValues();
+        $config = Craft::$app->getConfig()->getGeneral();
+        $allow = $config->allowAdminChanges;
+        try {
+            $config->allowAdminChanges = false;
+            $this->assertStringContainsString('where admin changes are allowed and deployed', (string) $settings->settingWarning('conversionRateLimit'));
+            $config->allowAdminChanges = true;
+            $this->assertStringContainsString('until you save the settings', (string) $settings->settingWarning('conversionRateLimit'));
+        } finally {
+            $config->allowAdminChanges = $allow;
+        }
+    }
+
     public function testNewTestForm(): void
     {
         $html = $this->page('tests/new');
@@ -394,6 +745,9 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('How long will this take?', $html);
         $this->assertStringContainsString('data-z-alpha=', $html);
         $this->assertStringNotContainsString('<div class="abtc-split-started"', $html, 'No mid-test warning on a new test');
+        // R16-J1-F3: the forms list described how forms counted before 1.7.0 (unticked: only on the tested page)
+        $this->assertStringContainsString('Either way, they count where <strong>Count goals on</strong> says', $html);
+        $this->assertStringNotContainsString('only when it\'s submitted on the tested page', $html);
 
         // The Commerce goals, and what Purchases is judged on, only with Commerce
         $hasCommerce = ABTestCraft::getInstance()->commerce->isCommerceInstalled();
@@ -403,6 +757,33 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertSame($hasCommerce, str_contains($html, '<option value="purchase"'), 'Purchases can be the primary goal');
         $this->assertSame($hasCommerce, str_contains($html, 'id="abtc-est-revenue-note"'), 'The revenue estimate');
         $this->assertStringNotContainsString('class="abtc-commerce-missing"', $html);
+
+        // The guardrail's email goes to everyone on the Emails page (1.9.0), not only the old setting's addresses
+        $this->assertMatchesRegularExpression('#When it triggers, an email goes to everyone who gets ABTestCraft emails \(see the <a href="[^"]*abtestcraft/emails"#', $html);
+        $this->assertStringNotContainsString('Notification Emails in the settings', $html);
+    }
+
+    /**
+     * Without an enabled goal, the Start link says it can't be used, to screen readers and the keyboard too
+     */
+    public function testTheStartLinkWithoutGoals(): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null]);
+        Db::update('{{%abtestcraft_goals}}', ['isEnabled' => false], ['testId' => $test->id]);
+
+        $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertMatchesRegularExpression('/<a [^>]*role="button"[^>]*class="[^"]*start-test-btn[^>]*aria-disabled="true"[^>]*aria-describedby="abtc-start-needs-goal"/', $html);
+        $this->assertStringContainsString('id="abtc-start-needs-goal"', $html, 'The reason it points to is on the page');
+        // Before it starts, a preview link can be made for a client
+        $this->assertStringContainsString('" class="btn">Share a preview</a>', $html);
+        $this->assertMatchesRegularExpression('/results\?(?:[^"]*&amp;|[^"]*&)?panel=share|results&amp;panel=share/', $html, 'Craft drops a #hash (R18-A8)');
+        // Space presses it, as it would a button, and a disabled one does nothing
+        $this->assertMatchesRegularExpression("/\\.start-test-btn[^;]*\\.on\\('keydown'[\\s\\S]{0,200}e\\.key === ' '/", $html);
+        $this->assertMatchesRegularExpression("/\\\$startBtn\\.on\\('click'[\\s\\S]{0,150}aria-disabled'\\) === 'true'\\) \\{\\s*return;/", $html);
+
+        Db::update('{{%abtestcraft_goals}}', ['isEnabled' => true], ['testId' => $test->id]);
+        $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertDoesNotMatchRegularExpression('/<a [^>]*start-test-btn[^>]*aria-disabled/', $html);
     }
 
     /**
@@ -429,6 +810,28 @@ class ControlPanelPagesIntegrationTest extends Unit
         }
     }
 
+    public function testTheLicenseStatusShowsOnceCraftKnowsIt(): void
+    {
+        $cache = Craft::$app->getCache();
+        try {
+            $cache->set('licenseInfo', ['plugin-abtestcraft' => [
+                'id' => 1, 'edition' => 'standard', 'status' => 'trial', 'timestamp' => time(),
+            ]]);
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+            $this->assertStringContainsString('License Status', $html);
+            $this->assertStringContainsString('in trial mode', $html);
+
+            // Before Craft has asked craftcms.com (or when it couldn't), as on a new Craft Cloud environment
+            $cache->delete('licenseInfo');
+            $this->assertSame('unknown', ABTestCraft::getInstance()->license->getStatus()->value);
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+            $this->assertStringNotContainsString('License Status', $html, '"Unknown" tells nobody anything');
+            $this->assertStringContainsString('name="settings[cookieDuration]"', $html, 'The settings are all there');
+        } finally {
+            $cache->delete('licenseInfo');
+        }
+    }
+
     public function testEditFormForEachStatus(): void
     {
         foreach ([Test::STATUS_DRAFT, Test::STATUS_RUNNING, Test::STATUS_PAUSED, Test::STATUS_COMPLETED] as $status) {
@@ -444,6 +847,26 @@ class ControlPanelPagesIntegrationTest extends Unit
     // ========================================
     // Revenue (1.9.0): Purchases goals
     // ========================================
+
+    /**
+     * A range whose two ends are the same ("-100% to -100%": a variant with visitors but no buyers) isn't
+     * shown, in the summary or in the revenue table
+     */
+    public function testNoRangeWhoseEndsAreTheSame(): void
+    {
+        $test = $this->createTest([
+            'startedAt' => '-14 days',
+            'goals' => [Goal::TYPE_PURCHASE],
+            'primaryGoalType' => Goal::TYPE_PURCHASE,
+        ]);
+        $this->addStats($test, 3000, 60, 3000, 0, Goal::TYPE_PURCHASE);
+        $this->addOrders($test, Test::VARIANT_CONTROL, 60);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('id="abtc-revenue-title"', $html, 'The revenue table');
+        $this->assertStringContainsString('-100%', $html, 'The variant earned nothing');
+        $this->assertDoesNotMatchRegularExpression('/(?:likely (?:between )?)?([+-]?\d+)% (?:to|and) \1%/', $html);
+    }
 
     public function testResultsJudgedOnRevenue(): void
     {
@@ -701,6 +1124,127 @@ class ControlPanelPagesIntegrationTest extends Unit
         $hasCommerce = ABTestCraft::getInstance()->commerce->isCommerceInstalled();
         $this->assertSame($hasCommerce, str_contains($html, 'name="settings[revenueCounts]"'));
         $this->assertSame($hasCommerce, str_contains($html, 'name="settings[excludedOrderStatuses][]"'));
+    }
+
+    public function testSettingsSetInTheConfigFileCantBeChangedHere(): void
+    {
+        $config = Craft::$app->getConfig();
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $before = $settings->toArray();
+        $dirBefore = $config->configDir;
+        // A new folder, so opcache can't serve an earlier file
+        $dir = Craft::$app->getPath()->getTempPath() . '/abtc-config-' . StringHelper::randomString(8);
+        mkdir($dir);
+        $file = [
+            'cookieDuration' => 60,
+            'enableDataLayer' => true,
+            'minimumDetectableEffect' => 0.2,
+            'significanceThreshold' => 95, // meant 95%: invalid (0.5 to 0.99)
+            'minimumTestDays' => null, // App::env() of a variable that isn't set
+            'consentOneTrustGroup' => 'C0002 C0004', // fails a newer check, but works: kept
+        ];
+        file_put_contents("{$dir}/abtestcraft.php", '<?php return ' . var_export($file, true) . ';');
+        try {
+            // As Craft loads it: the file over the saved settings, then the plugin's check
+            $config->configDir = $dir;
+            $settings->setAttributes($file, false);
+            $settings->conversionRateLimit = 500; // saved in project.yaml by hand: out of range
+            $settings->useDefaultsForInvalidValues();
+            $this->assertSame(60, $settings->cookieDuration);
+            $this->assertSame(0.95, $settings->significanceThreshold, 'An invalid value: the default');
+            $this->assertSame(7, $settings->minimumTestDays, 'Not set: the default, not 0');
+            $this->assertSame(10, $settings->conversionRateLimit, 'An invalid saved value: the default');
+            $this->assertSame('C0002 C0004', $settings->consentOneTrustGroup, 'Kept: only values that can\'t work fall back');
+            $this->assertSame(
+                ['significanceThreshold', 'minimumTestDays', 'conversionRateLimit', 'consentOneTrustGroup'],
+                array_keys($settings->getInvalidSettings()),
+                'A kept one is reported too (R18-A10)'
+            );
+
+            $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+            $tag = function(string $name) use ($html): string {
+                $this->assertSame(1, preg_match('/<(?:input|select)\b[^>]*name="settings\[' . $name . '\]"[^>]*>/', $html, $m), $name);
+
+                return $m[0];
+            };
+            // Set in the file: disabled (so saving the page doesn't copy the file's values into project config), and why
+            foreach (['cookieDuration', 'enableDataLayer', 'minimumDetectableEffect', 'significanceThreshold', 'minimumTestDays'] as $name) {
+                $this->assertStringContainsString('disabled', $tag($name), "{$name} can't be changed here");
+            }
+            foreach (['trackPhoneClicks', 'conversionRateLimit', 'conversionCountingMode'] as $name) {
+                // (conversionRateLimit's saved value was replaced: it can be saved again here)
+                $this->assertStringNotContainsString('disabled', $tag($name), "{$name} isn't in the file");
+            }
+            $this->assertSame(3, substr_count($html, 'on this environment, so it can’t be changed here.'));
+            $this->assertStringContainsString('The saved value isn’t valid (Conversion Rate Limit must be no greater than 100), so the default is used until you save the settings.', $html);
+            $this->assertStringContainsString('to a value that isn’t valid (Significance Threshold must be no greater than 0.99), so the default is used.', $html);
+            $this->assertStringContainsString('<code>config/abtestcraft.php</code>', $html);
+            $this->assertStringContainsString('to a value that isn’t valid (Use the group ID exactly as OneTrust shows it, such as C0002).', $html);
+
+            $this->assertStringContainsString('without a value (is its environment variable set?), so the default is used.', $html);
+
+            $text = ABTestCraft::getInstance()->diagnostics->build();
+            $this->assertStringContainsString('- cookieDuration: 60 (from config/abtestcraft.php)', $text);
+            $this->assertStringContainsString('- significanceThreshold: 0.95 (config/abtestcraft.php gives an invalid value: Significance Threshold must be no greater than 0.99; the default is used)', $text);
+            $this->assertStringContainsString('- minimumTestDays: 7 (config/abtestcraft.php gives no value, so the default is used: is its environment variable set?)', $text);
+            $this->assertStringContainsString("- conversionRateLimit: 10 (the saved value isn't valid: Conversion Rate Limit must be no greater than 100; the default is used)", $text);
+            $this->assertStringContainsString("- trackPhoneClicks: " . ($settings->trackPhoneClicks ? 'yes' : 'no') . "\n", $text);
+        } finally {
+            $config->configDir = $dirBefore;
+            $settings->setAttributes($before, false);
+            $settings->useDefaultsForInvalidValues();
+            unlink("{$dir}/abtestcraft.php");
+            rmdir($dir);
+        }
+    }
+
+    public function testSavingTheSettingsPageKeepsSavedValuesOfSettingsSetInTheConfigFile(): void
+    {
+        $config = Craft::$app->getConfig();
+        $projectConfig = Craft::$app->getProjectConfig();
+        $plugin = ABTestCraft::getInstance();
+        $settings = $plugin->getSettings();
+        $before = $settings->toArray();
+        $savedBefore = $projectConfig->get('plugins.abtestcraft.settings');
+        $dirBefore = $config->configDir;
+        $dir = Craft::$app->getPath()->getTempPath() . '/abtc-config-' . StringHelper::randomString(8);
+        mkdir($dir);
+        file_put_contents("{$dir}/abtestcraft.php", '<?php return ' . var_export(['cookieDuration' => 60], true) . ';');
+        try {
+            // Saved for every environment: 45 days. This environment's file says 60.
+            $projectConfig->set('plugins.abtestcraft.settings', array_merge(is_array($savedBefore) ? $savedBefore : [], ['cookieDuration' => 45, 'trackPhoneClicks' => true]));
+            $config->configDir = $dir;
+            $settings->setAttributes(['cookieDuration' => 60], false);
+
+            // The page doesn't send a setting set in the file (its field is disabled)
+            $posted = $settings->toArray();
+            unset($posted['cookieDuration'], $posted['productionSite'], $posted['sendWeeklySummary']);
+            $posted['trackPhoneClicks'] = false;
+            $this->assertTrue(Craft::$app->getPlugins()->savePluginSettings($plugin, $posted));
+
+            $saved = $projectConfig->get('plugins.abtestcraft.settings');
+            $this->assertSame(45, (int) ($saved['cookieDuration'] ?? 0), 'Other environments keep their 45 days');
+            $this->assertFalse((bool) $saved['trackPhoneClicks'], 'What was changed is saved');
+            $this->assertSame(60, $settings->cookieDuration, 'Here, the file still wins');
+
+            // Never saved: the file's value isn't saved for every environment either (older Craft 5 saves
+            // every setting, not just the ones the page sent)
+            $savedNow = $projectConfig->get('plugins.abtestcraft.settings');
+            unset($savedNow['cookieDuration']);
+            $projectConfig->set('plugins.abtestcraft.settings', $savedNow);
+            $this->assertTrue(Craft::$app->getPlugins()->savePluginSettings($plugin, $posted));
+            $this->assertArrayNotHasKey('cookieDuration', $projectConfig->get('plugins.abtestcraft.settings'));
+            // (what older Craft 5 sends to the project config: every setting, the file's value included)
+            $this->assertTrue(Craft::$app->getPlugins()->savePluginSettings($plugin, $settings->toArray()));
+            $this->assertArrayNotHasKey('cookieDuration', $projectConfig->get('plugins.abtestcraft.settings'), "The file's 60 days stay out of the project config");
+        } finally {
+            $config->configDir = $dirBefore;
+            $projectConfig->set('plugins.abtestcraft.settings', $savedBefore);
+            $settings->setAttributes($before, false);
+            $settings->useDefaultsForInvalidValues();
+            unlink("{$dir}/abtestcraft.php");
+            rmdir($dir);
+        }
     }
 
     public function testPausedTestsCanBeResumedFromTheResults(): void
@@ -1010,6 +1554,21 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('abtestcraft/tests/' . $winner->id . '/results', $html, 'Links to the results');
         $this->assertNotNull($guardrail->id);
         $this->assertNotNull($draft->id);
+
+        // A test started today: the widget counts its days as the results page does
+        $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => '-1 hour']);
+        $widget = (string) (new TestsWidget())->getBodyHtml();
+        $this->assertMatchesRegularExpression('/000 Widget today[\s\S]*?Started today/', $widget);
+        $this->assertStringContainsString('<span>Started today', $this->results($today), 'As the results page says');
+        // Started yesterday, less than 24 hours ago (R19-N9)
+        $now = new DateTime('now', new \DateTimeZone(Craft::$app->getTimeZone()));
+        if ((int) $now->format('G') < 22) {
+            $this->createTest(['name' => '000 Widget late', 'startedAt' => '-' . ((int) $now->format('G') + 1) . ' hours']);
+            $this->assertMatchesRegularExpression(
+                '/000 Widget late[\s\S]*?Started ' . (clone $now)->modify('-1 day')->format('M j') . '/',
+                (string) (new TestsWidget())->getBodyHtml()
+            );
+        }
     }
 
     public function testTestsListUpdateNote(): void
@@ -1158,6 +1717,37 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('</html>', $html, "{$route} rendered a whole page");
 
         return $html;
+    }
+
+    /**
+     * R18-A4: the results page gave the days left for a test judged on purchases that can't be counted any more (the
+     * Tests page already left them out)
+     */
+    public function testNoTimeLeftForATestWhosePurchasesArentCounted(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $purchases = $this->createTest(['goals' => [Goal::TYPE_PURCHASE], 'primaryGoalType' => Goal::TYPE_PURCHASE]);
+        $forms = $this->createTest(['goals' => [Goal::TYPE_FORM, Goal::TYPE_PURCHASE], 'primaryGoalType' => Goal::TYPE_FORM]);
+        $before = $plugin->commerce;
+        try {
+            foreach ([false => true, true => false] as $installed => $cantReach) {
+                $plugin->set('commerce', new class((bool) $installed) extends \livehand\abtestcraft\services\CommerceService {
+                    public function __construct(private bool $installed)
+                    {
+                        parent::__construct();
+                    }
+
+                    public function isCommerceInstalled(): bool
+                    {
+                        return $this->installed;
+                    }
+                });
+                $this->assertSame($cantReach, $plugin->commerce->cantReachResult($purchases));
+                $this->assertFalse($plugin->commerce->cantReachResult($forms), 'Its forms are still counted');
+            }
+        } finally {
+            $plugin->set('commerce', $before);
+        }
     }
 
     /**

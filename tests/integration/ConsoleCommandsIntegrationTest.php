@@ -11,6 +11,7 @@ use craft\helpers\App;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
+use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
@@ -93,6 +94,25 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertSame(['Converted visitors', '20', '27'], $rows[2]);
     }
 
+    /**
+     * R4: an ended test's winner is the recorded one, as on the results page (a test the guardrail ended has
+     * the original as its winner; the export and stats said "None")
+     */
+    public function testStatsAndExportShowAnEndedTestsRecordedWinner(): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-1 day']);
+        Db::update('{{%abtestcraft_tests}}', ['winnerVariant' => Test::VARIANT_CONTROL], ['id' => $test->id]);
+        $this->addStats($test, 'control', 200, 20);
+        $this->addStats($test, 'variant', 180, 19);
+
+        [$code, $output] = $this->craft('abtestcraft/tests/export', (string) $test->id);
+        $this->assertSame(0, $code, $output);
+        $this->assertStringContainsString("Winner,Original\n", $output);
+
+        [, $output] = $this->craft('abtestcraft/tests/stats', (string) $test->id);
+        $this->assertStringContainsString('Winner: Original', $output);
+    }
+
     public function testStatsAndExportWithRevenue(): void
     {
         $test = $this->createTest(['purchases' => true]);
@@ -124,6 +144,14 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertSame(['Revenue (USD)', '200', '300'], $rows['Revenue (USD)']);
         $this->assertSame(['Revenue per visitor (USD, capped)', '1', '1.67'], $rows['Revenue per visitor (USD, capped)']);
         $this->assertSame(['Judged on', 'Revenue per visitor'], $rows['Judged on']);
+
+        // A currency with three decimals keeps them (R19-N8)
+        Db::update('{{%abtestcraft_orders}}', ['currency' => 'KWD', 'amountNet' => 1.125], ['testId' => $test->id]);
+        ABTestCraft::getInstance()->stats->invalidateStatsCache((int) $test->id);
+        [, $output] = $this->craft('abtestcraft/tests/export', (string) $test->id);
+        $rows = array_column(array_map('str_getcsv', array_filter(explode("\n", trim($output)))), null, 0);
+        $this->assertSame(['Revenue (KWD)', '4.5', '6.75'], $rows['Revenue (KWD)']);
+        $this->assertSame(['Average order (KWD)', '1.125', '1.125'], $rows['Average order (KWD)']);
     }
 
     public function testRecalculateStats(): void

@@ -52,9 +52,9 @@ class TrackingScriptTest extends Unit
     {
         $source = (string) file_get_contents(dirname(__DIR__, 2) . '/src/web/assets/tracking/tracking.js');
 
-        $this->assertStringContainsString("document.addEventListener('click', handleClick, true);", $source);
+        $this->assertStringContainsString("listen(document, 'click', handleClick, true);", $source);
         $this->assertMatchesRegularExpression(
-            "/addEventListener\('auxclick', function\(event\) \{\s*if \(event\.button === 1\) handleClick\(event\);/",
+            "/listen\(document, 'auxclick', function\(event\) \{\s*if \(event\.button === 1\) handleClick\(event\);/",
             $source
         );
     }

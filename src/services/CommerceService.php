@@ -12,10 +12,14 @@ use craft\commerce\Plugin as Commerce;
 use craft\db\Query;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
+use craft\helpers\Queue;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\Statistics;
+use livehand\abtestcraft\helpers\VisitorRequest;
+use livehand\abtestcraft\jobs\RecheckExcludedStatusesJob;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
@@ -52,6 +56,12 @@ class CommerceService extends Component
     /** Cart links are kept this long without changes (Commerce's own cart expiry by default) */
     public const CART_LINK_DAYS = 90;
 
+    /** The excluded statuses orders in tests were last checked against (JSON list of UIDs) */
+    public const CHECKED_STATUSES_KEY = 'excludedStatusesChecked';
+
+    /** When the recheck was last queued (a timestamp; empty once it ran) */
+    private const RECHECK_QUEUED_KEY = 'excludedStatusesRecheckQueued';
+
     /** The new-test form's estimate reads this many days of the store's orders... */
     public const ESTIMATE_DAYS = 90;
 
@@ -67,6 +77,14 @@ class CommerceService extends Component
 
     /** @var array<int, string> Cart links already checked in this request: order ID => visitor ID */
     private array $linked = [];
+
+    /** @var array<int, true> Orders completing in this request (their completion's own save comes first) */
+    private array $completing = [];
+
+    /**
+     * @var array<int, object[]> Carts (by object) with something added since they were last saved: the line items
+     */
+    private array $pendingAdds = [];
 
     /**
      * Whether Craft Commerce is installed and enabled
@@ -93,6 +111,16 @@ class CommerceService extends Component
         return class_exists(self::ORDER)
             && Craft::$app->getPlugins()->isPluginInstalled('commerce')
             && !Craft::$app->getPlugins()->isPluginEnabled('commerce');
+    }
+
+    /**
+     * Whether a test is judged on purchases that can't be counted (Commerce is gone): more visitors won't give it a
+     * result, so there's no time to estimate
+     */
+    public function cantReachResult(Test $test): bool
+    {
+        return $test->primaryGoalType === Goal::TYPE_PURCHASE
+            && $this->testsMissingCommerce([(int) $test->id]) !== [];
     }
 
     /**
@@ -131,23 +159,63 @@ class CommerceService extends Component
                 return;
             }
             if ($order->isCompleted) {
-                $this->guard($order->id, 'Recording an order edit', fn() => $this->recordOrderEdit($order));
+                // The save of its completion: counted once it's completed. Only that save, so an order whose
+                // completion another plugin broke off is counted on its next one (R18-O7)
+                if (isset($this->completing[(int) $order->id])) {
+                    unset($this->completing[(int) $order->id]);
+
+                    return;
+                }
+                $this->guardCount((int) $order->id, 'Recording an order edit', $this->recordOrderEdit(...));
             } else {
                 $this->guard($order->id, 'Linking a cart', fn() => $this->linkCart($order));
             }
         });
 
+        // Its completion saves it first: counted at the end of completing, not in that save
+        Event::on(self::ORDER, Order::EVENT_BEFORE_COMPLETE_ORDER, function (Event $event) {
+            if ($event->sender instanceof Order && $event->sender->id) {
+                $this->completing[(int) $event->sender->id] = true;
+            }
+        });
         Event::on(self::ORDER, Order::EVENT_AFTER_COMPLETE_ORDER, function (Event $event) {
             $order = $event->sender;
             if ($order instanceof Order) {
-                $this->guard($order->id, 'Recording an order', fn() => $this->recordOrder($order));
+                unset($this->completing[(int) $order->id]);
+                $this->guardCount((int) $order->id, 'Recording an order', function (Order $current) {
+                    // Not if completing it was undone (R18-O2)
+                    if ($current->isCompleted) {
+                        $this->recordOrder($current);
+                    }
+                });
             }
         });
 
+        // Commerce's "update cart" puts every line item back in the cart with
+        // the same event as an add, so only a new item or a higher quantity
+        // is one; counted once the cart is saved (an add Commerce refuses,
+        // out of stock say, never is)
         Event::on(self::ORDER, Order::EVENT_AFTER_ADD_LINE_ITEM, function (Event $event) {
             $order = $event->sender;
             if ($order instanceof Order) {
-                $this->guard($order->id, 'Recording an add to cart', fn() => $this->recordAddToCart($order));
+                $this->guard($order->id, 'Recording an add to cart', function () use ($order, $event) {
+                    if ($this->isAnAdd($event)) {
+                        $this->pendingAdds[spl_object_id($order)][] = $event->lineItem ?? null;
+                    }
+                });
+            }
+        });
+
+        Event::on(self::ORDER, 'afterSave', function (Event $event) {
+            $order = $event->sender;
+            if ($order instanceof Order && isset($this->pendingAdds[spl_object_id($order)])) {
+                $added = array_filter($this->pendingAdds[spl_object_id($order)]);
+                unset($this->pendingAdds[spl_object_id($order)]);
+                $this->guard($order->id, 'Recording an add to cart', function () use ($order, $added) {
+                    if ($this->areInTheCart($order, $added)) {
+                        $this->recordAddToCart($order);
+                    }
+                }, true);
             }
         });
 
@@ -161,7 +229,12 @@ class CommerceService extends Component
         Event::on(self::PAYMENTS, 'afterRefundTransaction', function (Event $event) {
             $refund = $event->refundTransaction ?? null;
             if ($refund instanceof Transaction) {
-                $this->guard($refund->orderId, 'Recording a refund', fn() => $this->recordRefund($refund));
+                $this->guard(
+                    $refund->orderId,
+                    'Recording a refund',
+                    fn() => $this->oneAtATime((int) $refund->orderId, fn() => $this->recordRefund($refund)),
+                    true,
+                );
             }
         });
 
@@ -169,14 +242,31 @@ class CommerceService extends Component
         Event::on(self::TRANSACTIONS, 'afterSaveTransaction', function (Event $event) {
             $transaction = $event->transaction ?? null;
             if ($transaction instanceof Transaction && $transaction->type === 'refund') {
-                $this->guard($transaction->orderId, 'Recording a refund', fn() => $this->recordRefund($transaction));
+                $this->guard(
+                    $transaction->orderId,
+                    'Recording a refund',
+                    fn() => $this->oneAtATime((int) $transaction->orderId, fn() => $this->recordRefund($transaction)),
+                    true,
+                );
             }
         });
         Event::on(self::ORDER_HISTORIES, 'orderStatusChange', function (Event $event) {
             $order = $event->order ?? null;
             if ($order instanceof Order) {
-                $this->guard($order->id, 'Recording an order status change', fn() => $this->recordStatusChange($order));
+                $this->guardCount(
+                    (int) $order->id,
+                    'Recording an order status change',
+                    $this->recordStatusChange(...),
+                );
             }
+        });
+
+        // A cart link written in a transaction that was rolled back is gone: written again on the cart's next save
+        // (R18-O7)
+        Event::on(\craft\db\Connection::class, \craft\db\Connection::EVENT_ROLLBACK_TRANSACTION, function () {
+            $this->linked = [];
+            // So is a completion that was undone (a deadlock in Commerce's save of it, say): the next save counts it
+            $this->completing = [];
         });
     }
 
@@ -191,8 +281,8 @@ class CommerceService extends Component
             return;
         }
 
-        // Console requests are never site requests
-        if (!Craft::$app->getRequest()->getIsSiteRequest()) {
+        // Not the console, the control panel, or a queue job a visitor's browser happens to run (R18-O1)
+        if (!VisitorRequest::isOwn()) {
             return;
         }
 
@@ -204,8 +294,15 @@ class CommerceService extends Component
         // Bots, control panel users and visitors without consent aren't linked
         if (ABTestCraft::getInstance()->visitorFilter->shouldExcludeRequest()) {
             // Consent withdrawn since a cart was linked: those links go too
-            if (!ABTestCraft::getInstance()->consent->hasConsent()) {
+            if (ABTestCraft::getInstance()->consent->hasWithdrawnConsent()) {
                 $this->forgetVisitor($visitorId);
+            } elseif (ABTestCraft::getInstance()->visitorFilter->isExcludedControlPanelUser()) {
+                // An editor who logged in after their cart was linked: it's
+                // theirs, wherever it's completed (a payment webhook, the
+                // control panel), so it never counts (R13-D3)
+                // Only their own link: staff open customers' carts too, to finish them (R19-JI-F2)
+                Db::delete(self::CARTS_TABLE, ['orderId' => (int) $order->id, 'visitorId' => $visitorId]);
+                unset($this->linked[(int) $order->id]);
             }
             return;
         }
@@ -262,11 +359,23 @@ class CommerceService extends Component
             return 0;
         }
         $orderId = (int) $order->id;
-
         $visitorId = $this->getCartVisitorId($orderId);
+        $counted = $this->countOrder($order, $orderId, $visitorId);
+
+        // Only once it's counted: if counting failed (the plugin's tables locked), the link stays, and the order's
+        // next save counts it (recordOrderEdit). Commerce completes an order outside a transaction, so nothing undid
+        // removing it first, and the purchase was lost (R16-L1)
         Db::delete(self::CARTS_TABLE, ['orderId' => $orderId]);
         unset($this->linked[$orderId]);
 
+        return $counted;
+    }
+
+    /**
+     * Count a completed order in each running test its visitor is in, unless already counted there
+     */
+    private function countOrder(Order $order, int $orderId, ?string $visitorId): int
+    {
         // Orders paid with Commerce's Dummy gateway are always test purchases
         if ($this->isDummyGatewayOrder($order)) {
             return 0;
@@ -278,19 +387,39 @@ class CommerceService extends Component
         $consent = ABTestCraft::getInstance()->consent;
         if (
             $visitorId !== null
-            && Craft::$app->getRequest()->getIsSiteRequest()
+            && VisitorRequest::isOwn()
             && !$consent->hasConsent()
             && ABTestCraft::getInstance()->assignment->getVisitorId() === $visitorId
         ) {
-            $this->forgetVisitor($visitorId);
+            // Not counted without consent; forgotten only if they said no (R13-C1)
+            if ($consent->hasWithdrawnConsent()) {
+                $this->forgetVisitor($visitorId);
+            }
             return 0;
+        }
+
+        // Completed in the visitor's own request by someone "Exclude control panel users" leaves out: they
+        // logged in after the cart was linked (an editor testing checkout)
+        if (
+            $visitorId !== null
+            && VisitorRequest::isOwn()
+            && ABTestCraft::getInstance()->visitorFilter->isExcludedControlPanelUser()
+            && ABTestCraft::getInstance()->assignment->getVisitorId() === $visitorId
+        ) {
+            return 0;
+        }
+
+        // No link because it's counted already, for the visitor it was linked to: in the visitor's other tests too,
+        // but never for someone else whose request this is (R18-O6)
+        if ($visitorId === null) {
+            $visitorId = $this->getOrderRows($orderId)[0]['visitorId'] ?? null;
         }
 
         // No cart link (for example a cart created before the visitor was in
         // a test): the visitor's own cookie, in their own request
         if ($visitorId === null) {
             if (
-                !Craft::$app->getRequest()->getIsSiteRequest()
+                !VisitorRequest::isOwn()
                 || ABTestCraft::getInstance()->visitorFilter->shouldExcludeRequest()
             ) {
                 return 0;
@@ -351,7 +480,8 @@ class CommerceService extends Component
             }
 
             if (!$excluded) {
-                $this->countAsPurchase($test, $visitor, $goal, $orderId, null);
+                // On the day it was placed, also when it's counted later (R17-R3)
+                $this->countAsPurchase($test, $visitor, $goal, $orderId, $dateOrdered);
             }
             $counted++;
         }
@@ -378,13 +508,13 @@ class CommerceService extends Component
             return;
         }
 
-        $refunded = $this->refundedAmount((int) $refund->orderId, $refund);
+        [$refunded, $paid] = $this->refundedAmount((int) $refund->orderId, $refund);
 
         foreach ($rows as $row) {
-            if ($this->getCountingTest((int) $row['testId'], (string) $row['variant']) === null) {
+            if ($this->getAdjustableTest((int) $row['testId'], (string) $row['variant']) === null) {
                 continue;
             }
-            $columns = self::refundedColumns((float) $row['amountNet'], (float) $row['amountTotal'], $refunded);
+            $columns = self::refundedColumns((float) $row['amountNet'], (float) $row['amountTotal'], $refunded, $paid);
             $this->updateRow((int) $row['id'], $columns);
         }
     }
@@ -395,34 +525,84 @@ class CommerceService extends Component
      * test runs, as refunds do. Its refunds stay what Commerce has, but never
      * more than the new value. Still a purchase at zero, like a full refund.
      *
-     * Runs on every save of a completed order, so it costs one query when the
-     * order isn't counted (most orders) and writes only when the value changed.
+     * Runs on every save of a completed order, so it costs three queries when the
+     * order isn't counted (most orders) and writes only when the value or its
+     * refunds changed. An order whose counting failed at completion is counted
+     * here, and a refund or status change whose counting failed is counted.
      */
     public function recordOrderEdit(Order $order): void
     {
         if (!$order->id || !$order->isCompleted) {
             return;
         }
+        // Still linked to its visitor: counting it at completion failed, in every test (R16-L1) or in one of them
+        // (R17-R2). The tests that have it are skipped.
+        if ($this->getCartVisitorId((int) $order->id) !== null) {
+            $this->recordOrder($order);
+        }
         $rows = $this->getOrderRows((int) $order->id);
         if ($rows === []) {
             return;
         }
+        // A status change that wasn't recorded (the table was locked, or Commerce fired no event: it can't when the
+        // order's customer was deleted) is put right too (R18-O4)
+        $this->recordStatusChange($order);
+        $rows = $this->getOrderRows((int) $order->id);
 
         $amounts = self::orderAmounts($order);
-        $refunded = null;
+        // Refunds too: one made while the plugin's tables were locked wasn't counted, and isn't made again (R16-J2)
+        $columns = [
+            'amountNet' => $amounts['net'],
+            'amountTotal' => $amounts['total'],
+        ] + self::refundedColumns($amounts['net'], $amounts['total'], ...$this->refundedAmount((int) $order->id));
         foreach ($rows as $row) {
-            $unchanged = round((float) $row['amountNet'], 4) === $amounts['net']
-                && round((float) $row['amountTotal'], 4) === $amounts['total'];
-            if ($unchanged || $this->getCountingTest((int) $row['testId'], (string) $row['variant']) === null) {
+            $this->countMissedPurchase($row);
+            $unchanged = true;
+            foreach ($columns as $column => $value) {
+                $unchanged = $unchanged && round((float) $row[$column], 4) === round((float) $value, 4);
+            }
+            if ($unchanged || $this->getAdjustableTest((int) $row['testId'], (string) $row['variant']) === null) {
                 continue;
             }
-
-            $refunded ??= $this->refundedAmount((int) $order->id);
-            $this->updateRow((int) $row['id'], [
-                'amountNet' => $amounts['net'],
-                'amountTotal' => $amounts['total'],
-            ] + self::refundedColumns($amounts['net'], $amounts['total'], $refunded));
+            $this->updateRow((int) $row['id'], $columns);
         }
+    }
+
+    /**
+     * An order row whose purchase wasn't counted because counting it failed (countAsPurchase): its visitor has no
+     * order counted as a purchase in the test
+     *
+     * @param array<string, mixed> $row
+     */
+    private function countMissedPurchase(array $row): void
+    {
+        $testId = (int) $row['testId'];
+        if ($row['excluded'] || ($row['countsAsPurchase'] && $this->hasPurchase($testId, (string) $row['visitorId']))) {
+            return;
+        }
+        // Marked as the buyer's purchase, but never counted: the connection was lost in between (R19-Q9)
+        $marked = (bool) $row['countsAsPurchase'];
+        $isBuyer = !$marked && (new Query())
+            ->from(self::ORDERS_TABLE)
+            ->where(['testId' => $testId, 'visitorId' => $row['visitorId'], 'countsAsPurchase' => true])
+            ->exists();
+        $test = $isBuyer ? null : $this->getAdjustableTest($testId, (string) $row['variant']);
+        $visitor = $test ? VisitorRecord::findOne(['testId' => $testId, 'visitorId' => $row['visitorId']]) : null;
+        if ($test === null || $visitor === null) {
+            return;
+        }
+        $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType($testId, Goal::TYPE_PURCHASE);
+        $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: null;
+        $this->countAsPurchase($test, $visitor, $goal, $row['orderId'] !== null ? (int) $row['orderId'] : null, $date);
+    }
+
+    /** Whether the results have a purchase by this visitor (TrackingService's claim on it) */
+    private function hasPurchase(int $testId, string $visitorId): bool
+    {
+        return (new Query())
+            ->from('{{%abtestcraft_visitor_goals}}')
+            ->where(['testId' => $testId, 'visitorId' => $visitorId, 'goalType' => Goal::TYPE_PURCHASE])
+            ->exists();
     }
 
     /**
@@ -430,54 +610,200 @@ class CommerceService extends Component
      * counting, and moving back out counts it again (while its test runs).
      * A visitor whose only counted order stops counting is no longer a buyer.
      */
-    public function recordStatusChange(Order $order): void
+    public function recordStatusChange(Order $order, ?array $excludedStatuses = null): void
     {
         if (!$order->id) {
             return;
         }
-        $excluded = $this->isExcludedStatus($order);
+        $excluded = $this->isExcludedStatus($order, $excludedStatuses);
 
         foreach ($this->getOrderRows((int) $order->id) as $row) {
             if ((bool) $row['excluded'] === $excluded) {
                 continue;
             }
-            $test = $this->getCountingTest((int) $row['testId'], (string) $row['variant']);
+            $test = $this->getAdjustableTest((int) $row['testId'], (string) $row['variant']);
             $visitor = $test ? VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $row['visitorId']]) : null;
             if ($test === null || $visitor === null) {
                 continue;
             }
 
-            $this->updateRow((int) $row['id'], ['excluded' => $excluded]);
-
             if ($excluded) {
-                // Out of the "all events" total, when that counts every order
-                $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: new DateTime();
-                ABTestCraft::getInstance()->tracking->takeBackEvent($test, $visitor, Goal::TYPE_PURCHASE, $date);
-                if (!$row['countsAsPurchase']) {
-                    continue;
-                }
-                $this->updateRow((int) $row['id'], ['countsAsPurchase' => false]);
-
-                // Another counted order keeps them a buyer
-                $otherId = (new Query())
-                    ->select(['id'])
-                    ->from(self::ORDERS_TABLE)
-                    ->where(['testId' => $test->id, 'visitorId' => $row['visitorId'], 'excluded' => false])
-                    ->andWhere(['not', ['id' => $row['id']]])
-                    ->orderBy(['dateOrdered' => SORT_ASC])
-                    ->scalar();
-                if ($otherId) {
-                    $this->updateRow((int) $otherId, ['countsAsPurchase' => true]);
-                } else {
-                    ABTestCraft::getInstance()->tracking->takeBackConversion($test, $visitor, Goal::TYPE_PURCHASE);
-                }
+                // All of it or nothing: if any of it fails (a table locked), the order still says it counts, as the
+                // results do, and its next save tries again (recordOrderEdit). Half of it left a buyer in the
+                // results for good, and counted them twice when the order was put back (R19-Q7)
+                SegmentsService::retried(fn() => Craft::$app->getDb()->transaction(
+                    fn() => $this->stopCounting($test, $visitor, $row)
+                ));
+                ABTestCraft::getInstance()->tracking->queueRulesCheck($test);
             } else {
+                $this->updateRow((int) $row['id'], ['excluded' => false]);
                 $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, Goal::TYPE_PURCHASE);
                 $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: null;
                 $orderId = $row['orderId'] !== null ? (int) $row['orderId'] : null;
                 $this->countAsPurchase($test, $visitor, $goal, $orderId, $date);
             }
         }
+    }
+
+    /**
+     * An order in a test that no longer counts (see recordStatusChange, which runs this in a transaction)
+     *
+     * @param array<string, mixed> $row
+     */
+    private function stopCounting(Test $test, VisitorRecord $visitor, array $row): void
+    {
+        $tracking = ABTestCraft::getInstance()->tracking;
+        $this->updateRow((int) $row['id'], ['excluded' => true, 'countsAsPurchase' => false]);
+
+        // Out of the "all events" total, when that counts every order
+        $date = DateTimeHelper::toDateTime($row['dateOrdered']) ?: new DateTime();
+        $tracking->takeBackEvent($test, $visitor, Goal::TYPE_PURCHASE, $date);
+        if (!$row['countsAsPurchase']) {
+            return;
+        }
+
+        // Another counted order keeps them a buyer
+        $otherId = (new Query())
+            ->select(['id'])
+            ->from(self::ORDERS_TABLE)
+            ->where(['testId' => $test->id, 'visitorId' => $row['visitorId'], 'excluded' => false])
+            ->andWhere(['not', ['id' => $row['id']]])
+            ->orderBy(['dateOrdered' => SORT_ASC])
+            ->scalar();
+        if ($otherId) {
+            $this->updateRow((int) $otherId, ['countsAsPurchase' => true]);
+        } else {
+            $tracking->takeBackConversion($test, $visitor, Goal::TYPE_PURCHASE);
+        }
+    }
+
+    /**
+     * Queue the recheck of orders in tests when "Don't count orders with these statuses" changed: on the settings
+     * page or by a deploy ($changed), or in `config/abtestcraft.php`, which only the once-a-minute check notices.
+     * What counts is the setting the site runs with, the config file's over the project config's (R17-R1).
+     *
+     * @param string[]|null $before What the setting was, when a change is reported: what orders were counted with
+     *     if they haven't been checked against a setting yet (the first change after updating)
+     */
+    public function queueExcludedStatusesRecheck(bool $changed = false, ?array $before = null): void
+    {
+        if (!$this->isCommerceInstalled()) {
+            return;
+        }
+        $state = ABTestCraft::getInstance()->state;
+        if ($state->get(self::CHECKED_STATUSES_KEY) === null) {
+            $state->set(self::CHECKED_STATUSES_KEY, (string) json_encode(self::statusList(
+                $before ?? ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses
+            )));
+            if (!$changed) {
+                return;
+            }
+        }
+        if (!$changed && !$this->excludedStatusesChanged()) {
+            return;
+        }
+        // Once: a settings save reports the change at three project config paths at once, and the once-a-minute
+        // check finds it until the job has run (and again an hour later, if it failed)
+        $queued = (int) $state->get(self::RECHECK_QUEUED_KEY);
+        if ($queued > 0 && time() - $queued < ($changed ? 5 : 3600)) {
+            return;
+        }
+        $state->set(self::RECHECK_QUEUED_KEY, (string) time());
+        Queue::push(new RecheckExcludedStatusesJob());
+    }
+
+    /**
+     * Recheck orders in tests against the excluded statuses the site runs with, if they were last checked against
+     * others (the queued job)
+     */
+    public function recheckExcludedStatusesIfChanged(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $mutex = Craft::$app->getMutex();
+        $lock = 'abtestcraft-excluded-statuses';
+        if (!$this->isCommerceInstalled() || !$mutex->acquire($lock, 15)) {
+            return;
+        }
+        try {
+            $after = self::statusList(ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses);
+            $checked = $state->get(self::CHECKED_STATUSES_KEY);
+            if ($checked !== null) {
+                $before = self::statusList((array) json_decode($checked, true));
+                if ($before !== $after && !$this->recheckExcludedStatuses($before, $after)) {
+                    return; // the once-a-minute check queues it again in an hour
+                }
+            }
+            $state->set(self::CHECKED_STATUSES_KEY, (string) json_encode($after));
+            $state->set(self::RECHECK_QUEUED_KEY, '');
+        } finally {
+            $mutex->release($lock);
+        }
+    }
+
+    private function excludedStatusesChanged(): bool
+    {
+        $checked = ABTestCraft::getInstance()->state->get(self::CHECKED_STATUSES_KEY);
+
+        return $checked !== null && self::statusList((array) json_decode($checked, true))
+            !== self::statusList(ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses);
+    }
+
+    /**
+     * @param array<mixed> $statuses
+     * @return string[] Sorted, without duplicates
+     */
+    private static function statusList(array $statuses): array
+    {
+        $list = array_values(array_unique(array_filter($statuses, 'is_string')));
+        sort($list);
+
+        return $list;
+    }
+
+    /**
+     * "Don't count orders with these statuses" changed (on the settings page or by a deploy): orders already in
+     * running and paused tests whose status was added or removed stop or start counting, as if they had just moved
+     * into that status (R16-G1). Ended tests keep their results.
+     *
+     * @param string[] $before Status UIDs
+     * @param string[] $after
+     * @return bool Whether every order could be rechecked
+     */
+    public function recheckExcludedStatuses(array $before, array $after): bool
+    {
+        $changed = array_values(array_unique(array_merge(array_diff($before, $after), array_diff($after, $before))));
+        if ($changed === [] || !$this->isCommerceInstalled()) {
+            return true;
+        }
+        $statusIds = (new Query())
+            ->select(['id'])
+            ->from('{{%commerce_orderstatuses}}')
+            ->where(['uid' => $changed])
+            ->column();
+        if ($statusIds === []) {
+            return true;
+        }
+        $orderIds = (new Query())
+            ->select(['o.orderId'])
+            ->distinct()
+            ->from(self::ORDERS_TABLE . ' o')
+            ->innerJoin('{{%abtestcraft_tests}} t', '[[t.id]] = [[o.testId]]')
+            ->innerJoin('{{%commerce_orders}} co', '[[co.id]] = [[o.orderId]]')
+            ->where(['t.status' => [Test::STATUS_RUNNING, Test::STATUS_PAUSED], 'co.orderStatusId' => $statusIds])
+            ->column();
+        // One at a time, each read just before it's judged: staff change statuses while this runs, and an order read
+        // with a hundred others was judged by the status it had then (R18-JE1)
+        $done = true;
+        foreach (array_map('intval', $orderIds) as $orderId) {
+            try {
+                $this->withCurrentOrder($orderId, fn(Order $order) => $this->recordStatusChange($order, $after));
+            } catch (\Throwable $e) {
+                $done = false;
+                FailOpen::log("Rechecking the status of order #{$orderId}", $e);
+            }
+        }
+
+        return $done;
     }
 
     /**
@@ -488,7 +814,7 @@ class CommerceService extends Component
      */
     public function recordAddToCart(Order $order): int
     {
-        if (!Craft::$app->getRequest()->getIsSiteRequest()) {
+        if (!VisitorRequest::isOwn()) {
             return 0;
         }
 
@@ -506,6 +832,22 @@ class CommerceService extends Component
         }
 
         return $counted;
+    }
+
+    /**
+     * Whether Commerce's "line item added" event is an add: a new line item,
+     * or more of one already in the cart than it had when saved
+     */
+    private function isAnAdd(Event $event): bool
+    {
+        $lineItem = $event->lineItem ?? null;
+        if (($event->isNew ?? true) || !is_object($lineItem) || empty($lineItem->id)) {
+            return true;
+        }
+        $saved = (new Query())->select(['qty'])->from('{{%commerce_lineitems}}')
+            ->where(['id' => $lineItem->id])->scalar();
+
+        return $saved === false || (int) $lineItem->qty > (int) $saved;
     }
 
     /**
@@ -564,13 +906,73 @@ class CommerceService extends Component
     public static function orderAmounts(Order $order): array
     {
         $total = (float) $order->getTotalPrice();
+        // Tax included in the shipping price is in both the included tax and the shipping cost: taken off once
         $net = $total - (float) $order->getTotalTax() - (float) $order->getTotalTaxIncluded()
-            - (float) $order->getTotalShippingCost();
+            - (float) $order->getTotalShippingCost() + self::shippingTaxIncluded($order);
 
         return [
             'net' => round(max(0.0, $net), 4),
             'total' => round(max(0.0, $total), 4),
         ];
+    }
+
+    /**
+     * The part of an order's included tax that's on its shipping, from tax rates that are included in the
+     * price and apply to shipping: all of a rate on shipping only, and the shipping's share of a rate on a
+     * line item's price and shipping, or on the order total. Also when Commerce removed that tax (for a buyer
+     * abroad, or with a valid VAT ID): it adds the removal as a negative discount made from the tax rate,
+     * worked out before those discounts, so its shipping part is shipping, not products (R14-D2).
+     */
+    private static function shippingTaxIncluded(Order $order): float
+    {
+        $isRemoval = static fn($adjustment): bool => $adjustment->type === 'discount'
+            && is_array($adjustment->sourceSnapshot)
+            && !empty($adjustment->sourceSnapshot['include'])
+            && isset($adjustment->sourceSnapshot['rate'], $adjustment->sourceSnapshot['taxable']);
+        // The removals, which weren't in the amounts the tax was worked out on
+        $removedOnOrder = 0.0;
+        $removedOnItem = [];
+        foreach ($order->getAdjustments() as $adjustment) {
+            if ($isRemoval($adjustment)) {
+                $item = $adjustment->getLineItem();
+                if ($item === null) {
+                    $removedOnOrder += (float) $adjustment->amount;
+                } else {
+                    $removedOnItem[spl_object_id($item)] = ($removedOnItem[spl_object_id($item)] ?? 0.0)
+                        + (float) $adjustment->amount;
+                }
+            }
+        }
+
+        $amount = 0.0;
+        foreach ($order->getAdjustments() as $adjustment) {
+            $removed = $isRemoval($adjustment);
+            if (!$removed && ($adjustment->type !== 'tax' || !$adjustment->included)) {
+                continue;
+            }
+            // Removed tax is a negative amount: its shipping part is added back
+            $tax = $removed ? -(float) $adjustment->amount : (float) $adjustment->amount;
+            $taxable = is_array($adjustment->sourceSnapshot) ? ($adjustment->sourceSnapshot['taxable'] ?? null) : null;
+            if ($taxable === 'shipping' || $taxable === 'order_total_shipping') {
+                $amount += $tax;
+            } elseif ($taxable === 'order_total_price') {
+                // On products, discounts and shipping together: the shipping's share (R13-D1)
+                $shipping = (float) $order->getTotalShippingCost();
+                $base = (float) $order->getItemSubtotal() + (float) $order->getTotalDiscount() + $shipping
+                    - $removedOnOrder - array_sum($removedOnItem);
+                if ($base > 0 && $shipping > 0) {
+                    $amount += $tax * $shipping / $base;
+                }
+            } elseif ($taxable === 'price_shipping' && ($item = $adjustment->getLineItem()) !== null) {
+                $base = (float) $item->getTaxableSubtotal('price_shipping')
+                    - ($removedOnItem[spl_object_id($item)] ?? 0.0);
+                if ($base > 0) {
+                    $amount += $tax * (float) $item->getShippingCost() / $base;
+                }
+            }
+        }
+
+        return $amount;
     }
 
     /**
@@ -660,6 +1062,7 @@ class CommerceService extends Component
             $orders = 0;
             foreach ($query->each(1000) as $row) {
                 $total = (float) $row['totalPrice'];
+                // For an estimate: tax included in shipping prices is taken off twice here (see orderAmounts())
                 $amount = $countsTotal ? $total : $total - (float) $row['totalTax']
                     - (float) $row['totalTaxIncluded'] - (float) $row['totalShippingCost'];
                 // Orders without a customer count as a buyer each
@@ -847,12 +1250,13 @@ class CommerceService extends Component
             ->from(self::ORDERS_TABLE)
             ->where(['testId' => $test->id, 'visitorId' => $visitor->visitorId, 'countsAsPurchase' => true])
             ->exists();
-        if (!$hasBuyerOrder && $orderId !== null) {
-            $where = ['testId' => $test->id, 'orderId' => $orderId];
+        $where = ['testId' => $test->id, 'orderId' => $orderId];
+        $flagged = !$hasBuyerOrder && $orderId !== null;
+        if ($flagged) {
             Db::update(self::ORDERS_TABLE, ['countsAsPurchase' => true], $where);
         }
 
-        ABTestCraft::getInstance()->tracking->recordVisitorConversion(
+        $counted = ABTestCraft::getInstance()->tracking->recordVisitorConversion(
             $test,
             $visitor,
             Goal::TYPE_PURCHASE,
@@ -860,6 +1264,11 @@ class CommerceService extends Component
             $date,
             true
         );
+        // The conversion failed (its tables locked): not a buyer either, so the results agree, and the order's
+        // next save counts it (recordOrderEdit) (R15-J3-3)
+        if (!$counted && $flagged && $test->isVersionActive((string) $visitor->variant)) {
+            Db::update(self::ORDERS_TABLE, ['countsAsPurchase' => false], $where);
+        }
     }
 
     /**
@@ -908,6 +1317,24 @@ class CommerceService extends Component
     }
 
     /**
+     * The test an order it already counted can still change in (a refund, a
+     * cancellation, an edit): running, or paused, which hasn't ended it, also
+     * while it's in the trash, from which it can be restored and resumed
+     * (R13-D2). Its results are final once it ends.
+     */
+    private function getAdjustableTest(int $testId, string $variant): ?Test
+    {
+        $test = ABTestCraft::getInstance()->tests->getTestById($testId);
+        $live = [Test::STATUS_RUNNING, Test::STATUS_PAUSED];
+        if ($test === null || !in_array($test->status, $live, true)) {
+            return null;
+        }
+
+        // A variant the guardrail switched off keeps its numbers as they were
+        return $test->isVersionActive($variant) ? $test : null;
+    }
+
+    /**
      * IDs of the sites the order's store serves (null if unknown: no filter)
      *
      * @return int[]|null
@@ -937,36 +1364,47 @@ class CommerceService extends Component
     }
 
     /**
-     * What's been refunded of an order, in the store's currency (a
-     * transaction's amount, not its payment amount): its successful refund
-     * transactions, plus one not saved yet when its event fired
+     * What's been refunded of an order, and what was paid, in the store's
+     * currency (a transaction's amount, not its payment amount): its
+     * successful refund transactions, plus one not saved yet when its event
+     * fired, and its successful purchases and captures
+     *
+     * @return array{0: float, 1: float} Refunded, paid
      */
-    private function refundedAmount(int $orderId, ?Transaction $pending = null): float
+    private function refundedAmount(int $orderId, ?Transaction $pending = null): array
     {
         $refunded = 0.0;
+        $paid = 0.0;
         $seen = false;
         foreach (Commerce::getInstance()->getTransactions()->getAllTransactionsByOrderId($orderId) as $transaction) {
             $seen = $seen || ($pending?->id !== null && (int) $transaction->id === (int) $pending->id);
-            if ($transaction->type === 'refund' && $transaction->status === 'success') {
+            if ($transaction->status !== 'success') {
+                continue;
+            }
+            if ($transaction->type === 'refund') {
                 $refunded += abs((float) $transaction->amount);
+            } elseif ($transaction->type === 'purchase' || $transaction->type === 'capture') {
+                $paid += (float) $transaction->amount;
             }
         }
         if ($pending !== null && !$seen && $pending->status === 'success' && $pending->id === null) {
             $refunded += abs((float) $pending->amount);
         }
 
-        return round($refunded, 4);
+        return [round($refunded, 4), round($paid, 4)];
     }
 
     /**
      * The refunded columns for an order's value: never more than it, and
-     * "products after discounts" down by the same share of the order
+     * "products after discounts" down by the same share of the order. A
+     * refund of what was paid beyond the order's value (an item taken off a
+     * paid order, a payment taken twice) leaves its value as it is (R14-D1)
      *
      * @return array{refundedTotal: float, refundedNet: float}
      */
-    private static function refundedColumns(float $net, float $total, float $refunded): array
+    private static function refundedColumns(float $net, float $total, float $refunded, float $paid = 0.0): array
     {
-        $refundedTotal = min($total, $refunded);
+        $refundedTotal = min($total, max(0.0, $refunded - max(0.0, $paid - $total)));
 
         return [
             'refundedTotal' => $refundedTotal,
@@ -994,9 +1432,9 @@ class CommerceService extends Component
     /**
      * Whether the order's status is one the settings say not to count
      */
-    private function isExcludedStatus(Order $order): bool
+    private function isExcludedStatus(Order $order, ?array $excluded = null): bool
     {
-        $excluded = ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses;
+        $excluded ??= ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses;
         if ($excluded === []) {
             return false;
         }
@@ -1005,9 +1443,14 @@ class CommerceService extends Component
         return $uid !== null && in_array($uid, $excluded, true);
     }
 
+    /**
+     * An order paid with Commerce's Dummy gateway. Its gateway alone says so only when the buyer completed it
+     * themselves (nothing to pay, so no transaction): an order staff finish without choosing a gateway gets the
+     * first enabled one, which can be Dummy, though nothing was paid with it (R19-JI-F1).
+     */
     private function isDummyGatewayOrder(Order $order): bool
     {
-        if (is_a($order->getGateway(), self::DUMMY_GATEWAY)) {
+        if (VisitorRequest::isOwn() && is_a($order->getGateway(), self::DUMMY_GATEWAY)) {
             return true;
         }
         foreach ($order->getTransactions() as $transaction) {
@@ -1020,16 +1463,88 @@ class CommerceService extends Component
     }
 
     /**
-     * Run a handler without letting a failure reach Commerce. Orders are named
-     * by ID only, so logs (and Get help) hold no customer details.
+     * Whether any of the line items added to a cart is in it: not when saving the cart was undone (R18-O2)
+     *
+     * @param object[] $added
      */
-    private function guard(mixed $orderId, string $what, callable $handler): void
+    private function areInTheCart(Order $order, array $added): bool
     {
-        try {
-            $handler();
-        } catch (\Throwable $e) {
-            $id = is_numeric($orderId) ? (int) $orderId : '?';
-            Craft::error("{$what} failed for order #{$id}: " . $e->getMessage(), __METHOD__);
+        foreach ($added as $lineItem) {
+            $saved = empty($lineItem->id) ? false : (new Query())->select(['qty'])->from('{{%commerce_lineitems}}')
+                ->where(['id' => $lineItem->id, 'orderId' => $order->id])->scalar();
+            if ($saved !== false && $saved !== null && (int) $saved >= (int) $lineItem->qty) {
+                return true;
+            }
         }
+
+        return false;
+    }
+
+    /**
+     * Count something about an order once its save has committed, from the order as it is in the database then. The
+     * object the event came with can be out of date by that time (staff changed the order again), or hold changes
+     * that were undone (a savepoint rolled back) (R18-O2, R18-O3).
+     *
+     * @param callable(Order): mixed $work
+     */
+    private function guardCount(int $orderId, string $what, callable $work): void
+    {
+        $this->guard($orderId, $what, fn() => $this->withCurrentOrder($orderId, $work), true);
+    }
+
+    /**
+     * @param callable(Order): mixed $work
+     */
+    private function withCurrentOrder(int $orderId, callable $work): void
+    {
+        // Most orders aren't in a test: nothing to lock or read
+        if (
+            $this->getOrderRows($orderId) === []
+            && $this->getCartVisitorId($orderId) === null
+            && (!VisitorRequest::isOwn() || ABTestCraft::getInstance()->assignment->getVisitorId() === null)
+        ) {
+            return;
+        }
+        $this->oneAtATime($orderId, function () use ($orderId, $work) {
+            $order = Order::find()->id($orderId)->status(null)->one();
+            if ($order instanceof Order) {
+                $work($order);
+            }
+        });
+    }
+
+    /**
+     * Changes to the same order are counted one after the other, so the last one to be counted has seen them all
+     * (R18-JE1). Without the lock after a few seconds it's counted all the same.
+     */
+    private function oneAtATime(int $orderId, callable $work): void
+    {
+        $mutex = Craft::$app->getMutex();
+        $lock = "abtestcraft-order-$orderId";
+        $locked = $mutex->acquire($lock, 3);
+        try {
+            $work();
+        } finally {
+            if ($locked) {
+                $mutex->release($lock);
+            }
+        }
+    }
+
+    /**
+     * Run a handler without letting a failure reach Commerce, even inside its
+     * database transaction (see FailOpen). Orders are named by ID only, so logs
+     * (and Get help) hold no customer details. Counting ($afterCommit) waits
+     * for the order's save to commit (R17-K1).
+     */
+    private function guard(mixed $orderId, string $what, callable $handler, bool $afterCommit = false): void
+    {
+        $id = is_numeric($orderId) ? (int) $orderId : '?';
+        if ($afterCommit) {
+            FailOpen::afterCommit("{$what} for order #{$id}", $handler);
+
+            return;
+        }
+        FailOpen::run("{$what} for order #{$id}", $handler);
     }
 }

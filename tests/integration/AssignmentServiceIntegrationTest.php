@@ -93,6 +93,13 @@ class AssignmentServiceIntegrationTest extends Unit
         // Empty string should be rejected
         $result = $method->invoke($this->service, '_abtestcraft_1_testhandle', '');
         $this->assertNull($result, 'Empty string should be rejected');
+
+        // Since 1.10.0: the version, a dot, and 12 hex characters of the test's UID
+        $value = 'variant2.0a1b2c3d4e5f';
+        $this->assertSame($value, $method->invoke($this->service, '_abtestcraft_1_testhandle', $value));
+        foreach (['variant.', 'variant.0a1b2c3d4e5', 'variant.0A1B2C3D4E5F', 'variant.0a1b2c3d4e5f.1', 'nope.0a1b2c3d4e5f'] as $bad) {
+            $this->assertNull($method->invoke($this->service, '_abtestcraft_1_testhandle', $bad), $bad);
+        }
     }
 
     /**

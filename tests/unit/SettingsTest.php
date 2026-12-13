@@ -36,6 +36,27 @@ class SettingsTest extends Unit
     }
 
     /**
+     * R18: excludedOrderStatuses given as text (an environment variable, or one status without a list around it)
+     * became an empty list, without a word
+     */
+    public function testExcludedOrderStatusesCanBeGivenAsText(): void
+    {
+        $uids = ['0a1b2c3d-0000-4000-8000-000000000001', '0a1b2c3d-0000-4000-8000-000000000002'];
+        $cases = [
+            [$uids[0], [$uids[0]]],
+            [implode(', ', $uids), $uids],
+            ['', []],
+            [null, []],
+            [$uids, $uids],
+        ];
+        foreach ($cases as [$given, $expected]) {
+            $settings = new Settings();
+            $settings->setAttributes(['excludedOrderStatuses' => $given], false);
+            $this->assertSame($expected, $settings->excludedOrderStatuses);
+        }
+    }
+
+    /**
      * Test valid email list
      */
     public function testValidEmailList(): void

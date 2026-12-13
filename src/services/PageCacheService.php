@@ -10,9 +10,11 @@ use craft\db\Query;
 use craft\elements\Entry;
 use craft\events\CancelableEvent;
 use craft\events\InvalidateElementCachesEvent;
+use craft\helpers\Db;
 use craft\services\Elements;
 use craft\web\Request as WebRequest;
 use craft\web\Response;
+use DateTime;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
 use yii\base\Event;
@@ -54,7 +56,11 @@ class PageCacheService extends Component
     public static function registerBlitzRequestHandler(): void
     {
         Event::on(self::BLITZ_CACHE_REQUEST_CLASS, 'isCacheableRequest', function (CancelableEvent $event) {
-            if (self::isPreviewLinkRequest()) {
+            // Also an editor's ?abtestcraft=control|variant: with Blitz it got the cached winner (R13-B5)
+            $request = Craft::$app->getRequest();
+            $editorPreview = $request instanceof WebRequest
+                && $request->getQueryParam(VisitorFilterService::PREVIEW_PARAM) !== null;
+            if (self::isPreviewLinkRequest() || $editorPreview) {
                 $event->isValid = false;
             }
         });
@@ -71,6 +77,11 @@ class PageCacheService extends Component
     }
 
     private bool $enforcingPrivateResponse = false;
+
+    /** This request is a tested page: Blitz mustn't save it, whatever a template sets later (R14-P1) */
+    private bool $keptOutOfBlitz = false;
+
+    private bool $vetoingBlitzSaves = false;
 
     private bool $varyingByDevice = false;
 
@@ -137,7 +148,8 @@ class PageCacheService extends Component
         // it again once the response is final.
         if (!$this->enforcingPrivateResponse) {
             $this->enforcingPrivateResponse = true;
-            Event::on(Response::class, Response::EVENT_AFTER_PREPARE, function (Event $event) {
+            // On Yii's class, whose handlers run after the ones on Craft's: after a site's own on either (R19-C5)
+            Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, function (Event $event) {
                 if ($event->sender instanceof Response) {
                     self::makeResponsePrivate($event->sender);
                 }
@@ -152,23 +164,79 @@ class PageCacheService extends Component
         // Blitz saves the page after render only if this is still true
         // (CacheOptionsModel, available on generateCache since Blitz 3)
         $blitz->generateCache->options->cachingEnabled = false;
+
+        // A template can set it back (`craft.blitz.options({cachingEnabled: true})`, often worked out per page), and
+        // Blitz would then save one visitor's version for everyone (R14-P1). Blitz asks before saving, so say no.
+        $this->keptOutOfBlitz = true;
+        if (!$this->vetoingBlitzSaves) {
+            $this->vetoingBlitzSaves = true;
+            $veto = function (Event $event) {
+                if ($this->keptOutOfBlitz && property_exists($event, 'isValid')) {
+                    $event->isValid = false;
+                }
+            };
+            Event::on('putyourlightson\blitz\services\CacheRequestService', 'beforeSaveAndPrepareResponse', $veto);
+            Event::on('putyourlightson\blitz\services\GenerateCacheService', 'beforeSaveCache', $veto);
+        }
     }
 
     /**
      * Ensure a response can't be stored by shared caches. Keeps an already
      * unshareable Cache-Control (`no-store` or `private`, e.g. Craft's own
      * no-cache headers); replaces anything else with `private, no-cache`.
+     *
+     * Headers meant only for a CDN win over Cache-Control there, so they're private too: Craft Cloud copies a
+     * template's `{% expires %}` into CDN-Cache-Control before this runs, and its edge then kept one visitor's
+     * version for everyone (R18-B1).
      */
     public static function makeResponsePrivate(Response $response): void
     {
         $headers = $response->getHeaders();
-        $current = strtolower((string) $headers->get('Cache-Control', ''));
+        // Headers a template or module sent with PHP's own header() too
+        $sentByPhp = array_map(fn(string $line) => trim(explode(':', $line, 2)[0]), headers_list());
+        foreach ([...array_keys($headers->toArray()), ...$sentByPhp] as $name) {
+            // CDN-Cache-Control, and one CDN's own form of it (Cloudflare-CDN-Cache-Control)
+            if (str_ends_with(strtolower((string) $name), 'cdn-cache-control')) {
+                $headers->set((string) $name, 'private, no-cache');
+            }
+        }
+        // Akamai, nginx, LiteSpeed: without them, they go by Cache-Control
+        foreach (['Edge-Control', 'X-Accel-Expires', 'X-LiteSpeed-Cache-Control'] as $name) {
+            self::removeHeader($response, $name);
+        }
 
-        if (str_contains($current, 'no-store') || str_contains($current, 'private')) {
+        // Fastly and Varnish: without its caching directives, they go by Cache-Control. What it says about the
+        // page's content stays: `content="ESI/1.0"` has the CDN fill in the page's dynamic parts (Blitz's and Craft
+        // Cloud's ESI), and without it visitors got the bare <esi:include> tags (R19-C1)
+        $surrogate = implode(', ', (array) $headers->get('Surrogate-Control', [], false));
+        self::removeHeader($response, 'Surrogate-Control');
+        if (preg_match('/\bcontent\s*=\s*("[^"]*"|[^\s,;]+)/i', $surrogate, $content)) {
+            $headers->set('Surrogate-Control', $content[0]);
+        }
+
+        // Some caches go by it, if told to ignore Cache-Control
+        $expires = strtotime((string) $headers->get('Expires', ''));
+        if ($expires !== false && $expires > time()) {
+            $headers->remove('Expires');
+        }
+
+        // `private="Set-Cookie"` is about that header only: the page itself can still be shared
+        $current = strtolower(implode(', ', (array) $headers->get('Cache-Control', [], false)));
+        $isPrivate = preg_match('/(^|[\s,])private\s*(,|$)/', $current) === 1
+            && preg_match('/(^|[\s,])(public|s-maxage)\b/', $current) !== 1;
+        if ($isPrivate || str_contains($current, 'no-store')) {
             return;
         }
 
         $headers->set('Cache-Control', 'private, no-cache');
+    }
+
+    private static function removeHeader(Response $response, string $name): void
+    {
+        $response->getHeaders()->remove($name);
+        if (!headers_sent()) {
+            header_remove($name);
+        }
     }
 
     /**
@@ -234,14 +302,386 @@ class PageCacheService extends Component
     }
 
     /**
+     * Clear the cached copies of every running test's pages and every winner shown to everyone. Run when
+     * ABTestCraft is switched on, and just before it's switched off: while it's off, its pages are cached as
+     * the original (and a cached winner would keep showing), and a cached copy is served without running
+     * Craft, so a test would assign and count nobody on that page until the cache was cleared.
+     */
+    public function clearLiveTestPages(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        foreach ([...$tests->getActiveTests(), ...$tests->getServingTests()] as $test) {
+            $this->clearTestPages($test);
+        }
+    }
+
+    /**
+     * State key: set while the plugin is switched off, so the first check
+     * after it's back clears the pages cached meanwhile (R13-B3)
+     */
+    public const SWITCHED_OFF_KEY = 'switchedOff';
+
+    /**
+     * The plugin is being switched off (in the control panel, or by a
+     * project config deploy): clear now, and again once it's back
+     */
+    public function markSwitchedOff(): void
+    {
+        ABTestCraft::getInstance()->state->set(self::SWITCHED_OFF_KEY, '1');
+        $this->clearLiveTestPages();
+    }
+
+    /** At most this many test pages are looked up in each once-a-minute check: the next ones in the next check */
+    private const SWITCHED_OFF_CHECKS = 100;
+
+    /** ...and at most this many other cached copies of them are read (one per query string, say), newest first */
+    private const SWITCHED_OFF_COPIES = 200;
+
+    /** State key: where the next check goes on, with more test pages than one check looks up */
+    private const SWITCHED_OFF_POSITION_KEY = 'switchedOffCheckPosition';
+
+    /**
+     * State key: when a test page in Blitz last said ABTestCraft had been off. Within an hour of that, another one
+     * clears only itself: if this check is ever wrong about a page, it mustn't empty all of Blitz every minute, as
+     * it did in R17, R18 and R19.
+     */
+    private const FOUND_CACHED_KEY = 'switchedOffFoundAt';
+
+    /** In every page ABTestCraft renders (PageVisitService::getQueueScript()) */
+    private const PAGE_SCRIPT_MARKER = 'window.ABTestCraft=window.ABTestCraft';
+
+    /**
+     * Pages cached while ABTestCraft wasn't running, switched off by something that fires no event, such as Craft's
+     * `disabledPlugins` or a deploy with the package missing for a while (R16-D1): recorded as switched off, so the
+     * switched-back-on clear follows.
+     *
+     * - A running test's pages (the tested page, its variants' pages, and for **Use a different entry** the pages
+     *   below it) are never kept in Blitz (they're sent private), so any copy there was cached while it was off. Not
+     *   a page below that isn't mapped yet (a queued rebuild): it isn't handled as the test's until then (R18-B2).
+     *   With the page script in it, it was cached while ABTestCraft was on (as the test started, say): then only
+     *   that copy is cleared.
+     * - A winner shown to everyone is kept in Blitz, so its pages count only when the copy lacks the page script, and
+     *   would have it: JSON and pages without a <head> never do. Taking those as "was off" emptied all of Blitz
+     *   once a minute (R18-B2).
+     *
+     * Every copy Blitz has of those pages is looked at (query strings, page 2, uppercase addresses), and with many
+     * pages each check goes on where the last one stopped (R18-B3).
+     *
+     * @return bool Whether it found one
+     */
+    public function markSwitchedOffIfTestPagesCached(): bool
+    {
+        $blitz = $this->getBlitz();
+        $storage = $blitz->cacheStorage ?? null;
+        if ($storage === null || !class_exists(self::BLITZ_SITE_URI_CLASS)) {
+            return false;
+        }
+        $state = ABTestCraft::getInstance()->state;
+        if ($state->get(self::SWITCHED_OFF_KEY) === '1') {
+            return false;
+        }
+        $siteUriClass = self::BLITZ_SITE_URI_CLASS;
+        $sites = $this->nextPagesToCheck();
+        $stale = [];
+        $foundAt = null;
+        foreach ($sites as $siteId => $pages) {
+            $copies = $this->cachedCopies($siteId, $pages, intdiv(self::SWITCHED_OFF_COPIES, count($sites)));
+            foreach ($copies as [$uri, $private]) {
+                $siteUri = new $siteUriClass(['siteId' => $siteId, 'uri' => $uri]);
+                try {
+                    $cached = $storage->get($siteUri);
+                } catch (\Throwable) {
+                    continue;
+                }
+                if (!is_string($cached) || $cached === '') {
+                    continue;
+                }
+                $cachedWhileOn = str_contains($cached, self::PAGE_SCRIPT_MARKER);
+                if ($private ? $cachedWhileOn : !self::lacksPageScript($cached)) {
+                    if ($private) {
+                        $stale[] = $siteUri;
+                    }
+                    continue;
+                }
+                $foundAt ??= (int) $state->get(self::FOUND_CACHED_KEY);
+                if ($foundAt > time() - 3600) {
+                    $stale[] = $siteUri;
+                    continue;
+                }
+                Craft::info('ABTestCraft: a test page in Blitz was cached while it was off', __METHOD__);
+                $state->set(self::FOUND_CACHED_KEY, (string) time());
+                $state->set(self::SWITCHED_OFF_KEY, '1');
+
+                return true;
+            }
+        }
+        if ($stale !== []) {
+            try {
+                $blitz->clearCache->clearUris($stale);
+                $blitz->cachePurger->purgeUris($stale);
+            } catch (\Throwable $e) {
+                Craft::warning('ABTestCraft: Could not clear test pages in Blitz: ' . $e->getMessage(), __METHOD__);
+            }
+        }
+
+        return false;
+    }
+
+    /** State key: '0' while Blitz is off */
+    private const BLITZ_ON_KEY = 'blitzOn';
+
+    /**
+     * Blitz switched back on since the last check, by whatever means (a deploy fires no plugin event): it still has
+     * the test pages it had when it was switched off (R18-B7, R19-R5)
+     *
+     * @return bool Whether it cleared them
+     */
+    public function clearIfBlitzIsBackOn(): bool
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $now = $this->getBlitz() === null ? '0' : '1';
+        $before = $state->get(self::BLITZ_ON_KEY);
+        if ($before === $now) {
+            return false;
+        }
+        $state->set(self::BLITZ_ON_KEY, $now);
+        // (it changed, so from off it can only be to on; null is the first time this was looked at)
+        if ($before !== '0') {
+            return false;
+        }
+        $this->clearLiveTestPages();
+
+        return true;
+    }
+
+    /**
+     * Whether a page ABTestCraft adds its script to (one with a <head>, see ABTestCraft::injectTrackingScript()) is
+     * without it
+     */
+    private static function lacksPageScript(string $html): bool
+    {
+        return preg_match('/<head(?:\s[^>]*)?>/i', $html) === 1 && !str_contains($html, self::PAGE_SCRIPT_MARKER);
+    }
+
+    /**
+     * The test pages this check looks up: all of them, or the next ones after the last check's
+     *
+     * @return array<int, array<string, bool>> By site, URI (as Blitz stores it) => whether it's never kept in Blitz
+     */
+    private function nextPagesToCheck(): array
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $live = [...$tests->getActiveTests(), ...$tests->getServingTests()];
+        // A test whose original page is in the trash does nothing with its other pages
+        $originals = array_map('intval', (new Query())->select(['id'])->from('{{%elements}}')
+            ->where(['id' => array_map(fn(Test $test) => (int) $test->controlEntryId, $live), 'dateDeleted' => null])
+            ->column());
+        $entryIds = [];
+        $belowTestIds = [];
+        $privateTests = [];
+        foreach ($live as $test) {
+            if (!in_array((int) $test->controlEntryId, $originals, true)) {
+                continue;
+            }
+            $private = $test->isRunning() || $test->isServingWinnerToGroup();
+            $privateTests[(int) $test->id] = $private;
+            $ids = [(int) $test->controlEntryId];
+            foreach ($test->getVariants() as $variant) {
+                if ($variant->entryId) {
+                    $ids[] = (int) $variant->entryId;
+                }
+            }
+            foreach ($ids as $id) {
+                $entryIds[(int) $test->siteId][$id] = ($entryIds[(int) $test->siteId][$id] ?? false) || $private;
+            }
+            if (!$test->isDraftVariant()) {
+                $belowTestIds[] = (int) $test->id;
+            }
+        }
+
+        $pages = [];
+        $add = function (int $siteId, string $uri, bool $private) use (&$pages): void {
+            $uri = $uri === Entry::HOMEPAGE_URI ? '' : $uri;
+            $pages["$siteId:$uri"] = [$siteId, $uri, $private || ($pages["$siteId:$uri"][2] ?? false)];
+        };
+        foreach ($entryIds as $siteId => $ids) {
+            $rows = self::onlyPublic((new Query())->select(['es.elementId', 'es.uri']))
+                ->from(['es' => '{{%elements_sites}}'])
+                ->andWhere(['es.siteId' => $siteId, 'es.elementId' => array_keys($ids)])
+                ->orderBy(['es.elementId' => SORT_ASC])->all();
+            foreach ($rows as $row) {
+                $add($siteId, (string) $row['uri'], $ids[(int) $row['elementId']]);
+            }
+        }
+        $below = $belowTestIds === [] ? [] : self::onlyPublic((new Query())
+            ->select(['td.testId', 'td.siteId', 'es.uri'])
+            ->from(['td' => '{{%abtestcraft_test_descendants}}'])
+            ->innerJoin(
+                ['es' => '{{%elements_sites}}'],
+                '[[es.elementId]] = [[td.descendantEntryId]] and [[es.siteId]] = [[td.siteId]]'
+            ))
+            ->andWhere(['td.testId' => $belowTestIds])
+            ->orderBy(['td.testId' => SORT_ASC, 'td.descendantEntryId' => SORT_ASC])
+            ->all();
+        foreach ($below as $row) {
+            $add((int) $row['siteId'], (string) $row['uri'], $privateTests[(int) $row['testId']]);
+        }
+
+        $pages = array_values($pages);
+        $total = count($pages);
+        if ($total > self::SWITCHED_OFF_CHECKS) {
+            $state = ABTestCraft::getInstance()->state;
+            $from = (int) $state->get(self::SWITCHED_OFF_POSITION_KEY) % $total;
+            $pages = array_slice([...$pages, ...$pages], $from, self::SWITCHED_OFF_CHECKS);
+            $state->set(self::SWITCHED_OFF_POSITION_KEY, (string) (($from + self::SWITCHED_OFF_CHECKS) % $total));
+        }
+
+        $bySite = [];
+        foreach ($pages as [$siteId, $uri, $private]) {
+            $bySite[$siteId][$uri] = $private;
+        }
+
+        return $bySite;
+    }
+
+    /**
+     * Only entries visitors get at their address (`es`: elements_sites). At the address of one that's in the trash,
+     * switched off, scheduled or expired, Blitz can have another page: one made there since, or a template. Taking
+     * that for the test's emptied all of Blitz every minute (R19-R1).
+     */
+    private static function onlyPublic(Query $query): Query
+    {
+        $now = Db::prepareDateForDb(new DateTime());
+
+        return $query
+            ->innerJoin(['e' => '{{%elements}}'], '[[e.id]] = [[es.elementId]]')
+            ->innerJoin(['en' => '{{%entries}}'], '[[en.id]] = [[es.elementId]]')
+            ->where(['e.dateDeleted' => null, 'e.enabled' => true, 'es.enabled' => true])
+            ->andWhere(['not', ['es.uri' => null]])
+            ->andWhere(['<=', 'en.postDate', $now])
+            ->andWhere(['or', ['en.expiryDate' => null], ['>', 'en.expiryDate', $now]]);
+    }
+
+    /**
+     * These pages, and the other copies Blitz has recorded of them, newest first: with a query string, their later
+     * pages (`/p2`) and in another letter case. A recorded copy may have been cleared since.
+     *
+     * One pass over the site's recorded pages comparing whole addresses, so it stays quick with many of both (a
+     * `like` for each page doesn't).
+     *
+     * @param array<string, bool> $pages URI => whether it's never kept in Blitz
+     * @return array<int, array{string, bool}>
+     */
+    private function cachedCopies(int $siteId, array $pages, int $limit): array
+    {
+        $copies = [];
+        foreach ($pages as $uri => $private) {
+            $copies[$uri] = [(string) $uri, $private];
+        }
+        $trigger = self::pathPageTrigger();
+        $lookup = [];
+        foreach ($pages as $uri => $private) {
+            $uri = mb_strtolower((string) $uri);
+            $lookup[$uri] = $private;
+            for ($page = 2; $trigger !== null && $page <= 10; $page++) {
+                $lookup[($uri === '' ? '' : $uri . '/') . mb_strtolower($trigger) . $page] ??= $private;
+            }
+        }
+        try {
+            $db = Craft::$app->getDb();
+            $path = $db->getIsPgsql()
+                ? "lower(split_part([[uri]], '?', 1))"
+                : "lower(substring_index([[uri]], '?', 1))";
+            $newest = $db->columnExists(self::BLITZ_CACHES_TABLE, 'dateCached') ? 'dateCached' : 'id';
+            $cached = (new Query())
+                ->select(['uri'])
+                ->from(self::BLITZ_CACHES_TABLE)
+                ->where(['siteId' => $siteId])
+                ->andWhere(['in', $path, array_map('strval', array_keys($lookup))])
+                ->orderBy([$newest => SORT_DESC])
+                ->andWhere(['not', ['in', 'uri', array_map('strval', array_keys($pages))]])
+                ->limit($limit)
+                ->column();
+        } catch (\Throwable) {
+            // Table missing or schema changed: the pages themselves
+            return array_values($copies);
+        }
+        foreach ($cached as $uri) {
+            // MySQL also finds an address that differs by an accent: another page
+            $private = $lookup[mb_strtolower(explode('?', (string) $uri, 2)[0])] ?? null;
+            if ($private !== null) {
+                $copies[$uri] ??= [(string) $uri, $private];
+            }
+        }
+
+        return array_values($copies);
+    }
+
+    /** The page trigger when it's part of the path (`p` in `news/p2`), null when it's a query string */
+    private static function pathPageTrigger(): ?string
+    {
+        $trigger = Craft::$app->getConfig()->getGeneral()->getPageTrigger();
+
+        return str_starts_with($trigger, '?') || $trigger === '' ? null : $trigger;
+    }
+
+    /**
+     * Everything Blitz and Craft's caches hold: on install and uninstall, pages cached without ABTestCraft, or with
+     * it, are out of date (R16-D2)
+     */
+    public function clearEverything(): void
+    {
+        try {
+            $blitz = $this->getBlitz();
+            if ($blitz !== null) {
+                $blitz->clearCache->clearAll();
+                $blitz->cachePurger->purgeAll();
+            }
+            Craft::$app->getElements()->invalidateAllCaches();
+        } catch (\Throwable $e) {
+            Craft::warning('ABTestCraft: Could not clear the page caches: ' . $e->getMessage(), __METHOD__);
+        }
+    }
+
+    /**
+     * Switched back on since it was switched off: pages cached while it was
+     * off were cached without the test, and are served without Craft running
+     *
+     * @return bool Whether it cleared them
+     */
+    public function clearIfSwitchedBackOn(): bool
+    {
+        $state = ABTestCraft::getInstance()->state;
+        if ($state->get(self::SWITCHED_OFF_KEY) !== '1') {
+            return false;
+        }
+        $state->set(self::SWITCHED_OFF_KEY, '');
+        $this->clearLiveTestPages();
+        // Every page cached while it was off was cached without the page script, so goals counted on any page (a
+        // thank-you page) and the first-visit cookie went missing there for good (R14-P3): all of them, as when
+        // the script changes, and Craft's own caches (Craft Cloud's static cache listens)
+        $this->clearAllIfPageScriptChanged(true);
+        try {
+            Craft::$app->getElements()->invalidateAllCaches();
+        } catch (\Throwable $e) {
+            Craft::warning('ABTestCraft: Could not invalidate Craft\'s caches: ' . $e->getMessage(), __METHOD__);
+        }
+        // Pages moved under or out from under a tested page while it was off (R14-P6)
+        ABTestCraft::getInstance()->cascade->rebuildAllLive();
+
+        return true;
+    }
+
+    /**
      * Invalidate Craft's caches for the entries a test shows, the same way
      * saving them would: the control page and the variant entry in full, and,
      * for a variant entry (whose child pages follow it), the control's
      * descendants by their own tags. Craft Cloud's static cache
      * (and any other page cache that listens to Elements::EVENT_INVALIDATE_CACHES)
      * then drops its copies, which it otherwise keeps serving without
-     * ABTestCraft ever running. A draft variant is skipped by Craft and Cloud
-     * as drafts aren't cached; the control page covers it.
+     * ABTestCraft ever running. A variant draft too: the `{% cache %}` blocks
+     * of a page showing it as the winner are tagged with the draft, not the
+     * page, and kept showing it after the winner was no longer shown (R19-C2).
      *
      * Protected so unit tests can check it's called without touching Craft.
      */
@@ -259,9 +699,7 @@ class PageCacheService extends Component
             $elements->invalidateCachesForElement($control);
 
             foreach ($test->getVariants() as $variant) {
-                $variantEntry = $variant->entryId
-                    ? Entry::find()->id($variant->entryId)->siteId($siteId)->status(null)->one()
-                    : null;
+                $variantEntry = $test->getVariantEntry($variant->key);
                 if ($variantEntry) {
                     $elements->invalidateCachesForElement($variantEntry);
                 }
@@ -308,14 +746,29 @@ class PageCacheService extends Component
     public function clearAllIfPageScriptChanged(bool $force = false): bool
     {
         $plugin = ABTestCraft::getInstance();
-        $beacon = $plugin->pageVisits->getBeaconScript();
-        $fingerprint = md5($plugin->consent->getConsentScript() . $beacon);
+        // With a fixed endpoint: the real one depends on the request (Craft
+        // adds the CP trigger to action URLs in control panel requests, and a
+        // preview token in previews), and the check runs in all of them
+        // (with the action trigger, which changes the URL the cached script posts to: R13-B6)
+        $trigger = trim((string) Craft::$app->getConfig()->getGeneral()->actionTrigger, '/');
+        $endpoint = '/' . $trigger . '/abtestcraft/track/page';
+        $beacon = $plugin->pageVisits->getBeaconScript($endpoint);
+        $fingerprint = md5($plugin->consent->getConsentScript($endpoint) . $beacon);
         // Not recorded yet: before 1.3.0 pages had no consent script
-        $previous = $plugin->state->get('pageScriptFingerprint') ?? md5($beacon);
-        $plugin->state->set('pageScriptFingerprint', $fingerprint);
+        $recorded = $plugin->state->get('pageScriptFingerprint');
+        $previous = $recorded ?? md5($beacon);
+        if ($previous === $fingerprint && !$force) {
+            // Recorded now, so a later change is compared with this script,
+            // not with the changed one (R13-B6)
+            if ($recorded === null) {
+                $plugin->state->set('pageScriptFingerprint', $fingerprint);
+            }
+            return false;
+        }
 
         $blitz = $this->getBlitz();
-        if (($previous === $fingerprint && !$force) || $blitz === null) {
+        if ($blitz === null) {
+            $plugin->state->set('pageScriptFingerprint', $fingerprint);
             return false;
         }
 
@@ -324,9 +777,11 @@ class PageCacheService extends Component
             $blitz->cachePurger->purgeAll();
             Craft::info('ABTestCraft: page script changed, so the Blitz cache was cleared', __METHOD__);
         } catch (\Throwable $e) {
+            // Recorded only once cleared, so the next check tries again (R13-B6)
             Craft::warning('ABTestCraft: Could not clear the Blitz cache: ' . $e->getMessage(), __METHOD__);
             return false;
         }
+        $plugin->state->set('pageScriptFingerprint', $fingerprint);
 
         return true;
     }
@@ -355,7 +810,8 @@ class PageCacheService extends Component
         // Query descendants directly rather than the cascade table, which may
         // still be rebuilding in a queue job when this runs. Only the URI is
         // needed, so skip hydrating entries (trees can be large).
-        $descendantUris = Entry::find()
+        // A "Change this page" test's child pages aren't in it: nothing to clear there (R14-P8)
+        $descendantUris = $test->isDraftVariant() ? [] : Entry::find()
             ->descendantOf($controlEntry)
             ->siteId($siteId)
             ->status(null)
@@ -391,32 +847,42 @@ class PageCacheService extends Component
 
     /**
      * Return the given URIs plus every cached version of them Blitz stores as
-     * a separate entry, looked up in batches rather than one query per URI.
+     * a separate entry (query strings, page 2, and the same address in another
+     * letter case, which Craft answers too: R18-B4).
+     *
+     * One pass over the site's cached addresses, comparing each one without
+     * its query string and page number: a `like` for each page took seconds
+     * with many of both (R19-R6).
      *
      * @param string[] $uris
      * @return string[]
      */
     private function withCachedVariants(int $siteId, array $uris): array
     {
+        $result = array_fill_keys($uris, true);
+        $uris = array_values(array_unique(array_map(fn($uri) => mb_strtolower((string) $uri), $uris)));
         $uriSet = array_fill_keys($uris, true);
-        $result = $uriSet;
 
         // Query-string pagination (pageTrigger like "?page=") is already
         // covered by the query-string match
-        $pageTrigger = Craft::$app->getConfig()->getGeneral()->getPageTrigger();
-        if (str_starts_with($pageTrigger, '?')) {
-            $pageTrigger = null;
-        }
+        $pageTrigger = self::pathPageTrigger();
+        $pageTrigger = $pageTrigger === null ? null : mb_strtolower($pageTrigger);
+
+        $path = Craft::$app->getDb()->getIsPgsql()
+            ? "lower(split_part([[uri]], '?', 1))"
+            : "lower(substring_index([[uri]], '?', 1))";
+        // (what cachedUriBases() takes off)
+        $withoutPage = $pageTrigger === null
+            ? null
+            : "regexp_replace($path, '(^|/)" . preg_replace('/[^\w-]/', '.', $pageTrigger) . "[0-9]+$', '')";
 
         try {
-            foreach (array_chunk($uris, 100) as $chunk) {
-                $condition = ['or'];
-                foreach ($chunk as $uri) {
-                    $condition[] = ['like', 'uri', $this->escapeLike($uri) . '?%', false];
-                    if ($pageTrigger !== null) {
-                        $pagePrefix = ($uri === '' ? '' : $uri . '/') . $pageTrigger;
-                        $condition[] = ['like', 'uri', $this->escapeLike($pagePrefix) . '%', false];
-                    }
+            foreach (array_chunk($uris, 1000) as $chunk) {
+                $chunk = array_map('strval', $chunk);
+                $condition = ['in', $path, $chunk];
+                if ($withoutPage !== null) {
+                    $isPage = ['like', 'lower([[uri]])', $pageTrigger];
+                    $condition = ['or', $condition, ['and', $isPage, ['in', $withoutPage, $chunk]]];
                 }
 
                 $cached = (new Query())
@@ -426,11 +892,11 @@ class PageCacheService extends Component
                     ->andWhere($condition)
                     ->column();
 
-                // The pagination LIKE is a prefix match that can also catch
-                // unrelated pages (e.g. "news/press" for trigger "p"), so keep
-                // only exact query-string and page-number forms of our URIs
+                // MySQL also finds an address that differs by an accent:
+                // another page, so keep only forms of our own URIs
                 foreach ($cached as $cachedUri) {
-                    foreach (self::cachedUriBases((string) $cachedUri, $pageTrigger) as $base) {
+                    $lower = mb_strtolower((string) $cachedUri);
+                    foreach ([$lower, ...self::cachedUriBases($lower, $pageTrigger)] as $base) {
                         if (isset($uriSet[$base])) {
                             $result[(string) $cachedUri] = true;
                             break;
@@ -469,11 +935,6 @@ class PageCacheService extends Component
         }
 
         return $bases;
-    }
-
-    private function escapeLike(string $value): string
-    {
-        return addcslashes($value, '%_\\');
     }
 
     /**

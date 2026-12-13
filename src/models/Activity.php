@@ -6,8 +6,11 @@ namespace livehand\abtestcraft\models;
 
 use Craft;
 use craft\base\Model;
+use craft\elements\Entry;
 use craft\elements\User;
+use craft\helpers\DateTimeHelper;
 use DateTime;
+use livehand\abtestcraft\ABTestCraft;
 
 /**
  * An item in a test's history: something that happened to it (started,
@@ -152,6 +155,79 @@ class Activity extends Model
         $changes = $this->data['changes'] ?? [];
 
         return is_array($changes) ? array_values(array_filter($changes, 'is_array')) : [];
+    }
+
+    /**
+     * The changes as one person may read them: entries they can't view without their names (R18-X3), and dates in
+     * their own time zone (the text that's stored was in the editor's, R18-JD-3)
+     *
+     * @return array<int, array{label: string, from: string, to: string}>
+     */
+    public function getChangesFor(?User $user): array
+    {
+        return array_map(function (array $change) use ($user): array {
+            $shown = ['label' => (string) ($change['label'] ?? '')];
+            $isEntry = in_array($shown['label'], ['Original page', 'Variant', 'Variants'], true);
+            foreach (['from', 'to'] as $side) {
+                $shown[$side] = (string) ($change[$side] ?? '');
+                $entries = $change[$side . 'Entries'] ?? null;
+                if (is_array($entries)) {
+                    $shown[$side] = implode(', ', array_map(
+                        fn($entry) => $this->canSeeEntryName($user, (int) ($entry['id'] ?? 0))
+                            ? (string) ($entry['name'] ?? '')
+                            : 'An entry you can’t view',
+                        $entries
+                    ));
+                } elseif (
+                    $isEntry && !str_ends_with($shown[$side], 'of the original page') && $shown[$side] !== 'None'
+                    && !$this->canSeeTestedPage($user)
+                ) {
+                    // Recorded before 1.10.0, without which entry it was
+                    $shown[$side] = 'An entry you can’t view';
+                }
+                if (isset($change[$side . 'Date'])) {
+                    $date = DateTimeHelper::toDateTime($change[$side . 'Date']);
+                    $shown[$side] = $date
+                        ? (string) Craft::$app->getFormatter()->asDatetime($date, 'short')
+                        : $shown[$side];
+                }
+            }
+
+            return $shown;
+        }, $this->getChanges());
+    }
+
+    /**
+     * Whether a person may read the name of an entry in the history. One that's gone for good can't be checked, so
+     * only admins can.
+     */
+    public function canSeeEntryName(?User $user, ?int $entryId): bool
+    {
+        if ($user === null || $user->admin) {
+            return $user !== null;
+        }
+        $entry = $entryId
+            ? Entry::find()->id($entryId)->site('*')->unique()->status(null)->trashed(null)->one()
+            : null;
+
+        return $entry !== null && Craft::$app->getElements()->canView($entry, $user);
+    }
+
+    private function canSeeTestedPage(?User $user): bool
+    {
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $this->testId);
+
+        return $this->canSeeEntryName($user, $test?->controlEntryId);
+    }
+
+    /**
+     * The day a note is for ("2026-12-10"), when one was picked and recorded (1.10.0 on)
+     */
+    public function getDay(): ?string
+    {
+        $day = $this->data['day'] ?? null;
+
+        return is_string($day) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $day) === 1 ? $day : null;
     }
 
     /**

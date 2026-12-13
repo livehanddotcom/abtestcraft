@@ -13,10 +13,10 @@
     {%- endswitch -%}
 {% endmacro %}
 
-{# Money in the store's currency (formatted by Craft), or a plain number without one #}
+{# Money in the store's currency, or a plain number without one (formatted the English way, like the page's words) #}
 {% macro money(value, currency, whole = false) %}
     {%- if currency -%}
-        {{- value|currency(currency, whole ? { (constant('NumberFormatter::MAX_FRACTION_DIGITS')): 0 } : {}) -}}
+        {{- craft.abtestcraft.money(value, currency, whole) -}}
     {%- else -%}
         {{- value|number_format(whole ? 0 : 2) -}}
     {%- endif -%}

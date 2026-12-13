@@ -14,11 +14,13 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
+use livehand\abtestcraft\services\TestRulesService;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -27,6 +29,8 @@ use livehand\abtestcraft\tests\Support\TestVariants;
  */
 class HistoryIntegrationTest extends Unit
 {
+    private const HISTORY_JOB = 'Adding to an A/B test’s history';
+
     /** @var int[] */
     private array $testIds = [];
 
@@ -112,10 +116,13 @@ class HistoryIntegrationTest extends Unit
     {
         $tests = ABTestCraft::getInstance()->tests;
         $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
-        $test->guardrailTriggeredAt = new DateTime();
-        $test->guardrailMessage = 'The variant converted 40% worse.';
 
-        $this->assertTrue(ABTestCraft::getInstance()->activity->by(Activity::BY_GUARDRAIL, fn() => $tests->pauseTest($test)));
+        // As the guardrail does it: its reason set on the test as it's stored now, under the test's lock
+        $this->assertTrue($tests->changeExclusively($test, function () use ($test, $tests) {
+            $test->guardrailTriggeredAt = new DateTime();
+            $test->guardrailMessage = 'The variant converted 40% worse.';
+            return ABTestCraft::getInstance()->activity->by(Activity::BY_GUARDRAIL, fn() => $tests->pauseTest($test));
+        }));
 
         $paused = $this->history($test)[0];
         $this->assertSame(Activity::TYPE_PAUSED, $paused->type);
@@ -256,6 +263,66 @@ class HistoryIntegrationTest extends Unit
     // Notes
     // ========================================
 
+    /**
+     * R18-JF-2: giving a variant another draft of the page changes what's compared, and wasn't in the history (every
+     * draft reads "A draft of the original page")
+     */
+    public function testGivingAVariantAnotherDraftIsRecorded(): void
+    {
+        $activity = ABTestCraft::getInstance()->activity;
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        $test->variantType = Test::VARIANT_TYPE_DRAFT;
+        $variant = $test->getFirstVariant();
+        $variant->entryId = null;
+        $variant->draftId = 101;
+        $before = $activity->describeSettings($test);
+        $this->assertNull($activity->recordSettingsChanges($test, $before));
+
+        $variant->draftId = 102;
+        $this->assertSame([[
+            'label' => 'Variant', 'from' => 'A draft of the original page', 'to' => 'Another draft of the original page',
+        ]], $activity->recordSettingsChanges($test, $before)?->getChanges());
+    }
+
+    /**
+     * R18-JD-3: a changed start time was stored as text in the editor's time zone, and read as if it were the reader's
+     */
+    public function testAChangedTimeIsShownInTheReadersTimeZone(): void
+    {
+        $activity = ABTestCraft::getInstance()->activity;
+        $test = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null]);
+        $before = $activity->describeSettings($test);
+        $test->scheduledStartAt = new DateTime('2099-03-02 14:00', new \DateTimeZone('UTC'));
+        $item = $activity->recordSettingsChanges($test, $before);
+        $this->assertNotNull($item);
+        $item = $activity->getById((int) $item->id);
+
+        $formatter = Craft::$app->getFormatter();
+        $zone = $formatter->timeZone;
+        $shown = [];
+        try {
+            foreach (['UTC', 'America/Los_Angeles'] as $formatter->timeZone) {
+                $shown[] = $item?->getChangesFor(null)[0]['to'];
+                $this->assertSame($formatter->asDatetime($test->scheduledStartAt, 'short'), end($shown));
+            }
+        } finally {
+            $formatter->timeZone = $zone;
+        }
+        $this->assertNotSame($shown[0], $shown[1]);
+    }
+
+    /**
+     * R18-JD-4: a note for a day was shown as the day before to people further west
+     */
+    public function testANoteForADayKeepsItsDay(): void
+    {
+        $activity = ABTestCraft::getInstance()->activity;
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        $note = $activity->addNote($test, 'Sent the newsletter', new DateTime('2026-03-10 00:00', new \DateTimeZone('Europe/Berlin')));
+        $this->assertSame('2026-03-10', $activity->getById((int) $note?->id)?->getDay());
+        $this->assertNull($activity->addNote($test, 'Now')?->getDay());
+    }
+
     public function testNotes(): void
     {
         $activity = ABTestCraft::getInstance()->activity;
@@ -321,6 +388,173 @@ class HistoryIntegrationTest extends Unit
     private function daysRunning(Test $test): int
     {
         return (int) ABTestCraft::getInstance()->stats->getSummaryStats($test)['daysRunning'];
+    }
+
+    // ========================================
+    // A busy database
+    // ========================================
+
+    /**
+     * R19-Q5: someone changing the test, or a locked table, at the minute a test was to start cancelled the start for
+     * good. It's tried again at the next check, for an hour.
+     */
+    public function testAScheduledStartIsTriedAgainWhenTheTestIsBusy(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest([
+            'status' => Test::STATUS_DRAFT,
+            'startedAt' => null,
+            'scheduledStartAt' => '-1 minute',
+        ]);
+        $stored = fn() => $plugin->tests->getTestById((int) $test->id);
+        $lock = "abtestcraft-test-{$test->id}";
+        $mutex = Craft::$app->getMutex();
+
+        // Someone is changing it
+        $this->assertTrue($mutex->acquire($lock));
+        try {
+            $plugin->rules->runSchedules();
+            $this->assertSame(Test::STATUS_DRAFT, $stored()->status);
+            $this->assertNotNull($stored()->scheduledStartAt, 'Still to start');
+        } finally {
+            $mutex->release($lock);
+        }
+
+        // Its row is locked
+        $other = $this->holdLock('{{%abtestcraft_tests}}', "[[id]] = {$test->id}");
+        try {
+            LockWait::bounded(fn() => $plugin->rules->runSchedules());
+        } finally {
+            $other->rollBack();
+        }
+        $this->assertSame(Test::STATUS_DRAFT, $stored()->status);
+        $this->assertNotNull($stored()->scheduledStartAt, 'Still to start');
+
+        $plugin->rules->runSchedules();
+        $this->assertSame(Test::STATUS_RUNNING, $stored()->status, 'Started at the next check');
+        $this->assertNull($plugin->state->get(TestRulesService::START_RETRY_STATE_KEY . $test->id));
+    }
+
+    public function testAScheduledStartIsGivenUpAfterAnHourOrWhenItCantWork(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $draft = ['status' => Test::STATUS_DRAFT, 'startedAt' => null, 'scheduledStartAt' => '-2 hours'];
+        $busy = $this->createTest($draft);
+        $plugin->state->set(TestRulesService::START_RETRY_STATE_KEY . $busy->id, (string) (time() - 3700));
+        $goalless = $this->createTest($draft);
+        GoalRecord::updateAll(['isEnabled' => false], ['testId' => $goalless->id]);
+
+        $lock = "abtestcraft-test-{$busy->id}";
+        $mutex = Craft::$app->getMutex();
+        $this->assertTrue($mutex->acquire($lock));
+        try {
+            $plugin->rules->runSchedules();
+        } finally {
+            $mutex->release($lock);
+        }
+        $this->assertNull($plugin->tests->getTestById((int) $busy->id)->scheduledStartAt, 'An hour of trying is enough');
+        $this->assertNull($plugin->tests->getTestById((int) $goalless->id)->scheduledStartAt, 'It would fail again');
+    }
+
+    /**
+     * R19-Q6: with the history table locked, a scheduled end was made but the check stopped there: no history line and
+     * no email about it, and the tests after it waited.
+     */
+    public function testALockedHistoryDoesntStopAChangeOrWhatComesAfterIt(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        TestRecord::updateAll(['scheduledEndAt' => Db::prepareDateForDb(new DateTime('-1 minute'))], ['id' => $test->id]);
+        Db::delete('{{%queue}}', ['description' => self::HISTORY_JOB]);
+
+        $other = $this->holdLock('{{%abtestcraft_activity}}', "[[testId]] = {$test->id}");
+        try {
+            $log = LockWait::bounded(fn() => $plugin->rules->runSchedules());
+        } finally {
+            $other->rollBack();
+        }
+        $this->assertContains("'History test' ended on schedule.", $log, 'The check went on (its email comes just before this)');
+        $this->assertTrue($plugin->tests->getTestById((int) $test->id)->isCompleted());
+        $this->assertSame([], $this->history($test));
+
+        $job = (new Query())->select(['job'])->from('{{%queue}}')->where(['description' => self::HISTORY_JOB])->scalar();
+        $this->assertNotFalse($job, 'Left to the queue');
+        Db::delete('{{%queue}}', ['description' => self::HISTORY_JOB]);
+        $queue = Craft::$app->getQueue();
+        $queue->serializer->unserialize(is_resource($job) ? stream_get_contents($job) : $job)->execute($queue);
+        $items = $plugin->activity->getForTest((int) $test->id);
+        $this->assertCount(1, $items);
+        $this->assertSame(Activity::TYPE_COMPLETED, $items[0]->type);
+        $this->assertSame(Activity::BY_SCHEDULE, $items[0]->data['by'] ?? null);
+    }
+
+    /** R19-Q2: an edit made by a queue job was put down to whoever's browser ran the queue */
+    public function testAQueueJobsEditIsNobodys(): void
+    {
+        $request = Craft::$app->getRequest();
+        $wasConsole = $request->getIsConsoleRequest();
+        $request->setIsConsoleRequest(false);
+        $user = Craft::$app->getUser();
+        $before = $user->getIdentity();
+        $admin = \craft\elements\User::find()->admin()->status(null)->one();
+        $user->setIdentity($admin);
+        $queue = Craft::$app->getQueue();
+        $event = new \yii\queue\ExecEvent(['id' => 'r19', 'ttr' => 300, 'attempt' => 1]);
+        $activity = ABTestCraft::getInstance()->activity;
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        try {
+            $own = $activity->record($test, Activity::TYPE_PAGE_EDITED);
+            $queue->trigger(\yii\queue\Queue::EVENT_BEFORE_EXEC, $event);
+            try {
+                $jobs = $activity->record($test, Activity::TYPE_PAGE_EDITED);
+            } finally {
+                $queue->trigger(\yii\queue\Queue::EVENT_AFTER_EXEC, $event);
+            }
+        } finally {
+            $user->setIdentity($before);
+            $request->setIsConsoleRequest($wasConsole);
+        }
+        $this->assertSame((int) $admin->id, $own->userId);
+        $this->assertNull($jobs->userId);
+    }
+
+    /** R19-JG-7: what's remembered about a test went on being remembered after the test was deleted */
+    public function testWhatsRememberedAboutATestGoesWithIt(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        $keys = [
+            "rulesAfterConversion.{$test->id}" => true,
+            "rulesQueued.{$test->id}" => true,
+            'rulesAfterConversion.999999991' => false,
+            'rulesQueued.999999991' => false,
+            "winnerLooks.{$test->id}" => true,
+            'winnerLooks.999999991' => false,
+            'someoneElses.999999991' => true,
+        ];
+        foreach (array_keys($keys) as $key) {
+            $state->set($key, '1');
+        }
+        $state->deleteForDeletedTests();
+        foreach ($keys as $key => $kept) {
+            $this->assertSame($kept ? '1' : null, $state->get($key), $key);
+            $state->delete($key);
+        }
+    }
+
+    /** Another connection holds rows of a table (on Postgres, the whole table) */
+    private function holdLock(string $table, string $where): \PDO
+    {
+        $db = Craft::$app->getDb();
+        $other = new \PDO($db->dsn, $db->username, $db->password);
+        $other->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $other->beginTransaction();
+        $sql = $db->quoteSql($db->getIsPgsql()
+            ? "LOCK TABLE $table IN EXCLUSIVE MODE"
+            : "SELECT * FROM $table WHERE $where FOR UPDATE");
+        $other->query(str_replace('%', '', $sql));
+
+        return $other;
     }
 
     /**

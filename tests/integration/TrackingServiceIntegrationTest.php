@@ -111,6 +111,40 @@ class TrackingServiceIntegrationTest extends Unit
     /**
      * Create a test record for testing
      */
+    /**
+     * R17-K2: a visitor's parallel first views of a test (the page and a second tab, say) both found no record, and
+     * the second insert failed on the unique key: that page showed without the test (possibly the other version)
+     * and an error was logged. It now takes the version the first request stored.
+     */
+    public function testAVisitorRecordedByAParallelRequestKeepsThatVersion(): void
+    {
+        $record = $this->createTestRecord(['handle' => 'tracking-test']);
+        $test = ABTestCraft::getInstance()->tests->getTestById($record->id);
+        $visitorId = StringHelper::UUID();
+        $_COOKIE['_abtestcraft_vid'] = $visitorId;
+        $db = Craft::$app->getDb();
+        // The parallel request inserts between this one's lookup and its insert
+        $handler = function () use ($db, $record, $visitorId) {
+            $other = new \PDO($db->dsn, $db->username, $db->password);
+            $table = $db->quoteTableName($db->getSchema()->getRawTableName(VisitorRecord::tableName()));
+            $q = fn(string $c) => $db->quoteColumnName($c);
+            $now = (new DateTime())->format('Y-m-d H:i:s');
+            $other->exec("INSERT INTO $table ({$q('testId')}, {$q('visitorId')}, {$q('variant')}, {$q('converted')}, "
+                . "{$q('dateCreated')}, {$q('dateUpdated')}, {$q('uid')}) VALUES (" . (int) $record->id
+                . ", '$visitorId', 'control', false, '$now', '$now', '" . StringHelper::UUID() . "')");
+        };
+        \yii\base\Event::on(VisitorRecord::class, VisitorRecord::EVENT_BEFORE_INSERT, $handler);
+        try {
+            $variant = ABTestCraft::getInstance()->assignment->assignVariant($test);
+        } finally {
+            \yii\base\Event::off(VisitorRecord::class, VisitorRecord::EVENT_BEFORE_INSERT, $handler);
+            unset($_COOKIE['_abtestcraft_vid']);
+        }
+
+        $this->assertSame('control', $variant, 'The version the first request stored');
+        $this->assertSame(1, (int) VisitorRecord::find()->where(['testId' => $record->id, 'visitorId' => $visitorId])->count());
+    }
+
     private function createTestRecord(array $attributes = []): TestRecord
     {
         $siteId = Craft::$app->getSites()->getPrimarySite()->id;
@@ -463,6 +497,51 @@ class TrackingServiceIntegrationTest extends Unit
     public function testUnlimitedCountsEveryConversion(): void
     {
         $this->assertSame(4, $this->convertSequence(Settings::COUNTING_UNLIMITED, ['phone', 'phone', 'email', 'phone']));
+    }
+
+    /**
+     * R10: a test's rules are checked after a conversion at most once a
+     * minute (on a test with 400,000 buyers the check took 0.6 s and 54 MB
+     * per converting visitor); the once-a-minute check covers the rest
+     */
+    public function testTheRulesAreCheckedAfterConversionsAtMostOnceAMinute(): void
+    {
+        $record = $this->createTestRecord(['status' => Test::STATUS_RUNNING]);
+        $test = $this->createTestModel($record);
+        $plugin = ABTestCraft::getInstance();
+        $rulesBefore = $plugin->rules;
+        $rules = new class extends \livehand\abtestcraft\services\TestRulesService {
+            public int $checks = 0;
+
+            public function checkTest(Test $test): ?string
+            {
+                $this->checks++;
+                return null;
+            }
+        };
+        $plugin->set('rules', $rules);
+        $key = "abtestcraft-rules-after-conversion-{$test->id}";
+        Craft::$app->getCache()->delete($key);
+        $convert = function () use ($test): void {
+            $visitorId = StringHelper::UUID();
+            $this->createVisitorRecord($test->id, Test::VARIANT_VARIANT, $visitorId);
+            $_COOKIE['_abtestcraft_vid'] = $visitorId;
+            $this->assertTrue($this->service->recordConversion($test, 'phone'));
+        };
+        try {
+            $convert();
+            $convert();
+            $this->assertSame(1, $rules->checks, 'Two visitors converting in the same minute: one check');
+
+            // The minute is up
+            Craft::$app->getCache()->set($key, time() - 61, 60);
+            $convert();
+            $this->assertSame(2, $rules->checks);
+        } finally {
+            unset($_COOKIE['_abtestcraft_vid']);
+            Craft::$app->getCache()->delete($key);
+            $plugin->set('rules', $rulesBefore);
+        }
     }
 
     /**

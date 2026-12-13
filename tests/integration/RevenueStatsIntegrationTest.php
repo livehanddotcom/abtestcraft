@@ -198,7 +198,7 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertGreaterThan(1e-6, abs($exact - round($exact, 2)), 'A cap that rounding would change');
         // The exact cap is what the chart and breakdown get; the rounded one is for showing
         $this->assertSame($exact, $stats['revenue']['capExact']);
-        $this->assertSame(round($exact, 2), $stats['revenue']['cap']);
+        $this->assertSame(round($exact, 4), $stats['revenue']['cap']);
         $day = end($stats['dailyStats']);
         foreach (['control', 'variant'] as $version) {
             $this->assertEqualsWithDelta(
@@ -273,6 +273,36 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertSame(2010, $stats['breakdown']['device']['total']['buyers']['variant']);
     }
 
+    /**
+     * R18-D4: MySQL and MariaDB count visitors from "été" and "ete" in one row, and their buyers belong in it too
+     */
+    public function testBuyersAreCountedWithTheirCampaignsVisitorsHoweverItsSpelled(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 100, 'variant' => 100]);
+        $this->segment($test, 'control', 'campaign', 'été', 100);
+        $this->segment($test, 'control', 'campaign', 'plain', 50);
+        $this->buyers($test, 'control', [10.0, 20.0], 'mobile');
+        $this->buyers($test, 'control', [30.0, 40.0, 50.0], 'desktop');
+        foreach (['mobile' => 'été', 'desktop' => 'ete'] as $device => $campaign) {
+            Db::update(CommerceService::ORDERS_TABLE, ['utmCampaign' => $campaign], [
+                'testId' => $test->id, 'device' => $device,
+            ]);
+        }
+
+        $rows = array_column(
+            ABTestCraft::getInstance()->segments->getBreakdown($test, ['cap' => null])['campaign']['rows'],
+            null,
+            'value'
+        );
+        $buyers = array_map(fn(array $row) => $row['buyers']['control'], $rows);
+        if (Craft::$app->getDb()->getIsPgsql()) {
+            $this->assertSame(['été' => 2, 'plain' => 0, 'ete' => 3], $buyers, 'Two names on Postgres');
+        } else {
+            $this->assertSame(['été' => 5, 'plain' => 0], $buyers);
+        }
+    }
+
     public function testBreakdownOnTheRateWhenJudgedOnTheRate(): void
     {
         $test = $this->createTest(Goal::JUDGE_RATE);
@@ -283,6 +313,41 @@ class RevenueStatsIntegrationTest extends Unit
 
         $rows = array_column(ABTestCraft::getInstance()->stats->getTestStats($test)['breakdown']['device']['rows'], null, 'value');
         $this->assertArrayNotHasKey('revenuePerVisitor', $rows['mobile']);
+    }
+
+    /**
+     * As for rates, a revenue comparison shows no confidence until each version has 10 visitors
+     */
+    public function testNoRevenueConfidenceBelowTenVisitors(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 9, 'variant' => 9], ['control' => 1, 'variant' => 8]);
+        $this->buyers($test, 'control', [5.0]);
+        $this->buyers($test, 'variant', array_fill(0, 8, 500.0));
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $comparison = $stats['revenue']['comparisons']['variant'];
+
+        $this->assertSame(1.0, $comparison['pValue']);
+        $this->assertNull($comparison['liftRange']);
+        $this->assertEquals(0, $stats['confidence']);
+    }
+
+    /**
+     * A variant with visitors but no buyers: its change is -100%, with no "between -100% and -100%"
+     */
+    public function testNoRangeInEmailsWhenItsEndsAreTheSame(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 3000, 'variant' => 3000], ['control' => 60, 'variant' => 0]);
+        $this->buyers($test, 'control', array_fill(0, 60, 50.0));
+        $notifications = ABTestCraft::getInstance()->notifications;
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+        $body = (new \ReflectionMethod($notifications, 'buildSignificanceEmailBody'))
+            ->invoke($notifications, $test, $stats, 'Original');
+        $this->assertStringContainsString('Relative lift: -100%', $body);
+        $this->assertDoesNotMatchRegularExpression('/between ([+-]?\d+)% and \1%/', $body);
     }
 
     public function testEmailsAndDiagnosticsTalkAboutRevenue(): void
@@ -298,7 +363,7 @@ class RevenueStatsIntegrationTest extends Unit
         $body = (new \ReflectionMethod($notifications, 'buildSignificanceEmailBody'))
             ->invoke($notifications, $test, $stats, 'Variant');
         $this->assertStringContainsString('judged on revenue per visitor', $body);
-        $this->assertStringContainsString('Relative lift: +20.0% (likely between', $body);
+        $this->assertStringContainsString('Relative lift: +20% (likely between', $body);
         $this->assertMatchesRegularExpression('/Absolute lift: \+\D*0\.50 per visitor/', $body);
         $this->assertStringContainsString('REVENUE (revenue per visitor, buyers, orders, revenue)', $body);
         $this->assertMatchesRegularExpression('/Variant: \D*3\.00 per visitor \(2,000 buyers, 2,000 orders/', $body);

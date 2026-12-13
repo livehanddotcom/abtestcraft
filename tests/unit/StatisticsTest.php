@@ -89,13 +89,39 @@ class StatisticsTest extends Unit
 
     public function testProportionInterval(): void
     {
+        // Wilson score interval: not centred on the rate
         $interval = Statistics::proportionInterval(0.05, 1000);
-        $this->assertEqualsWithDelta(0.0135, $interval['margin'], 0.0001);
-        $this->assertEqualsWithDelta(0.0365, $interval['lower'], 0.0001);
-        $this->assertEqualsWithDelta(0.0635, $interval['upper'], 0.0001);
+        $this->assertEqualsWithDelta(0.0381, $interval['lower'], 0.0001);
+        $this->assertEqualsWithDelta(0.0653, $interval['upper'], 0.0001);
+        $this->assertEqualsWithDelta(0.0136, $interval['margin'], 0.0001, 'Half the width');
 
         $this->assertSame(['lower' => 0.0, 'upper' => 0.0, 'margin' => 0.0], Statistics::proportionInterval(0.05, 0));
-        $this->assertSame(0.0, Statistics::proportionInterval(0.0, 10)['lower']);
+    }
+
+    /**
+     * R4-1: the plain normal approximation gave "0% to 0%" for 0 of 500 visitors and "100% to 100%" for
+     * 3 of 3, as if the rate were known exactly, and drew no range at all
+     */
+    public function testProportionIntervalAtZeroAndOneHundredPercent(): void
+    {
+        $none = Statistics::proportionInterval(0.0, 500);
+        $this->assertSame(0.0, $none['lower']);
+        $this->assertEqualsWithDelta(0.0076, $none['upper'], 0.0001);
+        $this->assertGreaterThan(0.0, $none['margin']);
+
+        $all = Statistics::proportionInterval(1.0, 3);
+        $this->assertEqualsWithDelta(0.4385, $all['lower'], 0.0001);
+        $this->assertSame(1.0, $all['upper']);
+    }
+
+    /**
+     * Small samples: 1 of 11 is "1.6% to 37.7%" (the normal approximation said 0% to 26.1%)
+     */
+    public function testProportionIntervalOnASmallSample(): void
+    {
+        $interval = Statistics::proportionInterval(1 / 11, 11);
+        $this->assertEqualsWithDelta(0.0162, $interval['lower'], 0.0001);
+        $this->assertEqualsWithDelta(0.3774, $interval['upper'], 0.0001);
     }
 
     /**
@@ -170,19 +196,39 @@ class StatisticsTest extends Unit
         $this->assertNull(Statistics::welchTest(['n' => 10, 'sum' => 0.0, 'sumSq' => 0.0], ['n' => 10, 'sum' => 0.0, 'sumSq' => 0.0]));
     }
 
-    public function testLiftIntervalByTheDeltaMethod(): void
+    public function testLiftInterval(): void
     {
+        // Fieller: (110 ± sqrt(100 × 0.9604 + 121 × 0.9604 − 0.9604²)) / (100 − 0.9604) − 1
         $range = Statistics::liftInterval(10.0, 0.5, 11.0, 0.5);
 
         $this->assertEqualsWithDelta(0.1, $range['lift'], 1e-12);
-        $this->assertEqualsWithDelta(-0.0457, $range['lower'], 0.0001);
-        $this->assertEqualsWithDelta(0.2457, $range['upper'], 0.0001);
+        $this->assertEqualsWithDelta(-0.0361, $range['lower'], 0.0001);
+        $this->assertEqualsWithDelta(0.2574, $range['upper'], 0.0001);
         $this->assertNull(Statistics::liftInterval(0.0, 0.1, 1.0, 0.1));
 
-        // A wide range never says an average fell by more than 100%
-        $wide = Statistics::liftInterval(1.0, 0.5, 0.8, 0.4);
+        // An original not clearly above zero, and a wide range: never a fall of more than 100%
+        $wide = Statistics::liftInterval(1.0, 0.6, 0.8, 0.4);
         $this->assertSame(-1.0, $wide['lower']);
+        $this->assertGreaterThan(0, $wide['upper']);
         $this->assertEqualsWithDelta(-0.2, $wide['lift'], 1e-12);
+    }
+
+    /**
+     * R19-N5: the range includes "no change" exactly when a test of the difference finds none, so a winner's never
+     * says it may have lost
+     */
+    public function testTheLiftIntervalAgreesWithTheTestOfTheDifference(): void
+    {
+        foreach ([[1.0, 0.05], [1.0, 0.2], [1.0, 0.35], [25.0, 4.0]] as [$mean, $error]) {
+            foreach ([0.2, 0.5, 0.9, 1.1, 1.4, 1.7, 2.0, 3.0] as $ratio) {
+                foreach ([0.1, 1.0, 3.0] as $spread) {
+                    $range = Statistics::liftInterval($mean, $error, $mean * $ratio, $error * $spread);
+                    $z = abs($ratio - 1) * $mean / ($error * sqrt(1 + $spread ** 2));
+                    $noChange = $range['lower'] <= 0 && $range['upper'] >= 0;
+                    $this->assertSame($z <= 1.959964, $noChange, json_encode([$mean, $error, $ratio, $spread, $range]));
+                }
+            }
+        }
     }
 
     public function testSampleSizeForMean(): void

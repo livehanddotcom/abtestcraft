@@ -1,0 +1,214 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\integration;
+
+use Codeception\Test\Unit;
+use Craft;
+use craft\db\Query;
+use craft\helpers\Db;
+use craft\helpers\StringHelper;
+use livehand\abtestcraft\migrations\m261125_000002_add_visitor_goals_table;
+use livehand\abtestcraft\migrations\m261210_000001_orders_revenue_index;
+use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\TestRecord;
+
+/**
+ * Migrations that can run again after stopping partway. Each test runs in a
+ * transaction that's rolled back, so the site's data is left as it was.
+ */
+class MigrationsIntegrationTest extends Unit
+{
+    private const REVENUE_TABLE = '{{%abtestcraft_orders}}';
+    private const REVENUE_COLUMNS = ['testId', 'excluded', 'variant', 'visitorId', 'currency', 'amountNet', 'refundedNet'];
+
+    /**
+     * R13-F3: on MySQL the visitor-goals table is committed as soon as it's
+     * created, so a backfill that stopped partway leaves rows behind. The
+     * rerun skips them instead of failing on the unique index every time.
+     */
+    public function testTheVisitorGoalsBackfillCanRunAgain(): void
+    {
+        $db = Craft::$app->getDb();
+        $transaction = $db->beginTransaction();
+        try {
+            $entryId = (int) (new Query())->select(['id'])->from('{{%entries}}')->scalar();
+            $this->assertGreaterThan(0, $entryId, 'Needs an entry');
+            $test = new TestRecord();
+            $test->siteId = Craft::$app->getSites()->getPrimarySite()->id;
+            $test->name = 'Migration rerun';
+            $test->handle = 'migrationRerun' . StringHelper::randomString(6);
+            $test->status = Test::STATUS_RUNNING;
+            $test->controlEntryId = $entryId;
+            $test->goalType = Goal::TYPE_PHONE;
+            $test->save(false);
+
+            $visitorId = StringHelper::UUID();
+            $now = Db::prepareDateForDb(new \DateTime());
+            Db::insert('{{%abtestcraft_visitors}}', [
+                'testId' => $test->id, 'visitorId' => $visitorId, 'variant' => Test::VARIANT_VARIANT,
+                'converted' => true, 'conversionType' => Goal::TYPE_PHONE, 'dateConverted' => $now,
+            ]);
+            // What the run that stopped had already added
+            Db::insert('{{%abtestcraft_visitor_goals}}', [
+                'testId' => $test->id, 'visitorId' => $visitorId, 'goalType' => Goal::TYPE_PHONE,
+            ]);
+
+            $migration = new m261125_000002_add_visitor_goals_table(['db' => $db]);
+            $migration->compact = true;
+            $this->assertTrue($migration->safeUp());
+
+            $slots = (new Query())->select(['goalType'])->from('{{%abtestcraft_visitor_goals}}')
+                ->where(['testId' => $test->id, 'visitorId' => $visitorId])->orderBy(['goalType' => SORT_ASC])->column();
+            $this->assertSame(['*', Goal::TYPE_PHONE], $slots);
+        } finally {
+            $transaction->rollBack();
+        }
+    }
+
+    /**
+     * R15-F3: on Postgres the revenue index was built in the update's transaction, which blocked writes to the
+     * orders table until the whole update committed: an order completed meanwhile wasn't recorded. It's now built
+     * without blocking, once that transaction is done. (Craft's web updater runs every migration in one
+     * transaction, around each migration's own.)
+     */
+    public function testTheRevenueIndexIsBuiltAfterTheUpdatesTransaction(): void
+    {
+        $db = Craft::$app->getDb();
+        $table = '{{%abtestcraft_orders}}';
+        $columns = ['testId', 'excluded', 'variant', 'visitorId', 'currency', 'amountNet', 'refundedNet'];
+        $existing = Db::findIndex($table, $columns, false, $db);
+        $this->assertNotNull($existing, 'Installed with the index');
+        $db->createCommand()->dropIndex($existing, $table)->execute();
+
+        $transaction = $db->beginTransaction();
+        try {
+            $own = $db->beginTransaction();
+            $migration = new m261210_000001_orders_revenue_index(['db' => $db]);
+            $migration->compact = true;
+            $this->assertTrue($migration->safeUp());
+            $own->commit();
+            if ($db->getIsPgsql()) {
+                $this->assertNull(Db::findIndex($table, $columns, false, $db), 'Not in the update\'s transaction');
+            }
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            if ($transaction->getIsActive()) {
+                $transaction->rollBack();
+            }
+            throw $e;
+        } finally {
+            if (!Db::findIndex($table, $columns, false, $db)) {
+                $db->createCommand()->createIndex($db->getIndexName(), $table, $columns)->execute();
+                $this->fail('The index wasn\'t built');
+            }
+        }
+
+        if ($db->getIsPgsql()) {
+            $valid = (new Query())->select(['i.indisvalid'])->from(['i' => 'pg_index'])
+                ->innerJoin(['c' => 'pg_class'], '[[c.oid]] = [[i.indexrelid]]')
+                ->where(['c.relname' => Db::findIndex($table, $columns, false, $db)])->scalar();
+            $this->assertTrue((bool) $valid, 'A valid index');
+            // Built once: a later commit doesn't build it again
+            $db->createCommand()->dropIndex(Db::findIndex($table, $columns, false, $db), $table)->execute();
+            $db->transaction(fn() => null);
+            $this->assertNull(Db::findIndex($table, $columns, false, $db));
+            $db->createCommand()->createIndex($db->getIndexName(), $table, $columns)->execute();
+        }
+    }
+
+    /**
+     * R16-U1: a build that failed (a statement timeout, a cancelled query) leaves Postgres an INVALID index, which
+     * it never uses but still updates on every order. It counted as built, so nothing rebuilt it.
+     */
+    public function testAnInvalidRevenueIndexIsRebuilt(): void
+    {
+        $db = Craft::$app->getDb();
+        $name = Db::findIndex(self::REVENUE_TABLE, self::REVENUE_COLUMNS, false, $db);
+        $this->assertNotNull($name, 'Installed with the index');
+        if ($db->getIsPgsql()) {
+            // What a failed CREATE INDEX CONCURRENTLY leaves
+            $db->createCommand(
+                'UPDATE pg_index SET indisvalid = false WHERE indexrelid = CAST(:n AS regclass)',
+                [':n' => $db->quoteTableName($name)]
+            )->execute();
+            $this->assertFalse($this->revenueIndexIsValid());
+        }
+
+        $this->runRevenueIndexMigration();
+
+        $this->assertTrue($this->revenueIndexIsValid(), 'Rebuilt');
+    }
+
+    /**
+     * R16-U2: with `craft up` the index was built concurrently after the migration's commit, which waits for every
+     * older transaction in the database (a backup, a long report) with the site showing Craft's update page. In
+     * the migration's own transaction it's built at once.
+     */
+    public function testAnOpenTransactionElsewhereDoesntHoldUpTheRevenueIndex(): void
+    {
+        $db = Craft::$app->getDb();
+        $db->createCommand()->dropIndex(
+            Db::findIndex(self::REVENUE_TABLE, self::REVENUE_COLUMNS, false, $db),
+            self::REVENUE_TABLE
+        )->execute();
+
+        // A backup's snapshot, on a table the plugin doesn't use
+        $other = new \PDO($db->dsn, $db->username, $db->password);
+        $other->exec($db->getIsPgsql() ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'START TRANSACTION WITH CONSISTENT SNAPSHOT');
+        $other->query('SELECT count(*) FROM ' . $db->quoteTableName($db->getSchema()->getRawTableName('{{%users}}')))
+            ->fetchAll();
+        try {
+            if ($db->getIsPgsql()) {
+                $db->createCommand('SET statement_timeout = 3000')->execute();
+            }
+            $start = microtime(true);
+            $this->runRevenueIndexMigration();
+            $took = microtime(true) - $start;
+        } finally {
+            $other->exec('COMMIT');
+            if ($db->getIsPgsql()) {
+                $db->createCommand('SET statement_timeout = 0')->execute();
+            }
+            if (!Db::findIndex(self::REVENUE_TABLE, self::REVENUE_COLUMNS, false, $db)) {
+                $db->createCommand()->createIndex($db->getIndexName(), self::REVENUE_TABLE, self::REVENUE_COLUMNS)
+                    ->execute();
+            }
+        }
+
+        $this->assertLessThan(2.0, $took, 'Waited for a transaction elsewhere');
+        $this->assertTrue($this->revenueIndexIsValid());
+    }
+
+    /**
+     * As `craft up` runs it: in its own transaction
+     */
+    private function runRevenueIndexMigration(): void
+    {
+        $db = Craft::$app->getDb();
+        $transaction = $db->beginTransaction();
+        $migration = new m261210_000001_orders_revenue_index(['db' => $db]);
+        $migration->compact = true;
+        $this->assertTrue($migration->safeUp());
+        $transaction->commit();
+    }
+
+    private function revenueIndexIsValid(): bool
+    {
+        $db = Craft::$app->getDb();
+        $name = Db::findIndex(self::REVENUE_TABLE, self::REVENUE_COLUMNS, false, $db);
+        if ($name === null) {
+            return false;
+        }
+        if (!$db->getIsPgsql()) {
+            return true;
+        }
+
+        return (int) $db->createCommand(
+            'SELECT CASE WHEN indisvalid THEN 1 ELSE 0 END FROM pg_index WHERE indexrelid = CAST(:n AS regclass)',
+            [':n' => $db->quoteTableName($name)]
+        )->queryScalar() === 1;
+    }
+}

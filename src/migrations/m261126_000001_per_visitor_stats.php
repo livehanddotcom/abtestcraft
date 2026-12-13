@@ -11,6 +11,7 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use DateTimeZone;
+use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\SiteTime;
 
 /**
@@ -98,12 +99,17 @@ class m261126_000001_per_visitor_stats extends Migration
         $now = Db::prepareDateForDb(new DateTime());
 
         $visitors = (new Query())
-            ->select(['visitorId', 'variant', 'dateCreated', 'conversionType', 'dateConverted'])
+            ->select(['id', 'visitorId', 'variant', 'dateCreated', 'conversionType', 'dateConverted'])
             ->from(self::VISITORS)
             ->where(['testId' => $testId])
-            ->orderBy(['id' => SORT_ASC]);
+            ->orderBy(['id' => SORT_ASC])
+            ->limit(500);
 
-        foreach ($visitors->batch(500, $this->db) as $rows) {
+        // A page at a time by ID, so memory stays flat however many visitors a test has: Yii's batch() reads the
+        // whole result into memory on MySQL (R10: a test with 4 million visitors ran out of memory)
+        $lastId = 0;
+        while (($rows = (clone $visitors)->andWhere(['>', 'id', $lastId])->all($this->db)) !== []) {
+            $lastId = (int) end($rows)['id'];
             $slots = $this->loadSlots($testId, array_column($rows, 'visitorId'));
             $newSlots = [];
 
@@ -187,13 +193,18 @@ class m261126_000001_per_visitor_stats extends Migration
      * type and first conversion modes those counts are one per visitor and
      * goal, so a goal's day count is raised to them where the visitor records
      * fall short. Not in unlimited mode, which counted every repeat; nor where
-     * a goal would then count more visitors than converted at all.
+     * a goal would then count more visitors than converted at all. 1.0.0
+     * compared a conversion with the visitor's last one only, so a visitor
+     * who went back and forth between two goals is counted more than once
+     * for them: those records can't tell that visitor from several (README).
      *
      * @param array<string, array<string, array<string, array<string, int>>>> $counts
      */
     private function addConversionsWithoutSlots(int $testId, array &$counts): void
     {
-        $mode = Craft::$app->getProjectConfig()->get('plugins.abtestcraft.settings.conversionCountingMode');
+        // The setting the site runs with: config/abtestcraft.php over the project config (R16-U3)
+        $mode = ABTestCraft::getInstance()?->getSettings()->conversionCountingMode
+            ?? Craft::$app->getProjectConfig()->get('plugins.abtestcraft.settings.conversionCountingMode');
         if ($mode === 'unlimited') {
             return;
         }

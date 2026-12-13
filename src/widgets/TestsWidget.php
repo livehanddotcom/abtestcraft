@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\widgets;
 
 use Craft;
+use craft\elements\User;
 use craft\base\Widget;
+use craft\helpers\Html;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\models\Test;
 
 /**
@@ -39,6 +43,23 @@ class TestsWidget extends Widget
             return null;
         }
 
+        // Craft's Dashboard, where users land after logging in, renders every widget without catching: a failure
+        // in the plugin's database work (a table lost in a partial restore, a lock wait timeout) must leave it
+        // working (R14-F4). And not wait long for a lock on its tables either (R16-L6)
+        try {
+            return LockWait::bounded(fn() => $this->renderBody());
+        } catch (\Throwable $e) {
+            FailOpen::log('the A/B Tests widget', $e);
+
+            return Html::tag('p', Html::encode(Craft::t(
+                'abtestcraft',
+                'The tests couldn’t be loaded just now. The error is in Craft’s log.',
+            )), ['class' => 'light']);
+        }
+    }
+
+    private function renderBody(): string
+    {
         $plugin = ABTestCraft::getInstance();
         $tests = array_values(array_filter(
             $plugin->tests->getTestsByStatus('active'),
@@ -51,16 +72,25 @@ class TestsWidget extends Widget
         usort($rows, fn(array $a, array $b) => (self::rank($a) <=> self::rank($b))
             ?: strnatcasecmp((string) $a['test']->name, (string) $b['test']->name));
 
+        $user = Craft::$app->getUser()->getIdentity();
+
         return Craft::$app->getView()->renderTemplate('abtestcraft/_widgets/tests', [
             'rows' => array_slice($rows, 0, self::LIMIT),
             'more' => max(0, count($rows) - self::LIMIT),
             'showSite' => Craft::$app->getIsMultiSite(),
-            'canManage' => Craft::$app->getUser()->checkPermission('abtestcraft:manageTests'),
+            'canManage' => ABTestCraft::canManageTests(Craft::$app->getUser()->getIdentity()),
+            // Resuming needs the test's page (as the Resume button on the results page does)
+            'resumable' => array_values(array_map(fn(Test $test) => (int) $test->id, array_filter(
+                $tests,
+                fn(Test $test) => $test->status === Test::STATUS_PAUSED
+                    && ABTestCraft::pageAccessProblems($test, $user instanceof User ? $user : null) === [],
+            ))),
         ]);
     }
 
     /**
-     * Order: winner found, running, paused by the guardrail, paused
+     * Order: winner found, paused by the guardrail, running, paused. The guardrail's come before the running ones: with
+     * more tests running than the widget shows, they were never in it (R18-JF-5).
      *
      * @param array{test: Test, stats: array<string, mixed>} $row
      */
@@ -68,9 +98,9 @@ class TestsWidget extends Widget
     {
         $test = $row['test'];
         if ($test->isRunning()) {
-            return !empty($row['stats']['isSignificant']) ? 0 : 1;
+            return !empty($row['stats']['isSignificant']) ? 0 : 2;
         }
 
-        return $test->guardrailTriggeredAt ? 2 : 3;
+        return $test->guardrailTriggeredAt ? 1 : 3;
     }
 }

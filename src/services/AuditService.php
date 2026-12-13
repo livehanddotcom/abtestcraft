@@ -159,7 +159,7 @@ class AuditService extends Component
             'action' => $action,
             'user' => $username,
             'userId' => $user?->id,
-            'timestamp' => (new \DateTime())->format('Y-m-d H:i:s'),
+            'timestamp' => (new \DateTime())->format(DATE_ATOM),
             'ip' => $this->getClientIp(),
         ], $context);
 

@@ -77,20 +77,69 @@ class ConsentService extends Component
             return false;
         }
         if ($own === '1') {
-            return true;
+            // A banner's later "no" withdraws it (R15-C2)
+            return !$this->bannerSaysNo();
         }
 
         return $this->bannerCookieGrantsConsent();
     }
 
     /**
+     * Whether the visitor said no: ABTestCraft's own cookie records a "no", or
+     * a banner's cookie records a choice without analytics. Different from no
+     * record at all: Safari deletes cookies set by JavaScript (ABTestCraft's
+     * and most banners') after 7 days, so a returning visitor who consented
+     * has none until the banner sends their choice again (R13-C1).
+     */
+    public function hasWithdrawnConsent(): bool
+    {
+        if (!$this->isRequired() || $this->hasConsent()) {
+            return false;
+        }
+        if (($_COOKIE[self::CONSENT_COOKIE] ?? null) === '0') {
+            return true;
+        }
+
+        return $this->bannerSaysNo();
+    }
+
+    /**
+     * Whether a banner's cookie records a choice without analytics, and none records one with it
+     */
+    private function bannerSaysNo(): bool
+    {
+        if ($this->bannerCookieGrantsConsent()) {
+            return false;
+        }
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $presets = match ($settings->consentCookie) {
+            'auto' => array_keys(self::BANNER_PRESETS),
+            'custom', 'none' => [],
+            default => [$settings->consentCookie],
+        };
+        foreach ($presets as $preset) {
+            if ($this->bannerDenies($preset)) {
+                return true;
+            }
+        }
+        if ($settings->consentCookie === 'custom' && $settings->consentCookieName !== '') {
+            // Present without the value that means yes
+            return $this->customCookie() !== null;
+        }
+
+        return false;
+    }
+
+    /**
      * Without consent, remove ABTestCraft's tracking cookies (for visitors
      * who were in a test and then withdrew consent). The consent cookie
-     * itself stays: it records the "no".
+     * itself stays: it records the "no". Only when they said no: with no
+     * record of a choice either way, they're left as they are (and still not
+     * counted until there is one) (R13-C1).
      */
     public function removeCookiesWithoutConsent(): void
     {
-        if (!$this->isRequired() || $this->hasConsent() || headers_sent()) {
+        if (!$this->isRequired() || headers_sent() || !$this->hasWithdrawnConsent()) {
             return;
         }
 
@@ -102,7 +151,10 @@ class ConsentService extends Component
 
         $secure = Craft::$app->getRequest()->getIsSecureConnection();
         foreach (array_keys($_COOKIE) as $name) {
-            if (!is_string($name) || !str_starts_with($name, '_abtestcraft_') || $name === self::CONSENT_COOKIE) {
+            // The consent cookie stays when it records the "no". A "yes" a banner has since overruled goes, so the
+            // page script agrees (R15-C2).
+            $kept = $name === self::CONSENT_COOKIE && $_COOKIE[$name] !== '1';
+            if (!is_string($name) || !str_starts_with($name, '_abtestcraft_') || $kept) {
                 continue;
             }
             setcookie($name, '', [
@@ -126,8 +178,22 @@ class ConsentService extends Component
      * before re-sending the stored choice as an update; treating that default
      * as a "no" would briefly withdraw consent, and the page-visit beacon
      * firing in that moment would remove a consenting visitor's cookies.
+     *
+     * A `default` of "granted" counts only when no choice is stored yet, and
+     * only when the page sets no default for a region (R14-C1): with
+     * `default: denied` for the EU and `default: granted` everywhere else,
+     * the script can't tell where the visitor is, so it waits for the
+     * visitor's choice.
+     *
+     * Withdrawing consent asks the server to remove the visitor's cookies
+     * there and then (the visitor ID and the test cookies are HttpOnly: the
+     * script can't), half a second later in case the banner corrects itself.
+     * The marker cookie stays until the server has, so if they leave first,
+     * the next page's beacon does it (R14-C2, R18-A2).
+     *
+     * @param string|null $endpoint A fixed stand-in for the page-visit endpoint, for comparing the script itself
      */
-    public function getConsentScript(): string
+    public function getConsentScript(?string $endpoint = null): string
     {
         if (!$this->isRequired()) {
             return '';
@@ -139,22 +205,35 @@ class ConsentService extends Component
         $signal = Json::encode($settings->consentModeSignal, $flags);
         $maxAge = max(1, $settings->cookieDuration) * 86400;
         $banner = $this->getBannerCheckScript();
+        $marker = AssignmentService::MARKER_COOKIE;
+        $endpoint ??= ABTestCraft::getInstance()->pageVisits->actionPath('abtestcraft/track/page');
+        $url = Json::encode($endpoint, $flags | JSON_UNESCAPED_SLASHES);
 
         return <<<JS
 <script>(function(){
 var C={$cookie},S={$signal};
 function set(v){var c=C+'='+(v?'1':'0')+';path=/;max-age={$maxAge};SameSite=Lax';
 if(location.protocol==='https:'){c+=';Secure';}document.cookie=c;
-if(!v){document.cookie='_abtestcraft_on=;path=/;max-age=0';document.cookie='_abtestcraft_first=;path=/;max-age=0';}}
+if(!v){document.cookie='_abtestcraft_first=;path=/;max-age=0';setTimeout(gone,500);}}
+function gone(){if(ck(C)!=='0'||ck('{$marker}')!=='1'||document.prerendering||!window.fetch){return;}
+var d=new FormData();d.append('url',location.href);
+fetch({$url},{method:'POST',body:d,credentials:'same-origin',keepalive:true}).catch(function(){});}
 function ck(n){var a=document.cookie.split(';');for(var i=0;i<a.length;i++){var p=a[i].replace(/^\s+/,'');
 if(p.indexOf(n+'=')===0){var v=p.substring(n.length+1);
 try{return decodeURIComponent(v);}catch(e){return v;}}}return null;}
 var A=window.ABTestCraft=window.ABTestCraft||{};A.setConsent=function(v){set(!!v);};
+if(typeof A._consent==='boolean'){set(A._consent);delete A._consent;}
 A.hasConsent=function(){var o=ck(C);if(o==='0'){return false;}if(o==='1'){return true;}{$banner}};
 if(!S){return;}
-function seen(a){if(!a||a[0]!=='consent'||!a[2]||typeof a[2][S]!=='string'){return;}
-var g=a[2][S]==='granted';if(a[1]==='update'||(a[1]==='default'&&g)){set(g);}}
-var dl=window.dataLayer=window.dataLayer||[];for(var i=0;i<dl.length;i++){seen(dl[i]);}
+var R=false,D=false;
+function ours(a){return a&&a[0]==='consent'&&a[2]&&typeof a[2][S]==='string';}
+function seen(a){if(!ours(a)){return;}var g=a[2][S]==='granted';
+if(a[1]==='update'){D=false;set(g);return;}if(a[1]!=='default'){return;}
+if(a[2].region!=null){if(!R){R=true;if(D){D=false;document.cookie=C+'=;path=/;max-age=0';}}return;}
+if(g&&!R&&ck(C)===null){D=true;set(true);}}
+var dl=window.dataLayer=window.dataLayer||[];
+for(var i=0;i<dl.length;i++){if(ours(dl[i])&&dl[i][1]==='default'&&dl[i][2].region!=null){R=true;}}
+for(i=0;i<dl.length;i++){seen(dl[i]);}
 var p=dl.push;dl.push=function(){for(var j=0;j<arguments.length;j++){seen(arguments[j]);}
 return p.apply(dl,arguments);};
 })();</script>
@@ -251,15 +330,55 @@ JS;
         }
     }
 
+    /**
+     * Whether a banner's cookie records a choice made without analytics (not
+     * just the defaults some banners store before the visitor chooses)
+     */
+    private function bannerDenies(string $preset): bool
+    {
+        $cookie = fn(string $name): ?string => is_string($_COOKIE[$name] ?? null)
+            ? rawurldecode($_COOKIE[$name])
+            : null;
+        if ($this->bannerGrants($preset)) {
+            return false;
+        }
+
+        return match ($preset) {
+            // Set once the visitor chooses
+            'cookiebot' => $cookie('CookieConsent') !== null,
+            'cookieconsent' => $cookie('cc_cookie') !== null,
+            'complianz' => ($cookie('cmplz_statistics') ?? $cookie('cmplz_rt_statistics')) === 'deny',
+            // Also stored before a choice: only once the visitor acted
+            'cookieyes' => preg_match('/(?:^|,)action:yes(?:,|$)/', (string) $cookie('cookieyes-consent')) === 1,
+            'onetrust' => preg_match('/(?:^|&)interactionCount=[1-9]/', (string) $cookie('OptanonConsent')) === 1,
+            default => false,
+        };
+    }
+
     private function customCookieGrants(): bool
     {
         $settings = ABTestCraft::getInstance()->getSettings();
-        $value = $settings->consentCookieName !== '' ? ($_COOKIE[$settings->consentCookieName] ?? null) : null;
-        if (!is_string($value)) {
+        $value = $this->customCookie();
+        if ($value === null) {
             return false;
         }
 
         return $settings->consentCookieValue === ''
             || str_contains(rawurldecode($value), $settings->consentCookieValue);
+    }
+
+    /**
+     * The custom consent cookie's value. PHP stores a cookie whose name has a dot in it (site.consent) under an
+     * underscore (site_consent), so it's looked up both ways (R15-C1).
+     */
+    private function customCookie(): ?string
+    {
+        $name = ABTestCraft::getInstance()->getSettings()->consentCookieName;
+        if ($name === '') {
+            return null;
+        }
+        $value = $_COOKIE[$name] ?? $_COOKIE[strtr($name, '.', '_')] ?? null;
+
+        return is_string($value) ? $value : null;
     }
 }

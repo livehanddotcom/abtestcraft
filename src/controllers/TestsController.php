@@ -28,6 +28,32 @@ use yii\web\Response;
  */
 class TestsController extends Controller
 {
+    use RequiresPluginAccess;
+
+    /** Why the posted test can't be acted on (deleted or trashed in another tab), see getPostedTest() */
+    private ?string $postedTestProblem = null;
+
+    /**
+     * A button on a page opened before the test was trashed or deleted for good gets a message on the Tests page, not
+     * an error page (R18-A1). Requests from scripts keep the error.
+     */
+    public function runAction($id, $params = []): mixed
+    {
+        try {
+            return parent::runAction($id, $params);
+        } catch (\Throwable $e) {
+            if ($this->postedTestProblem === null || $this->request->getAcceptsJson()) {
+                throw $e;
+            }
+            Craft::$app->getSession()->setError($this->postedTestProblem);
+
+            return $this->redirect(UrlHelper::cpUrl(
+                'abtestcraft/tests',
+                $e instanceof BadRequestHttpException ? ['status' => 'trashed'] : []
+            ));
+        }
+    }
+
     /**
      * List all tests
      */
@@ -65,6 +91,9 @@ class TestsController extends Controller
                 array_filter($tests, fn(Test $test) => !$test->isCompleted())
             ));
 
+        // Tests nobody is assigned to, or whose winner isn't shown, because a page is deleted or in the trash
+        $missingPages = $statusFilter === 'trashed' ? [] : ABTestCraft::getInstance()->tests->getMissingPages($tests);
+
         $testsWithStats = [];
         foreach ($tests as $test) {
             $stats = $batchStats[$test->id] ?? [];
@@ -79,6 +108,7 @@ class TestsController extends Controller
                     ? ($stats['timeEstimate'] ?? null)
                     : null,
                 'commerceMissing' => $commerceMissing,
+                'missingPages' => $missingPages[$test->id] ?? [],
             ];
         }
 
@@ -117,6 +147,11 @@ class TestsController extends Controller
             $controlId = (int) $request->getQueryParam('controlEntryId');
             if ($controlId) {
                 $controlEntry = Entry::find()->id($controlId)->siteId($test->siteId)->status(null)->one();
+                // Only a page they can see: the form would otherwise show any entry's title by its ID
+                $user = static::currentUser();
+                if ($controlEntry && (!$user || !Craft::$app->getElements()->canView($controlEntry, $user))) {
+                    $controlEntry = null;
+                }
                 $test->controlEntryId = $controlEntry ? (int) $controlEntry->id : null;
             }
             if ($request->getQueryParam('variantType') === Test::VARIANT_TYPE_ENTRY) {
@@ -189,22 +224,32 @@ class TestsController extends Controller
         }
 
         $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
-        $timeEstimate = $stats['timeEstimate'];
+        // None for a test judged on purchases that can't be counted, as on the Tests page (R18-A4)
+        $timeEstimate = ABTestCraft::getInstance()->commerce->cantReachResult($test) ? null : $stats['timeEstimate'];
 
         // Links shared with people without control panel access, with their URLs
         $shareLinks = [];
-        if (Craft::$app->getUser()->checkPermission('abtestcraft:shareTests')) {
+        if (ABTestCraft::canShareTests(static::currentUser())) {
             $service = ABTestCraft::getInstance()->shareLinks;
+            // A preview link shows the variants' content, drafts included: its address only for someone who could
+            // create it (R17-P1). Anyone who can share can still revoke it.
+            $canPreview = $this->canViewTestEntries($test);
             foreach ($service->getLinksForTest((int) $test->id) as $link) {
-                $shareLinks[] = ['link' => $link, 'url' => $service->getUrl($link, $test)];
+                $shareLinks[] = [
+                    'link' => $link,
+                    'url' => $link->isPreview() && !$canPreview ? null : $service->getUrl($link, $test),
+                    'hidden' => $link->isPreview() && !$canPreview,
+                ];
             }
         }
 
         return $this->renderTemplate('abtestcraft/tests/_results', [
             'test' => $test,
+            'pageProblem' => ABTestCraft::canManageTests(static::currentUser()) ? $this->pageProblem($test) : null,
             'stats' => $stats,
             'timeEstimate' => $timeEstimate,
             'shareLinks' => $shareLinks,
+            'unchangedVariants' => ABTestCraft::getInstance()->variantDrafts->getUnchangedVariants($test),
             'expiryOptions' => ShareLink::EXPIRY_OPTIONS,
             'history' => ABTestCraft::getInstance()->activity->getForTest((int) $test->id),
         ]);
@@ -250,8 +295,8 @@ class TestsController extends Controller
         // Auto-generate handle from name if empty or still matches a previous auto-generation
         $test->generateHandle();
 
-        $test->hypothesis = $request->getBodyParam('hypothesis');
-        $test->variantDescription = $request->getBodyParam('variantDescription');
+        $test->hypothesis = self::text($request->getBodyParam('hypothesis'));
+        $test->variantDescription = self::text($request->getBodyParam('variantDescription'));
 
         // Element select returns an array of IDs, get the first one and cast to int
         $controlEntryIds = $request->getBodyParam('controlEntryId');
@@ -264,8 +309,10 @@ class TestsController extends Controller
         $test->controlEntryId = $controlId ? (int) $controlId : null;
 
         // Where the variant comes from: a draft of the original page, or another entry
+        // Fixed once the test has started: switching would leave it with no variant, its draft released (R13-E3)
         $variantType = $request->getBodyParam('variantType');
-        if (in_array($variantType, [Test::VARIANT_TYPE_DRAFT, Test::VARIANT_TYPE_ENTRY], true)) {
+        $started = $test->id && ($test->startedAt !== null || $test->status !== Test::STATUS_DRAFT);
+        if (!$started && in_array($variantType, [Test::VARIANT_TYPE_DRAFT, Test::VARIANT_TYPE_ENTRY], true)) {
             $test->variantType = $variantType;
         }
         // The first variant (the form's other variants follow in applyVariantsFromRequest())
@@ -273,6 +320,21 @@ class TestsController extends Controller
             $first->entryId = null;
             // An existing draft of the page, or empty to create one on save (not for an ended test)
             $draftId = (int) $request->getBodyParam('variantDraftId');
+            // A draft deleted since the form was opened ("Delete the variant draft"): as if none was chosen
+            if ($draftId && !Entry::find()->draftId($draftId)->site('*')->status(null)->exists()) {
+                $draftId = 0;
+            }
+            // The test's own draft, which this user can't view (someone else's, without "View other
+            // users' drafts"): they couldn't have chosen to replace it, so it stays (R13-E1)
+            if (!$draftId && $previousDraftId && $previousControlId === $test->controlEntryId) {
+                $current = Entry::find()->draftId($previousDraftId)->siteId($test->siteId)->status(null)->one();
+                $user = static::currentUser();
+                $hidden = $current !== null && !$user?->admin
+                    && ($user === null || !Craft::$app->getElements()->canView($current, $user));
+                if ($hidden) {
+                    $draftId = (int) $previousDraftId;
+                }
+            }
             $first->draftId = $draftId ?: null;
             $test->createVariantDraft = !$draftId && !$test->isCompleted();
             // A different original page needs its own draft (the old one is left as a regular draft)
@@ -284,7 +346,10 @@ class TestsController extends Controller
                 }
             }
         } else {
-            $first->entryId = $variantId ? (int) $variantId : null;
+            // A started test's variant entry stays unless another is posted (as for its other variants)
+            if ($variantEntryIds !== null || !$started) {
+                $first->entryId = $variantId ? (int) $variantId : null;
+            }
             $first->draftId = null;
         }
 
@@ -293,13 +358,13 @@ class TestsController extends Controller
 
         // Keep legacy fields for backward compatibility
         // (the form always sends them; a request without them keeps the test's own)
-        $test->goalType = (string) ($request->getBodyParam('goalType') ?? $test->goalType);
-        $test->goalValue = $request->getBodyParam('goalValue') ?? $test->goalValue;
+        $test->goalType = self::text($request->getBodyParam('goalType')) ?? $test->goalType;
+        $test->goalValue = self::text($request->getBodyParam('goalValue')) ?? $test->goalValue;
 
         // The goal results are judged on (empty = any goal). It has to be one
         // of the goals enabled in this same form.
         $goalsData = (array) $request->getBodyParam('goals', []);
-        $primaryGoalType = (string) $request->getBodyParam('primaryGoalType', '');
+        $primaryGoalType = self::text($request->getBodyParam('primaryGoalType')) ?? '';
         $test->primaryGoalType = $primaryGoalType !== '' ? $primaryGoalType : null;
         $primaryGoalDisabled = $test->primaryGoalType !== null
             && empty($goalsData[$test->primaryGoalType]['isEnabled']);
@@ -307,12 +372,14 @@ class TestsController extends Controller
         // Schedule (date/time fields post in the editor's timezone). A running
         // test has already started; a start time left on it would restart it
         // if it were paused later.
+        $previousStartAt = $test->scheduledStartAt;
+        $previousWinnerRule = $test->whenWinnerFound;
         $test->scheduledStartAt = $test->isRunning()
             ? null
-            : (DateTimeHelper::toDateTime($request->getBodyParam('scheduledStartAt')) ?: null);
-        $test->scheduledEndAt = DateTimeHelper::toDateTime($request->getBodyParam('scheduledEndAt')) ?: null;
+            : self::postedDate($request->getBodyParam('scheduledStartAt'), $previousStartAt);
+        $test->scheduledEndAt = self::postedDate($request->getBodyParam('scheduledEndAt'), $test->scheduledEndAt);
 
-        $test->whenWinnerFound = (string) $request->getBodyParam('whenWinnerFound', Test::WINNER_NOTIFY);
+        $test->whenWinnerFound = self::text($request->getBodyParam('whenWinnerFound')) ?? Test::WINNER_NOTIFY;
 
         // Who's in the test (null: everyone)
         $test->targeting = VisitorGroups::normalizeTargeting($request->getBodyParam('targeting'));
@@ -326,14 +393,15 @@ class TestsController extends Controller
 
         // Safety guardrail
         $guardrail = (array) $request->getBodyParam('guardrail', []);
+        $guardrailGoal = self::text($guardrail['goalType'] ?? null) ?? '';
         $test->guardrail = [
             'enabled' => !empty($guardrail['enabled']),
             'drop' => (int) ($guardrail['drop'] ?? Test::GUARDRAIL_DEFAULTS['drop']),
-            'goalType' => ($guardrail['goalType'] ?? '') !== '' ? (string) $guardrail['goalType'] : null,
+            'goalType' => $guardrailGoal !== '' ? $guardrailGoal : null,
             'confidence' => (float) ($guardrail['confidence'] ?? Test::GUARDRAIL_DEFAULTS['confidence']),
             'minVisitors' => (int) ($guardrail['minVisitors'] ?? Test::GUARDRAIL_DEFAULTS['minVisitors']),
             'minConversions' => (int) ($guardrail['minConversions'] ?? Test::GUARDRAIL_DEFAULTS['minConversions']),
-            'action' => (string) ($guardrail['action'] ?? Test::GUARDRAIL_DEFAULTS['action']),
+            'action' => self::text($guardrail['action'] ?? null) ?? Test::GUARDRAIL_DEFAULTS['action'],
         ];
 
         // Creating or choosing the variant draft follows Craft's draft permissions
@@ -352,8 +420,12 @@ class TestsController extends Controller
                 $goalProblems[$goalData['goalType']] = $problem;
             }
         }
-        // Only pages this user may edit can be tested, and only entries they can see used as variants
-        $entryProblems = $this->entryAccessProblems($test);
+        // Only pages this user may edit can be tested, and only entries they can see used as variants. A new start
+        // time, or "show the winner to everyone", shows the variant to visitors later with nobody to check then: it
+        // needs the same rights as starting the test or showing its winner (R18-X1).
+        $showsLater = ($test->scheduledStartAt !== null && $test->scheduledStartAt != $previousStartAt)
+            || ($test->whenWinnerFound === Test::WINNER_SERVE && $previousWinnerRule !== Test::WINNER_SERVE);
+        $entryProblems = $this->entryAccessProblems($test, $showsLater);
         // Saved by someone else since this form was opened: saving would undo their changes (the form sends
         // every setting as it was then). Refused until the page is reloaded.
         $openedAt = $request->getBodyParam('savedAt');
@@ -362,7 +434,9 @@ class TestsController extends Controller
         $refused = $primaryGoalDisabled || $draftProblem !== null || $goalProblems !== [] || $entryProblems !== []
             || $savedSince;
 
-        if ($refused || !ABTestCraft::getInstance()->tests->saveTest($test)) {
+        // Checked again as it's saved, under the test's lock: two people saving at once can't both win
+        $openedAtTime = $testId && is_numeric($openedAt) ? (int) $openedAt : null;
+        if ($refused || !ABTestCraft::getInstance()->tests->saveSettings($test, $openedAtTime)) {
             if ($refused) {
                 $test->validate();
             }
@@ -378,9 +452,12 @@ class TestsController extends Controller
             foreach ($entryProblems as $field => $problem) {
                 $test->addError($field, $problem);
             }
-            if ($savedSince) {
-                $test->addError('savedAt', 'Someone else saved this test after you opened it, so saving would undo '
-                    . 'their changes. Reload the page to see them, then make your changes again.');
+            if ($savedSince || $test->hasErrors('savedAt')) {
+                if (!$test->hasErrors('savedAt')) {
+                    $test->addError('savedAt', 'This test was saved after you opened it (by someone else, or by you in '
+                        . 'another tab), so saving would undo those changes. Reload the page to see them, then make '
+                        . 'your changes again.');
+                }
                 // The form keeps the time it was opened, so saving again is refused too
                 $test->dateUpdated = (new \DateTime())->setTimestamp((int) $openedAt);
             }
@@ -504,9 +581,9 @@ class TestsController extends Controller
         $this->requirePermission('abtestcraft:manageTests');
 
         $test = $this->getPostedTest();
-        $test->learnings = Craft::$app->getRequest()->getBodyParam('learnings');
+        $test->learnings = self::text(Craft::$app->getRequest()->getBodyParam('learnings'));
 
-        if (!ABTestCraft::getInstance()->tests->saveTest($test)) {
+        if (!ABTestCraft::getInstance()->tests->saveSettings($test)) {
             $reason = $test->getFirstError('learnings') ?? '';
             Craft::$app->getSession()->setError(trim('Could not save learnings. ' . $reason));
             return null;
@@ -524,7 +601,7 @@ class TestsController extends Controller
     public function actionCreateShareLink(): ?Response
     {
         $this->requirePostRequest();
-        $this->requirePermission('abtestcraft:shareTests');
+        $this->requireShareTests();
 
         $test = $this->getPostedTest();
         $request = Craft::$app->getRequest();
@@ -544,6 +621,13 @@ class TestsController extends Controller
                 Craft::t('abtestcraft', 'The original page has no URL, so it can\'t be previewed.')
             );
         }
+        // A preview link shows the variants' content, drafts included: only to someone who can see it
+        if ($type === ShareLink::TYPE_PREVIEW && !$this->canViewTestEntries($test)) {
+            return $this->asFailure(Craft::t(
+                'abtestcraft',
+                'You can’t view this test’s page or one of its variants, so you can’t share a preview of them.'
+            ));
+        }
 
         $label = $request->getBodyParam('label');
         $link = ABTestCraft::getInstance()->shareLinks->create($test, $type, $days, is_string($label) ? $label : null);
@@ -562,7 +646,7 @@ class TestsController extends Controller
     public function actionRevokeShareLink(): Response
     {
         $this->requirePostRequest();
-        $this->requirePermission('abtestcraft:shareTests');
+        $this->requireShareTests();
 
         $id = Craft::$app->getRequest()->getRequiredBodyParam('linkId');
         $shareLinks = ABTestCraft::getInstance()->shareLinks;
@@ -600,7 +684,7 @@ class TestsController extends Controller
             $activity = $this->getPostedActivity($test);
             ABTestCraft::getInstance()->activity->saveNote($activity, $text);
         } else {
-            $date = DateTimeHelper::toDateTime($request->getBodyParam('date')) ?: null;
+            $date = self::postedDate($request->getBodyParam('date'));
             ABTestCraft::getInstance()->activity->addNote($test, $text, $date);
         }
 
@@ -690,10 +774,15 @@ class TestsController extends Controller
         $test = ABTestCraft::getInstance()->tests->getTestById($this->getTestIdParam());
 
         if (!$test) {
+            $this->postedTestProblem = Craft::t(
+                'abtestcraft',
+                'This test doesn’t exist any more: it was permanently deleted, maybe in another tab.'
+            );
             throw new NotFoundHttpException('Test not found');
         }
 
         if ($test->isTrashed() && !$allowTrashed) {
+            $this->postedTestProblem = Craft::t('abtestcraft', 'This test is in the trash. Restore it first.');
             throw new BadRequestHttpException(
                 Craft::t('abtestcraft', 'This test is in the trash. Restore it first.')
             );
@@ -889,6 +978,7 @@ class TestsController extends Controller
         // The stored status, not isRunning(): that's always false in the trash
         $wasRunning = $test->status === Test::STATUS_RUNNING;
         $wasServing = $test->status === Test::STATUS_COMPLETED && $test->serveWinner;
+        $startPassed = $test->scheduledStartAt !== null && $test->scheduledStartAt <= new \DateTime();
 
         if (!ABTestCraft::getInstance()->tests->restoreTest($test)) {
             return $this->asFailure(Craft::t('abtestcraft', 'Could not restore test.'));
@@ -901,6 +991,10 @@ class TestsController extends Controller
             $wasServing => Craft::t(
                 'abtestcraft',
                 'Test restored. Its winner isn’t shown to everyone any more; show it again from its results page.'
+            ),
+            $startPassed => Craft::t(
+                'abtestcraft',
+                'Test restored. Its start time passed while it was in the trash, so start it, or give it a new one.'
             ),
             default => Craft::t('abtestcraft', 'Test restored.'),
         });
@@ -981,10 +1075,11 @@ class TestsController extends Controller
         $test = $this->getPostedTest();
 
         if (!ABTestCraft::getInstance()->tests->pauseTest($test)) {
+            $message = $test->getFirstError('status') ?? 'Could not pause test.';
             if (Craft::$app->getRequest()->getAcceptsJson()) {
-                return $this->asFailure('Could not pause test.');
+                return $this->asFailure($message);
             }
-            Craft::$app->getSession()->setError('Could not pause test.');
+            Craft::$app->getSession()->setError($message);
             return $this->redirectToPostedUrl($test);
         }
 
@@ -1005,7 +1100,12 @@ class TestsController extends Controller
         $this->requirePermission('abtestcraft:manageTests');
 
         $test = $this->getPostedTest();
-        $winner = Craft::$app->getRequest()->getBodyParam('winner') ?: null;
+        // A list (a hand-made request): not the same as no winner, which would end the test
+        if (is_array(Craft::$app->getRequest()->getBodyParam('winner'))) {
+            Craft::$app->getSession()->setError('Choose one winner.');
+            return $this->redirectToPostedUrl($test);
+        }
+        $winner = self::text(Craft::$app->getRequest()->getBodyParam('winner')) ?: null;
         $serveWinner = (bool) Craft::$app->getRequest()->getBodyParam('serveWinner');
         $serveToGroup = (bool) Craft::$app->getRequest()->getBodyParam('serveToGroup');
         $publish = (bool) Craft::$app->getRequest()->getBodyParam('publishVariant');
@@ -1123,7 +1223,7 @@ class TestsController extends Controller
         }
 
         // The variant asked for, else the winner (or the only variant)
-        $key = Craft::$app->getRequest()->getBodyParam('variant') ?: null;
+        $key = self::text(Craft::$app->getRequest()->getBodyParam('variant')) ?: null;
         $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser(), $key);
         $key ??= Variant::isVariantKey((string) $test->winnerVariant)
             ? (string) $test->winnerVariant
@@ -1152,7 +1252,7 @@ class TestsController extends Controller
         }
 
         // The variant asked for, else the winner (or the only variant)
-        $key = Craft::$app->getRequest()->getBodyParam('variant') ?: null;
+        $key = self::text(Craft::$app->getRequest()->getBodyParam('variant')) ?: null;
         $result = ABTestCraft::getInstance()->variantDrafts->delete($test, static::currentUser(), $key);
         $key ??= Variant::isVariantKey((string) $test->winnerVariant)
             ? (string) $test->winnerVariant
@@ -1165,6 +1265,29 @@ class TestsController extends Controller
             : Craft::$app->getSession()->setError($result);
 
         return $this->redirectToPostedUrl($test);
+    }
+
+    /**
+     * "Get help"'s diagnostics, with and without names, when the dialog is
+     * opened: built with every page, they read the whole orders table twice
+     * (R10: about a second with a million orders)
+     */
+    public function actionDiagnostics(): Response
+    {
+        $this->requireAcceptsJson();
+        $this->requireViewResults();
+
+        $testId = (int) Craft::$app->getRequest()->getQueryParam('testId') ?: null;
+        $test = $testId ? ABTestCraft::getInstance()->tests->getTestById($testId) : null;
+        if ($testId && !$test) {
+            throw new NotFoundHttpException('Test not found');
+        }
+
+        $diagnostics = ABTestCraft::getInstance()->diagnostics;
+        return $this->asJson([
+            'full' => $diagnostics->build($test, false),
+            'hidden' => $diagnostics->build($test, true),
+        ]);
     }
 
     /**
@@ -1209,12 +1332,33 @@ class TestsController extends Controller
             );
         }
 
+        // Never an entry the user can't view (a refused save shows what was posted, which can be any entry)
+        $user = static::currentUser();
+        $canView = fn(Entry $entry) => $user?->admin
+            || ($user !== null && Craft::$app->getElements()->canView($entry, $user));
+        $viewable = fn(?Entry $entry) => $entry !== null && $canView($entry) ? $entry : null;
+        $versionEntries = [];
+        foreach ($test->getVariants() as $variant) {
+            $versionEntries[$variant->key] = $viewable($test->getVariantEntry($variant->key));
+        }
+
         return [
             'test' => $test,
+            'pageProblem' => $test->controlEntryId ? $this->pageProblem($test) : null,
+            'unchangedVariants' => $test->id && !$test->isCompleted()
+                ? ABTestCraft::getInstance()->variantDrafts->getUnchangedVariants($test)
+                : [],
+            // Whether it stops saving too, or only what shows the variant to visitors (see actionSave())
+            'canSaveTest' => !$test->controlEntryId || $this->entryAccessProblems($test, false) === [],
             'isNew' => $isNew,
-            'controlEntry' => $controlEntry,
-            'variantEntry' => $test->isDraftVariant() ? null : $variantEntry,
-            'variantDraft' => $test->isDraftVariant() ? $test->getVariantEntry() : null,
+            'controlEntry' => $viewable($controlEntry),
+            'variantEntry' => $test->isDraftVariant() ? null : $viewable($variantEntry),
+            'variantDraft' => $test->isDraftVariant() ? $viewable($test->getVariantEntry()) : null,
+            // A variant draft this user can't view: kept, without its name (R13-E1)
+            'hiddenVariantDraftId' => $test->isDraftVariant()
+                && $test->getVariantEntry() && !$viewable($test->getVariantEntry())
+                    ? $test->getFirstVariant()->draftId : null,
+            'versionEntries' => $versionEntries,
             'draftOptions' => array_map(fn(array $option) => [
                 'value' => $option['draftId'],
                 'label' => $this->draftOptionLabel($option),
@@ -1245,47 +1389,104 @@ class TestsController extends Controller
     }
 
     /**
-     * What stops the current user testing this page, keyed by the form field
-     * it's shown under: the plugin's permission covers every test, so Craft's
-     * own entry permissions decide which pages. The original page needs
-     * editing rights (drafts, or saving) on the test's site; an entry used as
-     * a variant needs viewing rights. Admins can do anything.
-     *
-     * @return array<string, string>
+     * Why this user can't start the test, or show or publish its variant (not
+     * allowed to edit its page on its site), for the pages to say up front
+     * rather than offer buttons that are refused
      */
-    private function entryAccessProblems(Test $test): array
+    /**
+     * A posted value as text. A list (only a hand-made request sends one for these fields) counts as empty, so
+     * it gets a validation message rather than a type error.
+     */
+    private static function text(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        return is_scalar($value) ? (string) $value : '';
+    }
+
+    /**
+     * A posted date and time field, or null when it's empty or not a date (a list where the date or time
+     * should be counts as empty, as in text()). The stored time when it's the same one.
+     */
+    private static function postedDate(mixed $value, ?\DateTime $stored = null): ?\DateTime
+    {
+        if (is_array($value) && array_filter($value, fn($part) => $part !== null && !is_scalar($part))) {
+            return null;
+        }
+        $posted = DateTimeHelper::toDateTime($value) ?: null;
+
+        // The field has no room for which of the two 1:30s of the night the clocks go back is meant, so saving the
+        // form unchanged moved a time in the second one an hour earlier (R18-JD-7)
+        if ($posted !== null && $stored !== null) {
+            // On the form's own clock, the editor's
+            $zone = is_array($value) ? ($value['timezone'] ?? null) : null;
+            $zone = is_string($zone) ? DateTimeHelper::normalizeTimeZone($zone) : false;
+            $zone = new \DateTimeZone($zone ?: Craft::$app->getTimeZone());
+            $sameOnTheClock = (clone $stored)->setTimezone($zone)->format('Y-m-d H:i')
+                === (clone $posted)->setTimezone($zone)->format('Y-m-d H:i');
+            if ($sameOnTheClock) {
+                return $stored;
+            }
+        }
+
+        return $posted;
+    }
+
+    private function pageProblem(Test $test): ?string
+    {
+        $problems = array_unique($this->entryAccessProblems($test));
+
+        return $problems === [] ? null : implode(' ', $problems);
+    }
+
+    /**
+     * "Share tests with clients", with results access (see ABTestCraft::canShareTests())
+     */
+    private function requireShareTests(): void
+    {
+        if (!ABTestCraft::canShareTests(static::currentUser())) {
+            throw new ForbiddenHttpException('User is not authorized to perform this action.');
+        }
+    }
+
+    /**
+     * Whether the current user can view the test's page and every variant
+     * (its drafts, for a "Change this page" test) on the test's site, as a
+     * preview link shows them to anyone who has it. Admins can.
+     */
+    private function canViewTestEntries(Test $test): bool
     {
         $user = static::currentUser();
-        if (!$user || $user->admin) {
-            return [];
+        if (!$user) {
+            return false;
+        }
+        if ($user->admin) {
+            return true;
         }
 
         $elements = Craft::$app->getElements();
-        $problems = [];
-        $page = $test->controlEntryId
-            ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()
-            : null;
-        if ($page) {
-            $canEdit = method_exists($elements, 'canCreateDrafts')
-                ? $elements->canCreateDrafts($page, $user)
-                : $elements->canSave($page, $user);
-            if (!$elements->canView($page, $user) || !$canEdit) {
-                $problems['controlEntryId'] = 'You can’t edit this page (on this site), so you can’t test it.';
+        $entries = [$test->getControlEntry()];
+        foreach ($test->getVariantKeys() as $key) {
+            $entries[] = $test->getVariantEntry($key);
+        }
+        foreach (array_filter($entries) as $entry) {
+            if (!$elements->canView($entry, $user)) {
+                return false;
             }
         }
 
-        if (!$test->isDraftVariant()) {
-            foreach ($test->getVariants() as $variant) {
-                $entry = $variant->entryId
-                    ? Entry::find()->id($variant->entryId)->siteId($test->siteId)->status(null)->one()
-                    : null;
-                if ($entry && !$elements->canView($entry, $user)) {
-                    $problems['variantEntries_' . $variant->key] = $test->getVersionLabel($variant->key)
-                        . ' is an entry you can’t view, so it can’t be used as a variant.';
-                }
-            }
-        }
+        return true;
+    }
 
-        return $problems;
+    /**
+     * What stops the current user testing this page (see ABTestCraft::pageAccessProblems())
+     *
+     * @return array<string, string>
+     */
+    private function entryAccessProblems(Test $test, bool $showing = true): array
+    {
+        return ABTestCraft::pageAccessProblems($test, static::currentUser(), $showing);
     }
 }

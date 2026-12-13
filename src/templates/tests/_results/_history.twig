@@ -5,10 +5,10 @@
  #}
 {% import '_includes/forms' as forms %}
 {% set shown = 15 %}
-{% set redirect = 'abtestcraft/tests/' ~ test.id ~ '/results#abtc-history' %}
+{% set redirect = 'abtestcraft/tests/' ~ test.id ~ '/results?panel=history' %}
 
 {% macro noteForm(test, redirect, item, value, label) %}
-    <form method="post" class="abtc-tl-form">
+    <form method="post" class="abtc-tl-form" data-confirm-unload>
         {{ csrfInput() }}
         {{ actionInput(item ? 'abtestcraft/tests/save-note' : 'abtestcraft/tests/add-note') }}
         {{ redirectInput(redirect) }}
@@ -49,7 +49,8 @@
             <span class="abtc-tl-title">{{ item.summary }}</span>
             {% if by %}<span class="abtc-tl-by">by {{ by }}</span>{% endif %}
             <time class="abtc-tl-time" datetime="{{ item.eventAt|atom }}">
-                {{- item.data.dateOnly ?? false ? item.eventAt|date('short') : item.eventAt|datetime('short') -}}
+                {# (a note for a day says that day wherever it's read: R18-JD-4) #}
+                {{- item.day ? (item.day ~ 'T12:00:00Z')|date('short', 'UTC') : (item.data.dateOnly ?? false ? item.eventAt|date('short') : item.eventAt|datetime('short')) -}}
             </time>
         </div>
 
@@ -57,9 +58,10 @@
             <p class="abtc-tl-detail">{{ item.data.message }}</p>
         {% endif %}
 
-        {% if item.changes is not empty %}
+        {% set changes = item.getChangesFor(currentUser) %}
+        {% if changes is not empty %}
             <ul class="abtc-tl-changes">
-                {% for change in item.changes %}
+                {% for change in changes %}
                     <li>
                         <strong>{{ change.label }}</strong>
                         {%- if change.from == '' and change.to == '' %} changed
@@ -75,16 +77,19 @@
 
         {% if item.type == 'pageEdited' and (item.data.draftId ?? false) %}
             {% set draft = craft.entries.draftId(item.data.draftId).siteId(test.siteId).status(null).one() %}
+            {% set seenWhen = (item.data.paused ?? false) ? 'while the test was paused, so nobody saw it then' : 'variant visitors saw the change right away' %}
             <p class="abtc-tl-detail">
-                {% if draft %}
-                    <a href="{{ draft.cpEditUrl }}">{{ draft.draftName }}</a><span class="light">: variant visitors saw the change right away</span>
+                {% if draft and currentUser and draft.canView(currentUser) %}
+                    <a href="{{ draft.cpEditUrl }}">{{ draft.draftName }}</a><span class="light">: {{ seenWhen }}</span>
+                {% elseif draft %}
+                    The variant draft<span class="light">: {{ seenWhen }}</span>
                 {% else %}
                     The variant draft <span class="light">(since published or deleted)</span>
                 {% endif %}
             </p>
         {% elseif item.type in ['variantPublished', 'variantDeleted'] %}
             {% set entry = craft.entries.id(item.data.entryId ?? 0).siteId(test.siteId).status(null).one() %}
-            {% if entry %}
+            {% if entry and currentUser and entry.canView(currentUser) %}
                 <p class="abtc-tl-detail">
                     <a href="{{ entry.cpEditUrl }}">{{ entry.title }}</a>{% if item.type == 'variantPublished' %}<span class="light">: its revisions can undo it</span>{% endif %}
                 </p>
@@ -92,10 +97,12 @@
         {% elseif item.type == 'pageEdited' %}
             {% set entry = craft.entries.id(item.data.entryId ?? 0).siteId(test.siteId).status(null).one() %}
             <p class="abtc-tl-detail">
-                {% if entry %}
+                {% if entry and not (currentUser and entry.canView(currentUser)) %}
+                    The page <span class="light">(an entry you can’t view)</span>
+                {% elseif entry %}
                     <a href="{{ entry.cpEditUrl }}">{{ entry.title }}</a><span class="light">: its revisions show what changed</span>
                 {% else %}
-                    {{ item.data.title ?? 'The page' }} <span class="light">(since deleted)</span>
+                    {{ item.canSeeEntryName(currentUser, item.data.entryId ?? null) ? (item.data.title ?? 'The page') : 'The page' }} <span class="light">(since deleted)</span>
                 {% endif %}
             </p>
         {% endif %}
@@ -115,7 +122,7 @@
 
         {% if canManage %}
             <div class="abtc-tl-tools{{ not item.note ? ' is-empty' }}">
-                <details class="abtc-tl-edit">
+                <details class="abtc-tl-edit" ontoggle="if (this.open) { this.querySelector('textarea').focus(); }">
                     <summary class="abtc-tl-link">{{ item.note ? 'Edit note' : 'Add a note' }}<span class="visually-hidden"> to “{{ item.summary }}”</span></summary>
                     {{ m.noteForm(test, redirect, item, item.note, (item.note ? 'Edit note' : 'Add a note') ~ ' to “' ~ item.summary ~ '”') }}
                 </details>
@@ -143,9 +150,9 @@
         </div>
 
         {% if canManage %}
-            <details class="abtc-history-add">
+            <details class="abtc-history-add" ontoggle="if (this.open) { this.querySelector('textarea').focus(); }">
                 <summary class="btn small">Add a note</summary>
-                <form method="post" class="abtc-history-add-form">
+                <form method="post" class="abtc-history-add-form" data-confirm-unload>
                     {{ csrfInput() }}
                     {{ actionInput('abtestcraft/tests/add-note') }}
                     {{ redirectInput(redirect) }}

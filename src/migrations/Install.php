@@ -450,6 +450,10 @@ class Install extends Migration
         $this->createIndex(null, '{{%abtestcraft_orders}}', ['testId', 'orderId'], true);
         $this->createIndex(null, '{{%abtestcraft_orders}}', ['testId', 'visitorId']);
         $this->createIndex(null, '{{%abtestcraft_orders}}', ['orderId']);
+        // Revenue: each buyer's orders added up by test, version and visitor (m261210_000001)
+        $this->createIndex(null, '{{%abtestcraft_orders}}', [
+            'testId', 'excluded', 'variant', 'visitorId', 'currency', 'amountNet', 'refundedNet',
+        ]);
         $this->createIndex(null, '{{%abtestcraft_carts}}', ['orderId'], true);
         $this->createIndex(null, '{{%abtestcraft_carts}}', ['visitorId']);
         $this->createIndex(null, '{{%abtestcraft_carts}}', ['dateUpdated']);

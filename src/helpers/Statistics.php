@@ -168,8 +168,8 @@ final class Statistics
      *
      * @param float $tau Spread of the mixing distribution: the size of
      *     difference (as a proportion) the test is most sensitive to
-     * @return float|null The likelihood ratio, or null when either group has
-     *     no variance yet (no conversions, or all converted)
+     * @return float|null The likelihood ratio, or null when there's no
+     *     variance yet (no conversions in either group, or all converted)
      */
     public static function mixtureSprtRatio(
         int $visitorsA,
@@ -182,14 +182,16 @@ final class Statistics
             return null;
         }
 
-        $rateA = $convertedA / $visitorsA;
-        $rateB = $convertedB / $visitorsB;
-        $variance = $rateA * (1 - $rateA) / $visitorsA + $rateB * (1 - $rateB) / $visitorsB;
+        // The variance if there's no difference, from both groups together. With each group's own, a small one's
+        // first visitors, with no conversions yet, had no variance at all: no evidence looked like certainty, and
+        // harmless variants with a small share of the traffic were stopped (R19-N3)
+        $rate = ($convertedA + $convertedB) / ($visitorsA + $visitorsB);
+        $variance = $rate * (1 - $rate) * (1 / $visitorsA + 1 / $visitorsB);
         if ($variance <= 0) {
             return null;
         }
 
-        $difference = $rateB - $rateA;
+        $difference = $convertedB / $visitorsB - $convertedA / $visitorsA;
         $tauSquared = $tau * $tau;
         $exponent = $difference ** 2 * $tauSquared / (2 * $variance * ($variance + $tauSquared));
 
@@ -253,9 +255,14 @@ final class Statistics
     }
 
     /**
-     * Normal-approximation confidence interval for a proportion.
+     * Wilson score confidence interval for a proportion. Unlike the plain
+     * normal approximation (rate ± z·√(rate(1−rate)/n)) it never collapses to
+     * a single point at 0% or 100% (0 of 500 visitors is "0% to 0.77%", not
+     * "0% to 0%"), and it keeps close to its stated coverage on small samples
+     * and low rates.
      *
-     * @return array{lower: float, upper: float, margin: float} As proportions (0-1)
+     * @return array{lower: float, upper: float, margin: float} As proportions (0-1); margin is half the
+     *     range's width (the range isn't centred on the rate)
      */
     public static function proportionInterval(float $rate, int $n, float $confidence = 0.95): array
     {
@@ -263,13 +270,20 @@ final class Statistics
             return ['lower' => 0.0, 'upper' => 0.0, 'margin' => 0.0];
         }
 
+        $rate = max(0.0, min(1.0, $rate));
         $z = self::normalQuantile(1 - (1 - $confidence) / 2);
-        $margin = $z * sqrt($rate * (1 - $rate) / $n);
+        $z2 = $z * $z;
+        $denominator = 1 + $z2 / $n;
+        $centre = ($rate + $z2 / (2 * $n)) / $denominator;
+        $half = $z * sqrt($rate * (1 - $rate) / $n + $z2 / (4 * $n * $n)) / $denominator;
+        // Exactly 0 and 1 at the ends (rounding error left 4e-19 there)
+        $lower = $rate === 0.0 ? 0.0 : max(0.0, $centre - $half);
+        $upper = $rate === 1.0 ? 1.0 : min(1.0, $centre + $half);
 
         return [
-            'lower' => max(0.0, $rate - $margin),
-            'upper' => min(1.0, $rate + $margin),
-            'margin' => $margin,
+            'lower' => $lower,
+            'upper' => $upper,
+            'margin' => ($upper - $lower) / 2,
         ];
     }
 
@@ -560,9 +574,14 @@ final class Statistics
     }
 
     /**
-     * Range for a relative change between two independent averages, B / A − 1,
-     * by the delta method: Var(B/A) ≈ (B/A)² (seA²/A² + seB²/B²). The center
-     * is the observed change.
+     * Range for a relative change between two independent averages, B / A − 1
+     * (Fieller's method): the changes r that a test of B against (1 + r) × A
+     * doesn't rule out. It holds 0% only when a test of the difference between
+     * the two doesn't find one, so a winner's range never includes a loss
+     * (the delta method's could, R19-N5).
+     *
+     * While A itself isn't clearly above zero there's no such upper end, and
+     * the delta method's range is given: Var(B/A) ≈ (B/A)² (seA²/A² + seB²/B²).
      *
      * @return array{lift: float, lower: float, upper: float}|null As proportions (0.12 = 12%);
      *     null without a positive A
@@ -578,13 +597,26 @@ final class Statistics
             return null;
         }
         $ratio = $meanB / $meanA;
-        $relativeVariance = ($standardErrorA / $meanA) ** 2 + ($meanB != 0 ? ($standardErrorB / $meanB) ** 2 : 0);
-        // With no B average, the ratio's spread comes from B's standard error alone
-        $se = $meanB != 0 ? abs($ratio) * sqrt($relativeVariance) : $standardErrorB / $meanA;
         $z = self::normalQuantile(1 - (1 - $confidence) / 2);
 
+        $varianceA = ($z * $standardErrorA) ** 2;
+        $varianceB = ($z * $standardErrorB) ** 2;
+        $divisor = $meanA ** 2 - $varianceA;
+        if ($divisor > 0) {
+            $spread = sqrt(max(0.0, $meanA ** 2 * $varianceB + $meanB ** 2 * $varianceA - $varianceA * $varianceB));
+            $lower = ($meanA * $meanB - $spread) / $divisor - 1;
+            $upper = ($meanA * $meanB + $spread) / $divisor - 1;
+        } else {
+            // With no B average, the ratio's spread comes from B's standard error alone
+            $margin = $z * ($meanB != 0
+                ? abs($ratio) * sqrt(($standardErrorA / $meanA) ** 2 + ($standardErrorB / $meanB) ** 2)
+                : $standardErrorB / $meanA);
+            $lower = $ratio - 1 - $margin;
+            $upper = $ratio - 1 + $margin;
+        }
+
         // An average per visitor can't fall more than 100%
-        return ['lift' => $ratio - 1, 'lower' => max(-1.0, $ratio - 1 - $z * $se), 'upper' => $ratio - 1 + $z * $se];
+        return ['lift' => $ratio - 1, 'lower' => max(-1.0, $lower), 'upper' => $upper];
     }
 
     /**

@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\helpers\Db;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\SiteTime;
 use yii\console\ExitCode;
 use yii\helpers\Console;
 
@@ -65,8 +66,11 @@ class TestsController extends Controller
             return ExitCode::OK;
         }
 
+        // As wide as the longest handle, so a long one doesn't run into the name (R16-J1-F5)
+        $handleWidth = max(30, ...array_map(fn(Test $test) => mb_strlen((string) $test->handle) + 2, $tests));
         $this->stdout("\n");
-        $this->stdout(str_pad('ID', 6) . str_pad('Status', 12) . str_pad('Handle', 30) . "Name\n", Console::BOLD);
+        $heading = str_pad('ID', 6) . str_pad('Status', 12) . str_pad('Handle', $handleWidth) . "Name\n";
+        $this->stdout($heading, Console::BOLD);
         $this->stdout(str_repeat('-', 80) . "\n");
 
         foreach ($tests as $test) {
@@ -79,7 +83,7 @@ class TestsController extends Controller
 
             $this->stdout(str_pad((string)$test->id, 6));
             $this->stdout(str_pad($test->status, 12), $statusColor);
-            $this->stdout(str_pad($test->handle, 30));
+            $this->stdout(str_pad((string) $test->handle, $handleWidth));
             $this->stdout($test->name . "\n");
         }
 
@@ -96,6 +100,15 @@ class TestsController extends Controller
      *
      * @param string $test The test's ID or handle
      */
+    /**
+     * The winner as the results page shows it: an ended test's recorded winner (picked when it was ended, or
+     * the original when the guardrail ended it), otherwise the one the results call
+     */
+    private static function winner(Test $test, array $stats): ?string
+    {
+        return $test->isCompleted() && $test->winnerVariant !== null ? $test->winnerVariant : $stats['winner'];
+    }
+
     public function actionStats(string $test): int
     {
         $model = $this->findTest($test);
@@ -144,24 +157,39 @@ class TestsController extends Controller
         $provisional = $stats['verdictReady'] ? '' : ' (provisional)';
         $this->stdout("  Confidence: {$confidence}%{$provisional}\n", $significanceColor);
         $this->stdout("  Significant: " . ($stats['isSignificant'] ? 'Yes' : 'No') . "\n", $significanceColor);
+        if ($stats['winnerCalledAt'] !== null) {
+            $this->stdout('  Called on: ' . SiteTime::at($stats['winnerCalledAt'])->format('M j, Y')
+                . ', at ' . number_format($stats['winnerCalledPercent'], 1) . "%\n");
+        } elseif ($stats['winner'] === null) {
+            $this->stdout('  A winner needs: ' . ($stats['needsOver999'] ? 'over ' : '')
+                . $stats['neededPercent'] . "%\n");
+        }
         $this->stdout("  Planned sample: {$stats['sampleSizeNeeded']} visitors per version"
             . ($stats['sampleReached'] ? ' (reached)' : '') . "\n");
         $this->stdout("  Days running: {$stats['daysRunning']} of at least {$stats['minimumDays']}\n");
 
-        if ($stats['winner']) {
-            $this->stdout("  Winner: " . $stats["versionLabels"][$stats["winner"]] . "\n", Console::FG_GREEN);
+        $winner = self::winner($model, $stats);
+        if ($winner) {
+            $this->stdout("  Winner: " . $stats["versionLabels"][$winner] . "\n", Console::FG_GREEN);
         }
 
-        if ($stats['improvement'] !== null) {
-            $improvementStr = ($stats['improvement'] >= 0 ? '+' : '') . $stats['improvement'] . '%';
-            $improvementColor = $stats['improvement'] >= 0 ? Console::FG_GREEN : Console::FG_RED;
+        $improvement = $stats['reportedImprovement'] ?? $stats['improvement'];
+        if ($improvement !== null) {
+            $improvementStr = ($improvement >= 0 ? '+' : '') . $improvement . '%';
+            $improvementColor = $improvement >= 0 ? Console::FG_GREEN : Console::FG_RED;
             $this->stdout("  Improvement: {$improvementStr}\n", $improvementColor);
         }
 
         if ($stats['srm']['detected'] ?? false) {
+            // Every version's share, as the results page lists them (with several variants, the first alone
+            // can look fine)
+            $split = [];
+            foreach ($stats['srm']['actual'] ?? [] as $key => $actual) {
+                $split[] = ($stats['versionLabels'][$key] ?? $key) . " {$actual}% (expected "
+                    . ($stats['srm']['expected'][$key] ?? '?') . '%)';
+            }
             $this->stdout(
-                "  Warning: visitors split {$stats['srm']['actualVariantPercent']}% to the variant, "
-                . "expected {$stats['srm']['expectedVariantPercent']}%. Results may be unreliable.\n",
+                '  Warning: visitors split ' . implode(', ', $split) . ". Results may be unreliable.\n",
                 Console::FG_RED
             );
         }
@@ -256,25 +284,32 @@ class TestsController extends Controller
         $cutoffDate = Db::prepareDateForDb((new \DateTime())->modify("-{$this->days} days"));
         $totalDeleted = 0;
 
+        $db = Craft::$app->getDb();
         foreach ($completedTests as $test) {
-            $condition = ['and', ['testId' => $test->id], ['<', 'dateCreated', $cutoffDate]];
-
-            // Their goal slots first (they're keyed by visitor ID), then the visitors.
+            // Their goal slots first (they're keyed by visitor ID), then the visitors, 5,000 at a time:
+            // one delete with a subquery took 333 s for 617,000 visitors (R10).
             // Results come from the daily stats, so they don't change.
-            $oldVisitorIds = (new Query())
-                ->select(['visitorId'])
-                ->from('{{%abtestcraft_visitors}}')
-                ->where($condition);
-            Craft::$app->getDb()->createCommand()
-                ->delete('{{%abtestcraft_visitor_goals}}', [
-                    'testId' => $test->id,
-                    'visitorId' => $oldVisitorIds,
-                ])
-                ->execute();
-
-            $deleted = Craft::$app->getDb()->createCommand()
-                ->delete('{{%abtestcraft_visitors}}', $condition)
-                ->execute();
+            $deleted = 0;
+            do {
+                $batch = (new Query())
+                    ->select(['id', 'visitorId'])
+                    ->from('{{%abtestcraft_visitors}}')
+                    ->where(['and', ['testId' => $test->id], ['<', 'dateCreated', $cutoffDate]])
+                    ->limit(5000)
+                    ->all();
+                if ($batch === []) {
+                    break;
+                }
+                $db->createCommand()
+                    ->delete('{{%abtestcraft_visitor_goals}}', [
+                        'testId' => $test->id,
+                        'visitorId' => array_column($batch, 'visitorId'),
+                    ])
+                    ->execute();
+                $deleted += $db->createCommand()
+                    ->delete('{{%abtestcraft_visitors}}', ['id' => array_column($batch, 'id')])
+                    ->execute();
+            } while (count($batch) === 5000);
 
             if ($deleted > 0) {
                 $this->stdout("  {$test->name}: Deleted {$deleted} visitor records\n");
@@ -325,11 +360,12 @@ class TestsController extends Controller
         }
         // Purchases (1.9.0): plain numbers in the store's currency
         $revenue = $stats['revenue'] ?? null;
+        $decimals = self::currencyDecimals($revenue['currency'] ?? null);
         if ($revenue !== null) {
             $field = fn(string $key) => array_map(fn($v) => $revenue['versions'][$v][$key], $versions);
             $amount = fn(string $key) => array_map(
                 fn($v) => $revenue['versions'][$v][$key] !== null
-                    ? round((float) $revenue['versions'][$v][$key], 2)
+                    ? round((float) $revenue['versions'][$v][$key], $decimals)
                     : '',
                 $versions
             );
@@ -353,7 +389,8 @@ class TestsController extends Controller
                 'Revenue counts',
                 $revenue['revenueCounts'] === 'total' ? 'Order total' : 'Products after discounts',
             ];
-            $rows[] = ['Spend capped at', $revenue['cap'] !== null ? round((float) $revenue['cap'], 2) : 'No cap'];
+            $cap = $revenue['cap'] !== null ? round((float) $revenue['cap'], $decimals) : 'No cap';
+            $rows[] = ['Spend capped at', $cap];
         }
         // As the results page shows it: rounded down, at most 99.9
         $rows[] = [
@@ -363,8 +400,9 @@ class TestsController extends Controller
         $rows[] = ['Planned sample per version', $stats['sampleSizeNeeded']];
         $rows[] = ['Days running', $stats['daysRunning']];
         $rows[] = ['Significant', $stats['isSignificant'] ? 'Yes' : 'No'];
-        $rows[] = ['Winner', $stats['winner'] ? $stats['versionLabels'][$stats['winner']] : 'None'];
-        $rows[] = ['Improvement (%)', $stats['improvement'] ?? 'N/A'];
+        $winner = self::winner($model, $stats);
+        $rows[] = ['Winner', $winner ? $stats['versionLabels'][$winner] : 'None'];
+        $rows[] = ['Improvement (%)', $stats['reportedImprovement'] ?? $stats['improvement'] ?? 'N/A'];
         $rows[] = ['Who\'s in the test', $model->getTargetingDescription() ?? 'Everyone'];
 
         // Results by group: each group's numbers on the primary goal, for every version
@@ -408,7 +446,9 @@ class TestsController extends Controller
                     $line[] = $row['rates'][$version];
                     if ($byRevenue) {
                         $line[] = $row['buyers'][$version] ?? '';
-                        $line[] = isset($row['revenuePerVisitor']) ? round($row['revenuePerVisitor'][$version], 2) : '';
+                        $line[] = isset($row['revenuePerVisitor'])
+                            ? round($row['revenuePerVisitor'][$version], $decimals)
+                            : '';
                     }
                 }
                 foreach ($variants as $version) {
@@ -456,6 +496,21 @@ class TestsController extends Controller
         }
 
         return ExitCode::OK;
+    }
+
+    /**
+     * Decimals an amount is exported with: the currency's, such as three for the Kuwaiti dinar, and at least two
+     * (averages of whole yen aren't whole)
+     */
+    private static function currencyDecimals(?string $currency): int
+    {
+        if (!$currency) {
+            return 2;
+        }
+        $money = new \Money\Currency($currency);
+        $currencies = new \Money\Currencies\ISOCurrencies();
+
+        return $currencies->contains($money) ? max(2, $currencies->subunitFor($money)) : 2;
     }
 
     /**

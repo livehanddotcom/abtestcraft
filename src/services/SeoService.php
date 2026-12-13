@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\elements\Entry;
 use craft\helpers\Html;
 use craft\web\Response;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestRecord;
@@ -153,7 +154,12 @@ class SeoService extends Component
         Event::on(self::SEOMATIC_SITEMAP_CLASS, self::SEOMATIC_INCLUDE_ENTRY_EVENT, function (Event $event) {
             $element = $event->{'element'} ?? null;
             if (!empty($event->{'include'}) && $element instanceof Entry && $element->id && $element->siteId) {
-                if ($this->isUnlistedEntry((int) $element->id, (int) $element->siteId)) {
+                $unlisted = FailOpen::run(
+                    'Checking whether an entry stays out of the sitemap',
+                    fn() => $this->isUnlistedEntry((int) $element->id, (int) $element->siteId),
+                    false
+                );
+                if ($unlisted) {
                     $event->{'include'} = false;
                 }
             }

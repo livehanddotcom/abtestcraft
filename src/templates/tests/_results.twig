@@ -22,4 +22,32 @@
         canManage: currentUser.can('abtestcraft:manageTests'),
         canShare: currentUser.can('abtestcraft:shareTests'),
     } %}
+    {# Straight to a panel ("Share a preview", a saved note). Not a #hash: Craft's control panel takes those for its
+       tabs, and drops them (R18-A8) #}
+    {% js %}
+        (function () {
+            var url = new URL(window.location.href);
+            var ids = { share: 'abtc-share-title', history: 'abtc-history-title' };
+            var title = document.getElementById(ids[url.searchParams.get('panel')] || '');
+            if (!title) { return; }
+            title.setAttribute('tabindex', '-1');
+            title.scrollIntoView();
+            title.focus({ preventScroll: true });
+            url.searchParams.delete('panel');
+            window.history.replaceState(window.history.state, '', url.href);
+        })();
+
+        // Learnings or a note typed here, and another of these forms saved: the page reloads, and Craft doesn't ask
+        // about the rest once one of its data-confirm-unload forms is sent (R19-JH-3). Before Craft hears the submit.
+        document.addEventListener('submit', function (event) {
+            if (!event.target.matches('form[data-confirm-unload]')) { return; }
+            var isUnsaved = Array.from(document.querySelectorAll('form[data-confirm-unload] textarea')).some(function (field) {
+                return field.form !== event.target && field.value !== field.defaultValue;
+            });
+            if (isUnsaved && !window.confirm('You have other text on this page that isn\'t saved, and saving this loses it. Save this anyway?')) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+            }
+        }, true);
+    {% endjs %}
 {% endblock %}

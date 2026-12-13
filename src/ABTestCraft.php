@@ -11,18 +11,26 @@ use craft\console\Request as ConsoleRequest;
 use craft\events\RegisterUrlRulesEvent;
 use craft\events\RegisterUserPermissionsEvent;
 use craft\events\TemplateEvent;
+use craft\events\ConfigEvent;
 use craft\events\ElementEvent;
 use craft\events\MoveElementEvent;
 use craft\events\ModelEvent;
+use craft\events\PluginEvent;
 use craft\base\Element;
 use craft\services\Elements;
+use craft\services\Entries;
+use craft\services\Plugins;
+use craft\services\ProjectConfig;
 use craft\services\Structures;
 use craft\services\UserPermissions;
 use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Settings;
 use craft\elements\Entry;
+use craft\elements\User;
 use craft\web\twig\variables\CraftVariable;
 use livehand\abtestcraft\services\ActivityService;
 use livehand\abtestcraft\services\AssignmentService;
@@ -47,6 +55,7 @@ use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\SeoService;
 use livehand\abtestcraft\services\VariantDraftsService;
 use livehand\abtestcraft\services\DiagnosticsService;
+use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\log\RecentProblemsTarget;
 use livehand\abtestcraft\services\ShareLinksService;
 use livehand\abtestcraft\services\StatsService;
@@ -58,6 +67,7 @@ use livehand\abtestcraft\widgets\TestsWidget;
 use craft\events\RegisterComponentTypesEvent;
 use craft\services\Dashboard;
 use craft\helpers\Cp;
+use craft\helpers\Html;
 use craft\helpers\UrlHelper;
 use craft\events\RegisterCpAlertsEvent;
 use craft\events\DefineHtmlEvent;
@@ -68,7 +78,7 @@ use yii\base\Event;
  * ABTestCraft plugin for CraftCMS 5
  * A/B testing for CraftCMS - test page variations and track conversions
  *
- * @author Livehand Inc.
+ * @author LiveHand Inc.
  * @property Settings $settings
  * @property TestsService $tests
  * @property GoalsService $goals
@@ -100,12 +110,15 @@ use yii\base\Event;
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.13.0';
+    public string $schemaVersion = '1.14.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
     /** Whether this request's once-a-minute checks have run (runRequestChecks) */
     private bool $requestChecksRan = false;
+
+    /** Whether the plugin failed while this request's page was rendering: the page is then served without it */
+    private bool $renderFailed = false;
 
     public static function config(): array
     {
@@ -147,6 +160,10 @@ class ABTestCraft extends BasePlugin
         parent::init();
 
         $this->registerLogTargets();
+        $settings = $this->getSettings();
+        if ($settings instanceof Settings) {
+            $settings->useDefaultsForInvalidValues();
+        }
 
         // Register console commands
         if (Craft::$app->getRequest()->getIsConsoleRequest()) {
@@ -165,6 +182,7 @@ class ABTestCraft extends BasePlugin
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
             PageCacheService::registerBlitzRequestHandler();
         }
+        VisitorRequest::registerEventHandlers();
 
         // Defer most setup tasks until Craft is fully initialized
         Craft::$app->onInit(function () {
@@ -207,13 +225,115 @@ class ABTestCraft extends BasePlugin
     }
 
     /**
+     * The saved settings before the settings page saves, see afterSaveSettings()
+     *
+     * @var array<string, mixed>|null
+     */
+    private ?array $settingsBeforeSave = null;
+
+    public function beforeSaveSettings(): bool
+    {
+        $saved = Craft::$app->getProjectConfig()->get("plugins.{$this->handle}.settings");
+        $this->settingsBeforeSave = is_array($saved) ? $saved : [];
+
+        return parent::beforeSaveSettings();
+    }
+
+    /**
+     * Pages cached before it was installed have no page script, so goals counted on any page miss them (R16-D2)
+     */
+    protected function afterInstall(): void
+    {
+        parent::afterInstall();
+        $this->pageCache->clearEverything();
+    }
+
+    /**
+     * Cached pages keep its page script (which posts to actions that are gone) and a winner shown at the original's
+     * address (R16-D2)
+     */
+    protected function afterUninstall(): void
+    {
+        parent::afterUninstall();
+        $this->pageCache->clearEverything();
+    }
+
+    /**
      * Consent settings change the script on every page: refresh Blitz's
      * cache so cached pages get it
      */
     public function afterSaveSettings(): void
     {
         parent::afterSaveSettings();
+        $this->keepSavedValuesOfFileSettings();
         $this->pageCache->clearAllIfPageScriptChanged();
+    }
+
+    /**
+     * A setting set in config/abtestcraft.php can't be changed on the page,
+     * so saving must leave its saved value (which other environments, where
+     * the file doesn't set it, still use) as it was. Craft doesn't: newer
+     * Craft saves only the settings the page sent and drops the rest; older
+     * Craft 5 saves every setting, so the file's value was saved for all
+     * environments.
+     */
+    private function keepSavedValuesOfFileSettings(): void
+    {
+        $before = $this->settingsBeforeSave;
+        $this->settingsBeforeSave = null;
+        $settings = $this->getSettings();
+        if ($before === null || !$settings instanceof Settings) {
+            return;
+        }
+
+        $projectConfig = Craft::$app->getProjectConfig();
+        $path = "plugins.{$this->handle}.settings";
+        $now = $projectConfig->get($path);
+        $now = is_array($now) ? $now : [];
+        $kept = $now;
+        foreach ($settings->configFileSettings() as $name) {
+            if (array_key_exists($name, $before)) {
+                $kept[$name] = $before[$name];
+            } else {
+                unset($kept[$name]);
+            }
+        }
+        if ($kept !== $now) {
+            $message = "Keep settings for plugin “{$this->handle}” set in its config file";
+            $projectConfig->set($path, $kept, $message);
+        }
+    }
+
+    /**
+     * The settings page with admin changes off (production): read-only as Craft shows it, except Get help and the
+     * Help dialogs, which Craft disabled with every other button, and whose script it dropped (R16-D3)
+     */
+    public function getReadOnlySettingsResponse(): mixed
+    {
+        $settingsHtml = Craft::$app->getView()->namespaceInputs(
+            fn() => self::keepUsable((string) Html::disableInputs((string) $this->settingsHtml())),
+            'settings',
+        );
+        /** @var \craft\web\Controller $controller */
+        $controller = Craft::$app->controller;
+
+        return $controller->renderTemplate('settings/plugins/_settings.twig', [
+            'plugin' => $this,
+            'settingsHtml' => $settingsHtml,
+            'readOnly' => true,
+        ]);
+    }
+
+    /**
+     * Takes `disabled` off the elements marked `data-abtc-usable` (disableInputs() put it on every one)
+     */
+    public static function keepUsable(string $html): string
+    {
+        return (string) preg_replace_callback(
+            '/<(?:button|input|textarea)\b[^>]*\bdata-abtc-usable\b[^>]*>/i',
+            fn(array $m) => (string) preg_replace('/\sdisabled(?:=(?:""|\'\'|"disabled"))?(?=[\s>\/])/i', '', $m[0]),
+            $html,
+        );
     }
 
     protected function settingsHtml(): ?string
@@ -227,12 +347,17 @@ class ABTestCraft extends BasePlugin
 
     public function getCpNavItem(): ?array
     {
+        // "Access ABTestCraft" alone (neither results nor managing tests): every page would be a 403
+        $user = Craft::$app->getUser()->getIdentity();
+        if (!self::canViewResults($user)) {
+            return null;
+        }
+
         $item = parent::getCpNavItem();
         $item['label'] = 'ABTestCraft';
         $item['subnav'] = [
             'tests' => ['label' => 'Tests', 'url' => 'abtestcraft/tests'],
         ];
-        $user = Craft::$app->getUser()->getIdentity();
         if (self::canManageEmails($user)) {
             $item['subnav']['emails'] = ['label' => 'Emails', 'url' => 'abtestcraft/emails'];
         }
@@ -245,14 +370,88 @@ class ABTestCraft extends BasePlugin
 
     private function attachEventHandlers(): void
     {
+        // Switched on or off: its pages' cached copies would be served as they were cached (see
+        // PageCacheService::clearLiveTestPages())
+        Event::on(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, function (PluginEvent $event): void {
+            if ($event->plugin === $this) {
+                // Craft has switched it on already: a failure here mustn't show the admin an error (R14-F6)
+                FailOpen::run(
+                    'Clearing tested pages',
+                    fn() => $this->pageCache->clearIfSwitchedBackOn() || $this->pageCache->clearLiveTestPages()
+                );
+            } elseif ($event->plugin->handle === 'blitz') {
+                // It still has the pages it had when it was switched off: a test started, or a winner shown, since
+                // then couldn't clear its pages (R18-B7). Once Blitz has finished starting up.
+                Craft::$app->onAfterRequest(
+                    fn() => FailOpen::run('Clearing tested pages', fn() => $this->pageCache->clearLiveTestPages())
+                );
+            }
+        });
+        Event::on(Plugins::class, Plugins::EVENT_BEFORE_DISABLE_PLUGIN, function (PluginEvent $event): void {
+            if ($event->plugin === $this) {
+                FailOpen::run('Clearing tested pages', fn() => $this->pageCache->markSwitchedOff());
+            }
+        });
+        // Switched off by a project config deploy (no plugin events fire then): the plugin is still loaded while
+        // it's applied. Switched back on the same way, it isn't, so the next check clears (R13-B3). Craft reports
+        // the change for the whole plugin (`plugins.abtestcraft`), not for its `enabled` key (R15-P1).
+        $switchedOff = function (ConfigEvent $event): void {
+            $enabled = is_array($event->newValue) ? ($event->newValue['enabled'] ?? null) : $event->newValue;
+            if ($enabled === false || $enabled === 'false' || $enabled === 0 || $enabled === '0') {
+                FailOpen::run('Clearing tested pages', fn() => $this->pageCache->markSwitchedOff());
+            }
+        };
+        $projectConfig = Craft::$app->getProjectConfig();
+        $projectConfig->onUpdate(ProjectConfig::PATH_PLUGINS . '.' . $this->handle, $switchedOff);
+        $projectConfig->onUpdate(ProjectConfig::PATH_PLUGINS . '.' . $this->handle . '.enabled', $switchedOff);
+
+        // "Don't count orders with these statuses" changed, on the settings page or by a deploy (reported for the
+        // plugin, its settings or the setting itself): orders already in tests follow (R16-G1). Rechecking twice
+        // changes nothing.
+        $statusesChanged = function (ConfigEvent $event): void {
+            $statuses = function (mixed $value) use ($event): array {
+                $depth = substr_count($event->path, '.');
+                $value = match (true) {
+                    $depth === 1 => is_array($value) ? ($value['settings']['excludedOrderStatuses'] ?? []) : [],
+                    $depth === 2 => is_array($value) ? ($value['excludedOrderStatuses'] ?? []) : [],
+                    default => $value,
+                };
+                return is_array($value) ? array_values(array_filter($value, 'is_string')) : [];
+            };
+            $before = $statuses($event->oldValue);
+            $after = $statuses($event->newValue);
+            // A list in config/abtestcraft.php is what the site runs with, whatever the project config says (R17-R1)
+            $file = Craft::$app->getConfig()->getConfigFromFile('abtestcraft');
+            if (array_key_exists('excludedOrderStatuses', $file)) {
+                return;
+            }
+            if (array_diff($before, $after) !== [] || array_diff($after, $before) !== []) {
+                // In the background: thousands of orders can take longer than the settings save should (R17-R4)
+                FailOpen::run(
+                    'Queueing the recheck of orders after the excluded statuses changed',
+                    fn() => $this->commerce->queueExcludedStatusesRecheck(true, $before),
+                );
+            }
+        };
+        // (set for the first time, it's added; emptied, Craft may report it removed)
+        foreach (['', '.settings', '.settings.excludedOrderStatuses'] as $suffix) {
+            $path = ProjectConfig::PATH_PLUGINS . '.' . $this->handle . $suffix;
+            $projectConfig->onAdd($path, $statusesChanged);
+            $projectConfig->onUpdate($path, $statusesChanged);
+            $projectConfig->onRemove($path, $statusesChanged);
+        }
+
         // Register license alerts in CP
         if (Craft::$app->getRequest()->getIsCpRequest()) {
             Event::on(
                 Cp::class,
                 Cp::EVENT_REGISTER_ALERTS,
                 function (RegisterCpAlertsEvent $event) {
-                    $this->registerLicenseAlert($event);
-                    $this->registerEmailAlert($event);
+                    // On every control panel page: a failure here mustn't lock admins out of the control panel
+                    FailOpen::run('Adding the control panel alerts', function () use ($event) {
+                        $this->registerLicenseAlert($event);
+                        $this->registerEmailAlert($event);
+                    });
                 }
             );
         }
@@ -326,30 +525,9 @@ class ABTestCraft extends BasePlugin
 
         // Only register front-end handlers for site requests
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
-            // Handle template swapping before render
-            Event::on(
-                View::class,
-                View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE,
-                function (TemplateEvent $event) {
-                    $this->routing->handleBeforeRender($event);
-
-                    // Inject SEO protection for variant entries
-                    $element = Craft::$app->getUrlManager()->getMatchedElement();
-                    if ($element instanceof Entry) {
-                        $this->seo->injectSeoProtection($element);
-                    }
-                }
-            );
-
-            // Inject tracking script after render
-            Event::on(
-                View::class,
-                View::EVENT_AFTER_RENDER_PAGE_TEMPLATE,
-                function (TemplateEvent $event) {
-                    $event->output = $this->seo->protectHtml($event->output);
-                    $this->injectTrackingScript($event);
-                }
-            );
+            // Choose the page's version before render, add the tracking script after
+            Event::on(View::class, View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, [$this, 'beforeRenderPage']);
+            Event::on(View::class, View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, [$this, 'afterRenderPage']);
         }
 
         // Scheduled starts/ends, guardrails, auto-stop and the weekly summary:
@@ -370,12 +548,17 @@ class ABTestCraft extends BasePlugin
         // Commerce goals: Purchases (with each order's value) and Added to cart
         $this->commerce->registerEventHandlers();
 
-        // Garbage collection: cart links of abandoned carts
+        // Garbage collection: cart links of abandoned carts, and what's remembered about deleted tests
         Event::on(\craft\services\Gc::class, \craft\services\Gc::EVENT_RUN, function () {
             try {
                 $this->commerce->deleteStaleCartLinks();
             } catch (\Throwable $e) {
                 Craft::warning('Removing old cart links failed: ' . $e->getMessage(), __METHOD__);
+            }
+            try {
+                $this->state->deleteForDeletedTests();
+            } catch (\Throwable $e) {
+                Craft::warning('Removing the state of deleted tests failed: ' . $e->getMessage(), __METHOD__);
             }
         });
 
@@ -384,7 +567,11 @@ class ABTestCraft extends BasePlugin
 
         // Edits to a running or paused test's pages go in its history
         Event::on(Entry::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
-            $this->activity->handleEntrySaved($event);
+            // After the save: inside it, a colleague saving the test at that moment could undo it (R18-D1)
+            FailOpen::afterCommit(
+                'Recording an edit in a test\'s history',
+                fn() => $this->activity->handleEntrySaved($event)
+            );
         });
 
         // Variant drafts: merging, safeguards, and what the entry editor says about tests
@@ -411,10 +598,15 @@ class ABTestCraft extends BasePlugin
                 if ($context === null) {
                     return;
                 }
+                $user = Craft::$app->getUser()->getIdentity();
                 $notice = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
                     'kind' => $context['kind'],
                     'test' => $context['test'],
                     'variantLabel' => $context['variantLabel'] ?? null,
+                    'otherSiteName' => $context['otherSiteName'] ?? null,
+                    'testSiteName' => $context['testSiteName'] ?? null,
+                    'canView' => self::canViewResults($user),
+                    'canManage' => self::canManageTests($user),
                 ], View::TEMPLATE_MODE_CP);
                 $event->html = $notice . $event->html;
             } catch (\Throwable $e) {
@@ -425,14 +617,13 @@ class ABTestCraft extends BasePlugin
         Event::on(Entry::class, Element::EVENT_DEFINE_ACTION_MENU_ITEMS, function (DefineMenuItemsEvent $event) {
             /** @var Entry $entry */
             $entry = $event->sender;
-            $user = Craft::$app->getUser();
             // Pages only (entries with a URL), in the editor of the page itself
             if (
                 $entry->getIsRevision()
                 || ($entry->getIsDraft() && !$entry->isProvisionalDraft)
                 || !$entry->id
                 || $entry->getUrl() === null
-                || !$user->checkPermission('abtestcraft:manageTests')
+                || !self::canManageTests(Craft::$app->getUser()->getIdentity())
             ) {
                 return;
             }
@@ -454,13 +645,19 @@ class ABTestCraft extends BasePlugin
      */
     private function registerCascadeEventHandlers(): void
     {
-        // Handle entries being moved in structure
+        // Handle entries being moved in structure. From Craft 5.9 a move
+        // fires EVENT_AFTER_UPDATE_ELEMENT, and EVENT_AFTER_MOVE_ELEMENT is
+        // never triggered (R13-A1); Craft 5.0-5.8 have only the latter.
+        $moveEvent = defined(Structures::class . '::EVENT_AFTER_UPDATE_ELEMENT')
+            ? constant(Structures::class . '::EVENT_AFTER_UPDATE_ELEMENT')
+            : Structures::EVENT_AFTER_MOVE_ELEMENT;
         Event::on(
             Structures::class,
-            Structures::EVENT_AFTER_MOVE_ELEMENT,
+            $moveEvent,
             function (MoveElementEvent $event) {
                 if ($event->element instanceof Entry) {
-                    $this->cascade->handleEntryMoved($event->element);
+                    $entry = $event->element;
+                    FailOpen::run('Updating a test\'s pages below', fn() => $this->cascade->handleEntryMoved($entry));
                 }
             }
         );
@@ -471,7 +668,60 @@ class ABTestCraft extends BasePlugin
             Structures::EVENT_AFTER_INSERT_ELEMENT,
             function (MoveElementEvent $event) {
                 if ($event->element instanceof Entry) {
-                    $this->cascade->handleEntryMoved($event->element);
+                    $entry = $event->element;
+                    FailOpen::run('Updating a test\'s pages below', fn() => $this->cascade->handleEntryMoved($entry));
+                }
+            }
+        );
+
+        // A page saved for the first time: a child page created in the
+        // control panel was in the structure only as an unpublished draft.
+        // Any other save of a page below a tested one that isn't mapped yet:
+        // it was just added to the test's site (R14-P5)
+        Event::on(
+            Elements::class,
+            Elements::EVENT_AFTER_SAVE_ELEMENT,
+            function (ElementEvent $event) {
+                $entry = $event->element;
+                if (!$entry instanceof Entry || $entry->propagating || !$entry->structureId) {
+                    return;
+                }
+                FailOpen::run('Updating a test\'s pages below', fn() => $entry->firstSave
+                    ? $this->cascade->handleEntryMoved($entry)
+                    : $this->cascade->handleUnmappedEntrySaved($entry));
+            }
+        );
+
+        // A page moved to another section (Craft 5.3+): out of the tested page's structure, or into another's
+        // (R14-P7)
+        if (defined(Entries::class . '::EVENT_AFTER_MOVE_TO_SECTION')) {
+            Event::on(
+                Entries::class,
+                constant(Entries::class . '::EVENT_AFTER_MOVE_TO_SECTION'),
+                function (\yii\base\Event $event) {
+                    $entry = $event->entry ?? null;
+                    if ($entry instanceof Entry) {
+                        FailOpen::run(
+                            'Updating a test\'s pages below',
+                            fn() => $this->cascade->handleEntryMoved($entry)
+                        );
+                    }
+                }
+            );
+        }
+
+        // A page restored from the trash: the tests it's the original or
+        // variant of, or is below, get their child pages back (R13-A5)
+        Event::on(
+            Elements::class,
+            Elements::EVENT_AFTER_RESTORE_ELEMENT,
+            function (ElementEvent $event) {
+                $entry = $event->element;
+                if ($entry instanceof Entry && !$entry->propagating) {
+                    FailOpen::run(
+                        'Updating a test\'s pages below',
+                        fn() => $this->cascade->handleEntryRestored($entry)
+                    );
                 }
             }
         );
@@ -482,7 +732,8 @@ class ABTestCraft extends BasePlugin
             Elements::EVENT_AFTER_DELETE_ELEMENT,
             function (ElementEvent $event) {
                 if ($event->element instanceof Entry) {
-                    $this->cascade->handleEntryDeleted($event->element->id);
+                    $id = $event->element->id;
+                    FailOpen::run('Updating a test\'s pages below', fn() => $this->cascade->handleEntryDeleted($id));
                 }
             }
         );
@@ -500,8 +751,11 @@ class ABTestCraft extends BasePlugin
         }
 
         // Consent mode script (empty unless consent is required) and the
-        // page-visit beacon: both identical for every visitor, so cache-safe
-        $script = $this->consent->getConsentScript() . $this->pageVisits->getBeaconScript() . "\n";
+        // page-visit beacon: both identical for every visitor, so cache-safe.
+        // Not the beacon for someone previewing (a preview link, ?abtestcraft=): it would count their own
+        // visit in whichever version they're really in (R13-C10). Those pages are never cached.
+        $previewing = $this->routing->isEditorPreview() || PageCacheService::isPreviewLinkRequest();
+        $script = $this->consent->getConsentScript() . ($previewing ? '' : $this->pageVisits->getBeaconScript()) . "\n";
 
         // An editor previewing a variant (?abtestcraft=variant) or someone
         // using a preview link isn't tracked
@@ -512,11 +766,54 @@ class ABTestCraft extends BasePlugin
         // Preview links show a small bar to switch versions
         $script .= $this->routing->getClientPreviewBar();
 
+        $nonce = self::scriptNonce($event->output);
+        $tag = $nonce !== null ? '<script nonce="' . $nonce . '">' : '<script>';
+        $script = str_replace('<script>', $tag, $script);
+
         // Inject before </body> - use strrpos to only replace the last occurrence
         $pos = strrpos($event->output, '</body>');
         if ($pos !== false) {
             $event->output = substr_replace($event->output, $script . '</body>', $pos, 7);
         }
+
+        // The trackConversion() queue first thing in <head>, so the page's own
+        // scripts can call it before the beacon (above) has run
+        if (preg_match('/<head(?:\s[^>]*)?>/i', $event->output, $m, PREG_OFFSET_CAPTURE)) {
+            $at = $m[0][1] + strlen($m[0][0]);
+            $first = $this->routing->getTurboReloadTags()
+                . str_replace('<script>', $tag, $this->pageVisits->getQueueScript());
+            $event->output = substr_replace($event->output, $first, $at, 0);
+        }
+    }
+
+    /**
+     * On a site whose Content Security Policy allows scripts by nonce, ours need it too, or the browser blocks them:
+     * visitors were counted and their goals weren't (R19-B4). It's the one the page's own scripts have, or the
+     * policy's (sent by the page so far, or in its <meta> tag).
+     */
+    private static function scriptNonce(string $html): ?string
+    {
+        if (preg_match('/<script\b[^>]*?\snonce=(["\'])([\w+\/=-]+)\1/i', $html, $m) === 1) {
+            return $m[2];
+        }
+        $headers = Craft::$app->getResponse()->getHeaders();
+        $policies = array_merge(
+            (array) $headers->get('Content-Security-Policy', [], false),
+            array_filter(headers_list(), fn(string $header) => stripos($header, 'Content-Security-Policy:') === 0)
+        );
+        if (preg_match_all('/<meta\b[^>]*http-equiv=["\']?Content-Security-Policy\b[^>]*>/i', $html, $tags) > 0) {
+            array_push($policies, ...array_map('html_entity_decode', $tags[0]));
+        }
+        foreach ($policies as $policy) {
+            foreach (['script-src', 'default-src'] as $directive) {
+                $pattern = '/(?:^|[\s;:"])' . $directive . '\s[^;]*\'nonce-([\w+\/=-]+)\'/i';
+                if (preg_match($pattern, (string) $policy, $m) === 1) {
+                    return $m[1];
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -547,8 +844,10 @@ class ABTestCraft extends BasePlugin
      * The tracking script's settings for one test and version: on its tested
      * page, and (for tests whose goals count on any page) on other pages too,
      * handed to the page script by the page-visit endpoint
+     *
+     * @param models\Goal[]|null $goals The test's enabled goals, when they're loaded already
      */
-    public function getTrackingConfig(Test $test, string $variant): array
+    public function getTrackingConfig(Test $test, string $variant, ?array $goals = null): array
     {
         $settings = $this->getSettings();
 
@@ -571,7 +870,7 @@ class ABTestCraft extends BasePlugin
             'testName' => $settings->enableDataLayer ? $test->name : null,
             'experienceVariant' => self::experienceVariant($test, $variant),
             // New multi-goal configuration
-            'goals' => $test->getGoalsJsConfig(),
+            'goals' => $test->getGoalsJsConfig($goals),
             // Keep legacy fields for backward compatibility
             'goalType' => $test->goalType,
             'goalValue' => $test->goalValue,
@@ -680,37 +979,225 @@ class ABTestCraft extends BasePlugin
             return;
         }
         $this->registerDeliveryAlert($event);
+        $alert = $this->noRecipientsAlert();
+        if ($alert !== null) {
+            $event->alerts[] = $alert;
+        }
+    }
+
+    /**
+     * The alert for emails that go to no one, or null
+     */
+    private function noRecipientsAlert(): ?string
+    {
         if ($this->notifications->hasRecipients()) {
-            return;
+            return null;
         }
 
+        // With both optional emails off, still when a test's guardrail or schedule would email no one
         $settings = $this->getSettings();
-        if (!$settings->sendSignificanceEmail && !$this->recipients->weeklySummaryOn()) {
-            return;
+        $optionalOn = $settings->sendSignificanceEmail || $this->recipients->weeklySummaryOn();
+        if (!$optionalOn && !$this->hasTestThatEmails()) {
+            return null;
         }
 
         $user = Craft::$app->getUser()->getIdentity();
         $listHere = $this->recipients->usesListHere()
             || array_filter($this->recipients->getListEntries(), fn(array $entry) => $entry['sends']) === [];
-        $alert = $listHere
-            ? Craft::t(
+        $alert = match (true) {
+            $listHere && $optionalOn => Craft::t(
                 'abtestcraft',
                 'ABTestCraft emails are switched on, but no one gets them yet, so none are being sent '
                 . '(including safety guardrail and schedule emails).'
-            )
+            ),
+            $listHere => Craft::t(
+                'abtestcraft',
+                'A test has a safety guardrail or a schedule, but no one gets ABTestCraft emails yet, '
+                . 'so their emails aren’t being sent.'
+            ),
             // A copy of the live database: the list is there, but not emailed from here
-            : Craft::t(
+            default => Craft::t(
                 'abtestcraft',
                 'No one gets ABTestCraft emails from this site: it counts as a development or staging site, '
                 . 'so the email list isn’t emailed from here.'
-            );
+            ),
+        };
         if (self::canManageEmails($user)) {
             $alert .= ' <a class="go" href="' . UrlHelper::cpUrl('abtestcraft/emails') . '">'
                 . Craft::t('abtestcraft', 'Choose who gets them') . '</a>';
-        } elseif (self::canViewResults($user)) {
+        } elseif ($listHere && self::canViewResults($user) && !$this->recipients->hasUser((int) $user?->id)) {
+            // (not where the list isn't emailed from, and not for someone on it already)
             $alert .= ' ' . Craft::t('abtestcraft', 'Use “Email me” on the Tests page to get them yourself.');
         }
-        $event->alerts[] = $alert;
+
+        return $alert;
+    }
+
+    /**
+     * What stops a user testing this page, keyed by the form field
+     * it's shown under: the plugin's permission covers every test, so Craft's
+     * own entry permissions decide which pages. A test puts its variant in
+     * front of visitors, so the original page needs saving (publishing) rights
+     * on the test's site: in Craft 5 anyone who can view an entry can make
+     * drafts of it (R16-Z1). An entry used as a variant needs viewing rights,
+     * and saving rights too if it isn't live; a variant draft needs both
+     * to be shown (R17-P2), not to save the test's settings ($showing false).
+     * Admins can do anything.
+     *
+     * @return array<string, string>
+     */
+    public static function pageAccessProblems(Test $test, ?User $user, bool $showing = true): array
+    {
+        if (!$user || $user->admin) {
+            return [];
+        }
+
+        $elements = Craft::$app->getElements();
+        $problems = [];
+        $page = $test->controlEntryId
+            ? Entry::find()->id($test->controlEntryId)->siteId($test->siteId)->status(null)->one()
+            : null;
+        if ($page) {
+            if (!$elements->canView($page, $user) || !$elements->canSave($page, $user)) {
+                $problems['controlEntryId'] = 'You can’t edit this page (on this site), so you can’t test it.';
+            }
+        }
+
+        if ($test->isDraftVariant()) {
+            // Showing a draft to visitors is publishing it: someone else's draft needs rights to view and save it,
+            // as publishing it does (R17-P2). Saving the test's settings keeps the draft it has (R13).
+            foreach ($showing ? $test->getVariants() : [] as $variant) {
+                $draft = $test->getVariantEntry($variant->key);
+                if ($draft && (!$elements->canView($draft, $user) || !$elements->canSave($draft, $user))) {
+                    $problems['variantDraftIds'] = $test->getVersionLabel($variant->key)
+                        . ' is someone else’s draft you can’t edit, so it can’t be shown to visitors.';
+                }
+            }
+        } else {
+            foreach ($test->getVariants() as $variant) {
+                $entry = $variant->entryId
+                    ? Entry::find()->id($variant->entryId)->siteId($test->siteId)->status(null)->one()
+                    : null;
+                if ($entry && !$elements->canView($entry, $user)) {
+                    $problems['variantEntries_' . $variant->key] = $test->getVersionLabel($variant->key)
+                        . ' is an entry you can’t view, so it can’t be used as a variant.';
+                } elseif (
+                    $entry && $entry->getStatus() !== Entry::STATUS_LIVE && !$elements->canSave($entry, $user)
+                ) {
+                    // Showing an entry that isn't live is publishing it
+                    $problems['variantEntries_' . $variant->key] = $test->getVersionLabel($variant->key)
+                        . ' isn’t live, and you can’t publish it, so it can’t be used as a variant.';
+                }
+            }
+        }
+
+        return $problems;
+    }
+
+    /**
+     * Whether a test that hasn't ended has a safety guardrail on or a schedule (their emails are always sent)
+     */
+    private function hasTestThatEmails(): bool
+    {
+        foreach ($this->tests->getAllTests() as $test) {
+            if ($test->isCompleted()) {
+                continue;
+            }
+            $scheduled = $test->scheduledStartAt !== null || $test->scheduledEndAt !== null;
+            if ($test->getGuardrail()['enabled'] || $scheduled) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Before a site page renders: which version the visitor sees, and SEO protection for variant entries.
+     *
+     * Visitors never get an error page because of the plugin: if its database work fails (a lock wait timeout or
+     * deadlock on its tables, a table lost in a partial restore), the page renders as it would without the plugin.
+     */
+    public function beforeRenderPage(TemplateEvent $event): void
+    {
+        LockWait::bounded(fn() => $this->chooseVersion($event));
+    }
+
+    private function chooseVersion(TemplateEvent $event): void
+    {
+        // Craft's error page for a tested page that ended in an error (`{% exit 404 %}`): it renders as it is, and
+        // the visit was counted already (R15-A1)
+        if (Craft::$app->getErrorHandler()->exception !== null) {
+            return;
+        }
+        $template = $event->template;
+        $variables = $event->variables;
+        try {
+            // How the page takes part in live tests, in one query: most pages are in none
+            $element = Craft::$app->getUrlManager()->getMatchedElement();
+            $roles = $element instanceof Entry && !Craft::$app->getRequest()->getIsCpRequest()
+                ? $this->tests->getLiveRolesForEntry((int) $element->id, (int) $element->siteId)
+                : null;
+
+            $this->routing->handleBeforeRender($event, $roles);
+
+            // Inject SEO protection for variant entries
+            if ($element instanceof Entry && ($roles === null || $roles['variant'])) {
+                $this->seo->injectSeoProtection($element);
+            }
+        } catch (\Throwable $e) {
+            $event->template = $template;
+            $event->variables = $variables;
+            $this->renderFailed = true;
+            $this->logRenderFailure($e);
+        }
+    }
+
+    /**
+     * After a site page renders: the tracking script. The page as rendered, without it, if the plugin failed
+     * before render or fails here.
+     */
+    public function afterRenderPage(TemplateEvent $event): void
+    {
+        LockWait::bounded(fn() => $this->addPageScript($event));
+    }
+
+    private function addPageScript(TemplateEvent $event): void
+    {
+        if ($this->renderFailed) {
+            return;
+        }
+        $output = $event->output;
+        try {
+            $event->output = $this->seo->protectHtml($event->output);
+            $this->injectTrackingScript($event);
+        } catch (\Throwable $e) {
+            $event->output = $output;
+            $this->logRenderFailure($e);
+        }
+    }
+
+    /**
+     * An error while a page rendered: the page is served as it would be without the plugin, kept out of page
+     * caches, and the error goes in Craft's log and the plugin's recent problems (Copy diagnostics)
+     */
+    private function logRenderFailure(\Throwable $e): void
+    {
+        // It may be a tested page: no page cache (Blitz, a CDN) may keep this copy without the test, or visitors
+        // would go on getting it after the plugin works again
+        try {
+            $this->pageCache->excludeCurrentRequest();
+        } catch (\Throwable) {
+        }
+        try {
+            Craft::error(sprintf(
+                'ABTestCraft left this page as it is, without testing or tracking, because it failed: %s (%s:%d)',
+                $e->getMessage(),
+                basename($e->getFile()),
+                $e->getLine(),
+            ), 'abtestcraft');
+        } catch (\Throwable) {
+        }
     }
 
     /**
@@ -733,10 +1220,12 @@ class ABTestCraft extends BasePlugin
             return;
         }
         $this->requestChecksRan = true;
-        // The site's address for the links in emails, from signed-in control panel users' requests
-        // (first, so this request's checks already use it)
-        $this->notifications->rememberWebUrl();
-        $this->rules->maybeTick();
+        LockWait::bounded(function () {
+            // The site's address for the links in emails, from signed-in control panel users' requests
+            // (first, so this request's checks already use it)
+            $this->notifications->rememberWebUrl();
+            $this->rules->maybeTick();
+        });
     }
 
     /**
@@ -809,12 +1298,47 @@ class ABTestCraft extends BasePlugin
     }
 
     /**
+     * Whether a user can create and revoke preview and results links. A
+     * results link shows the results, so like the emails it takes results
+     * access as well as the permission nested under it.
+     */
+    public static function canShareTests(?\yii\web\IdentityInterface $user): bool
+    {
+        return self::canViewResults($user) && $user instanceof \craft\elements\User
+            && $user->can('abtestcraft:shareTests');
+    }
+
+    /**
      * Whether a user can see results: with "View test results", or "Manage
      * A/B tests" (someone who runs tests needs to see how they're doing)
      */
     public static function canViewResults(?\yii\web\IdentityInterface $user): bool
     {
-        return $user instanceof \craft\elements\User
+        return $user instanceof \craft\elements\User && self::canAccessPlugin($user)
             && ($user->can('abtestcraft:viewResults') || $user->can('abtestcraft:manageTests'));
+    }
+
+    /**
+     * Whether a user can manage tests (and has the plugin's control panel
+     * section to do it in)
+     */
+    public static function canManageTests(?\yii\web\IdentityInterface $user): bool
+    {
+        return $user instanceof \craft\elements\User && self::canAccessPlugin($user)
+            && $user->can('abtestcraft:manageTests');
+    }
+
+    /**
+     * Whether a user can open ABTestCraft at all: an admin, or someone with
+     * Craft's "Access the control panel" and "Access ABTestCraft". The
+     * plugin's own permissions count only with these: Craft checks them on
+     * the plugin's pages but not on action requests, so taking away someone's
+     * control panel access must also stop them using the plugin's actions,
+     * widget and emails.
+     */
+    public static function canAccessPlugin(?\yii\web\IdentityInterface $user): bool
+    {
+        return $user instanceof \craft\elements\User
+            && ($user->admin || ($user->can('accessCp') && $user->can('accessPlugin-abtestcraft')));
     }
 }

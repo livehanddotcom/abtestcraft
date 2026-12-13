@@ -22,7 +22,7 @@ use livehand\abtestcraft\services\NotificationService;
  */
 class EmailDeliveryIntegrationTest extends Unit
 {
-    private const STATE_KEYS = ['emailDeliveryFailure', 'emailWeeklySummary', 'emailListOnDevelopmentSites'];
+    private const STATE_KEYS = ['emailDeliveryFailure', 'emailWeeklySummary', 'emailListOnDevelopmentSites', 'weeklySummarySentOn', 'weeklySummaryTime', 'weeklySummaryOutcome'];
 
     /** @var array<string, string|null> */
     private array $stateBefore = [];
@@ -271,6 +271,197 @@ class EmailDeliveryIntegrationTest extends Unit
         return $event->alerts;
     }
 
+    /**
+     * Safety guardrail and schedule emails are always sent, so with both optional emails off the "no one gets
+     * them" alert still shows while a test that hasn't ended has a guardrail or a schedule
+     */
+    public function testTheNoRecipientsAlertShowsForAGuardrailWithOptionalEmailsOff(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $notificationsBefore = $plugin->notifications;
+        $significanceBefore = $plugin->getSettings()->sendSignificanceEmail;
+        $plugin->set('notifications', new class extends NotificationService {
+            public function hasRecipients(): bool
+            {
+                return false;
+            }
+        });
+        $plugin->getSettings()->sendSignificanceEmail = false;
+        $plugin->state->set('emailWeeklySummary', '0');
+        $plugin->getSettings()->productionSite = true;
+        $alert = new \ReflectionMethod(ABTestCraft::class, 'noRecipientsAlert');
+        $record = null;
+        try {
+            $hasOne = (new \ReflectionMethod(ABTestCraft::class, 'hasTestThatEmails'))->invoke($plugin);
+            if (!$hasOne) {
+                $this->assertNull($alert->invoke($plugin));
+            }
+
+            $entry = \craft\elements\Entry::find()->status(null)->one();
+            $record = new \livehand\abtestcraft\records\TestRecord();
+            $record->siteId = (int) $entry->siteId;
+            $record->name = 'Guardrail alert test';
+            $record->handle = 'guardrailAlert' . StringHelper::randomString(8);
+            $record->status = \livehand\abtestcraft\models\Test::STATUS_DRAFT;
+            $record->controlEntryId = (int) $entry->id;
+            $record->goalType = 'phone';
+            $record->guardrail = ['enabled' => true];
+            $record->save(false);
+
+            $this->assertStringContainsString('safety guardrail or a schedule', (string) $alert->invoke($plugin));
+        } finally {
+            $record?->delete();
+            $plugin->set('notifications', $notificationsBefore);
+            $plugin->getSettings()->sendSignificanceEmail = $significanceBefore;
+        }
+    }
+
+    /**
+     * R18-JD-1: the weekly summary listed tests that ended in the 7 times 24 hours before it went out, with the first
+     * visit after 8: a test that ended in between was in no summary, or in two. R18-JD-2, JF-1: and what it says.
+     */
+    public function testTheWeeklySummaryCoversTheTimeSinceTheLastOne(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $plugin->getSettings()->notificationEmails = 'client@example.com';
+        $plugin->state->set('emailWeeklySummary', '1');
+        $zone = \livehand\abtestcraft\helpers\SiteTime::zone();
+        $at = fn(string $time) => new \DateTime($time, new \DateTimeZone($zone instanceof \DateTimeZone ? $zone->getName() : $zone));
+        $bodies = [];
+        $before = $plugin->notifications;
+        $plugin->set('notifications', new class($bodies) extends NotificationService {
+            public function __construct(private array &$bodies)
+            {
+                parent::__construct();
+            }
+
+            public function send(string $subject, string $body, string $context): bool
+            {
+                $this->bodies[] = $body;
+                return true;
+            }
+        });
+        $ids = [];
+        try {
+            $entryId = (int) \craft\elements\Entry::find()->status(null)->ids()[0];
+            $tests = [
+                // After the first summary's week began, before and after it went out at 8:02
+                'R18 ended Sunday' => '2030-03-10 12:00',
+                'R18 ended Monday early' => '2030-03-11 08:01',
+                'R18 ended Monday late' => '2030-03-11 08:30',
+            ];
+            foreach ($tests as $name => $ended) {
+                $record = new \livehand\abtestcraft\records\TestRecord();
+                $record->siteId = Craft::$app->getSites()->getPrimarySite()->id;
+                $record->name = $name;
+                $record->handle = 'summary' . StringHelper::randomString(8);
+                $record->status = \livehand\abtestcraft\models\Test::STATUS_COMPLETED;
+                $record->controlEntryId = $entryId;
+                $record->goalType = 'phone';
+                $record->startedAt = Db::prepareDateForDb($at('2030-03-01 12:00'));
+                $record->endedAt = Db::prepareDateForDb($at($ended));
+                $record->save(false);
+                $ids[] = (int) $record->id;
+            }
+            // The last one's winner is shown to phones only
+            $record->winnerVariant = 'variant';
+            $record->serveWinner = true;
+            $record->serveWinnerToGroup = true;
+            $record->targeting = ['device' => 'mobile'];
+            $record->save(false);
+
+            // 8:02 one Monday, and not until 11 the next
+            $this->assertTrue($plugin->notifications->sendWeeklySummaryIfDue($at('2030-03-11 08:02')));
+            $this->assertTrue($plugin->notifications->sendWeeklySummaryIfDue($at('2030-03-18 11:00')));
+        } finally {
+            $plugin->set('notifications', $before);
+            \livehand\abtestcraft\records\TestRecord::deleteAll(['id' => $ids]);
+        }
+
+        $this->assertCount(2, $bodies);
+        $in = fn(string $body) => array_values(array_filter(array_keys($tests), fn(string $name) => str_contains($body, $name)));
+        $this->assertSame(['R18 ended Sunday', 'R18 ended Monday early'], $in($bodies[0]));
+        $this->assertSame(['R18 ended Monday late'], $in($bodies[1]));
+        $this->assertStringContainsString('R18 ended Monday late: Variant won (shown to mobile', $bodies[1]);
+    }
+
+    /**
+     * An email decided during a web request is queued, so the visitor whose
+     * request ran the check doesn't wait for the mail server (a minute per
+     * address when it doesn't answer). The job has time for every address, so
+     * the queue doesn't run it again; it sends and records as sending now does.
+     */
+    public function testEmailsDecidedDuringAWebRequestAreQueued(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $before = $plugin->notifications;
+        $plugin->set('notifications', new class extends NotificationService {
+            protected function sendsLater(): bool
+            {
+                return true;
+            }
+        });
+        $queueIds = [];
+        try {
+            $addresses = array_map(fn(int $i) => "person{$i}@example.com", range(1, 6));
+            $plugin->getSettings()->notificationEmails = implode(', ', $addresses);
+            $lastId = (int) (new \craft\db\Query())->from('{{%queue}}')->max('id');
+
+            $this->assertTrue($plugin->notifications->send('Subject', 'Body', 'scheduled start'));
+            $this->assertSame([], $this->sent, 'Nothing sent during the request');
+            $rows = (new \craft\db\Query())->select(['id', 'job', 'ttr', 'description'])->from('{{%queue}}')
+                ->where(['>', 'id', $lastId])->all();
+            $queueIds = array_column($rows, 'id');
+            $this->assertCount(1, $rows);
+            $this->assertSame('Sending an ABTestCraft email', $rows[0]['description']);
+            $this->assertSame(70 * 6 + 60, (int) $rows[0]['ttr'], 'A minute and more for each address');
+
+            // The job sends it to everyone, as sending at once does
+            $job = Craft::$app->getQueue()->serializer->unserialize(
+                is_resource($rows[0]['job']) ? stream_get_contents($rows[0]['job']) : $rows[0]['job']
+            );
+            $this->assertInstanceOf(\livehand\abtestcraft\jobs\SendEmailJob::class, $job);
+            $job->execute(Craft::$app->getQueue());
+            $this->assertSame($addresses, $this->sent);
+
+            // A job that can't deliver is remembered for the control panel's alert
+            $this->failDelivery();
+            $job->execute(Craft::$app->getQueue());
+            $this->assertSame('scheduled start', $plugin->notifications->lastDeliveryFailure()['email'] ?? null);
+        } finally {
+            Db::delete('{{%queue}}', ['id' => $queueIds]);
+            $plugin->set('notifications', $before);
+        }
+    }
+
+    /**
+     * A queue worker started before the update still has 1.9.0's email service
+     * loaded, which has no deliver(): the job sends with its send() instead
+     */
+    public function testAQueuedEmailIsSentByAWorkerStartedBeforeTheUpdate(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $before = $plugin->notifications;
+        $old = new class extends \yii\base\Component {
+            /** @var array<int, string> */
+            public array $sent = [];
+
+            public function send(string $subject, string $body, string $context): bool
+            {
+                $this->sent[] = "{$context}: {$subject}";
+                return true;
+            }
+        };
+        $plugin->set('notifications', $old);
+        try {
+            (new \livehand\abtestcraft\jobs\SendEmailJob(['subject' => 'Subject', 'body' => 'Body', 'context' => 'guardrail']))
+                ->execute(Craft::$app->getQueue());
+            $this->assertSame(['guardrail: Subject'], $old->sent);
+        } finally {
+            $plugin->set('notifications', $before);
+        }
+    }
+
     private function failDelivery(): void
     {
         Craft::$app->getMailer()->callback = function(): void {
@@ -295,8 +486,10 @@ class EmailDeliveryIntegrationTest extends Unit
 
     /**
      * @param string[] $permissions
+     * @param bool $canOpenPlugin With Craft's "Access the control panel" and "Access ABTestCraft", without which the
+     * plugin's own permissions don't count (ABTestCraft::canAccessPlugin())
      */
-    private function createUser(array $permissions): User
+    private function createUser(array $permissions, bool $canOpenPlugin = true): User
     {
         $user = new User([
             'username' => 'delivery-' . strtolower(StringHelper::randomString(8)),
@@ -305,8 +498,41 @@ class EmailDeliveryIntegrationTest extends Unit
         ]);
         $this->assertTrue(Craft::$app->getElements()->saveElement($user, false));
         $this->userIds[] = (int) $user->id;
-        Craft::$app->getUserPermissions()->saveUserPermissions($user->id, $permissions);
+        Craft::$app->getUserPermissions()->saveUserPermissions(
+            $user->id,
+            $canOpenPlugin ? array_values(array_unique([...$permissions, 'accesscp', 'accessplugin-abtestcraft'])) : $permissions
+        );
 
         return User::find()->id($user->id)->status(null)->one();
+    }
+
+    public function testDiagnosticsSaysHowManyEmailsWaitInTheQueue(): void
+    {
+        // R13 J4: with no queue runner, emails sent from a page view wait in the queue; Diagnostics said only
+        // "delivered, or none sent yet"
+        $queue = Craft::$app->getQueue();
+        if (!$queue instanceof \craft\queue\Queue) {
+            $this->markTestSkipped('Needs Craft\'s database queue');
+        }
+        $plugin = ABTestCraft::getInstance();
+        $before = $this->waitingLine($plugin->diagnostics->build(null, false));
+        $id = $queue->push(new \livehand\abtestcraft\jobs\SendEmailJob([
+            'subject' => 'Waiting',
+            'body' => 'Body',
+            'context' => 'winner',
+        ]));
+        try {
+            $after = $this->waitingLine($plugin->diagnostics->build(null, false));
+            $this->assertSame($before + 1, $after);
+        } finally {
+            \craft\helpers\Db::delete(\craft\db\Table::QUEUE, ['id' => $id]);
+        }
+    }
+
+    private function waitingLine(string $diagnostics): int
+    {
+        $this->assertMatchesRegularExpression('/- Waiting in the queue: \d+ emails?; /', $diagnostics);
+        preg_match('/- Waiting in the queue: (\d+) email/', $diagnostics, $m);
+        return (int) $m[1];
     }
 }

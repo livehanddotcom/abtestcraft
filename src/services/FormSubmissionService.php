@@ -9,6 +9,8 @@ use craft\base\Component;
 use craft\db\Query;
 use craft\elements\Entry;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use yii\base\Event;
@@ -58,7 +60,10 @@ class FormSubmissionService extends Component
                 if (method_exists($form, 'isMarkedAsSpam') && $form->isMarkedAsSpam()) {
                     return;
                 }
-                $this->handleSubmissionEvent(self::PLUGIN_FREEFORM, (string) $form->getHandle());
+                FailOpen::run(
+                    'Counting a form goal',
+                    fn() => $this->handleSubmissionEvent(self::PLUGIN_FREEFORM, (string) $form->getHandle())
+                );
             });
         }
 
@@ -72,7 +77,10 @@ class FormSubmissionService extends Component
                 if (!is_object($submission) || !is_object($form) || !empty($submission->isSpam)) {
                     return;
                 }
-                $this->handleSubmissionEvent(self::PLUGIN_FORMIE, (string) $form->handle);
+                FailOpen::run(
+                    'Counting a form goal',
+                    fn() => $this->handleSubmissionEvent(self::PLUGIN_FORMIE, (string) $form->handle)
+                );
             });
         } elseif (defined(self::FORMIE_SUBMISSIONS . '::EVENT_AFTER_SUBMISSION')) {
             // Formie 3: afterSubmission fires for complete submissions with
@@ -90,7 +98,10 @@ class FormSubmissionService extends Component
                 if (!is_object($form)) {
                     return;
                 }
-                $this->handleSubmissionEvent(self::PLUGIN_FORMIE, (string) $form->handle);
+                FailOpen::run(
+                    'Counting a form goal',
+                    fn() => $this->handleSubmissionEvent(self::PLUGIN_FORMIE, (string) $form->handle)
+                );
             });
         }
     }
@@ -149,6 +160,11 @@ class FormSubmissionService extends Component
             if ($onlyTestedPage && !$this->isAnyTestedPage($test, $pageUrls)) {
                 continue;
             }
+            // "Any page of the site": not a form on another site of the install
+            $pageVisits = ABTestCraft::getInstance()->pageVisits;
+            if (!$onlyTestedPage && !$pageVisits->isOnTestsSite((int) $test->siteId, $pageUrls[0] ?? null)) {
+                continue;
+            }
 
             if (ABTestCraft::getInstance()->tracking->recordConversion($test, Goal::TYPE_FORM, $goal->id)) {
                 $counted++;
@@ -199,13 +215,13 @@ class FormSubmissionService extends Component
 
     /**
      * Handle a form plugin's success event: front-end requests only, so
-     * control panel actions (e.g. Formie's "mark complete") and console
-     * commands never count, and a failure here never breaks the submission.
+     * control panel actions (e.g. Formie's "mark complete"), console commands
+     * and queue jobs never count, and a failure here never breaks the submission.
      */
     private function handleSubmissionEvent(string $pluginHandle, string $formHandle): void
     {
         $request = Craft::$app->getRequest();
-        if (!$request->getIsSiteRequest()) {
+        if (!VisitorRequest::isOwn()) {
             return;
         }
 
@@ -241,6 +257,9 @@ class FormSubmissionService extends Component
         if (!is_string($path)) {
             return null;
         }
+        // Browsers send addresses percent-encoded (/%C3%BCber-uns); Craft
+        // stores URIs decoded (über-uns), as it decodes requests
+        $path = rawurldecode($path);
 
         if (preg_match('#(^|/)index\.php(/.*)?$#', $path, $matches)) {
             if (!empty($matches[2])) {

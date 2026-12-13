@@ -6,14 +6,18 @@ namespace livehand\abtestcraft\services;
 
 use Craft;
 use craft\base\Component;
+use craft\elements\User;
 use craft\helpers\Db;
+use craft\helpers\Queue as QueueHelper;
 use craft\helpers\UrlHelper;
 use craft\i18n\Formatter;
 use craft\i18n\Locale;
 use DateTime;
 use DateTimeZone;
-use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\Percent;
+use livehand\abtestcraft\helpers\SiteTime;
+use livehand\abtestcraft\jobs\SendEmailJob;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
@@ -38,6 +42,11 @@ class NotificationService extends Component
 {
     private const WEEKLY_SUMMARY_KEY = 'weeklySummarySentOn';
     private const WEEKLY_SUMMARY_OUTCOME_KEY = 'weeklySummaryOutcome';
+    /** The moment the last one was made (a timestamp): the next one's tests ended after it */
+    private const WEEKLY_SUMMARY_TIME_KEY = 'weeklySummaryTime';
+
+    /** The weekly summary's context, so its delivery records the outcome */
+    private const WEEKLY_SUMMARY_CONTEXT = 'weekly summary';
 
     /** Where the "Stop getting them" link goes (an action anyone can open, through the control panel's address) */
     public const UNSUBSCRIBE_ACTION = 'abtestcraft/emails/unsubscribe';
@@ -74,14 +83,57 @@ class NotificationService extends Component
 
     /**
      * Send a plain-text email to everyone who gets ABTestCraft emails, each
-     * with a line saying why (and how to stop, for people on the list)
+     * with a line saying why (and how to stop, for people on the list).
      *
-     * @return bool Whether it reached at least one of them
+     * During a web request it's queued instead (SendEmailJob): the check that
+     * decides an email runs in a visitor's request, and a mail server that
+     * doesn't answer holds a connection for a minute per address. Craft runs a
+     * job queued during a site request once the page has been sent, or a
+     * queue worker runs it. From cron and queue workers it's sent at once.
+     *
+     * @return bool Whether it reached at least one of them (or was queued)
      */
     public function send(string $subject, string $body, string $context): bool
     {
-        $sent = 0;
         $recipients = ABTestCraft::getInstance()->recipients->getRecipients();
+        if ($recipients !== [] && $this->sendsLater()) {
+            try {
+                // Room for a mail server that doesn't answer (a minute per address), so the
+                // queue doesn't take the job for stuck and run it again, emailing people twice
+                QueueHelper::push(
+                    new SendEmailJob(['subject' => $subject, 'body' => $body, 'context' => $context]),
+                    null,
+                    null,
+                    max(300, 70 * count($recipients) + 60)
+                );
+                return true;
+            } catch (\Throwable $e) {
+                Craft::error("Couldn't queue the {$context} email, so it's sent now: " . $e->getMessage(), __METHOD__);
+            }
+        }
+
+        return $this->deliver($subject, $body, $context, $recipients);
+    }
+
+    /**
+     * Whether emails are queued rather than sent now (web requests)
+     */
+    protected function sendsLater(): bool
+    {
+        return !Craft::$app->getRequest()->getIsConsoleRequest();
+    }
+
+    /**
+     * Send an email now (see send())
+     *
+     * @param array<int, array{email: string, source: string, token: string|null}>|null $recipients Who gets it
+     *     (worked out now if not given)
+     * @return bool Whether it reached at least one of them
+     */
+    public function deliver(string $subject, string $body, string $context, ?array $recipients = null): bool
+    {
+        $sent = 0;
+        $recipients ??= ABTestCraft::getInstance()->recipients->getRecipients();
         foreach ($recipients as $recipient) {
             $email = $recipient['email'];
             try {
@@ -90,7 +142,7 @@ class NotificationService extends Component
                 $delivered = Craft::$app->getMailer()->compose()
                     ->setTo($email)
                     ->setSubject($subject)
-                    ->setTextBody($body . "\n\n--\n" . $this->whyYouGetThis($recipient))
+                    ->setTextBody($this->bodyFor($body, $email) . "\n\n--\n" . $this->whyYouGetThis($recipient))
                     ->send();
                 if ($delivered) {
                     $sent++;
@@ -111,6 +163,12 @@ class NotificationService extends Component
         }
         if ($recipients !== []) {
             $this->recordDelivery($sent > 0, $context);
+        }
+        if ($context === self::WEEKLY_SUMMARY_CONTEXT) {
+            ABTestCraft::getInstance()->state->set(
+                self::WEEKLY_SUMMARY_OUTCOME_KEY,
+                $sent > 0 ? 'sent' : "couldn't be sent"
+            );
         }
 
         return $sent > 0;
@@ -220,18 +278,19 @@ class NotificationService extends Component
     }
 
     /**
-     * Send a test's winner email and record it, so it isn't sent again. It's
-     * recorded when it couldn't be delivered too (the failure is logged):
-     * otherwise, while the email settings are broken, every check and every
-     * conversion would try again, and a mail server that times out would slow
-     * visitors' requests. With no one to email it's left unrecorded, so people
-     * added to the list later still get it.
+     * Send a test's winner email once. It's recorded before it's sent, as the
+     * weekly summary is: if it couldn't be delivered (the failure is logged),
+     * or the request sending it was stopped (a host's time limit, with a mail
+     * server that doesn't answer), it isn't tried again at every check. With
+     * no one to email it's left unrecorded, so people added later still get it.
      */
     private function sendOnce(Test $test, string $subject, string $body, string $context): void
     {
-        if ($this->send($subject, $body, $context) || $this->hasRecipients()) {
-            $this->markSignificanceNotified($test);
+        if (!$this->hasRecipients()) {
+            return;
         }
+        $this->markSignificanceNotified($test);
+        $this->send($subject, $body, $context);
     }
 
     /**
@@ -278,6 +337,14 @@ class NotificationService extends Component
     public function sendScheduledStart(Test $test): void
     {
         $body = "The A/B test '{$test->name}' started on schedule, and visitors are now being split.\n\n";
+        $unchanged = array_map(
+            fn(string $key) => $test->isMultiVariant() ? $test->getVersionLabel($key) : 'The variant',
+            ABTestCraft::getInstance()->variantDrafts->getUnchangedVariants($test)
+        );
+        if ($unchanged !== []) {
+            $body .= 'NOTE: ' . implode(' and ', $unchanged) . (count($unchanged) > 1 ? ' have' : ' has')
+                . " no changes yet, so its visitors see the same page as the original.\n\n";
+        }
         $body .= 'View results: ' . $this->resultsUrl($test);
 
         $this->send("A/B test '{$test->name}' started", $body, 'scheduled start');
@@ -290,7 +357,7 @@ class NotificationService extends Component
     {
         $body = "The A/B test '{$test->name}' was scheduled to start, but couldn't:\n\n{$reason}\n\n";
         $body .= "The schedule has been cleared. Fix the problem, then start the test or schedule it again.\n\n";
-        $body .= 'Edit the test: ' . $this->linkUrl("abtestcraft/tests/{$test->id}");
+        $body .= 'Edit the test: ' . $this->cpLink($this->linkUrl("abtestcraft/tests/{$test->id}"));
 
         $this->send("A/B test '{$test->name}' couldn't start", $body, 'scheduled start failed');
     }
@@ -305,14 +372,14 @@ class NotificationService extends Component
         if ($test->winnerVariant) {
             $body .= 'Winner: ' . $test->getVersionLabel($test->winnerVariant) . "\n";
             if ($test->isServingWinner()) {
-                $who = $test->isServingWinnerToGroup()
-                    ? lcfirst((string) $test->getTargetingDescription())
-                    : 'everyone';
-                $body .= 'It is now shown to ' . $who
+                $body .= 'It is now shown to ' . self::winnerAudience($test)
                     . " on the original page.\n";
             }
         } elseif ($stats['verdictReady']) {
-            $body .= "There was no significant difference between the versions.\n";
+            $body .= self::noWinner($stats) . "\n";
+        } elseif (!empty($stats['unevenGoalSince'])) {
+            $body .= 'No result could be called: a goal was added and the traffic split changed during the test, so '
+                . "its versions can't be compared fairly.\n";
         } else {
             $missing = [];
             if (!$stats['sampleReached']) {
@@ -320,7 +387,7 @@ class NotificationService extends Component
                     . ' visitors per version)';
             }
             if (!$stats['durationReached']) {
-                $missing[] = "the minimum duration ({$stats['minimumDays']} days)";
+                $missing[] = 'the minimum duration (' . self::days((int) $stats['minimumDays']) . ')';
             }
             $body .= "The test ended before a result could be called: it hadn't reached "
                 . implode(' or ', $missing) . ".\n";
@@ -357,14 +424,26 @@ class NotificationService extends Component
         // Claim today's summary first, so simultaneous checks don't both send it
         ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_KEY, $today);
 
-        $body = $this->buildWeeklySummary();
+        // Tests that ended since the last summary, not in the last 7 times 24 hours: the summary goes out with the
+        // first visit after 8, so a test could be in none, or in two (R18-JD-1). A week when there's no recent one.
+        $last = ABTestCraft::getInstance()->state->get(self::WEEKLY_SUMMARY_TIME_KEY);
+        $since = is_numeric($last) && (int) $last > $now->getTimestamp() - 15 * 86400
+            ? (new DateTime())->setTimestamp((int) $last)
+            : null;
+        ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_TIME_KEY, (string) $now->getTimestamp());
+
+        $body = $this->buildWeeklySummary($now, $since);
         if ($body === null) {
             ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, 'nothing to report');
             return false;
         }
 
-        $sent = $this->send('ABTestCraft weekly summary', $body, 'weekly summary');
-        ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, $sent ? 'sent' : "couldn't be sent");
+        // "sending" while it waits in the queue; its delivery records how it went
+        ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, 'sending');
+        $sent = $this->send('ABTestCraft weekly summary', $body, self::WEEKLY_SUMMARY_CONTEXT);
+        if (!$sent) {
+            ABTestCraft::getInstance()->state->set(self::WEEKLY_SUMMARY_OUTCOME_KEY, "couldn't be sent");
+        }
 
         return $sent;
     }
@@ -387,12 +466,16 @@ class NotificationService extends Component
 
     /**
      * The weekly summary text, or null when there are no tests to report
+     *
+     * @param DateTime|null $now When it's for (now)
+     * @param DateTime|null $since Tests that ended after this are in it (a week before)
      */
-    public function buildWeeklySummary(): ?string
+    public function buildWeeklySummary(?DateTime $now = null, ?DateTime $since = null): ?string
     {
         $tests = ABTestCraft::getInstance()->tests;
         $stats = ABTestCraft::getInstance()->stats;
-        $weekAgo = (new DateTime())->modify('-7 days');
+        $now ??= new DateTime();
+        $since ??= (clone $now)->modify('-7 days');
 
         $active = array_filter(
             $tests->getTestsByStatus('active'),
@@ -400,7 +483,7 @@ class NotificationService extends Component
         );
         $recentlyCompleted = array_filter(
             $tests->getTestsByStatus('completed'),
-            fn(Test $test) => $test->endedAt !== null && $test->endedAt >= $weekAgo
+            fn(Test $test) => $test->endedAt !== null && $test->endedAt > $since && $test->endedAt <= $now
         );
 
         if ($active === [] && $recentlyCompleted === []) {
@@ -428,12 +511,12 @@ class NotificationService extends Component
             foreach ($recentlyCompleted as $test) {
                 $body .= "\n- {$test->name}: "
                     . ($test->winnerVariant ? $test->getVersionLabel($test->winnerVariant) . ' won' : 'no winner')
-                    . ($test->isServingWinner() ? ' (shown to everyone)' : '') . "\n";
+                    . ($test->isServingWinner() ? ' (shown to ' . self::winnerAudience($test) . ')' : '') . "\n";
             }
         }
 
         $body .= "\nPeople who choose who gets ABTestCraft emails can switch the weekly summary off "
-            . 'on the Emails page: ' . $this->linkUrl('abtestcraft/emails');
+            . 'on the Emails page: ' . $this->cpLink($this->linkUrl('abtestcraft/emails'));
 
         return $body;
     }
@@ -453,10 +536,9 @@ class NotificationService extends Component
             $revenue = $stats['revenue'];
             $comparison = $revenue['comparisons'][$compared] ?? [];
             $relativeLift = (float) ($comparison['lift'] ?? 0);
-            $range = $comparison['liftRange'] ?? null;
-            $relativeLiftFormatted = ($relativeLift >= 0 ? '+' : '') . number_format($relativeLift, 1) . '%'
-                . ($range !== null ? ' (likely between ' . self::signed($range['lower']) . ' and '
-                    . self::signed($range['upper']) . ')' : '');
+            $range = Percent::range($comparison['liftRange'] ?? null);
+            $relativeLiftFormatted = self::lift($relativeLift)
+                . ($range !== null ? " (likely between {$range[0]} and {$range[1]})" : '');
             $absoluteDiff = $revenue['versions'][$compared]['revenuePerVisitor']
                 - $revenue['versions']['control']['revenuePerVisitor'];
             $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '-')
@@ -469,23 +551,29 @@ class NotificationService extends Component
             $improvement = $stats['comparisons'][$compared]['improvement'] ?? null;
             // The original had no conversions: there's no relative lift to give
             $relativeLiftFormatted = $improvement !== null
-                ? ($improvement >= 0 ? '+' : '') . number_format((float) $improvement, 1) . '%'
+                ? self::lift((float) $improvement)
                 : 'not available (the original had no conversions)';
 
             // Absolute difference (percentage points)
             $absoluteDiff = $rate($compared) - $rate(Test::VARIANT_CONTROL);
-            $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '') . number_format($absoluteDiff, 2) . ' pp';
+            // (two decimals; four for very low rates, which showed "+0.00 pp")
+            $absoluteDiffFormatted = ($absoluteDiff >= 0 ? '+' : '')
+                . number_format($absoluteDiff, abs($absoluteDiff) < 0.01 ? 4 : 2) . ' pp';
         }
 
         $body = "Your A/B test '{$test->name}' has a result you can act on.\n\n";
 
         $body .= "WINNER: {$winner}\n";
         $body .= 'Confidence: '
-            . number_format($stats['confidencePercent'] ?? min($stats['confidence'] * 100, 99.9), 1) . "%\n";
+            . number_format($stats['confidencePercent'] ?? min($stats['confidence'] * 100, 99.9), 1) . '%'
+            . (!empty($stats['winnerFaded']) ? ' (it was ' . number_format($stats['winnerCalledPercent'], 1)
+                . '% when the winner was called on ' . SiteTime::at($stats['winnerCalledAt'])->format('M j') . ')' : '')
+            . "\n";
         $body .= "Primary goal: {$stats['primaryGoalLabel']}"
             . ($byRevenue ? ', judged on revenue per visitor' : '') . "\n\n";
 
-        $against = count($stats['versions'] ?? []) > 2
+        // Named with several variants, and when the original won (the lift is then the variant's, below zero)
+        $against = count($stats['versions'] ?? []) > 2 || !Variant::isVariantKey($stats['winner'] ?? null)
             ? ' (' . self::label($stats, $compared) . ' against the original)'
             : '';
         $body .= 'PERFORMANCE' . $against . "\n";
@@ -500,7 +588,8 @@ class NotificationService extends Component
         $body .= $this->formatRates($stats) . "\n";
 
         $body .= 'The test has reached its planned sample of ' . number_format((int) $stats['sampleSizeNeeded'])
-            . ' visitors per version and has run for ' . self::days((int) $stats['daysRunning']) . ".\n\n";
+            . ' visitors per version and has run for '
+            . ((int) $stats['daysRunning'] > 0 ? self::days((int) $stats['daysRunning']) : 'less than a day') . ".\n\n";
 
         $body .= 'View full results: ' . $this->resultsUrl($test);
 
@@ -528,12 +617,18 @@ class NotificationService extends Component
         $estimate = $commerceMissing && $test->primaryGoalType === Goal::TYPE_PURCHASE ? null : $stats['timeEstimate'];
 
         $line = "- {$test->name} (" . ($test->status === Test::STATUS_PAUSED ? 'paused' : 'running')
-            . ", day {$stats['daysRunning']}): ";
+            . ', ' . ((int) $stats['daysRunning'] > 0
+                ? 'day ' . number_format((int) $stats['daysRunning'])
+                : 'less than a day') . '): ';
 
         if ($stats['isSignificant']) {
             $line .= self::label($stats, (string) $stats['winner']) . ' is winning, and the result can be called.';
         } elseif ($stats['verdictReady']) {
-            $line .= 'no significant difference.';
+            $line .= empty($stats['clearlyWorse'])
+                ? (empty($stats['isNearMiss']) ? 'no significant difference.' : 'no clear winner.')
+                : lcfirst(self::noWinner($stats));
+        } elseif (!empty($stats['unevenGoalSince'])) {
+            $line .= "can't be trusted, as a goal was added and the split changed during the test (see its results).";
         } elseif ($test->status === Test::STATUS_PAUSED) {
             // Not collecting anything while paused, so no estimate either
             $line .= 'too early to call.';
@@ -571,6 +666,28 @@ class NotificationService extends Component
         }
 
         return $line . $commerceNote . "\n";
+    }
+
+    /** The planned sample reached with no winner, naming the variants that did clearly worse (R19-N2) */
+    private static function noWinner(array $stats): string
+    {
+        $worse = array_map(fn(string $key) => self::label($stats, $key), $stats['clearlyWorse'] ?? []);
+        if ($worse === []) {
+            return empty($stats['isNearMiss'])
+                ? 'There was no significant difference between the versions.'
+                : 'There was no clear winner. It came close, at '
+                    . number_format($stats['headlineConfidencePercent'], 1) . '% confidence, but a winner needed '
+                    . ($stats['needsOver999'] ? 'over ' : '') . $stats['neededPercent'] . '%.';
+        }
+        $did = ($stats['judgedOn'] ?? null) === 'revenue' ? 'earned less per visitor' : 'converted worse';
+
+        return 'No variant beat the original, and ' . implode(' and ', $worse) . " {$did} than it.";
+    }
+
+    /** Who sees an ended test's winner: "everyone", or the visitors the test was for */
+    private static function winnerAudience(Test $test): string
+    {
+        return $test->isServingWinnerToGroup() ? lcfirst((string) $test->getTargetingDescription()) : 'everyone';
     }
 
     private function formatRates(array $stats): string
@@ -621,9 +738,14 @@ class NotificationService extends Component
         return number_format($days) . " {$more}day" . ($days !== 1 ? 's' : '');
     }
 
-    private static function signed(float $percent): string
+    /**
+     * A change in percent as the results page shows it: up to two decimals ("+24.69%", "+31%", "-23.2%")
+     */
+    private static function lift(float $percent): string
     {
-        return ($percent > 0 ? '+' : '') . round($percent) . '%';
+        $shown = rtrim(rtrim(number_format(round($percent, 2), 2, '.', ''), '0'), '.');
+
+        return ($percent > 0 ? '+' : '') . ($shown === '-0' ? '0' : $shown) . '%';
     }
 
     /**
@@ -695,7 +817,38 @@ class NotificationService extends Component
      */
     private function resultsUrl(Test $test): string
     {
-        return $this->linkUrl("abtestcraft/tests/{$test->id}/results");
+        return $this->cpLink($this->linkUrl("abtestcraft/tests/{$test->id}/results"));
+    }
+
+    /**
+     * Marks a control panel link in an email, around it: it goes only to recipients who can open the plugin there.
+     * Others (a client, an agency on the email list) got a link to a login they don't have (R17-JA1).
+     */
+    private const CP_LINK = "\u{2063}";
+
+    private function cpLink(string $url): string
+    {
+        return self::CP_LINK . $url . self::CP_LINK;
+    }
+
+    /**
+     * The email as this recipient gets it: control panel links only if they can open them
+     */
+    private function bodyFor(string $body, string $email): string
+    {
+        $user = Craft::$app->getUsers()->getUserByUsernameOrEmail($email);
+        $user = $user?->getStatus() === User::STATUS_ACTIVE ? $user : null;
+
+        return (string) preg_replace_callback(
+            '/' . self::CP_LINK . '(.*?)' . self::CP_LINK . '/u',
+            // Each page has its own permission (R18-X4)
+            fn(array $link) => match (true) {
+                str_contains($link[1], 'abtestcraft/emails') => ABTestCraft::canManageEmails($user),
+                preg_match('~abtestcraft/tests/\d+(?:$|[?&])~', $link[1]) === 1 => ABTestCraft::canManageTests($user),
+                default => ABTestCraft::canViewResults($user),
+            } ? $link[1] : "in the site's control panel, for people with an account there",
+            $body
+        );
     }
 
     /**

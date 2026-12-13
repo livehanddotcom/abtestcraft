@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\helpers\Db;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
@@ -23,14 +24,31 @@ use livehand\abtestcraft\records\TestRecord;
  *   and the "has a winner" email
  * - the weekly summary
  *
- * They're checked after each conversion (for that test) and by a check that
- * runs at most once a minute during normal requests, or from cron with
+ * They're checked after a conversion (for that test, at most once a minute)
+ * and by a check that runs at most once a minute during normal requests, or from cron with
  * `./craft abtestcraft/tests/run-scheduled`.
  */
 class TestRulesService extends Component
 {
     private const TICK_CACHE_KEY = 'abtestcraft_rules_tick';
+    /** The same time in the plugin's state table, for a cache that keeps nothing */
+    public const TICK_STATE_KEY = 'rulesTickAt';
     private const TICK_INTERVAL = 60;
+    /**
+     * Seconds of test checks a page view's check spends (at least one test):
+     * it runs before the response goes, so a visitor waits for it. With 150
+     * running tests and a million orders the full check took 1.5 s (R10); the
+     * next one carries on from where this stopped. Cron checks every test.
+     */
+    public const REQUEST_BUDGET = 0.3;
+    /** The last test a budgeted check got to */
+    public const CURSOR_STATE_KEY = 'rulesTickCursor';
+
+    /** When a scheduled start first failed because the test or the database was busy (then the test's ID) */
+    public const START_RETRY_STATE_KEY = 'scheduledStartRetry.';
+
+    /** How long such a start is tried again */
+    private const START_RETRY_SECONDS = 3600;
 
     /**
      * Run the checks if they haven't run in the last minute. Called during
@@ -47,6 +65,12 @@ class TestRulesService extends Component
             if ($this->ranRecently()) {
                 return;
             }
+            // While an update waits for `craft up` (Craft answers its own 503 then, but any request reaching it would
+            // run this), the check would empty Blitz for a page script that's about to change, and the whole site
+            // would then be served from Craft's 503 until the update ran (R17-S2). The first check after it runs.
+            if (Craft::$app->getUpdates()->getIsUpdatePending()) {
+                return;
+            }
             $mutex = Craft::$app->getMutex();
             if (!$mutex->acquire(self::TICK_CACHE_KEY)) {
                 return; // Another request is running it
@@ -56,7 +80,8 @@ class TestRulesService extends Component
                     return; // It ran while this request waited
                 }
                 Craft::$app->getCache()->set(self::TICK_CACHE_KEY, time(), self::TICK_INTERVAL);
-                $this->tick();
+                ABTestCraft::getInstance()->state->set(self::TICK_STATE_KEY, (string) time());
+                $this->tick(self::REQUEST_BUDGET);
             } finally {
                 $mutex->release(self::TICK_CACHE_KEY);
             }
@@ -79,6 +104,7 @@ class TestRulesService extends Component
         }
         try {
             Craft::$app->getCache()->set(self::TICK_CACHE_KEY, time(), self::TICK_INTERVAL);
+            ABTestCraft::getInstance()->state->set(self::TICK_STATE_KEY, (string) time());
             return $this->tick();
         } finally {
             $mutex->release(self::TICK_CACHE_KEY);
@@ -93,33 +119,99 @@ class TestRulesService extends Component
     private function ranRecently(): bool
     {
         $lastRun = Craft::$app->getCache()->get(self::TICK_CACHE_KEY);
+        if (is_int($lastRun) && $lastRun > time() - self::TICK_INTERVAL) {
+            return true;
+        }
 
-        return is_int($lastRun) && $lastRun > time() - self::TICK_INTERVAL;
+        // A cache that keeps nothing (a misconfigured or full cache server, yii\caching\DummyCache) would run the
+        // whole check, about 20 queries, on every request (R10): the database has the time too. One small query,
+        // and only when the cache doesn't have it.
+        $stored = ABTestCraft::getInstance()->state->get(self::TICK_STATE_KEY);
+
+        return is_numeric($stored) && (int) $stored > time() - self::TICK_INTERVAL;
     }
 
     /**
-     * Run every check now
+     * Run every check now: schedules, then each running test's rules, then
+     * the weekly summary
      *
+     * @param float|null $budget For the tests' rules, see checkRunningTests()
      * @return string[] What happened, for the console command
      */
-    public function tick(): array
+    public function tick(?float $budget = null): array
     {
-        $log = $this->runSchedules();
-
-        foreach (ABTestCraft::getInstance()->tests->getTestsByStatus('active') as $test) {
-            if ($test->isRunning() && ($result = $this->checkTest($test)) !== null) {
-                $log[] = $result;
-            }
-        }
+        // (a lock is waited for a moment, not for as long as it's held: the next check tries again)
+        $log = LockWait::bounded(fn() => $this->runSchedules());
+        array_push($log, ...$this->checkRunningTests($budget));
 
         if (ABTestCraft::getInstance()->notifications->sendWeeklySummaryIfDue()) {
             $log[] = 'Sent the weekly summary.';
+        }
+
+        // "Don't count orders with these statuses" changed in config/abtestcraft.php: no event says so (R17-R1)
+        ABTestCraft::getInstance()->commerce->queueExcludedStatusesRecheck();
+
+        // Not while an update waits for `craft up`, here too: cron runs this command whatever state the site is in,
+        // and the emptied cache would fill with nothing but Craft's 503 (R17-S2, R18-X2)
+        if (Craft::$app->getUpdates()->getIsUpdatePending()) {
+            return $log;
         }
 
         // The script on every page changed (consent settings in config/abtestcraft.php,
         // or an update): refresh Blitz's cached pages
         if (ABTestCraft::getInstance()->pageCache->clearAllIfPageScriptChanged()) {
             $log[] = 'The script on every page changed, so Blitz\'s cache was cleared.';
+        }
+
+        if (ABTestCraft::getInstance()->pageCache->clearIfBlitzIsBackOn()) {
+            $log[] = 'Blitz was switched back on, so the tests\' cached pages were cleared.';
+        }
+
+        // Switched back on by a deploy: pages cached while it was off. Or off without any event, which shows as a
+        // running test's page in Blitz (R16-D1)
+        ABTestCraft::getInstance()->pageCache->markSwitchedOffIfTestPagesCached();
+        if (ABTestCraft::getInstance()->pageCache->clearIfSwitchedBackOn()) {
+            $log[] = 'ABTestCraft was switched back on, so its tests\' cached pages were cleared.';
+        }
+
+        return $log;
+    }
+
+    /**
+     * Each running test's rules, in order of ID
+     *
+     * @param float|null $budget Seconds to spend (at least one test), carrying
+     *     on next time after the last test checked; null for every test
+     * @return string[] What happened
+     */
+    public function checkRunningTests(?float $budget = null): array
+    {
+        $tests = array_values(array_filter(
+            ABTestCraft::getInstance()->tests->getTestsByStatus('active'),
+            fn(Test $test) => $test->isRunning()
+        ));
+        usort($tests, fn(Test $a, Test $b) => $a->id <=> $b->id);
+        if ($budget !== null) {
+            // The tests after the last one checked first, then from the start
+            $cursor = (int) ABTestCraft::getInstance()->state->get(self::CURSOR_STATE_KEY);
+            $after = array_filter($tests, fn(Test $test) => $test->id > $cursor);
+            $tests = array_merge($after, array_diff_key($tests, $after));
+        }
+
+        $log = [];
+        $started = microtime(true);
+        $last = null;
+        foreach ($tests as $i => $test) {
+            if ($budget !== null && $i > 0 && microtime(true) - $started >= $budget) {
+                break;
+            }
+            if (($result = $this->checkTest($test)) !== null) {
+                $log[] = $result;
+            }
+            $last = $test->id;
+        }
+        if ($budget !== null && $last !== null) {
+            ABTestCraft::getInstance()->state->set(self::CURSOR_STATE_KEY, (string) $last);
         }
 
         return $log;
@@ -219,13 +311,22 @@ class TestRulesService extends Component
             }
 
             $result = $activity->by(Activity::BY_SCHEDULE, fn() => $tests->startTest($test));
+            if ($result !== true && $tests->didStartFailForNow() && $this->triesStartAgain((int) $test->id)) {
+                Craft::warning(
+                    "Scheduled start of test '{$test->handle}' failed, trying again in a minute: {$result}",
+                    __METHOD__
+                );
+                $log[] = "'{$test->name}' couldn't start yet: {$result}";
+                continue;
+            }
+            ABTestCraft::getInstance()->state->delete(self::START_RETRY_STATE_KEY . $test->id);
             if ($result === true) {
                 $notifications->sendScheduledStart($test);
                 $log[] = "'{$test->name}' started on schedule.";
                 continue;
             }
 
-            // Don't retry every minute: clear the schedule and say why
+            // Don't retry every minute for something that stays wrong: clear the schedule and say why
             $test->scheduledStartAt = null;
             TestRecord::updateAll(['scheduledStartAt' => null], ['id' => $test->id]);
             $notifications->sendScheduledStartFailed($test, (string) $result);
@@ -261,6 +362,25 @@ class TestRulesService extends Component
     }
 
     /**
+     * Whether a scheduled start that failed because the test or the database was busy is tried again at the next
+     * check: for an hour after it first failed, not after its time (the checks may have stopped for a while). One
+     * lock held for a few seconds used to cancel the start for good (R19-Q5).
+     */
+    private function triesStartAgain(int $testId): bool
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $since = (int) $state->get(self::START_RETRY_STATE_KEY . $testId);
+        // (left from an earlier schedule of this test: a new one starts its own hour)
+        if ($since === 0 || $since < time() - 2 * self::START_RETRY_SECONDS) {
+            $state->set(self::START_RETRY_STATE_KEY . $testId, (string) time());
+
+            return true;
+        }
+
+        return $since > time() - self::START_RETRY_SECONDS;
+    }
+
+    /**
      * Switch off the variants the guardrail caught (tests with several
      * variants): their visitors see the original from then on, their results
      * stay as they were, and the rest of the test carries on
@@ -285,7 +405,7 @@ class TestRulesService extends Component
         $test->setVariants($test->getVariants());
         $saved = ABTestCraft::getInstance()->activity->by(
             Activity::BY_GUARDRAIL,
-            fn() => ABTestCraft::getInstance()->tests->saveTest($test),
+            fn() => ABTestCraft::getInstance()->tests->saveSettings($test),
         );
         if (!$saved) {
             // Nothing changed: no history, emails or cache clearing (it's tried again next check)
@@ -351,23 +471,33 @@ class TestRulesService extends Component
      * Pause or end a test whose variant is clearly doing much worse (with
      * several variants, once every one has been switched off)
      */
-    private function triggerGuardrail(Test $test, array $stats, ?string $switchedOff = null): string
+    private function triggerGuardrail(Test $test, array $stats, ?string $switchedOff = null): ?string
     {
         $guardrail = $stats['guardrail'];
-
-        $test->guardrailTriggeredAt = new DateTime();
-        $test->guardrailMessage = $test->isMultiVariant()
-            ? 'Every variant was switched off by the safety guardrail. '
-                . implode(' ', array_filter(array_map(fn($v) => $v->disabledReason, $test->getVariants())))
-            : $this->describeDrop('The variant', $guardrail);
-
         $tests = ABTestCraft::getInstance()->tests;
-        $done = ABTestCraft::getInstance()->activity->by(
-            Activity::BY_GUARDRAIL,
-            fn() => $guardrail['action'] === Test::GUARDRAIL_END
-                ? $tests->completeTest($test, Test::VARIANT_CONTROL)
-                : $tests->pauseTest($test),
-        );
+
+        // Under the test's lock, on the test as it's stored now: paused or ended by someone meanwhile, there's
+        // nothing left to stop (and their pause keeps its own history)
+        $done = $tests->changeExclusively($test, function () use ($test, $guardrail, $tests): ?bool {
+            if (!$test->isRunning()) {
+                return null;
+            }
+            $test->guardrailTriggeredAt = new DateTime();
+            $test->guardrailMessage = $test->isMultiVariant()
+                ? 'Every variant was switched off by the safety guardrail. '
+                    . implode(' ', array_filter(array_map(fn($v) => $v->disabledReason, $test->getVariants())))
+                : $this->describeDrop('The variant', $guardrail);
+
+            return ABTestCraft::getInstance()->activity->by(
+                Activity::BY_GUARDRAIL,
+                fn() => $guardrail['action'] === Test::GUARDRAIL_END
+                    ? $tests->completeTest($test, Test::VARIANT_CONTROL)
+                    : $tests->pauseTest($test),
+            );
+        });
+        if ($done === null && !$test->hasErrors('status')) {
+            return $switchedOff;
+        }
 
         if (!$done) {
             Craft::error("The safety guardrail couldn't stop test '{$test->handle}'", __METHOD__);

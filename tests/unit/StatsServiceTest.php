@@ -92,6 +92,18 @@ class StatsServiceTest extends Unit
     }
 
     /**
+     * R4-3: a variant without visitors yet has no rate, so no improvement (it showed as "-100%")
+     */
+    public function testNoImprovementForAVariantWithoutVisitors(): void
+    {
+        $method = new \ReflectionMethod(StatsService::class, 'calculateImprovement');
+        $method->setAccessible(true);
+
+        $this->assertNull($method->invoke($this->service, 1.0, 0.0, 0));
+        $this->assertSame(-100.0, $method->invoke($this->service, 1.0, 0.0, 40), 'With visitors, none converting is -100%');
+    }
+
+    /**
      * Test Chi-squared to confidence conversion
      *
      * The chiSquaredToConfidence method uses interpolation between critical values.

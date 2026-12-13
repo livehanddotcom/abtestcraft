@@ -36,6 +36,34 @@ class GuardrailTest extends Unit
         // Undefined without variance
         $this->assertNull(Statistics::mixtureSprtRatio(100, 0, 100, 0, 0.025));
         $this->assertNull(Statistics::mixtureSprtRatio(0, 0, 100, 5, 0.025));
+        // 1% of 2,500 against none of the first 278: about 1 in 15 by chance, not 99% certain (R19-N3)
+        $this->assertLessThan(10, Statistics::mixtureSprtRatio(2500, 25, 278, 0, 0.0025));
+    }
+
+    /**
+     * R19-N3: a variant with a small share of the traffic, converting exactly as well as the original. With each
+     * version's own variance, its first visitors without conversions looked certain: 6% of such tests were stopped
+     */
+    public function testAlmostNoFalseAlarmsWhenTheVariantGetsFewVisitors(): void
+    {
+        mt_srand(20261212);
+        $alarms = 0;
+        for ($run = 0; $run < 500; $run++) {
+            $control = $variant = 0;
+            for ($step = 1; $step <= 60; $step++) {
+                for ($i = 0; $i < 100; $i++) {
+                    $converts = mt_rand() / mt_getrandmax() < 0.01;
+                    $control += $converts && $i < 90 ? 1 : 0;
+                    $variant += $converts && $i >= 90 ? 1 : 0;
+                }
+                if ($this->evaluate(90 * $step, $control, 10 * $step, $variant)['shouldTrigger']) {
+                    $alarms++;
+                    break;
+                }
+            }
+        }
+
+        $this->assertLessThanOrEqual(5, $alarms, "{$alarms} of 500 harmless variants were stopped");
     }
 
     public function testSampleSizeForDrop(): void

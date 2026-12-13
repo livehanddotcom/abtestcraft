@@ -6,13 +6,18 @@ namespace livehand\abtestcraft\services;
 
 use Craft;
 use craft\base\Component;
+use craft\db\Query;
 use craft\elements\Entry;
 use craft\events\ModelEvent;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
 use craft\helpers\Json;
+use craft\helpers\Queue;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\VisitorRequest;
+use livehand\abtestcraft\jobs\RecordActivityJob;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -59,7 +64,9 @@ class ActivityService extends Component
     }
 
     /**
-     * Add an item to a test's history
+     * Add an item to a test's history. Failing to (its table locked) never stops what it's about: the change is
+     * made already, and the email or the rest of a scheduled check comes after. A queue job adds it then, with the
+     * time and person of now (R19-Q6).
      */
     public function record(Test $test, string $type, array $data = []): ?Activity
     {
@@ -77,7 +84,14 @@ class ActivityService extends Component
         $record->userId = isset($data['by']) ? null : $this->currentUserId();
         $record->data = $data ?: null;
         $record->eventAt = Db::prepareDateForDb(new DateTime());
-        $record->save(false);
+        $what = "Recording '$type' in the history of test #{$test->id}";
+        if (!FailOpen::run($what, fn() => $record->save(false), false)) {
+            FailOpen::run($what . ' later', fn() => Queue::push(new RecordActivityJob([
+                'attributes' => $record->getAttributes(['testId', 'type', 'userId', 'data', 'eventAt']),
+            ])));
+
+            return null;
+        }
 
         return $this->createModel($record);
     }
@@ -130,7 +144,8 @@ class ActivityService extends Component
         // A day picked for it (not in the future: a note says what happened)
         $dated = $at !== null && $at < $now;
         $record->eventAt = Db::prepareDateForDb($dated ? $at : $now);
-        $record->data = $dated ? ['dateOnly' => true] : null;
+        // (the day as picked: the moment alone is the day before for people further west)
+        $record->data = $dated ? ['dateOnly' => true, 'day' => $at->format('Y-m-d')] : null;
         $record->save(false);
 
         return $this->createModel($record);
@@ -166,7 +181,18 @@ class ActivityService extends Component
     /**
      * A test's settings as people read them, to compare before and after a save
      *
-     * @return array<string, array{label: string, value: string, detail?: bool, keptOnly?: bool}>
+     * Entries come with their IDs too (a reader who can't view one doesn't get its name), dates with the moment itself
+     * (each reader sees it in their own time zone), and variant drafts with theirs (all named alike by the plugin).
+     *
+     * @return array<string, array{
+     *     label: string,
+     *     value: string,
+     *     detail?: bool,
+     *     keptOnly?: bool,
+     *     entries?: array<int, array{id: int, name: string}>,
+     *     date?: string|null,
+     *     drafts?: array<string, int|null>
+     * }>
      */
     public function describeSettings(Test $test): array
     {
@@ -186,6 +212,7 @@ class ActivityService extends Component
             'controlEntryId' => [
                 'label' => 'Original page',
                 'value' => $this->entryName($test->controlEntryId, $test->siteId),
+                'entries' => $this->namedEntries([$test->controlEntryId], $test->siteId),
             ],
             'variantEntryId' => [
                 'label' => $test->isMultiVariant() ? 'Variants' : 'Variant',
@@ -197,6 +224,16 @@ class ActivityService extends Component
                         fn($variant) => $this->entryName($variant->entryId, $test->siteId),
                         $test->getVariants()
                     )),
+                'entries' => $test->isDraftVariant() ? [] : $this->namedEntries(array_map(
+                    fn($variant) => $variant->entryId,
+                    $test->getVariants()
+                ), $test->siteId),
+                'drafts' => $test->isDraftVariant()
+                    ? array_column(array_map(
+                        fn($variant) => ['key' => $variant->key, 'draftId' => $variant->draftId],
+                        $test->getVariants()
+                    ), 'draftId', 'key')
+                    : [],
             ],
             'trafficSplit' => [
                 'label' => 'Traffic split',
@@ -251,8 +288,16 @@ class ActivityService extends Component
                     ? ''
                     : ($purchase->getJudgeOn() === Goal::JUDGE_RATE ? 'Purchase rate' : 'Revenue per visitor'),
             ],
-            'scheduledStartAt' => ['label' => 'Scheduled start', 'value' => self::formatDate($test->scheduledStartAt)],
-            'scheduledEndAt' => ['label' => 'Scheduled end', 'value' => self::formatDate($test->scheduledEndAt)],
+            'scheduledStartAt' => [
+                'label' => 'Scheduled start',
+                'value' => self::formatDate($test->scheduledStartAt),
+                'date' => $test->scheduledStartAt ? DateTimeHelper::toIso8601($test->scheduledStartAt) ?: null : null,
+            ],
+            'scheduledEndAt' => [
+                'label' => 'Scheduled end',
+                'value' => self::formatDate($test->scheduledEndAt),
+                'date' => $test->scheduledEndAt ? DateTimeHelper::toIso8601($test->scheduledEndAt) ?: null : null,
+            ],
             'whenWinnerFound' => [
                 'label' => 'When a winner is found',
                 'value' => match ($test->whenWinnerFound) {
@@ -282,8 +327,7 @@ class ActivityService extends Component
     /**
      * Record what a save of the test's settings changed, if anything
      *
-     * @param array<string, array{label: string, value: string, detail?: bool, keptOnly?: bool}> $before
-     *        From describeSettings()
+     * @param array<string, array<string, mixed>> $before From describeSettings()
      */
     public function recordSettingsChanges(Test $test, array $before): ?Activity
     {
@@ -291,15 +335,93 @@ class ActivityService extends Component
         foreach ($this->describeSettings($test) as $key => $after) {
             $old = $before[$key]['value'] ?? '';
             $keptOnly = $after['keptOnly'] ?? false;
+            if ($key === 'variantEntryId' && $old === $after['value']) {
+                // The test compares something else from then on (R18-JF-2)
+                $draftsBefore = $before[$key]['drafts'] ?? [];
+                array_push($changes, ...self::draftChanges($test, $draftsBefore, $after['drafts'] ?? []));
+            }
             if ($old === $after['value'] || ($keptOnly && self::sameForKept($old, $after['value']))) {
                 continue;
             }
             $changes[] = ($after['detail'] ?? true)
-                ? ['label' => $after['label'], 'from' => $old, 'to' => $after['value']]
+                ? ['label' => $after['label'], 'from' => $old, 'to' => $after['value']] + array_filter([
+                    'fromEntries' => $before[$key]['entries'] ?? null,
+                    'toEntries' => $after['entries'] ?? null,
+                    'fromDate' => $before[$key]['date'] ?? null,
+                    'toDate' => $after['date'] ?? null,
+                ])
                 : ['label' => $after['label'], 'from' => '', 'to' => ''];
         }
 
         return $changes ? $this->record($test, Activity::TYPE_SETTINGS, ['changes' => $changes]) : null;
+    }
+
+    /**
+     * When the goal a test is judged on was last added after the test started (with "Any goal", the last one added),
+     * or null: visitors from before count as not having converted on it
+     */
+    public function judgedGoalAddedAt(Test $test): ?DateTime
+    {
+        if ($test->id === null || $test->startedAt === null) {
+            return null;
+        }
+        $judged = $test->primaryGoalType ? self::goalLabel($test->primaryGoalType) : null;
+        $rows = (new Query())
+            ->select(['eventAt', 'data'])
+            ->from('{{%abtestcraft_activity}}')
+            ->where(['testId' => $test->id, 'type' => Activity::TYPE_SETTINGS])
+            ->andWhere(['>', 'eventAt', Db::prepareDateForDb($test->startedAt)])
+            ->orderBy(['eventAt' => SORT_DESC, 'id' => SORT_DESC])
+            ->all();
+        foreach ($rows as $row) {
+            $data = Json::decodeIfJson($row['data']);
+            foreach (is_array($data) ? $data['changes'] ?? [] : [] as $change) {
+                if (($change['label'] ?? '') !== 'Goals') {
+                    continue;
+                }
+                $added = array_diff(explode(', ', $change['to'] ?? ''), explode(', ', $change['from'] ?? ''), ['None']);
+                if ($judged === null ? $added !== [] : in_array($judged, $added, true)) {
+                    return DateTimeHelper::toDateTime($row['eventAt']) ?: null;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Variants given another draft of the page
+     *
+     * @param array<string, int|null> $before Variant key => draft ID
+     * @param array<string, int|null> $after
+     * @return array<int, array{label: string, from: string, to: string}>
+     */
+    private static function draftChanges(Test $test, array $before, array $after): array
+    {
+        $changes = [];
+        foreach (array_intersect_key($after, $before) as $key => $draftId) {
+            if ($draftId !== null && (int) $draftId !== (int) $before[$key]) {
+                $changes[] = [
+                    'label' => $test->isMultiVariant() ? $test->getVersionLabel((string) $key) : 'Variant',
+                    'from' => $before[$key] === null ? 'None' : 'A draft of the original page',
+                    'to' => 'Another draft of the original page',
+                ];
+            }
+        }
+
+        return $changes;
+    }
+
+    /**
+     * @param array<int|null> $ids
+     * @return array<int, array{id: int, name: string}>
+     */
+    private function namedEntries(array $ids, ?int $siteId): array
+    {
+        return array_values(array_map(
+            fn(int $id) => ['id' => $id, 'name' => $this->entryName($id, $siteId)],
+            array_map('intval', array_filter($ids))
+        ));
     }
 
     /**
@@ -343,6 +465,17 @@ class ActivityService extends Component
             return;
         }
 
+        // Content the page shares with a draft, saved as part of saving the draft (CKEditor saves every entry in
+        // its field): the draft was edited, not the page (R16-J3-F2)
+        if ($entry->fieldId !== null) {
+            $owner = $entry->getOwnerId() !== null && $entry->getOwnerId() !== $entry->getPrimaryOwnerId()
+                ? $entry->getOwner()
+                : null;
+            if ($owner !== null && ($owner->getIsDraft() || $owner->getIsRevision())) {
+                return;
+            }
+        }
+
         // Content inside a page (e.g. a Matrix entry) counts as editing the page
         $ids = array_values(array_unique(array_filter([(int) $entry->id, (int) $entry->getPrimaryOwnerId()])));
 
@@ -384,7 +517,7 @@ class ActivityService extends Component
                 'role' => $role,
                 'entryId' => $pageId,
                 'title' => $this->entryName($pageId, (int) $testRecord->siteId),
-            ]);
+            ] + ($testRecord->status === Test::STATUS_PAUSED ? ['paused' => true] : []));
         }
     }
 
@@ -413,7 +546,7 @@ class ActivityService extends Component
             'role' => Test::VARIANT_VARIANT,
             'draftId' => (int) $draft->draftId,
             'title' => (string) VariantDraftsService::draftBehavior($draft)?->draftName,
-        ]);
+        ] + ($test->status === Test::STATUS_PAUSED ? ['paused' => true] : []));
     }
 
     // ========================================
@@ -422,7 +555,8 @@ class ActivityService extends Component
 
     private function currentUserId(): ?int
     {
-        if (Craft::$app->getRequest()->getIsConsoleRequest()) {
+        // (Nor the person whose browser happens to run a queue job: R19-Q2)
+        if (Craft::$app->getRequest()->getIsConsoleRequest() || VisitorRequest::inJob()) {
             return null;
         }
 
