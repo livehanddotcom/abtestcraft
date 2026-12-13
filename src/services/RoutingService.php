@@ -650,11 +650,12 @@ class RoutingService extends Component
 
     /**
      * A variant entry shown in the original's place gets the original's URI
-     * for this request (a variant draft already has it)
+     * for this request. So does a variant draft: it keeps the address the page had when it was made, which stops
+     * working when the page is moved or its slug changes (R22-JT-1).
      */
     private function keepOriginalAddress(Entry $variantEntry, Entry $original): void
     {
-        if (!$variantEntry->getIsDraft() && $variantEntry->id !== $original->id && $original->uri !== null) {
+        if ($variantEntry->id !== $original->id && $original->uri !== null) {
             $variantEntry->uri = $original->uri;
         }
     }

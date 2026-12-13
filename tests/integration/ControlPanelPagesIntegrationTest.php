@@ -9,6 +9,7 @@ use Craft;
 use craft\controllers\PluginsController;
 use craft\db\Query;
 use craft\elements\User;
+use craft\elements\Entry;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use craft\web\View;
@@ -1111,6 +1112,24 @@ class ControlPanelPagesIntegrationTest extends Unit
         $html = html_entity_decode(preg_replace('/\s+/', ' ', $this->results($ended)), ENT_QUOTES);
         $this->assertStringContainsString("The variant's page was deleted or is in the trash, so everyone sees the original page.", $html);
         $this->assertStringContainsString('Stop showing the variant', $html);
+
+        // R22-JT-9: an ended test's original page: the test and its results go with it, and nothing said so
+        $like = Entry::find()->uri(':notempty:')->status(null)->one();
+        $page = new Entry(['sectionId' => $like->sectionId, 'typeId' => $like->typeId, 'title' => 'R22 campaign']);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page, false));
+        try {
+            $over = $this->createTest(['controlEntryId' => $page->id, 'status' => Test::STATUS_COMPLETED, 'endedAt' => '-1 day']);
+            $goes = 'deleted with it when Craft empties its trash';
+            $this->assertSame([], ABTestCraft::getInstance()->tests->getMissingPages([$over]));
+            $this->assertStringNotContainsString('abtc-page-gone', $this->results($over));
+            Craft::$app->getElements()->deleteElement($page);
+            $over = $this->lastTest();
+            $this->assertSame([$over->id => ['control']], ABTestCraft::getInstance()->tests->getMissingPages([$over]));
+            $this->assertStringContainsString($goes, preg_replace('/\s+/', ' ', $this->page('tests/index', ['status' => 'completed'])));
+            $this->assertStringContainsString('abtc-page-gone', $this->results($over));
+        } finally {
+            Craft::$app->getElements()->deleteElement($page, true);
+        }
     }
 
     public function testResultsWhenTheVariantEntryIsGone(): void

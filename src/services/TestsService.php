@@ -775,7 +775,7 @@ class TestsService extends Component
 
     /**
      * Which of the pages that tests need right now are gone (deleted, or in the trash): the original, and the variants
-     * still in a running, paused or draft test, or the winner being shown
+     * still in a running, paused or draft test, or the winner being shown (of any other ended test only the original)
      *
      * @param Test[] $tests
      * @return array<int, string[]> Version keys by test ID, only for tests missing any
@@ -785,12 +785,15 @@ class TestsService extends Component
         $needed = [];
         $entryIds = $draftIds = [];
         foreach ($tests as $test) {
-            if ($test->isTrashed() || ($test->isCompleted() && !$test->isServingWinner())) {
+            if ($test->isTrashed()) {
                 continue;
             }
-            $keys = $test->isCompleted()
-                ? [Test::VARIANT_CONTROL, (string) $test->winnerVariant]
-                : $test->getActiveVersionKeys();
+            // An ended test needs its original page too: its results go when Craft deletes that for good (R22-JT-9)
+            $keys = match (true) {
+                $test->isServingWinner() => [Test::VARIANT_CONTROL, (string) $test->winnerVariant],
+                $test->isCompleted() => [Test::VARIANT_CONTROL],
+                default => $test->getActiveVersionKeys(),
+            };
             foreach ($keys as $key) {
                 $variant = $test->getVariant($key);
                 $draft = $key !== Test::VARIANT_CONTROL && $test->isDraftVariant();

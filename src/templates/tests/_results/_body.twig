@@ -959,6 +959,17 @@
         </div>
     {% endif %}
 
+    {# An ended test goes too when Craft deletes its page for good (R22-JT-9) #}
+    {% if not isReport and test.isCompleted and not test.controlEntry %}
+        <div class="abtc-note" id="abtc-page-gone" role="status">
+            <span class="status orange" aria-hidden="true"></span>
+            <div>
+                <strong>This test's original page was deleted.</strong>
+                When Craft empties its trash, this test and its results are deleted with the page. To keep them, restore the page, or export the results first.
+            </div>
+        </div>
+    {% endif %}
+
     {# A test can't run properly without both of its entries #}
     {% set missingVariants = test.getActiveVersionKeys()|filter(k => k != 'control' and not test.getVariantEntry(k)) %}
     {% if not isReport and not test.isCompleted and (not test.controlEntry or missingVariants|length) %}

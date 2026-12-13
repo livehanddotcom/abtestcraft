@@ -292,9 +292,9 @@ class TestsController extends Controller
         }
         $this->stdout("Cleaning visitor records older than {$this->days} days for completed tests...\n\n");
 
-        // Find completed tests
+        // Find completed tests, in the plugin's trash too: nothing else deletes those (R22-JT-6)
         $completedTests = array_filter(
-            ABTestCraft::getInstance()->tests->getAllTests(),
+            ABTestCraft::getInstance()->tests->getAllTests(includeTrashed: true),
             fn($test) => $test->isCompleted()
         );
 

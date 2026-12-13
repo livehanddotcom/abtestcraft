@@ -182,7 +182,10 @@ class ConsoleCommandsIntegrationTest extends Unit
     {
         $completed = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-100 days']);
         $running = $this->createTest();
-        foreach ([$completed, $running] as $test) {
+        // In the plugin's trash, where nothing else deletes them (R22-JT-6)
+        $trashed = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-100 days']);
+        Db::update('{{%abtestcraft_tests}}', ['dateDeleted' => Db::prepareDateForDb(new DateTime('-50 days'))], ['id' => $trashed->id]);
+        foreach ([$completed, $running, $trashed] as $test) {
             $this->addVisitor($test, '-200 days');
             $this->addVisitor($test, '-10 days');
         }
@@ -191,6 +194,7 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertSame(0, $code, $output);
 
         $this->assertSame(1, $this->visitorCount($completed), 'Old visitor of the completed test removed');
+        $this->assertSame(1, $this->visitorCount($trashed), 'And of the one in the trash');
         $this->assertSame(2, $this->visitorCount($running), 'Running tests keep every visitor');
 
         // R20-P4: text or nothing became 0 days, which deleted every one of them, and so did a date in the future

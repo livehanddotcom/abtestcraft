@@ -232,8 +232,9 @@
                                 {% if item.missingPages %}
                                     {# As the results page says (R19-JG-2, JG-3) #}
                                     <div class="abtc-sub abtc-missing-page"><span class="status {{ test.isRunning ? 'red' : 'orange' }}" aria-hidden="true"></span> <span>
-                                        {{- item.missingPages|map(k => k == 'control' ? 'The original page' : (test.isMultiVariant() ? test.getVersionLabel(k) : 'The variant') ~ "'s " ~ (test.isDraftVariant() ? 'draft' : 'page'))|join(' and ') }} {{ item.missingPages|length > 1 ? 'are' : 'is' }} deleted or in the trash
-                                        {{- test.isRunning ? ', so nobody is being assigned' : (test.isCompleted ? ", so the winner isn't shown") }}.</span></div>
+                                        {{- item.missingPages|map(k => k == 'control' ? 'the original page' : (test.isMultiVariant() ? test.getVersionLabel(k) : 'the variant') ~ "'s " ~ (test.isDraftVariant() ? 'draft' : 'page'))|join(' and ')|ucfirst }} {{ item.missingPages|length > 1 ? 'are' : 'is' }} deleted or in the trash
+                                        {{- test.isRunning ? ', so nobody is being assigned' : (test.isServingWinner() ? ", so the winner isn't shown") }}.
+                                        {%- if 'control' in item.missingPages %} This test and its results are deleted with it when Craft empties its trash.{% endif %}</span></div>
                                 {% endif %}
                                 {% if item.missedThankYou %}
                                     <div class="abtc-sub abtc-missed-thanks"><span class="status orange" aria-hidden="true"></span><span>The last visitors who sent the form didn't reach the goal's thank-you page, so they weren't counted.</span></div>

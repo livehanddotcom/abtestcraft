@@ -1002,6 +1002,23 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(['control' => 0, 'variant' => 1], $this->dailyVisitors($test));
     }
 
+    /**
+     * R22-JT-1: a draft keeps the address the page had when it was made, so its links to itself (a canonical link, a
+     * share button) led to a 404 once the page's slug had changed
+     */
+    public function testAVariantDraftHasThePagesAddressNow(): void
+    {
+        $draft = $this->variantDraft('Changed in a draft');
+        $this->createTest(['trafficSplit' => 100, 'variantDraftId' => (int) $draft->draftId]);
+        // As after the page, or a page above it, got another slug
+        Db::update('{{%elements_sites}}', ['uri' => 'pages/an-older-address'], ['elementId' => $draft->id]);
+
+        $response = $this->get('/pages/original-page');
+        $this->assertSame('Changed in a draft', $this->title($response));
+        preg_match('/id="page-url" href="([^"]+)"/', $response['body'], $link);
+        $this->assertStringEndsWith('/pages/original-page', $link[1] ?? '');
+    }
+
     public function testAVariantDraftCanBeShownToEveryone(): void
     {
         $draft = $this->variantDraft('Winning draft');

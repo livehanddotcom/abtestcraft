@@ -51,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deleting a test whose winner is shown to visitors says that they go back to the original page.
 - A goal whose settings or **Count goals on** were changed during a test is treated like a goal added then: with a changed traffic split too, the result isn't trusted.
 - A running or paused test can't be saved without any goal, and a test whose end time has passed can't be started: it ended a minute later, for good.
+- A variant draft has the original page's address also after the page moves or its slug changes. Links the template makes from `entry.url`, such as a canonical link, led visitors of the variant to the old address.
+- The Tests list and the results page say when an ended test's original page is in the trash: the test and its results are deleted with it when Craft empties its trash.
+- `abtestcraft/tests/cleanup` also removes old visitor records of ended tests in the plugin's trash.
+- The test form says that a Page Visits goal's address has to follow the page when it moves, and that no winner is called before the Minimum Test Duration, whatever the scheduled end.
 - Publishing a variant no longer deletes a block the page got while the variant's draft was open in a tab. Adding, removing or moving a block in that tab posted the list of blocks from before, so the new one left the variant, and publishing took it off the page.
 - A test keeps its form goal's Easy Mode and ticked forms when it's saved while Freeform or Formie is switched off.
 - The results page's Revenue panel says which goal the result is judged on. It said the purchase rate for every test not judged on revenue, also when that was any goal or another one.
