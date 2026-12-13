@@ -445,7 +445,8 @@ class PageCacheService extends Component
             return false;
         }
         $state->set(self::BLITZ_ON_KEY, $now);
-        if ($before !== '0' || $now !== '1') {
+        // (it changed, so from off it can only be to on; null is the first time this was looked at)
+        if ($before !== '0') {
             return false;
         }
         $this->clearLiveTestPages();
