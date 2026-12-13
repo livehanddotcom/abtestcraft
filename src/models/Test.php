@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\models;
 
 use Craft;
 use craft\base\Model;
+use craft\db\Query;
 use craft\elements\Entry;
 use craft\helpers\StringHelper;
 use DateTime;
@@ -291,6 +292,13 @@ class Test extends Model
         }
         // Any status: tested entries are often disabled or scheduled
         return Entry::find()->id($this->controlEntryId)->siteId($this->siteId)->status(null)->one();
+    }
+
+    /** Whether the original page is on other sites too, where publishing its variant draft changes it as well */
+    public function isPageOnSeveralSites(): bool
+    {
+        return $this->controlEntryId && (new Query())->from('{{%elements_sites}}')
+            ->where(['elementId' => $this->controlEntryId])->count() > 1;
     }
 
     /**

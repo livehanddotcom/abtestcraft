@@ -857,6 +857,30 @@ class ControlPanelPagesIntegrationTest extends Unit
         }
     }
 
+    /** R24-KC, R23-JX: a variant published on one language's page changed blocks on the others', and nothing said so */
+    public function testPublishingSaysItReachesThePagesOtherSites(): void
+    {
+        $others = array_diff(Craft::$app->getSites()->getAllSiteIds(), [Craft::$app->getSites()->getPrimarySite()->id]);
+        $id = (new Query())->select(['id'])->from('{{%entries}}')->orderBy(['id' => SORT_ASC])->scalar();
+        $draft = Craft::$app->getDrafts()->createDraft(Entry::find()->id($id)->status(null)->one());
+        $row = ['elementId' => $id, 'siteId' => reset($others) ?: 0];
+        $html = fn(): string => html_entity_decode($this->results($this->lastTest()), ENT_QUOTES);
+        try {
+            $test = $this->createTest(['variantType' => Test::VARIANT_TYPE_DRAFT, 'variantEntryId' => null, 'variantDraftId' => (int) $draft->draftId]);
+            $this->addStats($test, 16000, 1600, 16000, 1920);
+            $this->assertStringContainsString('Publish the variant', $html());
+            $this->assertStringNotContainsString('This page is on other sites too', $html());
+            if ($others === []) {
+                $this->markTestSkipped('Needs two sites');
+            }
+            Db::insert('{{%elements_sites}}', $row + ['enabled' => false]);
+            $this->assertSame(2, substr_count($html(), 'This page is on other sites too'), 'The button and the End menu');
+        } finally {
+            Db::delete('{{%elements_sites}}', $row);
+            Craft::$app->getElements()->deleteElement($draft, true);
+        }
+    }
+
     public function testResultsForACompletedTestServingTheVariant(): void
     {
         $test = $this->createTest([

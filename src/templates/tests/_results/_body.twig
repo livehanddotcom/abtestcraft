@@ -11,6 +11,10 @@
 {% set canShare = canShare ?? false %}
 {# A template that shows the variant differently isn't part of what's published (R22-JS-4) #}
 {% set publishWarning = not (isReport ?? false) and craft.abtestcraft.isUsedInTemplates(test) ? ' The template of the page asks which version is shown. Anything it does differently for the variant stops, so talk to your developer first.' %}
+{# A draft has every site's version of the page, and fields can be shared between them (R24-KC, R23-JX) #}
+{% if not (isReport ?? false) and test.isDraftVariant() and test.isPageOnSeveralSites() %}
+    {% set publishWarning = (publishWarning ?: '') ~ ' This page is on other sites too: the draft is published on all of them, so fields and blocks they share with this one change there as well.' %}
+{% endif %}
 {# Why this person can't resume the test or show or publish a variant (they can't edit its page on its site) #}
 {% set pageProblem = isReport ? null : (pageProblem ?? null) %}
 {% set canChangePage = canManage and not pageProblem %}
