@@ -1,7 +1,8 @@
 {#
  # What the entry editor says about A/B tests (sidebar, top)
  # kind: variantDraft (this draft is a test's variant), variantEntry (this entry is a test's variant),
- # original (this page is in a running or paused test), otherDraft (another draft of such a page)
+ # original (this page is in a running or paused test), otherDraft (another draft of such a page),
+ # servedOriginal (an ended test shows its winner on this page)
  #}
 {# From ABTestCraft::canViewResults() and canManageTests(): the plugin's permissions count only for someone who can open ABTestCraft #}
 {% set canView = canView ?? false %}
@@ -12,6 +13,7 @@
 {# Who sees an ended test's winner: everyone, or only the visitors the test was for #}
 {% set toGroup = test.isServingWinnerToGroup() %}
 {% set audience = toGroup ? test.getTargetingDescription()|lcfirst : 'everyone' %}
+{% set audienceStart = audience|slice(0, 1)|upper ~ audience|slice(1) %}
 {% set statusLabel = test.isServingWinner() ? 'ended, shown to ' ~ audience : {
     draft: 'not started', running: 'running', paused: 'paused', completed: 'ended',
 }[test.status] ?? test.status %}
@@ -30,7 +32,7 @@
             {% elseif otherSiteName ?? null %}
                 This is its {{ otherSiteName }} version. The test runs on {{ testSiteName ?? 'another site' }} only, so no visitors see what you save here, but publishing the variant when the test ends publishes this version on {{ otherSiteName }} too.
             {% elseif test.isServingWinner() %}
-                {{ toGroup ? audience|ucfirst ~ ' see' : 'Everyone sees' }} this draft on the page until it's published, so anything you save here changes what they see.
+                {{ toGroup ? audienceStart ~ ' see' : 'Everyone sees' }} this draft on the page until it's published, so anything you save here changes what they see.
             {% elseif test.isRunning() %}
                 Visitors who get {{ test.isMultiVariant() ? which : 'the variant' }} are seeing this draft now, so anything you save here changes what they see right away. For bigger changes, {{ pauseFirst }}.
             {% elseif test.status == 'paused' %}
@@ -48,11 +50,20 @@
         <p style="margin: 0 0 6px;"><strong>This entry is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>
         <p style="margin: 0;">
             {% if test.isServingWinner() %}
-                {{ toGroup ? audience|ucfirst ~ ' see' : 'Everyone sees' }} this entry at the original page's address while the test shows it, so anything you save here changes what they see.
+                {{ toGroup ? audienceStart ~ ' see' : 'Everyone sees' }} this entry at the original page's address while the test shows it, so anything you save here changes what they see.
             {% elseif test.isRunning() %}
                 Visitors who get {{ which }} see this entry at the original page's address now, so anything you save here changes what they see right away. For bigger changes, {{ pauseFirst }}, or the results mix two versions of it.
             {% else %}
                 No visitors see it while the test is paused.
+            {% endif %}
+        </p>
+    {% elseif kind == 'servedOriginal' %}
+        <p style="margin: 0 0 6px;"><strong>{{ toGroup ? audienceStart ~ ' see' : 'Everyone sees' }} {{ test.isDraftVariant() ? 'a variant draft' : 'another entry' }} at this page's address: the winner of the A/B test “{{ test.name }}”.</strong></p>
+        <p style="margin: 0;">
+            {% if test.isDraftVariant() %}
+                Changes you save here appear there too, except in the parts the variant changed. To edit those, publish the variant on the test's results page, or stop showing it.
+            {% else %}
+                {{ toGroup ? 'They don\'t' : 'Nobody' }} see{{ toGroup ? '' : 's' }} the changes you save here until the variant is no longer shown. Edit that entry to change what they see, or stop showing the variant on the test's results page.
             {% endif %}
         </p>
     {% elseif kind == 'original' %}

@@ -55,6 +55,25 @@ class StatisticsTest extends Unit
      * Two-proportion sample sizes, as given by standard calculators
      * (e.g. Evan Miller's, two-sided, 80% power)
      */
+    /**
+     * R21-R-C: with a handful of conversions the exact test decides (values summed exactly, from binomials)
+     */
+    public function testAHandfulOfConversionsUsesTheExactTest(): void
+    {
+        $this->assertEqualsWithDelta(0.05, Statistics::rateDifferencePValue(19000, 0, 1000, 1), 1e-9);
+        $this->assertEqualsWithDelta(0.00836173416818578, Statistics::fisherPValue(20, 1, 20, 9), 1e-9);
+        $this->assertEqualsWithDelta(0.00999099909990999, Statistics::fisherPValue(9000, 0, 1000, 2), 1e-9);
+        // Fisher's own tea tasting: 3 of 4 right
+        $this->assertEqualsWithDelta(0.4857142857, Statistics::fisherPValue(4, 3, 4, 1), 1e-9);
+        $this->assertSame(1.0, round(Statistics::fisherPValue(1000, 2, 1000, 2), 9));
+        // The same whichever way round, and far in the tail
+        $this->assertEqualsWithDelta(Statistics::fisherPValue(1000, 1, 19000, 60), Statistics::fisherPValue(19000, 60, 1000, 1), 1e-9);
+        $this->assertGreaterThan(0.0, Statistics::fisherPValue(100000, 0, 1000, 90));
+        // Enough conversions: chi-squared, as before
+        $this->assertSame(Statistics::chiSquaredPValue((float) Statistics::chiSquared2x2(1000, 50, 1000, 100)), Statistics::rateDifferencePValue(1000, 50, 1000, 100));
+        $this->assertNull(Statistics::rateDifferencePValue(1000, 0, 1000, 0));
+    }
+
     public function testSampleSizePerGroup(): void
     {
         // 5% baseline, +10% relative (5% -> 5.5%), 95% confidence: ~31,200 per group

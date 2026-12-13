@@ -199,6 +199,8 @@ class Settings extends Model
                 ? array_values(array_filter($statuses, fn($uid) => is_string($uid) && $uid !== ''))
                 : [];
         }
+        // An emptied field became 0, which means no minimum here: the other numbers refuse 0 (R21-JR-F1)
+        $this->isMinimumDaysEmpty = is_array($values) && ($values['minimumTestDays'] ?? null) === '';
         $this->listsSent = [];
         if (is_array($values)) {
             foreach ($values as $name => $value) {
@@ -212,8 +214,13 @@ class Settings extends Model
         parent::setAttributes($values, $safeOnly);
     }
 
+    private bool $isMinimumDaysEmpty = false;
+
     public function afterValidate(): void
     {
+        if ($this->isMinimumDaysEmpty) {
+            $this->addError('minimumTestDays', Craft::t('abtestcraft', 'Enter a number of days, or 0 for no minimum.'));
+        }
         foreach (array_unique($this->listsSent) as $name) {
             $this->addError($name, Craft::t('abtestcraft', '{attribute} must be a single value.', [
                 'attribute' => $this->getAttributeLabel($name),

@@ -127,14 +127,26 @@ class Install extends Migration
         }
 
         $rows = (new \craft\db\Query())
-            ->select(['t.name', 'v.draftId'])
+            ->select(['t.name', 'v.draftId', 'v.testId', 'v.key'])
             ->from(['v' => '{{%abtestcraft_variants}}'])
             ->innerJoin(['t' => '{{%abtestcraft_tests}}'], '[[t.id]] = [[v.testId]]')
-            ->where(['not', ['v.draftId' => null]])
+            ->orderBy(['v.testId' => SORT_ASC, 'v.sortOrder' => SORT_ASC])
             ->all($this->db);
+        // Each test's variants in order, as their letters are given (see Test::getVersionLabel())
+        $keys = [];
         foreach ($rows as $row) {
+            $keys[$row['testId']][] = $row['key'];
+        }
+        foreach ($rows as $row) {
+            if ($row['draftId'] === null) {
+                continue;
+            }
+            // With several, which one it was ("Variant B from…"), as when the test ends (R21-JR-F10)
+            $which = count($keys[$row['testId']]) > 1
+                ? 'Variant ' . chr(65 + (int) array_search($row['key'], $keys[$row['testId']], true))
+                : 'Variant';
             $this->update('{{%drafts}}', [
-                'name' => mb_substr('Variant from A/B test “' . $row['name'] . '” (ended)', 0, 255),
+                'name' => mb_substr($which . ' from A/B test “' . $row['name'] . '” (ended)', 0, 255),
                 'notes' => null,
             ], ['id' => (int) $row['draftId']], [], false);
         }

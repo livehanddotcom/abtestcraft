@@ -137,7 +137,7 @@ The variant draft can stay open in the entry editor while someone edits the page
 
 For bigger changes to the page, end the test first, or make the same change in the variant draft.
 
-Uninstalling ABTestCraft leaves variant drafts as regular drafts.
+Uninstalling ABTestCraft leaves variant drafts as regular drafts. It deletes every test and its results, and leaves `config/abtestcraft.php` where it is. To stop tests but keep them, switch the plugin off in **Settings → Plugins** instead.
 
 ### Use a different entry
 
@@ -312,7 +312,9 @@ Each test also has, on its settings page:
   - Lowering the Minimum Detectable Effect after that first look makes the planned sample larger, but a winner still needs the higher confidence. Choose it before the test starts.
   - A test that ended before updating to 1.10.0 keeps its verdict, at the threshold itself.
 - **No significant difference** once the sample is reached means the change didn't make a measurable difference: either version is a reasonable choice. With several variants, one that did clearly worse than the original is named, even though none won. **No clear winner** means a result came close, past the threshold but short of what a winner needs.
-- **Split check.** If visitors split noticeably differently from the traffic split (for example 60/40 on a 50/50 test), the results page warns you: a page cache, redirect or bot traffic is usually affecting one version, which makes the comparison unreliable. It warns only from 100 visitors and when the split is very unlikely to be chance (p < 0.001). Once the guardrail switches a variant off, new visitors are split between the versions still in the test in proportion to their shares, and the check compares those versions.
+- **Split check.** If visitors split noticeably differently from the traffic split (for example 60/40 on a 50/50 test), the results page warns you: a page cache, redirect or bot traffic is usually affecting one version, which makes the comparison unreliable. It warns only from 100 visitors and when the split is very unlikely to be chance (p < 0.001). If you change the split while the test runs, only the visitors of the days after that are checked. Once the guardrail switches a variant off, new visitors are split between the versions still in the test in proportion to their shares, and the check compares those versions.
+- **When a result can't be relied on.** If the split check fails, or a version had no conversions on a goal that the others' rate says it should have had at least 10 on (it doesn't have the tracked form, say), the results page, the Tests list, the dashboard widget, shared links and the emails say not to act on the result yet, and why. **When a Winner Is Found** doesn't act on it: you get an email instead, and can still end the test yourself. A scheduled end ends the test without recording a winner. Once a missing form or link is fixed, start a new test: the visitors from before still count as not having converted.
+- **A handful of conversions.** With fewer than 5 conversions expected in a version, Fisher's exact test is used instead of the chi-squared test, which is far too sure of itself there.
 - **Conversion Counting** (in the settings) only changes the raw conversion totals, not the result. Changing it while a test runs applies from then on: an order counted before the change that is later cancelled or restored can leave the test's raw total one off.
 - **Changing the significance threshold, Minimum Detectable Effect or minimum test duration** applies to every test's results page, ended tests included. An ended test keeps the winner recorded when it ended, but its confidence and verdict are worked out again, so a test ended as a win can then show "No significant difference" beside its winner. Copy the results (or export them) before changing these if you need them as they were.
 - **Small and empty numbers.**
@@ -431,7 +433,7 @@ By default, everyone who visits the tested page is in the test. Switch on **Only
 - **Visitors**: new or returning only
 - **Campaigns** and **Sources**: one or more `utm_campaign` or `utm_source` values. A value matches exactly, ignoring case and spaces at either end (`Spring-Sale` matches `spring-sale`, not `spring-sale-2`). It's read from the address of the visit to the tested page itself, so a campaign link has to land on that page (a visitor who lands elsewhere and clicks through to it carries no campaign).
 
-Visitors who don't match see the original page, get no cookies and aren't counted. Conditions are checked when a visitor would be assigned; once in, a visitor keeps their version on later visits even if those don't match (for example, they came from the campaign, then came back directly), so nobody sees both versions and their later conversions still count. Changing who's in a running test only affects who joins from then on, and is recorded in the test's history.
+Visitors who don't match see the original page, get no test or visitor cookies and aren't counted. Conditions are checked when a visitor would be assigned; once in, a visitor keeps their version on later visits even if those don't match (for example, they came from the campaign, then came back directly), so nobody sees both versions and their later conversions still count. Changing who's in a running test only affects who joins from then on, and is recorded in the test's history.
 
 The results page, the shared results link and the Tests list say who a targeted test was for, because a result for one group doesn't automatically hold for everyone. When the variant wins, **End test** offers **Variant wins, show it to everyone** and **Variant wins, show it only to** the test's visitors. Showing it only to the group means the page depends on the visitor, so it can't be cached while that's on. The group is checked on each visit, with no cookie: for a campaign or source, that means visits to the page by a link with that tag, so a visitor who comes back to the page directly sees the original. Publishing a draft always changes the page for everyone.
 
@@ -485,7 +487,7 @@ The original entry still supplies anything that SEO plugins build from the page'
 - **Variant wins, publish it** (**Change this page** tests): the variant draft is applied to the page, so the page itself changes, as when an editor applies a draft. The page's revisions can undo it, and nothing of the test's stays in the way.
 - **Variant wins, show it to everyone**: the page itself is unchanged, and ABTestCraft shows the variant in its place on every view. **Stop showing the variant** on the results page undoes it at once, but anything built from the page's own entry (SEO titles, feeds, search) still has the original. Use it to roll a win out while you decide, or for **Use a different entry** tests, whose variant can't be published onto the page.
 
-**When a Winner Is Found** can also just end the test, or (the default) only email you. Like the results page, it only acts once a winner can be called: the test has reached its planned sample size and minimum duration, and the result is significant.
+**When a Winner Is Found** can also just end the test, or (the default) only email you. Like the results page, it only acts once a winner can be called: the test has reached its planned sample size and minimum duration, and the result is significant and can be relied on (see [How Results Are Calculated](#how-results-are-calculated)).
 
 ## Sharing with Clients
 
@@ -582,6 +584,7 @@ The weekly summary is switched on or off on the Emails page. `'sendWeeklySummary
 |-------|------|
 | A test has a winner | Once per test, when a winner can be called (switch off with **Send Significance Email**) |
 | Winner applied | When **When a Winner Is Found** ends a test |
+| A result to check | Once per test, when there's a winner by the numbers, but the results can't be relied on |
 | Safety guardrail | When the guardrail pauses or ends a test |
 | Variant switched off | When the guardrail switches off one variant of a test with several (the rest of the test carries on) |
 | Scheduled start, end or failed start | When a schedule acts |

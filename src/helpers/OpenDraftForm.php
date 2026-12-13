@@ -53,6 +53,12 @@ final class OpenDraftForm
      */
     public static function opened(Entry $draft): string
     {
+        // Shown again after a save that failed, the form has what was typed, which isn't what it opened with: the next
+        // save took it for untouched and left it out (R21-R-E)
+        if ($draft->hasErrors() && $draft->draftId) {
+            $draft = Entry::find()->draftId($draft->draftId)->siteId($draft->siteId)->status(null)->one() ?? $draft;
+        }
+
         return (string) json_encode(self::valuesOf($draft));
     }
 

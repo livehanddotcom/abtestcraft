@@ -104,34 +104,6 @@ class StatsServiceTest extends Unit
     }
 
     /**
-     * Test Chi-squared to confidence conversion
-     *
-     * The chiSquaredToConfidence method uses interpolation between critical values.
-     * For Chi-squared = 3.841 (the 95% critical value), it should return exactly 0.95.
-     * For values between critical points, it interpolates.
-     */
-    public function testChiSquaredToConfidence(): void
-    {
-        $method = new \ReflectionMethod(StatsService::class, 'chiSquaredToConfidence');
-        $method->setAccessible(true);
-
-        // Chi-squared of 0 = interpolated low confidence
-        $result = $method->invoke($this->service, 0.0);
-        $this->assertEquals(0.0, $result);
-
-        // Chi-squared of 3.841 = exactly 95% confidence (p < 0.05)
-        // The implementation reaches this value and returns the confidence level
-        $result = $method->invoke($this->service, 3.841);
-        $this->assertGreaterThanOrEqual(0.90, $result);
-        $this->assertLessThanOrEqual(0.96, $result);
-
-        // Chi-squared of 6.635 = ~99% confidence (p < 0.01)
-        $result = $method->invoke($this->service, 6.635);
-        $this->assertGreaterThanOrEqual(0.98, $result);
-        $this->assertLessThanOrEqual(1.0, $result);
-    }
-
-    /**
      * Test significance calculation with clearly significant data
      *
      * Note: The calculateSignificance private method returns only 'confidence' and 'chiSquared'.

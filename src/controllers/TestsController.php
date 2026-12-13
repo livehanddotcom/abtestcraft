@@ -369,6 +369,12 @@ class TestsController extends Controller
         $primaryGoalDisabled = $test->primaryGoalType !== null
             && empty($goalsData[$test->primaryGoalType]['isEnabled']);
 
+        // The same for the guardrail's own goal: switched off, it never has a conversion to act on (R21-JR-F4)
+        $guardrailData = (array) $request->getBodyParam('guardrail', []);
+        $guardrailGoalType = self::text($guardrailData['goalType'] ?? null) ?? '';
+        $guardrailGoalDisabled = !empty($guardrailData['enabled']) && $guardrailGoalType !== ''
+            && empty($goalsData[$guardrailGoalType]['isEnabled']);
+
         // Schedule (date/time fields post in the editor's timezone). A running
         // test has already started; a start time left on it would restart it
         // if it were paused later.
@@ -432,7 +438,7 @@ class TestsController extends Controller
         $savedSince = $testId && is_numeric($openedAt) && $test->dateUpdated !== null
             && $test->dateUpdated->getTimestamp() > (int) $openedAt;
         $refused = $primaryGoalDisabled || $draftProblem !== null || $goalProblems !== [] || $entryProblems !== []
-            || $savedSince;
+            || $savedSince || $guardrailGoalDisabled;
 
         // Checked again as it's saved, under the test's lock: two people saving at once can't both win
         $openedAtTime = $testId && is_numeric($openedAt) ? (int) $openedAt : null;
@@ -442,6 +448,9 @@ class TestsController extends Controller
             }
             if ($primaryGoalDisabled) {
                 $test->addError('primaryGoalType', 'The primary goal must be one of the enabled goals.');
+            }
+            if ($guardrailGoalDisabled) {
+                $test->addError('guardrail', 'The guardrail\'s goal must be one of the enabled goals.');
             }
             if ($draftProblem !== null) {
                 $test->addError('variantDraftIds', $draftProblem);

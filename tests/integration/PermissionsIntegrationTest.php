@@ -607,6 +607,32 @@ class PermissionsIntegrationTest extends Unit
             ->where(['testId' => $test->id, 'type' => 'completed'])->count(), 'One "Ended" in the history');
     }
 
+    /**
+     * R21-JR-F4: the guardrail took a goal the test doesn't have on, and never acted
+     */
+    public function testTheGuardrailsGoalMustBeOn(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $save = function(array $guardrail) use ($page, $other): ?Test {
+            $this->post('save', [
+                'name' => 'Guardrail goal ' . StringHelper::randomString(4), 'handle' => 'guardGoal' . StringHelper::randomString(4),
+                'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
+                'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+                'guardrail' => $guardrail + ['drop' => '25', 'confidence' => '0.99'],
+            ], false);
+
+            return Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
+        };
+
+        $refused = $save(['enabled' => '1', 'goalType' => Goal::TYPE_PHONE]);
+        $this->assertStringContainsString('must be one of the enabled goals', $refused?->getErrors('guardrail')[0] ?? '');
+        // Its own goal that's on, the primary goal, or a guardrail that's off: no matter
+        foreach ([['enabled' => '1', 'goalType' => Goal::TYPE_FORM], ['enabled' => '1', 'goalType' => ''], ['enabled' => '', 'goalType' => Goal::TYPE_PHONE]] as $guardrail) {
+            $this->assertSame([], $save($guardrail)?->getErrors('guardrail') ?? []);
+        }
+    }
+
     public function testSavingWithoutAHandleIsAValidationMessage(): void
     {
         [$page, $other] = $this->twoPagesInOneSection();

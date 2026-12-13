@@ -58,7 +58,7 @@ PHP
 cat > templates/_page.twig <<'TWIG'
 {# A page that turns people away in its own template (R20-JL-1) #}
 {% set gate = craft.app.request.getQueryParam('gate') %}
-{% if gate == 'login' %}{% requireLogin %}{% elseif gate == 'redirect' %}{% redirect 'pages/contact' %}{% elseif gate == '404' %}{% exit 404 %}{% endif %}
+{% if gate == 'login' %}{% requireLogin %}{% elseif gate == 'redirect' %}{% redirect 'pages/contact' %}{% elseif gate == '404' %}{% exit 404 %}{% elseif gate == 'exit' %}{% exit %}{% endif %}
 <!DOCTYPE html>
 <html lang="en">
 <head>

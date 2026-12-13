@@ -268,7 +268,7 @@
                                 {% endif %}
                             </td>
                             {# Several variants: the Variant column shows the winner, or the best so far #}
-                            {% set shownVariant = test.winnerVariant and test.winnerVariant != 'control' ? test.winnerVariant : (stats.winner and stats.winner != 'control' ? stats.winner : (stats.bestVariant ?? 'variant')) %}
+                            {% set shownVariant = test.winnerVariant and test.winnerVariant != 'control' ? test.winnerVariant : (stats.winner and stats.winner != 'control' ? stats.winner : (stats.bestVariant ?? stats.headlineVariant ?? 'variant')) %}
                             {% set isMulti = (stats.versions ?? [])|length > 2 %}
                             {% for version in ['control', shownVariant] %}
                                 <td>
@@ -293,8 +293,8 @@
                                         {{ improvement > 0 ? '+' }}{{ improvement }}%
                                     </span>
                                     <div class="abtc-sub">
-                                        {%- if stats.isSignificant -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence
-                                        {%- elseif stats.verdictReady and (stats.clearlyWorse ?? []) -%}No winner; {{ stats.clearlyWorse|map(v => stats.versionLabels[v])|join(', ', ' and ') }} clearly worse
+                                        {%- if stats.isSignificant -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence{{ stats.winnerFaded and test.status == 'completed' and stats.winnerCalledPercent is not null ? ' (called at ' ~ stats.winnerCalledPercent|number_format(1) ~ '%)' }}{{ stats.doubt ?? null ? '. Check it first: see its results' }}
+                                        {%- elseif stats.verdictReady and (stats.clearlyWorse ?? []) -%}{{ stats.isNearMiss ? 'No clear winner' : 'No winner' }}; {{ stats.clearlyWorse|map(v => stats.versionLabels[v])|join(', ', ' and ') }} clearly worse
                                         {%- elseif stats.verdictReady -%}{{ stats.isNearMiss ? 'No clear winner' : 'No significant difference' }}
                                         {%- elseif (stats.unevenGoalSince ?? null) -%}Can't be trusted: see its results
                                         {%- elseif test.status != 'completed' -%}Too early to call
@@ -312,7 +312,7 @@
                                         <div style="width: {{ max(progress, 3) }}%;"></div>
                                     </div>
                                     <div class="abtc-sub">
-                                        {%- if stats.isSignificant -%}Winner found{{ stats.winnerFaded ? ', but less clear now' }}
+                                        {%- if stats.isSignificant -%}Winner found{{ stats.doubt ?? null ? ', but check it first' : (stats.winnerFaded ? ', but less clear now') }}
                                         {%- elseif stats.verdictReady -%}Sample reached
                                         {%- elseif test.status == 'running' and timeEstimate and not timeEstimate.reached -%}About {{ timeEstimate.daysRemaining|number_format }} day{{ timeEstimate.daysRemaining != 1 ? 's' }} left
                                         {%- elseif stats.waitingForBaseline -%}Waiting for conversions

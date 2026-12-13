@@ -458,6 +458,46 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertNull($this->behavior($draft)->draftNotes);
     }
 
+    /**
+     * R21-JR-F2: an edit to one variant's draft right after another's wasn't in the History.
+     * R21-JR-F10: uninstalling named the drafts of a test with several variants all alike.
+     */
+    public function testEachOfSeveralVariantDraftsIsToldApart(): void
+    {
+        $page = $this->makePage();
+        $test = $this->newTest($page);
+        $test->setVariants([...$test->getVariants(), new \livehand\abtestcraft\models\Variant(['key' => 'variant2', 'sortOrder' => 1, 'createDraft' => true, 'trafficShare' => 33])]);
+        $test->status = Test::STATUS_RUNNING;
+        $test->startedAt = new \DateTime('-1 day');
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+
+        $draftIds = [];
+        foreach (['variant', 'variant2', 'variant2'] as $i => $key) {
+            $draft = $test->getVariantEntry($key);
+            $this->assertNotNull($draft?->draftId, $key);
+            $draftIds[$key] = (int) $draft->draftId;
+            $draft->title = "Edit {$i}";
+            $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        }
+        $edited = array_map(fn(Activity $item) => $item->data['draftId'] ?? null, array_filter(
+            ABTestCraft::getInstance()->activity->getForTest((int) $test->id),
+            fn(Activity $item) => $item->type === Activity::TYPE_PAGE_EDITED
+        ));
+        $this->assertSame([$draftIds['variant2'], $draftIds['variant']], array_values($edited));
+
+        // (undone at once: the suite can run against a database with other tests)
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        try {
+            (fn() => $this->releaseVariantDrafts())->call(new Install());
+            $names = (new \craft\db\Query())->select(['id', 'name'])->from(['{{%drafts}}'])->where(['id' => $draftIds])->pairs();
+        } finally {
+            $transaction->rollBack();
+        }
+        $this->assertSame("Variant A from A/B test “{$test->name}” (ended)", $names[$draftIds['variant']]);
+        $this->assertSame("Variant B from A/B test “{$test->name}” (ended)", $names[$draftIds['variant2']]);
+    }
+
     public function testTheEntryEditorSaysWhatADraftIsFor(): void
     {
         $page = $this->makePage();
@@ -613,6 +653,24 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame([], OpenDraftForm::withoutStaleValues($posted, $opened, $draft));
         $other = ['parentId' => [(string) $test->id]];
         $this->assertSame($other, OpenDraftForm::withoutStaleValues($other, $opened, $draft), 'Chosen in the form');
+    }
+
+    /**
+     * R21-R-E: the form is shown again with what was typed after a save that failed on something else. That counted as
+     * what it opened with, so the next save left it out as untouched.
+     */
+    public function testTheOpenFormKnowsWhatWasSavedAfterAFailedSave(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $saved = $draft->title;
+        $draft->title = 'Typed title';
+        $draft->addError('slug', 'Too long');
+
+        $opened = json_decode(OpenDraftForm::opened($draft), true);
+        $this->assertSame($saved, $opened['title']);
+        $posted = ['title' => 'Typed title'];
+        $this->assertSame($posted, OpenDraftForm::withoutStaleValues($posted, $opened, $test->getVariantEntry()));
     }
 
     /**

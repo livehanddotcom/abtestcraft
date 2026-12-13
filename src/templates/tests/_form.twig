@@ -10,6 +10,13 @@
 
 {% import "_includes/forms" as forms %}
 
+{# A goal the settings have switched off for the whole site never counts, whatever the test says (R21-JR-F9) #}
+{% macro trackingOff(goalType) %}
+    {% if craft.abtestcraft.isGoalSwitchedOff(goalType) %}
+        <p class="warning with-icon">This goal is switched off in ABTestCraft's settings, so no test counts it.</p>
+    {% endif %}
+{% endmacro %}
+
 {% block content %}
     <input type="hidden" name="action" value="abtestcraft/tests/save">
     {{ csrfInput() }}
@@ -758,6 +765,7 @@
             </label>
         </div>
         <div class="instructions"><p>Track specific form submissions (contact forms, lead forms, etc.)</p></div>
+        {{ _self.trackingOff('form') }}
         <div class="goal-config" id="goal-form-config" style="margin-top: 12px; padding: 16px; background: #f8fafc; border-radius: 6px; {{ not formGoal or not formGoal.isEnabled ? 'display: none;' : '' }}">
             <input type="hidden" name="goals[form][goalType]" value="form">
 
@@ -948,6 +956,7 @@
             </label>
         </div>
         <div class="instructions"><p>Automatically track clicks on tel: links (phone numbers).</p></div>
+        {{ _self.trackingOff('phone') }}
         <input type="hidden" name="goals[phone][goalType]" value="phone">
     </div>
 
@@ -968,6 +977,7 @@
             </label>
         </div>
         <div class="instructions"><p>Automatically track clicks on mailto: links.</p></div>
+        {{ _self.trackingOff('email') }}
         <input type="hidden" name="goals[email][goalType]" value="email">
     </div>
 
@@ -988,6 +998,7 @@
             </label>
         </div>
         <div class="instructions"><p>Track downloads of specific file types.</p></div>
+        {{ _self.trackingOff('download') }}
         <div class="goal-config" id="goal-download-config" style="margin-top: 12px; padding: 16px; background: #f8fafc; border-radius: 6px; {{ not downloadGoal or not downloadGoal.isEnabled ? 'display: none;' : '' }}">
             <input type="hidden" name="goals[download][goalType]" value="download">
 
@@ -1250,13 +1261,13 @@ ABTestCraft.trackConversion('your-event-name');</code>
     <div id="guardrail-settings" class="{{ guardrail.enabled ? '' : 'hidden' }}" style="padding: 16px; background: #f8fafc; border-radius: 6px; margin-bottom: 24px;">
         <div style="padding: 12px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; color: #92400e; margin-bottom: 16px; font-size: 13px; line-height: 1.5;">
             <strong>On lower-traffic sites, the guardrail often won't trigger until each version has a few thousand visitors.</strong>
-            Catching a 25% drop typically takes about 3,000 visitors per version when the original converts at 10%, and about 6,500 at 5%.
+            Catching a 25% drop typically takes about 3,000 visitors per version when the original converts at 10%, and about 6,000 at 5%.
             Only very large drops are caught sooner. It's a safety net that avoids false alarms, not a substitute for checking your results.
         </div>
 
         {{ forms.textField({
             label: "Pause when the variant converts at least this much worse (%)"|t('abtestcraft'),
-            instructions: "Relative drop compared with the original: 25% means 4% instead of 5%."|t('abtestcraft'),
+            instructions: "Relative drop compared with the original: 25% means 3.75% instead of 5%."|t('abtestcraft'),
             id: 'guardrail-drop',
             name: 'guardrail[drop]',
             type: 'number',
@@ -1395,7 +1406,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
                 {% if unchangedVariants ?? [] %}
                     <div id="abtc-start-unchanged" style="flex-basis: 100%; padding: 8px 12px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; color: #92400e; font-size: 13px;">
-                        {{ test.isMultiVariant() ? unchangedVariants|map(k => test.getVersionLabel(k))|join(' and ') ~ (unchangedVariants|length > 1 ? ' have' : ' has') : 'The variant has' }} no changes yet, so its visitors would see the same page as the original. Edit its draft first, unless the page's template shows the difference itself.
+                        {{ test.isMultiVariant() ? unchangedVariants|map(k => test.getVersionLabel(k))|join(' and ') ~ (unchangedVariants|length > 1 ? ' have' : ' has') : 'The variant has' }} no changes yet, so {{ unchangedVariants|length > 1 ? 'their' : 'its' }} visitors would see the same page as the original. Edit {{ unchangedVariants|length > 1 ? 'their drafts' : 'its draft' }} first, unless the page's template shows the difference itself.
                     </div>
                 {% endif %}
 
@@ -1642,9 +1653,25 @@ ABTestCraft.trackConversion('your-event-name');</code>
             }
         });
 
+        // Both use the test as it's saved, and reload the page: changes not saved yet were lost, or left out of the
+        // test that had just started (R21-JR-F3)
+        function hasUnsavedChanges() {
+            var $form = $('#main-form');
+            var saved = $form.data('initialSerializedValue');
+            if (saved === undefined) {
+                return false;
+            }
+            var serializer = $form.data('serializer');
+            return saved !== (typeof serializer === 'function' ? serializer() : $form.serialize());
+        }
+
         $startBtn.on('click', function(e) {
             e.preventDefault();
             if ($(this).attr('aria-disabled') === 'true') {
+                return;
+            }
+            if (hasUnsavedChanges()) {
+                Craft.cp.displayError('Save your changes first, then start the test.');
                 return;
             }
             var testId = $(this).data('test-id');
@@ -1661,6 +1688,10 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
         $pauseBtn.on('click', function(e) {
             e.preventDefault();
+            if (hasUnsavedChanges()) {
+                Craft.cp.displayError('Save your changes first, or reload the page to leave them out.');
+                return;
+            }
             var testId = $(this).data('test-id');
 
             Craft.sendActionRequest('POST', 'abtestcraft/tests/pause', {

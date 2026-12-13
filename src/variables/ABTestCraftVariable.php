@@ -12,6 +12,7 @@ use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\Percent;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\Statistics;
+use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 
 /**
@@ -220,6 +221,23 @@ class ABTestCraftVariable
     public function isCommerceInstalled(): bool
     {
         return ABTestCraft::getInstance()->commerce->isCommerceInstalled();
+    }
+
+    /**
+     * Whether the settings have a kind of goal switched off for the whole site: no test counts it then, and neither the
+     * test's form nor its results said why (R21-JR-F9)
+     */
+    public function isGoalSwitchedOff(string $goalType): bool
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+
+        return match ($goalType) {
+            Goal::TYPE_PHONE => !$settings->trackPhoneClicks,
+            Goal::TYPE_EMAIL => !$settings->trackEmailClicks,
+            Goal::TYPE_FORM => !$settings->trackFormSubmissions,
+            Goal::TYPE_DOWNLOAD => !$settings->trackFileDownloads,
+            default => false,
+        };
     }
 
     /**

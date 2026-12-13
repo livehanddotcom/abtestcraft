@@ -11,6 +11,7 @@ use craft\base\ElementInterface;
 use craft\base\NestedElementInterface;
 use craft\behaviors\DraftBehavior;
 use craft\db\Table;
+use craft\elements\Address;
 use craft\elements\Entry;
 use craft\elements\NestedElementManager;
 use craft\elements\User;
@@ -928,6 +929,13 @@ class VariantDraftsService extends Component
         }
     }
 
+    /** An address's own values: Craft keeps track of each as an attribute, not as a field */
+    private const ADDRESS_ATTRIBUTES = [
+        'title', 'fullName', 'firstName', 'lastName', 'organization', 'organizationTaxId', 'countryCode',
+        'administrativeArea', 'locality', 'dependentLocality', 'postalCode', 'sortingCode', 'addressLine1',
+        'addressLine2', 'addressLine3', 'latitude', 'longitude',
+    ];
+
     /** Whether mergePagesWithSavedBlocks() runs at the end of this request */
     private bool $mergesAfterRequest = false;
 
@@ -1050,7 +1058,7 @@ class VariantDraftsService extends Component
             foreach ($blocks as $block) {
                 $attributes = $block instanceof Entry
                     ? ['title', 'slug', 'enabled', 'enabledForSite', 'typeId', 'fieldLayoutId']
-                    : ['enabled'];
+                    : ['enabled', ...($block instanceof Address ? self::ADDRESS_ATTRIBUTES : [])];
                 $key = ['elementId' => $id, 'siteId' => (int) $block->siteId];
                 $values = ['dateUpdated' => $now, 'propagated' => false];
                 foreach ($attributes as $attribute) {
@@ -1988,6 +1996,14 @@ class VariantDraftsService extends Component
         }
 
         $test = $this->getActiveTestForPage((int) $entry->getCanonicalId(), (int) $entry->siteId);
+        if (!$test && (!$entry->getIsDraft() || $entry->isProvisionalDraft)) {
+            // An ended test shows its winner here: what's saved on the page may not be what visitors see (R21-S3)
+            $serving = ABTestCraft::getInstance()->tests
+                ->getServingTestByControlEntryId((int) $entry->getCanonicalId(), (int) $entry->siteId);
+            if ($serving !== null) {
+                return ['kind' => 'servedOriginal', 'test' => $serving];
+            }
+        }
         if (!$test) {
             // Another entry used as a variant ("Use a different entry"), while visitors can see it
             if (!$entry->getIsDraft() || $entry->isProvisionalDraft) {

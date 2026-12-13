@@ -419,6 +419,10 @@ class ABTestCraft extends BasePlugin
                 };
                 return is_array($value) ? array_values(array_filter($value, 'is_string')) : [];
             };
+            // Uninstalled: there's no test left to recheck, and no table to note it in (R21-JR-F11)
+            if ($event->newValue === null && $event->path === ProjectConfig::PATH_PLUGINS . '.' . $this->handle) {
+                return;
+            }
             $before = $statuses($event->oldValue);
             $after = $statuses($event->newValue);
             // A list in config/abtestcraft.php is what the site runs with, whatever the project config says (R17-R1)

@@ -79,6 +79,61 @@ final class Statistics
     }
 
     /**
+     * The p-value of the difference between two versions' conversion rates: the chi-squared test's, or Fisher's exact
+     * test's with fewer than 5 conversions expected in a cell (the usual rule). Chi-squared is far too sure of itself
+     * there: 1 of 1,000 against 0 of 19,000 was "99.9%", where the exact chance is 1 in 20 (R21-R-C). Null where
+     * there's nothing to test (see chiSquared2x2()).
+     */
+    public static function rateDifferencePValue(
+        int $visitorsA,
+        int $convertedA,
+        int $visitorsB,
+        int $convertedB,
+    ): ?float {
+        $chiSquared = self::chiSquared2x2($visitorsA, $convertedA, $visitorsB, $convertedB);
+        if ($chiSquared === null) {
+            return null;
+        }
+        $converted = $convertedA + $convertedB;
+        $total = $visitorsA + $visitorsB;
+        $leastExpected = min($visitorsA, $visitorsB) * min($converted, $total - $converted) / $total;
+
+        return $leastExpected < 5
+            ? self::fisherPValue($visitorsA, $convertedA, $visitorsB, $convertedB)
+            : self::chiSquaredPValue($chiSquared);
+    }
+
+    /**
+     * Fisher's exact test on a 2x2 table, two-sided: the chance, if both versions were the same, of a split of the
+     * conversions as unlikely as this one or more
+     */
+    public static function fisherPValue(int $visitorsA, int $convertedA, int $visitorsB, int $convertedB): float
+    {
+        $converted = $convertedA + $convertedB;
+        $lowest = max(0, $converted - $visitorsB);
+        $highest = min($converted, $visitorsA);
+
+        // Each possible number of A's conversions: the logarithm of how likely it is, relative to the lowest
+        $log = [$lowest => 0.0];
+        for ($k = $lowest; $k < $highest; $k++) {
+            $log[$k + 1] = $log[$k] + log(($converted - $k) * ($visitorsA - $k))
+                - log(($k + 1) * ($visitorsB - $converted + $k + 1));
+        }
+        $top = max($log);
+        $all = $extreme = 0.0;
+        foreach ($log as $value) {
+            $weight = exp($value - $top);
+            $all += $weight;
+            // (with room for rounding: the other side's equally unlikely split counts)
+            if ($value <= $log[$convertedA] + 1e-7) {
+                $extreme += $weight;
+            }
+        }
+
+        return max(0.0, min(1.0, $extreme / $all));
+    }
+
+    /**
      * Inverse of the standard normal cumulative distribution function.
      *
      * Peter Acklam's rational approximation (relative error below 1.15e-9).

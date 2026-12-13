@@ -511,6 +511,17 @@ class FrontEndIntegrationTest extends Unit
     }
 
     /**
+     * R21-R-A: a template that shows something and stops with a plain `{% exit %}` did show the visitor the page. They
+     * were never counted, not even when they came back, and their conversions were.
+     */
+    public function testAPageThatStopsEarlyIsCounted(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $this->assertSame(200, $this->get('/pages/original-page?gate=exit')['status']);
+        $this->assertSame([1, 1, 1], [$this->visitorCount($test), $this->dailyVisitors($test)['variant'], $this->impressions($test)]);
+    }
+
+    /**
      * R20-L4: Turbo fetching a frame's link on hover, for someone in the test: their version, not counted. Told to
      * load the whole page, a click replaced the page instead of the frame.
      */

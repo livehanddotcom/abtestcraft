@@ -123,7 +123,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertSame('No clear winner', $this->headline($this->results($test)));
         $html = $text($test);
         $this->assertStringNotContainsString('reasonable choice', $html);
-        $this->assertStringContainsString('It came close, at 99.1% confidence, but a winner needs 99.9% now.', $html);
+        $this->assertStringContainsString('The variant came close to beating the original, at 99.1% confidence, but a winner needs 99.9% now.', $html);
         $this->assertStringContainsString('a winner needs 96% the first time the test is judged, at its planned sample, and 99.9% after that', $html);
 
         // Called, then a little less sure
@@ -470,7 +470,8 @@ class ControlPanelPagesIntegrationTest extends Unit
      */
     public function testFirstDayAndProvisionalWording(): void
     {
-        $test = $this->createTest(['startedAt' => '-1 hour']);
+        // (not an hour ago: run just after midnight, that's yesterday)
+        $test = $this->createTest(['startedAt' => '-1 minute']);
         $this->addStats($test, 50, 5, 50, 6);
         $html = $this->results($test);
         $this->assertStringContainsString('Started today (runs at least', $html);
@@ -513,6 +514,116 @@ class ControlPanelPagesIntegrationTest extends Unit
 
         $html = $this->results($test);
         $this->assertStringContainsString('% of visitors are seeing the variant, but the test sends', $html);
+    }
+
+    /**
+     * R21-S1: "safe to act on" stood beside the red warning about the split, or about a version without conversions,
+     * and the list, the widget and the link for clients said nothing
+     */
+    public function testAResultWithAWarningIsNeverSafeToActOn(): void
+    {
+        $cases = [
+            'split' => [[24000, 2400, 16000, 1920], "Visitors aren't split as the test is set to: the split is Original 60%, Variant 40%, but it should be Original 50%, Variant 50%."],
+            'none' => [[16000, 1600, 16000, 0], "The variant has no form submissions, though about 1,600 were expected at the other versions' rate."],
+        ];
+        foreach ($cases as $case => [$numbers, $why]) {
+            $name = "000 Doubt {$case} " . StringHelper::randomString(4);
+            $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days', 'primaryGoalType' => Goal::TYPE_FORM]);
+            $this->addStats($test, ...$numbers);
+
+            $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
+            $pages = ['results' => $this->results($test), 'link' => $this->report($link->token)['html']];
+            foreach ($pages as $page => $html) {
+                $html = (string) preg_replace('/\s+/', ' ', html_entity_decode($html, ENT_QUOTES));
+                $this->assertStringNotContainsString('safe to act on', $html, "{$case} {$page}");
+                $this->assertStringContainsString("don't act on this result yet", $html, "{$case} {$page}");
+                $this->assertStringContainsString($why, $html, "{$case} {$page}");
+            }
+            // Ending it warns too, and no button suggests it
+            $this->assertStringContainsString('a winner chosen now may be the wrong one', html_entity_decode($pages['results'], ENT_QUOTES));
+            $this->assertDoesNotMatchRegularExpression('/class="btn submit"[^>]*>\s*(Show|End test)/', $pages['results']);
+            // The shared page has the rule its hidden texts need (R21-S2)
+            $this->assertStringContainsString('.visually-hidden {', $pages['link']);
+
+            $list = $this->page('tests/index', ['status' => 'all']);
+            $this->assertMatchesRegularExpression("/{$name}[\s\S]{0,5000}Check it first/", $list);
+            Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+            $this->assertMatchesRegularExpression("/{$name}[\s\S]{0,1500}Check it first/", (string) (new TestsWidget())->getBodyHtml());
+        }
+    }
+
+    /**
+     * R21-S4: ended, a test whose goal was added later with another split only said so on the list
+     */
+    public function testAnEndedTestThatCantBeTrustedSaysSo(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days', 'endedAt' => '-1 hour', 'status' => Test::STATUS_COMPLETED, 'goals' => [Goal::TYPE_PHONE, Goal::TYPE_FORM], 'primaryGoalType' => Goal::TYPE_FORM]);
+        foreach ([[-19, 32000, 8000, 0], [-5, 24000, 24000, 2880]] as [$day, $original, $variant, $converted]) {
+            $date = (new DateTime("{$day} days"))->format('Y-m-d');
+            foreach ([Test::VARIANT_CONTROL => $original, Test::VARIANT_VARIANT => $variant] as $version => $visitors) {
+                $this->insertStats($test, $date, $version, null, $visitors, $converted);
+                $this->insertStats($test, $date, $version, Goal::TYPE_FORM, 0, $converted);
+            }
+        }
+        foreach ([['Goals', 'Phone Clicks', 'Phone Clicks, Form Submissions'], ['Traffic split', '20%', '50%']] as [$label, $from, $to]) {
+            $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => $label, 'from' => $from, 'to' => $to]]]);
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-10 days'))], ['id' => $item->id]);
+        }
+
+        $this->assertStringContainsString("This result can't be trusted.", html_entity_decode($this->results($this->lastTest()), ENT_QUOTES));
+    }
+
+    /**
+     * R21-JR-F1: an emptied Minimum Test Duration was saved as 0, which means no minimum
+     */
+    public function testAnEmptiedMinimumTestDurationIsAskedFor(): void
+    {
+        $settings = new \livehand\abtestcraft\models\Settings();
+        $settings->setAttributes(['minimumTestDays' => ''], false);
+        $settings->validate(['minimumTestDays']);
+        $this->assertNotEmpty($settings->getErrors('minimumTestDays'));
+
+        $settings->setAttributes(['minimumTestDays' => '0'], false);
+        $settings->validate(['minimumTestDays']);
+        $this->assertSame([], $settings->getErrors('minimumTestDays'), 'No minimum, if asked for');
+        $this->assertSame(0, $settings->minimumTestDays);
+    }
+
+    /**
+     * R21-JR-F9: a kind of goal switched off in the settings counted nothing, and neither the form nor the results said
+     */
+    public function testAGoalSwitchedOffInTheSettingsIsSaid(): void
+    {
+        $test = $this->createTest(['goals' => [Goal::TYPE_PHONE]]);
+        $this->addStats($test, 300, 0, 300, 0, Goal::TYPE_PHONE);
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $pages = fn() => html_entity_decode($this->page('tests/edit', [], ['testId' => $test->id]) . $this->results($test), ENT_QUOTES);
+        $this->assertStringNotContainsString('switched off in ABTestCraft', $pages());
+        $settings->trackPhoneClicks = false;
+        try {
+            $html = $pages();
+        } finally {
+            $settings->trackPhoneClicks = true;
+        }
+        $this->assertSame(1, substr_count($html, "This goal is switched off in ABTestCraft's settings"));
+        $this->assertStringContainsString("Phone clicks aren't being counted</strong>: they're switched off", $html);
+    }
+
+    /**
+     * R21-S3: nothing in the entry editor said that visitors see an ended test's winner instead of the page
+     */
+    public function testTheEditorSaysWhenAWinnerIsShownInsteadOfThePage(): void
+    {
+        $control = Craft::$app->getEntries()->getEntryById((int) (new Query())->select(['id'])->from('{{%entries}}')->orderBy(['id' => SORT_ASC])->scalar());
+        $test = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT, 'serveWinner' => true, 'controlEntryId' => $control->id]);
+
+        $context = ABTestCraft::getInstance()->variantDrafts->getEditorContext($control);
+        $this->assertSame(['servedOriginal', $test->id], [$context['kind'] ?? null, $context['test']->id ?? null]);
+        $html = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', $context + ['canView' => true, 'canManage' => true], View::TEMPLATE_MODE_CP);
+        $this->assertStringContainsString("Everyone sees another entry at this page's address", html_entity_decode($html, ENT_QUOTES));
+
+        Db::update('{{%abtestcraft_tests}}', ['serveWinner' => false], ['id' => $test->id]);
+        $this->assertNull(ABTestCraft::getInstance()->variantDrafts->getEditorContext($control));
     }
 
     public function testResultsForACompletedTestServingTheVariant(): void
@@ -602,7 +713,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->addStats($test, 16000, 2000, 16000, 1600);
         $html = preg_replace('/\s+/', ' ', $this->results($test));
         $this->assertSame('The variant won', $this->headline($html));
-        $this->assertStringContainsString('By the numbers, the original won on any goal, at 99.9% confidence from 32,000 visitors; The variant was chosen when the test ended.', $html);
+        $this->assertStringContainsString('By the numbers, the original won on any goal, at 99.9% confidence from 32,000 visitors; the variant was chosen when the test ended.', $html);
         $this->assertStringContainsString('The variant converted 20% worse than the original (99.9% confidence).', $html);
 
         // The recorded winner is level with the original, another variant is clearly better: the confidence is the winner's
@@ -673,7 +784,16 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertNull($stats()['unevenGoalSince']);
         $goalsChanged('Phone Clicks', 'Phone Clicks, Form Submissions', '-10 days');
         // Uneven by chance alone, as looking often enough always finds: the split never changed (R20-R4)
+        $before = function(int $original, int $variant) use ($test): void {
+            foreach ([Test::VARIANT_CONTROL => $original, Test::VARIANT_VARIANT => $variant] as $version => $visitors) {
+                Db::update('{{%abtestcraft_daily_stats}}', ['visitors' => $visitors], ['and', ['testId' => $test->id, 'variant' => $version, 'goalType' => null], ['<', 'date', (new DateTime('-10 days'))->format('Y-m-d')]]);
+            }
+        };
+        $before(20000, 19000);
         $this->assertNull($stats()['unevenGoalSince']);
+        // Far more than chance: the split was changed, whatever the history says (R21-R-B)
+        $before(32000, 8000);
+        $this->assertNotNull($stats()['unevenGoalSince']);
         $split = [['label' => 'Traffic split', 'from' => '20%', 'to' => '50%']];
         ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => $split]);
         $this->assertNotNull($stats()['unevenGoalSince']);
@@ -716,7 +836,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         };
         $this->assertTrue($triggers(), 'A real drop of 46%');
         $changed('Goals', 'Phone Clicks', 'Phone Clicks, Form Submissions');
-        $this->assertTrue($triggers(), 'The split was the same all along');
+        $this->assertFalse($triggers(), 'Far too uneven for chance, though the history has no change of the split (R21-R-B)');
         $changed('Traffic split', '80%', '50%');
         $this->assertFalse($triggers());
     }
@@ -1658,7 +1778,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertNotNull($draft->id);
 
         // A test started today: the widget counts its days as the results page does
-        $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => '-1 hour']);
+        $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => '-1 minute']);
         $widget = (string) (new TestsWidget())->getBodyHtml();
         $this->assertMatchesRegularExpression('/000 Widget today[\s\S]*?Started today/', $widget);
         $this->assertStringContainsString('<span>Started today', $this->results($today), 'As the results page says');

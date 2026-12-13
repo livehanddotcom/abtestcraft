@@ -582,13 +582,12 @@ class SegmentsService extends Component
             // Which way the variant differs, also when the original has no conversions in the group
             $gaps[$version] = $rate - $controlRate;
             $enough[$version] = min($control['visitors'], $counts['visitors']) >= $sampleNeeded;
-            $chiSquared = Statistics::chiSquared2x2(
+            $pValues[$version] = Statistics::rateDifferencePValue(
                 $control['visitors'],
                 $control['converted'],
                 $counts['visitors'],
                 $counts['converted']
             );
-            $pValues[$version] = $chiSquared !== null ? Statistics::chiSquaredPValue($chiSquared) : null;
         }
 
         $first = array_key_first($differences);

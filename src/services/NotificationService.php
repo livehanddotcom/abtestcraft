@@ -40,6 +40,9 @@ use livehand\abtestcraft\records\TestRecord;
  */
 class NotificationService extends Component
 {
+    /** In the email about a winner that can't be trusted: what to do */
+    private const CHECK_FIRST = "The test's results page says what to check.\n\n";
+
     private const WEEKLY_SUMMARY_KEY = 'weeklySummarySentOn';
     private const WEEKLY_SUMMARY_OUTCOME_KEY = 'weeklySummaryOutcome';
     /** The moment the last one was made (a timestamp): the next one's tests ended after it */
@@ -249,9 +252,30 @@ class NotificationService extends Component
         }
 
         $winner = self::label($stats, $stats['winner'] ?? $stats['bestVariant'] ?? Test::VARIANT_VARIANT);
-        $subject = "A/B test '{$test->name}' has a winner: {$winner}";
+        $subject = empty($stats['doubt'])
+            ? "A/B test '{$test->name}' has a winner: {$winner}"
+            : "A/B test '{$test->name}' has a result to check";
 
         $this->sendOnce($test, $subject, $this->buildSignificanceEmailBody($test, $stats, $winner), 'significance');
+    }
+
+    /**
+     * Email, once, that "When a winner is found" didn't act, as the result can't be trusted (R21-S1)
+     */
+    public function sendWinnerHeld(Test $test, array $stats): void
+    {
+        if ($test->significanceNotifiedAt !== null) {
+            return;
+        }
+        $winner = self::label($stats, (string) $stats['winner']);
+        $body = str_replace(
+            self::CHECK_FIRST,
+            'The test is set to end by itself when a winner is found. That hasn\'t been done, because of this. If '
+                . "you're sure of the result, end the test yourself on its results page.\n\n",
+            $this->buildSignificanceEmailBody($test, $stats, $winner)
+        );
+
+        $this->sendOnce($test, "A/B test '{$test->name}' has a result to check", $body, 'winner held');
     }
 
     /**
@@ -343,7 +367,8 @@ class NotificationService extends Component
         );
         if ($unchanged !== []) {
             $body .= 'NOTE: ' . implode(' and ', $unchanged) . (count($unchanged) > 1 ? ' have' : ' has')
-                . " no changes yet, so its visitors see the same page as the original.\n\n";
+                . ' no changes yet, so ' . (count($unchanged) > 1 ? 'their' : 'its')
+                . " visitors see the same page as the original.\n\n";
         }
         $body .= 'View results: ' . $this->resultsUrl($test);
 
@@ -369,7 +394,11 @@ class NotificationService extends Component
     {
         $body = "The A/B test '{$test->name}' ended on schedule.\n\n";
 
-        if ($test->winnerVariant) {
+        if ($stats['isSignificant'] && !empty($stats['doubt'])) {
+            $body .= 'By the numbers, ' . lcfirst(self::label($stats, (string) $stats['winner'])) . ' won, at '
+                . number_format($stats['headlineConfidencePercent'], 1) . '% confidence. No winner was recorded, as '
+                . "the result can't be trusted:\n{$stats['doubt']['text']}\n";
+        } elseif ($test->winnerVariant) {
             $body .= 'Winner: ' . $test->getVersionLabel($test->winnerVariant) . "\n"
                 . 'Confidence: ' . number_format($stats['confidencePercent'], 1) . '%' . self::faded($stats) . "\n";
             if ($test->isServingWinner()) {
@@ -377,7 +406,8 @@ class NotificationService extends Component
                     . " on the original page.\n";
             }
         } elseif ($stats['verdictReady']) {
-            $body .= self::noWinner($stats) . self::pastWinner($stats) . "\n";
+            $body .= self::noWinner($stats) . self::pastWinner($stats) . "\n"
+                . (empty($stats['doubt']) ? '' : "Don't rely on this result yet. {$stats['doubt']['text']}\n");
         } elseif (!empty($stats['unevenGoalSince'])) {
             $body .= 'No result could be called: a goal was added and the traffic split changed during the test, so '
                 . "its versions can't be compared fairly.\n";
@@ -385,6 +415,8 @@ class NotificationService extends Component
             $missing = [];
             if (!empty($stats['waitingForBaseline'])) {
                 $missing[] = 'its planned sample (the original had no conversions)';
+            } elseif (($stats['visitorsReached'] ?? false) && !$stats['sampleReached']) {
+                $missing[] = "at least {$stats['revenue']['minBuyers']} buyers in each version";
             } elseif (!$stats['sampleReached']) {
                 $missing[] = 'its planned sample (' . number_format((int) $stats['sampleSizeNeeded'])
                     . ' visitors per version)';
@@ -396,7 +428,8 @@ class NotificationService extends Component
                 . implode(' or ', $missing) . ".\n";
         }
 
-        $body .= "\n" . $this->formatRates($stats) . "\nView results: " . $this->resultsUrl($test);
+        $body .= "\n" . self::forGroup($test) . $this->formatRates($stats)
+            . "\nView results: " . $this->resultsUrl($test);
 
         $this->send("A/B test '{$test->name}' ended", $body, 'scheduled end');
     }
@@ -564,14 +597,18 @@ class NotificationService extends Component
                 . number_format($absoluteDiff, abs($absoluteDiff) < 0.01 ? 4 : 2) . ' pp';
         }
 
-        $body = "Your A/B test '{$test->name}' has a result you can act on.\n\n";
+        $doubt = $stats['doubt']['text'] ?? null;
+        $body = $doubt === null
+            ? "Your A/B test '{$test->name}' has a result you can act on.\n\n"
+            : "By the numbers, your A/B test '{$test->name}' has a winner, but don't act on it yet.\n\n"
+                . $doubt . "\n\n" . self::CHECK_FIRST;
 
-        $body .= "WINNER: {$winner}\n";
+        $body .= ($doubt === null ? 'WINNER' : 'AHEAD BY THE NUMBERS') . ": {$winner}\n";
         $body .= 'Confidence: '
             . number_format($stats['confidencePercent'] ?? min($stats['confidence'] * 100, 99.9), 1) . '%'
             . self::faded($stats) . "\n";
         $body .= "Primary goal: {$stats['primaryGoalLabel']}"
-            . ($byRevenue ? ', judged on revenue per visitor' : '') . "\n\n";
+            . ($byRevenue ? ', judged on revenue per visitor' : '') . "\n" . self::forGroup($test) . "\n";
 
         // Named with several variants, and when the original won (the lift is then the variant's, below zero)
         $against = count($stats['versions'] ?? []) > 2 || !Variant::isVariantKey($stats['winner'] ?? null)
@@ -624,7 +661,9 @@ class NotificationService extends Component
 
         if ($stats['isSignificant']) {
             $line .= self::label($stats, (string) $stats['winner']) . (empty($stats['winnerFaded'])
-                ? ' is winning, and the result can be called.'
+                ? (empty($stats['doubt'])
+                    ? ' is winning, and the result can be called.'
+                    : " is ahead by the numbers, but don't act on it yet.")
                 : ' was called the winner, but the difference has become less clear: '
                     . number_format($stats['headlineConfidencePercent'], 1) . '% confidence'
                     . self::faded($stats) . '.');
@@ -668,8 +707,8 @@ class NotificationService extends Component
         if ($stats['guardrail']['status'] === 'triggered' || $guardrailPaused) {
             $line .= "\n  The safety guardrail paused this test.";
         }
-        if ($stats['srm']['detected'] ?? false) {
-            $line .= "\n  Warning: visitors aren't split as configured, so results may be unreliable.";
+        if (!empty($stats['doubt'])) {
+            $line .= "\n  Warning: {$stats['doubt']['text']}";
         }
 
         return $line . $commerceNote . "\n";
@@ -692,6 +731,25 @@ class NotificationService extends Component
             . '% confidence, but the difference has faded too much since.';
     }
 
+    /** Who a targeted test was for, on a line of its own: its result is about them only */
+    private static function forGroup(Test $test): string
+    {
+        return $test->isTargeted() ? 'Who was in the test: ' . $test->getTargetingDescription() . "\n" : '';
+    }
+
+    /** The near miss in a test without a winner, saying which version was ahead (R21-S5) */
+    private static function nearMiss(array $stats): string
+    {
+        $headline = (string) $stats['headlineVariant'];
+        $label = count($stats['versions'] ?? []) > 2 ? self::label($stats, $headline) : 'the variant';
+
+        return ($stats['comparisons'][$headline]['better'] ?? true
+                ? ucfirst($label) . ' came close to beating the original'
+                : "The original came close to beating {$label}")
+            . ', at ' . number_format($stats['headlineConfidencePercent'], 1) . '% confidence, but a winner needed '
+            . ($stats['needsOver999'] ? 'over ' : '') . $stats['neededPercent'] . '%.';
+    }
+
     /** The planned sample reached with no winner, naming the variants that did clearly worse (R19-N2) */
     private static function noWinner(array $stats): string
     {
@@ -699,13 +757,12 @@ class NotificationService extends Component
         if ($worse === []) {
             return empty($stats['isNearMiss'])
                 ? 'There was no significant difference between the versions.'
-                : 'There was no clear winner. It came close, at '
-                    . number_format($stats['headlineConfidencePercent'], 1) . '% confidence, but a winner needed '
-                    . ($stats['needsOver999'] ? 'over ' : '') . $stats['neededPercent'] . '%.';
+                : 'There was no clear winner. ' . self::nearMiss($stats);
         }
         $did = ($stats['judgedOn'] ?? null) === 'revenue' ? 'earned less per visitor' : 'converted worse';
 
-        return 'No variant beat the original, and ' . implode(' and ', $worse) . " {$did} than it.";
+        return 'No variant beat the original, and ' . implode(' and ', $worse) . " {$did} than it."
+            . (empty($stats['isNearMiss']) ? '' : ' ' . self::nearMiss($stats));
     }
 
     /** Who sees an ended test's winner: "everyone", or the visitors the test was for */

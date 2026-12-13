@@ -378,7 +378,15 @@ class ActivityService extends Component
      */
     public function hasSplitChanged(Test $test): bool
     {
-        return $this->changesSinceStart($test, 'Traffic split') !== [];
+        return $this->splitChangedAt($test) !== null;
+    }
+
+    /**
+     * When the traffic split was last changed after the test started, or null
+     */
+    public function splitChangedAt(Test $test): ?DateTime
+    {
+        return $this->changesSinceStart($test, 'Traffic split')[0][0] ?? null;
     }
 
     /**
@@ -560,7 +568,9 @@ class ActivityService extends Component
         if ($last && $last->type === Activity::TYPE_PAGE_EDITED && (int) $last->userId === (int) $userId) {
             $lastData = is_string($last->data) ? (Json::decodeIfJson($last->data) ?: []) : ($last->data ?? []);
             $lastAt = DateTimeHelper::toDateTime($last->eventAt);
-            if (isset($lastData['draftId']) && $lastAt && $lastAt->getTimestamp() > time() - 1800) {
+            // (another variant's draft is another edit: R21-JR-F2)
+            $isSameDraft = isset($lastData['draftId']) && (int) $lastData['draftId'] === (int) $draft->draftId;
+            if ($isSameDraft && $lastAt && $lastAt->getTimestamp() > time() - 1800) {
                 return;
             }
         }
@@ -612,7 +622,7 @@ class ActivityService extends Component
         return null;
     }
 
-    private static function goalLabel(string $type): string
+    public static function goalLabel(string $type): string
     {
         return Goal::getGoalTypeOptions()[$type]['label'] ?? ($type !== '' ? ucfirst($type) : 'Any goal');
     }

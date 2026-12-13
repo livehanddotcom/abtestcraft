@@ -12,6 +12,7 @@ use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\SiteTime;
+use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
@@ -826,6 +827,113 @@ class AgencyWorkflowIntegrationTest extends Unit
     }
 
     /**
+     * R21-S1: visitors not split as the test is set to, and a version that couldn't convert: a winner by the numbers
+     * isn't applied, and its owner is told why, once
+     *
+     * @dataProvider doubtfulResults
+     */
+    public function testAWinnerThatCantBeTrustedIsntApplied(array $numbers, ?string $goal, string $why): void
+    {
+        $this->captureEmails();
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
+        $this->addStats($test, ...$numbers);
+        $this->addGoalStats($test, $goal ?? Goal::TYPE_FORM, $numbers[1], $numbers[3]);
+        $rules = ABTestCraft::getInstance()->rules;
+
+        $rules->checkTest($test);
+        $rules->checkTest($test);
+
+        $after = ABTestCraft::getInstance()->tests->getTestById($test->id);
+        $this->assertSame(Test::STATUS_RUNNING, $after->status);
+        $this->assertCount(1, $this->sentBodies, 'Told once');
+        $this->assertStringContainsString("has a winner, but don't act on it yet", $this->sentBodies[0]);
+        $this->assertStringContainsString($why, $this->sentBodies[0]);
+        $this->assertStringContainsString("That hasn't been done, because of this", $this->sentBodies[0]);
+        $this->assertStringNotContainsString('a result you can act on', $this->sentBodies[0]);
+        $summary = (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary();
+        $this->assertStringContainsString($why, $summary);
+
+        // Its scheduled end still ends it, without a winner
+        Db::update('{{%abtestcraft_tests}}', ['scheduledEndAt' => Db::prepareDateForDb(new DateTime('-1 minute'))], ['id' => $test->id]);
+        $rules->runSchedules();
+        $after = ABTestCraft::getInstance()->tests->getTestById($test->id);
+        $this->assertSame([Test::STATUS_COMPLETED, null, false], [$after->status, $after->winnerVariant, $after->isServingWinner()]);
+        $this->assertStringContainsString('No winner was recorded', $this->sentBodies[1] ?? '');
+        $this->assertStringContainsString($why, $this->sentBodies[1] ?? '');
+    }
+
+    public static function doubtfulResults(): array
+    {
+        return [
+            'split' => [[6000, 600, 4000, 520], null, "Visitors aren't split as the test is set to: the split is Original 60%, Variant 40%"],
+            'no conversions' => [[3000, 300, 3000, 0], null, 'The variant has no form submissions, though about 300 were expected'],
+        ];
+    }
+
+    /**
+     * R21-S1: the traffic split changed while the test ran, as when a careful start goes to 50/50: only the days since
+     * are compared with it, and the winner is applied
+     */
+    public function testAChangedSplitIsComparedFromTheDayAfter(): void
+    {
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
+        $this->addStats($test, 9000, 900, 1000, 130);
+        Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime('-8 days'))->format('Y-m-d')], ['testId' => $test->id]);
+        $this->addStats($test, 3000, 300, 3000, 390);
+        $stats = fn() => ABTestCraft::getInstance()->stats->getSummaryStats($test);
+        $this->assertSame('split', $stats()['doubt']['reason'] ?? null, 'As if it had been 50/50 all along');
+
+        $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Traffic split', 'from' => '10%', 'to' => '50%']]]);
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-5 days'))], ['id' => $item->id]);
+        $this->assertFalse($stats()['srm']['detected']);
+        $this->assertNull($stats()['doubt']);
+
+        ABTestCraft::getInstance()->rules->checkTest($test);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->getTestById($test->id)->isServingWinner());
+    }
+
+    /**
+     * R21-S1: the missing form was added to the test's goals after a week: the warning went with its first conversion,
+     * and the original "won" on the visitors from before
+     */
+    public function testAVersionThatCouldntConvertAtFirstCantBeTrustedLater(): void
+    {
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_END]);
+        $this->addStats($test, 3000, 300, 3000, 0);
+        $this->addGoalStats($test, Goal::TYPE_FORM, 300, 0);
+        Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime('-5 days'))->format('Y-m-d')], ['testId' => $test->id]);
+        $this->addStats($test, 1000, 100, 1000, 100);
+        $this->addGoalStats($test, Goal::TYPE_FORM, 100, 100);
+
+        $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
+        $this->assertSame([], $stats['missingGoals']);
+        $this->assertTrue($stats['isSignificant']);
+        $this->assertSame('lateGoal', $stats['doubt']['reason'] ?? null);
+        $this->assertStringContainsString('The variant had no form submissions until ' . (new DateTime())->format('M j'), $stats['doubt']['text']);
+
+        ABTestCraft::getInstance()->rules->checkTest($test);
+        $this->assertSame(Test::STATUS_RUNNING, ABTestCraft::getInstance()->tests->getTestById($test->id)->status);
+    }
+
+    /**
+     * R21-S5: a near miss says which version was ahead
+     */
+    public function testANearMissSaysWhichVersionWasAhead(): void
+    {
+        $this->captureEmails();
+        $test = $this->createTest(['scheduledEndAt' => '-1 minute', 'startedAt' => '-30 days']);
+        $this->addStats($test, 16090, 1716, 16090, 1607);
+
+        ABTestCraft::getInstance()->rules->runSchedules();
+
+        $this->assertStringContainsString('There was no clear winner. The original came close to beating the variant, at 95.', $this->sentBodies[0] ?? '');
+        $this->assertStringContainsString('but a winner needed 96%', $this->sentBodies[0]);
+        // ...and what it needed stays what it was at that one look (R21-S8)
+        $ended = ABTestCraft::getInstance()->tests->getTestById($test->id);
+        $this->assertSame(96.0, (float) ABTestCraft::getInstance()->stats->getTestStats($ended)['neededPercent']);
+    }
+
+    /**
      * The weekly summary gives a scheduled start's time zone, as people read
      * it wherever they are
      */
@@ -901,6 +1009,20 @@ class AgencyWorkflowIntegrationTest extends Unit
         $mailer->callback = function($message): void {
             $this->sentBodies[] = (string) $message->getSymfonyEmail()->getTextBody();
         };
+    }
+
+    private function addGoalStats(Test $test, string $goal, int $controlConverted, int $variantConverted): void
+    {
+        foreach ([Test::VARIANT_CONTROL => $controlConverted, Test::VARIANT_VARIANT => $variantConverted] as $variant => $converted) {
+            $record = new DailyStatsRecord();
+            $record->testId = $test->id;
+            $record->date = (new DateTime())->format('Y-m-d');
+            $record->variant = $variant;
+            $record->goalType = $goal;
+            $record->conversions = $converted;
+            $record->convertedVisitors = $converted;
+            $record->save(false);
+        }
     }
 
     private function addStats(Test $test, int $controlVisitors, int $controlConverted, int $variantVisitors, int $variantConverted): void

@@ -22,6 +22,7 @@ use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\PageLocalized;
 use livehand\abtestcraft\helpers\PrivatePage;
 use livehand\abtestcraft\helpers\VisitorRequest;
@@ -251,6 +252,19 @@ class RoutingService extends Component
         if (!$this->watchingResponse) {
             $this->watchingResponse = true;
             Event::on(\yii\web\Response::class, Response::EVENT_BEFORE_SEND, fn() => $this->leaveViewUncounted());
+            // A template that stops with a plain `{% exit %}` ends PHP while the response is being prepared, after that
+            // event: what it showed until then is what the page is (R21-R-A)
+            register_shutdown_function(fn() => $this->settleViewAtExit());
+        }
+    }
+
+    /**
+     * The request ended in the middle of the page: its view is still waiting only if nothing else settled it
+     */
+    public function settleViewAtExit(): void
+    {
+        if ($this->uncountedView !== null) {
+            FailOpen::run('Counting a view of a page that ended early', fn() => $this->countView());
         }
     }
 

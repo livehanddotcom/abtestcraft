@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Tests list says when a page a test needs is deleted or in the trash, and the results page offers **Stop showing the variant** when a winner's own page is gone. The list said the winner was shown, and a new test on the page was refused without saying why.
 
 ### Changed
+- **A result that can't be relied on is no longer called safe to act on.** With visitors not split as the test is set to, or a version that had no conversions on the goal because it doesn't have the tracked form, the results page said "safe to act on" above its own red warning, and **When a Winner Is Found** ended the test and could show the variant to everyone. Now the results, the Tests list, the dashboard widget, shared links and emails say not to act on it yet and why, nothing is applied automatically, and a scheduled end records no winner.
+- Changing the traffic split while a test runs no longer sets off the warning that visitors aren't split as configured: only the days after the change are checked.
+- With fewer than 5 conversions expected in a version, results use Fisher's exact test. On a very uneven split, one or two conversions could be called a winner at 99.9%.
 - **Fewer false winners.** Results are worked out again with every visitor and every look, and each time is another chance for luck to show a winner. With two identical versions at the 95% threshold, about 16% of tests had a "winner" by twice the planned sample, not 5%. A winner now needs 96% confidence when the test reaches its planned sample and 99.9% after that (worked out from your threshold), which keeps false winners under 5% up to ten times the sample. Some real winners take longer to call. The results page shows the confidence needed now, and when a winner was called. If the difference fades afterwards, the results page, the Tests list, the dashboard widget, the weekly summary and the email when the test ends say so. A running test whose result was just past the threshold may no longer have a winner after you update; ended tests keep theirs. The README's "How Results Are Calculated" has the details.
 - **A visitor's cookies are renewed each time they see a tested page**, so **Cookie Duration** runs from their last view, not their first. Someone who came back every week was given a version again after 30 days, maybe the other one, and counted as a new visitor. If your privacy policy says how long these cookies last, check its wording.
 - **Nothing is judged until the original has a conversion.** A goal nobody had completed yet was judged at 1,000 visitors per version ("No significant difference", 0 against 0). The test now says it's waiting for conversions. A goal only the variant can reach is still judged, once the variant has about 10 conversions.
@@ -33,6 +36,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README has a section on sites that run on several servers, says what a visitor's record holds and how to find one visitor's data, and covers Turbo and htmx, Content Security Policy, caches that refresh in the background, goals added to a running test, and orders that staff finish, split or bring in.
 
 ### Fixed
+- Results shared with a link, and their PDF, no longer print the charts' descriptions for screen readers as text.
+- The entry editor says when visitors see an ended test's winner instead of the page being edited.
+- A result just short of a winner says which version was ahead, and the results page, the email and `abtestcraft/tests/stats` agree on what a winner needed when a test ends on schedule.
+- An ended test whose results can't be trusted, because a goal was added and the split changed while it ran, says so on its results page and in the CSV export, not only in the Tests list.
+- For an ended test whose recorded winner isn't the one the numbers give, the CSV export and `abtestcraft/tests/stats` give both. The export also says when results are provisional.
+- With every variant switched off by the guardrail, the Tests list and results page name the variant the numbers beside it are about.
+- For a test judged on revenue per visitor, the **End test** dialog lists that instead of the purchase rates, and says when buyers are what's still missing.
+- **Start test** and **Pause test** ask you to save first when the test's settings have unsaved changes. Both reload the page, so the changes were lost.
+- A goal a test has on, but whose tracking is switched off in ABTestCraft's settings, says so in the test's settings and on its results page.
+- The settings page refuses an emptied **Minimum Test Duration**. It was saved as 0 days.
+- Editing two variants' drafts within half an hour records both in the test's History, not only the first.
+- The safety guardrail can no longer be set to watch a goal the test doesn't have on.
+- After uninstalling, the variant drafts left on a page are named after their variant, instead of all having the same name.
+- Publishing a variant with a changed address in an Addresses field keeps the page's newer street and city after Craft's clean-up (`gc`).
 - A tested **Single** whose template reads the page from the variable named after its section (`homepage`, with `preloadSingles`, as in Craft's starter project) showed variant visitors the original, and counted them as having seen the variant.
 - A visitor whom a tested page's own template sends elsewhere or turns away (`{% requireLogin %}`, `{% redirect %}`, `{% exit 404 %}`) is no longer counted: they haven't seen the page. They're counted when they do.
 - Saving a test's settings no longer replaces its handle with one made from its name. That changed the name analytics got, lost clicks from pages already open, and stopped a second test with the same name being saved. The handle is now only filled in for a new test, and always in a form the test accepts (a site's `handleCasing` could make one it refused).

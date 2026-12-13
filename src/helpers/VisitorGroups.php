@@ -242,7 +242,7 @@ final class VisitorGroups
             $parts[] = $targeting['visitorType'] === self::VISITOR_NEW ? 'new visitors' : 'returning visitors';
         }
         if (!empty($targeting['campaigns']) || !empty($targeting['sources'])) {
-            $parts[] = 'campaign traffic';
+            $parts[] = empty($targeting['campaigns']) ? 'traffic from chosen sources' : 'campaign traffic';
         }
 
         return ucfirst(implode(', ', $parts)) . ' only';
