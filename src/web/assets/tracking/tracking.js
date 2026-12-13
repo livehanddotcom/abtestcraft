@@ -331,8 +331,15 @@
     function matchesSelector(element, selector) {
         if (!selector || !element) return false;
 
+        // The element itself or one it's inside, by the whole selector: split at its commas, ":not(.a, .b)" became two
+        // halves that each mean something else (R22-G-F3)
         try {
-            // Split multiple selectors and check each
+            return !!element.closest(selector);
+        } catch (e) {
+            // One of several isn't valid ("form.contact, "): each on its own, below
+        }
+
+        try {
             var selectors = selector.split(',').map(function(s) { return s.trim(); });
             for (var i = 0; i < selectors.length; i++) {
                 if (element.matches(selectors[i])) return true;

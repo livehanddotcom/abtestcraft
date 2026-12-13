@@ -888,8 +888,8 @@
                             </tr>
                             <tr>
                                 <td><strong>Freeform</strong> (specific form by handle)</td>
-                                <td><code>form[data-freeform-form="contact"]</code></td>
-                                <td><button type="button" class="btn small form-selector-insert" data-selector="form[data-freeform-form=&quot;YOUR_HANDLE&quot;]">Use</button></td>
+                                <td><code>form[data-handle="contact"]</code></td>
+                                <td><button type="button" class="btn small form-selector-insert" data-selector="form[data-handle=&quot;YOUR_HANDLE&quot;]">Use</button></td>
                             </tr>
                             <tr>
                                 <td>Form with <strong>ID</strong></td>
@@ -942,7 +942,7 @@
                 </div>
                 <div class="instructions">
                     <p id="goals-form-successSelector-instructions">
-                        {{ formGoal and formGoal.getSuccessMethod() == 'redirect' ? 'The page people reach when the form has been sent, such as /thank-you. A submission counts when they get there.' : 'CSS selector for the element that appears when form submits successfully.' }}
+                        {{ formGoal and formGoal.getSuccessMethod() == 'redirect' ? 'The page people reach when the form has been sent, such as /thank-you. A submission counts when they get there. Not the page the form is on: that counts forms sent back with errors too.' : 'CSS selector for the element that appears when form submits successfully.' }}
                     </p>
                 </div>
                 <div class="input ltr">
@@ -1587,7 +1587,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
             } else if (method === 'redirect') {
                 $field.show();
                 $label.text('Thank You Page URL');
-                $instructions.text('The page people reach when the form has been sent, such as /thank-you. A submission counts when they get there.');
+                $instructions.text('The page people reach when the form has been sent, such as /thank-you. A submission counts when they get there. Not the page the form is on: that counts forms sent back with errors too.');
                 $input.attr('placeholder', redirectDefault);
                 // Left empty: filled in for them, an address that isn't the site's own was easily missed, and counts nothing
                 if (currentValue === elementDefault) {

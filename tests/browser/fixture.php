@@ -91,7 +91,8 @@ $plugin->goals->saveGoalsForTest($test, [
         'isEnabled' => true,
         'config' => [
             'mode' => 'advanced',
-            'formSelector' => 'form.abtc-check',
+            // (a list inside brackets, which was split at its comma: R22-G-F3)
+            'formSelector' => 'form:is(.abtc-none, .abtc-check)',
             'successMethod' => 'element',
             'successSelector' => '.abtc-thanks',
         ],
