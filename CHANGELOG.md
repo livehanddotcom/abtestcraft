@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The results page, the Tests list and the test's settings say when the last five or more people who sent a form didn't reach the goal's thank-you page, and which page they arrived on. The form no longer fills in `/thank-you`, and asks for the address.
+- The results page and the weekly summary say when a test's scheduled end comes before it can be judged.
+- **Results by goal** shows a difference in green or red only for the test's own result. Any other difference there may be chance.
 - The CSV export says which test it is: its name, site, status and dates.
 - **A result that can't be relied on is no longer called safe to act on.** With visitors not split as the test is set to, or a version that had no conversions on the goal because it doesn't have the tracked form, the results page said "safe to act on" above its own red warning, and **When a Winner Is Found** ended the test and could show the variant to everyone. Now the results, the Tests list, the dashboard widget, shared links and emails say not to act on it yet and why, nothing is applied automatically, and a scheduled end records no winner.
 - Changing the traffic split while a test runs no longer sets off the warning that visitors aren't split as configured: only the days after the change are checked.

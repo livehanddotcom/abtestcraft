@@ -398,6 +398,43 @@ class ControlPanelPagesIntegrationTest extends Unit
     }
 
     /**
+     * R21-JQ-1: "Ends in 25 days" stood beside "about 29 more days", and nobody put the two together before the email
+     * that said it had ended without a result
+     */
+    public function testAnEndBeforeTheResultIsSaid(): void
+    {
+        $test = $this->createTest(['name' => 'Smoke early end', 'startedAt' => '-10 days', 'goals' => [Goal::TYPE_FORM], 'primaryGoalType' => Goal::TYPE_FORM]);
+        $this->addStats($test, 1000, 50, 1000, 52);
+        $end = function (string $when) use ($test): string {
+            Db::update('{{%abtestcraft_tests}}', ['scheduledEndAt' => Db::prepareDateForDb(new DateTime($when))], ['id' => $test->id]);
+            $fresh = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+            preg_match('/- Smoke early end .*/', (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary(), $line);
+            return html_entity_decode(preg_replace('/\s+/', ' ', $this->results($fresh)), ENT_QUOTES) . ($line[0] ?? 'no line');
+        };
+        $early = $end('+5 days');
+        $this->assertStringContainsString('The test is set to end before that, on ', $early);
+        $this->assertStringContainsString('It ends before that, on ', $early);
+        $late = $end('+900 days');
+        $this->assertStringContainsString('more days', $late);
+        $this->assertStringNotContainsString('before that', $late);
+    }
+
+    /** R21-JQ-3: every difference on every goal was in green or red */
+    public function testOnlyTheResultIsInColourAmongTheGoals(): void
+    {
+        $cells = fn(string $html): int => preg_match_all('/<td class="abtc-lift-(up|down)">/', $html);
+        $test = $this->createTest(['startedAt' => '-20 days', 'goals' => [Goal::TYPE_FORM, Goal::TYPE_PHONE], 'primaryGoalType' => Goal::TYPE_FORM]);
+        $this->addStats($test, 50000, 5000, 50000, 5030);
+        $this->addGoalStats($test, Goal::TYPE_PHONE, 400, 412);
+        $this->assertSame(0, $cells($this->results($test)), 'Nothing decided');
+
+        $won = $this->createTest(['startedAt' => '-20 days', 'goals' => [Goal::TYPE_FORM, Goal::TYPE_PHONE], 'primaryGoalType' => Goal::TYPE_FORM]);
+        $this->addStats($won, 50000, 5000, 50000, 6000);
+        $this->addGoalStats($won, Goal::TYPE_PHONE, 400, 412);
+        $this->assertSame(1, $cells($this->results($won)), 'Only the goal the test is judged on');
+    }
+
+    /**
      * Paused: no estimate in the weekly summary, as nothing is being collected
      */
     public function testTheWeeklySummaryForAPausedTest(): void

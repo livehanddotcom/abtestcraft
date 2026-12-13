@@ -684,6 +684,10 @@
                     </p>
                     {% if test.isRunning and timeEstimate and not timeEstimate.reached %}
                         <p>That's about <strong>{{ timeEstimate.daysRemaining|number_format }} more day{{ timeEstimate.daysRemaining != 1 ? 's' }}</strong> at the current traffic.</p>
+                        {# Found out from the end email, otherwise (R21-JQ-1) #}
+                        {% if test.scheduledEndAt and test.scheduledEndAt < now|date_modify('+' ~ timeEstimate.daysRemaining ~ ' days') %}
+                            <p>The test is set to end before that, on {{ test.scheduledEndAt|date('short') }}. {{ isReport ? 'It may end without a clear result.' : 'To get a result, give it a later end in its settings.' }}</p>
+                        {% endif %}
                     {% endif %}
                     {% if pastWinner %}<p>{{ pastWinnerText }}</p>{% endif %}
                 {% endif %}
@@ -1264,6 +1268,8 @@
                         {% for goal in goals %}
                             {% set goalStats = stats.goalStats[goal.goalType] ?? null %}
                             {% set goalLift = goalStats.variant.lift ?? null %}
+                            {# In colour only where it's the test's result: any other difference here may be chance (R21-JQ-3) #}
+                            {% set isResult = stats.isSignificant and goal.goalType == test.primaryGoalType %}
                             <tr>
                                 <td>
                                     {{ macros.goalLabel(goal.goalType) }}
@@ -1276,11 +1282,11 @@
                                     {% set versionLift = goalStats[version].lift ?? null %}
                                     <td>
                                         {{ versionRate }}% <span class="light">({{ (goalStats[version].convertedVisitors ?? 0)|number_format }})</span>
-                                        {% if isMulti and versionLift is not null %}<br><span class="{{ versionLift > 0 ? 'abtc-lift-up' : (versionLift < 0 ? 'abtc-lift-down') }}" style="font-weight: 400;">{{ versionLift > 0 ? '+' }}{{ versionLift }}%</span>{% endif %}
+                                        {% if isMulti and versionLift is not null %}<br><span class="{{ isResult and version == stats.winner ? (versionLift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}" style="font-weight: 400;">{{ versionLift > 0 ? '+' }}{{ versionLift }}%</span>{% endif %}
                                     </td>
                                 {% endfor %}
                                 {% if not isMulti %}
-                                    <td class="{% if goalLift is not null and goalLift > 0 %}abtc-lift-up{% elseif goalLift is not null and goalLift < 0 %}abtc-lift-down{% endif %}">
+                                    <td class="{% if isResult and goalLift is not null and goalLift > 0 %}abtc-lift-up{% elseif isResult and goalLift is not null and goalLift < 0 %}abtc-lift-down{% endif %}">
                                         {% if goalLift is null %}&mdash;{% else %}{% if goalLift > 0 %}+{% endif %}{{ goalLift }}%{% endif %}
                                     </td>
                                 {% endif %}

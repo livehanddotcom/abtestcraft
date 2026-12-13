@@ -675,7 +675,11 @@ class NotificationService extends Component
             // Not collecting anything while paused, so no estimate either
             $line .= 'too early to call.';
         } elseif ($estimate && !$estimate['reached']) {
-            $line .= 'collecting data, about ' . self::days((int) $estimate['daysRemaining'], 'more ') . '.';
+            $daysLeft = (int) $estimate['daysRemaining'];
+            $line .= 'collecting data, about ' . self::days($daysLeft, 'more ') . '.';
+            if ($test->scheduledEndAt !== null && $test->scheduledEndAt < new DateTime("+{$daysLeft} days")) {
+                $line .= ' It ends before that, on ' . SiteTime::at($test->scheduledEndAt)->format('M j') . '.';
+            }
         } else {
             $line .= 'collecting data.';
         }

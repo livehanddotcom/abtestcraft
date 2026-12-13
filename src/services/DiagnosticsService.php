@@ -194,13 +194,14 @@ class DiagnosticsService extends Component
             . ($test->isDraftVariant()
                 ? 'drafts of the page ("Change this page")'
                 : 'other entries ("Use a different entry")');
+        $wasPublished = $test->isDraftVariant() && $test->isCompleted() && $test->wasVariantPublished();
         foreach ($test->getVariants() as $variant) {
             $entry = $test->getVariantEntry($variant->key);
             $lines[] = '  - ' . $test->getVersionLabel($variant->key) . ' (' . $variant->key . '): '
                 . ($test->isDraftVariant()
                     ? 'draft ID ' . ($variant->draftId ?? 'none')
                     : 'entry ID ' . ($variant->entryId ?? 'none'))
-                . ($entry ? '' : ', MISSING')
+                . ($entry ? '' : ($wasPublished && $variant->draftId === null ? ', published' : ', MISSING'))
                 . ', ' . $variant->trafficShare . '% of traffic'
                 . ($variant->isDisabled() ? ', switched off by the guardrail' : '');
         }
