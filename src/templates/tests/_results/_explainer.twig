@@ -1,7 +1,7 @@
 {#
  # "How to read these results": a dialog under the results' version rows, on
  # the results page and a client's results link. Uses this test's numbers.
- # Variables from _body.twig: test, stats, versions, labels, isMulti, goalName, thresholdPct, isReport
+ # Variables from _body.twig: test, stats, versions, labels, isMulti, goalName, thresholdPct, neededPct, isReport
  #}
 {% import 'abtestcraft/tests/_results/_macros' as macros %}
 {% set est = craft.abtestcraft.getEstimatorSettings() %}
@@ -29,7 +29,7 @@
     <p>The 95% range: where that version's true rate probably lies, given the visitors so far. It narrows as more visitors arrive. When two versions' ranges overlap a lot, the difference between them may still be chance.</p>
 
     <h3>Confidence</h3>
-    <p>How unlikely it is that a difference this big is just luck. A winner needs {{ thresholdPct }}%: if the versions were really the same, about 1 test in {{ falseOneIn }} would still show a winner. Until the test reaches its planned sample and minimum days it says "provisional": checked every day, an early lucky streak can pass {{ thresholdPct }}% for a while and then fade.</p>
+    <p>How unlikely it is that a difference this big is just luck. The plugin is set to {{ thresholdPct }}%: if the versions were really the same, at most about 1 test in {{ falseOneIn }} would still show a winner. Until the test reaches its planned sample and minimum days it says "provisional": checked every day, an early lucky streak can pass {{ thresholdPct }}% for a while and then fade.</p>
 
     <h3>Why it needs so many visitors</h3>
     <p>
@@ -60,9 +60,12 @@
     <h3>Why it doesn't stop early</h3>
     <p>Early leads often shrink or disappear as more visitors arrive. Running to the planned sample, and for at least {{ stats.minimumDays }} day{{ stats.minimumDays != 1 ? 's' }}{{ stats.minimumDays >= 7 ? ' so every day of the week is included' }}, keeps false winners rare. The only early stop is the safety guardrail, and only for big drops.</p>
 
+    <h3>Why a winner needs more than {{ thresholdPct }}%</h3>
+    <p>Every look at a running test is another chance for luck to show a winner. To keep all of them together within 1 in {{ falseOneIn }}, a winner needs {{ (100 - (1 - stats.threshold) * 80)|round(1) }}% the first time the test is judged, at its planned sample, and {{ stats.threshold > 0.951 ? 'over 99.9' : (100 - (1 - stats.threshold) * 2)|round(1) }}% after that. So if there's no winner at the planned sample, only a clear difference makes one later. A winner that was called stays called unless its confidence drops below 80%.</p>
+
     {% if isMulti and compared == 1 %}
         <h3>With several variants</h3>
-        <p>The safety guardrail switched off every variant but one, so the one left is compared with the original on its own, at the usual {{ thresholdPct }}%. Switched-off variants keep their numbers, but can't win.</p>
+        <p>The safety guardrail switched off every variant but one, so the one left is compared with the original on its own, as in a test with one variant. Switched-off variants keep their numbers, but can't win.</p>
     {% elseif isMulti and compared > 1 %}
         <h3>With several variants</h3>
         <p>Each variant is compared with the original. Making {{ compared }} comparison{{ compared != 1 ? 's' }} gives luck {{ compared }} chance{{ compared != 1 ? 's' }} to produce a winner, so each one has to clear a higher bar (a correction called Holm–Bonferroni). That keeps the chance of any false winner near 1 in {{ falseOneIn }}, and it's why each version needs more visitors than in a test with one variant. The winner is the best variant that clearly beats the original; when another variant also beats it by a similar margin, the results say so.</p>

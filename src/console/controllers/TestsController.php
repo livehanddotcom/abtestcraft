@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\helpers\Db;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\SiteTime;
 use yii\console\ExitCode;
 use yii\helpers\Console;
 
@@ -156,6 +157,12 @@ class TestsController extends Controller
         $provisional = $stats['verdictReady'] ? '' : ' (provisional)';
         $this->stdout("  Confidence: {$confidence}%{$provisional}\n", $significanceColor);
         $this->stdout("  Significant: " . ($stats['isSignificant'] ? 'Yes' : 'No') . "\n", $significanceColor);
+        if ($stats['winnerCalledAt'] !== null) {
+            $this->stdout('  Called on: ' . SiteTime::at($stats['winnerCalledAt'])->format('M j, Y')
+                . ', at ' . number_format($stats['winnerCalledPercent'], 1) . "%\n");
+        } elseif ($stats['winner'] === null) {
+            $this->stdout('  A winner needs: ' . ($stats['needsOver999'] ? 'over ' : '') . $stats['neededPercent'] . "%\n");
+        }
         $this->stdout("  Planned sample: {$stats['sampleSizeNeeded']} visitors per version"
             . ($stats['sampleReached'] ? ' (reached)' : '') . "\n");
         $this->stdout("  Days running: {$stats['daysRunning']} of at least {$stats['minimumDays']}\n");

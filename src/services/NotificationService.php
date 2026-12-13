@@ -565,7 +565,9 @@ class NotificationService extends Component
 
         $body .= "WINNER: {$winner}\n";
         $body .= 'Confidence: '
-            . number_format($stats['confidencePercent'] ?? min($stats['confidence'] * 100, 99.9), 1) . "%\n";
+            . number_format($stats['confidencePercent'] ?? min($stats['confidence'] * 100, 99.9), 1) . '%'
+            . (!empty($stats['winnerFaded']) ? ' (it was ' . number_format($stats['winnerCalledPercent'], 1) . '% when the '
+                . 'winner was called on ' . SiteTime::at($stats['winnerCalledAt'])->format('M j') . ')' : '') . "\n";
         $body .= "Primary goal: {$stats['primaryGoalLabel']}"
             . ($byRevenue ? ', judged on revenue per visitor' : '') . "\n\n";
 
@@ -621,7 +623,9 @@ class NotificationService extends Component
         if ($stats['isSignificant']) {
             $line .= self::label($stats, (string) $stats['winner']) . ' is winning, and the result can be called.';
         } elseif ($stats['verdictReady']) {
-            $line .= empty($stats['clearlyWorse']) ? 'no significant difference.' : lcfirst(self::noWinner($stats));
+            $line .= empty($stats['clearlyWorse'])
+                ? (empty($stats['isNearMiss']) ? 'no significant difference.' : 'no clear winner.')
+                : lcfirst(self::noWinner($stats));
         } elseif (!empty($stats['unevenGoalSince'])) {
             $line .= "can't be trusted, as a goal was added and the split changed during the test (see its results).";
         } elseif ($test->status === Test::STATUS_PAUSED) {
@@ -668,7 +672,11 @@ class NotificationService extends Component
     {
         $worse = array_map(fn(string $key) => self::label($stats, $key), $stats['clearlyWorse'] ?? []);
         if ($worse === []) {
-            return 'There was no significant difference between the versions.';
+            return empty($stats['isNearMiss'])
+                ? 'There was no significant difference between the versions.'
+                : 'There was no clear winner. It came close, at ' . number_format($stats['headlineConfidencePercent'], 1)
+                    . '% confidence, but a winner needed ' . ($stats['needsOver999'] ? 'over ' : '')
+                    . $stats['neededPercent'] . '%.';
         }
         $did = ($stats['judgedOn'] ?? null) === 'revenue' ? 'earned less per visitor' : 'converted worse';
 

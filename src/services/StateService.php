@@ -26,6 +26,7 @@ class StateService extends Component
         TrackingService::RULES_CHECKED_KEY,
         TestRulesService::START_RETRY_STATE_KEY,
         CascadeService::QUEUED_REBUILD_KEY,
+        StatsService::LOOKS_KEY,
     ];
 
     public function get(string $key): ?string
@@ -53,6 +54,35 @@ class StateService extends Component
             [],
             false
         );
+    }
+
+    /**
+     * Set it unless it's there already (set by another request a moment ago, say)
+     */
+    public function add(string $key, string $value): bool
+    {
+        $now = Db::prepareDateForDb(new DateTime());
+
+        return Db::upsert(self::TABLE, [
+            'key' => $key,
+            'value' => $value,
+            'dateCreated' => $now,
+            'dateUpdated' => $now,
+            'uid' => StringHelper::UUID(),
+        ], false, [], false) > 0;
+    }
+
+    /**
+     * @param string[] $keys
+     * @return array<string, string> Those that are set
+     */
+    public function getMany(array $keys): array
+    {
+        return $keys === [] ? [] : array_map('strval', (new Query())
+            ->select(['key', 'value'])
+            ->from(self::TABLE)
+            ->where(['key' => $keys])
+            ->pairs());
     }
 
     public function delete(string $key): void

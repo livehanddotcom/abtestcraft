@@ -375,17 +375,160 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->assertFalse(ABTestCraft::getInstance()->stats->getTestStats($test)['srm']['detected']);
     }
 
+    /**
+     * R19-N1: results are looked at again and again once the sample is reached, so after the first look it takes far
+     * more to call a winner
+     */
+    public function testALaterLookNeedsFarMoreThanTheFirst(): void
+    {
+        $stats = ABTestCraft::getInstance()->stats;
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->assertSame([96.0, false], $this->needed($stats->getSummaryStats($test)), 'Before the sample');
+        $this->setStats($test, [3000, 300], [3000, 347]);
+
+        // 94.9%: no winner at the first look, nor at 99.2% later
+        $first = $stats->getSummaryStats($test);
+        $this->assertSame([true, null, 96.0], [$first['verdictReady'], $first['winner'], $first['neededPercent']]);
+        $this->setStats($test, [6000, 600], [6000, 690]);
+        $later = $stats->getSummaryStats($test);
+        $this->assertSame([null, 99.2, 99.9], [$later['winner'], $later['confidencePercent'], $later['neededPercent']]);
+        $this->assertTrue($later['isNearMiss']);
+        $this->assertNull($later['winnerCalledAt']);
+
+        // 99.92% is
+        $this->setStats($test, [6000, 600], [6000, 715]);
+        $batch = $stats->getBatchTestStats([$test])[$test->id];
+        $this->assertSame([Test::VARIANT_VARIANT, 99.9], [$batch['winner'], $batch['winnerCalledPercent']]);
+        $this->assertFalse($batch['isNearMiss']);
+
+        // And stays so when a little less sure, saying when it was called
+        $this->setStats($test, [6000, 600], [6000, 665]);
+        foreach ([$stats->getTestStats($test), $stats->getSummaryStats($test)] as $after) {
+            $this->assertSame([Test::VARIANT_VARIANT, 99.9], [$after['winner'], $after['winnerCalledPercent']]);
+            $this->assertSame([94.6, true], [$after['confidencePercent'], $after['winnerFaded']]);
+        }
+        // Until it has faded
+        $this->setStats($test, [6000, 600], [6000, 640]);
+        $this->assertNull($stats->getSummaryStats($test)['winner']);
+    }
+
+    public function testAWinnerCalledAtThePlannedSampleStays(): void
+    {
+        $stats = ABTestCraft::getInstance()->stats;
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->setStats($test, [3000, 300], [3000, 353]);
+        $this->assertSame(Test::VARIANT_VARIANT, $stats->getBatchTestStats([$test])[$test->id]['winner'], '97.1%');
+        $this->setStats($test, [3000, 300], [3000, 350]);
+        $this->assertSame(Test::VARIANT_VARIANT, $stats->getSummaryStats($test)['winner'], '96.2%');
+
+        // Ended: the same verdict
+        ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT, false);
+        $ended = ABTestCraft::getInstance()->tests->getTestById($test->id);
+        $after = $stats->getTestStats($ended);
+        $this->assertSame([Test::VARIANT_VARIANT, 97.1], [$after['winner'], $after['winnerCalledPercent']]);
+    }
+
+    public function testJudgingOnAnotherGoalStartsAfresh(): void
+    {
+        $stats = ABTestCraft::getInstance()->stats;
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->setStats($test, [3000, 300], [3000, 347]);
+        $this->setStats($test, [3000, 300], [3000, 353], Goal::TYPE_FORM);
+        $this->assertNull($stats->getSummaryStats($test)['winner']);
+
+        $test->primaryGoalType = Goal::TYPE_FORM;
+        $this->assertSame(Test::VARIANT_VARIANT, $stats->getSummaryStats($test)['winner']);
+    }
+
+    /** Ended before 1.10.0, or never looked at while it ran: its numbers are final, so it's judged once, at 95% */
+    public function testAnEndedTestKeepsTheVerdictItHad(): void
+    {
+        $test = $this->createTest(['startedAt' => '-10 days', 'status' => Test::STATUS_COMPLETED]);
+        $this->setStats($test, [3000, 300], [3000, 349]);
+
+        foreach (range(1, 3) as $look) {
+            $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
+            $this->assertSame([Test::VARIANT_VARIANT, 95.0], [$stats['winner'], $stats['neededPercent']], "Look {$look}");
+            $this->assertNull($stats['winnerCalledAt']);
+        }
+        $this->assertNull(ABTestCraft::getInstance()->state->get('winnerLooks.' . $test->id), 'Nothing to remember');
+    }
+
+    /**
+     * R19-N1 with the results' own code: identical versions, looked at from the planned sample to about four times it
+     */
+    public function testIdenticalVersionsRarelyGetAWinnerHoweverOftenTheyAreLookedAt(): void
+    {
+        $build = new \ReflectionMethod(\livehand\abtestcraft\services\StatsService::class, 'buildStats');
+        $test = $this->createTest(['startedAt' => '-30 days']);
+        mt_srand(19);
+        $runs = 300;
+        $winners = 0;
+        for ($run = 0; $run < $runs; $run++) {
+            ABTestCraft::getInstance()->state->delete('winnerLooks.' . $test->id);
+            $visitors = 2400;
+            $converted = ['control' => self::binomial($visitors), 'variant' => self::binomial($visitors)];
+            for ($look = 0; $look < 24; $look++) {
+                $totals = [];
+                foreach ($converted as $version => $count) {
+                    $totals[$version] = ['*' => ['impressions' => 0, 'conversions' => 0, 'visitors' => $visitors, 'convertedVisitors' => $count]];
+                }
+                if ($build->invoke(ABTestCraft::getInstance()->stats, $test, $totals)['winner'] !== null) {
+                    $winners++;
+                    break;
+                }
+                $visitors += 300;
+                $converted = array_map(fn(int $count) => $count + self::binomial(300), $converted);
+            }
+        }
+        $this->assertLessThan(0.08, $winners / $runs, "{$winners} of {$runs}");
+    }
+
+    /** Conversions of this many visitors at 10% */
+    private static function binomial(int $visitors): int
+    {
+        $converted = 0;
+        for ($i = 0; $i < $visitors; $i++) {
+            $converted += (int) (mt_rand(1, 10) === 1);
+        }
+
+        return $converted;
+    }
+
+    /** @return array{float, bool} */
+    private function needed(array $stats): array
+    {
+        return [$stats['neededPercent'], $stats['needsOver999']];
+    }
+
+    /**
+     * The test's numbers so far, in place of what it had
+     *
+     * @param array{int, int} $control Visitors and converted
+     * @param array{int, int} $variant
+     */
+    private function setStats(Test $test, array $control, array $variant, ?string $goalType = null): void
+    {
+        DailyStatsRecord::deleteAll(['testId' => $test->id, 'goalType' => $goalType]);
+        $this->addStats($test, Test::VARIANT_CONTROL, $control[0], $control[1], goalType: $goalType);
+        $this->addStats($test, Test::VARIANT_VARIANT, $variant[0], $variant[1], goalType: $goalType);
+    }
+
     public function testBatchStatsMatchSingleTestStats(): void
     {
         $test = $this->createTest(['startedAt' => '-10 days']);
         $this->addStats($test, Test::VARIANT_CONTROL, visitors: 3000, converted: 300);
         $this->addStats($test, Test::VARIANT_VARIANT, visitors: 3000, converted: 390);
 
+        // (the first look at the planned sample is judged less strictly than the later ones)
+        ABTestCraft::getInstance()->stats->getSummaryStats($test);
         $batch = ABTestCraft::getInstance()->stats->getBatchTestStats([$test])[$test->id];
         $single = ABTestCraft::getInstance()->stats->getTestStats($test);
         // Only on the results page: the per-day and per-group breakdowns
         unset($single['dailyStats'], $single['breakdown'], $single['breakdownSince']);
 
+        $this->assertEquals($single['winnerCalledAt'], $batch['winnerCalledAt']);
+        unset($single['winnerCalledAt'], $batch['winnerCalledAt']);
         $this->assertSame($single, $batch);
         $this->assertSame(100, $batch['progressPercent'], 'The index page used to show 0%');
     }

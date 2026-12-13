@@ -354,7 +354,8 @@ class MultiVariantIntegrationTest extends Unit
                 $converted = self::binomial($visitors, 0.10);
                 $totals[$version] = ['*' => ['impressions' => 0, 'conversions' => 0, 'visitors' => $visitors, 'convertedVisitors' => $converted]];
             }
-            $stats = $build->invoke(ABTestCraft::getInstance()->stats, $test, $totals);
+            // ('' for what was seen before: each run is another test, judged for the first time)
+            $stats = $build->invoke(ABTestCraft::getInstance()->stats, $test, $totals, null, '');
             if ($stats['winner'] !== null) {
                 $falseWinners++;
             }
@@ -470,7 +471,7 @@ class MultiVariantIntegrationTest extends Unit
                 $converted = self::binomial($n, $rate);
                 $totals[$version] = ['*' => ['impressions' => 0, 'conversions' => $converted, 'visitors' => $n, 'convertedVisitors' => $converted]];
             }
-            if ($build->invoke(ABTestCraft::getInstance()->stats, $test, $totals)['winner'] === 'variant2') {
+            if ($build->invoke(ABTestCraft::getInstance()->stats, $test, $totals, null, '')['winner'] === 'variant2') {
                 $caught++;
             }
         }

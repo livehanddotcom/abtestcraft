@@ -528,6 +528,8 @@ class HistoryIntegrationTest extends Unit
             "rulesQueued.{$test->id}" => true,
             'rulesAfterConversion.999999991' => false,
             'rulesQueued.999999991' => false,
+            "winnerLooks.{$test->id}" => true,
+            'winnerLooks.999999991' => false,
             'someoneElses.999999991' => true,
         ];
         foreach (array_keys($keys) as $key) {

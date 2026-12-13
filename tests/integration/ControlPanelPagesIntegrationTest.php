@@ -101,6 +101,45 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('The test starts', $html);
     }
 
+    /** R19-N1: what a winner needs once the test has been judged, and when one was called */
+    public function testResultsSayWhatAWinnerNeedsAndWhenItWasCalled(): void
+    {
+        $text = fn(Test $test) => trim((string) preg_replace('/\s+/', ' ', strip_tags($this->results($test))));
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->addStats($test, 1200, 120, 1200, 140);
+        $this->assertStringContainsString('A winner needs 96% ', $text($test));
+        // (the bar was always full: its width was the percentage times 100)
+        $percent = ABTestCraft::getInstance()->stats->getTestStats($test)['confidencePercent'];
+        $this->assertStringContainsString('<div class="abtc-meter-fill" style="width: ' . $percent . '%;', $this->results($test));
+
+        // At its planned sample with no winner; then at 99.1%, more than 95% isn't enough any more
+        DailyStatsRecord::deleteAll(['testId' => $test->id]);
+        $this->addStats($test, 20000, 2000, 20000, 2100);
+        $this->assertSame('No significant difference', $this->headline($this->results($test)));
+        $this->assertStringNotContainsString('came close', $text($test));
+        DailyStatsRecord::deleteAll(['testId' => $test->id]);
+        $this->addStats($test, 20000, 2000, 20000, 2160);
+        $this->assertSame('No clear winner', $this->headline($this->results($test)));
+        $html = $text($test);
+        $this->assertStringNotContainsString('reasonable choice', $html);
+        $this->assertStringContainsString('It came close, at 99.1% confidence, but a winner needs 99.9% now.', $html);
+        $this->assertStringContainsString('a winner needs 96% the first time the test is judged, at its planned sample, and 99.9% after that', $html);
+
+        // Called, then a little less sure
+        DailyStatsRecord::deleteAll(['testId' => $test->id]);
+        $this->addStats($test, 20000, 2000, 20000, 2210);
+        $html = $text($test);
+        $this->assertStringContainsString('this result is safe to act on', $html);
+        $this->assertStringContainsString('at 99.9%', $html);
+        $this->assertStringContainsString('Called on ', $html);
+        DailyStatsRecord::deleteAll(['testId' => $test->id]);
+        $this->addStats($test, 20000, 2000, 20000, 2110);
+        $html = $text($test);
+        $this->assertStringContainsString('converts 5.5% better', $html);
+        $this->assertStringContainsString('the difference has become less clear since', $html);
+        $this->assertStringNotContainsString('safe to act on', $html);
+    }
+
     public function testResultsTooEarlyToCall(): void
     {
         $test = $this->createTest(['startedAt' => '-2 days']);

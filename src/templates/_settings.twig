@@ -364,7 +364,7 @@
 
 {{ forms.textField({
     label: "Significance Threshold"|t('abtestcraft'),
-    instructions: "Confidence level required to consider a test significant (0.8-0.99). Default is 0.95 (95%)."|t('abtestcraft'),
+    instructions: "How sure a result must be (0.8-0.99). Default is 0.95: if the versions are really the same, at most about 5% of tests show a winner. To keep to that however often results are checked, a winner needs a little more at the planned sample (96%) and much more after it (99.9%)."|t('abtestcraft'),
     id: 'significanceThreshold',
     name: 'significanceThreshold',
     type: 'number',

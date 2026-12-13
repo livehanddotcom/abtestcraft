@@ -62,7 +62,7 @@
                         {%- elseif ready and (stats.clearlyWorse ?? []) -%}
                             No winner; {{ stats.clearlyWorse|map(v => stats.versionLabels[v])|join(', ', ' and ') }} clearly worse
                         {%- elseif ready -%}
-                            No clear difference
+                            {{ stats.isNearMiss ? 'No clear winner' : 'No clear difference' }}
                         {%- elseif stats.unevenGoalSince ?? null -%}
                             Can't be trusted: see its results
                         {%- else -%}

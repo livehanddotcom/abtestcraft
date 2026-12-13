@@ -47,6 +47,8 @@
 {# Rounded down, so a result just short of the threshold never shows it #}
 {% set confidencePct = (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) %}
 {% set thresholdPct = (stats.threshold * 100)|number_format(0) %}
+{# What a winner needs now: more than the threshold, and far more once the test has been judged (R19-N1) #}
+{% set neededPct = (stats.needsOver999 ? 'over ') ~ stats.neededPercent ~ '%' %}
 {# Who a targeted test is for, as a phrase ("mobile visitors from the spring-sale campaign") #}
 {% set groupPhrase = test.isTargeted() ? test.getTargetingDescription()|lcfirst : null %}
 
@@ -521,6 +523,8 @@
                             {% if worseText %}
                                 No variant beat the original on {{ goalName }}, and {{ worseText }}.
                                 {% if (stats.activeVersions ?? versions)|length - worseNames|length > 1 %}There was no significant difference between the others.{% endif %}
+                            {% elseif stats.isNearMiss %}
+                                There was no clear winner on {{ goalName }}. It came close, at {{ (stats.headlineConfidencePercent ?? stats.confidencePercent)|number_format(1) }}% confidence{{ isMulti ? ' (' ~ labels[stats.headlineVariant] ~ ')' }}, but a winner needed {{ neededPct }}.
                             {% else %}
                                 There was no significant difference on {{ goalName }}, so {{ isMulti ? 'any version' : 'either version' }} is a reasonable choice.
                             {% endif %}
@@ -571,7 +575,12 @@
                     {% endif %}
                     <p>
                         On {{ goalName }}, at {{ confidencePct }}% confidence after {{ daysPhrase }}
-                        and {{ stats.totalVisitors|number_format }} visitors. The test has reached its planned sample, so this result is safe to act on.
+                        and {{ stats.totalVisitors|number_format }} visitors.
+                        {% if stats.winnerFaded %}
+                            It was called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%, and the difference has become less clear since. If much depends on it, test it again before you act on it.
+                        {% else %}
+                            The test has reached its planned sample, so this result is safe to act on.
+                        {% endif %}
                     </p>
                     {% if isRevenue and statsVariantWins %}
                         {% set range = craft.abtestcraft.percentRange(rev.comparisons[stats.winner].liftRange ?? null) %}
@@ -583,17 +592,20 @@
                         <p>{{ labels[stats.runnerUp] }} also beat the original; the difference between the two isn't clear.</p>
                     {% endif %}
                 {% elseif stats.verdictReady %}
-                    <h2 id="abtc-verdict-title">{{ isMulti ? 'No variant beat the original' : 'No significant difference' }}</h2>
+                    <h2 id="abtc-verdict-title">{{ stats.isNearMiss ? 'No clear winner' : (isMulti ? 'No variant beat the original' : 'No significant difference') }}</h2>
                     <p>
                         After {{ daysPhrase }} and {{ stats.totalVisitors|number_format }} visitors, the test has reached
                         its planned sample.
                         {% if worseText %}
                             {{ worseText|replace({' than it': ' than the original'}) }} on {{ goalName }}.
                             {% if (stats.activeVersions ?? versions)|length - worseNames|length > 1 %}There's no measurable difference between the others.{% endif %}
-                        {% else %}
+                        {% elseif not stats.isNearMiss %}
                             {{ isMulti ? 'Any version is a reasonable choice: no variant made a measurable difference to ' ~ goalName : 'Either version is a reasonable choice: the change didn\'t make a measurable difference to ' ~ goalName }}.
                         {% endif %}
                     </p>
+                    {% if stats.isNearMiss %}
+                        <p>It came close, at {{ confidencePct }}% confidence{{ isMulti ? ' (' ~ headlineName ~ ')' }}, but a winner needs {{ neededPct }} now. See <em>How to read these results</em> for why that's more than {{ thresholdPct }}%.</p>
+                    {% endif %}
                 {% else %}
                     <h2 id="abtc-verdict-title">Too early to call</h2>
                     <p>
@@ -635,11 +647,11 @@
                         <span>Confidence{% if isMulti %} ({{ labels[liftKey] }}){% endif %}{% if not stats.verdictReady %} (provisional){% endif %}</span>
                         <strong>{{ confidencePct }}%</strong>
                     </div>
-                    <div class="abtc-meter" role="img" aria-label="{{ confidencePct }}% confidence, threshold {{ thresholdPct }}%">
-                        <div class="abtc-meter-fill" style="width: {{ min(100, stats.confidencePercent ?? stats.confidence * 100) }}%;{% if not stats.verdictReady %} background: #cbd5e1;{% endif %}"></div>
-                        <div class="abtc-meter-tick" style="left: calc({{ stats.threshold * 100 }}% - 1px);"></div>
+                    <div class="abtc-meter" role="img" aria-label="{{ confidencePct }}% confidence, a winner needs {{ neededPct }}">
+                        <div class="abtc-meter-fill" style="width: {{ stats.confidencePercent ?? 0 }}%;{% if not stats.verdictReady %} background: #cbd5e1;{% endif %}"></div>
+                        {% if not stats.winnerCalledAt %}<div class="abtc-meter-tick" style="left: calc({{ stats.neededPercent }}% - 1px);"></div>{% endif %}
                     </div>
-                    <div class="abtc-meter-note">A winner needs {{ thresholdPct }}%</div>
+                    <div class="abtc-meter-note">{% if stats.winnerCalledAt %}Called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%{% else %}A winner needs {{ neededPct }}{% endif %}</div>
 
                     {% if not stats.verdictReady %}
                         <div class="abtc-meter-label">

@@ -166,7 +166,7 @@ A test can compare the original with up to three variants: three headlines, or a
 - **Traffic split**: equal by default (34 / 33 / 33 with two variants, 25 each with three), or a custom share per version.
 - **Fixed once started**: variants can be added or removed until the test starts. Adding one part-way would compare it on different days and visitors, so to try another idea, end the test and start a new one. Editing a variant's content while it runs is fine, and recorded in History.
 - **More visitors**: each version needs its full planned sample, and the sample is larger with more variants (about 1.2 times as many visitors per version with two variants, 1.3 times with three), on top of there being more versions to fill.
-- **Results**: every variant is compared with the original. The comparisons are corrected together (Holm–Bonferroni), so at 95% there's still at most a 5% chance that any "winner" is a fluke. The variant with the highest conversion rate among those that beat the original wins, with a note when the runner-up is close; the original wins only when every variant is significantly worse.
+- **Results**: every variant is compared with the original. The comparisons are corrected together (Holm–Bonferroni), so at 95% there's still at most about a 5% chance that any "winner" is a fluke. The variant with the highest conversion rate among those that beat the original wins, with a note when the runner-up is close; the original wins only when every variant is significantly worse.
 - **Safety guardrail**: watches each variant separately. When one is clearly losing, it switches off just that variant: its visitors see the original from then on, its results are kept as they were, and the rest of the test carries on. When the last variant is switched off, the test pauses (or ends), as with one variant.
 - **Ending**: **End test** opens a dialog: pick the winner (pre-selected when the results have called one), then publish it (drafts), show it to everyone, show it only to the test's group (targeted tests), or just record it. When a winning draft is published, the other variants' drafts are kept as regular drafts of the page.
 
@@ -240,7 +240,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Track File Downloads | `trackFileDownloads` | On | Automatically track file downloads |
 | Conversion Rate Limit | `conversionRateLimit` | 10/min | Max conversions per visitor per test per minute (the page-visit beacon has its own limit of 120 page views per visitor per minute) |
 | Conversion Counting | `conversionCountingMode` | Per Goal Type (`per_goal_type`) | How to count multiple conversions: the first conversion only (`first_only`), one per goal type, or every conversion (`unlimited`). Only the raw totals change, not the result |
-| Significance Threshold | `significanceThreshold` | 95% (`0.95`) | Confidence level to declare significance |
+| Significance Threshold | `significanceThreshold` | 95% (`0.95`) | How sure a result must be. A winner needs a little more: see [How Results Are Calculated](#how-results-are-calculated) |
 | Minimum Test Duration | `minimumTestDays` | 7 days | Days a test must run before a winner is called |
 | Minimum Detectable Effect | `minimumDetectableEffect` | 10% (`0.10`) | Smallest relative improvement to detect |
 | Send Significance Email | `sendSignificanceEmail` | On | Email when a test reaches significance |
@@ -288,8 +288,21 @@ Each test also has, on its settings page:
 
 - **Per visitor.** A version's conversion rate is the share of its visitors who completed the primary goal at least once. Each visitor counts once, however many pages they view or times they convert, which is what the significance test assumes. Page views and raw conversion counts are shown alongside, but don't decide the result.
 - **Primary goal.** With several goals, choose the one that matters most as the test's primary goal; the others are still reported in the goal breakdown. "Any goal" counts a visitor who completed any enabled goal.
-- **No early calls.** A winner is only called once each version has reached the planned sample size (worked out from the control's conversion rate, the Minimum Detectable Effect and the Significance Threshold, with 80% power) **and** the test has run the Minimum Test Duration. Until then the confidence is shown as provisional, and no significance email is sent. Checking results repeatedly and stopping the first time they look significant is the most common way A/B tests produce false winners.
-- **No significant difference** once the sample is reached means the change didn't make a measurable difference: either version is a reasonable choice. With several variants, one that did clearly worse than the original is named, even though none won.
+- **No early calls.** A winner is only called once each version has reached the planned sample size (worked out from the control's conversion rate, the Minimum Detectable Effect and the Significance Threshold) **and** the test has run the Minimum Test Duration. Until then the confidence is shown as provisional, and no significance email is sent. Checking results repeatedly and stopping the first time they look significant is the most common way A/B tests produce false winners.
+- **What a winner needs.** At a 95% threshold, two identical versions should get a winner in at most about 5% of tests, however often the results are looked at. So a winner needs a little more than the threshold the first time the test is judged, at its planned sample, and much more after that:
+
+  | Threshold | At the planned sample | After it |
+  |---|---|---|
+  | 90% | 92% | 99.8% |
+  | 95% | 96% | 99.9% |
+  | 99% | 99.2% | 99.98% |
+
+  - In simulations of 60,000 tests with identical versions at 95%, 4.2% had a winner by twice the planned sample and 4.9% by ten times. Asking for 95% at every look gave one in 16% and more than 25%.
+  - A real difference the size of the Minimum Detectable Effect is found at the planned sample in about 77% of tests, in 87% by twice the sample and in 97% by three times. If there's no winner at the planned sample, only a clear difference makes one later, so ending the test there is usually the best choice.
+  - A winner that was called stays called unless its confidence drops below 80%. The results page says when it was called and at what confidence.
+  - The test starts afresh if you change what it's judged on (the primary goal, or rate against revenue).
+  - A test that ended before updating to 1.10.0 keeps its verdict, at the threshold itself.
+- **No significant difference** once the sample is reached means the change didn't make a measurable difference: either version is a reasonable choice. With several variants, one that did clearly worse than the original is named, even though none won. **No clear winner** means a result came close, past the threshold but short of what a winner needs.
 - **Split check.** If visitors split noticeably differently from the traffic split (for example 60/40 on a 50/50 test), the results page warns you: a page cache, redirect or bot traffic is usually affecting one version, which makes the comparison unreliable. It warns only from 100 visitors and when the split is very unlikely to be chance (p < 0.001). Once the guardrail switches a variant off, new visitors are split between the versions still in the test in proportion to their shares, and the check compares those versions.
 - **Conversion Counting** (in the settings) only changes the raw conversion totals, not the result. Changing it while a test runs applies from then on: an order counted before the change that is later cancelled or restored can leave the test's raw total one off.
 - **Changing the significance threshold, Minimum Detectable Effect or minimum test duration** applies to every test's results page, ended tests included. An ended test keeps the winner recorded when it ended, but its confidence and verdict are worked out again, so a test ended as a win can then show "No significant difference" beside its winner. Copy the results (or export them) before changing these if you need them as they were.
@@ -300,7 +313,7 @@ Each test also has, on its settings page:
   - A Minimum Detectable Effect that would take the original's rate past 100% is planned as a rise to 99.99%.
 - **The 95% range** beside each rate is a Wilson score interval. It stays sensible on small samples and at 0% or 100%: 0 of 500 visitors is "0% to 0.76%", not "0% to 0%".
 - **The range on a change in revenue per visitor** (Fieller's method) leaves out 0% whenever the difference itself is clear, so a winner's range never includes a loss.
-- **The headline confidence** is the winner's. An ended test shows the confidence and change of the variant recorded as its winner; when whoever ended it chose another winner than the numbers give, the results say both. Before there's a winner, it's the leading variant's: the one with the highest rate (or revenue per visitor) among those still in the test, or of them all once the guardrail has switched every variant off. It's rounded down to 0.1% and shown as at most 99.9%, so a result just short of the threshold never shows as reaching it.
+- **The headline confidence** is the winner's. An ended test shows the confidence and change of the variant recorded as its winner; when whoever ended it chose another winner than the numbers give, the results say both. Before there's a winner, it's the leading variant's: the one with the highest rate (or revenue per visitor) among those still in the test, or of them all once the guardrail has switched every variant off. It's rounded down to 0.1% and shown as at most 99.9%, so a result just short of what a winner needs never shows as reaching it.
 - **Switched-off variants** leave the correction. With several variants, the confidence level is corrected for the variants still in the test, and so is the planned sample. When the guardrail switches one off, the rest are compared as if the test had one variant fewer.
 - **Paused time doesn't count.** A paused test shows everyone the original and counts nothing. Its day count, the Minimum Test Duration and the time estimate count only the time it was running, so a pause doesn't let a test reach a verdict on fewer days of data. Resuming keeps the original start date. Time in the trash counts as paused.
 - **Days follow the site's clock**, the time zone in **Settings → General**, even for someone whose account is set to another time zone. That covers the day count, the chart's days, the dates in "Ran 8 days, Dec 1 to Dec 9", and the weekly summary's Monday. A week the clocks change in is still 7 days, and so is a pause over a clock change. Exact times, such as in a test's history, show in your own time zone.
@@ -397,7 +410,7 @@ With several groups, one will often look like a winner by chance, so:
 - Each variant is compared in a group once it and the original both reach the planned sample size for the group's own conversion rate. This is the same calculation the whole test uses, with 1,000 visitors when the original has no conversions in the group. Judged on revenue, each also needs 50 buyers there.
 - A row says **Too few visitors to tell** until at least one variant has.
 - Otherwise it says **Variant likely better** or **Variant likely worse** only when the difference holds after correcting for the number of groups compared (Holm–Bonferroni), and **No clear difference** when it doesn't.
-- Groups never call a winner. Decide on the whole test's result, or run a new test aimed at the group.
+- Groups never call a winner, and a group's verdict can come and go as visitors arrive: the higher confidence a test's winner needs after its planned sample isn't asked of groups. Decide on the whole test's result, or run a new test aimed at the group.
 
 The breakdown is also on the shared results link, in its PDF, and in the CSV export (`./craft abtestcraft/tests/export`). Tests that were already running when a site updated to 1.7.0 have groups from the update onwards, and say so.
 
@@ -841,7 +854,7 @@ ABTestCraft is built so that its own failures don't stop your site:
 - Don't stop a test the first time it looks significant: early differences often disappear
 
 ### Traffic Requirements
-Sample size needed depends on your baseline conversion rate and minimum detectable effect (at 95% confidence and 80% power):
+Sample size needed depends on your baseline conversion rate and minimum detectable effect (at 95% confidence and 80% power, before the correction for repeated looks):
 - 10% baseline, 20% MDE: ~3,800 visitors per variant
 - 5% baseline, 10% MDE: ~31,000 visitors per variant
 - 2% baseline, 10% MDE: ~81,000 visitors per variant
