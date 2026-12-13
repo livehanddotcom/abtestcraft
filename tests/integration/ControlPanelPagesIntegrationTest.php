@@ -1241,6 +1241,21 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringNotContainsString('<h3>Revenue per visitor</h3>', $html);
     }
 
+    public function testTheRevenuePanelNamesTheGoalTheResultIsJudgedOn(): void
+    {
+        $test = $this->createTest([
+            'startedAt' => '-20 days',
+            'goals' => [Goal::TYPE_PURCHASE, Goal::TYPE_ADD_TO_CART],
+            'primaryGoalType' => null,
+        ]);
+        $this->addStats($test, 1600, 160, 1600, 170, Goal::TYPE_PURCHASE);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('id="abtc-revenue-title"', $html, 'The revenue table');
+        $this->assertStringContainsString('The result above is judged on any goal; revenue is shown', $html);
+        $this->assertStringNotContainsString('judged on the purchase rate', $html);
+    }
+
     public function testResultsBeforeAnyOrder(): void
     {
         $test = $this->createTest([

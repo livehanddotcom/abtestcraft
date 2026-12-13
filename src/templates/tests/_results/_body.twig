@@ -1184,7 +1184,7 @@
             <div class="abtc-panel-body">
                 <h3 id="abtc-revenue-title">Revenue</h3>
                 <div class="light" style="font-size: 13px;">
-                    {% if isRevenue %}The result above is judged on revenue per visitor.{% else %}The result above is judged on the purchase rate; revenue is shown to explain it.{% endif %}
+                    {% if isRevenue %}The result above is judged on revenue per visitor.{% else %}The result above is judged on {{ test.primaryGoalType == 'purchase' ? 'the purchase rate' : goalName }}; revenue is shown to explain it.{% endif %}
                     {% if currency %}Amounts in {{ currency }}.{% endif %}
                 </div>
                 <div class="abtc-table-scroll" tabindex="0" role="region" aria-label="Revenue table (scrolls sideways)">

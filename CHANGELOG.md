@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README has a section on sites that run on several servers, says what a visitor's record holds and how to find one visitor's data, and covers Turbo and htmx, Content Security Policy, caches that refresh in the background, goals added to a running test, and orders that staff finish, split or bring in.
 
 ### Fixed
+- The results page's Revenue panel says which goal the result is judged on. It said the purchase rate for every test not judged on revenue, also when that was any goal or another one.
 - Results shared with a link, and their PDF, no longer print the charts' descriptions for screen readers as text.
 - The entry editor says when visitors see an ended test's winner instead of the page being edited.
 - A result just short of a winner says which version was ahead, and the results page, the email and `abtestcraft/tests/stats` agree on what a winner needed when a test ends on schedule.

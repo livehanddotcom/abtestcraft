@@ -296,7 +296,7 @@
 
     <div class="field" id="excludedOrderStatuses-field">
         <div class="heading"><label id="excludedOrderStatuses-label">{{ "Don't count orders with these statuses"|t('abtestcraft') }}</label></div>
-        <div class="instructions"><p>{{ "For example Cancelled, or Awaiting payment. An order that moves into one of these while its test runs stops counting, and counts again if it moves out. Changing this updates every test's results, past orders included."|t('abtestcraft') }}</p></div>
+        <div class="instructions"><p>{{ "For example Cancelled, or Awaiting payment. An order that moves into one of these while its test runs stops counting, and counts again if it moves out. Changing this updates the results of tests that haven't ended, past orders included; ended tests keep theirs."|t('abtestcraft') }}</p></div>
         <div class="input" role="group" aria-labelledby="excludedOrderStatuses-label">
             {% if not settings.isSetInConfigFile('excludedOrderStatuses') %}{{ hiddenInput('excludedOrderStatuses', '') }}{% endif %}
             {% for store in commerceStores %}
