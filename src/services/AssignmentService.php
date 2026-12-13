@@ -53,8 +53,9 @@ class AssignmentService extends Component
      * 30 days after their first (R20-JL-2).
      *
      * @param bool $countLater A new visitor is recorded, and counted with countNewVisitors() once the page has shown
+     * @param bool $mayJoin Whether someone new to the test joins it now (null for them otherwise)
      */
-    public function getOrAssignVariant(Test $test, bool $countLater = false): ?string
+    public function getOrAssignVariant(Test $test, bool $countLater = false, bool $mayJoin = true): ?string
     {
         $this->countLater = $countLater;
         $variant = $this->getVisitorVariant($test);
@@ -68,7 +69,8 @@ class AssignmentService extends Component
         $variant ??= $this->getStoredVariant($test);
 
         if ($variant === null) {
-            if (!VisitorGroups::matches($test->targeting, ABTestCraft::getInstance()->segments->getCurrentGroups())) {
+            $groups = $mayJoin ? ABTestCraft::getInstance()->segments->getCurrentGroups() : [];
+            if (!$mayJoin || !VisitorGroups::matches($test->targeting, $groups)) {
                 return null;
             }
             $variant = $this->assignVariant($test);

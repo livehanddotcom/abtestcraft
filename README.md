@@ -547,7 +547,7 @@ With **Require Consent** switched on, only visitors who've given consent take pa
 - **A consent banner's own cookie**: Cookiebot, CookieYes, Complianz, OneTrust or CookieConsent (detected automatically), or a custom cookie name and value.
 - **JavaScript**: call `ABTestCraft.setConsent(true)` (or `false`) when the visitor chooses.
 
-Results then only reflect visitors who consented. Visitors join a test on their next view of a tested page after they consent, so a conversion on the page where someone first consents isn't counted. Changing these settings changes the small script on every page; saving them in the control panel refreshes the Blitz cache at once, and if you set them in `config/abtestcraft.php`, Blitz's cache is cleared and purged within a minute (see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns)). Purge any other CDN yourself.
+Results then only reflect visitors who consented. Visitors join a test on their next view of a tested page after they consent, so a conversion on the page where someone first consents isn't counted. Nobody joins on a page that's shown in answer to a form they sent (its errors, or the next step of a long form), so a page never changes in the middle of a form. Changing these settings changes the small script on every page; saving them in the control panel refreshes the Blitz cache at once, and if you set them in `config/abtestcraft.php`, Blitz's cache is cleared and purged within a minute (see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns)). Purge any other CDN yourself.
 
 ### Cookies
 

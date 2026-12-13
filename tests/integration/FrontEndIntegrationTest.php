@@ -673,6 +673,31 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(1, $this->visitorCount($test));
     }
 
+    /**
+     * R24-JZ-1, KA-1: cookies accepted on the tested page, then its form sent: the answer (an error, the next step) was
+     * the first view with consent, so the page turned into the variant in the middle of the form
+     */
+    public function testNobodyJoinsATestByPostingAForm(): void
+    {
+        $this->useSiteConfig(['requireConsent' => true]);
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $session = $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['X-Requested-With: XMLHttpRequest']);
+        $form = ['CRAFT_CSRF_TOKEN' => $session['json']['csrfTokenValue'] ?? '', 'email' => 'x'];
+
+        $cookies = array_merge($session['cookies'], ['_abtestcraft_consent' => '1']);
+        $answer = $this->post('/pages/original-page', $form, $cookies);
+        $this->assertSame([200, 'Original page'], [$answer['status'], $this->title($answer)], 'As it was when they filled it in');
+        $this->assertSame([0, 0], [$this->visitorCount($test), $this->impressions($test)]);
+        $this->assertArrayNotHasKey('_abtestcraft_vid', $answer['newCookies']);
+
+        // The next time they open the page they do, and from then on a form's answer is their version's
+        $opened = $this->get('/pages/original-page', $answer['cookies']);
+        $this->assertSame('Variant page', $this->title($opened));
+        $answer = $this->post('/pages/original-page', $form, $opened['cookies']);
+        $this->assertSame([200, 'Variant page'], [$answer['status'], $this->title($answer)]);
+        $this->assertSame(1, $this->visitorCount($test));
+    }
+
     // ========================================
     // Tests that aren't running
     // ========================================

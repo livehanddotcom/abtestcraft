@@ -195,12 +195,16 @@ class RoutingService extends Component
             ABTestCraft::getInstance()->consent->removeCookiesWithoutConsent();
             return;
         } else {
-            $variant = ABTestCraft::getInstance()->assignment->getOrAssignVariant($test, true);
+            // Nobody joins on a page shown in answer to a form they sent (its errors, its next step): someone who had
+            // just accepted cookies there saw the original until then. It could turn into the variant in the middle of
+            // the form, without what they had filled in, and their conversion counted for it (R24-JZ-1, KA-1)
+            $mayJoin = !Craft::$app->getRequest()->getIsPost();
+            $variant = ABTestCraft::getInstance()->assignment->getOrAssignVariant($test, true, $mayJoin);
             if ($variant === null) {
                 // The test is limited to some visitors and this one isn't one
-                // of them: the original page, with no cookie or count (the
-                // page stays out of shared caches, as matching visitors get
-                // another version at the same address)
+                // of them (or they're sending a form): the original page, with
+                // no cookie or count (the page stays out of shared caches, as
+                // matching visitors get another version at the same address)
                 return;
             }
         }

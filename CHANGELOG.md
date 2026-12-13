@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the safety guardrail has switched variants off, the results, the Tests list and the emails no longer say that any version is a reasonable choice. They name the variants that did clearly worse.
 - A test the guardrail ended says so on its results page. It said that the original was chosen as the winner, and that the difference may be chance.
 - **Start test** on a test with a scheduled start asks first, and the message after saving one no longer says to start it yourself.
+- A visitor who accepts cookies on a tested page and then sends its form no longer joins the test halfway. When the form came back with an error or its next step, the page could change to the variant, without what they had filled in, and their submission counted for it.
 - A Page Visits goal on another site counts only clicks through to it. A goal of `https://partner.example/` also counted every view of your own home page, and `https://partner.example/contact` your own contact page.
 - "This result can't be trusted" (a goal was added or changed while the test ran, and the traffic split too) is said as soon as it's known. It came only once the test reached its planned sample.
 - A test judged on **Any goal** whose goal was switched off while it ran says so on the results page, the Tests list and the dashboard widget before it reaches its planned sample. Only the weekly summary did.
