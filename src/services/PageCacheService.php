@@ -880,7 +880,8 @@ class PageCacheService extends Component
                 $chunk = array_map('strval', $chunk);
                 $condition = ['in', $path, $chunk];
                 if ($withoutPage !== null) {
-                    $condition = ['or', $condition, ['and', ['like', 'lower([[uri]])', $pageTrigger], ['in', $withoutPage, $chunk]]];
+                    $isPage = ['like', 'lower([[uri]])', $pageTrigger];
+                    $condition = ['or', $condition, ['and', $isPage, ['in', $withoutPage, $chunk]]];
                 }
 
                 $cached = (new Query())

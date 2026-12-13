@@ -97,7 +97,8 @@ class StateService extends Component
     {
         $ids = [];
         foreach ((new Query())->select(['key'])->from(self::TABLE)->column() as $key) {
-            if (preg_match('/^(\w+\.)(\d+)$/', (string) $key, $match) && in_array($match[1], self::TEST_PREFIXES, true)) {
+            $isMatch = preg_match('/^(\w+\.)(\d+)$/', (string) $key, $match);
+            if ($isMatch && in_array($match[1], self::TEST_PREFIXES, true)) {
                 $ids[(string) $key] = (int) $match[2];
             }
         }

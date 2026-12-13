@@ -120,8 +120,8 @@ class RoutingService extends Component
             }
         }
 
-        // (Nor for a page a queue job renders, to store or send, while a visitor's browser runs the queue: it isn't that
-        // visitor's, so it's the original, and nobody is counted. R19-Q4)
+        // (Nor for a page a queue job renders, to store or send, while a visitor's browser runs the queue: it isn't
+        // that visitor's, so it's the original, and nobody is counted. R19-Q4)
         if (!$test || !$test->isRunning() || VisitorRequest::inJob()) {
             // No running test here: the page may be showing a finished
             // test's winning variant to everyone

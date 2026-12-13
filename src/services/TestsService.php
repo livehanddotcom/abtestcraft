@@ -825,8 +825,8 @@ class TestsService extends Component
     {
         // (Its own page may be gone: nobody sees it, but restoring it would show it again)
         if ($overlapping->isServingWinner() && $this->getMissingPages([$overlapping]) !== []) {
-            return "The test \"{$overlapping->name}\" is set to show its winner on this page or a page above it, though one of "
-                . 'its pages was deleted. Stop showing that winner first, on its results page.';
+            return "The test \"{$overlapping->name}\" is set to show its winner on this page or a page above it, "
+                . 'though one of its pages was deleted. Stop showing that winner first, on its results page.';
         }
         // The overlap can be this page, or a page above or below it (child pages follow their parent's test)
         if ($overlapping->isServingWinner()) {

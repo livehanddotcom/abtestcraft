@@ -161,7 +161,8 @@ class TestsController extends Controller
             $this->stdout('  Called on: ' . SiteTime::at($stats['winnerCalledAt'])->format('M j, Y')
                 . ', at ' . number_format($stats['winnerCalledPercent'], 1) . "%\n");
         } elseif ($stats['winner'] === null) {
-            $this->stdout('  A winner needs: ' . ($stats['needsOver999'] ? 'over ' : '') . $stats['neededPercent'] . "%\n");
+            $this->stdout('  A winner needs: ' . ($stats['needsOver999'] ? 'over ' : '')
+                . $stats['neededPercent'] . "%\n");
         }
         $this->stdout("  Planned sample: {$stats['sampleSizeNeeded']} visitors per version"
             . ($stats['sampleReached'] ? ' (reached)' : '') . "\n");
@@ -388,7 +389,8 @@ class TestsController extends Controller
                 'Revenue counts',
                 $revenue['revenueCounts'] === 'total' ? 'Order total' : 'Products after discounts',
             ];
-            $rows[] = ['Spend capped at', $revenue['cap'] !== null ? round((float) $revenue['cap'], $decimals) : 'No cap'];
+            $cap = $revenue['cap'] !== null ? round((float) $revenue['cap'], $decimals) : 'No cap';
+            $rows[] = ['Spend capped at', $cap];
         }
         // As the results page shows it: rounded down, at most 99.9
         $rows[] = [
@@ -444,7 +446,9 @@ class TestsController extends Controller
                     $line[] = $row['rates'][$version];
                     if ($byRevenue) {
                         $line[] = $row['buyers'][$version] ?? '';
-                        $line[] = isset($row['revenuePerVisitor']) ? round($row['revenuePerVisitor'][$version], $decimals) : '';
+                        $line[] = isset($row['revenuePerVisitor'])
+                            ? round($row['revenuePerVisitor'][$version], $decimals)
+                            : '';
                     }
                 }
                 foreach ($variants as $version) {

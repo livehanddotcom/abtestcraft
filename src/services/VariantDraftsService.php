@@ -67,7 +67,8 @@ class VariantDraftsService extends Component
 
     public function hasDraftTests(): bool
     {
-        // (A queue job doesn't use what's remembered either: a browser running a long queue does all its jobs in one request, R19-Q3)
+        // (A queue job doesn't use what's remembered either: a browser running a long queue does all its jobs in one
+        // request, R19-Q3)
         $longRunning = Craft::$app->getRequest()->getIsConsoleRequest() || VisitorRequest::inJob();
         if ($this->hasDraftTests !== null && !$longRunning) {
             return $this->hasDraftTests;

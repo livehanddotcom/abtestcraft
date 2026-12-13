@@ -332,7 +332,8 @@ var c=window.ABTestCraftConfig,t=(j.tests||[]).filter(function(x){return !c||x.t
 if(!t.length){return;}
 A._pending=(A._pending||[]).concat(t);
 if(A._startPending){A._startPending();}else if(j.script&&!A._loading){A._loading=1;
-var s=document.createElement('script');s.src=j.script;s.async=true;if(me&&me.nonce){s.nonce=me.nonce;}document.head.appendChild(s);}})
+var s=document.createElement('script');s.src=j.script;s.async=true;
+if(me&&me.nonce){s.nonce=me.nonce;}document.head.appendChild(s);}})
 .catch(function(){});
 }
 if(document.prerendering){document.addEventListener('prerenderingchange',go,{once:true});}else{go();}

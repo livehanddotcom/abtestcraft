@@ -109,8 +109,8 @@ final class FailOpen
         $savepoint = null;
         $level = 0;
         try {
-            // (MySQL commits by itself at a CREATE or ALTER TABLE, in a site's own migration say. Yii still counts itself
-            // in the transaction then, but there's none to lose: R19-R2)
+            // (MySQL commits by itself at a CREATE or ALTER TABLE, in a site's own migration say. Yii still counts
+            // itself in the transaction then, but there's none to lose: R19-R2)
             if ($db->getTransaction() !== null && $db->getMasterPdo()?->inTransaction()) {
                 $savepoint = $db->beginTransaction();
                 $level = $savepoint->level;
