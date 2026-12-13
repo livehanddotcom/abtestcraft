@@ -47,8 +47,13 @@ jobs:
 
       # No composer.lock is committed, so this tests against the newest
       # versions the constraints allow (what a new install gets)
+      # TEMPORARY: Commerce (through iio/libmergepdf) needs tcpdf 6, which has security advisories, so Composer
+      # refuses to install it. Ignored for that package in this checkout only, never in the plugin's own
+      # composer.json. Remove it, here and in tests/ci/setup-site.sh, once Commerce allows a tcpdf without them.
       - name: Install dependencies
-        run: composer update --no-interaction --no-progress --prefer-dist
+        run: |
+          composer config --json policy.advisories.ignore '{"tecnickcom/tcpdf": "Needed by Craft Commerce; tests only"}'
+          composer update --no-interaction --no-progress --prefer-dist
 
       - name: Code style (PHPCS)
         run: vendor/bin/phpcs

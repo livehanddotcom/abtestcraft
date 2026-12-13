@@ -156,6 +156,9 @@ if [ -n "${COMMERCE:-}" ]; then
             $c = json_decode(file_get_contents("local/craft-abtestcraft/composer.json"), true);
             echo $c["require-dev"]["craftcms/commerce"];')"
     fi
+    # TEMPORARY: Commerce needs tcpdf 6, which has security advisories, so Composer refuses it. Fine for a throwaway
+    # test site. Remove it, here and in .github/workflows/checks.yml, once Commerce allows a tcpdf without them.
+    composer config --json policy.advisories.ignore '{"tecnickcom/tcpdf": "Needed by Craft Commerce; tests only"}'
     composer require "craftcms/commerce:${COMMERCE_VERSION}" --with-all-dependencies --no-interaction --no-progress
     php craft plugin/install commerce --interactive=0
     php local/craft-abtestcraft/tests/ci/seed-commerce.php "$SITE"
