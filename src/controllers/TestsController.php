@@ -516,7 +516,9 @@ class TestsController extends Controller
         Craft::$app->getSession()->setNotice(
             $test->isDraftVariant() && !$testId
                 ? 'Test saved. Make your changes in the variant ' . ($test->isMultiVariant() ? 'drafts' : 'draft')
-                    . ', then start the test.'
+                    . ($test->scheduledStartAt !== null
+                        ? ' before the test starts by itself at its scheduled time.'
+                        : ', then start the test.')
                 : 'Test saved.'
         );
 

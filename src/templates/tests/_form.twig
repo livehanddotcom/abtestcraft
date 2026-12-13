@@ -1440,7 +1440,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
                 {# Use a link styled as button to avoid nested form issues #}
                 {# Without a goal: shown as unavailable to everyone, keyboard and screen reader users included #}
-                <a href="#" role="button" class="btn submit start-test-btn" data-test-id="{{ test.id }}" {{ not hasEnabledGoals ? 'aria-disabled="true" aria-describedby="abtc-start-needs-goal" style="opacity: 0.5; cursor: not-allowed;"' : (pageProblem ? 'aria-disabled="true" aria-describedby="abtc-page-problem" style="opacity: 0.5; cursor: not-allowed;"' : '') }}>{{ test.status == 'paused' ? 'Resume test' : 'Start test' }}</a>
+                <a href="#" role="button" class="btn submit start-test-btn" data-test-id="{{ test.id }}" {% if test.scheduledStartAt %}data-scheduled="{{ test.scheduledStartAt|datetime('short') }}" {% endif %}{{ not hasEnabledGoals ? 'aria-disabled="true" aria-describedby="abtc-start-needs-goal" style="opacity: 0.5; cursor: not-allowed;"' : (pageProblem ? 'aria-disabled="true" aria-describedby="abtc-page-problem" style="opacity: 0.5; cursor: not-allowed;"' : '') }}>{{ test.status == 'paused' ? 'Resume test' : 'Start test' }}</a>
             {% endif %}
 
             {% if test.canPause %}
@@ -1702,6 +1702,11 @@ ABTestCraft.trackConversion('your-event-name');</code>
             }
             if (hasUnsavedChanges()) {
                 Craft.cp.displayError('Save your changes first, then start the test.');
+                return;
+            }
+            // Started by hand, it doesn't wait for its schedule, and the start time is gone
+            var scheduled = $(this).attr('data-scheduled');
+            if (scheduled && !confirm('This test starts by itself on ' + scheduled + '. Start it now instead?')) {
                 return;
             }
             var testId = $(this).data('test-id');

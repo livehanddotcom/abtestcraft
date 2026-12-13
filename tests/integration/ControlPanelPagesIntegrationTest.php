@@ -655,6 +655,27 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertMatchesRegularExpression('/<span class="abtc-muted">\s*\+13%/', $this->page('tests/index', ['status' => 'completed']));
     }
 
+    /** R23-JY-4: Start test on a scheduled test started it days early, without asking */
+    public function testStartingAScheduledTestByHandAsksFirst(): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null]);
+        $edit = fn(): string => $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertStringNotContainsString('data-scheduled="', $edit());
+        Db::update('{{%abtestcraft_tests}}', ['scheduledStartAt' => Db::prepareDateForDb(new DateTime('+5 days'))], ['id' => $test->id]);
+        $this->assertMatchesRegularExpression('/start-test-btn"[^>]*data-scheduled="[^"]+"/', $edit());
+    }
+
+    /** R23-JY-5: the list said "won" for a winner picked by hand, where the results page says it was chosen */
+    public function testTheListSaysWhoPickedTheWinner(): void
+    {
+        $ended = ['status' => Test::STATUS_COMPLETED, 'startedAt' => '-30 days', 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT];
+        $this->addStats($this->createTest(['name' => '000 Picked'] + $ended), 100, 10, 100, 14);
+        $this->addStats($this->createTest(['name' => '000 Really'] + $ended), 50000, 5000, 50000, 6000);
+        $html = $this->page('tests/index', ['status' => 'all']);
+        $this->assertMatchesRegularExpression('/000 Picked[\s\S]{0,4000}?Variant chosen as the winner/', $html);
+        $this->assertMatchesRegularExpression('/000 Really[\s\S]{0,4000}?Variant won/', $html);
+    }
+
     /** R21-JN-4: "The variant won, converting 5.59% better", in green, over "no significant difference" */
     public function testAVariantChosenWithoutAResultIsntSaidToHaveWon(): void
     {
