@@ -29,6 +29,7 @@ class StateService extends Component
         StatsService::LOOKS_KEY,
         PageVisitService::LANDINGS_KEY,
         NotificationService::DOUBT_SENT_KEY,
+        RoutingService::TEMPLATE_USE_KEY,
     ];
 
     public function get(string $key): ?string

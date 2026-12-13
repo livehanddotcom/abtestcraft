@@ -9,6 +9,8 @@ use craft\elements\Entry;
 use craft\i18n\Locale;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\helpers\Percent;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\Statistics;
@@ -166,7 +168,7 @@ class ABTestCraftVariable
      */
     public function getActiveVariant(): ?string
     {
-        return ABTestCraft::getInstance()->routing->getActiveVariant();
+        return ABTestCraft::getInstance()->routing->getTemplateVersion();
     }
 
     /**
@@ -176,7 +178,10 @@ class ABTestCraftVariable
      */
     public function getActiveVariantLabel(): ?string
     {
-        return ABTestCraft::getInstance()->routing->getActiveVariantLabel();
+        $routing = ABTestCraft::getInstance()->routing;
+        $version = $routing->getTemplateVersion();
+
+        return $version !== null ? $routing->getTemplateTest()?->getVersionLabel($version) : null;
     }
 
     /**
@@ -391,13 +396,13 @@ class ABTestCraftVariable
     }
 
     /**
-     * Check if there's an active test on the current page
+     * Check if there's an active test on the current page: a running one, or an ended one whose winner is shown
      *
      * Usage: {% if craft.abtestcraft.hasActiveTest() %}...{% endif %}
      */
     public function hasActiveTest(): bool
     {
-        return ABTestCraft::getInstance()->routing->hasActiveTest();
+        return ABTestCraft::getInstance()->routing->getTemplateTest() !== null;
     }
 
     /**
@@ -407,7 +412,7 @@ class ABTestCraftVariable
      */
     public function isShowingVariant(): bool
     {
-        return ABTestCraft::getInstance()->routing->isShowingVariant();
+        return Variant::isVariantKey(ABTestCraft::getInstance()->routing->getTemplateVersion());
     }
 
     /**
@@ -417,7 +422,15 @@ class ABTestCraftVariable
      */
     public function isShowingControl(): bool
     {
-        return ABTestCraft::getInstance()->routing->isShowingControl();
+        return ABTestCraft::getInstance()->routing->getTemplateVersion() === Test::VARIANT_CONTROL;
+    }
+
+    /**
+     * Whether a template asks which version of this test is shown (the control panel says what publishing leaves out)
+     */
+    public function isUsedInTemplates(Test $test): bool
+    {
+        return ABTestCraft::getInstance()->routing->isUsedInTemplates($test);
     }
 
     // =========================================================================

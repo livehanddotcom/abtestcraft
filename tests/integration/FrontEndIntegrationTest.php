@@ -1022,7 +1022,7 @@ class FrontEndIntegrationTest extends Unit
     public function testAVariantDraftCanBeShownToEveryone(): void
     {
         $draft = $this->variantDraft('Winning draft');
-        $this->createTest([
+        $test = $this->createTest([
             'status' => Test::STATUS_COMPLETED,
             'winnerVariant' => Test::VARIANT_VARIANT,
             'serveWinner' => true,
@@ -1033,6 +1033,11 @@ class FrontEndIntegrationTest extends Unit
         $response = $this->get('/pages/original-page', [], 'curl/8.5.0');
         $this->assertSame('Winning draft', $this->title($response));
         $this->assertSame([], $this->abtestcraftCookies($response));
+        // A template that shows the variant differently still does (R22-JS-4); nothing is tracked
+        $this->assertStringContainsString('<p id="page-version">variant, showing the variant</p>', $response['body']);
+        $this->assertStringNotContainsString('"testHandle"', $response['body']);
+        $this->assertTrue(ABTestCraft::getInstance()->routing->isUsedInTemplates($test));
+        $this->assertStringContainsString('<p id="page-version">none</p>', $this->get('/pages/contact')['body']);
     }
 
     public function testAWinnerThatIsntServedLeavesTheOriginal(): void

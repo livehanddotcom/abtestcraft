@@ -846,7 +846,9 @@ class TestsService extends Component
                 ? lcfirst((string) $overlapping->getTargetingDescription())
                 : 'everyone';
             return "This page or a page above it is showing the winner of the test \"{$overlapping->name}\" to {$who}. "
-                . 'Stop showing that winner first.';
+                . ($overlapping->isDraftVariant()
+                    ? 'Publish that variant, or stop showing it, first.'
+                    : 'Make that winner permanent, or stop showing it, first.');
         }
 
         return "This page or a page above or below it is already part of the running test \"{$overlapping->name}\". "

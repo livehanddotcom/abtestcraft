@@ -34,6 +34,14 @@ class RoutingService extends Component
 {
     private ?Test $activeTest = null;
     private ?string $activeVariant = null;
+
+    /**
+     * The ended test whose winner is shown on this page, for the template functions only: nothing is tracked
+     */
+    private ?Test $servedTest = null;
+
+    /** Set (with a test's ID) once a template has asked which version is shown (StateService) */
+    public const TEMPLATE_USE_KEY = 'templateUse.';
     private bool $isCascaded = false;
     private ?array $cascadeInfo = null;
     private ?Entry $controlEntry = null;
@@ -469,6 +477,9 @@ class RoutingService extends Component
             if ($this->servedWinnerApplies($test)) {
                 $this->controlEntry = $element;
                 $this->swapToVariant($event, $test);
+                if ($this->variantEntry($test, (string) $test->winnerVariant)) {
+                    $this->servedTest = $test;
+                }
             }
             return;
         }
@@ -487,7 +498,56 @@ class RoutingService extends Component
         $variantParent = $test->getVariantEntry((string) $test->winnerVariant);
         if ($variantParent) {
             $this->overrideTestedPageAsParent($element, $variantParent, (int) $cascadeInfo['depth']);
+            $this->servedTest = $test;
         }
+    }
+
+    /**
+     * The test on this page for its template: a running one, or an ended one whose winner is shown. A template that
+     * shows the variant differently (`craft.abtestcraft.isShowingVariant()`) has to keep doing so then: visitors got
+     * the losing design while everything said the winner was shown (R22-JS-4).
+     */
+    public function getTemplateTest(): ?Test
+    {
+        $test = $this->activeTest ?? $this->servedTest;
+        if ($test !== null) {
+            $this->noteTemplateUse($test);
+        }
+
+        return $test;
+    }
+
+    /**
+     * The version shown on this page, for its template (see getTemplateTest()), or null
+     */
+    public function getTemplateVersion(): ?string
+    {
+        $test = $this->getTemplateTest();
+
+        return $test === null || $test === $this->activeTest ? $this->activeVariant : $test->winnerVariant;
+    }
+
+    /**
+     * Whether a template has asked which version of this test is shown: publishing the variant then changes only the
+     * content, and what the template does differently is lost
+     */
+    public function isUsedInTemplates(Test $test): bool
+    {
+        return $test->id !== null
+            && ABTestCraft::getInstance()->state->get(self::TEMPLATE_USE_KEY . $test->id) !== null;
+    }
+
+    /**
+     * Recorded once a day at most, whatever the number of views
+     */
+    private function noteTemplateUse(Test $test): void
+    {
+        $key = self::TEMPLATE_USE_KEY . $test->id;
+        FailOpen::run('Noting that a template uses the test', function () use ($key) {
+            if (Craft::$app->getCache()->add('abtestcraft.' . $key, 1, 86400)) {
+                ABTestCraft::getInstance()->state->add($key, '1');
+            }
+        });
     }
 
     /**

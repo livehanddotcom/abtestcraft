@@ -634,6 +634,9 @@
 
         <p class="light" style="margin: 0; font-size: 13px; line-height: 1.5;">
             {{ "Checked when a visitor first sees the page. Once in the test, they keep their version on later visits, even if those don’t match (for example, they came from the campaign, then came back directly). Campaign and source tags are read from the page’s own address, so only visitors who land on it from a tagged link match."|t('abtestcraft') }}
+            {% if craft.app.plugins.getPlugin('abtestcraft').getSettings().requireConsent %}{# R22-JS-1 #}
+                {{ "Visitors join only once they’ve accepted your cookie banner, and the next page’s address has no tags any more. With campaigns or sources chosen, have the banner reload the page when they accept, or most campaign visitors never join."|t('abtestcraft') }}
+            {% endif %}
         </p>
     </div>
 

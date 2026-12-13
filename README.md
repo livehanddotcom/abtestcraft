@@ -433,7 +433,7 @@ By default, everyone who visits the tested page is in the test. Switch on **Only
 
 - **Devices**: mobile only or desktop only (tablets count as desktop: see [Results by Group](#results-by-group))
 - **Visitors**: new or returning only
-- **Campaigns** and **Sources**: one or more `utm_campaign` or `utm_source` values. A value matches exactly, ignoring case and spaces at either end (`Spring-Sale` matches `spring-sale`, not `spring-sale-2`). It's read from the address of the visit to the tested page itself, so a campaign link has to land on that page (a visitor who lands elsewhere and clicks through to it carries no campaign).
+- **Campaigns** and **Sources**: one or more `utm_campaign` or `utm_source` values. A value matches exactly, ignoring case and spaces at either end (`Spring-Sale` matches `spring-sale`, not `spring-sale-2`). It's read from the address of the visit to the tested page itself, so a campaign link has to land on that page (a visitor who lands elsewhere and clicks through to it carries no campaign). With **Require Consent** on, a visitor joins only after accepting your cookie banner, and by their next page the tags are gone: have the banner reload the page when they accept, or most campaign visitors never join.
 
 Visitors who don't match see the original page, get no test or visitor cookies and aren't counted. Conditions are checked when a visitor would be assigned; once in, a visitor keeps their version on later visits even if those don't match (for example, they came from the campaign, then came back directly), so nobody sees both versions and their later conversions still count. Changing who's in a running test only affects who joins from then on, and is recorded in the test's history.
 
@@ -482,7 +482,7 @@ Only one change is made to a test at a time. If two people (or one person and th
 
 When a test's variant wins, ABTestCraft can **show the variant to everyone** (or, for a test limited to some visitors, only to them: see [Who's in the Test](#whos-in-the-test)) on the original page's URL, with no cookies or tracking. Child pages follow, the variant's own URL keeps pointing search engines at the original (canonical), and the pages can be cached normally. Choose **Variant wins, show it to everyone** from the results page's **End test** menu (or **Show the variant to everyone** once the variant has won), use **Show the variant to everyone** on a completed test's results page, or set the test's **When a Winner Is Found** to do it automatically. **Stop showing the variant** puts the original back at any time. Blitz's and Craft Cloud's caches for the page are cleared (and purged, with a Blitz purger) whenever this changes. Any other CDN needs purging yourself, see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns).
 
-The original entry still supplies anything that SEO plugins build from the page's own entry, such as its title and meta description. To make the change permanent, publish the variant (for **Change this page** tests, **Publish the variant** on the results page applies the draft to the page), or copy a variant entry's content into the original entry, then stop showing the variant. Another test can't run on a page while a winner is being shown there.
+The original entry still supplies anything that SEO plugins build from the page's own entry, such as its title and meta description. To make the change permanent, publish the variant (for **Change this page** tests, **Publish the variant** on the results page applies the draft to the page), or copy a variant entry's content into the original entry (and give it the variant's entry type or template, if it has its own), then stop showing the variant. If your template itself shows the variant differently (see [Twig Variables](#twig-variables)), that isn't part of what's published: a developer makes it the page's own design first. Another test can't run on a page while a winner is being shown there.
 
 **Publish it or show it?**
 
@@ -629,6 +629,8 @@ Access A/B test information in your templates via `craft.abtestcraft`:
 {# The page an entry stands for: the original page for visitors shown a variant entry, otherwise the entry #}
 {% set page = craft.abtestcraft.page(entry) %}
 ```
+
+While an ended test's winner is shown on the page, these answer as they did for that variant's visitors, so a template that shows the variant differently keeps doing so. Publishing the variant, or no longer showing it, ends that: publishing changes the page's content, not your templates. Make the variant's design the page's own before you publish. The results page says so when a template has used these functions.
 
 With [Sprig](https://plugins.craftcms.com/sprig), or any other request that renders only part of a page, there's no tested page to ask about: `getActiveVariant()` is empty when a component refreshes itself. Pass it in when the page renders, for example `{{ sprig('_components/offer', { version: craft.abtestcraft.getActiveVariant() }) }}`, and keep it when the component refreshes (with `s-val:version`, or a hidden input).
 

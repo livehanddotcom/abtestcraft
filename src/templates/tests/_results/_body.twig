@@ -9,6 +9,8 @@
 {% set isReport = isReport ?? false %}
 {% set canManage = canManage ?? false %}
 {% set canShare = canShare ?? false %}
+{# A template that shows the variant differently isn't part of what's published (R22-JS-4) #}
+{% set publishWarning = not (isReport ?? false) and craft.abtestcraft.isUsedInTemplates(test) ? ' The template of the page asks which version is shown. Anything it does differently for the variant stops, so talk to your developer first.' %}
 {# Why this person can't resume the test or show or publish a variant (they can't edit its page on its site) #}
 {% set pageProblem = isReport ? null : (pageProblem ?? null) %}
 {% set canChangePage = canManage and not pageProblem %}
@@ -460,7 +462,7 @@
                             <ul>
                                 {% if test.isDraftVariant() and test.variantEntry and canChangePage %}
                                     <li>
-                                        <button type="submit" form="abtc-publish-form" class="menu-item" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.');">
+                                        <button type="submit" form="abtc-publish-form" class="menu-item" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.{{ publishWarning }}');">
                                             Variant wins, publish it
                                             <span class="menu-item-description">Apply the variant draft to the page{{ groupPhrase ? ', for everyone' }}</span>
                                         </button>
@@ -510,7 +512,7 @@
                     {% elseif statsVariantWins and not canChangePage %}
                         <button type="submit" form="abtc-complete-form" name="winner" value="{{ stats.winner }}" class="btn submit">End test, {{ isMulti ? labels[stats.winner] : 'the variant' }} wins</button>
                     {% elseif statsVariantWins and test.isDraftVariant() and test.getVariantEntry(stats.winner) %}
-                        <button type="submit" form="abtc-publish-form" class="btn submit" title="End the test and apply the winning draft to the page" onclick="return confirm('End the test and apply the winning draft to the page? The page\'s revisions can undo it.');">Publish {{ isMulti ? labels[stats.winner] : 'the variant' }}</button>
+                        <button type="submit" form="abtc-publish-form" class="btn submit" title="End the test and apply the winning draft to the page" onclick="return confirm('End the test and apply the winning draft to the page? The page\'s revisions can undo it.{{ publishWarning }}');">Publish {{ isMulti ? labels[stats.winner] : 'the variant' }}</button>
                     {% elseif statsVariantWins %}
                         <button type="submit" form="abtc-serve-form" class="btn submit" title="End the test and show the winner to everyone on the original page">Show {{ isMulti ? labels[stats.winner] : 'the variant' }} to everyone</button>
                     {% elseif stats.isSignificant and stats.winner == 'control' %}
@@ -828,6 +830,8 @@
         {% endif %}
 
         {# A completed variant win can be shown to everyone (not once its draft is published or deleted) #}
+        {# A template that shows the variant differently isn't part of what's published (R22-JS-4) #}
+        {% set templateNote = test.isCompleted and variantWon and not isReport and craft.abtestcraft.isUsedInTemplates(test) ? ' This test\'s template asks which version is shown (craft.abtestcraft), so the variant may also look different there. ' : null %}
         {% set winnerDraftGone = variantWon and test.isDraftVariant() and not test.isServingWinner() and not test.getVariantEntry(test.winnerVariant) %}
         {% if test.isCompleted and winnerDraftGone %}
             <div class="abtc-note" style="margin: 0 24px 22px;">
@@ -835,6 +839,7 @@
                 <div style="flex: 1;">
                     {% if test.wasVariantPublished() %}
                         <strong>{{ winnerName }} was published to the page</strong>, so everyone sees it there now.
+                        {% if templateNote %}{{ templateNote }}That part isn't published: ask your developer to make it the page's own design.{% endif %}
                     {% else %}
                         {{ isMulti ? winnerName ~ "'s draft" : 'The variant draft' }} was deleted, so everyone sees the original page.
                     {% endif %}
@@ -874,7 +879,7 @@
                         {# (its address only for someone who can view it: R18-X3) #}
                         {% set controlUrl = test.controlEntry and (isReport or (currentUser and test.controlEntry.canView(currentUser))) ? test.controlEntry.url : null %}
                         {% if controlUrl %}<a href="{{ controlUrl }}" target="_blank">the original page</a>{% else %}the original page{% endif %},
-                        with no cookies or tracking.{% if test.isServingWinnerToGroup() %} Everyone else sees the original, and the page can't be cached while this is on.{% endif %}{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry, then stop showing it.{% endif %}{% endif %}
+                        with no cookies or tracking.{% if test.isServingWinnerToGroup() %} Everyone else sees the original, and the page can't be cached while this is on.{% endif %}{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry (and give it the variant's entry type or template, if it has its own), then stop showing it.{% endif %}{% if templateNote %}{{ templateNote }}Before you do that, ask your developer to make the variant's design the page's own.{% endif %}{% endif %}
                         {% elseif winnerHeldBy %}
                             {# The note on the draft below says which test uses it #}
                             Everyone sees the original page. Another test uses {{ isMulti ? winnerName ~ "'s draft" : 'the variant draft' }} now, so it can't be shown from here.

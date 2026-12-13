@@ -1047,7 +1047,13 @@ class ControlPanelPagesIntegrationTest extends Unit
         $says = 'Its winner is being shown to visitors: they go back to the original page';
         $new = 'Create a new draft of the original page when saving</option>';
         $attributes = ['status' => Test::STATUS_COMPLETED, 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT];
-        $shown = $this->page('tests/edit', [], ['testId' => $this->createTest($attributes + ['serveWinner' => true])->id]);
+        $served = $this->createTest($attributes + ['serveWinner' => true]);
+        $shown = $this->page('tests/edit', [], ['testId' => $served->id]);
+        // R22-JS-4: what a template does differently for the variant isn't published with it
+        $note = 'asks which version is shown';
+        $this->assertStringNotContainsString($note, $this->results($served));
+        ABTestCraft::getInstance()->state->set('templateUse.' . $served->id, '1');
+        $this->assertStringContainsString($note, $this->results($served));
         $this->assertStringContainsString($says, $shown);
         $this->assertStringNotContainsString($new, $shown);
         $this->assertStringNotContainsString($says, $this->page('tests/edit', [], ['testId' => $this->createTest($attributes)->id]));
