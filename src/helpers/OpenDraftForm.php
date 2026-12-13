@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\helpers;
 
 use Craft;
 use craft\base\ElementInterface;
+use craft\behaviors\DraftBehavior;
 use craft\controllers\ElementsController;
 use craft\db\Query;
 use craft\db\Table;
@@ -13,8 +14,10 @@ use craft\elements\Entry;
 use craft\fields\Matrix;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\ElementHelper;
+use craft\helpers\Html;
 use craft\helpers\StringHelper;
 use craft\web\Request;
+use livehand\abtestcraft\ABTestCraft;
 use yii\base\ActionEvent;
 use yii\base\Controller;
 use yii\base\Event;
@@ -33,12 +36,17 @@ use yii\base\Event;
  * A Matrix field's blocks are posted as one list once any block is added, removed or moved. A block the page got after
  * the form opened isn't in it, so Craft took it out of the variant, and publishing the variant then deleted it from the
  * page (R22-R-1). It's put back into the list.
+ *
+ * Each block that's edited is posted with its title, slug and status too, changed or not. Those are treated like the
+ * entry's own: a block someone disabled on the page was switched back on by the open form (R23-E-F1).
  */
 final class OpenDraftForm
 {
     public const PARAM = 'abtestcraftOpened';
 
     private const LAST_ID = 'lastElementId';
+    private const BLOCKS = 'blocks';
+    private const BLOCK_ATTRIBUTES = ['title', 'slug', 'enabled'];
 
     /** Craft 5.8 and up */
     private const CONTENT_BLOCK = 'craft\\fields\\ContentBlock';
@@ -76,7 +84,23 @@ final class OpenDraftForm
             ...self::valuesOf($draft),
             // Every block the form has is older than this
             self::LAST_ID => (int) (new Query())->from(Table::ELEMENTS)->max('[[id]]'),
+            self::BLOCKS => array_map(
+                fn(array $block) => array_intersect_key($block, array_flip(self::BLOCK_ATTRIBUTES)),
+                self::allBlocksOf((int) $draft->id, (int) $draft->siteId)
+            ),
         ]);
+    }
+
+    /**
+     * The hidden input for a draft that isn't a variant (yet): its form can be open when it becomes one, and had
+     * nothing to compare with (R23-E-F4). Empty for anything that can't become one.
+     */
+    public static function inputFor(Entry $entry): string
+    {
+        return $entry->getIsDraft() && !$entry->isProvisionalDraft && !$entry->getIsUnpublishedDraft()
+            && $entry->fieldId === null
+            ? Html::hiddenInput(self::PARAM, self::opened($entry))
+            : '';
     }
 
     private static function dropStaleValues(Request $request): void
@@ -95,7 +119,8 @@ final class OpenDraftForm
         $draft = $draftId
             ? Entry::find()->draftId($draftId)->siteId($siteId ?: '*')->status(null)->one()
             : null;
-        if ($draft) {
+        // (every draft's form says what it had, as it may have become a variant since: R23-E-F4. Others are Craft's)
+        if ($draft && ABTestCraft::getInstance()->variantDrafts->getTestUsingDraft($draftId)) {
             $params = self::withoutStaleValues($params, $opened, $draft);
             $params = self::withNewBlocks($params, $opened, $draft);
         }
@@ -113,14 +138,20 @@ final class OpenDraftForm
     public static function withoutStaleValues(array $params, array $opened, Entry $draft): array
     {
         $current = self::valuesOf($draft);
-        $ownRows = (new Query())
-            ->select(['attribute', 'siteId'])
-            ->from(Table::CHANGEDATTRIBUTES)
-            ->where(['elementId' => $draft->id])
-            ->all();
-        $own = [];
-        foreach ($ownRows as $row) {
-            $own[(string) $row['attribute']][(int) $row['siteId']] = true;
+        $own = self::ownAttributes((int) $draft->id);
+
+        // A tab from while the draft was a test's variant puts the test's name and notes back on it (R23-E-F3)
+        foreach (['draftName', 'notes'] as $name) {
+            if (isset($params[$name], $opened[$name]) && $params[$name] === $opened[$name]) {
+                $params[$name] = $current[$name];
+            }
+        }
+        // (a status that isn't posted counts as on)
+        $isOldStatus = isset($params['enabled'], $opened['enabled']) && !is_array($params['enabled'])
+            && (bool) $params['enabled'] === $opened['enabled']
+            && !isset($own['enabled'][(int) $draft->siteId]);
+        if ($isOldStatus) {
+            $params['enabled'] = $current['enabled'] ? '1' : '';
         }
 
         foreach (self::ATTRIBUTES as $name) {
@@ -155,10 +186,146 @@ final class OpenDraftForm
         $lastId = (int) ($opened[self::LAST_ID] ?? 0);
         if ($lastId > 0 && is_string($location) && is_array($params[$location] ?? null)) {
             $pageId = (int) $draft->getCanonicalId();
-            $params[$location] = self::fieldsWithNewBlocks($params[$location], $draft, $pageId, $lastId);
+            $params[$location] = self::fieldsWithNewBlocks(
+                self::withoutStaleBlockValues($params[$location], $opened, $draft),
+                $draft,
+                $pageId,
+                $lastId
+            );
         }
 
         return $params;
+    }
+
+    /**
+     * The posted fields, with the title, slug and status of each block as the page has them by now where the form
+     * still has the ones from when it opened, and the variant never changed them itself
+     *
+     * @param array<array-key, mixed> $fields
+     * @param array<string, mixed> $opened
+     * @return array<array-key, mixed>
+     */
+    private static function withoutStaleBlockValues(array $fields, array $opened, Entry $draft): array
+    {
+        $old = is_array($opened[self::BLOCKS] ?? null) ? $opened[self::BLOCKS] : [];
+        if ($old === []) {
+            return $fields;
+        }
+        $blocks = self::allBlocksOf((int) $draft->id, (int) $draft->siteId);
+        $byKey = [];
+        foreach ($blocks as $pageBlockId => $block) {
+            foreach ([$block['id'], $block['uid'], $pageBlockId, $block['pageBlockUid']] as $key) {
+                $byKey[(string) $key] = $pageBlockId;
+            }
+        }
+
+        $update = function (array $values) use (&$update, $old, $blocks, $byKey, $draft): array {
+            foreach ($values as $key => $value) {
+                if (!is_array($value)) {
+                    continue;
+                }
+                $value = $update($value);
+                $pageBlockId = $byKey[StringHelper::removeLeft((string) $key, 'uid:')] ?? null;
+                // (posted blocks say their type; another key that happens to be a block's ID doesn't)
+                if ($pageBlockId !== null && isset($value['type'], $old[$pageBlockId])) {
+                    $value = self::currentBlockValues($value, $old[$pageBlockId], $blocks[$pageBlockId], $draft);
+                }
+                $values[$key] = $value;
+            }
+
+            return $values;
+        };
+
+        return $update($fields);
+    }
+
+    /**
+     * @param array<string, mixed> $posted One block
+     * @param array<string, mixed> $old What it had when the form opened
+     * @param array<string, mixed> $block What it has now
+     * @return array<string, mixed>
+     */
+    private static function currentBlockValues(array $posted, array $old, array $block, Entry $draft): array
+    {
+        // The page's own block has no changes of the variant's
+        $own = $block['isCopy'] ? self::ownAttributes($block['id']) : [];
+        foreach (self::BLOCK_ATTRIBUTES as $name) {
+            if (!isset($posted[$name]) || !array_key_exists($name, $old) || $old[$name] === $block[$name]) {
+                continue;
+            }
+            $isUntouched = $name === 'enabled'
+                ? (bool) $posted[$name] === $old[$name]
+                : (string) $posted[$name] === $old[$name];
+            if ($isUntouched && !isset($own[$name][(int) $draft->siteId])) {
+                $posted[$name] = $name === 'enabled' ? ($block[$name] ? '1' : '') : $block[$name];
+            }
+        }
+
+        return $posted;
+    }
+
+    /**
+     * The attributes an element in a draft has changed itself, with the sites
+     *
+     * @return array<string, array<int, true>>
+     */
+    private static function ownAttributes(int $elementId): array
+    {
+        $rows = (new Query())
+            ->select(['attribute', 'siteId'])
+            ->from(Table::CHANGEDATTRIBUTES)
+            ->where(['elementId' => $elementId])
+            ->all();
+        $own = [];
+        foreach ($rows as $row) {
+            $own[(string) $row['attribute']][(int) $row['siteId']] = true;
+        }
+
+        return $own;
+    }
+
+    /**
+     * Every block in a draft, at any depth, by the ID of the page's block
+     *
+     * @return array<int, array{
+     *     id: int, uid: string, pageBlockUid: string, isCopy: bool, title: string, slug: string, enabled: bool
+     * }>
+     */
+    private static function allBlocksOf(int $draftId, int $siteId): array
+    {
+        $blocks = [];
+        $owners = [$draftId];
+        for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
+            $rows = (new Query())
+                ->select([
+                    'e.id', 'e.uid', 'e.canonicalId', 'e.enabled', 's.title', 's.slug', 'pageBlockUid' => 'c.uid',
+                ])
+                ->from(['o' => Table::ELEMENTS_OWNERS])
+                ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+                ->innerJoin(['s' => Table::ELEMENTS_SITES], '[[s.elementId]] = [[e.id]]')
+                ->leftJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[e.canonicalId]]')
+                ->where(['o.ownerId' => $owners, 'e.dateDeleted' => null, 's.siteId' => $siteId])
+                ->all();
+            $owners = [];
+            foreach ($rows as $row) {
+                $pageBlockId = (int) ($row['canonicalId'] ?? $row['id']);
+                if (isset($blocks[$pageBlockId])) {
+                    continue;
+                }
+                $owners[] = (int) $row['id'];
+                $blocks[$pageBlockId] = [
+                    'id' => (int) $row['id'],
+                    'uid' => (string) $row['uid'],
+                    'pageBlockUid' => (string) ($row['pageBlockUid'] ?? $row['uid']),
+                    'isCopy' => $row['canonicalId'] !== null,
+                    'title' => (string) $row['title'],
+                    'slug' => (string) $row['slug'],
+                    'enabled' => (bool) $row['enabled'],
+                ];
+            }
+        }
+
+        return $blocks;
     }
 
     /**
@@ -351,6 +518,9 @@ final class OpenDraftForm
      */
     private static function valuesOf(Entry $draft): array
     {
+        $behavior = $draft->getBehavior('draft');
+        $behavior = $behavior instanceof DraftBehavior ? $behavior : null;
+
         return [
             'title' => (string) $draft->title,
             'slug' => (string) $draft->slug,
@@ -360,6 +530,9 @@ final class OpenDraftForm
             'enabledForSite' => array_map('boolval', ElementHelper::siteStatusesForElement($draft)),
             'postDate' => self::date($draft->postDate),
             'expiryDate' => self::date($draft->expiryDate),
+            'enabled' => (bool) $draft->enabled,
+            'draftName' => (string) $behavior?->draftName,
+            'notes' => (string) $behavior?->draftNotes,
         ];
     }
 

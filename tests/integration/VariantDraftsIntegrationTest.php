@@ -2213,6 +2213,100 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * R23-E-F1: an edited block is posted with its title and status, changed or not. An open form showed a block again
+     * that was disabled on the page meanwhile, and publishing the variant did so on the page
+     */
+    public function testAnOpenVariantFormKeepsABlocksNewerTitleAndStatus(): void
+    {
+        $on = $this->testOnAPageWithAGroup();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $fresh = fn(): Entry => Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $opened = json_decode(OpenDraftForm::opened($test->getVariantEntry()), true);
+        $uids = array_column(array_map(
+            fn(Entry $b) => [$b->title, $b->uid],
+            $test->getVariantEntry()->getFieldValue($matrix)->status(null)->all()
+        ), 1, 0);
+        // What the open form posts, saved as the entry editor does
+        $save = function (array $blocks) use ($test, $matrix, $opened): array {
+            $draft = $test->getVariantEntry();
+            $sortOrder = array_map(fn(Entry $b) => $b->uid, $draft->getFieldValue($matrix)->status(null)->all());
+            $params = ['fields' => [$matrix => ['sortOrder' => $sortOrder, 'entries' => $blocks]]];
+            $params = OpenDraftForm::withNewBlocks($params, $opened, $draft);
+            $draft->setFieldValue($matrix, $params['fields'][$matrix]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+            sleep(1);
+
+            return $params['fields'][$matrix]['entries'];
+        };
+        $state = fn(Entry $owner) => array_column(array_map(
+            fn(Entry $b) => [$b->uid, [$b->title, $b->enabled]],
+            $owner->getFieldValue($matrix)->status(null)->all()
+        ), 1);
+        $k = ['uid:' . $uids['K'] => $group('K in the variant', null)];
+        $save($k);
+
+        // The page hides K and renames X, which the variant has never edited
+        $this->saveBlocks($fresh(), $matrix, ['X', 'K'], [
+            'K' => ['enabled' => ''] + $group('K', null),
+            'X' => $group('X on the page', null),
+        ]);
+        $this->assertSame([['X on the page', true], ['K in the variant', false]], $state($test->getVariantEntry()));
+
+        $sent = $save([
+            'uid:' . $uids['K'] => $group('K again', null),
+            'uid:' . $uids['X'] => $group('X', null),
+        ]);
+        $this->assertSame(['K again', ''], [$sent['uid:' . $uids['K']]['title'], $sent['uid:' . $uids['K']]['enabled']]);
+        $this->assertSame([['X on the page', true], ['K again', false]], $state($test->getVariantEntry()));
+
+        // Hidden and shown again in the same form: its own choice
+        $save(['uid:' . $uids['X'] => ['enabled' => ''] + $group('X', null)]);
+        $this->assertFalse($state($test->getVariantEntry())[0][1]);
+        $save(['uid:' . $uids['X'] => $group('X', null)]);
+        $this->assertSame(['X on the page', true], $state($test->getVariantEntry())[0]);
+
+        $this->publishWinner($test);
+        $this->assertSame([['X on the page', true], ['K again', false]], $state($fresh()));
+    }
+
+    /**
+     * R23-E-F2, F3: the page switched off (one site posts `enabled`), and the draft's name once the test has ended
+     */
+    public function testAnOpenVariantFormLeavesThePagesStatusAndTheDraftsName(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $opened = json_decode(OpenDraftForm::opened($draft), true);
+        $posted = ['enabled' => '1', 'draftName' => $draft->draftName, 'notes' => $draft->draftNotes];
+        $this->assertSame($posted, OpenDraftForm::withoutStaleValues($posted, $opened, $draft), 'Nothing changed');
+
+        sleep(1);
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $page->enabled = false;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_CONTROL));
+        $draft = Entry::find()->draftId($draft->draftId)->siteId($page->siteId)->status(null)->one();
+        $this->assertFalse($draft->enabled);
+        $this->assertStringContainsString('(ended)', $draft->draftName);
+        $params = OpenDraftForm::withoutStaleValues($posted, $opened, $draft);
+        $this->assertSame(['', $draft->draftName, (string) $draft->draftNotes], array_values($params));
+        $off = ['enabled' => ''];
+        $this->assertSame($off, OpenDraftForm::withoutStaleValues($off, $opened, $draft), 'Switched off in the form');
+    }
+
+    /**
+     * R23-E-F4: a draft's form that was open before the draft became a variant had nothing to compare with
+     */
+    public function testEveryDraftsFormSaysWhatItHad(): void
+    {
+        $page = $this->makePage();
+        $draft = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id);
+        $this->assertStringContainsString('name="' . OpenDraftForm::PARAM . '"', OpenDraftForm::inputFor($draft));
+        $this->assertSame('', OpenDraftForm::inputFor($page));
+    }
+
+    /**
      * R23-R-F1: the same for a list of blocks inside a Content Block field
      */
     public function testAnOpenVariantFormKeepsNewBlocksInAContentBlock(): void

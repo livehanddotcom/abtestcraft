@@ -601,6 +601,9 @@ class ABTestCraft extends BasePlugin
             $entry = $event->sender;
             try {
                 $context = $this->variantDrafts->getEditorContext($entry);
+                if (($context['kind'] ?? '') !== 'variantDraft') {
+                    $event->html .= OpenDraftForm::inputFor($entry);
+                }
                 if ($context === null) {
                     return;
                 }
