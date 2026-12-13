@@ -235,6 +235,9 @@
                                         {{- item.missingPages|map(k => k == 'control' ? 'The original page' : (test.isMultiVariant() ? test.getVersionLabel(k) : 'The variant') ~ "'s " ~ (test.isDraftVariant() ? 'draft' : 'page'))|join(' and ') }} {{ item.missingPages|length > 1 ? 'are' : 'is' }} deleted or in the trash
                                         {{- test.isRunning ? ', so nobody is being assigned' : (test.isCompleted ? ", so the winner isn't shown") }}.</span></div>
                                 {% endif %}
+                                {% if item.missedThankYou %}
+                                    <div class="abtc-sub abtc-missed-thanks"><span class="status orange" aria-hidden="true"></span><span>Forms are sent, but nobody reaches the goal's thank-you page, so they aren't counted.</span></div>
+                                {% endif %}
                                 {% if item.commerceMissing %}
                                     {# Commerce removed (1.10.0): the results page and the test form say the same #}
                                     <div class="abtc-sub abtc-no-commerce"><span class="status orange" aria-hidden="true"></span><span>{{ craft.abtestcraft.commerceMissingReason() }}, so purchases and carts aren't being counted.</span></div>
@@ -286,7 +289,8 @@
                                 </td>
                             {% endfor %}
                             <td>
-                                {% set decided = stats.isSignificant or (test.status == 'completed' and test.winnerVariant) %}
+                                {# Not by a winner someone recorded: "No significant difference" stood under a green +13% (R21-JP-2) #}
+                                {% set decided = stats.isSignificant %}
                                 {% set improvement = stats.reportedImprovement ?? stats.improvement %}
                                 {% if hasData and improvement is not null %}
                                     <span class="{{ decided ? (improvement > 0 ? 'abtc-up' : (improvement < 0 ? 'abtc-down')) : 'abtc-muted' }}">

@@ -8,7 +8,6 @@ use Craft;
 use craft\base\Component;
 use craft\elements\User;
 use craft\helpers\Db;
-use craft\helpers\Queue as QueueHelper;
 use craft\helpers\UrlHelper;
 use craft\i18n\Formatter;
 use craft\i18n\Locale;
@@ -16,6 +15,7 @@ use DateTime;
 use DateTimeZone;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\Percent;
+use livehand\abtestcraft\helpers\QueuedJobs;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\jobs\SendEmailJob;
 use livehand\abtestcraft\models\Goal;
@@ -90,9 +90,9 @@ class NotificationService extends Component
      *
      * During a web request it's queued instead (SendEmailJob): the check that
      * decides an email runs in a visitor's request, and a mail server that
-     * doesn't answer holds a connection for a minute per address. Craft runs a
-     * job queued during a site request once the page has been sent, or a
-     * queue worker runs it. From cron and queue workers it's sent at once.
+     * doesn't answer holds a connection for a minute per address. It's run
+     * once the response has been sent (see QueuedJobs), or by a queue
+     * worker. From cron and queue workers it's sent at once.
      *
      * @return bool Whether it reached at least one of them (or was queued)
      */
@@ -103,10 +103,8 @@ class NotificationService extends Component
             try {
                 // Room for a mail server that doesn't answer (a minute per address), so the
                 // queue doesn't take the job for stuck and run it again, emailing people twice
-                QueueHelper::push(
+                QueuedJobs::push(
                     new SendEmailJob(['subject' => $subject, 'body' => $body, 'context' => $context]),
-                    null,
-                    null,
                     max(300, 70 * count($recipients) + 60)
                 );
                 return true;

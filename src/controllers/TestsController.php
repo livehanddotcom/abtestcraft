@@ -94,6 +94,9 @@ class TestsController extends Controller
         // Tests nobody is assigned to, or whose winner isn't shown, because a page is deleted or in the trash
         $missingPages = $statusFilter === 'trashed' ? [] : ABTestCraft::getInstance()->tests->getMissingPages($tests);
 
+        // Tests whose form goal waits for a thank-you page nobody reaches
+        $missedThankYou = ABTestCraft::getInstance()->pageVisits->getMissedThankYouPages($tests);
+
         $testsWithStats = [];
         foreach ($tests as $test) {
             $stats = $batchStats[$test->id] ?? [];
@@ -109,6 +112,7 @@ class TestsController extends Controller
                     : null,
                 'commerceMissing' => $commerceMissing,
                 'missingPages' => $missingPages[$test->id] ?? [],
+                'missedThankYou' => $missedThankYou[$test->id] ?? null,
             ];
         }
 

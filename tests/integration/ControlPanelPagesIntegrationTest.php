@@ -609,6 +609,35 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString("Phone clicks aren't being counted</strong>: they're switched off", $html);
     }
 
+    /** R21-JP-2: the list had the variant's +13% in green beside "No significant difference" */
+    public function testAWinnerRecordedByHandDoesntColourTheResult(): void
+    {
+        $test = $this->createTest(['name' => 'Smoke by hand', 'status' => Test::STATUS_COMPLETED, 'startedAt' => '-30 days', 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_CONTROL]);
+        $this->addStats($test, 1000, 100, 1000, 113);
+        $this->assertMatchesRegularExpression('/<span class="abtc-muted">\s*\+13%/', $this->page('tests/index', ['status' => 'completed']));
+    }
+
+    /** R21-U1: a form goal whose thank-you page nobody reaches looked like a form nobody sends */
+    public function testAThankYouPageNobodyReachesIsSaidOnEveryPage(): void
+    {
+        $test = $this->createTest(['name' => 'Smoke wrong thank-you', 'goals' => [Goal::TYPE_FORM]]);
+        $config = ['mode' => Goal::MODE_ADVANCED, 'successMethod' => Goal::SUCCESS_REDIRECT, 'successSelector' => '/thank-you'];
+        Db::update('{{%abtestcraft_goals}}', ['config' => json_encode($config)], ['testId' => $test->id]);
+        $pages = fn(): string => html_entity_decode(preg_replace('/\s+/', ' ', $this->page('tests/index')
+            . $this->results($test) . $this->page('tests/edit', [], ['testId' => $test->id])), ENT_QUOTES);
+        $this->assertStringNotContainsString("so they aren't counted", $pages());
+
+        ABTestCraft::getInstance()->state->set(
+            \livehand\abtestcraft\services\PageVisitService::LANDINGS_KEY . $test->id,
+            json_encode(['address' => '/thank-you', 'count' => 7, 'page' => '/message-sent'])
+        );
+        $html = $pages();
+        $this->assertStringContainsString("Forms are sent, but nobody reaches the goal's thank-you page, so they aren't counted.", $html);
+        $this->assertStringContainsString("The last 7 times the form was sent, it wasn't counted</strong>", $html);
+        $this->assertStringContainsString('The last one arrived at <code>/message-sent</code>. If', str_replace(['</p> <p style="margin: 0;">'], ' ', $html));
+        $this->assertStringContainsString("The last 7 times the form was sent, the visitor didn't reach <code>/thank-you</code>", $html);
+    }
+
     /**
      * R21-S3: nothing in the entry editor said that visitors see an ended test's winner instead of the page
      */

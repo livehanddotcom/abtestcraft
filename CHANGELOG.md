@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+> [!IMPORTANT]
+> Check running tests whose form goal uses **Thank You Page Redirect** (Advanced Mode). The goal now counts a submission when the visitor reaches its **Thank You Page URL**, not when the form is sent. If that address isn't your form's thank-you page (the form used to fill in `/thank-you`), nothing is counted until you correct it. A test that had a winner at 95% may say "No clear winner" after updating: see **Fewer false winners** below.
+
 ### Added
 - A test that hasn't started has **Share a preview** in its settings, which opens the results page's **Share with clients** panel, so a client can approve a variant before the test starts.
 - When Craft's email settings can't deliver ABTestCraft's emails to anyone (as with Sendmail on Craft Cloud, which has no mail server), ABTestCraft's pages now warn admins and people who manage its emails, with a link to the email settings for admins. Diagnostics say whether the last email got through. The warning goes once an email is delivered.
@@ -17,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Tests list says when a page a test needs is deleted or in the trash, and the results page offers **Stop showing the variant** when a winner's own page is gone. The list said the winner was shown, and a new test on the page was refused without saying why.
 
 ### Changed
+- The results page, the Tests list and the test's settings say when the last five or more people who sent a form didn't reach the goal's thank-you page, and which page they arrived on. The form no longer fills in `/thank-you`, and asks for the address.
+- The CSV export says which test it is: its name, site, status and dates.
 - **A result that can't be relied on is no longer called safe to act on.** With visitors not split as the test is set to, or a version that had no conversions on the goal because it doesn't have the tracked form, the results page said "safe to act on" above its own red warning, and **When a Winner Is Found** ended the test and could show the variant to everyone. Now the results, the Tests list, the dashboard widget, shared links and emails say not to act on it yet and why, nothing is applied automatically, and a scheduled end records no winner.
 - Changing the traffic split while a test runs no longer sets off the warning that visitors aren't split as configured: only the days after the change are checked.
 - With fewer than 5 conversions expected in a version, results use Fisher's exact test. On a very uneven split, one or two conversions could be called a winner at 99.9%.
@@ -49,6 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Editing two variants' drafts within half an hour records both in the test's History, not only the first.
 - The safety guardrail can no longer be set to watch a goal the test doesn't have on.
 - After uninstalling, the variant drafts left on a page are named after their variant, instead of all having the same name.
+- The Tests list no longer shows a result in green or red because a winner was recorded by hand when the numbers show no significant difference.
+- The History still names someone whose account has been deleted.
 - Publishing a variant with a changed address in an Addresses field keeps the page's newer street and city after Craft's clean-up (`gc`).
 - A tested **Single** whose template reads the page from the variable named after its section (`homepage`, with `preloadSingles`, as in Craft's starter project) showed variant visitors the original, and counted them as having seen the variant.
 - A visitor whom a tested page's own template sends elsewhere or turns away (`{% requireLogin %}`, `{% redirect %}`, `{% exit 404 %}`) is no longer counted: they haven't seen the page. They're counted when they do.

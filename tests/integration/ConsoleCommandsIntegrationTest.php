@@ -92,6 +92,9 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertSame(['Metric', 'Original', 'Variant'], $rows[0]);
         $this->assertSame(['Visitors', '200', '180'], $rows[1]);
         $this->assertSame(['Converted visitors', '20', '27'], $rows[2]);
+        // Which test it is (R21-JP-5)
+        $this->assertContains(['Test', $test->name], $rows);
+        $this->assertContains(['Status', ucfirst($test->status)], $rows);
     }
 
     /**

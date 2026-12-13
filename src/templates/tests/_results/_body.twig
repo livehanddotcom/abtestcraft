@@ -1004,7 +1004,7 @@
                 {% elseif isMulti %}
                     It switches off any variant that converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} when the drop is very unlikely to be chance, and {{ guard.action == 'end' ? 'ends' : 'pauses' }} the test once no variant is left.
                     {% if guard.observedDrop is not null and guard.variant %}
-                        Right now the furthest behind is {{ labels[guard.variant] }}, {{ guard.observedDrop > 0 ? guard.observedDrop ~ '% behind' : (guard.observedDrop|abs) ~ '% ahead' }}.
+                        {% if guard.observedDrop > 0 %}Right now the furthest behind is {{ labels[guard.variant] }}, {{ guard.observedDrop }}% behind.{% else %}Right now none is behind the original.{% endif %}
                     {% endif %}
                 {% else %}
                     It {{ guard.action == 'end' ? 'ends' : 'pauses' }} the test if the variant converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} and the drop is very unlikely to be chance.
@@ -1025,6 +1025,18 @@
         <div class="abtc-note" role="status">
             <span class="status orange" aria-hidden="true"></span>
             <div><strong>{{ offGoals|map(g => macros.goalLabel(g.goalType)|trim)|join(' and ') }} aren't being counted</strong>: they're switched off in ABTestCraft's settings, for every test.</div>
+        </div>
+    {% endif %}
+
+    {# A form goal that waits for a page nobody arrives on (R21-U1) #}
+    {% set missedThankYou = isReport ? null : craft.abtestcraft.getMissedThankYouPage(test) %}
+    {% if missedThankYou %}
+        <div class="abtc-note is-alert" role="alert">
+            <span class="status red" aria-hidden="true"></span>
+            <div>
+                <p style="margin: 0 0 6px;"><strong>The last {{ missedThankYou.count|number_format }} times the form was sent, it wasn't counted</strong>: the goal counts a submission when the visitor reaches <code>{{ missedThankYou.address }}</code>, and none of them did. The last one arrived at <code>{{ missedThankYou.page }}</code>.</p>
+                <p style="margin: 0;">If that's the page people see when the form has been sent, correct <strong>Thank You Page URL</strong> in the test's goal settings. Submissions count from then on; the ones missed can't be added.</p>
+            </div>
         </div>
     {% endif %}
 

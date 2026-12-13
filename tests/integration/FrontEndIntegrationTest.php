@@ -264,6 +264,63 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(1, $this->convertedVisitors($test, 'phone'));
     }
 
+    /**
+     * R21-JP-1: Craft runs a job queued during a site request from that request's own page. The winner found in a
+     * tracking request had no page, so its email waited until someone opened the control panel
+     */
+    public function testAnEmailDecidedByAConversionDoesntWait(): void
+    {
+        $this->useSiteConfig(['notificationEmails' => 'smoke@example.com']);
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $start = new DateTime('-20 days');
+        Db::update('{{%abtestcraft_tests}}', ['startedAt' => Db::prepareDateForDb($start)], ['id' => $test->id]);
+        foreach ([Test::VARIANT_CONTROL => 5000, Test::VARIANT_VARIANT => 6000] as $version => $converted) {
+            foreach ([null, Goal::TYPE_PHONE] as $goalType) {
+                $stats = new DailyStatsRecord();
+                $stats->setAttributes([
+                    'testId' => $test->id,
+                    'date' => (clone $start)->modify('+1 day')->format('Y-m-d'),
+                    'variant' => $version,
+                    'goalType' => $goalType,
+                    'impressions' => $goalType === null ? 50000 : 0,
+                    'visitors' => $goalType === null ? 50000 : 0,
+                    'conversions' => $converted,
+                    'convertedVisitors' => $converted,
+                ], false);
+                $stats->save(false);
+            }
+        }
+        $cookies = $this->get('/pages/original-page')['cookies'];
+        $waiting = fn(): array => (new Query())->select(['id'])->from(Table::QUEUE)
+            ->where(['like', 'description', 'ABTestCraft email'])->column();
+        $before = $waiting();
+
+        try {
+            $conversion = ['testHandle' => $test->handle, 'conversionType' => 'phone'];
+            $this->assertTrue($this->post('/actions/abtestcraft/track/convert', $conversion, $cookies)['json']['success'] ?? null);
+            $decided = fn() => (new Query())->select(['significanceNotifiedAt'])->from('{{%abtestcraft_tests}}')
+                ->where(['id' => $test->id])->scalar();
+            $this->assertNotEmpty($decided(), 'The conversion found the winner');
+            for ($i = 0; $i < 20 && array_diff($waiting(), $before) !== []; $i++) {
+                usleep(250000);
+            }
+            $this->assertSame([], array_values(array_diff($waiting(), $before)), 'Its email is sent by that request');
+        } finally {
+            Db::delete(Table::QUEUE, ['id' => array_diff($waiting(), $before)]);
+            ABTestCraft::getInstance()->state->delete('emailDeliveryFailure');
+        }
+    }
+
+    public function testPagesRunTheQueueThemselvesUnlessNobodyRunsTheirScripts(): void
+    {
+        $runs = fn(bool ...$request): bool => \livehand\abtestcraft\helpers\QueuedJobs::isRunByPage(...$request);
+        $this->assertTrue($runs(true, true, false, false), 'A page a visitor sees');
+        $this->assertTrue($runs(true, false, false, true), 'A control panel page');
+        $this->assertFalse($runs(true, true, false, true), 'A page sent to a bot');
+        $this->assertFalse($runs(false, true, false, false), 'JSON, or a redirect');
+        $this->assertFalse($runs(true, true, true, false), 'Part of a page');
+    }
+
     public function testPageVisitGoals(): void
     {
         $test = $this->createTest(['trafficSplit' => 100]);

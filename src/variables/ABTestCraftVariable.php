@@ -241,6 +241,16 @@ class ABTestCraftVariable
     }
 
     /**
+     * The thank-you page a test's form goal waits for and the page its visitors arrive on instead, or null
+     *
+     * @return array{address: string, count: int, page: string}|null
+     */
+    public function getMissedThankYouPage(\livehand\abtestcraft\models\Test $test): ?array
+    {
+        return ABTestCraft::getInstance()->pageVisits->getMissedThankYouPages([$test])[$test->id] ?? null;
+    }
+
+    /**
      * "Craft Commerce is switched off" or "Craft Commerce isn't installed"
      */
     public function commerceMissingReason(): string

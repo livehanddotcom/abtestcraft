@@ -27,6 +27,7 @@ class StateService extends Component
         TestRulesService::START_RETRY_STATE_KEY,
         CascadeService::QUEUED_REBUILD_KEY,
         StatsService::LOOKS_KEY,
+        PageVisitService::LANDINGS_KEY,
     ];
 
     public function get(string $key): ?string

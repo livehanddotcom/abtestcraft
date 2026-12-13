@@ -226,6 +226,38 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertSame(0, $this->conversions($testId, null, Goal::TYPE_FORM));
     }
 
+    /**
+     * R21-U1: before 1.10.0 the goal counted when the form was sent, whatever its address. With one that's wrong (the
+     * form filled in "/thank-you") it counted nothing after updating, and nothing said so
+     */
+    public function testAThankYouPageNobodyReachesIsSaid(): void
+    {
+        $testId = $this->createFormTest(Goal::SUCCESS_REDIRECT, '/thank-you');
+        $this->assignVisitor($testId);
+        $test = fn(): Test => ABTestCraft::getInstance()->tests->getTestById($testId);
+        $send = function (string $url, int $times) use ($testId): void {
+            for ($i = 0; $i < $times; $i++) {
+                $this->service->recordFormRedirects($url, $this->remembered($testId));
+            }
+        };
+        $missed = fn(): ?array => $this->service->getMissedThankYouPages([$test()])[$testId] ?? null;
+
+        $send('https://example.com/message-sent?x=1', 4);
+        $this->assertNull($missed(), 'A few people leave, or get the form back with errors');
+        $send('https://example.com/message-sent?x=1', 1);
+        $this->assertSame(['address' => '/thank-you', 'count' => 5, 'page' => '/message-sent'], $missed());
+
+        $send('https://example.com/thank-you', 1);
+        $this->assertNull($missed(), 'One arrived: the address is right');
+
+        $send('https://example.com/<b>sent</b>', 6);
+        $this->assertSame(6, $missed()['count'] ?? null);
+        $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType($testId, Goal::TYPE_FORM);
+        $goal->config = ['successSelector' => '/message-sent'] + $goal->config;
+        $this->assertTrue(ABTestCraft::getInstance()->goals->saveGoal($goal));
+        $this->assertNull($missed(), 'The address has been corrected since');
+    }
+
     public function testOnlyRedirectFormGoalsOfTheVisitorsRunningTestsCount(): void
     {
         $element = $this->createFormTest(Goal::SUCCESS_ELEMENT, '.thanks');

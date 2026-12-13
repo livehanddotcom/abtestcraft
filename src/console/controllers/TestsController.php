@@ -414,6 +414,12 @@ class TestsController extends Controller
             ];
         }
         $rows[] = [];
+        // Which test this is, so one month's file can be told from another's (R21-JP-5)
+        $rows[] = ['Test', $model->name];
+        $rows[] = ['Site', Craft::$app->getSites()->getSiteById((int) $model->siteId)?->getName() ?? ''];
+        $rows[] = ['Status', ucfirst((string) $model->status)];
+        $rows[] = ['Started', $model->startedAt ? SiteTime::at($model->startedAt)->format('Y-m-d') : ''];
+        $rows[] = ['Ended', $model->endedAt ? SiteTime::at($model->endedAt)->format('Y-m-d') : ''];
         $rows[] = ['Primary goal', $stats['primaryGoalLabel']];
         if ($revenue !== null) {
             $rows[] = ['Judged on', $stats['judgedOn'] === 'revenue' ? 'Revenue per visitor' : 'Purchase rate'];

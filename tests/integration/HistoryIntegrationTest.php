@@ -10,6 +10,7 @@ use craft\base\Element;
 use craft\db\Query;
 use craft\events\ModelEvent;
 use craft\elements\Entry;
+use craft\elements\User;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
@@ -110,6 +111,23 @@ class HistoryIntegrationTest extends Unit
         $this->assertSame('Ended: the variant won, shown to everyone', $history[1]->getSummary());
         $this->assertSame('Stopped showing the variant to everyone', $history[0]->getSummary());
         $this->assertStringStartsWith('Resumed after', $history[2]->getSummary());
+    }
+
+    /** R21-JP-4: the Emails page still named them, the History didn't */
+    public function testSomeoneWhoseAccountWasDeletedIsStillNamed(): void
+    {
+        $name = 'left' . StringHelper::randomString(8);
+        $user = new User(['username' => $name, 'email' => "{$name}@example.com", 'fullName' => 'Marta Left', 'active' => true]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($user, false));
+        try {
+            $item = new Activity(['type' => Activity::TYPE_STARTED, 'userId' => $user->id, 'noteUserId' => $user->id]);
+            $this->assertSame('Marta Left', $item->getActorName());
+            $this->assertTrue(Craft::$app->getElements()->deleteElement($user));
+            $this->assertSame('Marta Left', $item->getActorName());
+            $this->assertSame('Marta Left', $item->getNoteUser()?->getName());
+        } finally {
+            Craft::$app->getElements()->deleteElement($user, true);
+        }
     }
 
     public function testRulesAreCreditedRatherThanTheCurrentUser(): void

@@ -923,7 +923,7 @@
                 </div>
                 <div class="instructions">
                     <p id="goals-form-successSelector-instructions">
-                        {{ formGoal and formGoal.getSuccessMethod() == 'redirect' ? 'URL path the form redirects to after successful submission.' : 'CSS selector for the element that appears when form submits successfully.' }}
+                        {{ formGoal and formGoal.getSuccessMethod() == 'redirect' ? 'The page people reach when the form has been sent, such as /thank-you. A submission counts when they get there.' : 'CSS selector for the element that appears when form submits successfully.' }}
                     </p>
                 </div>
                 <div class="input ltr">
@@ -934,6 +934,11 @@
                            value="{{ formGoal ? formGoal.getSuccessSelector()|e('html_attr') : '.freeform-form-success, .alert-success' }}"
                            placeholder="{{ formGoal and formGoal.getSuccessMethod() == 'redirect' ? '/thank-you' : '.freeform-form-success, .alert-success' }}">
                 </div>
+                {{ forms.errorList(test.getErrors('goals.form')) }}
+                {% set missedThankYou = test.id ? craft.abtestcraft.getMissedThankYouPage(test) : null %}
+                {% if missedThankYou %}
+                    <p class="warning with-icon">The last {{ missedThankYou.count|number_format }} times the form was sent, the visitor didn't reach <code>{{ missedThankYou.address }}</code>, so it wasn't counted. The last one arrived at <code>{{ missedThankYou.page }}</code>.</p>
+                {% endif %}
             </div>
             </div>{# end #form-advanced-mode #}
         </div>
@@ -1560,11 +1565,11 @@ ABTestCraft.trackConversion('your-event-name');</code>
             } else if (method === 'redirect') {
                 $field.show();
                 $label.text('Thank You Page URL');
-                $instructions.text('URL path the form redirects to after successful submission.');
+                $instructions.text('The page people reach when the form has been sent, such as /thank-you. A submission counts when they get there.');
                 $input.attr('placeholder', redirectDefault);
-                // Update value if it was the element default or empty
-                if (currentValue === elementDefault || currentValue === '') {
-                    $input.val(redirectDefault);
+                // Left empty: filled in for them, an address that isn't the site's own was easily missed, and counts nothing
+                if (currentValue === elementDefault) {
+                    $input.val('');
                 }
             } else {
                 // 'any' - hide field entirely

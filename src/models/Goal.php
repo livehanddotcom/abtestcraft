@@ -82,7 +82,8 @@ class Goal extends Model
     }
 
     /**
-     * An enabled goal needs what it counts: a Page Visits goal its URL, a Custom Event goal an event name
+     * An enabled goal needs what it counts: a Page Visits goal its URL, a Custom Event goal an event name, a form goal
+     * that waits for the thank-you page that page's address
      */
     public function validateConfig(string $attribute): void
     {
@@ -97,15 +98,20 @@ class Goal extends Model
      */
     public static function configProblem(string $goalType, array $config): ?string
     {
+        $goal = new self(['goalType' => $goalType, 'config' => $config]);
+
         return match ($goalType) {
+            self::TYPE_FORM => !$goal->isSmartMode() && $goal->getSuccessMethod() === self::SUCCESS_REDIRECT
+                && trim((string) $goal->getSuccessSelector()) === ''
+                ? 'Enter the thank-you page the Form Submissions goal waits for, or choose another success detection.'
+                : null,
             self::TYPE_PAGE => trim((string) ($config['pageUrl'] ?? '')) === ''
                 ? 'Enter the URL path the Page Visits goal counts, or switch the goal off.'
                 : null,
             self::TYPE_DOWNLOAD => self::normalizeExtensions($config['extensions'] ?? self::DEFAULT_EXTENSIONS) === []
                 ? 'Enter at least one file extension for the File Downloads goal, or switch the goal off.'
                 : null,
-            self::TYPE_CUSTOM => (new self(['goalType' => self::TYPE_CUSTOM, 'config' => $config]))
-                ->getEventNames() === []
+            self::TYPE_CUSTOM => $goal->getEventNames() === []
                 ? 'Enter at least one event name for the Custom Event goal, or switch the goal off.'
                 : null,
             default => null,

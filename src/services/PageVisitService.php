@@ -29,6 +29,12 @@ use livehand\abtestcraft\models\Test;
  */
 class PageVisitService extends Component
 {
+    /** The submissions in a row that didn't reach a form goal's thank-you page: "formLandings.<test ID>" */
+    public const LANDINGS_KEY = 'formLandings.';
+
+    /** That many in a row: the goal's address is wrong, rather than a few visitors leaving or a form with errors */
+    private const LANDINGS_SHOWN = 5;
+
     /**
      * Record a page visit for the current visitor.
      *
@@ -109,7 +115,12 @@ class PageVisitService extends Component
             $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, Goal::TYPE_FORM);
             $isRedirectGoal = $goal && $goal->isEnabled && !$goal->isSmartMode()
                 && $goal->getSuccessMethod() === Goal::SUCCESS_REDIRECT;
-            if (!$isRedirectGoal || !$goal->matchesThankYouPage($url, $this->getSitePath((int) $test->siteId))) {
+            if (!$isRedirectGoal) {
+                continue;
+            }
+            $isThankYouPage = $goal->matchesThankYouPage($url, $this->getSitePath((int) $test->siteId));
+            $this->noteLanding($test, $goal, $isThankYouPage ? null : $url);
+            if (!$isThankYouPage) {
                 continue;
             }
 
@@ -119,6 +130,77 @@ class PageVisitService extends Component
         }
 
         return array_values($counted);
+    }
+
+    /**
+     * Keep count of the submissions in a row whose visitors didn't reach the goal's thank-you page, and where the last
+     * one arrived. A wrong address counts nothing and looked like a form nobody sends; before 1.10.0 it made no
+     * difference, as the form counted when it was sent (R21-U1).
+     *
+     * @param string|null $url The page they arrived on, or null when it was the thank-you page
+     */
+    private function noteLanding(Test $test, Goal $goal, ?string $url): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $key = self::LANDINGS_KEY . $test->id;
+        $stored = $state->get($key);
+        if ($url === null) {
+            if ($stored !== null) {
+                $state->delete($key);
+            }
+            return;
+        }
+
+        $address = trim((string) $goal->getSuccessSelector());
+        $noted = json_decode((string) $stored, true);
+        $count = is_array($noted) && ($noted['address'] ?? null) === $address ? (int) ($noted['count'] ?? 0) : 0;
+        $pathParam = (string) (Craft::$app->getConfig()->getGeneral()->pathParam ?: 'p');
+        $page = preg_replace('#^[a-z][a-z0-9+.-]*://[^/?]*#i', '', self::withoutQueryString($url, $pathParam));
+        $state->set($key, Json::encode([
+            'address' => $address,
+            'count' => $count + 1,
+            'page' => mb_strimwidth(($page ?? '') === '' ? '/' : (string) $page, 0, 200, '…'),
+        ]));
+    }
+
+    /**
+     * The tests still counting whose form goal's thank-you page isn't reached by the people who send the form
+     *
+     * @param Test[] $tests
+     * @return array<int, array{address: string, count: int, page: string}> By test ID: the goal's address, how many
+     *     submissions in a row, and the page the last one's visitor arrived on
+     */
+    public function getMissedThankYouPages(array $tests): array
+    {
+        $open = [];
+        foreach ($tests as $test) {
+            if ($test->id !== null && !$test->isCompleted()) {
+                $open[self::LANDINGS_KEY . $test->id] = $test;
+            }
+        }
+
+        $missed = [];
+        foreach (ABTestCraft::getInstance()->state->getMany(array_keys($open)) as $key => $value) {
+            $noted = json_decode($value, true);
+            if (!is_array($noted) || (int) ($noted['count'] ?? 0) < self::LANDINGS_SHOWN) {
+                continue;
+            }
+            $id = (int) $open[$key]->id;
+            $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType($id, Goal::TYPE_FORM);
+            // Not since the goal was changed or switched off
+            $isSameGoal = $goal && $goal->isEnabled && !$goal->isSmartMode()
+                && $goal->getSuccessMethod() === Goal::SUCCESS_REDIRECT
+                && trim((string) $goal->getSuccessSelector()) === ($noted['address'] ?? null);
+            if ($isSameGoal) {
+                $missed[$id] = [
+                    'address' => (string) $noted['address'],
+                    'count' => (int) $noted['count'],
+                    'page' => (string) ($noted['page'] ?? '/'),
+                ];
+            }
+        }
+
+        return $missed;
     }
 
     /**

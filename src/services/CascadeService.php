@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\db\Query;
 use craft\elements\Entry;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\QueuedJobs;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestDescendantRecord;
@@ -99,7 +100,7 @@ class CascadeService extends Component
             return 'waiting';
         }
         $state->set($key, (string) json_encode(['at' => time(), 'clear' => $clearPageCache]));
-        Craft::$app->getQueue()->push(new RebuildCascadeJob([
+        QueuedJobs::push(new RebuildCascadeJob([
             'testId' => $test->id,
             'clearPageCache' => $clearPageCache,
         ]));

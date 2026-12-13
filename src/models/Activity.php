@@ -68,12 +68,20 @@ class Activity extends Model
 
     public function getUser(): ?User
     {
-        return $this->userId ? Craft::$app->getUsers()->getUserById($this->userId) : null;
+        return self::findUser($this->userId);
     }
 
     public function getNoteUser(): ?User
     {
-        return $this->noteUserId ? Craft::$app->getUsers()->getUserById($this->noteUserId) : null;
+        return self::findUser($this->noteUserId);
+    }
+
+    /**
+     * An account deleted since is still named, as long as Craft keeps it in the trash (R21-JP-4)
+     */
+    private static function findUser(?int $id): ?User
+    {
+        return $id ? User::find()->id($id)->status(null)->trashed(null)->one() : null;
     }
 
     /**

@@ -262,6 +262,10 @@ class DiagnosticsService extends Component
                 $lines[] = '- ' . ($stats['versionLabels'][$missing['version']] ?? $missing['version'])
                     . " has no {$missing['goal']} conversions (about {$missing['expected']} expected)";
             }
+            $missed = $plugin->pageVisits->getMissedThankYouPages([$test])[$test->id] ?? null;
+            if ($missed !== null) {
+                $lines[] = "- The last {$missed['count']} forms sent didn't reach the goal's thank-you page";
+            }
             $lines[] = '- Guardrail: ' . ($stats['guardrail']['status'] ?? 'off');
             $revenue = $stats['revenue'] ?? null;
             if (is_array($revenue)) {
