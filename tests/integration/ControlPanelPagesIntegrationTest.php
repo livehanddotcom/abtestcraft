@@ -999,6 +999,72 @@ class ControlPanelPagesIntegrationTest extends Unit
     }
 
     /**
+     * R24-M-1, M-2: with every variant switched off by the guardrail, 46% worse was "no significant difference, so any
+     * version is a reasonable choice" on the results page, in the list and in the emails
+     */
+    public function testAVariantTheGuardrailSwitchedOffIsNeverAReasonableChoice(): void
+    {
+        $name = '000 Off ' . StringHelper::randomString(4);
+        $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days']);
+        TestVariants::add($test->id, $test->getVariants()[0]->entryId, share: 25, key: 'variant2');
+        $this->addStats($test, 40000, 4800, 4000, 260);
+        $this->insertStats($test, (new DateTime())->format('Y-m-d'), 'variant2', null, 4000, 250);
+        $off = fn(array $where) => Db::update('{{%abtestcraft_variants}}', ['disabledAt' => Db::prepareDateForDb(new DateTime('-1 day')), 'disabledReason' => 'Much worse.'], ['testId' => $test->id] + $where);
+        $results = fn(): string => html_entity_decode((string) preg_replace('/\s+/', ' ', $this->results($this->lastTest())), ENT_QUOTES);
+        $stats = fn(): array => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest());
+
+        $off([]);
+        $this->assertSame([true, false, ['variant', 'variant2'], ['variant', 'variant2']], [$stats()['verdictReady'], $stats()['isSignificant'], $stats()['clearlyWorse'], $stats()['switchedOff']]);
+        $this->assertStringContainsString('Variant A and Variant B converted worse than the original on any goal.', $results());
+        $this->assertStringContainsString('No winner; Variant A and Variant B clearly worse', $this->page('tests/index', ['status' => 'all']));
+
+        Db::update('{{%abtestcraft_tests}}', [
+            'status' => Test::STATUS_COMPLETED, 'winnerVariant' => Test::VARIANT_CONTROL,
+            'endedAt' => Db::prepareDateForDb(new DateTime()), 'guardrailTriggeredAt' => Db::prepareDateForDb(new DateTime()),
+            'guardrail' => ['enabled' => true, 'action' => Test::GUARDRAIL_END],
+        ], ['id' => $test->id]);
+        $html = $results();
+        $this->assertSame('Ended by the safety guardrail, and the original is kept', $this->headline($html));
+        $this->assertStringContainsString('Variant A and Variant B converted worse than it.', $html);
+        $this->assertStringNotContainsString('reasonable choice', $html);
+        $this->assertStringNotContainsString('may be chance', $html);
+
+        // One left, as good as the original: that one is, the other isn't
+        Db::update('{{%abtestcraft_tests}}', ['status' => Test::STATUS_RUNNING, 'winnerVariant' => null, 'endedAt' => null, 'guardrailTriggeredAt' => null], ['id' => $test->id]);
+        Db::update('{{%abtestcraft_variants}}', ['disabledAt' => null], ['testId' => $test->id, 'key' => 'variant2']);
+        Db::update('{{%abtestcraft_daily_stats}}', ['visitors' => 40000, 'convertedVisitors' => 4790], ['testId' => $test->id, 'variant' => 'variant2', 'goalType' => null]);
+        $html = $results();
+        $this->assertStringContainsString('Variant A converted worse than the original on any goal.', $html);
+        $this->assertStringContainsString('no measurable difference between the others', $html);
+
+        // Switched off for another goal than the one the test is judged on, where it's no worse
+        Db::update('{{%abtestcraft_daily_stats}}', ['convertedVisitors' => 24], ['testId' => $test->id, 'variant' => 'variant', 'goalType' => null]);
+        $html = $results();
+        $this->assertSame([], $stats()['clearlyWorse']);
+        $this->assertStringContainsString('The safety guardrail switched off Variant A for converting much worse', $html);
+        $this->assertStringContainsString('Any of the others is a reasonable choice', $html);
+        preg_match('/^- ' . $name . ' .*/m', (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary(), $line);
+        $this->assertStringContainsString('no significant difference between the versions still in the test. The safety guardrail switched off Variant A', $line[0] ?? '');
+    }
+
+    /** R24-M-2: ended by the guardrail on its third day, "this difference may be chance" stood above "very unlikely to be" */
+    public function testATestTheGuardrailEndedEarlySaysSo(): void
+    {
+        $test = $this->createTest([
+            'status' => Test::STATUS_COMPLETED, 'startedAt' => '-4 days', 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_CONTROL,
+        ]);
+        $this->addStats($test, 800, 160, 800, 40);
+        Db::update('{{%abtestcraft_tests}}', [
+            'guardrailTriggeredAt' => Db::prepareDateForDb(new DateTime('-1 day')),
+            'guardrail' => ['enabled' => true, 'action' => Test::GUARDRAIL_END],
+        ], ['id' => $test->id]);
+        $html = $this->results($this->lastTest());
+        $this->assertSame('Ended by the safety guardrail, and the original is kept', $this->headline($html));
+        $this->assertStringContainsString('as a drop this large is very unlikely to be chance', $html);
+        $this->assertStringNotContainsString('may be chance', $html);
+    }
+
+    /**
      * R23-JW-2: said only at the planned sample, weeks after the change: all of those visitors were for nothing
      */
     public function testAResultThatCantBeTrustedIsSaidBeforeThePlannedSample(): void

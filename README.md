@@ -525,6 +525,8 @@ Tests created before 1.4.0 get the history their dates show (created, started, e
 
 An optional per-test setting that pauses a test (or ends it with the original as the winner) if the variant is clearly doing much worse than the original, so a bad variant doesn't cost conversions for weeks. You choose the drop (25% by default), the goal (the primary goal by default), how sure it must be, and the minimum data before it can act.
 
+On a test judged on revenue per visitor it watches the share of visitors who convert, not the revenue, so a variant with fewer but larger orders can set it off.
+
 It's built to avoid false alarms. It only acts when **all** of these are true:
 
 - the variant converts at least the chosen percentage worse than the original

@@ -351,7 +351,11 @@ class NotificationService extends Component
         $body .= $paused
             ? "The test's data is kept. Check the results, then start the test again or end it. "
                 . "If you start it again with the same guardrail, it will pause again unless the results change.\n\n"
-            : "The test has ended with the original as the winner.\n\n";
+            : "The test has ended, and the original is kept.\n\n";
+        if (ABTestCraft::getInstance()->stats->judgesOnRevenue($test)) {
+            $body .= "This test is judged on revenue per visitor, and the guardrail watches how many visitors convert. "
+                . "Look at the revenue too before you decide.\n\n";
+        }
         $body .= 'View results: ' . $this->resultsUrl($test);
 
         $this->send($subject, $body, 'guardrail');
@@ -380,7 +384,9 @@ class NotificationService extends Component
      */
     public function sendScheduledStart(Test $test): void
     {
-        $body = "The A/B test '{$test->name}' started on schedule, and visitors are now being split.\n\n";
+        // (a paused test's planned start)
+        $did = $test->startedAt !== null && $test->startedAt < new DateTime('-10 minutes') ? 'resumed' : 'started';
+        $body = "The A/B test '{$test->name}' {$did} on schedule, and visitors are now being split.\n\n";
         $unchanged = array_map(
             fn(string $key) => $test->isMultiVariant() ? $test->getVersionLabel($key) : 'The variant',
             ABTestCraft::getInstance()->variantDrafts->getUnchangedVariants($test)
@@ -393,7 +399,7 @@ class NotificationService extends Component
         }
         $body .= 'View results: ' . $this->resultsUrl($test);
 
-        $this->send("A/B test '{$test->name}' started", $body, 'scheduled start');
+        $this->send("A/B test '{$test->name}' {$did}", $body, 'scheduled start');
     }
 
     /**
@@ -708,7 +714,7 @@ class NotificationService extends Component
                     . number_format($stats['headlineConfidencePercent'], 1) . '% confidence'
                     . self::faded($stats) . '.');
         } elseif ($stats['verdictReady']) {
-            $line .= empty($stats['clearlyWorse'])
+            $line .= empty($stats['clearlyWorse']) && empty($stats['switchedOff'])
                 ? (empty($stats['isNearMiss']) ? 'no significant difference.' : 'no clear winner.')
                 : lcfirst(self::noWinner($stats));
         } elseif (!empty($stats['unevenGoalSince'])) {
@@ -820,9 +826,16 @@ class NotificationService extends Component
     {
         $worse = array_map(fn(string $key) => self::label($stats, $key), $stats['clearlyWorse'] ?? []);
         if ($worse === []) {
-            return empty($stats['isNearMiss'])
-                ? 'There was no significant difference between the versions.'
+            $off = array_map(fn(string $key) => self::label($stats, $key), $stats['switchedOff'] ?? []);
+            $between = $off === [] ? 'between the versions' : 'between the versions still in the test';
+            $text = empty($stats['isNearMiss'])
+                ? (count($stats['activeVersions'] ?? $stats['versions'] ?? []) > 1
+                    ? "There was no significant difference {$between}."
+                    : 'No variant was left to compare.')
                 : 'There was no clear winner. ' . self::nearMiss($stats);
+
+            return $text . ($off === [] ? '' : ' The safety guardrail switched off ' . implode(' and ', $off)
+                . ' for converting much worse on the goal it watches.');
         }
         $did = ($stats['judgedOn'] ?? null) === 'revenue' ? 'earned less per visitor' : 'converted worse';
 

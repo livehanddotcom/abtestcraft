@@ -39,6 +39,11 @@
 {# Variants that did clearly worse while none won: named, as not any version is a fair choice (R19-N2) #}
 {% set worseNames = stats.isSignificant ? [] : (stats.clearlyWorse ?? [])|map(v => labels[v]) %}
 {% set worseText = worseNames ? worseNames|join(', ', ' and ') ~ (isRevenue ? ' earned less per visitor' : ' converted worse') ~ ' than it' : null %}
+{# Switched off by the guardrail: never among the "reasonable choices" either (R24-M-1) #}
+{% set offNames = (stats.switchedOff ?? [])|map(v => labels[v]) %}
+{% set offText = offNames ? 'The safety guardrail switched off ' ~ offNames|join(', ', ' and ') ~ ' for converting much worse' ~ (stats.guardrail.goalLabel ?? null ? ' on ' ~ stats.guardrail.goalLabel|lower) : null %}
+{% set othersLeft = (stats.activeVersions ?? versions)|filter(v => v not in (stats.clearlyWorse ?? []))|length %}
+{% set endedByGuardrail = test.isCompleted and test.guardrailTriggeredAt and test.winnerVariant == 'control' and (test.getGuardrail().action ?? 'pause') == 'end' %}
 {# An ended test whose recorded winner isn't the one the numbers give: whoever ended it chose it, so both are said (R19-N4) #}
 {% set numbersDiffer = test.isCompleted and stats.isSignificant and stats.winner != test.winnerVariant %}
 {# A version someone chose as the winner without the numbers to say so: "The variant won, converting 5.59% better" stood
@@ -528,7 +533,9 @@
         <div class="abtc-verdict" data-tone="{{ tone }}">
             <div>
                 {% if test.isCompleted %}
-                    {% if chosenOnly %}
+                    {% if chosenOnly and endedByGuardrail %}
+                        <h2 id="abtc-verdict-title">Ended by the safety guardrail, and the original is kept</h2>
+                    {% elseif chosenOnly %}
                         <h2 id="abtc-verdict-title">{{ winnerName ?? 'The original' }} was chosen as the winner</h2>
                     {% elseif variantWon %}
                         <h2 id="abtc-verdict-title">{{ winnerName }} won{% if lift > 0 %}, {{ isRevenue ? 'earning ' ~ lift ~ '% more per visitor' : 'converting ' ~ lift ~ '% better' }}{% elseif aheadOfNothing %}: {{ headlineValue }} against the original's {{ controlValue }}{% endif %}</h2>
@@ -549,18 +556,18 @@
                         {% elseif stats.verdictReady and not stats.isSignificant %}
                             {% if worseText %}
                                 No variant beat the original on {{ goalName }}, and {{ worseText }}.
-                                {% if stats.isNearMiss %}{{ nearText }} but a winner needed {{ neededPct }}.{% elseif (stats.activeVersions ?? versions)|length - worseNames|length > 1 %}There was no significant difference between the others.{% endif %}
+                                {% if stats.isNearMiss %}{{ nearText }} but a winner needed {{ neededPct }}.{% elseif othersLeft > 1 %}There was no significant difference between the others.{% endif %}
                             {% elseif stats.isNearMiss %}
                                 There was no clear winner on {{ goalName }}. {{ nearText }} but a winner needed {{ neededPct }}.
                             {% else %}
-                                There was no significant difference on {{ goalName }}, so {{ isMulti ? 'any version' : 'either version' }} is a reasonable choice.
+                                {% if offText %}{{ offText }}. {% endif %}{% if offText and othersLeft < 2 %}The original is the safe choice.{% elseif offText %}There was no significant difference on {{ goalName }} between the others, so any of those is a reasonable choice.{% else %}There was no significant difference on {{ goalName }}, so {{ isMulti ? 'any version' : 'either version' }} is a reasonable choice.{% endif %}
                             {% endif %}
                             {% if recordedText %}{{ recordedText }} ({{ confidencePct }}% confidence).{% endif %}
                         {% else %}
                             {% if recordedText and lift < 0 %}{{ recordedText }}. {% endif -%}
                             {{ confidencePct }}% confidence{% if not stats.verdictReady %} (provisional){% endif %} on {{ goalName }},
                             from {{ stats.totalVisitors|number_format }} visitors.
-                            {% if not stats.verdictReady and stats.totalVisitors > 0 and not (stats.unevenGoalSince ?? null) %}The test ended before a result could be called, so this difference may be chance.{% endif %}
+                            {% if test.guardrailTriggeredAt and not stats.verdictReady %}The safety guardrail stopped the test early, as a drop this large is very unlikely to be chance.{% elseif not stats.verdictReady and stats.totalVisitors > 0 and not (stats.unevenGoalSince ?? null) %}The test ended before a result could be called, so this difference may be chance.{% endif %}
                             {% if stats.winnerFaded ?? false %}It was called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%, and the difference became less clear before the test ended. If much depends on it, test it again before you act on it.{% endif %}
                         {% endif %}
                         {% if pastWinner and not test.winnerVariant %}{{ pastWinnerText }}{% endif %}
@@ -649,7 +656,9 @@
                         its planned sample.
                         {% if worseText %}
                             {{ worseText|replace({' than it': ' than the original'}) }} on {{ goalName }}.
-                            {% if not stats.isNearMiss and (stats.activeVersions ?? versions)|length - worseNames|length > 1 %}There's no measurable difference between the others.{% endif %}
+                            {% if not stats.isNearMiss and othersLeft > 1 %}There's no measurable difference between the others.{% endif %}
+                        {% elseif offText %}
+                            {{ offText }}. {% if othersLeft < 2 %}The original is the safe choice.{% elseif not stats.isNearMiss %}Any of the others is a reasonable choice: none made a measurable difference to {{ goalName }}.{% endif %}
                         {% elseif not stats.isNearMiss %}
                             {{ isMulti ? 'Any version is a reasonable choice: no variant made a measurable difference to ' ~ goalName : 'Either version is a reasonable choice: the change didn\'t make a measurable difference to ' ~ goalName }}.
                         {% endif %}

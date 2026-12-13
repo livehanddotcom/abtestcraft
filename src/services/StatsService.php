@@ -461,10 +461,14 @@ class StatsService extends Component
                 $bestVariant = $key;
             }
         }
-        // Those that did clearly worse: never "a reasonable choice", whatever the others did (R19-N2)
+        // Those that did clearly worse: never "a reasonable choice", whatever the others did (R19-N2). The ones the
+        // guardrail switched off too, which aren't judged any more: their numbers stay as they were (R24-M-1)
+        $switchedOff = array_values(array_diff($test->getVariantKeys(), $activeVariants));
         $clearlyWorse = array_values(array_filter(
-            $activeVariants,
-            fn(string $key) => $comparisons[$key]['significant'] && !$comparisons[$key]['better']
+            $test->getVariantKeys(),
+            fn(string $key) => !$comparisons[$key]['better'] && (in_array($key, $switchedOff, true)
+                ? ($adjustedAll[$key] ?? 1.0) <= $alpha
+                : $comparisons[$key]['significant'])
         ));
         $winner = null;
         foreach ($activeVariants as $key) {
@@ -596,6 +600,8 @@ class StatsService extends Component
             'winner' => $winner,
             'runnerUp' => $runnerUp,
             'clearlyWorse' => $clearlyWorse,
+            // Switched off by the guardrail, for converting much worse on the goal it watches
+            'switchedOff' => $switchedOff,
             'verdictReady' => $verdictReady,
             // The confidence a winner needs now, as shown (rounded up to 0.1), and whether that's more than 99.9%
             'neededPercent' => min(99.9, ceil(round((1 - $levelNeeded) * 1000, 4)) / 10),
@@ -908,7 +914,7 @@ class StatsService extends Component
      * Whether the verdict is about revenue: the goal judged on is Purchases,
      * set to judge on revenue per visitor
      */
-    private function judgesOnRevenue(Test $test): bool
+    public function judgesOnRevenue(Test $test): bool
     {
         return $test->primaryGoalType === Goal::TYPE_PURCHASE
             && $this->getPurchaseGoal($test)?->getJudgeOn() === Goal::JUDGE_REVENUE;
