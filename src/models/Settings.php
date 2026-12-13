@@ -247,7 +247,7 @@ class Settings extends Model
         return [
             [['cookieDuration'], 'integer', 'min' => 1, 'max' => 365],
             [['significanceThreshold'], 'number', 'min' => 0.8, 'max' => 0.99],
-            [['minimumDetectableEffect'], 'number', 'min' => 0.05, 'max' => 0.30],
+            [['minimumDetectableEffect'], 'number', 'min' => 0.05, 'max' => 0.50],
             [['conversionRateLimit'], 'integer', 'min' => 1, 'max' => 100],
             [['minimumTestDays'], 'integer', 'min' => 0, 'max' => 90],
             [

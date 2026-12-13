@@ -566,9 +566,13 @@ class NotificationService extends Component
         if ($recentlyCompleted !== []) {
             $body .= "\nENDED THIS WEEK\n";
             foreach ($recentlyCompleted as $test) {
+                // A winner picked by hand isn't one the numbers gave, and "no winner" says nothing about why
+                $result = $stats->getSummaryStats($test);
+                $won = ($result['winner'] ?? null) === $test->winnerVariant ? ' won' : ' was chosen as the winner';
                 $body .= "\n- {$test->name}: "
-                    . ($test->winnerVariant ? $test->getVersionLabel($test->winnerVariant) . ' won' : 'no winner')
-                    . ($test->isServingWinner() ? ' (shown to ' . self::winnerAudience($test) . ')' : '') . "\n";
+                    . ($test->winnerVariant ? $test->getVersionLabel($test->winnerVariant) . $won : 'no winner')
+                    . ($test->isServingWinner() ? ' (shown to ' . self::winnerAudience($test) . ')' : '')
+                    . ($result['verdictReady'] ? '' : ', ended before a result could be called') . "\n";
             }
         }
 

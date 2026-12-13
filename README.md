@@ -252,7 +252,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Conversion Counting | `conversionCountingMode` | Per Goal Type (`per_goal_type`) | How to count multiple conversions: the first conversion only (`first_only`), one per goal type, or every conversion (`unlimited`). Only the raw totals change, not the result |
 | Significance Threshold | `significanceThreshold` | 95% (`0.95`) | How sure a result must be. A winner needs a little more: see [How Results Are Calculated](#how-results-are-calculated) |
 | Minimum Test Duration | `minimumTestDays` | 7 days | Days a test must run before a winner is called |
-| Minimum Detectable Effect | `minimumDetectableEffect` | 10% (`0.10`) | Smallest relative improvement to detect |
+| Minimum Detectable Effect | `minimumDetectableEffect` | 10% (`0.10`) | Smallest relative improvement to detect, from 5% (`0.05`) to 50% (`0.50`) |
 | Send Significance Email | `sendSignificanceEmail` | On | Email when a test reaches significance |
 | Weekly summary (on the Emails page) | `sendWeeklySummary` | Off | A Monday email about running tests. Switched on the Emails page; set in the file, the file wins (see [Emails](#emails)) |
 | Notification Emails | `notificationEmails` | (empty) | Addresses that get every ABTestCraft email on every environment (can be an environment variable); more people are added on the Emails page |
@@ -311,7 +311,7 @@ Each test also has, on its settings page:
   - A real difference the size of the Minimum Detectable Effect is found at the planned sample in about 75% of tests, in 87% by twice the sample and in 97% by three times. Judged on revenue per visitor it's fewer, about 60% at the planned sample, since order values vary so much. If there's no winner at the planned sample, only a clear difference makes one later, so ending the test there is usually the best choice.
   - A winner that was called stays called unless its confidence drops below 80%. The results page says when it was called and at what confidence, also after it has faded. The Tests list, the weekly summary and the email when a test ends say when it's less clear than it was.
   - Each goal is judged on its own. Change what a test is judged on (the primary goal, or rate against revenue), and the new goal gets its own first look. Change back, and the first one carries on where it was: it doesn't get a second first look.
-  - Lowering the Minimum Detectable Effect after that first look makes the planned sample larger, but a winner still needs the higher confidence. Choose it before the test starts.
+  - Lowering the Minimum Detectable Effect after that first look makes the planned sample larger, but a winner still needs the higher confidence. Choose it before the test starts. Raising it during a test makes the sample smaller, and the first look may then come right away: doing that because a version is ahead makes a false winner much more likely.
   - A test that ended before updating to 1.10.0 keeps its verdict, at the threshold itself.
 - **No significant difference** once the sample is reached means the change didn't make a measurable difference: either version is a reasonable choice. With several variants, one that did clearly worse than the original is named, even though none won. **No clear winner** means a result came close, past the threshold but short of what a winner needs.
 - **Split check.** If visitors split noticeably differently from the traffic split (for example 60/40 on a 50/50 test), the results page warns you: a page cache, redirect or bot traffic is usually affecting one version, which makes the comparison unreliable. It warns only from 100 visitors and when the split is very unlikely to be chance (p < 0.001). If you change the split while the test runs, only the visitors of the days after that are checked. Once the guardrail switches a variant off, new visitors are split between the versions still in the test in proportion to their shares, and the check compares those versions.
@@ -900,7 +900,7 @@ Sample size needed depends on your baseline conversion rate and minimum detectab
 - 5% baseline, 10% MDE: ~31,000 visitors per variant
 - 2% baseline, 10% MDE: ~81,000 visitors per variant
 
-Low-traffic sites should use a larger Minimum Detectable Effect (20-25%) and test bigger changes.
+Low-traffic sites should use a larger Minimum Detectable Effect (20% to 50%, chosen before the test starts) and test bigger changes.
 
 ### Goals
 - Track the metric that matters most to your business

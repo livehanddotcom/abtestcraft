@@ -185,6 +185,42 @@ class GoalModelTest extends Unit
     }
 
     /**
+     * R23-JW-1: "book.partner.example/landing" was taken for a path on this site: accepted, and it never counted
+     */
+    public function testAnAddressWithoutItsSchemeIsCompleted(): void
+    {
+        foreach ([
+            'book.partner.example:8506/harbour-inn' => 'https://book.partner.example:8506/harbour-inn',
+            ' www.example.com/thank-you ' => 'https://www.example.com/thank-you',
+            'www.example.com' => 'https://www.example.com',
+            'müller.example/danke?x=1' => 'https://müller.example/danke?x=1',
+            '//partner.example/landing' => 'https://partner.example/landing',
+            'https://partner.example/landing' => 'https://partner.example/landing',
+            // Paths on this site
+            '/thank-you' => '/thank-you',
+            'thank-you' => 'thank-you',
+            'contact/thank.you/page' => 'contact/thank.you/page',
+            'about.html' => 'about.html',
+            'index.php/thank-you' => 'index.php/thank-you',
+            'index.php?p=thank-you' => 'index.php?p=thank-you',
+            'release-1.10/notes' => 'release-1.10/notes',
+            '//thank-you' => '//thank-you',
+            '' => '',
+        ] as $entered => $completed) {
+            $this->assertSame($completed, Goal::completeAddress($entered), $entered);
+        }
+
+        $goal = $this->pageGoal('example.com/thank-you', Goal::MATCH_EXACT);
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/thank-you'));
+        $this->assertFalse($goal->matchesPageUrl('https://example.com/contact'));
+        $this->assertSame('https://example.com/thank-you', $goal->toJsConfig()['config']['pageUrl'], 'For the script');
+
+        $form = new Goal(['goalType' => Goal::TYPE_FORM]);
+        $form->setFormConfig('#contact', Goal::SUCCESS_REDIRECT, 'example.com/thank-you');
+        $this->assertTrue($form->matchesThankYouPage('https://example.com/thank-you'));
+    }
+
+    /**
      * A test on a site under a path (/fr/) can use the site's own paths
      */
     public function testGoalMatchesRelativeToTheSitePath(): void

@@ -560,6 +560,7 @@
                             {% if recordedText and lift < 0 %}{{ recordedText }}. {% endif -%}
                             {{ confidencePct }}% confidence{% if not stats.verdictReady %} (provisional){% endif %} on {{ goalName }},
                             from {{ stats.totalVisitors|number_format }} visitors.
+                            {% if not stats.verdictReady and stats.totalVisitors > 0 and not (stats.unevenGoalSince ?? null) %}The test ended before a result could be called, so this difference may be chance.{% endif %}
                             {% if stats.winnerFaded ?? false %}It was called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%, and the difference became less clear before the test ended. If much depends on it, test it again before you act on it.{% endif %}
                         {% endif %}
                         {% if pastWinner and not test.winnerVariant %}{{ pastWinnerText }}{% endif %}
@@ -698,7 +699,7 @@
                         {# "1,001 more days", and nothing said what to do about it (R21-JN-2) #}
                         {% if not isReport and timeEstimate.daysRemaining > 90 %}
                             <p>That's long because the test is planned to find a change of {{ craft.abtestcraft.getMinimumDetectablePercent() }}%.
-                                {%- if craft.abtestcraft.getMinimumDetectablePercent() < 25 %} A test for a larger change needs far fewer visitors: an admin can raise <strong>Smallest change worth detecting</strong> in ABTestCraft's settings, for every test. Or test a bolder change, or a goal more visitors reach.{% else %} Test a goal more visitors reach, or a page with more visitors.{% endif %}</p>
+                                {%- if craft.abtestcraft.getMinimumDetectablePercent() < 50 %} A test for a larger change needs far fewer visitors. To plan one, end this test, ask an admin to raise <strong>Smallest change worth detecting</strong> in ABTestCraft's settings, and start a new test with a bolder change or a goal more visitors reach. Don't raise it while a test runs: that can call a winner too early.{% else %} Test a goal more visitors reach, or a page with more visitors.{% endif %}</p>
                         {% endif %}
                         {# Found out from the end email, otherwise (R21-JQ-1) #}
                         {% if test.scheduledEndAt and test.scheduledEndAt < now|date_modify('+' ~ timeEstimate.daysRemaining ~ ' days') %}

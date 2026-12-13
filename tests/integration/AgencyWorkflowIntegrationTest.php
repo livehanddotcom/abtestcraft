@@ -567,12 +567,16 @@ class AgencyWorkflowIntegrationTest extends Unit
         $running = $this->createTest(['name' => 'Summary running test']);
         $this->addStats($running, 500, 50, 500, 60);
         $this->createTest(['name' => 'Summary ended test', 'status' => Test::STATUS_COMPLETED, 'winnerVariant' => Test::VARIANT_VARIANT, 'endedAt' => '-1 day']);
+        $won = $this->createTest(['name' => 'Summary won test', 'status' => Test::STATUS_COMPLETED, 'winnerVariant' => Test::VARIANT_VARIANT, 'endedAt' => '-1 day']);
+        $this->addStats($won, 30000, 3000, 30000, 3900);
 
         $summary = (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary();
 
         $this->assertStringContainsString('Summary running test (running, day 10)', $summary);
         $this->assertStringContainsString('Original 10% of 500 visitors', $summary);
-        $this->assertStringContainsString('Summary ended test: Variant won', $summary);
+        // Chosen by hand, with nobody in it (R23-JW: "Variant won" at 14% of the planned sample)
+        $this->assertStringContainsString("Summary ended test: Variant was chosen as the winner, ended before a result could be called\n", $summary);
+        $this->assertStringContainsString("Summary won test: Variant won\n", $summary);
     }
 
     /**

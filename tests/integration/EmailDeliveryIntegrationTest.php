@@ -382,7 +382,7 @@ class EmailDeliveryIntegrationTest extends Unit
         $in = fn(string $body) => array_values(array_filter(array_keys($tests), fn(string $name) => str_contains($body, $name)));
         $this->assertSame(['R18 ended Sunday', 'R18 ended Monday early'], $in($bodies[0]));
         $this->assertSame(['R18 ended Monday late'], $in($bodies[1]));
-        $this->assertStringContainsString('R18 ended Monday late: Variant won (shown to mobile', $bodies[1]);
+        $this->assertStringContainsString('R18 ended Monday late: Variant was chosen as the winner (shown to mobile', $bodies[1]);
     }
 
     /**

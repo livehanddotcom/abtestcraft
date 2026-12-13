@@ -419,8 +419,9 @@ class StatsService extends Component
             $verdictReady = $sampleReached = $visitorsReached = true;
             $sampleSizeNeeded = min($sampleSizeNeeded, min($activeVisitors));
         }
-        // No verdict on numbers that don't compare the same visitors
-        $unevenGoalSince = $verdictReady
+        // No verdict on numbers that don't compare the same visitors. Said as soon as there's something to compare: it
+        // came only at the planned sample, weeks after the change, when all of it had been for nothing (R23-JW-2)
+        $unevenGoalSince = $verdictReady || min($activeVisitors) >= self::MIN_VISITORS
             ? $this->unevenGoalSince($test, $activeVisitors, $test->primaryGoalType)
             : null;
         $verdictReady = $verdictReady && $unevenGoalSince === null;
@@ -1480,9 +1481,19 @@ class StatsService extends Component
         // Traffic per day while running: days paused had no visitors
         $elapsedDays = max(1.0, ($test->getActiveSeconds() ?? 0) / 86400);
 
+        // Once the split was changed, visitors come by the new one, not as they did on average (R23-JW-4)
+        $pace = array_map(fn(int $count) => $count / $elapsedDays, $visitors);
+        if (ABTestCraft::getInstance()->activity->splitChangedAt($test) !== null) {
+            $shares = array_intersect_key($test->getTrafficShares(), $visitors);
+            foreach (array_keys($visitors) as $version) {
+                $pace[$version] = array_sum($visitors) / $elapsedDays
+                    * ($shares[$version] ?? 0) / max(1, array_sum($shares));
+            }
+        }
+
         $daysForSample = 0;
-        foreach ($visitors as $count) {
-            $perDay = $count / $elapsedDays;
+        foreach ($visitors as $version => $count) {
+            $perDay = $pace[$version];
             if ($perDay <= 0) {
                 return null;
             }
@@ -1501,7 +1512,8 @@ class StatsService extends Component
                     return null;
                 }
                 $needed = max(0, $revenue['minBuyers'] - $buyers);
-                $daysForBuyers = max($daysForBuyers, (int) ceil($needed / ($buyers / $elapsedDays)));
+                $perDay = $buyers / $visitors[$version] * $pace[$version];
+                $daysForBuyers = max($daysForBuyers, (int) ceil($needed / $perDay));
             }
         }
 

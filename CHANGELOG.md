@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Tests list says when a page a test needs is deleted or in the trash, and the results page offers **Stop showing the variant** when a winner's own page is gone. The list said the winner was shown, and a new test on the page was refused without saying why.
 
 ### Changed
+- **Smallest change worth detecting** goes up to 50%, for sites with few visitors. Its help, and the results page of a test that would take very long, now say to change it before a test starts: raising it while one runs can call a winner by chance.
+- The weekly summary says when an ended test's winner was chosen by hand, and when a test ended before a result could be called. The results page of such a test says its difference may be chance.
 - The results page, the Tests list and the test's settings say when the last five or more people who sent a form didn't reach the goal's thank-you page, and which page they arrived on. The form no longer fills in `/thank-you`, and asks for the address.
 - The results page and the weekly summary say when a test's scheduled end comes before it can be judged.
 - **Results by goal** shows a difference in green or red only for the test's own result. Any other difference there may be chance.
@@ -45,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README has a section on sites that run on several servers, says what a visitor's record holds and how to find one visitor's data, and covers Turbo and htmx, Content Security Policy, caches that refresh in the background, goals added to a running test, and orders that staff finish, split or bring in.
 
 ### Fixed
+- A Page Visits goal (or a form's thank-you page) entered without `https://`, such as `partner.example/landing`, now counts. It was taken for a path on your own site, so it was accepted and never counted anything.
+- "This result can't be trusted" (a goal was added or changed while the test ran, and the traffic split too) is said as soon as it's known. It came only once the test reached its planned sample.
+- The days left follow the traffic split as it is now. After a change from 5% to 50% they were still worked out from the average since the start.
 - While a winner is shown to everyone, the variant entry's own page no longer tells search engines to leave it out once the original page is switched off. If you gave the variant entry the original's place and address, the live page stayed out of Google until you clicked **Stop showing the variant**. The results page now tells you to, and so does the entry editor.
 - A variant draft that's open in a tab no longer undoes a block's title or status that someone changed on the page meanwhile, or switches a page back on that was switched off. A draft whose tab was already open when it became a test's variant is protected in the same way.
 - Editing an ended test's draft in an old tab no longer renames it back to "A/B test variant".

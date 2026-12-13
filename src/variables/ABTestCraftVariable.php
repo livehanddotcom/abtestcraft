@@ -348,7 +348,7 @@ class ABTestCraftVariable
             $threshold = (new Settings())->significanceThreshold;
         }
         $rows = [];
-        foreach ([0.05, 0.10, 0.15, 0.20, 0.25] as $mde) {
+        foreach ([0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50] as $mde) {
             $row = ['mde' => $mde, 'perVersion' => [], 'days' => [], 'time' => []];
             foreach ([1, 3] as $variants) {
                 $confidence = 1 - (1 - $threshold) / $variants;

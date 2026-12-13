@@ -915,6 +915,11 @@ class TestsController extends Controller
                 );
             }
 
+            // "partner.example/landing" is saved as https://partner.example/landing (R23-JW-1)
+            if ($goalType === Goal::TYPE_PAGE && is_string($config['pageUrl'] ?? null)) {
+                $config['pageUrl'] = Goal::completeAddress($config['pageUrl']);
+            }
+
             $goalsToSave[] = [
                 'goalType' => (string) $goalType,
                 'isEnabled' => true,

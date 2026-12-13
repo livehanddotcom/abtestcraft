@@ -684,16 +684,20 @@ class ControlPanelPagesIntegrationTest extends Unit
     {
         $slow = $this->createTest(['startedAt' => '-20 days']);
         $this->addStats($slow, 100, 5, 100, 5);
-        $this->assertStringContainsString('an admin can raise <strong>Smallest change worth detecting</strong>', $this->results($slow));
+        $html = $this->results($slow);
+        $this->assertStringContainsString('ask an admin to raise <strong>Smallest change worth detecting</strong>', $html);
+        // Raised on a day that gives a winner, one test in five has a false one (R23-JW-3)
+        $this->assertStringContainsString("Don't raise it while a test runs", html_entity_decode($html, ENT_QUOTES));
 
         $settings = ABTestCraft::getInstance()->getSettings();
         $before = $settings->minimumDetectableEffect;
         try {
-            $settings->minimumDetectableEffect = 0.25;
+            $settings->minimumDetectableEffect = 0.5;
+            $this->assertTrue($settings->validate(['minimumDetectableEffect']), 'For quiet sites (R23-JW-5)');
             $slower = $this->createTest(['startedAt' => '-20 days']);
             $this->addStats($slower, 20, 1, 20, 1);
             $html = preg_replace('/\s+/', ' ', $this->results($slower));
-            $this->assertStringContainsString('find a change of 25%. Test a goal more visitors reach', $html, 'It can\'t be raised further');
+            $this->assertStringContainsString('find a change of 50%. Test a goal more visitors reach', $html, 'It can\'t be raised further');
         } finally {
             $settings->minimumDetectableEffect = $before;
         }
@@ -992,6 +996,30 @@ class ControlPanelPagesIntegrationTest extends Unit
         Db::update('{{%abtestcraft_daily_stats}}', ['visitors' => 20000], ['and', ['testId' => $test->id, 'goalType' => null], ['<', 'date', (new DateTime('-10 days'))->format('Y-m-d')]]);
         $this->assertNull($stats()['unevenGoalSince']);
         $this->assertTrue($stats()['verdictReady']);
+    }
+
+    /**
+     * R23-JW-2: said only at the planned sample, weeks after the change: all of those visitors were for nothing
+     */
+    public function testAResultThatCantBeTrustedIsSaidBeforeThePlannedSample(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days', 'goals' => [Goal::TYPE_FORM], 'primaryGoalType' => Goal::TYPE_FORM]);
+        foreach ([[-19, 800, 200, 0], [-5, 500, 500, 50]] as [$day, $original, $variant, $converted]) {
+            $date = (new DateTime("{$day} days"))->format('Y-m-d');
+            foreach ([Test::VARIANT_CONTROL => $original, Test::VARIANT_VARIANT => $variant] as $version => $visitors) {
+                $this->insertStats($test, $date, $version, null, $visitors, $converted);
+                $this->insertStats($test, $date, $version, Goal::TYPE_FORM, 0, $converted);
+            }
+        }
+        $html = fn() => html_entity_decode($this->results($this->lastTest()), ENT_QUOTES);
+        $this->assertSame('Too early to call', $this->headline($html()));
+        $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [
+            ['label' => 'Goals', 'from' => 'Phone Clicks', 'to' => 'Form Submissions'],
+            ['label' => 'Traffic split', 'from' => '20%', 'to' => '50%'],
+        ]]);
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-10 days'))], ['id' => $item->id]);
+        $this->assertSame("This result can't be trusted", $this->headline($html()));
+        $this->assertFalse(ABTestCraft::getInstance()->stats->getTestStats($this->lastTest())['sampleReached']);
     }
 
     /**
