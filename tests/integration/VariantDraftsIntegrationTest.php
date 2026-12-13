@@ -653,7 +653,9 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame($draftId, $test->getFirstVariant()->draftId);
         $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
         $published = $first(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one());
-        $this->assertSame(['Best price', '$12'], [$published->title, $published->getFieldValue($text)]);
+        // Before Craft 5.6.2 the variant's own copy of a block never gets the page's later field edits (see the README)
+        $price = version_compare(Craft::$app->getVersion(), '5.6.2', '<') ? '$10' : '$12';
+        $this->assertSame(['Best price', $price], [$published->title, $published->getFieldValue($text)]);
     }
 
     /**
