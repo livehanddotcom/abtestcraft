@@ -175,7 +175,10 @@
                         {% elseif hiddenVariantDraftId ?? null %}
                             <option value="{{ hiddenVariantDraftId }}" selected>Keep the current draft (another user’s, which you can’t view)</option>
                         {% endif %}
-                        <option value="" {{ not variantDraft and not (hiddenVariantDraftId ?? null) ? 'selected' }}>Create a new draft of the original page when saving</option>
+                        {# Not for an ended test, whose winner's draft may be shown to everyone (R22-F-7) #}
+                        {% if not test.isCompleted %}
+                            <option value="" {{ not variantDraft and not (hiddenVariantDraftId ?? null) ? 'selected' }}>Create a new draft of the original page when saving</option>
+                        {% endif %}
                         {% for option in draftOptions %}
                             {% if not variantDraft or option.value != variantDraft.draftId %}
                                 <option value="{{ option.value }}">Use an existing draft: {{ option.label }}</option>
@@ -310,17 +313,20 @@
             <div class="abtc-split-started" role="note">
                 {{ "This test has started. Changing the split now only affects new visitors, and it can skew the results: visitors who joined before and after the change may behave differently (a weekday or a campaign, say). Keep the split, or end this test and start a new one."|t('abtestcraft') }}
             </div>
+        {% elseif test.isCompleted %}
+            {# Its results are checked against the split it ran with (R22-F-10) #}
+            <div class="instructions"><p>{{ "The split the test ran with."|t('abtestcraft') }}</p></div>
         {% endif %}
         <div class="input">
-            <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="equal" {{ isEqual ? 'checked' }}> <span id="abtc-equal-label">{{ "Equal"|t('abtestcraft') }}</span></label>
-            <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="custom" {{ not isEqual ? 'checked' }}> {{ "Custom"|t('abtestcraft') }}</label>
+            <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="equal" {{ isEqual ? 'checked' }} {{ test.isCompleted ? 'disabled' }}> <span id="abtc-equal-label">{{ "Equal"|t('abtestcraft') }}</span></label>
+            <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="custom" {{ not isEqual ? 'checked' }} {{ test.isCompleted ? 'disabled' }}> {{ "Custom"|t('abtestcraft') }}</label>
         </div>
         <div id="abtc-custom-split" class="abtc-shares" {{ isEqual ? 'hidden' }}>
             <div class="abtc-share"><label>{{ "Original"|t('abtestcraft') }}</label><output id="abtc-control-share">{{ shares.control }}</output>%</div>
             {% for n, key in {1: 'variant', 2: 'variant2', 3: 'variant3'} %}
                 <div class="abtc-share" data-variant-number="{{ n }}" {{ n > variantCount ? 'hidden' }}>
                     <label for="trafficShares-{{ key }}" class="abtc-share-label" data-letter="{{ 'ABC'|slice(n - 1, 1) }}">{{ variantCount == 1 and n == 1 ? 'Variant' : 'Variant ' ~ ('ABC'|slice(n - 1, 1)) }}</label>
-                    <input type="number" class="text" min="0" max="100" id="trafficShares-{{ key }}" name="trafficShares[{{ key }}]" value="{{ shares[key] ?? equalShare }}">%
+                    <input type="number" class="text" min="0" max="100" id="trafficShares-{{ key }}" name="trafficShares[{{ key }}]" value="{{ shares[key] ?? equalShare }}" {{ test.isCompleted ? 'disabled' }}>%
                 </div>
             {% endfor %}
             {# Shown while typing: the save would be refused #}
@@ -1453,6 +1459,8 @@ ABTestCraft.trackConversion('your-event-name');</code>
             <a href="#" role="button" class="error delete-test-btn" data-test-id="{{ test.id }}"
                data-confirm="{{ (test.isRunning
                    ? 'Move “{name}” to the trash? It’s running, so it stops and visitors see the original page. You can restore it from the Trash tab.'
+                   : test.isServingWinner()
+                   ? 'Move “{name}” to the trash? Its winner is being shown to visitors: they go back to the original page, and restoring the test doesn’t show the winner again.'
                    : 'Move “{name}” to the trash? You can restore it from the Trash tab.')|t('abtestcraft', { name: test.name }) }}">Delete test</a>
         </div>
     {% endif %}

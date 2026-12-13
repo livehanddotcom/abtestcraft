@@ -582,6 +582,88 @@ class PermissionsIntegrationTest extends Unit
         $this->assertSame('No time sent', $stored()->name);
     }
 
+    /**
+     * R22-F-1: goals, the split and variants are in other tables, so a save that changed only those left the test's
+     * own date as it was, and a form opened before it undid them without a word
+     */
+    public function testAnOlderFormCantUndoGoalsOrTheSplit(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        $openedAt = (new DateTime('-5 minutes'))->getTimestamp();
+        $goal = fn(string $type) => [$type => ['isEnabled' => '1', 'goalType' => $type, 'mode' => 'smart']];
+        $save = fn(array $goals, string $share, ?int $savedAt) => $this->post('save', [
+            'testId' => $test->id, 'savedAt' => $savedAt, 'name' => $test->name, 'handle' => $test->handle,
+            'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
+            'goalType' => Goal::TYPE_FORM, 'goals' => $goals, 'trafficMode' => 'custom', 'trafficShares' => ['variant' => $share],
+            'whenWinnerFound' => Test::WINNER_NOTIFY,
+        ], false);
+
+        // Two forms open since then: the first one adds a goal and changes the split, and nothing else
+        $save($goal(Goal::TYPE_FORM), '50', null);
+        Db::update('{{%abtestcraft_tests}}', ['dateUpdated' => Db::prepareDateForDb(new DateTime('-5 minutes'))], ['id' => $test->id]);
+        $save($goal(Goal::TYPE_FORM) + $goal(Goal::TYPE_PHONE), '30', $openedAt);
+        $this->assertCount(2, $this->reload($test)->getEnabledGoals());
+        $save($goal(Goal::TYPE_FORM), '50', $openedAt);
+        $refused = Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
+        $this->assertStringStartsWith('This test was saved after you opened it', (string) $refused?->getFirstError('savedAt'));
+        $this->assertCount(2, $this->reload($test)->getEnabledGoals());
+        $this->assertSame(30, $this->reload($test)->getTrafficShares()['variant']);
+    }
+
+    /**
+     * R22-F-4: a running test saved without goals counted nothing from then on
+     */
+    public function testARunningTestKeepsAGoal(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        foreach ([Test::STATUS_RUNNING => 1, Test::STATUS_PAUSED => 1, Test::STATUS_DRAFT => 0] as $status => $left) {
+            $test = $this->createTest(['status' => $status, 'controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+            $this->post('save', [
+                'testId' => $test->id, 'name' => $test->name, 'handle' => $test->handle, 'controlEntryId' => $page->id,
+                'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id, 'goalType' => Goal::TYPE_FORM, 'goals' => [],
+            ], false);
+            $this->assertCount($left, $this->reload($test)->getEnabledGoals(), $status);
+        }
+    }
+
+    /**
+     * R22-F-7, F-10: saving an ended test's settings could drop the draft visitors see as its winner, and change the
+     * split its visitors are checked against
+     */
+    public function testAnEndedTestKeepsItsDraftAndItsSplit(): void
+    {
+        [$page] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $draft = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin()->id, 'R22 winner');
+        try {
+            $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $page->id]);
+            Db::update('{{%abtestcraft_tests}}', [
+                'variantType' => Test::VARIANT_TYPE_DRAFT, 'status' => Test::STATUS_COMPLETED, 'serveWinner' => true,
+                'winnerVariant' => Test::VARIANT_VARIANT, 'endedAt' => Db::prepareDateForDb(new DateTime('-1 day')),
+            ], ['id' => $test->id]);
+            Db::update('{{%abtestcraft_variants}}', ['entryId' => null, 'draftId' => $draft->draftId], ['testId' => $test->id]);
+            $this->assertTrue($this->reload($test)->isServingWinner());
+
+            $this->post('save', [
+                'testId' => $test->id, 'name' => 'Renamed after the end', 'handle' => $test->handle, 'controlEntryId' => $page->id,
+                'variantType' => Test::VARIANT_TYPE_DRAFT, 'variantDraftId' => '', 'goalType' => Goal::TYPE_FORM,
+                'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+                'trafficMode' => 'custom', 'trafficShares' => ['variant' => '10'],
+            ], false);
+
+            $after = $this->reload($test);
+            $this->assertSame('Renamed after the end', $after->name);
+            $this->assertSame((int) $draft->draftId, (int) $after->getFirstVariant()->draftId);
+            $this->assertTrue($after->isServingWinner());
+            $this->assertSame(50, $after->getTrafficShares()['variant']);
+        } finally {
+            Craft::$app->getElements()->deleteElement($draft, true);
+        }
+    }
+
     public function testEndingAnEndedTestIsRefused(): void
     {
         Craft::$app->getUser()->setIdentity($this->admin());

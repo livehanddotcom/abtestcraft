@@ -427,8 +427,8 @@ class NotificationService extends Component
             $body .= self::noWinner($stats) . self::pastWinner($stats) . "\n"
                 . (empty($stats['doubt']) ? '' : "Don't rely on this result yet. {$stats['doubt']['text']}\n");
         } elseif (!empty($stats['unevenGoalSince'])) {
-            $body .= 'No result could be called: a goal was added and the traffic split changed during the test, so '
-                . "its versions can't be compared fairly.\n";
+            $body .= 'No result could be called: a goal was added or changed and the traffic split changed during the '
+                . "test, so its versions can't be compared fairly.\n";
         } else {
             $missing = [];
             if (!empty($stats['waitingForBaseline'])) {
@@ -691,7 +691,7 @@ class NotificationService extends Component
                 ? (empty($stats['isNearMiss']) ? 'no significant difference.' : 'no clear winner.')
                 : lcfirst(self::noWinner($stats));
         } elseif (!empty($stats['unevenGoalSince'])) {
-            $line .= "can't be trusted, as a goal was added and the split changed during the test (see its results).";
+            $line .= "can't be trusted, as a goal and the split were changed during the test (see its results).";
         } elseif ($test->status === Test::STATUS_PAUSED) {
             // Not collecting anything while paused, so no estimate either
             $line .= 'too early to call.';

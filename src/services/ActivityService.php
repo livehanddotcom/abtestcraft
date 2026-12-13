@@ -350,27 +350,95 @@ class ActivityService extends Component
                     'fromDate' => $before[$key]['date'] ?? null,
                     'toDate' => $after['date'] ?? null,
                 ])
-                : ['label' => $after['label'], 'from' => '', 'to' => ''];
+                : ['label' => $after['label'], 'from' => '', 'to' => '', 'goals' => self::changedKeys(
+                    $old,
+                    $after['value']
+                )];
         }
 
         return $changes ? $this->record($test, Activity::TYPE_SETTINGS, ['changes' => $changes]) : null;
     }
 
     /**
-     * When a goal was last added after the test started (null for any goal: the last one added), or null: visitors
-     * from before count as not having converted on it
+     * When a goal was last added, or what it counts last changed (a corrected address, "Count goals on"), after the
+     * test started (null for any goal: the last one), or null: visitors from before count as not having converted on it
      */
     public function goalAddedAt(Test $test, ?string $goalType): ?DateTime
     {
         $label = $goalType ? self::goalLabel($goalType) : null;
+        $found = [];
         foreach ($this->changesSinceStart($test, 'Goals') as [$at, $change]) {
             $added = array_diff(explode(', ', $change['to'] ?? ''), explode(', ', $change['from'] ?? ''), ['None']);
             if ($label === null ? $added !== [] : in_array($label, $added, true)) {
-                return $at;
+                $found[] = $at;
+                break;
+            }
+        }
+        // (R22-F-3)
+        foreach ($this->changesSinceStart($test, 'Goal settings') as [$at, $change]) {
+            $changed = (array) ($change['goals'] ?? []);
+            if ($goalType === null ? $changed !== [] : in_array($goalType, $changed, true)) {
+                $found[] = $at;
+                break;
+            }
+        }
+        // Not for goals that count on every page, whatever is chosen
+        $types = $goalType !== null ? [$goalType] : array_map(
+            fn(Goal $goal) => $goal->goalType,
+            $test->getEnabledGoals()
+        );
+        $hasScope = array_diff($types, [Goal::TYPE_PAGE, Goal::TYPE_PURCHASE, Goal::TYPE_ADD_TO_CART]) !== [];
+        if ($hasScope && ($scope = $this->changesSinceStart($test, 'Count goals on')[0][0] ?? null) !== null) {
+            $found[] = $scope;
+        }
+
+        return $found === [] ? null : max($found);
+    }
+
+    /**
+     * Whether a goal was switched off while the test ran
+     */
+    public function wasGoalSwitchedOff(Test $test, string $goalType): bool
+    {
+        $label = self::goalLabel($goalType);
+        foreach ($this->changesSinceStart($test, 'Goals') as [, $change]) {
+            $off = array_diff(explode(', ', $change['from'] ?? ''), explode(', ', $change['to'] ?? ''));
+            if (in_array($label, $off, true)) {
+                return true;
             }
         }
 
-        return null;
+        return false;
+    }
+
+    /**
+     * When the test was last given another original page or variant after it started, or null: visitors from before
+     * saw something else (R22-F-5)
+     */
+    public function pagesChangedAt(Test $test): ?DateTime
+    {
+        $found = [];
+        foreach (['Original page', 'Variant', 'Variants', ...$test->getVersionLabels()] as $label) {
+            $found[] = $this->changesSinceStart($test, $label)[0][0] ?? null;
+        }
+        $found = array_filter($found);
+
+        return $found === [] ? null : max($found);
+    }
+
+    /**
+     * @return string[] The goal types whose settings differ between two JSON maps (goal type => settings)
+     */
+    private static function changedKeys(string $before, string $after): array
+    {
+        $before = (array) Json::decodeIfJson($before);
+        $after = (array) Json::decodeIfJson($after);
+
+        return array_map('strval', array_keys(array_filter(
+            array_intersect_key($after, $before),
+            fn(mixed $settings, string $key) => $settings !== $before[$key],
+            ARRAY_FILTER_USE_BOTH
+        )));
     }
 
     /**
@@ -390,7 +458,7 @@ class ActivityService extends Component
     }
 
     /**
-     * Changes to one of a test's settings since it started, the last one first
+     * Changes to one of a test's settings while it ran, the last one first
      *
      * @return array<array{0: DateTime, 1: array<string, mixed>}>
      */
@@ -404,6 +472,7 @@ class ActivityService extends Component
             ->from('{{%abtestcraft_activity}}')
             ->where(['testId' => $test->id, 'type' => Activity::TYPE_SETTINGS])
             ->andWhere(['>', 'eventAt', Db::prepareDateForDb($test->startedAt)])
+            ->andFilterWhere(['<=', 'eventAt', $test->isCompleted() ? Db::prepareDateForDb($test->endedAt) : null])
             ->orderBy(['eventAt' => SORT_DESC, 'id' => SORT_DESC])
             ->all();
         $changes = [];

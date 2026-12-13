@@ -335,7 +335,8 @@ class TestsController extends Controller
                 $user = static::currentUser();
                 $hidden = $current !== null && !$user?->admin
                     && ($user === null || !Craft::$app->getElements()->canView($current, $user));
-                if ($hidden) {
+                // An ended test gets no new draft, and without one visitors stop seeing its winner (R22-F-7)
+                if ($hidden || ($test->isCompleted() && $current !== null)) {
                     $draftId = (int) $previousDraftId;
                 }
             }
@@ -441,8 +442,11 @@ class TestsController extends Controller
         $openedAt = $request->getBodyParam('savedAt');
         $savedSince = $testId && is_numeric($openedAt) && $test->dateUpdated !== null
             && $test->dateUpdated->getTimestamp() > (int) $openedAt;
+        // As when starting it: a test that's on without goals counted nothing from then on, and kept its old verdict
+        $nothingCounted = $goalsToSave === []
+            && in_array($test->status, [Test::STATUS_RUNNING, Test::STATUS_PAUSED], true);
         $refused = $primaryGoalDisabled || $draftProblem !== null || $goalProblems !== [] || $entryProblems !== []
-            || $savedSince || $guardrailGoalDisabled;
+            || $savedSince || $guardrailGoalDisabled || $nothingCounted;
 
         // Checked again as it's saved, under the test's lock: two people saving at once can't both win
         $openedAtTime = $testId && is_numeric($openedAt) ? (int) $openedAt : null;
@@ -455,6 +459,9 @@ class TestsController extends Controller
             }
             if ($guardrailGoalDisabled) {
                 $test->addError('guardrail', 'The guardrail\'s goal must be one of the enabled goals.');
+            }
+            if ($nothingCounted) {
+                $test->addError('goals', 'At least one goal must stay enabled until the test ends.');
             }
             if ($draftProblem !== null) {
                 $test->addError('variantDraftIds', $draftProblem);
@@ -566,8 +573,13 @@ class TestsController extends Controller
             $variants[] = $variant;
         }
 
-        // The split: equal (the original gets any remainder), or a share per version
+        // The split: equal (the original gets any remainder), or a share per version. An ended test keeps the one it
+        // ran with: its visitors are checked against it.
         $versions = $count + 1;
+        if ($test->isCompleted()) {
+            $test->setVariants($variants);
+            return;
+        }
         if ($request->getBodyParam('trafficMode', 'equal') === 'custom') {
             $shares = (array) $request->getBodyParam('trafficShares', []);
             foreach ($variants as $variant) {

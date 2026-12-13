@@ -45,6 +45,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README has a section on sites that run on several servers, says what a visitor's record holds and how to find one visitor's data, and covers Turbo and htmx, Content Security Policy, caches that refresh in the background, goals added to a running test, and orders that staff finish, split or bring in.
 
 ### Fixed
+- A test's settings page that was open in another tab no longer undoes goals, a traffic split or variants saved since. Only changes to the test's other settings were noticed; now any save is.
+- On **Any goal**, a goal switched off while the test runs no longer decides the winner without a word: its earlier conversions still count, so the results say so, and nothing acts on them until you choose one goal. The same goes for a test that's given another original page or variant after many visitors saw the first one.
+- Saving an ended test's settings with "Create a new draft of the original page when saving" chosen no longer stops showing its winner to visitors, and no longer changes the split it ran with.
+- Deleting a test whose winner is shown to visitors says that they go back to the original page.
+- A goal whose settings or **Count goals on** were changed during a test is treated like a goal added then: with a changed traffic split too, the result isn't trusted.
+- A running or paused test can't be saved without any goal, and a test whose end time has passed can't be started: it ended a minute later, for good.
 - Publishing a variant no longer deletes a block the page got while the variant's draft was open in a tab. Adding, removing or moving a block in that tab posted the list of blocks from before, so the new one left the variant, and publishing took it off the page.
 - A test keeps its form goal's Easy Mode and ticked forms when it's saved while Freeform or Formie is switched off.
 - The results page's Revenue panel says which goal the result is judged on. It said the purchase rate for every test not judged on revenue, also when that was any goal or another one.

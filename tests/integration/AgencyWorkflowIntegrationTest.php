@@ -316,6 +316,16 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertNull($test->scheduledStartAt, "Cleared, so it isn't retried every minute");
     }
 
+    /**
+     * R22-F-9: a draft started after its end time had passed ended a minute later, and an ended test can't start again
+     */
+    public function testATestWhoseEndHasPassedIsntStarted(): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null, 'scheduledEndAt' => '-1 hour']);
+        $this->assertStringContainsString('end time has already passed', (string) ABTestCraft::getInstance()->tests->startTest($test));
+        $this->assertSame(Test::STATUS_DRAFT, ABTestCraft::getInstance()->tests->getTestById($test->id)->status);
+    }
+
     public function testScheduledEndRecordsAWinnerAndServesIt(): void
     {
         $test = $this->createTest(['scheduledEndAt' => '-1 minute', 'whenWinnerFound' => Test::WINNER_SERVE]);

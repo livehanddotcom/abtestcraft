@@ -121,7 +121,8 @@ class TestsController extends Controller
     private static function trustWarning(array $stats): ?string
     {
         if ($stats['unevenGoalSince'] !== null) {
-            return "These results can't be trusted: a goal was added and the traffic split changed during the test.";
+            return "These results can't be trusted: a goal was added or changed and the traffic split changed during "
+                . 'the test.';
         }
 
         return isset($stats['doubt']) ? "Don't rely on these results yet. {$stats['doubt']['text']}" : null;

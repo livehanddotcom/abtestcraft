@@ -161,7 +161,16 @@ class TestsService extends Component
                 return false;
             }
 
-            return $this->saveTest($test);
+            if (!$this->saveTest($test)) {
+                return false;
+            }
+            // Also when only its goals, split or variants changed, which are kept elsewhere: an older form undid those
+            // without a word (R22-F-1)
+            $now = new DateTime();
+            Db::update('{{%abtestcraft_tests}}', ['dateUpdated' => Db::prepareDateForDb($now)], ['id' => $test->id]);
+            $test->dateUpdated = $now;
+
+            return true;
         }, withVariants: false);
     }
 
@@ -1106,6 +1115,12 @@ class TestsService extends Component
 
         if (!$test->hasEnabledGoals()) {
             return 'At least one conversion goal must be enabled before starting the test.';
+        }
+
+        // The next check would end it, and an ended test can't be started again (R22-F-9)
+        if ($test->scheduledEndAt !== null && $test->scheduledEndAt <= new DateTime()) {
+            return 'The test\'s end time has already passed. Choose a later one, or clear it, on the test\'s settings '
+                . 'page.';
         }
 
         // A guardrail that switched off every variant (and paused the test): starting again tries them all again

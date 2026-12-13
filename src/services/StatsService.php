@@ -56,6 +56,9 @@ class StatsService extends Component
     /** State key (plus the test's ID) of what was seen each time the test was judged: see WinnerRule */
     public const LOOKS_KEY = 'winnerLooks.';
 
+    /** The share of a test's visitors or conversions from before a change that makes its result doubtful */
+    private const CHANGE_MATTERS = 0.05;
+
     /** Buyers needed in each version before a revenue verdict (a floor for the t-test) */
     public const MIN_BUYERS = 50;
 
@@ -1019,6 +1022,12 @@ class StatsService extends Component
                 . $list($srm['actual']) . ', but it should be ' . $list($srm['expected']) . '.'];
         }
 
+        if ($stats['verdictReady'] && ($changedAt = $this->pagesChangedSince($test, $activeVisitors)) !== null) {
+            return ['reason' => 'pageChanged', 'text' => 'The test was given another original page or variant on '
+                . SiteTime::at($changedAt)->format('M j') . ', and many of its visitors saw the one before. To compare '
+                . 'the new ones, start a new test.'];
+        }
+
         $late = $stats['verdictReady'] ? $this->findLateGoal($test, $stats['goalStats'], $activeVisitors) : null;
         if ($late !== null) {
             return ['reason' => 'lateGoal', 'text' => $name($late['version']) . ' had no ' . $goal($late['goal'])
@@ -1026,7 +1035,60 @@ class StatsService extends Component
                 . 'earlier visitors count as not having converted.' . $unlessMeant];
         }
 
+        if (($off = $this->findSwitchedOffGoal($test, $stats)) !== null) {
+            return ['reason' => 'goalOff', 'text' => ActivityService::goalLabel($off) . ' is switched off, but '
+                . 'visitors who converted on it before still count in "any goal". To judge the test on the goals it '
+                . 'has now, choose one of them as its primary goal.'];
+        }
+
         return null;
+    }
+
+    /**
+     * Judged on any goal: a goal switched off while the test ran, that a good part of the conversions are from. Nothing
+     * tells which of those visitors converted on another goal too, so they can't be taken out (R22-F-2).
+     *
+     * @return string|null Its type
+     */
+    private function findSwitchedOffGoal(Test $test, array $stats): ?string
+    {
+        if ($test->primaryGoalType !== null || $test->id === null) {
+            return null;
+        }
+        $types = array_map(fn(Goal $goal) => $goal->goalType, $test->getEnabledGoals());
+        $converted = array_sum($stats['convertedVisitors']);
+        // (an ended test's goals can still be changed, which changes nothing about its result)
+        $isOff = fn(string $type) => !in_array($type, $types, true) && (!$test->isCompleted()
+            || ABTestCraft::getInstance()->activity->wasGoalSwitchedOff($test, $type));
+        foreach ($types === [] ? [] : $stats['goalStats'] as $type => $byVersion) {
+            $theirs = array_sum(array_column($byVersion, 'convertedVisitors'));
+            if ($theirs >= max(1, $converted * self::CHANGE_MATTERS) && $isOff((string) $type)) {
+                return (string) $type;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * When the test was given another page or variant, if a good part of its visitors are from before
+     *
+     * @param array<string, int> $activeVisitors
+     */
+    private function pagesChangedSince(Test $test, array $activeVisitors): ?DateTime
+    {
+        $changedAt = ABTestCraft::getInstance()->activity->pagesChangedAt($test);
+        if ($changedAt === null) {
+            return null;
+        }
+        $before = (int) (new Query())
+            ->from('{{%abtestcraft_daily_stats}}')
+            ->where(['testId' => $test->id, 'goalType' => null])
+            ->andWhere(['variant' => array_map('strval', array_keys($activeVisitors))])
+            ->andWhere(['<', 'date', SiteTime::at($changedAt)->format('Y-m-d')])
+            ->sum('[[visitors]]');
+
+        return $before >= max(1, array_sum($activeVisitors) * self::CHANGE_MATTERS) ? $changedAt : null;
     }
 
     /**

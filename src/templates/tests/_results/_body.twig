@@ -372,7 +372,7 @@
                     {% endif %}
 
                     {# Ending before the planned sample and minimum days: say so where the test is ended #}
-                    {% set endEarlyWarning = (stats.unevenGoalSince ?? null) ? 'These results can\'t be trusted: a goal was added and the traffic split changed during the test.' : (doubt ? doubt.text ~ ' Until that\'s explained, a winner chosen now may be the wrong one.' : (not (stats.verdictReady ?? false) ? (
+                    {% set endEarlyWarning = (stats.unevenGoalSince ?? null) ? 'These results can\'t be trusted: a goal was added or changed and the traffic split changed during the test.' : (doubt ? doubt.text ~ ' Until that\'s explained, a winner chosen now may be the wrong one.' : (not (stats.verdictReady ?? false) ? (
                         'This test hasn\'t reached '
                         ~ (missesBuyers ? 'at least ' ~ rev.minBuyers ~ ' buyers in each version' : not stats.sampleReached ? (stats.waitingForBaseline ?? false) ? 'its planned sample (the original has no conversions)' : 'its planned sample (' ~ stats.progressPercent ~ '% of ' ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version)' : '')
                         ~ (not stats.sampleReached and not stats.durationReached ? ' or ' : '')
@@ -563,7 +563,7 @@
                         {% if pastWinner and not test.winnerVariant %}{{ pastWinnerText }}{% endif %}
                     </p>
                     {% if stats.unevenGoalSince ?? null %}
-                        <p><strong>This result can't be trusted.</strong> {{ test.primaryGoalType ? 'The goal it\'s judged on' : 'One of its goals' }} was added on {{ stats.unevenGoalSince|date('M j', craft.abtestcraft.siteTimeZone) }}, after the test started, and the traffic split changed too, so one version has more visitors who couldn't have converted on it.</p>
+                        <p><strong>This result can't be trusted.</strong> {{ test.primaryGoalType ? 'The goal it\'s judged on' : 'One of its goals' }} was added or changed on {{ stats.unevenGoalSince|date('M j', craft.abtestcraft.siteTimeZone) }}, after the test started, and the traffic split changed too, so one version has more visitors who couldn't have converted on it.</p>
                     {% elseif doubt %}
                         <p><strong>Don't rely on this result yet.</strong> {{ doubt.text }}</p>
                     {% endif %}
@@ -587,7 +587,7 @@
                 {% elseif stats.unevenGoalSince ?? null %}
                     <h2 id="abtc-verdict-title">This result can't be trusted</h2>
                     <p>
-                        {{ test.primaryGoalType ? 'The goal it\'s judged on (' ~ macros.goalLabel(test.primaryGoalType)|trim|lower ~ ')' : 'One of its goals' }} was added on {{ stats.unevenGoalSince|date('M j', craft.abtestcraft.siteTimeZone) }}, after the test started,
+                        {{ test.primaryGoalType ? 'The goal it\'s judged on (' ~ macros.goalLabel(test.primaryGoalType)|trim|lower ~ ')' : 'One of its goals' }} was added or changed on {{ stats.unevenGoalSince|date('M j', craft.abtestcraft.siteTimeZone) }}, after the test started,
                         so earlier visitors count as not having converted on it. The traffic split changed too, and one version has more of those visitors,
                         which makes it look worse than it is.
                     </p>

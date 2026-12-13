@@ -934,7 +934,7 @@ class ControlPanelPagesIntegrationTest extends Unit
 
         $html = preg_replace('/\s+/', ' ', $this->results($test));
         $this->assertSame("This result can't be trusted", $this->headline($html));
-        $this->assertStringContainsString('s judged on (form submissions) was added on ' . (new DateTime('-10 days'))->format('M j'), $html);
+        $this->assertStringContainsString('s judged on (form submissions) was added or changed on ' . (new DateTime('-10 days'))->format('M j'), $html);
         $this->assertStringContainsString("Can't be trusted: see its results", html_entity_decode($this->page('tests/index', ['status' => 'all']), ENT_QUOTES));
         Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
         $this->assertMatchesRegularExpression("/{$name}[\s\S]{0,1500}Can't be trusted/", html_entity_decode((string) (new TestsWidget())->getBodyHtml(), ENT_QUOTES));
@@ -946,6 +946,104 @@ class ControlPanelPagesIntegrationTest extends Unit
         Db::update('{{%abtestcraft_daily_stats}}', ['visitors' => 20000], ['and', ['testId' => $test->id, 'goalType' => null], ['<', 'date', (new DateTime('-10 days'))->format('Y-m-d')]]);
         $this->assertNull($stats()['unevenGoalSince']);
         $this->assertTrue($stats()['verdictReady']);
+    }
+
+    /**
+     * R22-F-3: the same when the goal was there but its settings, or where it counts, were changed
+     */
+    public function testAGoalChangedLaterWithAnotherSplitCantBeTrusted(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days', 'goals' => [Goal::TYPE_PHONE, Goal::TYPE_FORM], 'primaryGoalType' => Goal::TYPE_FORM]);
+        foreach ([[-19, 32000, 8000, 0], [-5, 24000, 24000, 2880]] as [$day, $original, $variant, $converted]) {
+            $date = (new DateTime("{$day} days"))->format('Y-m-d');
+            foreach ([Test::VARIANT_CONTROL => $original, Test::VARIANT_VARIANT => $variant] as $version => $visitors) {
+                $this->insertStats($test, $date, $version, null, $visitors, $converted);
+                $this->insertStats($test, $date, $version, Goal::TYPE_FORM, 0, $converted);
+            }
+        }
+        $uneven = fn() => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest())['unevenGoalSince'];
+        // As saving the form records it
+        $activity = ABTestCraft::getInstance()->activity;
+        $changed = function(callable $change) use ($activity): Activity {
+            $test = $this->lastTest();
+            $before = $activity->describeSettings($test);
+            $change($test);
+            $item = $activity->recordSettingsChanges($test, $before);
+            $this->assertNotNull($item);
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-10 days'))], ['id' => $item->id]);
+
+            return $item;
+        };
+        $setting = fn(string $type, array $config) => fn(Test $test) => $test->setPostedGoals(array_map(
+            fn(Goal $goal) => new Goal(['goalType' => $goal->goalType, 'isEnabled' => true, 'config' => $goal->goalType === $type ? $config : $goal->config]),
+            $test->getGoals()
+        ));
+        $changed($setting(Goal::TYPE_PHONE, ['somethingElse' => '1']));
+        $this->assertNull($uneven(), 'Another goal than the one judged');
+        $item = $changed($setting(Goal::TYPE_FORM, ['mode' => 'advanced', 'successMethod' => 'any']));
+        $this->assertNotNull($uneven());
+        Db::delete('{{%abtestcraft_activity}}', ['id' => $item->id]);
+        $this->assertNull($uneven());
+        $changed(fn(Test $test) => $test->goalScope = $test->goalScope === Test::GOAL_SCOPE_ANY ? Test::GOAL_SCOPE_TESTED : Test::GOAL_SCOPE_ANY);
+        $this->assertNotNull($uneven());
+    }
+
+    /**
+     * R22-F-2: judged on any goal, a goal switched off while the test ran still decided the winner
+     */
+    public function testAGoalSwitchedOffStillInAnyGoalIsSaid(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days', 'goals' => [Goal::TYPE_FORM]]);
+        $this->addStats($test, 10000, 1000, 10000, 1300, Goal::TYPE_PHONE);
+        $this->addGoalStats($test, Goal::TYPE_FORM, 300, 300);
+        $doubt = fn() => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest())['doubt'] ?? null;
+        $this->assertSame('goalOff', $doubt()['reason'] ?? null);
+        $this->assertStringContainsString('Phone Clicks is switched off', html_entity_decode($this->results($this->lastTest()), ENT_QUOTES));
+
+        // Judged on one goal, it isn't in the result
+        Db::update('{{%abtestcraft_tests}}', ['primaryGoalType' => Goal::TYPE_FORM], ['id' => $test->id]);
+        $this->assertNotSame('goalOff', $doubt()['reason'] ?? null);
+        Db::update('{{%abtestcraft_tests}}', ['primaryGoalType' => null], ['id' => $test->id]);
+        // Switched off after the test ended: its result was right
+        Db::update('{{%abtestcraft_tests}}', ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime('-1 hour'))], ['id' => $test->id]);
+        ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Goals', 'from' => 'Phone Clicks, Form Submissions', 'to' => 'Form Submissions']]]);
+        $this->assertNull($doubt());
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-5 days'))], ['testId' => $test->id]);
+        ABTestCraft::getInstance()->stats->invalidateStatsCache((int) $test->id);
+        $this->assertSame('goalOff', $doubt()['reason'] ?? null);
+    }
+
+    /**
+     * R22-F-5: given another page or variant, the test added up visitors who saw two different things
+     */
+    public function testAnotherPageOrVariantMidTestIsSaid(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days']);
+        $this->addStats($test, 30000, 3000, 30000, 3900);
+        $doubt = fn() => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest())['doubt'] ?? null;
+        $this->assertNull($doubt());
+        $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Variant', 'from' => 'One page', 'to' => 'Another']]]);
+        $at = fn(string $when) => Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime($when))], ['id' => $item->id]);
+        $at('-8 days');
+        $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
+        // On its first day: nearly everyone saw the new one
+        $at('-20 days +1 minute');
+        $this->assertNull($doubt());
+    }
+
+    /**
+     * R22-F-11, F-7: what happens to the winner visitors see, before it's lost
+     */
+    public function testTheFormOfATestWhoseWinnerIsShown(): void
+    {
+        $says = 'Its winner is being shown to visitors: they go back to the original page';
+        $new = 'Create a new draft of the original page when saving</option>';
+        $attributes = ['status' => Test::STATUS_COMPLETED, 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT];
+        $shown = $this->page('tests/edit', [], ['testId' => $this->createTest($attributes + ['serveWinner' => true])->id]);
+        $this->assertStringContainsString($says, $shown);
+        $this->assertStringNotContainsString($new, $shown);
+        $this->assertStringNotContainsString($says, $this->page('tests/edit', [], ['testId' => $this->createTest($attributes)->id]));
+        $this->assertStringContainsString($new, $this->page('tests/edit', [], ['testId' => $this->createTest(['status' => Test::STATUS_DRAFT])->id]));
     }
 
     /**

@@ -192,7 +192,7 @@ Clicks inside an embedded frame from another site (a map, a booking widget, a vi
 
 Page-visit goals always count on the page you choose. The Craft Commerce goals (Purchases and Added to cart) always count on any page, since checkout is rarely the tested page. Tests created before 1.7.0 keep counting as they always did (clicks, downloads and custom events on the tested page; Easy-mode form entries as described below) until you choose an option; changing it on a running test only affects conversions from then on.
 
-Choose a test's goals before it starts. A goal added to a running test counts only from then on, and visitors already in the test count as not having converted on it. If the traffic split was changed too, one version can have more of those visitors, which makes it look worse than it is: the results page then says the result can't be trusted, no winner is called, and the safety guardrail doesn't act on that goal. To measure something else, end the test and start a new one.
+Choose a test's goals before it starts. A goal added to a running test counts only from then on, and visitors already in the test count as not having converted on it. The same goes for a goal whose settings, or **Count goals on**, you change. If the traffic split was changed too, one version can have more of those visitors, which makes it look worse than it is: the results page then says the result can't be trusted, no winner is called, and the safety guardrail doesn't act on that goal. A goal you switch off stops counting, but with **Any goal** as the primary goal the visitors who converted on it still count: the results say so, and nothing acts on them until you choose one goal. To measure something else, end the test and start a new one.
 
 ### Phone Click
 Tracks clicks on `tel:` links.
@@ -836,13 +836,13 @@ The plugin creates the following tables that should be included in your backup s
 - **Statistics**: Aggregated daily, raw impressions not stored
 - **Completed tests**: Remain in database for historical reference
 - **Deleted pages and sites**: A test belongs to its original page and that page's site. If the page (or the site) is deleted, the test stays but can't show anything until the page is restored. Deleting the page or the site for good deletes the test and all its results with it; Craft does this by itself once a deleted entry or site has been in its trash longer than the `softDeleteDuration` setting (30 days by default). The Tests list says when a page a test needs is gone. Export a test's results first (`./craft abtestcraft/tests/export <testId>`) if you'll want them.
-- **Deleted tests**: **Delete test** (on a test's settings page) moves it to the **Trash** tab, where it stops running and its data is kept. From there you can **Restore** it (a test that was running comes back paused, and a start time that passed meanwhile is cleared) or **Delete permanently**, which removes the test and all its results and can't be undone.
+- **Deleted tests**: **Delete test** (on a test's settings page) moves it to the **Trash** tab, where it stops running and its data is kept. If its winner is being shown to visitors, they go back to the original page: publish the variant first to keep it. From there you can **Restore** it (a test that was running comes back paused, and a start time that passed meanwhile is cleared) or **Delete permanently**, which removes the test and all its results and can't be undone.
 
 ### Archiving Old Data
 
 For high-traffic sites, consider periodically:
 1. Exporting completed test results (`./craft abtestcraft/tests/export <testId>`) to your analytics platform or records
-2. Running `./craft abtestcraft/tests/cleanup` to remove old visitor records from completed tests (their results don't change), or deleting tests you no longer need and then deleting them permanently from the Trash tab
+2. Running `./craft abtestcraft/tests/cleanup` to remove old visitor records from completed tests (their results don't change), or deleting tests you no longer need (not one whose winner is still shown to visitors) and then deleting them permanently from the Trash tab
 3. Monitoring the `abtestcraft_rate_limits` table size (auto-cleans but verify)
 
 ### Backup Recommendations
