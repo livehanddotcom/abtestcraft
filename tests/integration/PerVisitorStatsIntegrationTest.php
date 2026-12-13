@@ -440,6 +440,110 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->assertSame(Test::VARIANT_VARIANT, $stats->getSummaryStats($test)['winner']);
     }
 
+    /** R20-W4, R6: looking at another goal and coming back isn't a new first look, nor are the old looks lost */
+    public function testGoingBackToAGoalKeepsWhatWasSeen(): void
+    {
+        $stats = ABTestCraft::getInstance()->stats;
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->setStats($test, [3000, 300], [3000, 320]);
+        $this->setStats($test, [3000, 300], [3000, 320], Goal::TYPE_FORM);
+        $this->assertNull($stats->getSummaryStats($test)['winner']);
+        $test->primaryGoalType = Goal::TYPE_FORM;
+        $this->assertNull($stats->getSummaryStats($test)['winner']);
+
+        // 97.1%: enough at the first look only
+        $test->primaryGoalType = null;
+        $this->setStats($test, [3000, 300], [3000, 353]);
+        $this->setStats($test, [3000, 300], [3000, 353], Goal::TYPE_FORM);
+        $back = $stats->getSummaryStats($test);
+        $this->assertSame([null, 99.9], [$back['winner'], $back['neededPercent']]);
+        $test->primaryGoalType = Goal::TYPE_FORM;
+        $this->assertNull($stats->getSummaryStats($test)['winner']);
+    }
+
+    /**
+     * R20-W1: a goal nobody had completed was judged at once ("no significant difference", 0 against 0), and the test's
+     * first look, where a winner needs 96%, was gone
+     */
+    public function testNothingIsJudgedWhileTheOriginalHasNoConversions(): void
+    {
+        $stats = ABTestCraft::getInstance()->stats;
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        foreach ([[[1500, 0], [1500, 0]], [[3000, 0], [3000, 9]]] as $numbers) {
+            $this->setStats($test, ...$numbers);
+            $waiting = $stats->getSummaryStats($test);
+            $this->assertSame([true, false, false, 99, null], [
+                $waiting['waitingForBaseline'], $waiting['verdictReady'], $waiting['sampleReached'],
+                $waiting['progressPercent'], $waiting['timeEstimate'] ?? null,
+            ]);
+        }
+        // Conversions came after all: this is the first look
+        $this->setStats($test, [3000, 300], [3000, 353]);
+        $first = $stats->getSummaryStats($test);
+        $this->assertSame([false, Test::VARIANT_VARIANT], [$first['waitingForBaseline'], $first['winner']]);
+
+        // Ten expected of the original: having none is a result (a form only the variant has, say)
+        $only = $this->createTest(['startedAt' => '-10 days']);
+        $this->setStats($only, [3000, 0], [3000, 10]);
+        $result = $stats->getSummaryStats($only);
+        $this->assertSame([false, true], [$result['waitingForBaseline'], $result['verdictReady']]);
+        $this->assertSame(Test::VARIANT_VARIANT, $result['winner']);
+    }
+
+    /** R20-W3, W5: what a called winner leaves when the numbers move */
+    public function testAWinnerStaysAResultWhenThePlannedSampleMovesAndIsToldWhenItFades(): void
+    {
+        $stats = ABTestCraft::getInstance()->stats;
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $needed = (int) (new \ReflectionMethod($stats, 'calculateSampleSizeNeeded'))->invoke($stats, 0.1);
+        $visitors = (int) ceil($needed / 100) * 100;
+        $this->setStats($test, [$visitors, $visitors / 10], [$visitors, $visitors / 8]);
+        $called = $stats->getSummaryStats($test);
+        $this->assertSame([true, Test::VARIANT_VARIANT], [$called['verdictReady'], $called['winner']]);
+        $this->assertNull($called['pastWinner']);
+
+        // The original converts less, so the plan is for more visitors than there are: it was "Too early to call"
+        $less = [[$visitors, (int) ($visitors * 0.09)], [$visitors, (int) ($visitors * 0.113)]];
+        $this->setStats($test, ...$less);
+        $after = $stats->getTestStats($test);
+        $this->assertSame([true, true, true, Test::VARIANT_VARIANT, 100], [
+            $after['verdictReady'], $after['sampleReached'], $after['visitorsReached'], $after['winner'],
+            $after['progressPercent'],
+        ]);
+
+        // Faded too far: said so, with when it was called and how sure it was
+        $this->setStats($test, [6000, 600], [6000, 610]);
+        $faded = $stats->getSummaryStats($test);
+        $this->assertNull($faded['winner']);
+        $this->assertSame(
+            [Test::VARIANT_VARIANT, $called['confidencePercent']],
+            [$faded['pastWinner']['variant'], $faded['pastWinner']['percent']]
+        );
+        $this->assertInstanceOf(DateTime::class, $faded['pastWinner']['at']);
+
+        // A test that never had a winner can still be waiting for its sample
+        $other = $this->createTest(['startedAt' => '-10 days']);
+        $this->setStats($other, ...$less);
+        $this->assertFalse($stats->getSummaryStats($other)['verdictReady']);
+    }
+
+    /** R20-R3: with every variant switched off there was "a first look" at nothing */
+    public function testATestWithEveryVariantSwitchedOffIsntJudged(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->setStats($test, [3000, 300], [3000, 353]);
+        $switch = function (?string $at) use ($plugin, $test): Test {
+            Db::update('{{%abtestcraft_variants}}', ['disabledAt' => $at], ['testId' => $test->id]);
+            $plugin->variants->forget((int) $test->id);
+
+            return $plugin->tests->getTestById((int) $test->id);
+        };
+        $plugin->stats->getSummaryStats($switch(Db::prepareDateForDb(new DateTime())));
+        $this->assertNull($plugin->state->get('winnerLooks.' . $test->id));
+        $this->assertSame(Test::VARIANT_VARIANT, $plugin->stats->getSummaryStats($switch(null))['winner']);
+    }
+
     /** Ended before 1.10.0, or never looked at while it ran: its numbers are final, so it's judged once, at 95% */
     public function testAnEndedTestKeepsTheVerdictItHad(): void
     {
@@ -450,6 +554,7 @@ class PerVisitorStatsIntegrationTest extends Unit
             $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
             $this->assertSame([Test::VARIANT_VARIANT, 95.0], [$stats['winner'], $stats['neededPercent']], "Look {$look}");
             $this->assertNull($stats['winnerCalledAt']);
+            $this->assertTrue($stats['isJudgedOnce']);
         }
         $this->assertNull(ABTestCraft::getInstance()->state->get('winnerLooks.' . $test->id), 'Nothing to remember');
     }

@@ -191,6 +191,10 @@ class ConsentService extends Component
      * The marker cookie stays until the server has, so if they leave first,
      * the next page's beacon does it (R14-C2, R18-A2).
      *
+     * With Turbo or htmx it runs again for each page, in the same document,
+     * where the first one still listens. Reading the whole dataLayer again
+     * brought back a "yes" the visitor had withdrawn since (R20-L2).
+     *
      * @param string|null $endpoint A fixed stand-in for the page-visit endpoint, for comparing the script itself
      */
     public function getConsentScript(?string $endpoint = null): string
@@ -224,14 +228,14 @@ try{return decodeURIComponent(v);}catch(e){return v;}}}return null;}
 var A=window.ABTestCraft=window.ABTestCraft||{};A.setConsent=function(v){set(!!v);};
 if(typeof A._consent==='boolean'){set(A._consent);delete A._consent;}
 A.hasConsent=function(){var o=ck(C);if(o==='0'){return false;}if(o==='1'){return true;}{$banner}};
-if(!S){return;}
+if(!S||(A._dl&&A._dl===window.dataLayer)){return;}
 var R=false,D=false;
 function ours(a){return a&&a[0]==='consent'&&a[2]&&typeof a[2][S]==='string';}
 function seen(a){if(!ours(a)){return;}var g=a[2][S]==='granted';
 if(a[1]==='update'){D=false;set(g);return;}if(a[1]!=='default'){return;}
 if(a[2].region!=null){if(!R){R=true;if(D){D=false;document.cookie=C+'=;path=/;max-age=0';}}return;}
 if(g&&!R&&ck(C)===null){D=true;set(true);}}
-var dl=window.dataLayer=window.dataLayer||[];
+var dl=A._dl=window.dataLayer=window.dataLayer||[];
 for(var i=0;i<dl.length;i++){if(ours(dl[i])&&dl[i][1]==='default'&&dl[i][2].region!=null){R=true;}}
 for(i=0;i<dl.length;i++){seen(dl[i]);}
 var p=dl.push;dl.push=function(){for(var j=0;j<arguments.length;j++){seen(arguments[j]);}

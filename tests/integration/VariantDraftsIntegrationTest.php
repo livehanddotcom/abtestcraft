@@ -11,6 +11,7 @@ use craft\elements\User;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\migrations\Install;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
@@ -475,6 +476,253 @@ class VariantDraftsIntegrationTest extends Unit
         ], \craft\web\View::TEMPLATE_MODE_CP);
         $this->assertStringContainsString('This draft is the variant in the A/B test', $html);
         $this->assertStringContainsString('Visitors who get the variant are seeing this draft now', $html);
+        $this->assertStringNotContainsString('Careful with', $html);
+    }
+
+    /**
+     * R20-V4: in a Matrix field shown as an element index, editing a block from the variant draft edits the page's own.
+     * Through the plugin's own handler: what it knew about shared fields never got to the notice.
+     */
+    public function testTheNoticeGetsEverythingThePluginKnowsAboutTheDraft(): void
+    {
+        [$page, $matrix] = $this->makeVersionedPage(true);
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $plugin = ABTestCraft::getInstance();
+        $notice = function () use ($plugin, $test): string {
+            $event = new \craft\events\DefineHtmlEvent(['html' => '']);
+            $event->sender = $test->getVariantEntry();
+            $user = Craft::$app->getUser();
+            $before = $user->getIdentity();
+            $user->setIdentity($this->admin);
+            // (registered in the control panel only)
+            $handlers = new \ReflectionProperty(\yii\base\Event::class, '_events');
+            $registered = $handlers->getValue();
+            try {
+                (new \ReflectionMethod($plugin, 'registerEntryEditorUi'))->invoke($plugin);
+                $event->sender->trigger(Entry::EVENT_DEFINE_SIDEBAR_HTML, $event);
+            } finally {
+                $handlers->setValue(null, $registered);
+                $user->setIdentity($before);
+            }
+
+            return html_entity_decode($event->html, ENT_QUOTES);
+        };
+        $this->assertStringNotContainsString('Careful with', $notice());
+        $this->assertMatchesRegularExpression('/<input type="hidden" name="abtestcraftOpened" value="\{/', $notice());
+
+        $field = null;
+        foreach ($test->getVariantEntry()->getFieldLayout()->getCustomFields() as $candidate) {
+            $field = $candidate->handle === $matrix ? $candidate : $field;
+        }
+        $this->assertInstanceOf(\craft\fields\Matrix::class, $field);
+        [$viewMode, $drafts] = [$field->viewMode, $plugin->variantDrafts];
+        try {
+            $field->viewMode = \craft\fields\Matrix::VIEW_MODE_INDEX;
+            $names = (new \ReflectionMethod($drafts, 'liveBlockFieldNames'))->invoke($drafts, $test->getVariantEntry());
+            $this->assertSame([$field->name], $names);
+
+            $plugin->set('variantDrafts', new class(['testId' => (int) $test->id]) extends VariantDraftsService {
+                public int $testId = 0;
+
+                public function getEditorContext(Entry $entry): ?array
+                {
+                    $context = parent::getEditorContext($entry);
+
+                    return $context === null ? null : ['liveBlockFields' => ['Cards'], 'sharedFields' => ['Summary'], 'otherSiteName' => 'French'] + $context;
+                }
+            });
+            $html = $notice();
+            $this->assertStringContainsString('Careful with Cards:', $html);
+            $this->assertStringContainsString('Summary', $html);
+            $this->assertStringContainsString('French shares', $html);
+        } finally {
+            $field->viewMode = $viewMode;
+            $plugin->set('variantDrafts', $drafts);
+        }
+    }
+
+    /**
+     * R20-V1: a variant draft open in the editor while the page changes posts the form's old title, address and
+     * status at its next autosave: they became the variant's own, and publishing put them back on the page
+     */
+    public function testAnOpenVariantFormDoesntPutThePagesOldValuesBack(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $opened = json_decode(OpenDraftForm::opened($draft), true);
+        $posted = [
+            'title' => $draft->title,
+            'slug' => $draft->slug,
+            'typeId' => (string) $draft->getTypeId(),
+            'parentId' => '',
+            'authorIds' => array_map('strval', $draft->getAuthorIds()),
+            'enabledForSite' => [(string) $draft->siteId => '1'],
+            'fields' => ['x' => 'y'],
+        ];
+        $this->assertSame($posted, OpenDraftForm::withoutStaleValues($posted, $opened, $draft), 'Nothing changed');
+
+        $page->title = 'The page\'s new title';
+        $page->slug .= '-new';
+        $page->setEnabledForSite([(int) $page->siteId => false]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+        $draft = $test->getVariantEntry();
+        $this->assertSame('The page\'s new title', $draft->title);
+        $params = OpenDraftForm::withoutStaleValues($posted, $opened, $draft);
+        $this->assertSame(['typeId', 'parentId', 'authorIds', 'enabledForSite', 'fields'], array_keys($params));
+        $this->assertSame([(string) $draft->siteId => ''], array_combine(
+            array_map('strval', array_keys($params['enabledForSite'])),
+            $params['enabledForSite']
+        ));
+
+        // What someone typed in the form is the variant's own, then and later, also when typed back
+        $typed = ['title' => 'A variant title'] + $posted;
+        $this->assertSame('A variant title', OpenDraftForm::withoutStaleValues($typed, $opened, $draft)['title']);
+        $draft->title = 'A variant title';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        $again = OpenDraftForm::withoutStaleValues($posted, $opened, $test->getVariantEntry());
+        $this->assertSame($posted['title'], $again['title'] ?? null);
+        $this->assertArrayNotHasKey('slug', $again);
+    }
+
+    /** R20-V1: the page moved under another parent, which takes its drafts along */
+    public function testAnOpenVariantFormDoesntMoveThePageBack(): void
+    {
+        $section = Craft::$app->getEntries()->getSectionByHandle('guides');
+        if (!$section) {
+            $this->markTestSkipped('Needs the Guides structure from tests/ci/seed.php');
+        }
+        $sample = new Entry([
+            'sectionId' => $section->id,
+            'typeId' => $section->getEntryTypes()[0]->id,
+            'siteId' => (int) Craft::$app->getSites()->getPrimarySite()->id,
+        ]);
+        [$old, $new, $page] = [$this->makePageIn($sample), $this->makePageIn($sample), $this->makePageIn($sample)];
+        $structures = Craft::$app->getStructures();
+        $structures->append((int) $section->structureId, $page, $old);
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $opened = json_decode(OpenDraftForm::opened($test->getVariantEntry()), true);
+        $this->assertSame($old->id, $opened['parentId']);
+        $posted = ['parentId' => [(string) $old->id]];
+        $this->assertSame($posted, OpenDraftForm::withoutStaleValues($posted, $opened, $test->getVariantEntry()));
+
+        $structures->append((int) $section->structureId, $page, $new);
+        $draft = $test->getVariantEntry();
+        $this->assertSame($new->id, $draft->getParentId(), 'Craft moves the draft along');
+        $this->assertSame([], OpenDraftForm::withoutStaleValues($posted, $opened, $draft));
+        $other = ['parentId' => [(string) $test->id]];
+        $this->assertSame($other, OpenDraftForm::withoutStaleValues($other, $opened, $draft), 'Chosen in the form');
+    }
+
+    /**
+     * R20-V3: Craft's clean-up deletes its records of what changed in a page's blocks (it looks only for drafts of
+     * the block itself). Publishing put a block's old text back on the page, and nothing said so.
+     */
+    public function testPublishingKeepsThePagesNewerTextInABlockAfterCraftsCleanUp(): void
+    {
+        [$page, $matrix, $blockType] = $this->makeVersionedPage(true);
+        $text = $this->textField($matrix, $blockType);
+        $block = fn(string $title, string $value) => ['type' => $blockType, 'enabled' => true, 'title' => $title, 'fields' => [$text => $value]];
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1'], 'entries' => ['new1' => $block('Price', '$10')]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $first = fn(Entry $entry): Entry => $entry->getFieldValue($matrix)->status(null)->one();
+
+        $draft = $test->getVariantEntry();
+        $draftId = $draft->draftId;
+        $id = (string) $first($draft)->id;
+        $draft->setFieldValue($matrix, ['sortOrder' => [$id], 'entries' => [
+            $id => ['type' => $blockType, 'enabled' => true, 'title' => 'Best price', 'fields' => []],
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+        ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT, false);
+        sleep(1);
+
+        // The page's price is corrected after the test, and Craft cleans up
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $canonical = $first($page);
+        $page->setFieldValue($matrix, ['sortOrder' => [(string) $canonical->id], 'entries' => [(string) $canonical->id => $block('Price', '$12')]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+        foreach ([\craft\db\Table::CHANGEDFIELDS, \craft\db\Table::CHANGEDATTRIBUTES] as $table) {
+            Db::delete($table, ['elementId' => $canonical->id]);
+        }
+
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertSame($draftId, $test->getFirstVariant()->draftId);
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        $published = $first(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one());
+        $this->assertSame(['Best price', '$12'], [$published->title, $published->getFieldValue($text)]);
+    }
+
+    /**
+     * R20-P8: a module's code for when a draft has been applied fails: the variant was published, but the results said
+     * it couldn't be, and History didn't have it
+     */
+    public function testPublishingWhenAnotherPluginsCodeFailsAfterwards(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $draft->title = 'Published title';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT, false);
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+
+        $fails = static fn() => throw new \RuntimeException('A module of the site');
+        $service = \craft\services\Drafts::class;
+        \yii\base\Event::on($service, $service::EVENT_AFTER_APPLY_DRAFT, $fails);
+        try {
+            $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        } finally {
+            \yii\base\Event::off($service, $service::EVENT_AFTER_APPLY_DRAFT, $fails);
+        }
+        $this->assertSame('Published title', Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one()->title);
+        $this->assertTrue(\livehand\abtestcraft\records\ActivityRecord::find()
+            ->where(['testId' => $test->id, 'type' => Activity::TYPE_VARIANT_PUBLISHED])->exists(), 'In the History');
+    }
+
+    /**
+     * R20-V2: a Matrix field with its own blocks on each site numbers them from 1 on each. Two with the same place on
+     * different sites were taken for a tie, and the variant's blocks changed order.
+     *
+     * @group needs-sites-and-revisions
+     */
+    public function testBlocksOnDifferentSitesArentTied(): void
+    {
+        $sites = Craft::$app->getSites()->getAllSites();
+        if (count($sites) < 2) {
+            $this->markTestSkipped('Needs two sites');
+        }
+        [$page, $matrix, $blockType] = $this->makeVersionedPage(true);
+        $block = fn(string $title) => ['type' => $blockType, 'enabled' => true, 'title' => $title, 'fields' => []];
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1', 'new2', 'new3', 'new4'], 'entries' => [
+            'new1' => $block('A1'), 'new2' => $block('B1'), 'new3' => $block('A2'), 'new4' => $block('B2'),
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        $ids = array_map(fn(Entry $b) => (int) $b->id, $page->getFieldValue($matrix)->status(null)->all());
+        $set = function (array $places) use ($ids, $page): void {
+            foreach ($places as $i => $place) {
+                Db::update(\craft\db\Table::ELEMENTS_OWNERS, ['sortOrder' => $place], ['elementId' => $ids[$i], 'ownerId' => $page->id], [], false);
+            }
+        };
+        $places = fn(): array => array_map(fn(int $id) => (int) (new \craft\db\Query())->select(['sortOrder'])
+            ->from(\craft\db\Table::ELEMENTS_OWNERS)->where(['elementId' => $id, 'ownerId' => $page->id])->scalar(), $ids);
+        $untie = fn() => (new \ReflectionMethod(VariantDraftsService::class, 'untieBlockOrder'))
+            ->invoke(ABTestCraft::getInstance()->variantDrafts, (int) $page->id, []);
+
+        // (all on one site: a tie)
+        $set([1, 1, 2, 2]);
+        Db::delete(\craft\db\Table::ELEMENTS_SITES, ['and', ['elementId' => $ids], ['not', ['siteId' => $page->siteId]]]);
+        $untie();
+        $this->assertSame([1, 2, 3, 4], $places());
+
+        $set([1, 1, 2, 2]);
+        $second = $sites[0]->id === $page->siteId ? $sites[1]->id : $sites[0]->id;
+        Db::update(\craft\db\Table::ELEMENTS_SITES, ['siteId' => $second], ['elementId' => [$ids[1], $ids[3]]], [], false);
+        $untie();
+        $this->assertSame([1, 1, 2, 2], $places());
     }
 
     // ========================================

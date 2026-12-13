@@ -47,14 +47,24 @@ class AssignmentService extends Component
      * visitor keeps their version even if a later visit doesn't match (they
      * came from the campaign, then came back directly), so the same person
      * never sees both versions and their later conversions still count.
+     *
+     * Each view renews their cookies, so Cookie Duration runs from their last
+     * view: someone who came every week was split again, and counted twice,
+     * 30 days after their first (R20-JL-2).
+     *
+     * @param bool $countLater A new visitor is recorded, and counted with countNewVisitors() once the page has shown
      */
-    public function getOrAssignVariant(Test $test): ?string
+    public function getOrAssignVariant(Test $test, bool $countLater = false): ?string
     {
+        $this->countLater = $countLater;
         $variant = $this->getVisitorVariant($test);
         if ($variant !== null) {
             $variant = $this->checkCookieHasVisitor($test, $variant);
         }
-        $cookiesSet = $variant === null;
+        if ($variant !== null) {
+            $this->setVariantCookie($test, $variant);
+            $this->setVisitorIdCookie($this->getOrCreateVisitorId());
+        }
         $variant ??= $this->getStoredVariant($test);
 
         if ($variant === null) {
@@ -66,7 +76,7 @@ class AssignmentService extends Component
 
         // Also covers visitors assigned before the marker existed. Renewed
         // with the test's cookie, so it lasts as long as that does (R13-C11)
-        $this->ensureMarkerCookie($cookiesSet);
+        $this->setMarkerCookie();
 
         return $variant;
     }
@@ -154,19 +164,60 @@ class AssignmentService extends Component
      * Counts a visitor just saved. If the count fails (today's stats locked), their record goes too, so their next
      * visit links and counts them in the version their cookie shows (checkCookieHasVisitor()). Otherwise the record
      * made them a known visitor who was never counted, and their purchases counted against too few visitors (R16-L2).
+     *
+     * @param array<string, string> $groups
      */
-    private function countNewVisitor(Test $test, VisitorRecord $record, string $variant): bool
+    private function countNewVisitor(Test $test, VisitorRecord $record, string $variant, array $groups): void
     {
-        if (ABTestCraft::getInstance()->tracking->recordNewVisitor($test, $variant)) {
-            return true;
+        if ($this->countLater) {
+            $this->uncounted[] = [$test, $record, $variant, $groups];
+            return;
         }
+        if (ABTestCraft::getInstance()->tracking->recordNewVisitor($test, $variant)) {
+            ABTestCraft::getInstance()->segments->recordNewVisitor($test, $variant, $groups);
+            return;
+        }
+        $this->forgetVisitor($test, $record);
+    }
+
+    private bool $countLater = false;
+
+    /** @var array<array{0: Test, 1: VisitorRecord, 2: string, 3: array<string, string>}> */
+    private array $uncounted = [];
+
+    /**
+     * Count the visitors recorded for a page that has now been shown
+     */
+    public function countNewVisitors(): void
+    {
+        $this->countLater = false;
+        $uncounted = $this->uncounted;
+        $this->uncounted = [];
+        foreach ($uncounted as $visitor) {
+            $this->countNewVisitor(...$visitor);
+        }
+    }
+
+    /**
+     * Take back the visitors recorded for a page that wasn't shown to them after all. Their cookie keeps the
+     * version: the next view links and counts them in it (checkCookieHasVisitor()).
+     */
+    public function forgetUncountedVisitors(): void
+    {
+        $uncounted = $this->uncounted;
+        $this->uncounted = [];
+        foreach ($uncounted as [$test, $record]) {
+            $this->forgetVisitor($test, $record);
+        }
+    }
+
+    private function forgetVisitor(Test $test, VisitorRecord $record): void
+    {
         try {
             $record->delete();
         } catch (\Throwable $e) {
             Craft::error("Couldn't remove an uncounted visitor for test {$test->id}: " . $e->getMessage(), __METHOD__);
         }
-
-        return false;
     }
 
     /**
@@ -187,9 +238,7 @@ class AssignmentService extends Component
             return; // recorded by the visitor's parallel request
         }
         if ($saved) {
-            if ($this->countNewVisitor($test, $record, $variant)) {
-                $segments->recordNewVisitor($test, $variant, $groups);
-            }
+            $this->countNewVisitor($test, $record, $variant, $groups);
         } else {
             Craft::warning(
                 "Couldn't link a visitor ID for test {$test->id}: " . json_encode($record->getErrors()),
@@ -356,9 +405,7 @@ class AssignmentService extends Component
             return $saved;
         }
         if ($saved) {
-            if ($this->countNewVisitor($test, $record, $variant)) {
-                $segments->recordNewVisitor($test, $variant, $groups);
-            }
+            $this->countNewVisitor($test, $record, $variant, $groups);
         } else {
             $errorMsg = "Failed to save visitor assignment for test {$test->id}: " .
                 json_encode($record->getErrors());
@@ -504,17 +551,12 @@ class AssignmentService extends Component
     }
 
     /**
-     * Set the "in a test" marker cookie if the visitor doesn't have it, or
-     * renew it ($renew: a test's cookie was just set).
+     * Set or renew the "in a test" marker cookie.
      * Not HttpOnly on purpose: the cache-safe page-visit beacon reads it to
      * decide whether to send anything. Its value is only "1".
      */
-    private function ensureMarkerCookie(bool $renew = false): void
+    private function setMarkerCookie(): void
     {
-        if (!$renew && $this->getCookieValue(self::MARKER_COOKIE) === '1') {
-            return;
-        }
-
         setcookie(self::MARKER_COOKIE, '1', [
             'expires' => time() + ($this->getCookieDuration() * 24 * 60 * 60),
             'path' => '/',

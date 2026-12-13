@@ -242,8 +242,10 @@ class DiagnosticsService extends Component
                     . ($stats['convertedVisitors'][$version] ?? 0) . ' converted ('
                     . ($stats['conversionRates'][$version] ?? 0) . '%)';
             }
-            $lines[] = '- Planned sample ' . ($stats['sampleSizeNeeded'] ?? '?') . ' per version, '
-                . ($stats['progressPercent'] ?? 0) . '% reached, day ' . ($stats['daysRunning'] ?? 0)
+            $lines[] = '- Planned sample ' . (!empty($stats['waitingForBaseline'])
+                ? 'not known until the original has conversions'
+                : ($stats['sampleSizeNeeded'] ?? '?') . ' per version, ' . ($stats['progressPercent'] ?? 0)
+                    . '% reached') . ', day ' . ($stats['daysRunning'] ?? 0)
                 . ' (minimum ' . ($stats['minimumDays'] ?? '?') . ')';
             $lines[] = '- Winner by the numbers: ' . ($stats['winner'] ?? 'none') . ', confidence '
                 . number_format((float) ($stats['confidencePercent'] ?? 0), 1) . '%'

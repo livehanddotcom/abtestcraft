@@ -928,6 +928,12 @@
      * that has a custom goal with this event name
      */
     A.trackConversion = function(eventName) {
+        // A page that's arriving in this document: kept for it (its page-visit script says when it starts)
+        if (A._next && A._next()) {
+            A._q = A._q || [];
+            A._q.push([eventName, true]);
+            return;
+        }
         earlyEvents.push(eventName);
         for (var i = 0; i < instances.length; i++) {
             instances[i].trackCustom(eventName);
@@ -955,7 +961,8 @@
         var queued = A._q || [];
         A._q = [];
         for (var j = 0; j < queued.length; j++) {
-            A.trackConversion(queued[j]);
+            // (a page cached before 1.10.0 queues the name on its own)
+            A.trackConversion([].concat(queued[j])[0]);
         }
     };
 

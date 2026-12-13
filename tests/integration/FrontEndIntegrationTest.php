@@ -124,11 +124,15 @@ class FrontEndIntegrationTest extends Unit
         $this->assertStringContainsString('"testHandle":"' . $test->handle . '"', $response['body'], 'Tracking script');
         $this->assertStringContainsString('"variant":"variant"', $response['body']);
 
-        // Coming back: same version, no new assignment
+        // Coming back: same version, no new assignment, and the cookies' time starts again (R20-JL-2)
         for ($i = 0; $i < 3; $i++) {
             $again = $this->get('/pages/original-page', $response['cookies']);
             $this->assertSame('Variant page', $this->title($again));
-            $this->assertArrayNotHasKey('_abtestcraft_vid', $again['newCookies'], 'No new visitor ID');
+            $this->assertSame($visitorId, $again['newCookies']['_abtestcraft_vid'] ?? null, 'The same visitor ID');
+            $this->assertSame(
+                $this->cookieFor($test, 'variant'),
+                $again['newCookies']["_abtestcraft_{$test->siteId}_{$test->handle}"] ?? null
+            );
         }
 
         $this->assertSame(1, $this->visitorCount($test), 'Counted once');
@@ -342,6 +346,21 @@ class FrontEndIntegrationTest extends Unit
     /**
      * The tracking script on a tested page is the compacted one (it's sent inline on every tested page)
      */
+    /**
+     * R20-JK-2: asked for another version (an update that hasn't reached every server), a server's own was kept for a
+     * year under that version's address
+     */
+    public function testOnlyThisVersionOfTheScriptIsKept(): void
+    {
+        $path = '/index.php?p=actions/abtestcraft/track/script&v=';
+        $own = $this->get($path . \livehand\abtestcraft\services\PageVisitService::scriptVersion());
+        $this->assertStringContainsString('immutable', $own['headers']['cache-control'] ?? '');
+        $other = $this->get($path . '0123456789ab');
+        $this->assertSame([200, $own['body']], [$other['status'], $other['body']]);
+        $this->assertStringContainsString('no-store', $other['headers']['cache-control'] ?? '');
+        $this->assertStringNotContainsString('max-age', $other['headers']['cache-control'] ?? '');
+    }
+
     public function testTheScriptOnATestedPageIsCompacted(): void
     {
         $this->createTest(['trafficSplit' => 100]);
@@ -420,7 +439,8 @@ class FrontEndIntegrationTest extends Unit
         // Speculation rules (prefetch, prerender), the address bar's prerender, older browsers' prefetch links
         foreach (['Sec-Purpose: prefetch', 'Sec-Purpose: prefetch;prerender', 'Purpose: prefetch', 'X-Moz: prefetch'] as $header) {
             $response = $this->request('GET', '/pages/original-page', [], [], self::BROWSER, [$header], true);
-            $this->assertSame(503, $response['status'], "{$header}: refused, so the browser loads the page when it's opened");
+            // (410, not 503: a CDN counts a 5xx as the server being down, R20-C2)
+            $this->assertSame(410, $response['status'], "{$header}: refused, so the browser loads the page when it's opened");
             $this->assertSame([], $this->abtestcraftCookies($response), $header);
             $this->assertStringContainsString('no-store', $response['headers']['cache-control'] ?? '', $header);
         }
@@ -439,8 +459,8 @@ class FrontEndIntegrationTest extends Unit
 
     /**
      * R19-B2: Turbo fetches a link's page when the mouse is over it, and shows that answer if the link is clicked. A
-     * 503 was shown as the page, and a page with a version in it would be a visit nobody made: it gets the page with
-     * tags that make Turbo load it for real. htmx's preload extension drops a 503, as browsers do.
+     * refusal was shown as the page, and a page with a version in it would be a visit nobody made: it gets the page
+     * with tags that make Turbo load it for real. htmx's preload extension drops a refusal, as browsers do.
      */
     public function testLinksFetchedOnHoverAreLoadedAgainWhenClicked(): void
     {
@@ -449,12 +469,12 @@ class FrontEndIntegrationTest extends Unit
         $turbo = $this->request('GET', '/pages/original-page', [], [], self::BROWSER, ['X-Sec-Purpose: prefetch'], true);
         $this->assertSame(200, $turbo['status']);
         $this->assertStringContainsString('<meta name="turbo-visit-control" content="reload">', $turbo['body']);
-        $this->assertStringContainsString('<meta name="turbo-cache-control" content="no-cache">', $turbo['body']);
+        $this->assertStringContainsString('<meta name="turbo-cache-control" content="no-preview">', $turbo['body']);
         $this->assertStringContainsString('no-store', $turbo['headers']['cache-control'] ?? '');
         $this->assertSame([], $this->abtestcraftCookies($turbo));
 
         $htmx = $this->request('GET', '/pages/original-page', [], [], self::BROWSER, ['HX-Request: true', 'HX-Preloaded: true'], true);
-        $this->assertSame(503, $htmx['status']);
+        $this->assertSame(410, $htmx['status']);
         $this->assertSame([], $this->abtestcraftCookies($htmx));
         $this->assertSame(0, $this->visitorCount($test));
 
@@ -464,6 +484,52 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(1, $this->visitorCount($test));
         $plain = $this->request('GET', '/pages/contact', [], [], self::BROWSER, ['X-Sec-Purpose: prefetch']);
         $this->assertStringNotContainsString('turbo-visit-control', $plain['body']);
+    }
+
+    /**
+     * R20-JL-1: a page whose own template sends the visitor elsewhere or turns them away wasn't seen, and counted
+     */
+    public function testAPageThatTurnsTheVisitorAwayIsntCounted(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+
+        foreach (['login' => 302, 'redirect' => 302, '404' => 404] as $gate => $status) {
+            $gate = (string) $gate;
+            $away = $this->get('/pages/original-page?gate=' . $gate);
+            $this->assertSame($status, $away['status'], $gate);
+            $this->assertSame(0, $this->visitorCount($test), $gate);
+            $this->assertSame([0, 0], [$this->dailyVisitors($test)['variant'], $this->impressions($test)], $gate);
+        }
+
+        // Let in: counted, in the version their cookie has (even after the split changed), and only for pages they saw
+        Db::update('{{%abtestcraft_variants}}', ['trafficShare' => 0], ['testId' => $test->id]);
+        $seen = $this->get('/pages/original-page', $away['cookies']);
+        $this->assertSame('Variant page', $this->title($seen));
+        $this->assertSame([1, 1], [$this->dailyVisitors($test)['variant'], $this->impressions($test)]);
+        $this->get('/pages/original-page?gate=redirect', $seen['cookies']);
+        $this->assertSame([1, 1, 1], [$this->visitorCount($test), $this->dailyVisitors($test)['variant'], $this->impressions($test)]);
+    }
+
+    /**
+     * R20-L4: Turbo fetching a frame's link on hover, for someone in the test: their version, not counted. Told to
+     * load the whole page, a click replaced the page instead of the frame.
+     */
+    public function testAFramesLinkFetchedOnHoverShowsAVisitorTheirVersion(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $headers = ['X-Sec-Purpose: prefetch', 'Turbo-Frame: list'];
+        $hover = fn(array $cookies) => $this->request('GET', '/pages/original-page', [], $cookies, self::BROWSER, $headers);
+
+        // Someone new is assigned when they open the page
+        $new = $hover([]);
+        $this->assertStringContainsString('turbo-visit-control', $new['body']);
+        $this->assertSame([[], 0], [$this->abtestcraftCookies($new), $this->visitorCount($test)]);
+
+        $cookies = $this->get('/pages/original-page')['cookies'];
+        $frame = $hover($cookies);
+        $this->assertSame('Variant page', $this->title($frame));
+        $this->assertStringNotContainsString('turbo-visit-control', $frame['body']);
+        $this->assertSame([1, 1], [$this->visitorCount($test), $this->impressions($test)], 'Not a view');
     }
 
     public function testConsentIsRequiredWhenSwitchedOn(): void
@@ -722,7 +788,11 @@ class FrontEndIntegrationTest extends Unit
         $again = $this->get('/pages/original-page', $first['cookies']);
         $this->assertSame('Original page', $this->title($again), 'Its visitors see the original');
         $this->assertStringNotContainsString('"testHandle":"' . $test->handle . '"', $again['body'], 'No tracking script');
-        $this->assertArrayNotHasKey($cookie, $again['newCookies'], 'Not moved to another version');
+        $this->assertSame(
+            $this->cookieFor($test, 'variant2'),
+            $again['cookies'][$cookie] ?? null,
+            'Not moved to another version'
+        );
 
         // New visitors never get it
         for ($i = 0; $i < 10; $i++) {
@@ -1316,6 +1386,12 @@ class FrontEndIntegrationTest extends Unit
         }
 
         return $counts;
+    }
+
+    private function impressions(Test $test): int
+    {
+        return (int) (new Query())->from('{{%abtestcraft_daily_stats}}')
+            ->where(['testId' => $test->id, 'goalType' => null])->sum('[[impressions]]');
     }
 
     private function convertedVisitors(Test $test, string $goalType): int

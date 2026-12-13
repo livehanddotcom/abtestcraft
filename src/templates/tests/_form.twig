@@ -1430,8 +1430,21 @@ ABTestCraft.trackConversion('your-event-name');</code>
 {% endblock %}
 
 {% js %}
-    // Auto-generate handle from name
-    new Craft.HandleGenerator('#name', '#handle');
+    {% if not test.handle %}
+        // The handle follows the name until someone types one. Only for a test without one: it also fills the handle
+        // in when the form is saved, and a saved test's handle was replaced each time (R20-JM-1)
+        var handles = new Craft.HandleGenerator('#name', '#handle');
+        // Camel case whatever the site's `handleCasing`: handles with a capital first or underscores aren't accepted
+        handles.generateTargetValue = function (name) {
+            var casing = Craft.handleCasing;
+            Craft.handleCasing = 'camel';
+            try {
+                return Craft.HandleGenerator.prototype.generateTargetValue.call(this, name);
+            } finally {
+                Craft.handleCasing = casing;
+            }
+        };
+    {% endif %}
 
     // Variant: a draft of the original page, or another entry
     (function () {

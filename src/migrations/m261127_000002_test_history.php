@@ -27,6 +27,8 @@ use craft\helpers\StringHelper;
  */
 class m261127_000002_test_history extends Migration
 {
+    use AddsForeignKeys;
+
     private const TESTS = '{{%abtestcraft_tests}}';
     private const ACTIVITY = '{{%abtestcraft_activity}}';
 
@@ -55,11 +57,12 @@ class m261127_000002_test_history extends Migration
                 'dateUpdated' => $this->dateTime()->notNull(),
                 'uid' => $this->uid(),
             ]);
-            $this->createIndex(null, self::ACTIVITY, ['testId', 'eventAt']);
-            $this->addForeignKey(null, self::ACTIVITY, ['testId'], self::TESTS, ['id'], 'CASCADE', 'CASCADE');
-            $this->addForeignKey(null, self::ACTIVITY, ['userId'], '{{%users}}', ['id'], 'SET NULL', 'CASCADE');
-            $this->addForeignKey(null, self::ACTIVITY, ['noteUserId'], '{{%users}}', ['id'], 'SET NULL', 'CASCADE');
-
+        }
+        $this->createIndexIfMissing(self::ACTIVITY, ['testId', 'eventAt']);
+        $this->addForeignKeyIfMissing(self::ACTIVITY, ['testId'], self::TESTS, 'CASCADE');
+        $this->addForeignKeyIfMissing(self::ACTIVITY, ['userId'], '{{%users}}', 'SET NULL');
+        $this->addForeignKeyIfMissing(self::ACTIVITY, ['noteUserId'], '{{%users}}', 'SET NULL');
+        if (!(new Query())->from(self::ACTIVITY)->exists($this->db)) {
             $this->backfill();
         }
 

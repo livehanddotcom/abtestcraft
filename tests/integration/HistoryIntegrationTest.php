@@ -435,6 +435,17 @@ class HistoryIntegrationTest extends Unit
         $this->assertNull($plugin->state->get(TestRulesService::START_RETRY_STATE_KEY . $test->id));
     }
 
+    /** R20-R7: started by hand while its schedule was trying again: the next schedule had no tries left */
+    public function testAStartByHandGivesALaterScheduleItsOwnHour(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null]);
+        $key = TestRulesService::START_RETRY_STATE_KEY . $test->id;
+        $plugin->state->set($key, (string) (time() - 3000));
+        $this->assertTrue($plugin->tests->startTest($test));
+        $this->assertNull($plugin->state->get($key));
+    }
+
     public function testAScheduledStartIsGivenUpAfterAnHourOrWhenItCantWork(): void
     {
         $plugin = ABTestCraft::getInstance();

@@ -1160,7 +1160,7 @@ class PageCacheIntegrationTest extends Unit
         $private = ['cache-control' => 'private, no-cache'];
 
         foreach (['content="ESI/1.0"', ['content="ESI/1.0"', 'content="ESI/1.0"'], 'max-age=3600, content="ESI/1.0"'] as $value) {
-            $this->assertSame(['surrogate-control' => 'content="ESI/1.0"'] + $private, $after(['Surrogate-Control' => $value]));
+            $this->assertSame(['surrogate-control' => 'no-store, content="ESI/1.0"'] + $private, $after(['Surrogate-Control' => $value]));
         }
         $this->assertSame($private, $after(['Surrogate-Control' => 'max-age=3600, stale-while-revalidate=30']));
         $this->assertSame($private, $after(['X-LiteSpeed-Cache-Control' => 'public, max-age=3600']));
@@ -1184,14 +1184,22 @@ class PageCacheIntegrationTest extends Unit
         $general = Craft::$app->getConfig()->getGeneral();
         $caching = $general->enableTemplateCaching;
         Event::on(\yii\web\Response::class, \yii\web\Response::EVENT_AFTER_PREPARE, $public);
+        $seen = [];
+        $cache = function (Event $event) use (&$seen) {
+            $seen[] = $event->sender->getHeaders()->get('Cache-Control');
+        };
+        Event::on(\craft\web\Response::class, \yii\web\Response::EVENT_AFTER_PREPARE, $cache);
         $pageCache = new \livehand\abtestcraft\services\PageCacheService();
         try {
             $pageCache->excludeCurrentRequest();
             $response = new \craft\web\Response();
+            $response->getHeaders()->set('Cache-Control', 'public, max-age=60');
             $response->trigger(\yii\web\Response::EVENT_AFTER_PREPARE);
             $this->assertSame('private, no-cache', $response->getHeaders()->get('Cache-Control'));
+            $this->assertSame(['private, no-cache'], $seen, 'A page cache written in PHP looks here (R20-C3)');
         } finally {
             Event::off(\yii\web\Response::class, \yii\web\Response::EVENT_AFTER_PREPARE, $public);
+            Event::off(\craft\web\Response::class, \yii\web\Response::EVENT_AFTER_PREPARE, $cache);
             $general->enableTemplateCaching = $caching;
             $blitz = class_exists('putyourlightson\\blitz\\Blitz') ? \putyourlightson\blitz\Blitz::$plugin : null;
             if ($blitz !== null) {
@@ -1217,6 +1225,8 @@ class PageCacheIntegrationTest extends Unit
         $copies = [$base, "$base?a=1", strtoupper($base) . '?b=2', "$base/p2", "$base/p34?c=3", strtoupper("$base/p5")];
         $others = ["$base/press", "$base/p2x", "$base-2", "$base/below", "$base/below/p2", "other/$base", "other?x=$base"];
         $hasHash = $db->columnExists('{{%blitz_caches}}', 'uriHash');
+        $general = Craft::$app->getConfig()->getGeneral();
+        $trigger = $general->pageTrigger;
         foreach ([...$copies, ...$others] as $uri) {
             $db->createCommand()->insert('{{%blitz_caches}}', ['siteId' => $siteId, 'uri' => $uri]
                 + ($hasHash ? ['uriHash' => md5($uri)] : []))->execute();
@@ -1225,7 +1235,16 @@ class PageCacheIntegrationTest extends Unit
             $find = new \ReflectionMethod(\livehand\abtestcraft\services\PageCacheService::class, 'withCachedVariants');
             $found = $find->invoke(new \livehand\abtestcraft\services\PageCacheService(), $siteId, [$base, "$base-none"]);
             $this->assertEqualsCanonicalizing([...$copies, "$base-none"], $found);
+
+            // A page trigger with a letter outside ASCII (R20-R5)
+            $uri = "$base/straße2";
+            $db->createCommand()->insert('{{%blitz_caches}}', ['siteId' => $siteId, 'uri' => $uri]
+                + ($hasHash ? ['uriHash' => md5($uri)] : []))->execute();
+            $general->pageTrigger = 'straße';
+            $found = $find->invoke(new \livehand\abtestcraft\services\PageCacheService(), $siteId, [$base]);
+            $this->assertContains($uri, $found);
         } finally {
+            $general->pageTrigger = $trigger;
             $db->createCommand()->delete('{{%blitz_caches}}', ['like', 'lower([[uri]])', $base])->execute();
         }
     }

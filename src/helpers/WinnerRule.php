@@ -46,8 +46,9 @@ final class WinnerRule
      * @param array<string, array{p: float, better: bool}> $now Per variant still in the test: its p-value, corrected
      *     for the number of variants, and whether it's ahead of the original
      * @param string $at The time now
-     * @return array{called: array, looks: array<string, mixed>, isFirstLook: bool, isChanged: bool} `called`: the
-     *     variants that clearly differ, with the p-value (`p`) and time (`at`) of the look that called them
+     * @return array{called: array, past: array, looks: array<string, mixed>, isFirstLook: bool, isChanged: bool}
+     *     `called`: the variants that clearly differ, with the p-value (`p`) and time (`at`) of the look that called
+     *     them; `past`: the same for those that were ahead then, and have faded too far since
      */
     public static function judge(?array $looks, array $now, float $alpha, string $at): array
     {
@@ -55,9 +56,12 @@ final class WinnerRule
         $isChanged = $isFirstLook;
         $looks ??= ['at' => $at, 'first' => $now, 'later' => []];
 
-        $called = [];
+        $called = $past = [];
         foreach ($now as $key => $current) {
             $first = $looks['first'][$key] ?? null;
+            if ($first !== null && $first['better'] && $first['p'] <= self::level($alpha, true)) {
+                $past[$key] = ['p' => $first['p'], 'at' => $looks['at']];
+            }
             if (self::stands($first, $current, self::level($alpha, true))) {
                 $called[$key] = ['p' => $first['p'], 'at' => $looks['at']];
                 continue;
@@ -68,12 +72,21 @@ final class WinnerRule
                 $later = $looks['later'][$key] = $current + ['at' => $at];
                 $isChanged = true;
             }
+            if ($later !== null && $later['better'] && $later['p'] <= $level) {
+                $past[$key] = ['p' => $later['p'], 'at' => $later['at']];
+            }
             if (self::stands($later, $current, $level)) {
                 $called[$key] = ['p' => $later['p'], 'at' => $later['at']];
             }
         }
 
-        return ['called' => $called, 'looks' => $looks, 'isFirstLook' => $isFirstLook, 'isChanged' => $isChanged];
+        return [
+            'called' => $called,
+            'past' => array_diff_key($past, $called),
+            'looks' => $looks,
+            'isFirstLook' => $isFirstLook,
+            'isChanged' => $isChanged,
+        ];
     }
 
     /**

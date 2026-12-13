@@ -131,6 +131,10 @@ Drafts exist in every site of their page, and fields that aren't translatable ar
 - **A block the draft edited** gets the page's later edits to its other fields from Craft 5.6.2. On earlier versions it keeps what it had in its fields when the draft edited it, though its title and the blocks inside it still get the page's edits.
 - **Reverting the page** to an earlier revision counts as a page save: the draft gets the page's content back, except where the draft has its own edits. A block the revert brings back to the page comes back to the draft too, unless the draft removed it itself: then publishing the variant would remove it from the page again.
 
+- **A Matrix field shown as an element index** (its **View Mode**) isn't kept per draft by Craft: its entries are edited one by one, and there's only the page's own. Editing one from the variant draft changes the original page too, at once, for every visitor. The variant draft's notice names such fields. Test a change to those entries with a **Use a different entry** test instead.
+
+The variant draft can stay open in the entry editor while someone edits the page. What you changed in it is kept, and what you didn't change follows the page.
+
 For bigger changes to the page, end the test first, or make the same change in the variant draft.
 
 Uninstalling ABTestCraft leaves variant drafts as regular drafts.
@@ -140,6 +144,10 @@ Uninstalling ABTestCraft leaves variant drafts as regular drafts.
 The variant is another entry, usually a disabled copy of the page, rendered with its own template at the original page's address. Use this for a different template or section, or a page built separately. Its own URL gets `noindex` and a canonical link to the original while the test runs (replacing the robots and canonical tags and headers from SEO plugins such as SEOmatic), and child pages of the original, at every level, follow the visitor's version. With SEOmatic, the variant entry is also left out of its sitemaps while the test runs or is paused, and while its winner is shown.
 
 At the original's address the variant takes the original page's place: in templates, `entry.url`, `entry.children`, `entry.parent`, `entry.level`, its siblings and `entry.localized` (a language switcher) are the original page's, and stay element queries, so `entry.children.limit(5)` works as usual. Everything else is the variant entry's own, including `entry.slug`, `entry.section`, `entry.type`, its status and dates, and `entry.supportedSites`: a template that picks navigation or includes by slug, or lists the sites from `supportedSites`, sees the variant's.
+
+Read the page from `entry` in its template. On a Single, the variable named after its section (`homepage`, with Craft's `preloadSingles`) is the variant too, but a page fetched by the template itself (`craft.entries.section('homepage').one()`) is always the original.
+
+A variant entry that's **enabled** is a page like any other: besides its own address, it's in your lists, search results, feeds, the JSON and GraphQL your templates or front end ask for, and Craft's own search. Keep it disabled, as a copy made for a test normally is.
 
 `entry.id` is still the variant entry's. Where a template looks the page up by its ID, or records something against it, use `craft.abtestcraft.page(entry)`, which is the original page for variant visitors and the entry itself everywhere else:
 
@@ -183,7 +191,7 @@ Clicks inside an embedded frame from another site (a map, a booking widget, a vi
 
 Page-visit goals always count on the page you choose. The Craft Commerce goals (Purchases and Added to cart) always count on any page, since checkout is rarely the tested page. Tests created before 1.7.0 keep counting as they always did (clicks, downloads and custom events on the tested page; Easy-mode form entries as described below) until you choose an option; changing it on a running test only affects conversions from then on.
 
-Choose a test's goals before it starts. A goal added to a running test counts only from then on, and visitors already in the test count as not having converted on it. If the traffic split was changed too, one version can have more of those visitors, which makes it look worse than it is: the results page then says the result can't be trusted, and no winner is called. To measure something else, end the test and start a new one.
+Choose a test's goals before it starts. A goal added to a running test counts only from then on, and visitors already in the test count as not having converted on it. If the traffic split was changed too, one version can have more of those visitors, which makes it look worse than it is: the results page then says the result can't be trusted, no winner is called, and the safety guardrail doesn't act on that goal. To measure something else, end the test and start a new one.
 
 ### Phone Click
 Tracks clicks on `tel:` links.
@@ -198,7 +206,7 @@ Tracks form submissions with smart detection:
   - Tests from before 1.7.0 that haven't chosen an option: a selected form counts wherever it's submitted, and with no forms selected, any form counts only when it's submitted on the tested page.
 - **Advanced Mode**: Configure CSS selectors for custom forms. Detected in the browser, where **Count goals on** says. Success is detected in one of three ways:
   - **Success Message Appears** (AJAX forms): counted when an element matching the selector is shown after the form is sent, whether it's added to the page, unhidden (`hidden`, `class` or `style`), or a fixed-position toast. The message has to appear within 60 seconds of sending. If an element matching the selector is already on show when the form is sent (the last try's message, say), it has to change to count.
-  - **Thank You Page Redirect** (forms that load a new page): counted when the visitor reaches the thank-you page after sending the form, so a submission the server turns down (the form shown again with errors) or one the page's own script stops doesn't count. The thank-you page must be a page of your Craft site. If it's the form's own page with a query string (`/contact?sent=1`), those query parameters must be there too. A form that opens its answer in a new tab (`target="_blank"`) isn't counted this way: use **Any Submission** for it.
+  - **Thank You Page Redirect** (forms that load a new page): counted when the visitor reaches the thank-you page after sending the form, so a submission the server turns down (the form shown again with errors) or one the page's own script stops doesn't count. The thank-you page must be a page of your Craft site. If it's the form's own page with a query string (`/contact?sent=1`), those query parameters must be there too. A form that opens its answer in a new tab (`target="_blank"`) isn't counted this way: use **Any Submission** for it. For a form on another page than the tested one, a **Page Visit** goal for the thank-you page is the safer choice: a form sent in the first moments after its page opens, before the tracking script has loaded there, isn't seen.
   - **Any Submission**: counted when the form is sent, whether or not it succeeds.
 
 Spam checks that Freeform runs later in the queue (such as AI-based spam checks) can't be taken into account, because the conversion is recorded when the form is submitted.
@@ -233,7 +241,7 @@ Configure global settings in **ABTestCraft > Settings**:
 
 | Setting | Key in `config/abtestcraft.php` | Default | Description |
 |---------|-----|---------|-------------|
-| Cookie Duration | `cookieDuration` | 30 days | How long visitor assignments persist |
+| Cookie Duration | `cookieDuration` | 30 days | How long a visitor keeps their version after their last view of a tested page |
 | Track Phone Clicks | `trackPhoneClicks` | On | Automatically track tel: links |
 | Track Email Clicks | `trackEmailClicks` | On | Automatically track mailto: links |
 | Track Form Submissions | `trackFormSubmissions` | On | Automatically track form submits |
@@ -298,9 +306,10 @@ Each test also has, on its settings page:
   | 99% | 99.2% | 99.98% |
 
   - In simulations of 60,000 tests with identical versions at 95%, 4.2% had a winner by twice the planned sample and 4.9% by ten times. Asking for 95% at every look gave one in 16% and more than 25%.
-  - A real difference the size of the Minimum Detectable Effect is found at the planned sample in about 77% of tests, in 87% by twice the sample and in 97% by three times. If there's no winner at the planned sample, only a clear difference makes one later, so ending the test there is usually the best choice.
-  - A winner that was called stays called unless its confidence drops below 80%. The results page says when it was called and at what confidence.
-  - The test starts afresh if you change what it's judged on (the primary goal, or rate against revenue).
+  - A real difference the size of the Minimum Detectable Effect is found at the planned sample in about 75% of tests, in 87% by twice the sample and in 97% by three times. Judged on revenue per visitor it's fewer, about 60% at the planned sample, since order values vary so much. If there's no winner at the planned sample, only a clear difference makes one later, so ending the test there is usually the best choice.
+  - A winner that was called stays called unless its confidence drops below 80%. The results page says when it was called and at what confidence, also after it has faded. The Tests list, the weekly summary and the email when a test ends say when it's less clear than it was.
+  - Each goal is judged on its own. Change what a test is judged on (the primary goal, or rate against revenue), and the new goal gets its own first look. Change back, and the first one carries on where it was: it doesn't get a second first look.
+  - Lowering the Minimum Detectable Effect after that first look makes the planned sample larger, but a winner still needs the higher confidence. Choose it before the test starts.
   - A test that ended before updating to 1.10.0 keeps its verdict, at the threshold itself.
 - **No significant difference** once the sample is reached means the change didn't make a measurable difference: either version is a reasonable choice. With several variants, one that did clearly worse than the original is named, even though none won. **No clear winner** means a result came close, past the threshold but short of what a winner needs.
 - **Split check.** If visitors split noticeably differently from the traffic split (for example 60/40 on a 50/50 test), the results page warns you: a page cache, redirect or bot traffic is usually affecting one version, which makes the comparison unreliable. It warns only from 100 visitors and when the split is very unlikely to be chance (p < 0.001). Once the guardrail switches a variant off, new visitors are split between the versions still in the test in proportion to their shares, and the check compares those versions.
@@ -309,7 +318,7 @@ Each test also has, on its settings page:
 - **Small and empty numbers.**
   - A comparison needs at least 10 visitors in each version. Below that it shows no confidence.
   - A variant with no visitors yet shows no improvement, rather than −100%.
-  - Until the original has a conversion (or, judged on revenue, some revenue), there's nothing to work out the planned sample from. Each version then needs 1,000 visitors.
+  - Until the original has a conversion, there's nothing to work out the planned sample from, and the test isn't judged: it says it's waiting for conversions. The exception is a goal the original can't or hardly ever reaches (a form only the variant has, say). Once the variants convert so well that the original should have had about 10 conversions too, having none is a result.
   - A Minimum Detectable Effect that would take the original's rate past 100% is planned as a rise to 99.99%.
 - **The 95% range** beside each rate is a Wilson score interval. It stays sensible on small samples and at 0% or 100%: 0 of 500 visitors is "0% to 0.76%", not "0% to 0%".
 - **The range on a change in revenue per visitor** (Fieller's method) leaves out 0% whenever the difference itself is clear, so a winner's range never includes a loss.
@@ -431,7 +440,8 @@ The results page, the shared results link and the Tests list say who a targeted 
 Only real visitors take part in tests. These see the control, get no cookies and aren't counted:
 
 - **Bots**: search engine crawlers, link previews (Slack, Facebook, Bluesky, Mastodon and the like), uptime monitors, headless browsers and HTTP libraries such as curl. Bots don't keep cookies, so otherwise each request would count as a new visitor. Turn off with **Exclude Bots**.
-- **Prefetches and prerenders**: a browser loading a tested page ahead of time, in case the visitor opens it (Chrome's speculation rules, `<link rel="prefetch">`, Firefox's link prefetching). The request gets a `503` with `Cache-Control: no-store`, which browsers drop, and the page is loaded normally if the visitor does open it. A goal page that's prerendered is only counted once the visitor actually sees it. Turbo and htmx, which fetch links on hover, are covered too (see [Turbo, htmx and single-page sites](#turbo-htmx-and-single-page-sites)).
+- **Prefetches and prerenders**: a browser loading a tested page ahead of time, in case the visitor opens it (Chrome's speculation rules, `<link rel="prefetch">`, Firefox's link prefetching). The request gets a `410` with `Cache-Control: no-store`, which browsers drop, and the page is loaded normally if the visitor does open it. A goal page that's prerendered is only counted once the visitor actually sees it. Turbo and htmx, which fetch links on hover, are covered too (see [Turbo, htmx and single-page sites](#turbo-htmx-and-single-page-sites)).
+- **Visitors the page turns away**: when a tested page's own template sends someone elsewhere or refuses them (`{% requireLogin %}`, `{% requirePermission %}`, `{% redirect %}`, `{% exit 404 %}`), they haven't seen it. They're counted when they do.
 - **`HEAD` requests**: link checkers and monitors that only ask for the headers. A CDN or caching proxy may turn a `HEAD` request into a normal one before it reaches your site (nginx's cache does by default), and then it counts like a visit unless it's recognized as a bot, as most monitors and link checkers are.
 - **Control panel users**: anyone logged in with control panel access (also while using **Log in as** to see the site as another user), so editors checking their own pages don't skew results. Turn off with **Exclude Control Panel Users**.
 - **Previews**: Live Preview and shared preview links.
@@ -535,7 +545,7 @@ Results then only reflect visitors who consented. Visitors join a test on their 
 
 ### Cookies
 
-ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS. "Cookie Duration" is the setting (30 days by default). With **Require Consent** on, none is set before consent, and withdrawing consent removes them all except the record of the choice: about half a second after Google Consent Mode or `ABTestCraft.setConsent(false)` says so, or, when only the banner's own cookie records it, on the visitor's next page view that reaches Craft.
+ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS. "Cookie Duration" is the setting (30 days by default). The first three are renewed each time the visitor sees a tested page while its test runs, so for them it runs from the visitor's last view of one, not their first: someone who comes back every week keeps their version for the whole test. If your privacy policy says how long cookies last, word it that way. With **Require Consent** on, none is set before consent, and withdrawing consent removes them all except the record of the choice: about half a second after Google Consent Mode or `ABTestCraft.setConsent(false)` says so, or, when only the banner's own cookie records it, on the visitor's next page view that reaches Craft.
 
 | Cookie | Holds | Lasts | Set |
 |--------|-------|-------|-----|
@@ -614,6 +624,8 @@ Access A/B test information in your templates via `craft.abtestcraft`:
 {# The page an entry stands for: the original page for visitors shown a variant entry, otherwise the entry #}
 {% set page = craft.abtestcraft.page(entry) %}
 ```
+
+With [Sprig](https://plugins.craftcms.com/sprig), or any other request that renders only part of a page, there's no tested page to ask about: `getActiveVariant()` is empty when a component refreshes itself. Pass it in when the page renders, for example `{{ sprig('_components/offer', { version: craft.abtestcraft.getActiveVariant() }) }}`, and keep it when the component refreshes (with `s-val:version`, or a hidden input).
 
 These never stop a page: if the plugin's database work fails, they answer as Craft would without the plugin (the entry's own parent and children), and the page is kept out of page caches.
 
@@ -701,7 +713,7 @@ Sent by the page-visit beacon. Records page-visit goals for the requesting visit
 ./craft abtestcraft/tests/recalculate-stats <testId or handle>
 
 # Delete visitor assignment records older than 90 days from completed tests
-# (--days=<n> changes the age, --force skips the confirmation)
+# (--days=<n> changes the age, 1 or more; --force skips the confirmation)
 ./craft abtestcraft/tests/cleanup
 
 # Print a test's results as CSV (only the CSV goes to standard output)
@@ -729,9 +741,16 @@ When a visitor is assigned to a test, they also get a `_abtestcraft_on=1` cookie
 
 ### Turbo, htmx and single-page sites
 
-With Hotwire Turbo Drive, and htmx's boosted links (`hx-boost`), a new page is shown without a full page load. ABTestCraft notices: each tested page counts its own visit and goals, and the last page's stop. A tested page fetched on hover isn't counted until the visitor opens it.
+With Hotwire Turbo Drive, and htmx's boosted links (`hx-boost`), a new page is shown without a full page load. ABTestCraft notices: each tested page counts its own visit and goals, and the last page's stop. A custom event a page's own script reports while the page arrives counts for that page.
 
-Other ways of swapping pages in JavaScript (Swup, Barba, your own code, or htmx replacing only part of a page) aren't supported on tested pages: the server counts each fetch of a tested page as a view, but the page's click, form and custom event goals may not be counted, or may count for the page before it. Make links to tested pages, and from them to other tested pages, load normally (Swup's `data-no-swup` or Barba's `data-barba-prevent`, for example).
+**Links fetched on hover.** A tested page Turbo fetches on hover (or with `data-turbo-preload`) isn't counted until the visitor opens it, and opening it is then a full page load, so the visitor is assigned and counted once. Anything kept between pages with `data-turbo-permanent` (a playing video, say) starts again on that one click. Add `data-turbo-prefetch="false"` to a link to a tested page to avoid both. A link inside a Turbo Frame works as usual for visitors already in the test. For someone who isn't in it yet, hovering over the link and then clicking it opens the whole page.
+
+**Not supported on tested pages:**
+
+- htmx replacing only part of a page: `hx-boost` with `hx-target` or `hx-select`, or with the `morph` swap styles.
+- Swup, Barba, or your own code that swaps pages.
+
+With these, the server counts each fetch of a tested page as a view, also one fetched ahead of a click that never comes (Swup's preload plugin, Barba's prefetch). The page's click, form, custom event and Page Visit goals may not be counted, or may count for the page before it. Make links to tested pages, and from them to other tested pages, load normally (Swup's `data-no-swup` or Barba's `data-barba-prevent`, for example).
 
 ### Content Security Policy
 
@@ -760,13 +779,24 @@ Only the pages under test skip the cache, and only while the test is running. Ev
 
 With Craft Commerce, cached product pages need an uncached CSRF token for **Added to cart** to count (see [Cached product pages](#cached-product-pages)).
 
-If your CDN ignores origin `Cache-Control` headers (for example, a Cloudflare "Cache Everything" rule), add a bypass rule for the tested URLs while the test runs.
+If your CDN ignores origin `Cache-Control` headers (for example, a Cloudflare "Cache Everything" rule), add a bypass rule for the tested URLs while the test runs. On CloudFront, the same goes for a cache policy with a **Minimum TTL** above 0: it keeps pages for that long even when they say `private` or `no-store`.
 
-If a CDN or reverse proxy caches your pages and neither Blitz nor Craft Cloud purges it (no Blitz purger is set up for it, or you don't use Blitz), purge the page's URL from the CDN yourself when you start a test on it, and when you start or stop showing a winner. Until then, the CDN keeps serving its cached copy: a page cached before the test started gets no visitors assigned, and the original page doesn't come back after you stop showing the variant. That goes for tests that start or end on schedule too: purge the page after the start time. With a Blitz purger (such as Cloudflare), ABTestCraft purges these pages automatically.
+If a CDN or reverse proxy caches your pages and neither Blitz nor Craft Cloud purges it (no Blitz purger is set up for it, or you don't use Blitz), purge the page's URL from the CDN yourself when you start or resume a test on it, and when you start or stop showing a winner. Purge its addresses with a query string too (`?utm_source=…`, `?page=2`), which most CDNs keep as separate copies, and for a **Use a different entry** test the pages below it. Until then, the CDN keeps serving its cached copy: a page cached before the test started gets no visitors assigned, and the original page doesn't come back after you stop showing the variant. That goes for tests that start or end on schedule too: purge the page after the start time. With a Blitz purger (such as Cloudflare), ABTestCraft purges these pages automatically.
 
 This matters most with a cache that serves an expired copy while it fetches a new one in the background (`stale-while-revalidate`, or nginx's `proxy_cache_background_update`). A page it cached before the test started is never replaced, since tested pages can't be stored, so every visitor keeps getting the old copy. Each background fetch carries a visitor's cookies, though, and reaches Craft: the test then counts people who never saw it, and its results mean nothing. If you purged late, end the test and start a new one.
 
 Pages that were cached before you updated to 1.1.0 don't include the page-visit beacon yet. Refresh your Blitz cache (or purge your CDN) once after updating, so page-visit goals are counted on cached pages too.
+
+## Several Servers
+
+Tests work the same on a site that runs on several web servers with one database. Visitors don't need to stay on one server. A few things to set up, most of which Craft asks for anyway:
+
+- **Cache:** let the servers share it (Redis, or Craft's database cache). With a cache on each server, clear Craft's data caches on all of them after you start or stop showing a winner: `{% cache %}` blocks on the other servers can keep the old version for up to a day.
+- **Locks:** keep Craft's default (the database), or use Redis. With a file lock on each server, two of them can start, end or change the same test at once.
+- **Cron:** `abtestcraft/tests/run-scheduled` can run on one server or on all of them.
+- **Clocks:** keep them in step (NTP), as Craft's own dates need. A difference of up to 10 seconds doesn't matter.
+- **Deploys:** keep a server with new code out of rotation until `craft up` has run. Once the last server is updated, purge the CDN, including `/actions/abtestcraft/track/script`.
+- **`config/abtestcraft.php`:** change it on all servers together.
 
 ## Data Retention & Backup
 
@@ -794,7 +824,9 @@ The plugin creates the following tables that should be included in your backup s
 
 ### Data Retention
 
-- **Visitor data**: Kept until you remove it. `./craft abtestcraft/tests/cleanup` deletes visitor assignment records from completed tests (older than 90 days by default). Results come from the aggregated daily statistics, so they don't change. Permanently deleting a test removes all of its visitor data and results.
+- **Visitor data**: Kept until you remove it. `./craft abtestcraft/tests/cleanup` deletes visitor assignment records from completed tests (older than 90 days by default). Results come from the aggregated daily statistics, so they don't change. Permanently deleting a test removes all of its visitor data and results. Running and paused tests keep every visitor, as each one's version and conversions are needed until the test ends.
+- **What a visitor's record holds**: the random ID in their `_abtestcraft_vid` cookie, the test and version, when they joined, the first goal they converted on and when, whether they were on a phone or a computer, new or returning, and the `utm_campaign` and `utm_source` they came with. There's no name, IP address, page history or browser details. It can be linked to a person only through their cookie, or a Craft Commerce order while its test runs (see [Privacy](#privacy)).
+- **One visitor's data**: ask them for the value of their `_abtestcraft_vid` cookie (browser developer tools show it), and look it up as `visitorId` in `abtestcraft_visitors`, `abtestcraft_visitor_goals`, `abtestcraft_orders` and `abtestcraft_carts`. Withdrawing consent removes their cookies, which are the only link to them; the anonymous records stay, so the results don't change.
 - **Statistics**: Aggregated daily, raw impressions not stored
 - **Completed tests**: Remain in database for historical reference
 - **Deleted pages and sites**: A test belongs to its original page and that page's site. If the page (or the site) is deleted, the test stays but can't show anything until the page is restored. Deleting the page or the site for good deletes the test and all its results with it; Craft does this by itself once a deleted entry or site has been in its trash longer than the `softDeleteDuration` setting (30 days by default). The Tests list says when a page a test needs is gone. Export a test's results first (`./craft abtestcraft/tests/export <testId>`) if you'll want them.

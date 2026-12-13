@@ -28,22 +28,10 @@ class m250110_000002_add_rate_limits_and_notifications extends Migration
                 'dateUpdated' => $this->dateTime()->notNull(),
                 'uid' => $this->uid(),
             ]);
-
-            // Unique index on cache key for upsert operations
-            $this->createIndex(
-                'idx_abtestcraft_rate_limits_cache_key',
-                '{{%abtestcraft_rate_limits}}',
-                ['cacheKey'],
-                true
-            );
-
-            // Index on window start for cleanup queries
-            $this->createIndex(
-                'idx_abtestcraft_rate_limits_window',
-                '{{%abtestcraft_rate_limits}}',
-                ['windowStart']
-            );
         }
+        // Unique on cache key for upsert operations, and on window start for cleanup queries
+        $this->createIndexIfMissing('{{%abtestcraft_rate_limits}}', ['cacheKey'], true);
+        $this->createIndexIfMissing('{{%abtestcraft_rate_limits}}', ['windowStart']);
 
         // Add significance notification timestamp to tests table
         if (!$this->db->columnExists('{{%abtestcraft_tests}}', 'significanceNotifiedAt')) {

@@ -1087,6 +1087,10 @@ class TestsService extends Component
 
             return $started ?? Craft::t('abtestcraft', 'Another test is starting. Try again in a moment.');
         });
+        if ($result === true) {
+            // A later schedule gets its own hour of retries (R20-R7)
+            ABTestCraft::getInstance()->state->delete(TestRulesService::START_RETRY_STATE_KEY . $test->id);
+        }
 
         return $result ?? (string) $test->getFirstError('status');
     }

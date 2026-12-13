@@ -2139,6 +2139,22 @@ class CommerceIntegrationTest extends Unit
     }
 
     /**
+     * R20-JK-1: on several servers, whose clocks differ a little, an order placed right after joining the test looked
+     * older than its visitor and wasn't counted
+     */
+    public function testAnOrderRightAfterJoiningCountsWhenClocksDiffer(): void
+    {
+        $test = $this->createTest();
+        $visitor = $this->assign($test);
+        $orders = fn(): int => (int) (new Query())->from('{{%abtestcraft_orders}}')->where(['testId' => $test->id])->count();
+        foreach (['+60 seconds' => 0, '+8 seconds' => 1] as $joined => $expected) {
+            Db::update('{{%abtestcraft_visitors}}', ['dateCreated' => Db::prepareDateForDb(new DateTime($joined))], ['id' => $visitor->id]);
+            $this->complete($this->createCart(30.0));
+            $this->assertSame($expected, $orders(), $joined);
+        }
+    }
+
+    /**
      * R17-R3: a purchase counted on the order's next save (its counting at completion failed) was counted on the
      * day of that save, not the day the order was placed
      */

@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\migrations\m261125_000002_add_visitor_goals_table;
+use livehand\abtestcraft\migrations\m261127_000001_share_links;
 use livehand\abtestcraft\migrations\m261210_000001_orders_revenue_index;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -66,6 +67,41 @@ class MigrationsIntegrationTest extends Unit
         } finally {
             $transaction->rollBack();
         }
+    }
+
+    /**
+     * R20-P3: MySQL keeps each step of an update as it's made. One killed after creating a table, and run again,
+     * counted as done with that table's indexes and foreign keys missing.
+     */
+    public function testAnUpdateThatWasKilledIsFinishedWhenRunAgain(): void
+    {
+        $db = Craft::$app->getDb();
+        $table = '{{%abtestcraft_share_links}}';
+        $unique = fn() => Db::findIndex($table, ['token'], true, $db);
+        $keys = fn() => array_map(fn(string $column) => Db::findForeignKey($table, [$column], $db) !== null, ['testId', 'createdById']);
+        $this->assertNotNull($unique());
+
+        $migration = new m261127_000001_share_links(['db' => $db]);
+        $migration->compact = true;
+        try {
+            foreach (['testId', 'createdById'] as $column) {
+                $db->createCommand()->dropForeignKey(Db::findForeignKey($table, [$column], $db), $table)->execute();
+            }
+            $db->createCommand()->dropIndex($unique(), $table)->execute();
+            $db->getSchema()->refresh();
+            $this->assertSame([null, [false, false]], [$unique(), $keys()]);
+        } finally {
+            $this->assertTrue($migration->safeUp());
+            $db->getSchema()->refresh();
+        }
+        $this->assertSame([true, [true, true]], [$unique() !== null, $keys()]);
+
+        // Nothing is made twice
+        $count = fn(): int => count($db->getSchema()->findIndexes($table));
+        $before = $count();
+        $this->assertTrue($migration->safeUp());
+        $db->getSchema()->refresh();
+        $this->assertSame($before, $count());
     }
 
     /**

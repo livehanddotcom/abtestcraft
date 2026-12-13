@@ -21,6 +21,8 @@ use craft\db\Migration;
  */
 class m261203_000001_variant_drafts extends Migration
 {
+    use AddsForeignKeys;
+
     private const TESTS = '{{%abtestcraft_tests}}';
 
     public function safeUp(): bool
@@ -32,9 +34,9 @@ class m261203_000001_variant_drafts extends Migration
 
         if (!$this->db->columnExists(self::TESTS, 'variantDraftId')) {
             $this->addColumn(self::TESTS, 'variantDraftId', $this->integer()->null()->after('variantEntryId'));
-            $this->createIndex(null, self::TESTS, ['variantDraftId']);
-            $this->addForeignKey(null, self::TESTS, ['variantDraftId'], '{{%drafts}}', ['id'], 'SET NULL', 'CASCADE');
         }
+        $this->createIndexIfMissing(self::TESTS, ['variantDraftId']);
+        $this->addForeignKeyIfMissing(self::TESTS, ['variantDraftId'], '{{%drafts}}', 'SET NULL');
 
         $this->alterColumn(self::TESTS, 'variantEntryId', $this->integer()->null());
 

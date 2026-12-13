@@ -34,6 +34,8 @@ use livehand\abtestcraft\services\SegmentsService;
  */
 class m261204_000001_segments_and_targeting extends Migration
 {
+    use AddsForeignKeys;
+
     private const TESTS = '{{%abtestcraft_tests}}';
     private const VISITORS = '{{%abtestcraft_visitors}}';
     private const SEGMENT_STATS = '{{%abtestcraft_segment_stats}}';
@@ -72,15 +74,14 @@ class m261204_000001_segments_and_targeting extends Migration
                 'dateUpdated' => $this->dateTime()->notNull(),
                 'uid' => $this->uid(),
             ]);
-            $this->createIndex(null, self::SEGMENT_STATS, ['testId']);
-            $this->createIndex(
-                null,
-                self::SEGMENT_STATS,
-                ['testId', 'date', 'variant', 'dimension', 'value', 'goalType'],
-                true
-            );
-            $this->addForeignKey(null, self::SEGMENT_STATS, ['testId'], self::TESTS, ['id'], 'CASCADE', 'CASCADE');
         }
+        $this->createIndexIfMissing(self::SEGMENT_STATS, ['testId']);
+        $this->createIndexIfMissing(
+            self::SEGMENT_STATS,
+            ['testId', 'date', 'variant', 'dimension', 'value', 'goalType'],
+            true
+        );
+        $this->addForeignKeyIfMissing(self::SEGMENT_STATS, ['testId'], self::TESTS, 'CASCADE');
 
         $plugin = ABTestCraft::getInstance();
         if ($plugin !== null && $plugin->state->get(SegmentsService::SINCE_STATE_KEY) === null) {

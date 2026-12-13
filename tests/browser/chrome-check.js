@@ -236,7 +236,7 @@ async function submitForm(v, how) {
     await sleep(2500);
     const p1 = counts();
     const attempt = v.preload.find(s => s.prefetchUrl && s.prefetchUrl.endsWith(fx.tested) && s.status === 'Failure');
-    check('a speculation-rules prefetch of the tested page is made and dropped (the plugin answers 503)',
+    check('a speculation-rules prefetch of the tested page is made and dropped (the plugin answers 410)',
       !!attempt && attempt.prefetchStatus === 'PrefetchFailedNon2XX', JSON.stringify(v.preload.map(s => [s.prefetchUrl, s.status, s.prefetchStatus])));
     check('…and counts nobody', p1.visitors === p0.visitors && p1.impressions === p0.impressions, JSON.stringify([p0, p1]));
     await v.js("document.getElementById('tested').click();return 1;");
