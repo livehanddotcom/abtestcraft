@@ -1019,7 +1019,7 @@
         <div class="abtc-note" id="abtc-unchanged" role="status">
             <span class="status orange" aria-hidden="true"></span>
             <div>
-                <strong>{{ isMulti ? unchangedVariants|map(k => labels[k])|join(' and ') ~ (unchangedVariants|length > 1 ? ' have' : ' has') : 'The variant has' }} no changes yet</strong>,
+                <strong>{{ isMulti ? unchangedVariants|map(k => labels[k])|join(', ', ' and ') ~ (unchangedVariants|length > 1 ? ' have' : ' has') : 'The variant has' }} no changes yet</strong>,
                 so {{ unchangedVariants|length > 1 ? 'their' : 'its' }} visitors {{ test.isRunning ? 'see' : 'would see' }} the same page as the original. Edit its draft, unless the page's template shows the difference itself.
             </div>
         </div>

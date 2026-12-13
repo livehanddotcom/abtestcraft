@@ -386,7 +386,8 @@ class NotificationService extends Component
             ABTestCraft::getInstance()->variantDrafts->getUnchangedVariants($test)
         );
         if ($unchanged !== []) {
-            $body .= 'NOTE: ' . implode(' and ', $unchanged) . (count($unchanged) > 1 ? ' have' : ' has')
+            $body .= 'NOTE: ' . implode(', ', array_filter([implode(', ', array_slice($unchanged, 0, -2)),
+                implode(' and ', array_slice($unchanged, -2))])) . (count($unchanged) > 1 ? ' have' : ' has')
                 . ' no changes yet, so ' . (count($unchanged) > 1 ? 'their' : 'its')
                 . " visitors see the same page as the original.\n\n";
         }

@@ -1070,12 +1070,18 @@ class ABTestCraft extends BasePlugin
         if ($test->isDraftVariant()) {
             // Showing a draft to visitors is publishing it: someone else's draft needs rights to view and save it,
             // as publishing it does (R17-P2). Saving the test's settings keeps the draft it has (R13).
+            $refused = [];
             foreach ($showing ? $test->getVariants() : [] as $variant) {
                 $draft = $test->getVariantEntry($variant->key);
                 if ($draft && (!$elements->canView($draft, $user) || !$elements->canSave($draft, $user))) {
-                    $problems['variantDraftIds'] = $test->getVersionLabel($variant->key)
-                        . ' is someone else’s draft you can’t edit, so it can’t be shown to visitors.';
+                    $refused[] = $test->getVersionLabel($variant->key);
                 }
+            }
+            if ($refused !== []) {
+                $problems['variantDraftIds'] = count($refused) === 1
+                    ? "{$refused[0]} is someone else’s draft you can’t edit, so it can’t be shown to visitors."
+                    : implode(', ', array_slice($refused, 0, -1)) . ' and ' . end($refused)
+                        . ' are someone else’s drafts you can’t edit, so they can’t be shown to visitors.';
             }
         } else {
             foreach ($test->getVariants() as $variant) {

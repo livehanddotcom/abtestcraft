@@ -1434,7 +1434,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
                 {% if unchangedVariants ?? [] %}
                     <div id="abtc-start-unchanged" style="flex-basis: 100%; padding: 8px 12px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; color: #92400e; font-size: 13px;">
-                        {{ test.isMultiVariant() ? unchangedVariants|map(k => test.getVersionLabel(k))|join(' and ') ~ (unchangedVariants|length > 1 ? ' have' : ' has') : 'The variant has' }} no changes yet, so {{ unchangedVariants|length > 1 ? 'their' : 'its' }} visitors would see the same page as the original. Edit {{ unchangedVariants|length > 1 ? 'their drafts' : 'its draft' }} first, unless the page's template shows the difference itself.
+                        {{ test.isMultiVariant() ? unchangedVariants|map(k => test.getVersionLabel(k))|join(', ', ' and ') ~ (unchangedVariants|length > 1 ? ' have' : ' has') : 'The variant has' }} no changes yet, so {{ unchangedVariants|length > 1 ? 'their' : 'its' }} visitors would see the same page as the original. Edit {{ unchangedVariants|length > 1 ? 'their drafts' : 'its draft' }} first, unless the page's template shows the difference itself.
                     </div>
                 {% endif %}
 
