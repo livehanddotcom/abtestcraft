@@ -23,6 +23,8 @@ use craft\db\Migration;
  */
 class m261205_000002_commerce_orders extends Migration
 {
+    use AddsForeignKeys;
+
     private const ORDERS = '{{%abtestcraft_orders}}';
     private const CARTS = '{{%abtestcraft_carts}}';
 
@@ -51,12 +53,11 @@ class m261205_000002_commerce_orders extends Migration
                 'dateUpdated' => $this->dateTime()->notNull(),
                 'uid' => $this->uid(),
             ]);
-            $this->createIndex(null, self::ORDERS, ['testId', 'orderId'], true);
-            $this->createIndex(null, self::ORDERS, ['testId', 'visitorId']);
-            $this->createIndex(null, self::ORDERS, ['orderId']);
-            $tests = '{{%abtestcraft_tests}}';
-            $this->addForeignKey(null, self::ORDERS, ['testId'], $tests, ['id'], 'CASCADE', 'CASCADE');
         }
+        $this->createIndexIfMissing(self::ORDERS, ['testId', 'orderId'], true);
+        $this->createIndexIfMissing(self::ORDERS, ['testId', 'visitorId']);
+        $this->createIndexIfMissing(self::ORDERS, ['orderId']);
+        $this->addForeignKeyIfMissing(self::ORDERS, ['testId'], '{{%abtestcraft_tests}}', 'CASCADE');
 
         if (!$this->db->tableExists(self::CARTS)) {
             $this->createTable(self::CARTS, [
@@ -67,10 +68,10 @@ class m261205_000002_commerce_orders extends Migration
                 'dateUpdated' => $this->dateTime()->notNull(),
                 'uid' => $this->uid(),
             ]);
-            $this->createIndex(null, self::CARTS, ['orderId'], true);
-            $this->createIndex(null, self::CARTS, ['visitorId']);
-            $this->createIndex(null, self::CARTS, ['dateUpdated']);
         }
+        $this->createIndexIfMissing(self::CARTS, ['orderId'], true);
+        $this->createIndexIfMissing(self::CARTS, ['visitorId']);
+        $this->createIndexIfMissing(self::CARTS, ['dateUpdated']);
 
         return true;
     }

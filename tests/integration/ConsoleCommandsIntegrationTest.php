@@ -164,6 +164,17 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertStringContainsString('Visitors: 50 (original) / 0 (variant)', $output);
     }
 
+    /** R20-W1 */
+    public function testStatsOfATestWhoseOriginalHasNoConversions(): void
+    {
+        $test = $this->createTest();
+        $this->addStats($test, 'control', 50, 0);
+        $this->addStats($test, 'variant', 50, 1);
+        [$code, $output] = $this->craft('abtestcraft/tests/stats', $test->handle);
+        $this->assertSame(0, $code, $output);
+        $this->assertStringContainsString('Planned sample: not known until the original has conversions', $output);
+    }
+
     public function testCleanupRemovesOnlyOldVisitorsOfCompletedTests(): void
     {
         $completed = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-100 days']);
@@ -178,6 +189,23 @@ class ConsoleCommandsIntegrationTest extends Unit
 
         $this->assertSame(1, $this->visitorCount($completed), 'Old visitor of the completed test removed');
         $this->assertSame(2, $this->visitorCount($running), 'Running tests keep every visitor');
+
+        // R20-P4: text or nothing became 0 days, which deleted every one of them, and so did a date in the future
+        foreach (['--days=', '--days=ninety', '--days=0', '--days=-5'] as $days) {
+            [$code, $output] = $this->craft('abtestcraft/tests/cleanup', $days, '--force');
+            $this->assertNotSame(0, $code, $days);
+            $this->assertStringContainsString('--days must be a whole number of days, 1 or more.', $output);
+            $this->assertSame(1, $this->visitorCount($completed), $days);
+        }
+    }
+
+    /** R20-P7: an ID no test can have was a database error on Postgres */
+    public function testAnIdNoTestCanHaveIsNotFound(): void
+    {
+        [$code, $output] = $this->craft('abtestcraft/tests/stats', '99999999999');
+        $this->assertNotSame(0, $code);
+        $this->assertStringContainsString('not found', $output);
+        $this->assertStringNotContainsString('SQLSTATE', $output);
     }
 
     public function testRunScheduledStartsAndEndsTests(): void

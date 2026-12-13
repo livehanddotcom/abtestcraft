@@ -1,0 +1,164 @@
+// Runs the plugin's page scripts the way a browser does when Turbo Drive or htmx show several pages in one document:
+// the queue script in <head>, the page-visit script at the end of each page's body, and the tracking script it loads.
+// Input (JSON on stdin): {queue, beacon, tracking, tests: {path: [configurations the server answers with]}, steps}.
+// Steps:
+//  ["page", path, {how: "load"|"turbo"|"htmx", events: [custom events of the page's own scripts], from: the address
+//    before a redirect (Turbo changes it after the page's scripts), loads: false if Turbo never says it loaded}]
+//  ["event", name]: ABTestCraft.trackConversion(name) while the page is open
+//  ["call", name]: the same, straight away after the page (before the server's answer)
+//  ["popup"]: a whole page's HTML, with the script, put inside this page
+//  ["old", name]: a custom event queued by a page cached before 1.10.0
+//  ["blocked", true|false]: whether the browser can load the tracking script
+// Prints {reports: [addresses], conversions: ["handle: goal"], loads: how often the tracking script was asked for}
+const vm = require('vm');
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const code = (html) => html.replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, '');
+const out = { reports: [], conversions: [], loads: 0 };
+
+const target = () => {
+    const handlers = {};
+    return {
+        addEventListener(type, handler, options) {
+            (handlers[type] = handlers[type] || []).push([handler, !!(options && options.once)]);
+        },
+        removeEventListener(type, handler) {
+            handlers[type] = (handlers[type] || []).filter((h) => h[0] !== handler);
+        },
+        fire(type, event) {
+            for (const h of (handlers[type] || []).slice()) {
+                if (h[1]) {
+                    handlers[type] = handlers[type].filter((other) => other !== h);
+                }
+                h[0](Object.assign({ type }, event));
+            }
+        },
+    };
+};
+
+let timers = [];
+let now = 0;
+const setTimeout_ = (fn, ms) => timers.push([now + (ms || 0), fn]);
+// Let the answers arrive, and the timers due within this many milliseconds run
+const wait = async (ms) => {
+    for (let i = 0; i < 20; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+    now += ms;
+    const due = timers.filter((t) => t[0] <= now);
+    timers = timers.filter((t) => t[0] > now);
+    due.forEach((t) => t[1]());
+    for (let i = 0; i < 20; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+};
+
+let blocked = false;
+const location = { protocol: 'https:', href: '' };
+const body = {};
+const document = Object.assign(target(), {
+    cookie: '_abtestcraft_on=1; _abtestcraft_first=1',
+    readyState: 'complete',
+    body,
+    documentElement: { hasAttribute: () => false },
+    querySelectorAll: () => [],
+    createElement: () => ({}),
+    head: {
+        appendChild(script) {
+            out.loads++;
+            setTimeout_(() => {
+                if (blocked) {
+                    if (script.onerror) {
+                        script.onerror();
+                    }
+                } else {
+                    vm.runInContext(input.tracking, context);
+                }
+            }, 0);
+        },
+    },
+});
+class FormData {
+    constructor() {
+        this.fields = {};
+    }
+    append(name, value) {
+        this.fields[name] = value;
+    }
+}
+const fetch = (url, options) => {
+    const address = options.body.fields.url;
+    out.reports.push(address);
+    const answer = { tests: input.tests[address] || [], script: '/tracking.js' };
+    return Promise.resolve({ json: () => Promise.resolve(answer) });
+};
+const window = Object.assign(target(), { fetch });
+const context = vm.createContext({
+    window,
+    document,
+    location,
+    fetch,
+    FormData,
+    console: { warn() {} },
+    sessionStorage: { getItem: () => null, removeItem() {} },
+    navigator: {
+        sendBeacon(url, data) {
+            out.conversions.push(data.fields.testHandle + ': ' + data.fields.conversionType);
+            return true;
+        },
+    },
+    setTimeout: setTimeout_,
+});
+
+let script = null;
+const runBeacon = (parentNode) => {
+    document.currentScript = { isConnected: true, parentNode, nonce: '' };
+    if (parentNode === body) {
+        script = document.currentScript;
+    }
+    vm.runInContext(code(input.beacon), context);
+    document.currentScript = null;
+};
+
+(async () => {
+    vm.runInContext(code(input.queue), context);
+    for (const [step, value, options] of input.steps) {
+        if (step === 'page') {
+            const { how = 'load', events = [], from = null, loads = true } = options || {};
+            if (how === 'turbo') {
+                document.fire('turbo:before-render', {});
+            } else if (how === 'htmx') {
+                document.fire('htmx:beforeSwap', { target: body });
+            }
+            if (script) {
+                script.isConnected = false;
+            }
+            location.href = from || value;
+            events.forEach((name) => window.ABTestCraft.trackConversion(name));
+            runBeacon(body);
+            location.href = value;
+            if (how === 'turbo') {
+                document.fire('turbo:render', {});
+                if (loads) {
+                    document.fire('turbo:load', {});
+                }
+            } else if (how === 'htmx') {
+                document.fire('htmx:afterSwap', { target: body });
+            }
+        } else if (step === 'call') {
+            window.ABTestCraft.trackConversion(value);
+            continue;
+        } else if (step === 'event') {
+            window.ABTestCraft.trackConversion(value);
+        } else if (step === 'popup') {
+            runBeacon({});
+        } else if (step === 'old') {
+            (window.ABTestCraft._q = window.ABTestCraft._q || []).push(value);
+            continue;
+        } else if (step === 'blocked') {
+            blocked = value;
+        }
+        await wait(options && options.loads === false ? 1000 : 10);
+        await wait(0);
+    }
+    process.stdout.write(JSON.stringify(out));
+})();

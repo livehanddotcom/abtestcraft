@@ -14,6 +14,7 @@ use craft\helpers\StringHelper;
 use craft\web\View;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\controllers\ReportController;
 use livehand\abtestcraft\controllers\TestsController;
 use livehand\abtestcraft\models\Activity;
@@ -138,6 +139,58 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('converts 5.5% better', $html);
         $this->assertStringContainsString('the difference has become less clear since', $html);
         $this->assertStringNotContainsString('safe to act on', $html);
+    }
+
+    /** R20-W3, W6, W8, W9: the texts for a winner that faded, one that came close, and thresholds with a decimal */
+    public function testResultsAfterAWinnerFades(): void
+    {
+        $text = fn(Test $test) => html_entity_decode(trim((string) preg_replace('/\s+/', ' ', strip_tags($this->results($test)))), ENT_QUOTES);
+        $numbers = function (Test $test, int ...$numbers): void {
+            DailyStatsRecord::deleteAll(['testId' => $test->id]);
+            $this->addStats($test, ...$numbers);
+        };
+        $name = '000 Faded ' . StringHelper::randomString(4);
+        $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days']);
+        $numbers($test, 20000, 2000, 20000, 2140);
+        $this->assertStringContainsString('converts 7% better', $text($test));
+        $line = function () use ($name): string {
+            preg_match('/^- ' . $name . ' .*/m', (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary(), $line);
+            return $line[0] ?? '';
+        };
+        $list = fn() => preg_replace('/\s+/', ' ', strip_tags($this->page('tests/index', ['status' => 'all'])));
+        $this->assertStringContainsString('is winning, and the result can be called.', $line());
+        $this->assertStringNotContainsString('less clear now', $list());
+
+        // Less sure than any winner needs, but still one
+        $numbers($test, 20000, 2000, 20000, 2100);
+        $this->assertMatchesRegularExpression('/was called the winner, but the difference has become less clear: 9\d\.\d% confidence \(it was 9\d\.\d% when/', $line());
+        $this->assertStringContainsString('Winner found, but less clear now', $list());
+
+        // Gone
+        $numbers($test, 20000, 2000, 20000, 2010);
+        $today = SiteTime::at(new DateTime())->format('M j');
+        $this->assertStringContainsString("The variant was called the winner on {$today}, at 9", $text($test));
+        $this->assertStringContainsString('was called the winner on', $line());
+        $this->assertStringContainsString('but the difference has faded too much since.', $line());
+
+        // Ended with nobody chosen: still told
+        TestRecord::updateAll(['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())], ['id' => $test->id]);
+        $this->assertStringContainsString('was called the winner on', $text($this->lastTest()));
+
+        // A variant well ahead that came after the winner was called
+        $several = $this->createTest(['startedAt' => '-20 days']);
+        TestVariants::add($several->id, $several->getVariants()[0]->entryId, share: 25, key: 'variant2');
+        $several = $this->lastTest();
+        $date = $several->startedAt->format('Y-m-d');
+        $numbers($several, 20000, 2000, 20000, 2180);
+        $this->insertStats($several, $date, 'variant2', null, 20000, 2000);
+        $this->assertStringContainsString('Variant A', $this->headline($this->results($several)));
+        $numbers($several, 20000, 2000, 20000, 2150);
+        $this->insertStats($several, $date, 'variant2', null, 20000, 2190);
+        $html = $text($several);
+        $this->assertStringContainsString('Variant B is ahead of it now, at 99.', $html);
+        $this->assertStringContainsString('but a winner needs 99.9% at this point', $html);
+        $this->assertMatchesRegularExpression('/Close: 99\.\d% confidence, but a winner needs 99\.9%/', $html);
     }
 
     public function testResultsTooEarlyToCall(): void
@@ -271,7 +324,21 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertSame('Too early to call', $this->headline($html));
         $this->assertStringContainsString("so far: 1.33% against the original's 0%.", $html);
         $this->assertStringNotContainsString('converting about the same', $html);
-        $this->assertStringContainsString("reaches at least 1,000 visitors per version and at least {$days} days.", $html);
+        $this->assertStringContainsString('its planned sample (worked out once the original has conversions)', $html);
+        $this->assertStringContainsString("at least {$days} days.", $html);
+        $this->assertStringContainsString('Not known yet', $html);
+
+        // Nobody at all, past any number of visitors and days (R20-W1)
+        $nobody = $this->createTest(['startedAt' => '-20 days']);
+        $this->addStats($nobody, 3000, 0, 3000, 0);
+        $html = preg_replace('/\s+/', ' ', $this->results($nobody));
+        $this->assertSame('Too early to call', $this->headline($html));
+        $this->assertStringContainsString('Nobody has converted on', $html);
+        $this->assertStringContainsString(
+            'reached its planned sample (the original has no conversions) yet. Early',
+            html_entity_decode($html, ENT_QUOTES)
+        );
+        $this->assertStringContainsString('Waiting for conversions', $this->page('tests/index', ['status' => 'all']));
     }
 
     public function testResultsTooEarlyWithTheOriginalAhead(): void
@@ -605,6 +672,10 @@ class ControlPanelPagesIntegrationTest extends Unit
         $goalsChanged('Form Submissions', 'Phone Clicks, Form Submissions', '-12 days');
         $this->assertNull($stats()['unevenGoalSince']);
         $goalsChanged('Phone Clicks', 'Phone Clicks, Form Submissions', '-10 days');
+        // Uneven by chance alone, as looking often enough always finds: the split never changed (R20-R4)
+        $this->assertNull($stats()['unevenGoalSince']);
+        $split = [['label' => 'Traffic split', 'from' => '20%', 'to' => '50%']];
+        ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => $split]);
         $this->assertNotNull($stats()['unevenGoalSince']);
         $this->assertFalse($stats()['verdictReady'], 'No winner, so nothing ends the test or emails about one');
 
@@ -622,6 +693,32 @@ class ControlPanelPagesIntegrationTest extends Unit
         Db::update('{{%abtestcraft_daily_stats}}', ['visitors' => 20000], ['and', ['testId' => $test->id, 'goalType' => null], ['<', 'date', (new DateTime('-10 days'))->format('Y-m-d')]]);
         $this->assertNull($stats()['unevenGoalSince']);
         $this->assertTrue($stats()['verdictReady']);
+    }
+
+    /**
+     * R20-R1: the same with the variant having most of the earlier visitors: the guardrail stopped a variant that
+     * converts as well as the original
+     */
+    public function testTheGuardrailDoesntStopAVariantForVisitorsFromBeforeTheGoal(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days', 'goals' => [Goal::TYPE_PHONE, Goal::TYPE_FORM], 'primaryGoalType' => Goal::TYPE_FORM, 'guardrail' => ['enabled' => true]]);
+        foreach ([[-19, 8000, 32000, 0], [-5, 24000, 24000, 2880]] as [$day, $original, $variant, $converted]) {
+            $date = (new DateTime("{$day} days"))->format('Y-m-d');
+            foreach ([Test::VARIANT_CONTROL => $original, Test::VARIANT_VARIANT => $variant] as $version => $visitors) {
+                $this->insertStats($test, $date, $version, null, $visitors, $converted);
+                $this->insertStats($test, $date, $version, Goal::TYPE_FORM, 0, $converted);
+            }
+        }
+        $triggers = fn(): bool => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest())['guardrail']['shouldTrigger'];
+        $changed = function(string $label, string $from, string $to) use ($test): void {
+            $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => $label, 'from' => $from, 'to' => $to]]]);
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-10 days'))], ['id' => $item->id]);
+        };
+        $this->assertTrue($triggers(), 'A real drop of 46%');
+        $changed('Goals', 'Phone Clicks', 'Phone Clicks, Form Submissions');
+        $this->assertTrue($triggers(), 'The split was the same all along');
+        $changed('Traffic split', '80%', '50%');
+        $this->assertFalse($triggers());
     }
 
     /**
@@ -744,6 +841,9 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('name="name"', $html);
         $this->assertStringContainsString('How long will this take?', $html);
         $this->assertStringContainsString('data-z-alpha=', $html);
+        // In camel case whatever the site's `handleCasing`: others aren't accepted (R20-JM-2)
+        $this->assertStringContainsString("new Craft.HandleGenerator('#name', '#handle')", $html);
+        $this->assertStringContainsString("Craft.handleCasing = 'camel'", $html);
         $this->assertStringNotContainsString('<div class="abtc-split-started"', $html, 'No mid-test warning on a new test');
         // R16-J1-F3: the forms list described how forms counted before 1.7.0 (unticked: only on the tested page)
         $this->assertStringContainsString('Either way, they count where <strong>Count goals on</strong> says', $html);
@@ -841,6 +941,8 @@ class ControlPanelPagesIntegrationTest extends Unit
             // Changing the split once started: warned
             $started = in_array($status, [Test::STATUS_RUNNING, Test::STATUS_PAUSED], true);
             $this->assertSame($started, str_contains($html, '<div class="abtc-split-started"'), $status);
+            // Its handle followed the name, and was replaced each time the form was saved (R20-JM-1)
+            $this->assertStringNotContainsString('HandleGenerator', $html, $status);
         }
     }
 

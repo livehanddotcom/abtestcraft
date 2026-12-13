@@ -48,7 +48,7 @@ class StatsService extends Component
     /** Planned visitors per version when there's no baseline rate yet */
     public const DEFAULT_SAMPLE_SIZE = 1000;
 
-    private const CACHE_PREFIX = 'abtestcraft_stats_v8_';
+    private const CACHE_PREFIX = 'abtestcraft_stats_v9_';
 
     /** State key (plus the test's ID) of what was seen each time the test was judged: see WinnerRule */
     public const LOOKS_KEY = 'winnerLooks.';
@@ -377,28 +377,51 @@ class StatsService extends Component
         $activeVisitors = array_intersect_key($visitors, array_flip($active));
         // The visitors part of the planned sample; judged on revenue, the buyers are needed too
         $visitorsReached = min($activeVisitors) >= $sampleSizeNeeded;
+        $waitingForBaseline = $plannedSample === null && !$judgeOnRevenue
+            && $this->waitsForConversions($visitors, $converted, $activeVariants);
+        $visitorsReached = $visitorsReached && !$waitingForBaseline;
         $sampleReached = $visitorsReached && (!$judgeOnRevenue || $revenueStats['buyersReached']);
         $durationReached = $daysRunning >= $minimumDays;
         $verdictReady = $sampleReached && $durationReached;
-        // No verdict on numbers that don't compare the same visitors
-        $unevenGoalSince = $verdictReady ? $this->unevenGoalSince($test, $activeVisitors) : null;
-        $verdictReady = $verdictReady && $unevenGoalSince === null;
 
         $alpha = 1 - $settings->significanceThreshold;
         foreach ($comparisons as $key => $comparison) {
             $comparisons[$key]['adjustedPValue'] = $adjusted[$key] ?? 1.0;
             $comparisons[$key]['confidence'] = round(1 - ($adjusted[$key] ?? $adjustedAll[$key] ?? 1.0), 4);
+            $comparisons[$key]['confidencePercent'] = self::confidencePercent(
+                $adjusted[$key] ?? $adjustedAll[$key] ?? 1.0
+            );
             $comparisons[$key]['significant'] = false;
             $comparisons[$key]['better'] = $metric[$key] > $metric[Test::VARIANT_CONTROL];
         }
-        $called = [];
+        $now = [];
+        foreach ($adjusted as $key => $pValue) {
+            $now[$key] = ['p' => $pValue, 'better' => $comparisons[$key]['better']];
+        }
+        $called = $past = [];
         // What the test is judged on: another goal is another question, judged afresh
         $question = $primaryKey . ($judgeOnRevenue ? '|revenue' : '');
         $storedLooks ??= $test->id ? (string) ABTestCraft::getInstance()->state->get(self::LOOKS_KEY . $test->id) : '';
         $looks = self::readLooks($storedLooks, $question);
+        // The planned sample follows the original's numbers, and can move past the visitors again just after a winner
+        // was called: that stays a result ("Too early to call" right after the email, R20-W5)
+        $isStillCalled = !$verdictReady && $durationReached && $looks !== null && array_filter(
+            WinnerRule::judge($looks, $now, $alpha, '')['called'],
+            fn(array $look) => $look['at'] !== '', // called by an earlier look, not by this one
+        ) !== [];
+        if ($isStillCalled) {
+            $verdictReady = $sampleReached = $visitorsReached = true;
+            $sampleSizeNeeded = min($sampleSizeNeeded, min($activeVisitors));
+        }
+        // No verdict on numbers that don't compare the same visitors
+        $unevenGoalSince = $verdictReady
+            ? $this->unevenGoalSince($test, $activeVisitors, $test->primaryGoalType)
+            : null;
+        $verdictReady = $verdictReady && $unevenGoalSince === null;
         // The p-value a winner needs
         $levelNeeded = WinnerRule::level($alpha, $looks === null);
-        if ($looks === null && $test->isCompleted()) {
+        $isJudgedOnce = $looks === null && $test->isCompleted();
+        if ($isJudgedOnce) {
             // Ended without having been judged while it ran (before 1.10.0, say): its numbers are final, so this is
             // the only look there is, at the threshold itself
             $levelNeeded = $alpha;
@@ -407,13 +430,14 @@ class StatsService extends Component
                     $called[$key] = ['p' => $pValue, 'at' => null];
                 }
             }
-        } elseif ($verdictReady) {
-            $now = [];
-            foreach ($adjusted as $key => $pValue) {
-                $now[$key] = ['p' => $pValue, 'better' => $comparisons[$key]['better']];
-            }
-            [$called, $isFirstLook] = $this->judge($test, $now, $alpha, $question, $looks, $storedLooks === '');
-            $levelNeeded = WinnerRule::level($alpha, $isFirstLook);
+        } elseif ($verdictReady && $now !== []) {
+            // (With every variant switched off there's nothing to judge: that used up the first look, R20-R3)
+            $judged = $this->judge($test, $now, $alpha, $question, $storedLooks);
+            $called = $judged['called'];
+            $past = $judged['past'];
+            $levelNeeded = WinnerRule::level($alpha, $judged['isFirstLook']);
+        } elseif ($looks !== null && $now !== []) {
+            $past = WinnerRule::judge($looks, $now, $alpha, '')['past'];
         }
         foreach (array_keys($called) as $key) {
             $comparisons[$key]['significant'] = true;
@@ -447,6 +471,24 @@ class StatsService extends Component
             }
             $winner = $allWorse ? Test::VARIANT_CONTROL : null;
         }
+
+        // A variant that was called the winner and has faded too far since: told, as people had its email (R20-W3)
+        $pastWinner = null;
+        foreach ($winner === null ? $past : [] as $key => $look) {
+            if ($pastWinner === null || $metric[$key] > $metric[$pastWinner['variant']]) {
+                $pastWinner = [
+                    'variant' => $key,
+                    'at' => DateTimeHelper::toDateTime($look['at']) ?: null,
+                    'percent' => self::confidencePercent($look['p']),
+                ];
+            }
+        }
+        // Variants ahead of the original past the threshold itself, but short of what a winner needs now
+        $nearMisses = array_values(array_filter(
+            $verdictReady ? $activeVariants : [],
+            fn(string $key) => !$comparisons[$key]['significant'] && $comparisons[$key]['better']
+                && ($adjusted[$key] ?? 1.0) <= $alpha
+        ));
 
         // When a variant won, whether another one also beat the original without a clear gap between them
         $runnerUp = null;
@@ -555,6 +597,11 @@ class StatsService extends Component
             // The winner's confidence has dropped since, below what any winner needs
             'winnerFaded' => $winnerCalledAt !== null
                 && ($adjusted[$headline] ?? 1.0) > WinnerRule::level($alpha, true),
+            // The variant called the winner before, when nothing is now: its key, when, and how sure it was then
+            'pastWinner' => $pastWinner,
+            'nearMisses' => $nearMisses,
+            // Ended without having been judged while it ran: judged once, at the threshold itself
+            'isJudgedOnce' => $isJudgedOnce,
             // When the goal was added, if one version has more visitors from before it: no verdict then
             'unevenGoalSince' => $unevenGoalSince,
             'sampleReached' => $sampleReached,
@@ -562,13 +609,15 @@ class StatsService extends Component
             'sampleSizeNeeded' => $sampleSizeNeeded,
             // False while the planned sample is the fallback (DEFAULT_SAMPLE_SIZE): nothing to plan from yet
             'sampleSizeFromData' => $plannedSample !== null,
+            // The original has no conversions yet, and too few are expected of it: nothing to judge (or plan from)
+            'waitingForBaseline' => $waitingForBaseline,
             // Every version still in the test has the planned visitors (judged on revenue, buyers are needed too)
             'visitorsReached' => $visitorsReached,
             'daysRunning' => $daysRunning,
             'minimumDays' => $minimumDays,
             // Rounded down: 100% only once the planned sample is reached (99.65% isn't)
             'progressPercent' => $sampleSizeNeeded > 0
-                ? (int) min(100, floor(min($activeVisitors) / $sampleSizeNeeded * 100))
+                ? (int) min($waitingForBaseline ? 99 : 100, floor(min($activeVisitors) / $sampleSizeNeeded * 100))
                 : 0,
             'srm' => $this->checkSampleRatio($test, $activeVisitors),
             // 'rate' or 'revenue': what the verdict is about
@@ -591,25 +640,27 @@ class StatsService extends Component
      * Which variants clearly differ from the original, by WinnerRule, remembering what was seen
      *
      * @param array<string, array{p: float, better: bool}> $now
-     * @param array<string, mixed>|null $looks What was seen before; null when it wasn't judged before
-     * @param bool $isNew Nothing is stored for the test at all (not even about another goal)
-     * @return array{array<string, array{p: float, at: string}>, bool} What was called, and whether it's the first look
+     * @param string $question What the test is judged on
+     * @param string $stored What was seen before, per question: going back to a goal it was judged on before isn't a
+     *     new first look (R20-W4). '' when the test was never judged.
+     * @return array{called: array<string, array>, past: array<string, array>, isFirstLook: bool}
      */
-    private function judge(Test $test, array $now, float $alpha, string $question, ?array $looks, bool $isNew): array
+    private function judge(Test $test, array $now, float $alpha, string $question, string $stored): array
     {
         $state = ABTestCraft::getInstance()->state;
         $key = self::LOOKS_KEY . $test->id;
         $at = (new DateTime())->format(DATE_ATOM);
-        $result = WinnerRule::judge($looks, $now, $alpha, $at);
+        $result = WinnerRule::judge(self::readLooks($stored, $question), $now, $alpha, $at);
 
         $isStored = $test->id && ($test->isRunning() || $test->status === Test::STATUS_PAUSED);
         if ($result['isChanged'] && $isStored) {
-            $value = (string) json_encode(['question' => $question] + $result['looks']);
+            $all = json_decode($stored, true);
+            $value = (string) json_encode([$question => $result['looks']] + (is_array($all) ? $all : []));
             // Not being able to write it down is no reason not to show the results
             $isSaved = FailOpen::run(
                 "Recording how test #{$test->id} was judged",
-                function () use ($state, $key, $value, $isNew): bool {
-                    if ($isNew) {
+                function () use ($state, $key, $value, $stored): bool {
+                    if ($stored === '') {
                         return $state->add($key, $value);
                     }
                     $state->set($key, $value);
@@ -625,7 +676,7 @@ class StatsService extends Component
             }
         }
 
-        return [$result['called'], $result['isFirstLook']];
+        return $result;
     }
 
     /**
@@ -633,9 +684,33 @@ class StatsService extends Component
      */
     private static function readLooks(string $stored, string $question): ?array
     {
-        $looks = json_decode($stored, true);
+        $looks = json_decode($stored, true)[$question] ?? null;
 
-        return is_array($looks) && ($looks['question'] ?? null) === $question ? $looks : null;
+        return is_array($looks) ? $looks : null;
+    }
+
+    /**
+     * Whether the original's lack of conversions says nothing yet. A goal nobody had completed was judged at once, "no
+     * significant difference" on 0 against 0, which used up the first look: after that a winner needs 99.9% (R20-W1).
+     * With 10 expected from the variants' rate, none is a result of its own (a form only the variant has, say).
+     *
+     * @param array<string, int> $visitors
+     * @param array<string, int> $converted
+     * @param string[] $variants
+     */
+    private function waitsForConversions(array $visitors, array $converted, array $variants): bool
+    {
+        $control = Test::VARIANT_CONTROL;
+        if ($converted[$control] > 0) {
+            return false;
+        }
+        foreach ($variants as $key) {
+            if ($visitors[$key] > 0 && $converted[$key] / $visitors[$key] * $visitors[$control] >= 10) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -1074,6 +1149,14 @@ class StatsService extends Component
         );
 
         $result['shouldTrigger'] = $ratio !== null && $ratio >= 1 / (1 - $confidence);
+        // Not when the drop can come from the visitors counted before the goal was added (R20-R1)
+        $compared = [
+            Test::VARIANT_CONTROL => $pair[Test::VARIANT_CONTROL],
+            $key => $pair[Test::VARIANT_VARIANT],
+        ];
+        if ($result['shouldTrigger'] && $this->unevenGoalSince($test, $compared, $goalType) !== null) {
+            $result['shouldTrigger'] = false;
+        }
 
         return $result;
     }
@@ -1081,15 +1164,21 @@ class StatsService extends Component
     /**
      * A goal added to a running test counts from then on, so visitors from before haven't converted on it. That's
      * the same for every version, until the traffic split is changed too: then one version has more of those visitors
-     * and looks worse than it is (R19-JH-1). When the goal was added, if the versions' shares of earlier visitors
-     * differ more than chance explains; null otherwise.
+     * and looks worse than it is (R19-JH-1). When the goal was added, if the split was changed too and the versions'
+     * shares of earlier visitors differ more than chance explains; null otherwise.
      *
-     * @param array<string, int> $visitors The versions still in the test
+     * @param array<string, int> $visitors The versions to compare
+     * @param string|null $goalType The goal they're compared on; null: any goal
      */
-    private function unevenGoalSince(Test $test, array $visitors): ?DateTime
+    private function unevenGoalSince(Test $test, array $visitors, ?string $goalType): ?DateTime
     {
-        $addedAt = ABTestCraft::getInstance()->activity->judgedGoalAddedAt($test);
-        if ($addedAt === null) {
+        if ($test->id === null) {
+            return null;
+        }
+        $activity = ABTestCraft::getInstance()->activity;
+        $addedAt = $activity->goalAddedAt($test, $goalType);
+        // (Looked at again and again, chance alone gets past 1 in 100 sooner or later: R20-R4)
+        if ($addedAt === null || !$activity->hasSplitChanged($test)) {
             return null;
         }
         $before = (new Query())
@@ -1160,7 +1249,7 @@ class StatsService extends Component
      */
     private function estimateTime(Test $test, array $stats, array $visitors): ?array
     {
-        if ($stats['unevenGoalSince'] !== null) {
+        if ($stats['unevenGoalSince'] !== null || $stats['waitingForBaseline']) {
             return null;
         }
         if ($stats['verdictReady']) {

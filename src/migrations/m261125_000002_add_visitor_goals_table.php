@@ -22,6 +22,8 @@ use DateTime;
  */
 class m261125_000002_add_visitor_goals_table extends Migration
 {
+    use AddsForeignKeys;
+
     private const TABLE = '{{%abtestcraft_visitor_goals}}';
 
     public function safeUp(): bool
@@ -36,17 +38,9 @@ class m261125_000002_add_visitor_goals_table extends Migration
                 'dateUpdated' => $this->dateTime()->notNull(),
                 'uid' => $this->uid(),
             ]);
-            $this->createIndex(null, self::TABLE, ['testId', 'visitorId', 'goalType'], true);
-            $this->addForeignKey(
-                null,
-                self::TABLE,
-                ['testId'],
-                '{{%abtestcraft_tests}}',
-                ['id'],
-                'CASCADE',
-                'CASCADE'
-            );
         }
+        $this->createIndexIfMissing(self::TABLE, ['testId', 'visitorId', 'goalType'], true);
+        $this->addForeignKeyIfMissing(self::TABLE, ['testId'], '{{%abtestcraft_tests}}', 'CASCADE');
 
         // Backfill from converted visitors: their last goal type, plus the
         // '*' slot used by first-conversion-only mode

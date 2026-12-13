@@ -16,31 +16,31 @@ use craft\db\Migration;
  */
 class m261127_000001_share_links extends Migration
 {
+    use AddsForeignKeys;
+
     private const TABLE = '{{%abtestcraft_share_links}}';
 
     public function safeUp(): bool
     {
-        if ($this->db->tableExists(self::TABLE)) {
-            return true;
+        if (!$this->db->tableExists(self::TABLE)) {
+            $this->createTable(self::TABLE, [
+                'id' => $this->primaryKey(),
+                'testId' => $this->integer()->notNull(),
+                'type' => $this->string(20)->notNull(),
+                'token' => $this->string(64)->notNull(),
+                'label' => $this->string(255)->null(),
+                'expiresAt' => $this->dateTime()->null(),
+                'lastUsedAt' => $this->dateTime()->null(),
+                'createdById' => $this->integer()->null(),
+                'dateCreated' => $this->dateTime()->notNull(),
+                'dateUpdated' => $this->dateTime()->notNull(),
+                'uid' => $this->uid(),
+            ]);
         }
-
-        $this->createTable(self::TABLE, [
-            'id' => $this->primaryKey(),
-            'testId' => $this->integer()->notNull(),
-            'type' => $this->string(20)->notNull(),
-            'token' => $this->string(64)->notNull(),
-            'label' => $this->string(255)->null(),
-            'expiresAt' => $this->dateTime()->null(),
-            'lastUsedAt' => $this->dateTime()->null(),
-            'createdById' => $this->integer()->null(),
-            'dateCreated' => $this->dateTime()->notNull(),
-            'dateUpdated' => $this->dateTime()->notNull(),
-            'uid' => $this->uid(),
-        ]);
-        $this->createIndex(null, self::TABLE, ['token'], true);
-        $this->createIndex(null, self::TABLE, ['testId']);
-        $this->addForeignKey(null, self::TABLE, ['testId'], '{{%abtestcraft_tests}}', ['id'], 'CASCADE', 'CASCADE');
-        $this->addForeignKey(null, self::TABLE, ['createdById'], '{{%users}}', ['id'], 'SET NULL', 'CASCADE');
+        $this->createIndexIfMissing(self::TABLE, ['token'], true);
+        $this->createIndexIfMissing(self::TABLE, ['testId']);
+        $this->addForeignKeyIfMissing(self::TABLE, ['testId'], '{{%abtestcraft_tests}}', 'CASCADE');
+        $this->addForeignKeyIfMissing(self::TABLE, ['createdById'], '{{%users}}', 'SET NULL');
 
         return true;
     }

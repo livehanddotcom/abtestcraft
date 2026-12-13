@@ -29,6 +29,8 @@ use DateTime;
  */
 class m261207_000001_email_recipients extends Migration
 {
+    use AddsForeignKeys;
+
     private const TABLE = '{{%abtestcraft_recipients}}';
     private const STATE = '{{%abtestcraft_state}}';
     private const WEEKLY_KEY = 'emailWeeklySummary';
@@ -46,12 +48,12 @@ class m261207_000001_email_recipients extends Migration
                 'dateUpdated' => $this->dateTime()->notNull(),
                 'uid' => $this->uid(),
             ]);
-            $this->createIndex(null, self::TABLE, ['email'], true);
-            $this->createIndex(null, self::TABLE, ['userId'], true);
-            $this->createIndex(null, self::TABLE, ['token'], true);
-            $this->addForeignKey(null, self::TABLE, ['userId'], '{{%users}}', ['id'], 'CASCADE', 'CASCADE');
-            $this->addForeignKey(null, self::TABLE, ['addedById'], '{{%users}}', ['id'], 'SET NULL', 'CASCADE');
         }
+        $this->createIndexIfMissing(self::TABLE, ['email'], true);
+        $this->createIndexIfMissing(self::TABLE, ['userId'], true);
+        $this->createIndexIfMissing(self::TABLE, ['token'], true);
+        $this->addForeignKeyIfMissing(self::TABLE, ['userId'], '{{%users}}', 'CASCADE');
+        $this->addForeignKeyIfMissing(self::TABLE, ['addedById'], '{{%users}}', 'SET NULL');
 
         $this->keepWeeklySummary();
 

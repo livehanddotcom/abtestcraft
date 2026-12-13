@@ -51,6 +51,23 @@ class WinnerRuleTest extends Unit
         $this->assertSame(['variant'], $this->called($looks, ['variant' => [0.1, false]]), 'And that stays too');
     }
 
+    /** R20-W3: a winner people had an email about, that has faded since */
+    public function testAPastWinnerIsRemembered(): void
+    {
+        $looks = $this->judge(null, ['variant' => [0.03, true], 'variant2' => [0.03, false]])['looks'];
+        $still = $this->judge($looks, ['variant' => [0.15, true], 'variant2' => [0.15, false]]);
+        $this->assertSame([], $still['past'], 'Not while it still is one');
+        $faded = $this->judge($looks, ['variant' => [0.5, true], 'variant2' => [0.5, false]]);
+        $this->assertSame([], $faded['called']);
+        $this->assertSame(['variant' => ['p' => 0.03, 'at' => self::AT]], $faded['past'], 'Not one that was worse');
+
+        // Called at a later look
+        $looks = $this->judge(null, ['variant' => [0.3, true]])['looks'];
+        $looks = $this->judge($looks, ['variant' => [0.0005, true]], at: self::LATER)['looks'];
+        $past = $this->judge($looks, ['variant' => [0.5, true]])['past'];
+        $this->assertSame(['variant' => ['p' => 0.0005, 'at' => self::LATER]], $past);
+    }
+
     public function testEachVariantIsRememberedOnItsOwn(): void
     {
         $looks = $this->judge(null, ['variant' => [0.03, true], 'variant2' => [0.3, true]])['looks'];

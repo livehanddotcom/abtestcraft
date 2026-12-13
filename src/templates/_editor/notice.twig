@@ -18,6 +18,8 @@
 
 <div class="abtc-editor-notice" role="note" style="margin: 0 0 14px; padding: 14px 16px; border-radius: var(--large-border-radius, 6px); {% set isVariant = kind in ['variantDraft', 'variantEntry'] %}background: {{ isVariant ? '#fff7ed' : '#eef2ff' }}; border: 1px solid {{ isVariant ? '#fed7aa' : '#c7d2fe' }}; color: {{ isVariant ? '#7c2d12' : '#312e81' }}; line-height: 1.45;">
     {% if kind == 'variantDraft' %}
+        {# What the form has now, so an autosave of it doesn't undo the page's later changes (OpenDraftForm) #}
+        {{ hiddenInput(constant('livehand\\abtestcraft\\helpers\\OpenDraftForm::PARAM'), openedWith ?? '') }}
         {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
         <p style="margin: 0 0 6px;"><strong>This draft is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}){% if otherSiteName ?? null %} on {{ testSiteName ?? 'another site' }}{% endif %}.</strong></p>
         <p style="margin: 0 0 6px;">
@@ -37,6 +39,9 @@
                 No visitors see it yet: visitors who get {{ test.isMultiVariant() ? which : 'the variant' }} see it once the test starts.
             {% endif %}
         </p>
+        {% if (liveBlockFields ?? []) is not empty %}
+            <p style="margin: 0 0 6px;"><strong>Careful with {{ liveBlockFields|join(', ', ' and ') }}:</strong> Craft doesn't keep a draft's own copy of entries edited in a list like this. Editing one here changes it on the original page too, right away, for every visitor.</p>
+        {% endif %}
         <p style="margin: 0;">Don't apply or delete this draft. {{ test.getDraftReleaseAdvice() }}</p>
     {% elseif kind == 'variantEntry' %}
         {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}

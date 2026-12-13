@@ -56,6 +56,9 @@ PHP
 # The template for the seeded pages (the front-end tests read the title, and its copy in a
 # {% cache %} block)
 cat > templates/_page.twig <<'TWIG'
+{# A page that turns people away in its own template (R20-JL-1) #}
+{% set gate = craft.app.request.getQueryParam('gate') %}
+{% if gate == 'login' %}{% requireLogin %}{% elseif gate == 'redirect' %}{% redirect 'pages/contact' %}{% elseif gate == '404' %}{% exit 404 %}{% endif %}
 <!DOCTYPE html>
 <html lang="en">
 <head>

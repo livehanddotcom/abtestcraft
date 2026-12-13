@@ -13,6 +13,7 @@ use craft\elements\db\EntryQuery;
 use craft\events\TemplateEvent;
 use craft\helpers\Html;
 use craft\helpers\UrlHelper;
+use craft\models\Section;
 use craft\web\Request;
 use craft\web\Response;
 use yii\base\Event;
@@ -161,7 +162,13 @@ class RoutingService extends Component
         // refuse it, so nobody is assigned or counted for a page they didn't
         // see. Browsers drop a prefetch that isn't a success and load the page
         // normally if the visitor does open it, and that visit counts.
-        if ($filter->isPrefetchRequest()) {
+        // (Turbo fetching part of the page for a frame, for someone in the test
+        // already: their version, not counted again. Refused, a click on a
+        // frame's link loaded the whole page: R20-L4.)
+        $isFramePrefetch = $filter->isTurboPrefetchRequest()
+            && Craft::$app->getRequest()->getHeaders()->get('Turbo-Frame') !== null
+            && ABTestCraft::getInstance()->assignment->getVisitorVariant($test) !== null;
+        if ($filter->isPrefetchRequest() && !$isFramePrefetch) {
             $this->refusePrefetch();
             return;
         }
@@ -179,7 +186,7 @@ class RoutingService extends Component
             ABTestCraft::getInstance()->consent->removeCookiesWithoutConsent();
             return;
         } else {
-            $variant = ABTestCraft::getInstance()->assignment->getOrAssignVariant($test);
+            $variant = ABTestCraft::getInstance()->assignment->getOrAssignVariant($test, true);
             if ($variant === null) {
                 // The test is limited to some visitors and this one isn't one
                 // of them: the original page, with no cookie or count (the
@@ -220,9 +227,62 @@ class RoutingService extends Component
             }
         }
 
-        if (!$this->isEditorPreview) {
+        if (!$this->isEditorPreview && !$isFramePrefetch) {
+            $this->countOncePageIsShown($test, $variant);
+        }
+    }
+
+    /** @var array{0: Test, 1: string}|null The visitor's view of a tested page, not counted yet */
+    private ?array $uncountedView = null;
+
+    /** @var array<int, true> Tests whose view this request counted already */
+    private array $countedViews = [];
+
+    private bool $watchingResponse = false;
+
+    /**
+     * The view counts once the page has rendered: its template can still send the visitor elsewhere or turn them
+     * away (`{% requireLogin %}`, `{% redirect %}`, `{% exit 404 %}`), and people who never saw the page were counted
+     * (R20-JL-1). Then nothing renders after this, and the response goes out with the view still uncounted.
+     */
+    private function countOncePageIsShown(Test $test, string $variant): void
+    {
+        $this->uncountedView = [$test, $variant];
+        if (!$this->watchingResponse) {
+            $this->watchingResponse = true;
+            Event::on(\yii\web\Response::class, Response::EVENT_BEFORE_SEND, fn() => $this->leaveViewUncounted());
+        }
+    }
+
+    /**
+     * The tested page has rendered: count the view, unless its template answered with a redirect or an error. Once
+     * per request, however many page templates it renders.
+     */
+    public function countView(): void
+    {
+        $response = Craft::$app->getResponse();
+        $isTurnedAway = ($response instanceof Response && $response->getStatusCode() >= 300)
+            || Craft::$app->getErrorHandler()->exception !== null;
+        if ($this->uncountedView === null || $isTurnedAway) {
+            $this->leaveViewUncounted();
+            return;
+        }
+        [$test, $variant] = $this->uncountedView;
+        $this->uncountedView = null;
+        ABTestCraft::getInstance()->assignment->countNewVisitors();
+        if (!isset($this->countedViews[(int) $test->id])) {
+            $this->countedViews[(int) $test->id] = true;
             ABTestCraft::getInstance()->tracking->recordImpression($test, $variant);
         }
+    }
+
+    /**
+     * The visitor didn't see the page: a new one isn't in the test yet
+     */
+    public function leaveViewUncounted(): void
+    {
+        $this->uncountedView = null;
+        ABTestCraft::getInstance()->assignment->forgetUncountedVisitors();
     }
 
     /**
@@ -440,9 +500,13 @@ class RoutingService extends Component
     }
 
     /**
-     * Answer a prefetch of a page with a running test with 503 (the original
+     * Answer a prefetch of a page with a running test with 410 (the original
      * page's content, which the browser discards), so the browser loads the
-     * page for real when the visitor opens it
+     * page for real when the visitor opens it.
+     *
+     * Any error does for browsers, but CloudFront keeps most of them for 10
+     * seconds whatever `no-store` says, and then shows the error to the visitor
+     * who clicks. 410 with `no-store` is one it doesn't keep, by both its lists (R20-C2).
      */
     private function refusePrefetch(): void
     {
@@ -452,23 +516,25 @@ class RoutingService extends Component
         }
         $response->getHeaders()->set('Cache-Control', 'no-store');
         if (ABTestCraft::getInstance()->visitorFilter->isTurboPrefetchRequest()) {
-            // Turbo would show the 503 as the page (R19-B2)
+            // Turbo would show the error as the page (R19-B2)
             $this->isRefusedTurboPrefetch = true;
             return;
         }
-        $response->setStatusCode(503);
+        $response->setStatusCode(410, 'Not prefetched');
     }
 
     private bool $isRefusedTurboPrefetch = false;
 
     /**
      * Tags for the <head> of a tested page Turbo prefetched: they make it load
-     * the page for real, counted as usual, if the visitor does click the link
+     * the page for real, counted as usual, if the visitor does click the link.
+     * (`no-preview`: a page Turbo preloaded, `data-turbo-preload`, isn't shown while the page itself is on its way,
+     * which made it ask for the page twice and count a new visitor twice: R20-L3.)
      */
     public function getTurboReloadTags(): string
     {
         return $this->isRefusedTurboPrefetch
-            ? '<meta name="turbo-visit-control" content="reload"><meta name="turbo-cache-control" content="no-cache">'
+            ? '<meta name="turbo-visit-control" content="reload"><meta name="turbo-cache-control" content="no-preview">'
             : '';
     }
 
@@ -641,18 +707,11 @@ class RoutingService extends Component
             return;
         }
 
-        // Get the variant's section template settings
-        $section = $variantEntry->getSection();
-        $siteSettings = $section->getSiteSettings();
-        $siteId = $variantEntry->siteId;
-
-        if (isset($siteSettings[$siteId])) {
-            $templatePath = $siteSettings[$siteId]->template;
-
-            if ($templatePath) {
-                // Swap template
-                $event->template = $templatePath;
-            }
+        // A variant entry from another section may have another template. With the same one nothing is set, so a
+        // template or route a module chose for this page stays, as for the original's visitors (R20-P2)
+        $templatePath = $this->sectionTemplate($variantEntry);
+        if ($templatePath && (!$controlEntry || $templatePath !== $this->sectionTemplate($controlEntry))) {
+            $event->template = $templatePath;
         }
 
         // The page's place, address and other sites (a variant entry, usually a disabled copy, has its own;
@@ -672,6 +731,26 @@ class RoutingService extends Component
         if (isset($event->variables['element'])) {
             $event->variables['element'] = $variantEntry;
         }
+
+        // A Single's template can also read it from a variable named after its section, which Craft adds
+        // (`preloadSingles`, on in Craft's starter project) unless there is one already: variant visitors got the
+        // original and were counted as having seen the variant (R20-P1)
+        $section = $controlEntry?->getSection();
+        if (
+            $section?->type === Section::TYPE_SINGLE
+            && Craft::$app->getConfig()->getGeneral()->preloadSingles
+            && !array_key_exists((string) $section->handle, $event->variables)
+        ) {
+            $event->variables[(string) $section->handle] = $variantEntry;
+        }
+    }
+
+    /**
+     * The template an entry's section shows it with on its site
+     */
+    private function sectionTemplate(Entry $entry): ?string
+    {
+        return $entry->getSection()?->getSiteSettings()[(int) $entry->siteId]->template ?? null;
     }
 
     /**

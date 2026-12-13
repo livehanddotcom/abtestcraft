@@ -370,19 +370,22 @@ class NotificationService extends Component
         $body = "The A/B test '{$test->name}' ended on schedule.\n\n";
 
         if ($test->winnerVariant) {
-            $body .= 'Winner: ' . $test->getVersionLabel($test->winnerVariant) . "\n";
+            $body .= 'Winner: ' . $test->getVersionLabel($test->winnerVariant) . "\n"
+                . 'Confidence: ' . number_format($stats['confidencePercent'], 1) . '%' . self::faded($stats) . "\n";
             if ($test->isServingWinner()) {
                 $body .= 'It is now shown to ' . self::winnerAudience($test)
                     . " on the original page.\n";
             }
         } elseif ($stats['verdictReady']) {
-            $body .= self::noWinner($stats) . "\n";
+            $body .= self::noWinner($stats) . self::pastWinner($stats) . "\n";
         } elseif (!empty($stats['unevenGoalSince'])) {
             $body .= 'No result could be called: a goal was added and the traffic split changed during the test, so '
                 . "its versions can't be compared fairly.\n";
         } else {
             $missing = [];
-            if (!$stats['sampleReached']) {
+            if (!empty($stats['waitingForBaseline'])) {
+                $missing[] = 'its planned sample (the original had no conversions)';
+            } elseif (!$stats['sampleReached']) {
                 $missing[] = 'its planned sample (' . number_format((int) $stats['sampleSizeNeeded'])
                     . ' visitors per version)';
             }
@@ -566,9 +569,7 @@ class NotificationService extends Component
         $body .= "WINNER: {$winner}\n";
         $body .= 'Confidence: '
             . number_format($stats['confidencePercent'] ?? min($stats['confidence'] * 100, 99.9), 1) . '%'
-            . (!empty($stats['winnerFaded']) ? ' (it was ' . number_format($stats['winnerCalledPercent'], 1)
-                . '% when the winner was called on ' . SiteTime::at($stats['winnerCalledAt'])->format('M j') . ')' : '')
-            . "\n";
+            . self::faded($stats) . "\n";
         $body .= "Primary goal: {$stats['primaryGoalLabel']}"
             . ($byRevenue ? ', judged on revenue per visitor' : '') . "\n\n";
 
@@ -622,7 +623,11 @@ class NotificationService extends Component
                 : 'less than a day') . '): ';
 
         if ($stats['isSignificant']) {
-            $line .= self::label($stats, (string) $stats['winner']) . ' is winning, and the result can be called.';
+            $line .= self::label($stats, (string) $stats['winner']) . (empty($stats['winnerFaded'])
+                ? ' is winning, and the result can be called.'
+                : ' was called the winner, but the difference has become less clear: '
+                    . number_format($stats['headlineConfidencePercent'], 1) . '% confidence'
+                    . self::faded($stats) . '.');
         } elseif ($stats['verdictReady']) {
             $line .= empty($stats['clearlyWorse'])
                 ? (empty($stats['isNearMiss']) ? 'no significant difference.' : 'no clear winner.')
@@ -637,6 +642,8 @@ class NotificationService extends Component
         } else {
             $line .= 'collecting data.';
         }
+
+        $line .= self::pastWinner($stats);
 
         $parts = [];
         $byRevenue = ($stats['judgedOn'] ?? null) === 'revenue' && !empty($stats['revenue']);
@@ -666,6 +673,23 @@ class NotificationService extends Component
         }
 
         return $line . $commerceNote . "\n";
+    }
+
+    /** After a winner's confidence: what it was when it was called, if it has dropped since */
+    private static function faded(array $stats): string
+    {
+        return empty($stats['winnerFaded']) ? '' : ' (it was ' . number_format($stats['winnerCalledPercent'], 1)
+            . '% when the winner was called on ' . SiteTime::at($stats['winnerCalledAt'])->format('M j') . ')';
+    }
+
+    /** A winner people had an email about, that isn't one any more (R20-W3) */
+    private static function pastWinner(array $stats): string
+    {
+        $past = $stats['pastWinner'] ?? null;
+
+        return $past === null ? '' : ' ' . self::label($stats, $past['variant']) . ' was called the winner on '
+            . SiteTime::at($past['at'])->format('M j') . ', at ' . number_format($past['percent'], 1)
+            . '% confidence, but the difference has faded too much since.';
     }
 
     /** The planned sample reached with no winner, naming the variants that did clearly worse (R19-N2) */

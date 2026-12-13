@@ -200,6 +200,14 @@ class DiagnosticsIntegrationTest extends Unit
         $kept = RecentProblemsTarget::read();
         $this->assertCount(RecentProblemsTarget::LIMIT, $kept);
         $this->assertSame('Problem ' . (RecentProblemsTarget::LIMIT + 4), end($kept)['message']);
+
+        // The same one on every request doesn't push the others out
+        for ($i = 0; $i < 3; $i++) {
+            $this->log([['Again and again', Logger::LEVEL_WARNING, 'abtestcraft']]);
+        }
+        $messages = array_column(RecentProblemsTarget::read(), 'message');
+        $this->assertSame(RecentProblemsTarget::LIMIT, count(array_unique($messages)));
+        $this->assertSame('Again and again', end($messages));
     }
 
     public function testThePluginHasItsOwnLog(): void

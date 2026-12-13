@@ -255,10 +255,22 @@ class PageVisitService extends Component
      */
     public function getTrackingScriptUrl(): string
     {
-        $js = ABTestCraft::getInstance()->getTrackingJs() ?? '';
-
-        return $this->rootRelative(UrlHelper::actionUrl('abtestcraft/track/script', ['v' => substr(md5($js), 0, 12)]));
+        return $this->rootRelative(
+            UrlHelper::actionUrl('abtestcraft/track/script', ['v' => self::scriptVersion()])
+        );
     }
+
+    public static function scriptVersion(): string
+    {
+        return substr(md5(ABTestCraft::getInstance()->getTrackingJs() ?? ''), 0, 12);
+    }
+
+    /**
+     * Keeps a custom event until the tracking script is ready, with whether it's from a page that's arriving in this
+     * document (Turbo, htmx) and whose beacon hasn't run yet: that beacon keeps those, and drops the last page's
+     */
+    private const QUEUE_STUB = 'A.trackConversion=A.trackConversion||function(n){'
+        . '(A._q=A._q||[]).push([n,A._next&&A._next()]);};';
 
     /**
      * The ABTestCraft.trackConversion() queue on its own, for <head>: a
@@ -271,7 +283,7 @@ class PageVisitService extends Component
         // setConsent() too, so a consent banner's callback can call it before the end-of-body script, or on a
         // site that doesn't require consent, without an error (R14-C4): the choice waits for the consent script
         return '<script>(function(){var A=window.ABTestCraft=window.ABTestCraft||{};'
-            . 'A.trackConversion=A.trackConversion||function(n){(A._q=A._q||[]).push(n);};'
+            . self::QUEUE_STUB
             . 'A.setConsent=A.setConsent||function(v){A._consent=!!v;};})();</script>';
     }
 
@@ -292,6 +304,12 @@ class PageVisitService extends Component
      * With Turbo Drive or htmx's boosted links it runs again for each page, in
      * the same document: it stops the page before (its test's settings too),
      * and leaves Turbo's own copy of a page, shown until the page arrives.
+     * - `A._next()`: whether a new page is arriving whose beacon hasn't run. Its own scripts run before this one, and
+     *   their custom events are its own, not the last page's (R20-R2). Turbo and htmx say so before they swap pages,
+     *   and once swapped, the last page's beacon is out of the document.
+     * - A whole page's HTML put inside this one (a popup) isn't a new page (R20-R8).
+     * - Turbo changes the address after the page's scripts when a link was redirected: the address is sent once it
+     *   says the page has loaded (R20-L5), or after a second (it doesn't for a form's error page).
      */
     public function getBeaconScript(?string $endpoint = null): string
     {
@@ -300,6 +318,7 @@ class PageVisitService extends Component
         // $endpoint: a fixed stand-in, for comparing the script itself
         $endpoint ??= $this->rootRelative(UrlHelper::actionUrl('abtestcraft/track/page'));
 
+        $stub = self::QUEUE_STUB;
         $marker = AssignmentService::MARKER_COOKIE;
         $first = SegmentsService::FIRST_VISIT_COOKIE;
         $maxAge = max(1, ABTestCraft::getInstance()->getSettings()->cookieDuration) * 86400;
@@ -311,9 +330,19 @@ class PageVisitService extends Component
         return <<<JS
 <script>(function(){
 var A=window.ABTestCraft=window.ABTestCraft||{};
-A.trackConversion=A.trackConversion||function(n){(A._q=A._q||[]).push(n);};
-var me=document.currentScript,page=A._page=(A._page||0)+1;
-if(A._newPage){A._newPage();}window.ABTestCraftConfig=null;
+{$stub}
+var me=document.currentScript,old=A._me,turn=A._turn;
+if(old&&me&&old.isConnected&&old.parentNode!==me.parentNode)return;
+var page=A._page=(A._page||0)+1;A._me=me;A._turn=0;
+setTimeout(function(){if(A._me===me&&me&&!me.isConnected){A._me=null;}},0);
+A._q=(A._q||[]).filter(function(e){return !old||e[1];}).map(function(e){return [[].concat(e)[0]];});
+if(!A._next){A._next=function(){return !!(A._turn||(A._me&&!A._me.isConnected));};
+var on=function(n,f){document.addEventListener(n,f);},
+done=function(){if(A._turn){A._turn=0;if(A._startPending){A._startPending();}}};
+on('turbo:before-render',function(){A._turn=1;});on('turbo:render',done);
+on('htmx:beforeSwap',function(e){if(e.target===document.body){A._turn=2;setTimeout(done,1000);}});
+on('htmx:afterSwap',done);}
+if(A._newPage){A._newPage();}else{A._pending=[];}window.ABTestCraftConfig=null;
 if(document.documentElement.hasAttribute('data-turbo-preview'))return;
 function go(){
 if((!A.hasConsent||A.hasConsent())&&!/(?:^|;\\s*){$first}=/.test(document.cookie)){
@@ -333,10 +362,13 @@ if(!t.length){return;}
 A._pending=(A._pending||[]).concat(t);
 if(A._startPending){A._startPending();}else if(j.script&&!A._loading){A._loading=1;
 var s=document.createElement('script');s.src=j.script;s.async=true;
-if(me&&me.nonce){s.nonce=me.nonce;}document.head.appendChild(s);}})
+if(me&&me.nonce){s.nonce=me.nonce;}s.onerror=function(){A._loading=0;};document.head.appendChild(s);}})
 .catch(function(){});
 }
-if(document.prerendering){document.addEventListener('prerenderingchange',go,{once:true});}else{go();}
+if(document.prerendering){document.addEventListener('prerenderingchange',go,{once:true});}
+else if(turn===1){var sent=0,send=function(){if(!sent&&page===A._page){sent=1;go();}};
+document.addEventListener('turbo:load',send,{once:true});setTimeout(send,1000);}
+else{go();}
 })();</script>
 JS;
     }

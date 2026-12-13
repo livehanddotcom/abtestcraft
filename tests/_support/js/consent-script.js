@@ -1,7 +1,7 @@
 // Runs the plugin's consent script (ConsentService::getConsentScript) the way a page would, with a cookie jar
 // and Google's dataLayer, and prints the cookies it leaves. Input (JSON on stdin):
 // {script, cookies: {name: value}, before: [dataLayer entries already there], after: [entries pushed later],
-//  setConsent: [true|false calls], later: [entries pushed before the script's timers run],
+//  setConsent: [true|false calls], again: true to run it once more then, as Turbo does with the next page, later: [entries pushed before the script's timers run],
 //  requests: true to print {jar, requests: [[url, posted fields]]} instead}
 const vm = require('vm');
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
@@ -44,22 +44,24 @@ if (input.queue) {
         window.ABTestCraft.setConsent(v);
     }
 }
-vm.runInContext(
-    input.script.replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, ''),
-    vm.createContext({
-        window,
-        document,
-        fetch,
-        FormData,
-        setTimeout: (fn) => timers.push(fn),
-        location: { protocol: 'https:', href: 'https://example.com/page' },
-    }),
-);
+const script = input.script.replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, '');
+const context = vm.createContext({
+    window,
+    document,
+    fetch,
+    FormData,
+    setTimeout: (fn) => timers.push(fn),
+    location: { protocol: 'https:', href: 'https://example.com/page' },
+});
+vm.runInContext(script, context);
 for (const a of input.after || []) {
     window.dataLayer.push(a);
 }
 for (const v of input.setConsent || []) {
     window.ABTestCraft.setConsent(v);
+}
+if (input.again) {
+    vm.runInContext(script, context);
 }
 for (const a of input.later || []) {
     window.dataLayer.push(a);

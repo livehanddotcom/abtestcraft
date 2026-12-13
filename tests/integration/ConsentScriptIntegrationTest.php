@@ -130,6 +130,19 @@ class ConsentScriptIntegrationTest extends Unit
         $this->assertSame('1', $jar[self::C] ?? null);
     }
 
+    /**
+     * R20-L2: with Turbo or htmx the script runs again for each page in the same document: it read the dataLayer from
+     * the start, and a "yes" in it brought back consent the visitor had withdrawn since
+     */
+    public function testTheNextPageInTheSameDocumentDoesntBringConsentBack(): void
+    {
+        $update = fn(string $v) => ['consent', 'update', ['analytics_storage' => $v]];
+        $input = ['before' => [$update('granted')], 'setConsent' => [false], 'again' => true];
+        $this->assertSame('0', $this->run_($input)[self::C] ?? null);
+        // Still listening there
+        $this->assertSame('1', $this->run_($input + ['later' => [$update('granted')]])[self::C] ?? null);
+    }
+
     private function run_(array $input): array
     {
         $input['script'] = ABTestCraft::getInstance()->consent->getConsentScript();

@@ -27,6 +27,8 @@ use DateTime;
  */
 class m261205_000001_variants extends Migration
 {
+    use AddsForeignKeys;
+
     private const TESTS = '{{%abtestcraft_tests}}';
     private const VARIANTS = '{{%abtestcraft_variants}}';
 
@@ -47,13 +49,13 @@ class m261205_000001_variants extends Migration
                 'dateUpdated' => $this->dateTime()->notNull(),
                 'uid' => $this->uid(),
             ]);
-            $this->createIndex(null, self::VARIANTS, ['testId', 'key'], true);
-            $this->createIndex(null, self::VARIANTS, ['entryId']);
-            $this->createIndex(null, self::VARIANTS, ['draftId']);
-            $this->addForeignKey(null, self::VARIANTS, ['testId'], self::TESTS, ['id'], 'CASCADE', 'CASCADE');
-            $this->addForeignKey(null, self::VARIANTS, ['entryId'], '{{%elements}}', ['id'], 'SET NULL', 'CASCADE');
-            $this->addForeignKey(null, self::VARIANTS, ['draftId'], '{{%drafts}}', ['id'], 'SET NULL', 'CASCADE');
         }
+        $this->createIndexIfMissing(self::VARIANTS, ['testId', 'key'], true);
+        $this->createIndexIfMissing(self::VARIANTS, ['entryId']);
+        $this->createIndexIfMissing(self::VARIANTS, ['draftId']);
+        $this->addForeignKeyIfMissing(self::VARIANTS, ['testId'], self::TESTS, 'CASCADE');
+        $this->addForeignKeyIfMissing(self::VARIANTS, ['entryId'], '{{%elements}}', 'SET NULL');
+        $this->addForeignKeyIfMissing(self::VARIANTS, ['draftId'], '{{%drafts}}', 'SET NULL');
 
         // One variant per existing test
         $existing = (new Query())->select(['testId'])->from(self::VARIANTS)->column();

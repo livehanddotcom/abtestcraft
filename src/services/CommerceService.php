@@ -56,6 +56,9 @@ class CommerceService extends Component
     /** Cart links are kept this long without changes (Commerce's own cart expiry by default) */
     public const CART_LINK_DAYS = 90;
 
+    /** Seconds an order can be older than its visitor's record and still count */
+    private const CLOCK_DIFFERENCE = 10;
+
     /** The excluded statuses orders in tests were last checked against (JSON list of UIDs) */
     public const CHECKED_STATUSES_KEY = 'excludedStatusesChecked';
 
@@ -436,9 +439,13 @@ class CommerceService extends Component
 
         $counted = 0;
         foreach ($this->getVisitorTests($visitorId, Goal::TYPE_PURCHASE, $order) as [$test, $visitor, $goal]) {
-            // Assigned after the order was placed: not this test's order
+            // Assigned after the order was placed: not this test's order. (A few seconds are allowed, as two servers'
+            // clocks can differ by that: an order right after joining wasn't counted, R20-JK-1)
             $assigned = DateTimeHelper::toDateTime($visitor->dateCreated);
-            if ($assigned instanceof DateTime && $assigned > $dateOrdered) {
+            if (
+                $assigned instanceof DateTime
+                && $assigned->getTimestamp() - $dateOrdered->getTimestamp() > self::CLOCK_DIFFERENCE
+            ) {
                 continue;
             }
 

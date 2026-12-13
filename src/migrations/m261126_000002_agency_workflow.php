@@ -42,8 +42,8 @@ class m261126_000002_agency_workflow extends Migration
                 'dateUpdated' => $this->dateTime()->notNull(),
                 'uid' => $this->uid(),
             ]);
-            $this->createIndex(null, self::STATE, ['key'], true);
         }
+        $this->createIndexIfMissing(self::STATE, ['key'], true);
 
         return true;
     }

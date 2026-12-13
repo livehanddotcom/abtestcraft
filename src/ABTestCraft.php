@@ -27,6 +27,7 @@ use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Settings;
 use craft\elements\Entry;
@@ -580,6 +581,7 @@ class ABTestCraft extends BasePlugin
         // Variant entries of running tests stay out of SEOmatic's sitemaps (built by queue jobs and console too)
         $this->seo->registerSitemapEvents();
         if (Craft::$app->getRequest()->getIsCpRequest()) {
+            OpenDraftForm::registerEvents();
             $this->registerEntryEditorUi();
         }
     }
@@ -599,12 +601,7 @@ class ABTestCraft extends BasePlugin
                     return;
                 }
                 $user = Craft::$app->getUser()->getIdentity();
-                $notice = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
-                    'kind' => $context['kind'],
-                    'test' => $context['test'],
-                    'variantLabel' => $context['variantLabel'] ?? null,
-                    'otherSiteName' => $context['otherSiteName'] ?? null,
-                    'testSiteName' => $context['testSiteName'] ?? null,
+                $notice = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', $context + [
                     'canView' => self::canViewResults($user),
                     'canManage' => self::canManageTests($user),
                 ], View::TEMPLATE_MODE_CP);
@@ -1165,10 +1162,12 @@ class ABTestCraft extends BasePlugin
     private function addPageScript(TemplateEvent $event): void
     {
         if ($this->renderFailed) {
+            $this->routing->leaveViewUncounted();
             return;
         }
         $output = $event->output;
         try {
+            $this->routing->countView();
             $event->output = $this->seo->protectHtml($event->output);
             $this->injectTrackingScript($event);
         } catch (\Throwable $e) {

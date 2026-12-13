@@ -228,11 +228,16 @@ class TrackController extends Controller
             throw new \yii\web\NotFoundHttpException();
         }
 
+        // Asked for another version: while an update reaches one server after another, one that hasn't got it yet gave
+        // its old script to be kept for a year under the new one's address (R20-JK-2)
+        $version = Craft::$app->getRequest()->getQueryParam('v');
+        $isThisVersion = $version === null || $version === PageVisitService::scriptVersion();
+
         $response = Craft::$app->getResponse();
         $response->format = Response::FORMAT_RAW;
         $response->getHeaders()
             ->set('Content-Type', 'application/javascript; charset=utf-8')
-            ->set('Cache-Control', 'public, max-age=31536000, immutable');
+            ->set('Cache-Control', $isThisVersion ? 'public, max-age=31536000, immutable' : 'no-store');
         $response->data = $js;
 
         return $response;

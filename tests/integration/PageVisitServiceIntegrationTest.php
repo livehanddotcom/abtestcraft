@@ -169,7 +169,7 @@ class PageVisitServiceIntegrationTest extends Unit
         // (checked in Chrome in the 1.9.1 test round: counted once on opening, not before)
         $script = $this->service->getBeaconScript();
         $this->assertStringContainsString(
-            "if(document.prerendering){document.addEventListener('prerenderingchange',go,{once:true});}else{go();}",
+            "if(document.prerendering){document.addEventListener('prerenderingchange',go,{once:true});}",
             $script
         );
         $this->assertLessThan(strpos($script, 'document.prerendering'), strpos($script, 'fetch('), 'The report is inside go()');

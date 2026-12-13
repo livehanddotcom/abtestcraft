@@ -38,7 +38,11 @@
             {# The fallback: nothing to plan from yet #}
             The planned sample is worked out from the original's {{ isRevenue ? 'revenue per visitor' : 'conversion rate' }},
             {{- isRevenue or baseRate <= 0 ? ' and it has no ' ~ (isRevenue ? 'revenue' : 'conversions') ~ ' yet' : ' which is too close to 100% to plan from' }}.
-            Until it can be, the test waits for at least {{ stats.sampleSizeNeeded|number_format }} visitors per version.
+            {% if stats.waitingForBaseline ?? false %}
+                The test isn't judged until it can be, or until the variants have so many that the original should have had some too.
+            {% else %}
+                Until it can be, the test waits for at least {{ stats.sampleSizeNeeded|number_format }} visitors per version.
+            {% endif %}
         {% elseif stats.sampleSizeNeeded ?? false %}
             This test plans for {{ stats.sampleSizeNeeded|number_format }} visitors per version: enough to reliably catch a change of {{ mdePct }}% or more{% if isRevenue %}{% if rev.versions.control.revenuePerVisitor > 0 %} from the original's {{ macros.money(rev.versions.control.revenuePerVisitor, rev.currency) }} per visitor{% endif %}{% elseif baseRate > 0 %} from the original's {{ baseRate }}%{% endif %}.
         {% endif %}
@@ -61,7 +65,7 @@
     <p>Early leads often shrink or disappear as more visitors arrive. Running to the planned sample, and for at least {{ stats.minimumDays }} day{{ stats.minimumDays != 1 ? 's' }}{{ stats.minimumDays >= 7 ? ' so every day of the week is included' }}, keeps false winners rare. The only early stop is the safety guardrail, and only for big drops.</p>
 
     <h3>Why a winner needs more than {{ thresholdPct }}%</h3>
-    <p>Every look at a running test is another chance for luck to show a winner. To keep all of them together within 1 in {{ falseOneIn }}, a winner needs {{ (100 - (1 - stats.threshold) * 80)|round(1) }}% the first time the test is judged, at its planned sample, and {{ stats.threshold > 0.951 ? 'over 99.9' : (100 - (1 - stats.threshold) * 2)|round(1) }}% after that. So if there's no winner at the planned sample, only a clear difference makes one later. A winner that was called stays called unless its confidence drops below 80%.</p>
+    <p>Every look at a running test is another chance for luck to show a winner. To keep all of them together within 1 in {{ falseOneIn }}, a winner needs {{ (100 - (1 - stats.threshold) * 80)|round(1) }}% the first time the test is judged, at its planned sample, and {{ stats.threshold > 0.951 ? 'over 99.9' : (100 - (1 - stats.threshold) * 2)|round(1) }}% after that. So if there's no winner at the planned sample, only a clear difference makes one later. A winner that was called stays called unless its confidence drops below 80%.{% if stats.isJudgedOnce ?? false %} (This test ended without having been judged while it ran, so it's judged only once, at {{ thresholdPct }}%.){% endif %}</p>
 
     {% if isMulti and compared == 1 %}
         <h3>With several variants</h3>

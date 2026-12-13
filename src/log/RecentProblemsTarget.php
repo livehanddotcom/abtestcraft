@@ -70,7 +70,7 @@ class RecentProblemsTarget extends Target
             if (!is_string($text)) {
                 $text = $text instanceof \Throwable ? $text->getMessage() : Json::encode($text);
             }
-            $kept[] = [
+            $problem = [
                 'time' => gmdate('Y-m-d H:i:s', (int) $timestamp) . ' UTC',
                 'level' => Logger::getLevelName($level),
                 'category' => (string) $category,
@@ -83,6 +83,10 @@ class RecentProblemsTarget extends Target
                     self::MAX_LENGTH
                 ),
             ];
+            // The same one again (a setting that isn't valid is logged on every request) takes its earlier place, or
+            // it pushed all the others out
+            $kept = array_filter($kept, fn(array $other) => ($other['message'] ?? null) !== $problem['message']);
+            $kept[] = $problem;
         }
         $state->set(self::STATE_KEY, Json::encode(array_slice($kept, -self::LIMIT)));
     }

@@ -357,15 +357,40 @@ class ActivityService extends Component
     }
 
     /**
-     * When the goal a test is judged on was last added after the test started (with "Any goal", the last one added),
-     * or null: visitors from before count as not having converted on it
+     * When a goal was last added after the test started (null for any goal: the last one added), or null: visitors
+     * from before count as not having converted on it
      */
-    public function judgedGoalAddedAt(Test $test): ?DateTime
+    public function goalAddedAt(Test $test, ?string $goalType): ?DateTime
+    {
+        $label = $goalType ? self::goalLabel($goalType) : null;
+        foreach ($this->changesSinceStart($test, 'Goals') as [$at, $change]) {
+            $added = array_diff(explode(', ', $change['to'] ?? ''), explode(', ', $change['from'] ?? ''), ['None']);
+            if ($label === null ? $added !== [] : in_array($label, $added, true)) {
+                return $at;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether the traffic split was changed after the test started
+     */
+    public function hasSplitChanged(Test $test): bool
+    {
+        return $this->changesSinceStart($test, 'Traffic split') !== [];
+    }
+
+    /**
+     * Changes to one of a test's settings since it started, the last one first
+     *
+     * @return array<array{0: DateTime, 1: array<string, mixed>}>
+     */
+    private function changesSinceStart(Test $test, string $label): array
     {
         if ($test->id === null || $test->startedAt === null) {
-            return null;
+            return [];
         }
-        $judged = $test->primaryGoalType ? self::goalLabel($test->primaryGoalType) : null;
         $rows = (new Query())
             ->select(['eventAt', 'data'])
             ->from('{{%abtestcraft_activity}}')
@@ -373,20 +398,18 @@ class ActivityService extends Component
             ->andWhere(['>', 'eventAt', Db::prepareDateForDb($test->startedAt)])
             ->orderBy(['eventAt' => SORT_DESC, 'id' => SORT_DESC])
             ->all();
+        $changes = [];
         foreach ($rows as $row) {
             $data = Json::decodeIfJson($row['data']);
-            foreach (is_array($data) ? $data['changes'] ?? [] : [] as $change) {
-                if (($change['label'] ?? '') !== 'Goals') {
-                    continue;
-                }
-                $added = array_diff(explode(', ', $change['to'] ?? ''), explode(', ', $change['from'] ?? ''), ['None']);
-                if ($judged === null ? $added !== [] : in_array($judged, $added, true)) {
-                    return DateTimeHelper::toDateTime($row['eventAt']) ?: null;
+            $at = DateTimeHelper::toDateTime($row['eventAt']);
+            foreach (is_array($data) && $at ? $data['changes'] ?? [] : [] as $change) {
+                if (($change['label'] ?? '') === $label) {
+                    $changes[] = [$at, $change];
                 }
             }
         }
 
-        return null;
+        return $changes;
     }
 
     /**

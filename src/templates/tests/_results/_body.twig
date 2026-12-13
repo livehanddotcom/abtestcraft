@@ -46,9 +46,13 @@
 {# Never "100%": a result is never certain (99.96% would round up) #}
 {# Rounded down, so a result just short of the threshold never shows it #}
 {% set confidencePct = (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) %}
-{% set thresholdPct = (stats.threshold * 100)|number_format(0) %}
+{% set thresholdPct = (stats.threshold * 100)|round(1) %}
 {# What a winner needs now: more than the threshold, and far more once the test has been judged (R19-N1) #}
 {% set neededPct = (stats.needsOver999 ? 'over ') ~ stats.neededPercent ~ '%' %}
+{# A variant called the winner before, when nothing is now (R20-W3) #}
+{% set pastWinner = stats.pastWinner ?? null %}
+{% set pastWinnerText = pastWinner ? (isMulti ? labels[pastWinner.variant] : 'The variant') ~ ' was called the winner on ' ~ pastWinner.at|date('M j', craft.abtestcraft.siteTimeZone) ~ ', at ' ~ pastWinner.percent|number_format(1) ~ '% confidence, but the difference has faded too much since to count as one.' : null %}
+{% set waitingForBaseline = stats.waitingForBaseline ?? false %}
 {# Who a targeted test is for, as a phrase ("mobile visitors from the spring-sale campaign") #}
 {% set groupPhrase = test.isTargeted() ? test.getTargetingDescription()|lcfirst : null %}
 
@@ -352,7 +356,7 @@
                     {# Ending before the planned sample and minimum days: say so where the test is ended #}
                     {% set endEarlyWarning = (stats.unevenGoalSince ?? null) ? 'These results can\'t be trusted: a goal was added and the traffic split changed during the test.' : (not (stats.verdictReady ?? false) ? (
                         'This test hasn\'t reached '
-                        ~ (not stats.sampleReached ? 'its planned sample (' ~ stats.progressPercent ~ '% of ' ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version)' : '')
+                        ~ (not stats.sampleReached ? (stats.waitingForBaseline ?? false) ? 'its planned sample (the original has no conversions)' : 'its planned sample (' ~ stats.progressPercent ~ '% of ' ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version)' : '')
                         ~ (not stats.sampleReached and not stats.durationReached ? ' or ' : '')
                         ~ (not stats.durationReached ? 'its minimum of ' ~ stats.minimumDays ~ ' day' ~ (stats.minimumDays != 1 ? 's') : '')
                         ~ ' yet. Early differences often shrink or disappear, so a winner chosen now may not hold.'
@@ -533,7 +537,9 @@
                             {% if recordedText and lift < 0 %}{{ recordedText }}. {% endif -%}
                             {{ confidencePct }}% confidence{% if not stats.verdictReady %} (provisional){% endif %} on {{ goalName }},
                             from {{ stats.totalVisitors|number_format }} visitors.
+                            {% if stats.winnerFaded ?? false %}It was called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%, and the difference became less clear before the test ended. If much depends on it, test it again before you act on it.{% endif %}
                         {% endif %}
+                        {% if pastWinner and not test.winnerVariant %}{{ pastWinnerText }}{% endif %}
                     </p>
                 {% elseif tone == 'loss' and not stats.isSignificant %}
                     <h2 id="abtc-verdict-title">Paused by the safety guardrail</h2>
@@ -591,6 +597,12 @@
                     {% if stats.runnerUp ?? null %}
                         <p>{{ labels[stats.runnerUp] }} also beat the original; the difference between the two isn't clear.</p>
                     {% endif %}
+                    {% if statsVariantWins %}
+                        {# Called earlier than another variant that's ahead of it by now (R20-W6) #}
+                        {% for v in (stats.nearMisses ?? [])|filter(v => (stats.comparisons[v].improvement ?? 0) > (stats.comparisons[stats.winner].improvement ?? 0)) %}
+                            <p>{{ labels[v] }} is ahead of it now, at {{ stats.comparisons[v].confidencePercent|number_format(1) }}% confidence against the original, but a winner needs {{ neededPct }} at this point. Keep the test running if you can wait for a clearer answer.</p>
+                        {% endfor %}
+                    {% endif %}
                 {% elseif stats.verdictReady %}
                     <h2 id="abtc-verdict-title">{{ stats.isNearMiss ? 'No clear winner' : (isMulti ? 'No variant beat the original' : 'No significant difference') }}</h2>
                     <p>
@@ -606,6 +618,7 @@
                     {% if stats.isNearMiss %}
                         <p>It came close, at {{ confidencePct }}% confidence{{ isMulti ? ' (' ~ headlineName ~ ')' }}, but a winner needs {{ neededPct }} now. See <em>How to read these results</em> for why that's more than {{ thresholdPct }}%.</p>
                     {% endif %}
+                    {% if pastWinner %}<p>{{ pastWinnerText }}</p>{% endif %}
                 {% else %}
                     <h2 id="abtc-verdict-title">Too early to call</h2>
                     <p>
@@ -617,6 +630,8 @@
                             {{ headlineName }} is ahead on {{ goalName }} so far: {{ headlineValue }} against the original's {{ controlValue }}.
                         {% elseif lift < 0 %}
                             {{ isMulti ? 'Every variant is behind the original on ' ~ goalName ~ ' so far; the closest, ' ~ headlineName ~ ', by ' ~ lift|abs ~ '%.' : 'The variant is ' ~ lift|abs ~ '% behind the original on ' ~ goalName ~ ' so far.' }}
+                        {% elseif waitingForBaseline and max(stats.convertedVisitors) == 0 %}
+                            Nobody has converted on {{ goalName }} yet.
                         {% elseif stats.totalVisitors > 0 and (stats.visitors[liftKey] ?? 0) == 0 %}
                             {{ isMulti ? headlineName ~ ' has' : 'The variant has' }} no visitors yet, so there's nothing to compare.
                         {% else %}
@@ -625,7 +640,9 @@
                         {# What's still missing: visitors, buyers (judged on revenue), days #}
                         {% set needBuyers = isRevenue and not rev.buyersReached %}
                         {% set waitFor = [] %}
-                        {% if not (stats.visitorsReached ?? stats.sampleReached) %}
+                        {% if waitingForBaseline %}
+                            {% set waitFor = waitFor|merge(['its planned sample (worked out once the original has conversions)']) %}
+                        {% elseif not (stats.visitorsReached ?? stats.sampleReached) %}
                             {% set waitFor = waitFor|merge([((stats.sampleSizeFromData ?? true) ? 'its planned sample of ' : 'at least ') ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version' ~ (needBuyers ? ', with at least ' ~ rev.minBuyers ~ ' buyers in each')]) %}
                         {% elseif needBuyers %}
                             {% set waitFor = waitFor|merge(['at least ' ~ rev.minBuyers ~ ' buyers in each version']) %}
@@ -638,6 +655,7 @@
                     {% if test.isRunning and timeEstimate and not timeEstimate.reached %}
                         <p>That's about <strong>{{ timeEstimate.daysRemaining|number_format }} more day{{ timeEstimate.daysRemaining != 1 ? 's' }}</strong> at the current traffic.</p>
                     {% endif %}
+                    {% if pastWinner %}<p>{{ pastWinnerText }}</p>{% endif %}
                 {% endif %}
             </div>
 
@@ -653,7 +671,13 @@
                     </div>
                     <div class="abtc-meter-note">{% if stats.winnerCalledAt %}Called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%{% else %}A winner needs {{ neededPct }}{% endif %}</div>
 
-                    {% if not stats.verdictReady %}
+                    {% if not stats.verdictReady and waitingForBaseline %}
+                        <div class="abtc-meter-label">
+                            <span>Planned sample</span>
+                            <strong>Not known yet</strong>
+                        </div>
+                        <div class="abtc-meter-note">Worked out once the original has conversions</div>
+                    {% elseif not stats.verdictReady %}
                         <div class="abtc-meter-label">
                             <span>Planned sample</span>
                             <strong>{{ stats.progressPercent }}%</strong>
@@ -724,7 +748,7 @@
                                 {% set liftRange = isRevenue ? craft.abtestcraft.percentRange(rev.comparisons[version].liftRange ?? null) : null %}
                                 {% if liftRange %}<br><span class="light">likely {{ liftRange[0] }} to {{ liftRange[1] }}</span>{% endif %}
                                 {% if isMulti and stats.verdictReady and not switchedOff %}
-                                    <br><span class="light">{{ comparison.significant ? (comparison.better ? 'Better than the original' : 'Worse than the original') : 'No clear difference' }}</span>
+                                    <br><span class="light">{{ comparison.significant ? (comparison.better ? 'Better than the original' : 'Worse than the original') : (version in (stats.nearMisses ?? []) ? 'Close: ' ~ comparison.confidencePercent|number_format(1) ~ '% confidence, but a winner needs ' ~ neededPct : 'No clear difference') }}</span>
                                 {% endif %}
                             {% elseif isRevenue %}
                                 {{ rev.versions[version].orders|number_format }} order{{ rev.versions[version].orders != 1 ? 's' }}
@@ -1009,7 +1033,7 @@
                         {{ goalHints[item.goal] ?? '' }}
                     </p>
                 {% endfor %}
-                <p style="margin: 0;">A gap like this is very unlikely to be chance. Until it's fixed, results on that goal compare a version that can't convert.</p>
+                <p style="margin: 0;">A gap like this is very unlikely to be chance. {{ test.primaryGoalType ? "Until it's fixed, results on that goal compare a version that can't convert." : "This test is judged on any goal, so if the versions are meant to lead to different ones, nothing is wrong. Otherwise, results compare a version that can't convert on that goal until it's fixed." }}</p>
             </div>
         </div>
     {% endif %}

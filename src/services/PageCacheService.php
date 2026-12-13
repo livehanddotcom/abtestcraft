@@ -148,12 +148,15 @@ class PageCacheService extends Component
         // it again once the response is final.
         if (!$this->enforcingPrivateResponse) {
             $this->enforcingPrivateResponse = true;
-            // On Yii's class, whose handlers run after the ones on Craft's: after a site's own on either (R19-C5)
-            Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, function (Event $event) {
+            $makePrivate = function (Event $event) {
                 if ($event->sender instanceof Response) {
                     self::makeResponsePrivate($event->sender);
                 }
-            });
+            };
+            // On Yii's class, whose handlers run after the ones on Craft's: after a site's own on either (R19-C5)
+            Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, $makePrivate);
+            // And before them all: a page cache written in PHP reads the headers in its own (R20-C3)
+            Event::on(Response::class, Response::EVENT_AFTER_PREPARE, $makePrivate, null, false);
         }
 
         $blitz = $this->getBlitz();
@@ -207,11 +210,13 @@ class PageCacheService extends Component
 
         // Fastly and Varnish: without its caching directives, they go by Cache-Control. What it says about the
         // page's content stays: `content="ESI/1.0"` has the CDN fill in the page's dynamic parts (Blitz's and Craft
-        // Cloud's ESI), and without it visitors got the bare <esi:include> tags (R19-C1)
+        // Cloud's ESI), and without it visitors got the bare <esi:include> tags (R19-C1). With `no-store`: to a cache
+        // that goes by this header when it's there (Varnish's own rules, Cloudflare), one without it said nothing
+        // about caching, and it kept one visitor's page for everyone (R20-C1).
         $surrogate = implode(', ', (array) $headers->get('Surrogate-Control', [], false));
         self::removeHeader($response, 'Surrogate-Control');
         if (preg_match('/\bcontent\s*=\s*("[^"]*"|[^\s,;]+)/i', $surrogate, $content)) {
-            $headers->set('Surrogate-Control', $content[0]);
+            $headers->set('Surrogate-Control', 'no-store, ' . $content[0]);
         }
 
         // Some caches go by it, if told to ignore Cache-Control
@@ -874,7 +879,7 @@ class PageCacheService extends Component
         // (what cachedUriBases() takes off)
         $withoutPage = $pageTrigger === null
             ? null
-            : "regexp_replace($path, '(^|/)" . preg_replace('/[^\w-]/', '.', $pageTrigger) . "[0-9]+$', '')";
+            : "regexp_replace($path, '(^|/)" . preg_replace('/[^\w-]/u', '.', $pageTrigger) . "[0-9]+$', '')";
 
         try {
             foreach (array_chunk($uris, 1000) as $chunk) {
@@ -929,7 +934,7 @@ class PageCacheService extends Component
             $bases[] = $path;
         }
 
-        $pagePattern = '/^(?:(.*)\/)?' . preg_quote((string) $pageTrigger, '/') . '\d+$/s';
+        $pagePattern = '/^(?:(.*)\/)?' . preg_quote((string) $pageTrigger, '/') . '\d+$/su';
         if ($pageTrigger !== null && $pageTrigger !== '' && preg_match($pagePattern, $path, $m)) {
             $bases[] = $m[1] ?? '';
         }

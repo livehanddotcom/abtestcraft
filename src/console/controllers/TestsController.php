@@ -94,13 +94,6 @@ class TestsController extends Controller
     }
 
     /**
-     * Show detailed stats for a specific test
-     *
-     * Usage: ./craft abtestcraft/tests/stats <testId or handle>
-     *
-     * @param string $test The test's ID or handle
-     */
-    /**
      * The winner as the results page shows it: an ended test's recorded winner (picked when it was ended, or
      * the original when the guardrail ended it), otherwise the one the results call
      */
@@ -109,6 +102,13 @@ class TestsController extends Controller
         return $test->isCompleted() && $test->winnerVariant !== null ? $test->winnerVariant : $stats['winner'];
     }
 
+    /**
+     * Show detailed stats for a specific test
+     *
+     * Usage: ./craft abtestcraft/tests/stats <testId or handle>
+     *
+     * @param string $test The test's ID or handle
+     */
     public function actionStats(string $test): int
     {
         $model = $this->findTest($test);
@@ -164,8 +164,10 @@ class TestsController extends Controller
             $this->stdout('  A winner needs: ' . ($stats['needsOver999'] ? 'over ' : '')
                 . $stats['neededPercent'] . "%\n");
         }
-        $this->stdout("  Planned sample: {$stats['sampleSizeNeeded']} visitors per version"
-            . ($stats['sampleReached'] ? ' (reached)' : '') . "\n");
+        $this->stdout('  Planned sample: ' . ($stats['waitingForBaseline']
+            ? 'not known until the original has conversions'
+            : "{$stats['sampleSizeNeeded']} visitors per version" . ($stats['sampleReached'] ? ' (reached)' : ''))
+            . "\n");
         $this->stdout("  Days running: {$stats['daysRunning']} of at least {$stats['minimumDays']}\n");
 
         $winner = self::winner($model, $stats);
@@ -257,6 +259,11 @@ class TestsController extends Controller
         $this->stdout("\n");
         $this->stdout("ABTestCraft Cleanup\n", Console::BOLD);
         $this->stdout(str_repeat('-', 50) . "\n");
+        // (text or nothing becomes 0, which deleted every visitor record, and so did a date in the future: R20-P4)
+        if ($this->days < 1) {
+            $this->stderr("--days must be a whole number of days, 1 or more.\n", Console::FG_RED);
+            return ExitCode::USAGE;
+        }
         $this->stdout("Cleaning visitor records older than {$this->days} days for completed tests...\n\n");
 
         // Find completed tests
@@ -531,9 +538,12 @@ class TestsController extends Controller
     private function findTest(string $idOrHandle): ?Test
     {
         $tests = ABTestCraft::getInstance()->tests;
-        $test = ctype_digit($idOrHandle)
-            ? $tests->getTestById((int) $idOrHandle)
-            : $tests->getTestByHandle($idOrHandle);
+        $test = match (true) {
+            !ctype_digit($idOrHandle) => $tests->getTestByHandle($idOrHandle),
+            // (an ID the column can't hold is an error on Postgres)
+            (int) $idOrHandle > 2147483647 => null,
+            default => $tests->getTestById((int) $idOrHandle),
+        };
 
         if (!$test) {
             $this->stderr("Test not found: {$idOrHandle}\n", Console::FG_RED);
