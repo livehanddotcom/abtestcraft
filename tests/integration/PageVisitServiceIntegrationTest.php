@@ -235,8 +235,12 @@ class PageVisitServiceIntegrationTest extends Unit
         $testId = $this->createFormTest(Goal::SUCCESS_REDIRECT, '/thank-you');
         $this->assignVisitor($testId);
         $test = fn(): Test => ABTestCraft::getInstance()->tests->getTestById($testId);
-        $send = function (string $url, int $times) use ($testId): void {
+        $send = function (string $url, int $times, bool $isOneVisitor = false) use ($testId): void {
             for ($i = 0; $i < $times; $i++) {
+                if (!$isOneVisitor) {
+                    $this->visitorId = $_COOKIE['_abtestcraft_vid'] = StringHelper::UUID();
+                    $this->assignVisitor($testId);
+                }
                 $this->service->recordFormRedirects($url, $this->remembered($testId));
             }
         };
@@ -244,6 +248,8 @@ class PageVisitServiceIntegrationTest extends Unit
 
         $send('https://example.com/message-sent?x=1', 4);
         $this->assertNull($missed(), 'A few people leave, or get the form back with errors');
+        $send('https://example.com/message-sent?x=1', 9, true);
+        $this->assertNull($missed(), 'One visitor who keeps getting the form back counts once (R22-R-4)');
         $send('https://example.com/message-sent?x=1', 1);
         $this->assertSame(['address' => '/thank-you', 'count' => 5, 'page' => '/message-sent'], $missed());
 

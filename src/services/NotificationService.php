@@ -41,6 +41,9 @@ use livehand\abtestcraft\records\TestRecord;
 class NotificationService extends Component
 {
     /** In the email about a winner that can't be trusted: what to do */
+    /** State key, with the test's ID: when the email about a result that can't be trusted was sent */
+    public const DOUBT_SENT_KEY = 'doubtSent.';
+
     private const CHECK_FIRST = "The test's results page says what to check.\n\n";
 
     private const WEEKLY_SUMMARY_KEY = 'weeklySummarySentOn';
@@ -254,7 +257,8 @@ class NotificationService extends Component
             ? "A/B test '{$test->name}' has a winner: {$winner}"
             : "A/B test '{$test->name}' has a result to check";
 
-        $this->sendOnce($test, $subject, $this->buildSignificanceEmailBody($test, $stats, $winner), 'significance');
+        $body = $this->buildSignificanceEmailBody($test, $stats, $winner);
+        $this->sendOnce($test, $subject, $body, 'significance', !empty($stats['doubt']));
     }
 
     /**
@@ -273,7 +277,7 @@ class NotificationService extends Component
             $this->buildSignificanceEmailBody($test, $stats, $winner)
         );
 
-        $this->sendOnce($test, "A/B test '{$test->name}' has a result to check", $body, 'winner held');
+        $this->sendOnce($test, "A/B test '{$test->name}' has a result to check", $body, 'winner held', true);
     }
 
     /**
@@ -305,13 +309,29 @@ class NotificationService extends Component
      * or the request sending it was stopped (a host's time limit, with a mail
      * server that doesn't answer), it isn't tried again at every check. With
      * no one to email it's left unrecorded, so people added later still get it.
+     *
+     * @param bool $isDoubtful A result that can't be trusted: also sent once, but not instead of the winner's email,
+     *     which follows when there's nothing left to doubt (R22-R-6)
      */
-    private function sendOnce(Test $test, string $subject, string $body, string $context): void
-    {
+    private function sendOnce(
+        Test $test,
+        string $subject,
+        string $body,
+        string $context,
+        bool $isDoubtful = false,
+    ): void {
         if (!$this->hasRecipients()) {
             return;
         }
-        $this->markSignificanceNotified($test);
+        if ($isDoubtful) {
+            $state = ABTestCraft::getInstance()->state;
+            if ($state->get(self::DOUBT_SENT_KEY . $test->id) !== null) {
+                return;
+            }
+            $state->set(self::DOUBT_SENT_KEY . $test->id, (string) time());
+        } else {
+            $this->markSignificanceNotified($test);
+        }
         $this->send($subject, $body, $context);
     }
 

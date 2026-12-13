@@ -871,6 +871,55 @@ class AgencyWorkflowIntegrationTest extends Unit
     }
 
     /**
+     * R22-R-5: judged on any goal, a phone link against an email link: each version has no conversions on the other's
+     * goal. That was never trusted, though nothing is wrong. One version without conversions still isn't.
+     */
+    public function testVersionsMadeForDifferentGoalsCanBeTrusted(): void
+    {
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
+        Db::insert('{{%abtestcraft_goals}}', [
+            'testId' => $test->id, 'goalType' => Goal::TYPE_EMAIL, 'isEnabled' => true,
+            'dateCreated' => Db::prepareDateForDb(new DateTime()), 'dateUpdated' => Db::prepareDateForDb(new DateTime()),
+            'uid' => \craft\helpers\StringHelper::UUID(),
+        ]);
+        $this->addStats($test, 6000, 600, 6000, 780);
+        $this->addGoalStats($test, Goal::TYPE_PHONE, 600, 0);
+        $this->assertSame('missingGoal', ABTestCraft::getInstance()->stats->getSummaryStats($test)['doubt']['reason'] ?? null);
+
+        $this->addGoalStats($test, Goal::TYPE_EMAIL, 0, 780);
+        $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
+        $this->assertCount(2, $stats['missingGoals'], 'Still said on the results page');
+        $this->assertNull($stats['doubt']);
+
+        ABTestCraft::getInstance()->rules->checkTest($test);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->getTestById($test->id)->isServingWinner());
+    }
+
+    /**
+     * R22-R-6: the email about a result that can't be trusted counted as the winner's email, which never came once
+     * there was nothing left to doubt
+     */
+    public function testTheWinnersEmailFollowsWhenTheDoubtIsGone(): void
+    {
+        $this->captureEmails();
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_NOTIFY]);
+        $this->addStats($test, 6000, 600, 5450, 720);
+        $rules = ABTestCraft::getInstance()->rules;
+        $rules->checkTest($test);
+        $rules->checkTest($test);
+        $this->assertCount(1, $this->sentBodies);
+        $this->assertStringContainsString("don't act on it yet", $this->sentBodies[0]);
+
+        Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime('-5 days'))->format('Y-m-d')], ['testId' => $test->id]);
+        $this->addStats($test, 6000, 600, 6150, 850);
+        $this->assertNull(ABTestCraft::getInstance()->stats->getSummaryStats($test)['doubt']);
+        $rules->checkTest($test);
+        $rules->checkTest($test);
+        $this->assertCount(2, $this->sentBodies);
+        $this->assertStringContainsString('a result you can act on', $this->sentBodies[1]);
+    }
+
+    /**
      * R21-S1: the traffic split changed while the test ran, as when a careful start goes to 50/50: only the days since
      * are compared with it, and the winner is applied
      */

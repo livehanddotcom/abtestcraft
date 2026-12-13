@@ -776,7 +776,7 @@
                 id: 'goals-form-mode',
                 name: 'goals[form][config][mode]',
                 options: [
-                    { label: 'Easy Mode (Select Form)', value: 'smart', disabled: not hasFormPlugin },
+                    { label: 'Easy Mode (Select Form)', value: 'smart', disabled: not hasFormPlugin and currentFormMode != 'smart' },
                     { label: 'Advanced Mode (CSS Selector)', value: 'advanced' },
                 ],
                 value: currentFormMode,
@@ -950,7 +950,7 @@
                 {{ forms.errorList(test.getErrors('goals.form')) }}
                 {% set missedThankYou = test.id ? craft.abtestcraft.getMissedThankYouPage(test) : null %}
                 {% if missedThankYou %}
-                    <p class="warning with-icon">The last {{ missedThankYou.count|number_format }} times the form was sent, the visitor didn't reach <code>{{ missedThankYou.address }}</code>, so it wasn't counted. The last one arrived at <code>{{ missedThankYou.page }}</code>.</p>
+                    <p class="warning with-icon">The last {{ missedThankYou.count|number_format }} visitors who sent the form didn't reach <code>{{ missedThankYou.address }}</code>, so they weren't counted. The last one arrived at <code>{{ missedThankYou.page }}</code>.</p>
                 {% endif %}
             </div>
             </div>{# end #form-advanced-mode #}

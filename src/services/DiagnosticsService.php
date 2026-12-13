@@ -265,7 +265,8 @@ class DiagnosticsService extends Component
             }
             $missed = $plugin->pageVisits->getMissedThankYouPages([$test])[$test->id] ?? null;
             if ($missed !== null) {
-                $lines[] = "- The last {$missed['count']} forms sent didn't reach the goal's thank-you page";
+                $lines[] = "- The last {$missed['count']} visitors who sent the form didn't reach the goal's "
+                    . 'thank-you page';
             }
             $lines[] = '- Guardrail: ' . ($stats['guardrail']['status'] ?? 'off');
             $revenue = $stats['revenue'] ?? null;

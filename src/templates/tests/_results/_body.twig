@@ -693,7 +693,8 @@
                         <p>That's about <strong>{{ timeEstimate.daysRemaining|number_format }} more day{{ timeEstimate.daysRemaining != 1 ? 's' }}</strong> at the current traffic.</p>
                         {# "1,001 more days", and nothing said what to do about it (R21-JN-2) #}
                         {% if not isReport and timeEstimate.daysRemaining > 90 %}
-                            <p>That's long because the test is planned to find a change of {{ craft.abtestcraft.getMinimumDetectablePercent() }}%. A test for a larger change needs far fewer visitors: an admin can raise <strong>Minimum Detectable Effect</strong> in ABTestCraft's settings, for every test. Or test a bolder change, or a goal more visitors reach.</p>
+                            <p>That's long because the test is planned to find a change of {{ craft.abtestcraft.getMinimumDetectablePercent() }}%.
+                                {%- if craft.abtestcraft.getMinimumDetectablePercent() < 25 %} A test for a larger change needs far fewer visitors: an admin can raise <strong>Smallest change worth detecting</strong> in ABTestCraft's settings, for every test. Or test a bolder change, or a goal more visitors reach.{% else %} Test a goal more visitors reach, or a page with more visitors.{% endif %}</p>
                         {% endif %}
                         {# Found out from the end email, otherwise (R21-JQ-1) #}
                         {% if test.scheduledEndAt and test.scheduledEndAt < now|date_modify('+' ~ timeEstimate.daysRemaining ~ ' days') %}
@@ -1049,7 +1050,7 @@
         <div class="abtc-note is-alert" role="alert">
             <span class="status red" aria-hidden="true"></span>
             <div>
-                <p style="margin: 0 0 6px;"><strong>The last {{ missedThankYou.count|number_format }} times the form was sent, it wasn't counted</strong>: the goal counts a submission when the visitor reaches <code>{{ missedThankYou.address }}</code>, and none of them did. The last one arrived at <code>{{ missedThankYou.page }}</code>.</p>
+                <p style="margin: 0 0 6px;"><strong>The last {{ missedThankYou.count|number_format }} visitors who sent the form weren't counted</strong>: the goal counts a submission when the visitor reaches <code>{{ missedThankYou.address }}</code>, and none of them did. The last one arrived at <code>{{ missedThankYou.page }}</code>.</p>
                 <p style="margin: 0;">If that's the page people see when the form has been sent, correct <strong>Thank You Page URL</strong> in the test's goal settings. Submissions count from then on; the ones missed can't be added.</p>
             </div>
         </div>

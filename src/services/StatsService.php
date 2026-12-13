@@ -996,7 +996,11 @@ class StatsService extends Component
             ? ' If the versions are meant to lead to different goals, nothing is wrong.'
             : '';
 
-        foreach ($stats['missingGoals'] as $missing) {
+        // Each without one another has (a phone link against an email link): made that way, not broken (R22-R-5)
+        $isByDesign = $test->primaryGoalType === null
+            && count(array_unique(array_column($stats['missingGoals'], 'version'))) === count($activeVisitors);
+
+        foreach ($isByDesign ? [] : $stats['missingGoals'] as $missing) {
             if ($test->primaryGoalType === null || $missing['goal'] === $test->primaryGoalType) {
                 return ['reason' => 'missingGoal', 'text' => $name($missing['version']) . ' has no '
                     . $goal($missing['goal']) . ', though about ' . number_format($missing['expected'])

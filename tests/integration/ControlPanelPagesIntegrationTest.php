@@ -676,13 +676,25 @@ class ControlPanelPagesIntegrationTest extends Unit
     {
         $slow = $this->createTest(['startedAt' => '-20 days']);
         $this->addStats($slow, 100, 5, 100, 5);
-        $this->assertStringContainsString('an admin can raise <strong>Minimum Detectable Effect</strong>', $this->results($slow));
+        $this->assertStringContainsString('an admin can raise <strong>Smallest change worth detecting</strong>', $this->results($slow));
+
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $before = $settings->minimumDetectableEffect;
+        try {
+            $settings->minimumDetectableEffect = 0.25;
+            $slower = $this->createTest(['startedAt' => '-20 days']);
+            $this->addStats($slower, 20, 1, 20, 1);
+            $html = preg_replace('/\s+/', ' ', $this->results($slower));
+            $this->assertStringContainsString('find a change of 25%. Test a goal more visitors reach', $html, 'It can\'t be raised further');
+        } finally {
+            $settings->minimumDetectableEffect = $before;
+        }
 
         $done = $this->createTest(['startedAt' => '-30 days']);
         $this->addStats($done, 50000, 5000, 50000, 5030);
         $html = $this->results($done);
         $this->assertStringContainsString("It's usually best to end the test", html_entity_decode($html, ENT_QUOTES));
-        $this->assertStringNotContainsString('Minimum Detectable Effect</strong> in', $html);
+        $this->assertStringNotContainsString('Smallest change worth detecting</strong> in', $html);
     }
 
     /** R21-JN-1: Formie 4 leaves out forms the user may not open; saving the test then dropped them, so any form counted */
@@ -696,6 +708,19 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringNotContainsString('No forms found', $html);
     }
 
+    /** R22-R-8: saving a test while its form plugin was switched off made its form goal count any form */
+    public function testAnEasyModeGoalStaysWithoutItsFormPlugin(): void
+    {
+        $test = $this->createTest(['name' => 'Smoke easy mode', 'goals' => [Goal::TYPE_FORM]]);
+        $config = ['mode' => Goal::MODE_SMART, 'forms' => ['formie:contact']];
+        Db::update('{{%abtestcraft_goals}}', ['config' => json_encode($config)], ['testId' => $test->id]);
+
+        $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertSame(1, preg_match('/<option value="smart"[^>]*>/', $html, $option));
+        $this->assertStringContainsString('selected', $option[0]);
+        $this->assertStringNotContainsString('disabled', $option[0], 'A disabled option isn\'t posted');
+    }
+
     /** R21-U1: a form goal whose thank-you page nobody reaches looked like a form nobody sends */
     public function testAThankYouPageNobodyReachesIsSaidOnEveryPage(): void
     {
@@ -704,17 +729,17 @@ class ControlPanelPagesIntegrationTest extends Unit
         Db::update('{{%abtestcraft_goals}}', ['config' => json_encode($config)], ['testId' => $test->id]);
         $pages = fn(): string => html_entity_decode(preg_replace('/\s+/', ' ', $this->page('tests/index')
             . $this->results($test) . $this->page('tests/edit', [], ['testId' => $test->id])), ENT_QUOTES);
-        $this->assertStringNotContainsString("so they aren't counted", $pages());
+        $this->assertStringNotContainsString("so they weren't counted", $pages());
 
         ABTestCraft::getInstance()->state->set(
             \livehand\abtestcraft\services\PageVisitService::LANDINGS_KEY . $test->id,
             json_encode(['address' => '/thank-you', 'count' => 7, 'page' => '/message-sent'])
         );
         $html = $pages();
-        $this->assertStringContainsString("Forms are sent, but nobody reaches the goal's thank-you page, so they aren't counted.", $html);
-        $this->assertStringContainsString("The last 7 times the form was sent, it wasn't counted</strong>", $html);
+        $this->assertStringContainsString("The last visitors who sent the form didn't reach the goal's thank-you page, so they weren't counted.", $html);
+        $this->assertStringContainsString("The last 7 visitors who sent the form weren't counted</strong>", $html);
         $this->assertStringContainsString('The last one arrived at <code>/message-sent</code>. If', str_replace(['</p> <p style="margin: 0;">'], ' ', $html));
-        $this->assertStringContainsString("The last 7 times the form was sent, the visitor didn't reach <code>/thank-you</code>", $html);
+        $this->assertStringContainsString("The last 7 visitors who sent the form didn't reach <code>/thank-you</code>", $html);
     }
 
     /**

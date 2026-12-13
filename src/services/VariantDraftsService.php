@@ -437,15 +437,61 @@ class VariantDraftsService extends Component
         // draft (plain Craft does the same when such a draft is opened). An element's ID never changes, so that
         // record is dropped before merging.
         Db::delete(Table::CHANGEDATTRIBUTES, ['elementId' => $draft->getCanonicalId(), 'attribute' => 'id']);
+        // (first: what follows changes when blocks were last merged, which this goes by, R22-R-2)
+        $this->noteRemovedBlocks((int) $draft->id);
         $this->markChangedInFull($this->settleRemovedBlocks($draft));
         $this->shareChangedNestedFields((int) $draft->id);
         $before = $this->blockOrder((int) $draft->id);
-        $removed = $this->blocksDraftRemoved((int) $draft->id);
-        Craft::$app->getElements()->mergeCanonicalChanges($draft);
-        foreach ($removed as $ownerId => $ids) {
-            Db::delete(Table::ELEMENTS_OWNERS, ['ownerId' => $ownerId, 'elementId' => $ids]);
+        try {
+            Craft::$app->getElements()->mergeCanonicalChanges($draft);
+        } finally {
+            unset($this->removedBlocks[(int) $draft->id]);
         }
         $this->untieBlockOrder((int) $draft->id, $before);
+    }
+
+    /**
+     * @var array<int, array<int, int[]>> By draft (element) ID, blocks to take out again after its next merge
+     *                                    (blocksDraftRemoved())
+     */
+    private array $removedBlocks = [];
+
+    private function noteRemovedBlocks(int $draftId): void
+    {
+        $this->removedBlocks[$draftId] ??= $this->blocksDraftRemoved($draftId);
+    }
+
+    /**
+     * Every merge, also Craft's own when someone opens an ended test's draft (R22-R-3)
+     */
+    private function keepBlocksRemovedInMerges(): void
+    {
+        $onDraft = fn(callable $do) => function (ElementEvent $event) use ($do) {
+            $draft = $event->element;
+            if ($draft instanceof Entry && $draft->id && $draft->draftId && !$draft->isProvisionalDraft) {
+                FailOpen::run("Keeping removed blocks out of draft {$draft->id}", fn() => $do($draft));
+            }
+        };
+        Event::on(
+            Elements::class,
+            Elements::EVENT_BEFORE_MERGE_CANONICAL_CHANGES,
+            $onDraft(function (Entry $draft) {
+                if ($this->getTestUsingDraft((int) $draft->draftId) !== null) {
+                    $this->noteRemovedBlocks((int) $draft->id);
+                }
+            })
+        );
+        Event::on(
+            Elements::class,
+            Elements::EVENT_AFTER_MERGE_CANONICAL_CHANGES,
+            $onDraft(function (Entry $draft) {
+                $removed = $this->removedBlocks[(int) $draft->id] ?? [];
+                unset($this->removedBlocks[(int) $draft->id]);
+                foreach ($removed as $ownerId => $ids) {
+                    Db::delete(Table::ELEMENTS_OWNERS, ['ownerId' => $ownerId, 'elementId' => $ids]);
+                }
+            })
+        );
     }
 
     /**
@@ -725,6 +771,7 @@ class VariantDraftsService extends Component
                 );
             }
         });
+        $this->keepBlocksRemovedInMerges();
         Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function (DraftEvent $event) {
             $canonical = $event->canonical;
             // (its blocks were saved with it)
@@ -1871,8 +1918,9 @@ class VariantDraftsService extends Component
         foreach ($this->testsUsingDraftsOf((int) $page->id) as $test) {
             array_push($draftIds, ...$test->getHeldDraftIds());
         }
-        $owners = $draftIds === [] ? [] : array_map('intval', (new Query())
+        $draftElementIds = $draftIds === [] ? [] : array_map('intval', (new Query())
             ->select(['id'])->from(Table::ELEMENTS)->where(['draftId' => $draftIds])->column());
+        $owners = $draftElementIds;
         $copies = [];
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $rows = (new Query())
@@ -1892,6 +1940,10 @@ class VariantDraftsService extends Component
                     $copies[$id] = true;
                 }
             }
+        }
+        // (after which nothing tells which of the page's blocks they had and removed)
+        foreach ($draftElementIds as $draftId) {
+            $this->noteRemovedBlocks($draftId);
         }
         foreach (array_chunk(array_keys($copies), 500) as $chunk) {
             Db::update(

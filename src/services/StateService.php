@@ -28,6 +28,7 @@ class StateService extends Component
         CascadeService::QUEUED_REBUILD_KEY,
         StatsService::LOOKS_KEY,
         PageVisitService::LANDINGS_KEY,
+        NotificationService::DOUBT_SENT_KEY,
     ];
 
     public function get(string $key): ?string

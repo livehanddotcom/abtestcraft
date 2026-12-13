@@ -67,9 +67,11 @@ final class QueuedJobs
             $request->getIsAjax(),
             $isSite && ($filter->isBot() || $filter->isHeadRequest())
         );
-        // Without PHP-FPM the connection stays open until we're done: only a script waits for JSON, and not for long
+        // Without PHP-FPM the connection stays open until we're done: fine for our own tracking script and the control
+        // panel's polling, which nobody waits for, not for a visitor's form sent by the site's script (R22-R-7)
         $finish = array_filter(['fastcgi_finish_request', 'litespeed_finish_request'], 'function_exists');
-        if ($isRunByPage || ($finish === [] && $type !== 'application/json')) {
+        $isWaitedFor = $isSite && ($request->getActionSegments()[0] ?? null) !== 'abtestcraft';
+        if ($isRunByPage || ($finish === [] && ($type !== 'application/json' || $isWaitedFor))) {
             return;
         }
 

@@ -119,7 +119,7 @@ class PageVisitService extends Component
                 continue;
             }
             $isThankYouPage = $goal->matchesThankYouPage($url, $this->getSitePath((int) $test->siteId));
-            $this->noteLanding($test, $goal, $isThankYouPage ? null : $url);
+            $this->noteLanding($test, $goal, $visitorId, $isThankYouPage ? null : $url);
             if (!$isThankYouPage) {
                 continue;
             }
@@ -133,13 +133,14 @@ class PageVisitService extends Component
     }
 
     /**
-     * Keep count of the submissions in a row whose visitors didn't reach the goal's thank-you page, and where the last
-     * one arrived. A wrong address counts nothing and looked like a form nobody sends; before 1.10.0 it made no
-     * difference, as the form counted when it was sent (R21-U1).
+     * Keep count of the visitors in a row who sent the form and didn't reach the goal's thank-you page, and where the
+     * last one arrived. A wrong address counts nothing and looked like a form nobody sends; before 1.10.0 it made no
+     * difference, as the form counted when it was sent (R21-U1). Each visitor once: someone who gets the form back
+     * with errors sends it again and again (R22-R-4).
      *
      * @param string|null $url The page they arrived on, or null when it was the thank-you page
      */
-    private function noteLanding(Test $test, Goal $goal, ?string $url): void
+    private function noteLanding(Test $test, Goal $goal, string $visitorId, ?string $url): void
     {
         $state = ABTestCraft::getInstance()->state;
         $key = self::LANDINGS_KEY . $test->id;
@@ -153,12 +154,20 @@ class PageVisitService extends Component
 
         $address = trim((string) $goal->getSuccessSelector());
         $noted = json_decode((string) $stored, true);
-        $count = is_array($noted) && ($noted['address'] ?? null) === $address ? (int) ($noted['count'] ?? 0) : 0;
+        $isSameAddress = is_array($noted) && ($noted['address'] ?? null) === $address;
+        $count = $isSameAddress ? (int) ($noted['count'] ?? 0) : 0;
+        // Enough to tell the last few visitors apart, not who they are
+        $visitor = substr(hash('sha256', $test->id . $visitorId), 0, 8);
+        $last = $isSameAddress ? (array) ($noted['visitors'] ?? []) : [];
+        if (in_array($visitor, $last, true)) {
+            return;
+        }
         $pathParam = (string) (Craft::$app->getConfig()->getGeneral()->pathParam ?: 'p');
         $page = preg_replace('#^[a-z][a-z0-9+.-]*://[^/?]*#i', '', self::withoutQueryString($url, $pathParam));
         $state->set($key, Json::encode([
             'address' => $address,
             'count' => $count + 1,
+            'visitors' => array_slice([...$last, $visitor], -self::LANDINGS_SHOWN),
             'page' => mb_strimwidth(($page ?? '') === '' ? '/' : (string) $page, 0, 200, '…'),
         ]));
     }
@@ -168,7 +177,7 @@ class PageVisitService extends Component
      *
      * @param Test[] $tests
      * @return array<int, array{address: string, count: int, page: string}> By test ID: the goal's address, how many
-     *     submissions in a row, and the page the last one's visitor arrived on
+     *     visitors in a row, and the page the last one's visitor arrived on
      */
     public function getMissedThankYouPages(array $tests): array
     {

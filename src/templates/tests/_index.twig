@@ -236,7 +236,7 @@
                                         {{- test.isRunning ? ', so nobody is being assigned' : (test.isCompleted ? ", so the winner isn't shown") }}.</span></div>
                                 {% endif %}
                                 {% if item.missedThankYou %}
-                                    <div class="abtc-sub abtc-missed-thanks"><span class="status orange" aria-hidden="true"></span><span>Forms are sent, but nobody reaches the goal's thank-you page, so they aren't counted.</span></div>
+                                    <div class="abtc-sub abtc-missed-thanks"><span class="status orange" aria-hidden="true"></span><span>The last visitors who sent the form didn't reach the goal's thank-you page, so they weren't counted.</span></div>
                                 {% endif %}
                                 {% if item.commerceMissing %}
                                     {# Commerce removed (1.10.0): the results page and the test form say the same #}

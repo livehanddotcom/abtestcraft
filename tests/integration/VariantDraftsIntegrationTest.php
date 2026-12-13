@@ -2151,6 +2151,158 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame(['X', 'K', 'R'], $names($fresh()), 'Published without the one it removed');
     }
 
+    /** The page, or its variant, with block $title added at the end of the Matrix field (or in group X's own) */
+    private function addBlock(array $on, Entry $entry, string $title, bool $inX = false): void
+    {
+        ['matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $ids = fn(array $blocks) => array_map(fn(Entry $b) => (string) $b->id, $blocks);
+        $all = $entry->getFieldValue($matrix)->status(null)->all();
+        if ($inX) {
+            $x = array_values(array_filter($all, fn(Entry $b) => str_starts_with((string) $b->title, 'X')))[0];
+            $entry->setFieldValue($matrix, ['sortOrder' => $ids($all), 'entries' => [(string) $x->id => $group($x->title, [
+                'sortOrder' => [...$ids($x->getFieldValue($inner)->status(null)->all()), 'new1'],
+                'entries' => ['new1' => $item($title)],
+            ])]]);
+        } else {
+            $entry->setFieldValue($matrix, ['sortOrder' => [...$ids($all), 'new1'], 'entries' => ['new1' => $group($title, null)]]);
+        }
+        $this->assertTrue(Craft::$app->getElements()->saveElement($entry), json_encode($entry->getErrors()));
+        sleep(1);
+    }
+
+    private function publishWinner(Test $test): void
+    {
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+    }
+
+    /**
+     * R22-R-1: a variant draft open in a tab while the page gets blocks. Adding, removing or moving a block in that tab
+     * posts the whole list of blocks without the new ones: they left the variant, and publishing it deleted them from
+     * the page without a word
+     */
+    public function testAnOpenVariantFormKeepsBlocksThePageGotSince(): void
+    {
+        $on = $this->testOnAPageWithAGroup();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item, 'blocks' => $blocks] = $on;
+        $fresh = fn(): Entry => Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $uids = fn(Entry $owner, string $field) => array_column(array_map(
+            fn(Entry $b) => [$b->title, $b->uid],
+            $owner->getFieldValue($field)->status(null)->all()
+        ), 1, 0);
+        $draft = $test->getVariantEntry();
+        $opened = json_decode(OpenDraftForm::opened($draft), true);
+        $top = $uids($draft, $matrix);
+        $in = $uids($draft->getFieldValue($matrix)->status(null)->one(), $inner);
+        $post = fn(mixed $value) => ['fields' => [$matrix => $value]];
+        $whole = $post(['sortOrder' => array_values($top)]);
+        $this->assertSame($whole, OpenDraftForm::withNewBlocks($whole, $opened, $draft), 'Nothing new');
+
+        sleep(1);
+        $this->addBlock($on, $fresh(), 'Q');
+        $this->addBlock($on, $fresh(), 'Z', true);
+        $draft = $test->getVariantEntry();
+        $q = $uids($draft, $matrix)['Q'];
+        $z = $uids($draft->getFieldValue($matrix)->status(null)->one(), $inner)['Z'];
+        $list = fn(mixed $value) => OpenDraftForm::withNewBlocks($post($value), $opened, $draft)['fields'][$matrix];
+
+        $this->assertSame([$top['X'], $top['K'], $q], $list(['sortOrder' => [$top['X'], $top['K']]])['sortOrder']);
+        $this->assertSame([$top['K'], $q, $top['X']], $list(['sortOrder' => [$top['K'], $top['X']]])['sortOrder']);
+        $this->assertSame([$q], $list('')['sortOrder'], 'Every block removed');
+        $this->assertSame(['entries' => []], $list(['entries' => []]), 'No list, nothing to add to it');
+        $known = json_decode(OpenDraftForm::opened($draft), true);
+        $without = $post(['sortOrder' => [$top['X'], $top['K']]]);
+        $this->assertSame($without, OpenDraftForm::withNewBlocks($without, $known, $draft), 'Removed by someone who saw it');
+
+        // The open form changes group X's own blocks and drops K
+        $value = $list(['sortOrder' => [$top['X']], 'entries' => ['uid:' . $top['X'] => $group('X', [
+            'sortOrder' => [$in['Y2'], $in['Y1']],
+        ])]]);
+        $this->assertSame([$in['Y2'], $z, $in['Y1']], $value['entries']['uid:' . $top['X']]['fields'][$inner]['sortOrder']);
+        $draft->setFieldValue($matrix, $value);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+        sleep(1);
+        $expected = ['X' => ['Y2', 'Z', 'Y1'], 'Q' => []];
+        $this->assertSame($expected, $blocks($test->getVariantEntry()));
+
+        // A block the form itself added, and then removed, isn't the page's
+        $this->addBlock($on, $test->getVariantEntry(), 'Own');
+        $draft = $test->getVariantEntry();
+        $now = $uids($draft, $matrix);
+        unset($now['Own']);
+        $this->assertSame(array_values($now), $list(['sortOrder' => array_values($now)])['sortOrder']);
+        $this->saveBlocks($draft, $matrix, ['X', 'Q']);
+
+        $this->publishWinner($test);
+        $this->assertSame($expected, $blocks($fresh()));
+    }
+
+    /**
+     * R22-R-2: a block the page added inside a group the variant has its own copy of, removed from the variant, came
+     * back: what settles the variant's blocks before a merge changed when the group was last merged, also after a revert
+     */
+    public function testABlockInAGroupTheVariantRemovedStaysRemoved(): void
+    {
+        foreach ([false, true] as $reverted) {
+            $on = $this->testOnAPageWithAGroup();
+            ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'blocks' => $blocks] = $on;
+            $fresh = fn(): Entry => Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group('X (variant)', null)]);
+            $this->addBlock($on, $fresh(), 'Z', true);
+            $this->assertSame(['Y1', 'Y2', 'Y3', 'Z'], $blocks($test->getVariantEntry())['X (variant)']);
+            $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)->orderBy(['elements.id' => SORT_DESC])->one();
+
+            $draft = $test->getVariantEntry();
+            $ys = array_slice(array_map(
+                fn(Entry $y) => (string) $y->id,
+                $draft->getFieldValue($matrix)->status(null)->one()->getFieldValue($inner)->status(null)->all()
+            ), 0, 3);
+            $this->saveBlocks($draft, $matrix, ['X (variant)', 'K'], ['X (variant)' => $group('X (variant)', ['sortOrder' => $ys])]);
+            if ($reverted) {
+                $edited = $fresh();
+                $edited->title = 'A mistake';
+                $this->assertTrue(Craft::$app->getElements()->saveElement($edited));
+                sleep(1);
+                Craft::$app->getRevisions()->revertToRevision($revision, (int) $this->admin->id);
+                Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+                sleep(1);
+            }
+            $expected = ['X (variant)' => ['Y1', 'Y2', 'Y3'], 'K' => []];
+            $edited = $fresh();
+            $edited->title = 'Saved again';
+            $this->assertTrue(Craft::$app->getElements()->saveElement($edited));
+            $this->assertSame($expected, $blocks($test->getVariantEntry()), $reverted ? 'After a revert' : 'After a save');
+            $this->publishWinner($test);
+            $this->assertSame($expected, $blocks($fresh()));
+        }
+    }
+
+    /**
+     * R22-R-3: Craft merges the page into an ended test's draft itself when someone opens it. A removed block came back
+     */
+    public function testABlockTheVariantRemovedStaysRemovedWhenTheEndedTestsDraftIsOpened(): void
+    {
+        $on = $this->testOnAPageWithAGroup();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'blocks' => $blocks] = $on;
+        $fresh = fn(): Entry => Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        sleep(1);
+        $this->addBlock($on, $fresh(), 'Q');
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K']);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $edited = $fresh();
+        $edited->title = 'Saved after the test';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($edited));
+        sleep(1);
+
+        Craft::$app->getElements()->mergeCanonicalChanges($test->getVariantEntry());
+        $this->assertSame('Saved after the test', $test->getVariantEntry()->title);
+        $this->assertSame(['X', 'K'], array_map('strval', array_keys($blocks($test->getVariantEntry()))));
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+        $this->assertSame(['X', 'K'], array_map('strval', array_keys($blocks($fresh()))));
+    }
+
     /**
      * R19-R4: a group on the page edited in its own editor, its title and a block inside it: the block inside asked
      * for the merge before Craft asked to record the new title, so the title never reached the variant, and
