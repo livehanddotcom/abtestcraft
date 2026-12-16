@@ -892,7 +892,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         } finally {
             Db::delete('{{%elements_sites}}', $row);
             // (the draft of a test that still exists can't be deleted)
-            TestRecord::deleteAll(['variantDraftId' => $draft->draftId]);
+            TestRecord::deleteAll(['id' => $this->testIds]);
             Craft::$app->getElements()->deleteElement($draft, true);
             if ($made !== null) {
                 $sites->deleteSite($made);
