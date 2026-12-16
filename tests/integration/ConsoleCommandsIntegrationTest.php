@@ -178,6 +178,48 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertStringContainsString('Planned sample: not known until the original has conversions', $output);
     }
 
+    public function testPageSwitchCountsOnlyJoinsDuringTheSwitch(): void
+    {
+        $this->checkPageSwitch(true);
+    }
+
+    public function testCleanupKeepsTheWarningForASameDaySwitch(): void
+    {
+        $this->checkPageSwitch(false);
+    }
+
+    private function checkPageSwitch(bool $midnight): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_COMPLETED, 'startedAt' => '-60 days', 'endedAt' => '-1 day']);
+        $plugin = ABTestCraft::getInstance();
+        $day = (new DateTime('-40 days', \livehand\abtestcraft\helpers\SiteTime::zone()))->setTime(0, 0);
+        $switch = (clone $day)->setTime($midnight ? 23 : 12, 59, 30);
+        foreach ([[1, 2, 0], [2, 1, 60]] as [$from, $to, $seconds]) {
+            $item = $plugin->activity->record($test, \livehand\abtestcraft\models\Activity::TYPE_SETTINGS, [
+                'changes' => [[
+                    'label' => 'Variant', 'from' => "Page $from", 'to' => "Page $to",
+                    'fromEntries' => [['id' => $from]], 'toEntries' => [['id' => $to]],
+                ]],
+            ]);
+            Db::update('{{%abtestcraft_activity}}', [
+                'eventAt' => Db::prepareDateForDb((clone $switch)->modify("+$seconds seconds")),
+            ], ['id' => $item->id]);
+        }
+        $this->addStats($test, Test::VARIANT_CONTROL, 20, 0);
+        DailyStatsRecord::updateAll(['date' => $day->format('Y-m-d')], ['testId' => $test->id]);
+        for ($i = 0; $i < 20; $i++) {
+            $this->addVisitor($test, ($i === 0 && !$midnight ? $switch : $day)->format(DATE_ATOM));
+        }
+
+        $method = new \ReflectionMethod($plugin->stats, 'pagesChangedSince');
+        $warning = fn() => $method->invoke($plugin->stats, $test, ['control' => 20, 'variant' => 0]) !== null;
+        $this->assertSame(!$midnight, $warning(), 'Zero at midnight or exactly 5% at noon');
+        [$code, $output] = $this->craft('abtestcraft/tests/cleanup', '--days=30', '--force');
+        $this->assertSame(0, $code, $output);
+        $this->assertSame(0, $this->visitorCount($test));
+        $this->assertSame(!$midnight, $warning(), 'Same result after cleanup');
+    }
+
     public function testCleanupRemovesOnlyOldVisitorsOfCompletedTests(): void
     {
         $completed = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-100 days']);

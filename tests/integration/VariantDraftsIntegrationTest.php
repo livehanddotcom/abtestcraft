@@ -520,6 +520,72 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertStringNotContainsString('Careful with', $html);
     }
 
+    public function testWarningsForNestedFields(): void
+    {
+        $type = $this->createMock(\craft\models\EntryType::class);
+        $type->id = 12;
+        $type->name = 'Group';
+        $outer = $this->createMock(\craft\fields\Matrix::class);
+        $outer->name = 'Safe blocks';
+        $outer->viewMode = \craft\fields\Matrix::VIEW_MODE_BLOCKS;
+        $outer->method('getEntryTypes')->willReturn([$type]);
+        $inner = new \craft\fields\Matrix(['name' => 'Items', 'viewMode' => \craft\fields\Matrix::VIEW_MODE_INDEX]);
+        $layout = $this->createMock(\craft\models\FieldLayout::class);
+        // A group can contain other groups.
+        $layout->method('getCustomFields')->willReturn([$outer, $inner]);
+        $type->method('getFieldLayout')->willReturn($layout);
+        $expected = ['Items (Group)'];
+        $this->assertSame($expected, $this->warningsFor([$outer]));
+        if (class_exists(\craft\fields\ContentBlock::class)) {
+            $block = $this->createMock(\craft\fields\ContentBlock::class);
+            $block->name = 'Safe block';
+            $block->method('getFieldLayout')->willReturn($this->layoutWith([$outer]));
+            $this->assertSame($expected, $this->warningsFor([$block]));
+        }
+        $inner->viewMode = \craft\fields\Matrix::VIEW_MODE_CARDS;
+        $this->assertSame(version_compare(Craft::$app->getVersion(), '5.5.1', '<') ? $expected : [], $this->warningsFor([$outer]));
+    }
+
+    /**
+     * @group needs-ckeditor
+     */
+    public function testWarningsForEntriesInText(): void
+    {
+        [, , $field] = $this->typeWithEntriesInText();
+        $expected = version_compare(Craft::$app->getVersion(), '5.5.0', '<') ? [$field->name] : [];
+        $this->assertSame($expected, $this->warningsFor([$field]));
+        $plain = clone $field;
+        $plain->setEntryTypes([]);
+        $this->assertSame([], $this->warningsFor([$plain]));
+
+        $inner = new \craft\fields\Matrix(['name' => 'Sources', 'viewMode' => \craft\fields\Matrix::VIEW_MODE_INDEX]);
+        $type = $this->createMock(\craft\models\EntryType::class);
+        $type->id = 13;
+        $type->name = 'Quote';
+        $type->method('getFieldLayout')->willReturn($this->layoutWith([$inner]));
+        $text = $this->createMock('craft\ckeditor\Field');
+        $text->name = $field->name;
+        $text->method('getEntryTypes')->willReturn([$type]);
+        $this->assertSame([...$expected, 'Sources (Quote)'], $this->warningsFor([$text]));
+    }
+
+    private function layoutWith(array $fields): \craft\models\FieldLayout
+    {
+        $layout = $this->createMock(\craft\models\FieldLayout::class);
+        $layout->method('getCustomFields')->willReturn($fields);
+
+        return $layout;
+    }
+
+    private function warningsFor(array $fields): array
+    {
+        $draft = $this->createMock(Entry::class);
+        $draft->method('getFieldLayout')->willReturn($this->layoutWith($fields));
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+
+        return (new \ReflectionMethod($drafts, 'liveBlockFieldNames'))->invoke($drafts, $draft);
+    }
+
     /**
      * R20-V4: in a Matrix field shown as an element index, editing a block from the variant draft edits the page's own.
      * Through the plugin's own handler: what it knew about shared fields never got to the notice.

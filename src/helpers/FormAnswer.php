@@ -69,7 +69,7 @@ final class FormAnswer
     {
         $formPage = (string) $request->getReferrer();
         $plugin = ABTestCraft::getInstance();
-        if ($formPage === '' || headers_sent() || !VisitorRequest::isOwn()) {
+        if (headers_sent() || !VisitorRequest::isOwn()) {
             return;
         }
         $running = (new Query())
@@ -80,12 +80,16 @@ final class FormAnswer
         if ($running === [] || $plugin->visitorFilter->shouldExcludeRequest()) {
             return;
         }
-        $testIds = array_filter($running, static function (int|string $id) use ($plugin, $formPage): bool {
+        // With no referrer path, a form posted to its own page still tells us where it was.
+        // Keep checking the referrer too, as the home page can itself be in a test.
+        $postedTo = trim((string) parse_url($formPage, PHP_URL_PATH), '/') === '' ? $request->getAbsoluteUrl() : null;
+        $testIds = array_filter($running, static function (int|string $id) use ($plugin, $formPage, $postedTo): bool {
             $test = $plugin->tests->getTestById((int) $id);
 
             return $test !== null
                 && $plugin->assignment->getVisitorVariant($test) === null
-                && $plugin->formSubmissions->isTestedPageUrl($test, $formPage);
+                && (($formPage !== '' && $plugin->formSubmissions->isTestedPageUrl($test, $formPage))
+                    || ($postedTo !== null && $plugin->formSubmissions->isTestedPageUrl($test, $postedTo)));
         });
         if ($testIds !== []) {
             self::setCookie(implode('.', $testIds), time() + self::SECONDS);

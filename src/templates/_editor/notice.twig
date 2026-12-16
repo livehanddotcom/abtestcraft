@@ -42,7 +42,7 @@
             {% endif %}
         </p>
         {% if (liveBlockFields ?? []) is not empty %}
-            <p style="margin: 0 0 6px;"><strong>Careful with {{ liveBlockFields|join(', ', ' and ') }}:</strong> Craft doesn't keep a draft's own copy of entries edited in a list like this. Editing one here changes it on the original page too, right away, for every visitor.</p>
+            <p style="margin: 0 0 6px;"><strong>Careful with {{ liveBlockFields|join(', ', ' and ') }}:</strong> Editing an existing entry in these fields can change it on the original page immediately, even before you save the draft.</p>
         {% endif %}
         <p style="margin: 0;">Don't apply or delete this draft. {{ test.getDraftReleaseAdvice() }}</p>
     {% elseif kind == 'variantEntry' %}

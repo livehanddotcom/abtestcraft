@@ -395,7 +395,7 @@
      */
     function pathOf(value) {
         var parts = String(value).toLowerCase().trim().split('#')[0].split('?');
-        var path = parts[0].replace(/^https?:\/\/[^\/]+/, '');
+        var path = parts[0].replace(/^(?:https?:)?\/\/[^\/]+/, '');
         var m = path.match(/^(.*?)\/index\.php(\/.*)?$/);
         if (m) {
             if (m[2]) {

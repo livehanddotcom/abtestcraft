@@ -2116,26 +2116,48 @@ class VariantDraftsService extends Component
     // ========================================
 
     /**
-     * Matrix fields shown as an element index: editing a block there edits the page's own, at once and for everyone,
-     * also from a draft (Craft has no copy of it for the draft). Before Craft 5.5.1 the same goes for cards, the
-     * default view (R25-E-F2).
+     * Editing an existing entry can change the original immediately in a Matrix index, in cards before
+     * Craft 5.5.1, and in CKEditor before 5.5. Look through the layouts even when the parent field is safe.
      *
      * @return string[]
      */
     private function liveBlockFieldNames(Entry $draft): array
     {
+        $version = Craft::$app->getVersion();
         $views = [Matrix::VIEW_MODE_INDEX];
-        if (version_compare(Craft::$app->getVersion(), '5.5.1', '<')) {
+        if (version_compare($version, '5.5.1', '<')) {
             $views[] = Matrix::VIEW_MODE_CARDS;
         }
+        $oldText = version_compare($version, '5.5.0', '<');
         $names = [];
-        foreach ($draft->getFieldLayout()?->getCustomFields() ?? [] as $field) {
-            if ($field instanceof Matrix && in_array($field->viewMode, $views, true)) {
-                $names[] = Craft::t('site', (string) $field->name);
+        $visit = function (array $fields, array $parents) use (&$visit, &$names, $views, $oldText): void {
+            foreach ($fields as $field) {
+                if ($field instanceof \craft\fields\ContentBlock) {
+                    $visit($field->getFieldLayout()->getCustomFields(), $parents);
+                    continue;
+                }
+                $label = (string) $field->name;
+                $matrix = $field instanceof Matrix;
+                if (!$matrix && !(is_a($field, 'craft\ckeditor\Field') && method_exists($field, 'getEntryTypes'))) {
+                    continue;
+                }
+                $types = $field->getEntryTypes();
+                if ($matrix ? in_array($field->viewMode, $views, true) : $oldText && $types !== []) {
+                    $name = Craft::t('site', $label);
+                    $names[] = $parents ? $name . ' (' . implode(' → ', $parents) . ')' : $name;
+                }
+                foreach ($types as $type) {
+                    // A type can nest itself, or occur in several independent branches.
+                    if (!isset($parents[$type->id])) {
+                        $path = $parents + [$type->id => Craft::t('site', $type->name)];
+                        $visit($type->getFieldLayout()->getCustomFields(), $path);
+                    }
+                }
             }
-        }
+        };
+        $visit($draft->getFieldLayout()?->getCustomFields() ?? [], []);
 
-        return $names;
+        return array_values(array_unique($names));
     }
 
     /**

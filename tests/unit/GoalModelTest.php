@@ -108,6 +108,15 @@ class GoalModelTest extends Unit
         $this->assertTrue($this->pageGoal('/shop/checkout', Goal::MATCH_STARTS_WITH)->matchesPageUrl('https://example.com/index.php?p=shop/checkout/complete'));
     }
 
+    public function testPagePathsInLinksWithoutAScheme(): void
+    {
+        $link = '//partner.example/contact/thanks/?from=here#top';
+        $this->assertTrue($this->pageGoal('https://partner.example/contact/thanks', Goal::MATCH_EXACT)->matchesPageUrl($link));
+        $this->assertTrue($this->pageGoal('/contact', Goal::MATCH_STARTS_WITH)->matchesPageUrl($link));
+        $this->assertTrue($this->pageGoal('thanks', Goal::MATCH_CONTAINS)->matchesPageUrl($link));
+        $this->assertFalse($this->pageGoal('partner', Goal::MATCH_CONTAINS)->matchesPageUrl($link));
+    }
+
     public function testMatchesPageUrlStartsWithAndContains(): void
     {
         $startsWith = $this->pageGoal('/shop/checkout', Goal::MATCH_STARTS_WITH);

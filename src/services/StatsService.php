@@ -52,10 +52,11 @@ class StatsService extends Component
     /** Planned visitors per version when there's no baseline rate yet */
     public const DEFAULT_SAMPLE_SIZE = 1000;
 
-    private const CACHE_PREFIX = 'abtestcraft_stats_v9_';
+    private const CACHE_PREFIX = 'abtestcraft_stats_v10_';
 
     /** State key (plus the test's ID) of what was seen each time the test was judged: see WinnerRule */
     public const LOOKS_KEY = 'winnerLooks.';
+    public const PAGE_CHANGES_KEY = 'pageChanges.';
 
     /** The share of a test's visitors or conversions from before a change that makes its result doubtful */
     private const CHANGE_MATTERS = 0.05;
@@ -1078,6 +1079,26 @@ class StatsService extends Component
         return null;
     }
 
+    /** Keep only a count before cleanup removes the join times, including zero for a brief correction. */
+    public function rememberPageChanges(Test $test): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $key = self::PAGE_CHANGES_KEY . $test->id;
+        if ($plugin->state->get($key) !== null) {
+            return;
+        }
+        $times = $plugin->activity->otherPagesShown($test);
+        if ($times === []) {
+            return;
+        }
+        $totals = $this->loadTotals([(int) $test->id]);
+        $visitors = [];
+        foreach ($test->getActiveVersionKeys() as $version) {
+            $visitors[$version] = $totals[$test->id][$version][TrackingService::ANY_GOAL]['visitors'] ?? 0;
+        }
+        $plugin->state->add($key, (string) $this->joinsDuringChanges($test, $visitors, $times));
+    }
+
     /**
      * When the test was given another page or variant, if a good part of its visitors are from before
      *
@@ -1089,11 +1110,26 @@ class StatsService extends Component
         if ($times === []) {
             return null;
         }
+        $saved = $test->isCompleted()
+            ? ABTestCraft::getInstance()->state->get(self::PAGE_CHANGES_KEY . $test->id)
+            : null;
+        $joined = $saved !== null ? (int) $saved : $this->joinsDuringChanges($test, $activeVisitors, $times);
+        $matters = max(1, array_sum($activeVisitors) * self::CHANGE_MATTERS);
+
+        return $joined >= $matters ? max(array_column($times, 1)) : null;
+    }
+
+    /**
+     * @param array<string, int> $activeVisitors
+     * @param array<array{DateTime, DateTime}> $times
+     */
+    private function joinsDuringChanges(Test $test, array $activeVisitors, array $times): int
+    {
         $versions = array_map('strval', array_keys($activeVisitors));
-        // By when each joined: by the day, hours of one day with the wrong page went unnoticed (R25-R-1)
-        $joined = (int) (new Query())
+        $rows = (new Query())
             ->from('{{%abtestcraft_visitors}}')
-            ->where(['testId' => $test->id, 'variant' => $versions])
+            ->where(['testId' => $test->id, 'variant' => $versions]);
+        $joined = (int) (clone $rows)
             ->andWhere(['or', ...array_map(
                 fn(array $time) => ['and',
                     ['>=', 'dateCreated', Db::prepareDateForDb($time[0])],
@@ -1102,7 +1138,18 @@ class StatsService extends Component
                 $times
             )])
             ->count();
-        // The whole days between them, for an ended test whose visitors were cleaned up
+        // Daily totals include the hours before the switch. Only fall back to them if join times are missing.
+        $counts = $rows->select(['variant', 'COUNT(*)'])->groupBy(['variant'])->pairs();
+        $missing = false;
+        foreach ($activeVisitors as $version => $visitors) {
+            if ((int) ($counts[$version] ?? 0) < $visitors) {
+                $missing = true;
+                break;
+            }
+        }
+        if (!$missing) {
+            return $joined;
+        }
         $day = fn(\DateTime $at) => SiteTime::at($at)->format('Y-m-d');
         $onDays = (int) (new Query())
             ->from('{{%abtestcraft_daily_stats}}')
@@ -1113,9 +1160,7 @@ class StatsService extends Component
             )])
             ->sum('[[visitors]]');
 
-        $matters = max(1, array_sum($activeVisitors) * self::CHANGE_MATTERS);
-
-        return max($joined, $onDays) >= $matters ? max(array_column($times, 1)) : null;
+        return max($joined, $onDays);
     }
 
     /**

@@ -395,7 +395,7 @@ class Goal extends Model
             $value = strtolower(trim($value));
             $value = explode('#', $value, 2)[0];
             [$path, $query] = array_pad(explode('?', $value, 2), 2, '');
-            $path = (string) preg_replace('#^https?://[^/]+#', '', $path);
+            $path = (string) preg_replace('#^(?:https?:)?//[^/]+#', '', $path);
 
             if (preg_match('#^(.*?)/index\.php(/.*)?$#', $path, $m)) {
                 if (isset($m[2])) {

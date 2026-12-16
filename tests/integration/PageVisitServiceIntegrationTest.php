@@ -103,6 +103,11 @@ class PageVisitServiceIntegrationTest extends Unit
             $this->assignVisitor($testId);
             $this->assertSame([], $this->service->recordPageVisit('https://example.com/'), $address);
         }
+        $testId = $this->createTest('//partner.example/contact');
+        $this->assignVisitor($testId);
+        $this->assertSame([], $this->service->recordPageVisit('https://example.com/contact'));
+        $this->assertSame(0, $this->conversions($testId));
+
         $testId = $this->createTest('https://partner.example:8506/contact');
         $this->assignVisitor($testId);
         $this->assertSame([], $this->service->recordPageVisit('https://example.com/contact'));

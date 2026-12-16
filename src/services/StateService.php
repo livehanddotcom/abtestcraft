@@ -27,6 +27,7 @@ class StateService extends Component
         TestRulesService::START_RETRY_STATE_KEY,
         CascadeService::QUEUED_REBUILD_KEY,
         StatsService::LOOKS_KEY,
+        StatsService::PAGE_CHANGES_KEY,
         PageVisitService::LANDINGS_KEY,
         NotificationService::DOUBT_SENT_KEY,
         RoutingService::TEMPLATE_USE_KEY,

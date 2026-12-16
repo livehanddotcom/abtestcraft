@@ -333,6 +333,9 @@ class TestsController extends Controller
                 if ($batch === []) {
                     break;
                 }
+                if ($deleted === 0) {
+                    ABTestCraft::getInstance()->stats->rememberPageChanges($test);
+                }
                 $db->createCommand()
                     ->delete('{{%abtestcraft_visitor_goals}}', [
                         'testId' => $test->id,
