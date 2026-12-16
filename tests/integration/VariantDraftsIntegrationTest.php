@@ -547,6 +547,39 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * Blocks that can each hold all the others: following every order they can be nested in took 10 s with ten of them
+     * and two minutes with eleven, each time the variant was opened, and named the same field hundreds of times
+     */
+    public function testWarningsForBlocksThatCanHoldEachOther(): void
+    {
+        $reads = 0;
+        $blocks = $this->createMock(\craft\fields\Matrix::class);
+        $blocks->name = 'Blocks';
+        $blocks->viewMode = \craft\fields\Matrix::VIEW_MODE_BLOCKS;
+        $logos = new \craft\fields\Matrix(['name' => 'Logos', 'viewMode' => \craft\fields\Matrix::VIEW_MODE_INDEX]);
+        $types = [];
+        foreach (range(1, 6) as $id) {
+            $layout = $this->createMock(\craft\models\FieldLayout::class);
+            $layout->method('getCustomFields')->willReturnCallback(function () use (&$reads, $blocks, $logos, $id) {
+                $reads++;
+
+                return $id <= 2 ? [$blocks, $logos] : [$blocks];
+            });
+            $type = $this->createMock(\craft\models\EntryType::class);
+            $type->id = $id;
+            $type->name = "Type $id";
+            $type->method('getFieldLayout')->willReturn($layout);
+            $types[] = $type;
+        }
+        $blocks->method('getEntryTypes')->willReturn($types);
+
+        $this->assertSame(['Logos (Type 1, Type 2)'], $this->warningsFor([$blocks]));
+        $this->assertLessThanOrEqual(6, $reads, 'Each block type is looked at once');
+        // On the page itself too: its name says enough
+        $this->assertSame(['Logos'], $this->warningsFor([$blocks, $logos]));
+    }
+
+    /**
      * @group needs-ckeditor
      */
     public function testWarningsForEntriesInText(): void

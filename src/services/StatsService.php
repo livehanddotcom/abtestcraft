@@ -1138,18 +1138,16 @@ class StatsService extends Component
                 $times
             )])
             ->count();
-        // Daily totals include the hours before the switch. Only fall back to them if join times are missing.
+        // Visitors without a record any more (cleaned up, or deleted by hand): it isn't known when they joined
         $counts = $rows->select(['variant', 'COUNT(*)'])->groupBy(['variant'])->pairs();
-        $missing = false;
+        $missing = 0;
         foreach ($activeVisitors as $version => $visitors) {
-            if ((int) ($counts[$version] ?? 0) < $visitors) {
-                $missing = true;
-                break;
-            }
+            $missing += max(0, $visitors - (int) ($counts[$version] ?? 0));
         }
-        if (!$missing) {
+        if ($missing === 0) {
             return $joined;
         }
+        // Any of them may have joined in between, but no more than joined on those days in all
         $day = fn(\DateTime $at) => SiteTime::at($at)->format('Y-m-d');
         $onDays = (int) (new Query())
             ->from('{{%abtestcraft_daily_stats}}')
@@ -1160,7 +1158,7 @@ class StatsService extends Component
             )])
             ->sum('[[visitors]]');
 
-        return max($joined, $onDays);
+        return max($joined, min($onDays, $joined + $missing));
     }
 
     /**

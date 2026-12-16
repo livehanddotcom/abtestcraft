@@ -188,7 +188,37 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->checkPageSwitch(false);
     }
 
+    /**
+     * One visitor's record deleted by hand: it counts as one more who may have joined during the switch, not as
+     * everyone who joined that day
+     */
+    public function testADeletedVisitorDoesntMakeThePageSwitchMatter(): void
+    {
+        [$test, $warning] = $this->switchedTest(true, 40);
+        $this->assertFalse($warning(), 'Nobody joined during the switch');
+        $id = (new Query())->select(['id'])->from('{{%abtestcraft_visitors}}')->where(['testId' => $test->id])->scalar();
+        Db::delete('{{%abtestcraft_visitors}}', ['id' => $id]);
+        $this->assertFalse($warning(), 'At most 1 of 40, under 5%');
+        Db::delete('{{%abtestcraft_visitors}}', ['testId' => $test->id]);
+        $this->assertTrue($warning(), 'With no records left, the whole day counts');
+    }
+
     private function checkPageSwitch(bool $midnight): void
+    {
+        [$test, $warning] = $this->switchedTest($midnight, 20);
+        $this->assertSame(!$midnight, $warning(), 'Zero at midnight or exactly 5% at noon');
+        [$code, $output] = $this->craft('abtestcraft/tests/cleanup', '--days=30', '--force');
+        $this->assertSame(0, $code, $output);
+        $this->assertSame(0, $this->visitorCount($test));
+        $this->assertSame(!$midnight, $warning(), 'Same result after cleanup');
+    }
+
+    /**
+     * An ended test whose variant was switched for a minute, at midnight (nobody joined in it) or at noon (one did)
+     *
+     * @return array{0: Test, 1: \Closure(): bool} The test, and whether its results warn about the switch
+     */
+    private function switchedTest(bool $midnight, int $visitors): array
     {
         $test = $this->createTest(['status' => Test::STATUS_COMPLETED, 'startedAt' => '-60 days', 'endedAt' => '-1 day']);
         $plugin = ABTestCraft::getInstance();
@@ -205,19 +235,16 @@ class ConsoleCommandsIntegrationTest extends Unit
                 'eventAt' => Db::prepareDateForDb((clone $switch)->modify("+$seconds seconds")),
             ], ['id' => $item->id]);
         }
-        $this->addStats($test, Test::VARIANT_CONTROL, 20, 0);
+        $this->addStats($test, Test::VARIANT_CONTROL, $visitors, 0);
         DailyStatsRecord::updateAll(['date' => $day->format('Y-m-d')], ['testId' => $test->id]);
-        for ($i = 0; $i < 20; $i++) {
+        for ($i = 0; $i < $visitors; $i++) {
             $this->addVisitor($test, ($i === 0 && !$midnight ? $switch : $day)->format(DATE_ATOM));
         }
 
         $method = new \ReflectionMethod($plugin->stats, 'pagesChangedSince');
-        $warning = fn() => $method->invoke($plugin->stats, $test, ['control' => 20, 'variant' => 0]) !== null;
-        $this->assertSame(!$midnight, $warning(), 'Zero at midnight or exactly 5% at noon');
-        [$code, $output] = $this->craft('abtestcraft/tests/cleanup', '--days=30', '--force');
-        $this->assertSame(0, $code, $output);
-        $this->assertSame(0, $this->visitorCount($test));
-        $this->assertSame(!$midnight, $warning(), 'Same result after cleanup');
+        $active = ['control' => $visitors, 'variant' => 0];
+
+        return [$test, fn(): bool => $method->invoke($plugin->stats, $test, $active) !== null];
     }
 
     public function testCleanupRemovesOnlyOldVisitorsOfCompletedTests(): void

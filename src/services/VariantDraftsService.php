@@ -2116,8 +2116,12 @@ class VariantDraftsService extends Component
     // ========================================
 
     /**
-     * Editing an existing entry can change the original immediately in a Matrix index, in cards before
-     * Craft 5.5.1, and in CKEditor before 5.5. Look through the layouts even when the parent field is safe.
+     * Fields where editing an existing entry can change the original page at once: a Matrix field shown as an element
+     * index, as cards before Craft 5.5.1, and entries in CKEditor text before 5.5.0. Also where they're inside other
+     * entries, with the entry types they're in: "Logos (Columns, Tabs)".
+     *
+     * Each entry type is looked at once. Following every way they can be nested takes minutes when a dozen can hold
+     * each other (one Matrix field used on the page and in its own blocks), and names a field once for each.
      *
      * @return string[]
      */
@@ -2128,36 +2132,48 @@ class VariantDraftsService extends Component
         if (version_compare($version, '5.5.1', '<')) {
             $views[] = Matrix::VIEW_MODE_CARDS;
         }
-        $oldText = version_compare($version, '5.5.0', '<');
-        $names = [];
-        $visit = function (array $fields, array $parents) use (&$visit, &$names, $views, $oldText): void {
+        $isOldText = version_compare($version, '5.5.0', '<');
+
+        $found = [];
+        $seen = [];
+        // Fields to look at, and the entry type they're in ('' for the page's own)
+        $queue = [[$draft->getFieldLayout()?->getCustomFields() ?? [], '']];
+        while ($queue !== []) {
+            [$fields, $in] = array_shift($queue);
             foreach ($fields as $field) {
                 if ($field instanceof \craft\fields\ContentBlock) {
-                    $visit($field->getFieldLayout()->getCustomFields(), $parents);
+                    $key = "block {$field->id} in $in";
+                    if (!isset($seen[$key])) {
+                        $seen[$key] = true;
+                        $queue[] = [$field->getFieldLayout()->getCustomFields(), $in];
+                    }
                     continue;
                 }
-                $label = (string) $field->name;
-                $matrix = $field instanceof Matrix;
-                if (!$matrix && !(is_a($field, 'craft\ckeditor\Field') && method_exists($field, 'getEntryTypes'))) {
+                $name = Craft::t('site', (string) $field->name);
+                $isMatrix = $field instanceof Matrix;
+                if (!$isMatrix && !(is_a($field, 'craft\ckeditor\Field') && method_exists($field, 'getEntryTypes'))) {
                     continue;
                 }
                 $types = $field->getEntryTypes();
-                if ($matrix ? in_array($field->viewMode, $views, true) : $oldText && $types !== []) {
-                    $name = Craft::t('site', $label);
-                    $names[] = $parents ? $name . ' (' . implode(' → ', $parents) . ')' : $name;
+                if ($isMatrix ? in_array($field->viewMode, $views, true) : $isOldText && $types !== []) {
+                    $found[$name][$in] = $in;
                 }
                 foreach ($types as $type) {
-                    // A type can nest itself, or occur in several independent branches.
-                    if (!isset($parents[$type->id])) {
-                        $path = $parents + [$type->id => Craft::t('site', $type->name)];
-                        $visit($type->getFieldLayout()->getCustomFields(), $path);
+                    if (!isset($seen[$type->id])) {
+                        $seen[$type->id] = true;
+                        $queue[] = [$type->getFieldLayout()->getCustomFields(), Craft::t('site', (string) $type->name)];
                     }
                 }
             }
-        };
-        $visit($draft->getFieldLayout()?->getCustomFields() ?? [], []);
+        }
 
-        return array_values(array_unique($names));
+        $names = [];
+        foreach ($found as $name => $types) {
+            // On the page itself: its name says enough
+            $names[] = isset($types['']) ? (string) $name : $name . ' (' . implode(', ', $types) . ')';
+        }
+
+        return $names;
     }
 
     /**
