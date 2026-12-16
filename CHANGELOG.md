@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - A test that hasn't started has **Share a preview** in its settings, which opens the results page's **Share with clients** panel, so a client can approve a variant before the test starts.
 - When Craft's email settings can't deliver ABTestCraft's emails to anyone (as with Sendmail on Craft Cloud, which has no mail server), ABTestCraft's pages now warn admins and people who manage its emails, with a link to the email settings for admins. Diagnostics say whether the last email got through. The warning goes once an email is delivered.
-- The entry editor's notice on a variant draft names Matrix fields shown as an element index. Craft keeps no copy of their entries for a draft, so editing one from the variant draft changes the original page right away.
+- The entry editor's notice on a variant draft names Matrix fields shown as an element index (and, before Craft 5.5.1, as cards). Craft keeps no copy of their entries for a draft, so editing one from the variant draft changes the original page right away.
 - Sites using Hotwire Turbo Drive or htmx's boosted links (`hx-boost`) are supported. Each tested page shown that way counts its own clicks, forms and page visits. They were lost or credited to the first tested page, a "Thank You Page Redirect" form was never counted, and hovering over a link counted people who never opened the page. A custom event a page's own script reports as the page arrives counts for that page, and a Page Visits goal counts when its link was redirected.
 - On a site whose Content Security Policy allows scripts by nonce, ABTestCraft's scripts get the page's nonce. The browser blocked them, so visitors were counted but their clicks, page visits and custom events weren't.
 - The test form, the results page and the scheduled-start email say when a **Change this page** variant has no changes yet, so both groups would see the same page.
@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Smallest change worth detecting** goes up to 50%, for sites with few visitors. Its help, and the results page of a test that would take very long, now say to change it before a test starts: raising it while one runs can call a winner by chance.
 - The weekly summary says when an ended test's winner was chosen by hand, and when a test ended before a result could be called. The results page of such a test says its difference may be chance.
-- The results page, the Tests list and the test's settings say when the last five or more people who sent a form didn't reach the goal's thank-you page, and which page they arrived on. The form no longer fills in `/thank-you`, and asks for the address.
+- The results page, the Tests list, the test's settings, the dashboard widget and the weekly summary say when the last five or more people who sent a form didn't reach the goal's thank-you page, and which page they arrived on. The form no longer fills in `/thank-you`, and asks for the address.
 - The results page and the weekly summary say when a test's scheduled end comes before it can be judged.
 - **Results by goal** shows a difference in green or red only for the test's own result. Any other difference there may be chance.
 - The results page says what to do when a test would take more than three months, and that a test without a winner at its planned sample can be ended. A variant that was chosen as the winner without a significant result no longer has the headline "The variant won".
@@ -49,15 +49,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A Page Visits goal (or a form's thank-you page) entered without `https://`, such as `partner.example/landing`, now counts. It was taken for a path on your own site, so it was accepted and never counted anything.
 - When the safety guardrail has switched variants off, the results, the Tests list and the emails no longer say that any version is a reasonable choice. They name the variants that did clearly worse.
-- A test the guardrail ended says so on its results page. It said that the original was chosen as the winner, and that the difference may be chance.
+- A test the guardrail ended says so on its results page and in the Tests list. They said that the original was chosen as the winner, and that the difference may be chance.
 - **Start test** on a test with a scheduled start asks first, and the message after saving one no longer says to start it yourself.
-- A visitor who accepts cookies on a tested page and then sends its form no longer joins the test halfway. When the form came back with an error or its next step, the page could change to the variant, without what they had filled in, and their submission counted for it.
-- A Page Visits goal on another site counts only clicks through to it. A goal of `https://partner.example/` also counted every view of your own home page, and `https://partner.example/contact` your own contact page.
+- A visitor who accepts cookies on a tested page and then sends its form no longer joins the test halfway. When the form came back with an error or its next step, the page could change to the variant, without what they had filled in, and their submission counted for it. That includes answers that come by a redirect, such as Formie 3's steps and **Add to cart**.
+- A visitor no longer joins a test on its own goal page. With a thank-you page below the tested page (`/brochure/thank-you`), someone who accepted cookies and then sent the form joined there, and counted as converted for a version they hadn't seen. It made the versions look more alike, and could hide a winner.
+- A Page Visits goal on another site counts only clicks through to it. A goal of `https://partner.example/` also counted every view of your own home page, and `https://partner.example/contact` your own contact page. The same goes for another of your Craft sites with its own domain.
 - "This result can't be trusted" (a goal was added or changed while the test ran, and the traffic split too) is said as soon as it's known. It came only once the test reached its planned sample.
 - A test judged on **Any goal** whose goal was switched off while it ran says so on the results page, the Tests list and the dashboard widget before it reaches its planned sample. Only the weekly summary did.
 - The days left follow the traffic split as it is now. After a change from 5% to 50% they were still worked out from the average since the start.
 - While a winner is shown to everyone, the variant entry's own page no longer tells search engines to leave it out once the original page is switched off. If you gave the variant entry the original's place and address, the live page stayed out of Google until you clicked **Stop showing the variant**. The results page now tells you to, and so does the entry editor.
 - A variant draft that's open in a tab no longer undoes a block's title or status that someone changed on the page meanwhile, or switches a page back on that was switched off. A draft whose tab was already open when it became a test's variant is protected in the same way.
+- Opening **Preview** on a variant draft no longer cuts a CKEditor field with entries in it off from the page. Craft took the unchanged text for the variant's own, so the page's later edits of it didn't reach the variant, and publishing the variant put the old text back. The same goes for such text inside blocks.
 - Editing an ended test's draft in an old tab no longer renames it back to "A/B test variant".
 - **Publish the variant** says when the page is on other sites too, as the fields and blocks they share with it change there as well.
 - The results page of a running test says when its original page isn't live (expired or switched off). It looked like any running test.
@@ -66,7 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Variant entries that lost are no longer kept out of search engines while another variant is shown as the winner.
 - Applying an ended test's variant draft in the entry editor counts as publishing the variant. The results page said the draft was deleted and everyone saw the original.
 - `craft.abtestcraft.isCascaded()` is also true on child pages while a winner is shown, as it was for the variant's visitors. A `{% cache %}` block that uses these functions is refreshed when you start or stop showing a winner.
-- A wrong page or variant chosen on a running test and put right the same day no longer stops the test from calling a winner. Another entry with the same title as the one before is now noticed, and is in the test's history.
+- A wrong page or variant chosen on a running test and put right soon after no longer stops the test from calling a winner, unless many of its visitors (5% or more) joined in between. Another entry with the same title as the one before is now noticed, and is in the test's history.
 - The email about a test that ended by itself says it was ended, not that the winner was applied, when nothing else was set to happen.
 - The results page of an ended test whose original page is switched off for the test's site no longer says the page was deleted.
 - A test's settings page that was open in another tab no longer undoes goals, a traffic split or variants saved since. Only changes to the test's other settings were noticed; now any save is.

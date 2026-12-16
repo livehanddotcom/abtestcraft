@@ -68,6 +68,7 @@
                         {%- else -%}
                             Too early to call{{ (stats.doubt.reason ?? null) == 'goalOff' ? '. Check its goals: see its results' }}
                         {%- endif -%}
+                        {%- if craft.abtestcraft.getMissedThankYouPage(test) -%}. The form isn't being counted: see its results{%- endif -%}
                 </div>
 
                 {% if visitors %}

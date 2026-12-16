@@ -297,8 +297,10 @@ class Test extends Model
     /** Whether the original page is on other sites too, where publishing its variant draft changes it as well */
     public function isPageOnSeveralSites(): bool
     {
-        return $this->controlEntryId && (new Query())->from('{{%elements_sites}}')
-            ->where(['elementId' => $this->controlEntryId])->count() > 1;
+        // A deleted site's rows stay until Craft empties its trash
+        return $this->controlEntryId && (new Query())->from(['page' => '{{%elements_sites}}'])
+            ->innerJoin(['site' => '{{%sites}}'], '[[site.id]] = [[page.siteId]]')
+            ->where(['page.elementId' => $this->controlEntryId, 'site.dateDeleted' => null])->count() > 1;
     }
 
     /**

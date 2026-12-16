@@ -261,6 +261,7 @@
                                         {%- if test.isServingWinner() and (item.missingPages or (test.controlEntry.status ?? null) != 'live') -%}{{ winnerLabel }} won
                                         {%- elseif test.isServingWinnerToGroup() -%}{{ winnerLabel }} shown to {{ test.getTargetingDescription()|lcfirst }}
                                         {%- elseif test.isServingWinner() -%}{{ winnerLabel }} shown to everyone
+                                        {%- elseif test.guardrailTriggeredAt and test.winnerVariant == 'control' and (stats.winner ?? null) != 'control' and (test.getGuardrail().action ?? 'pause') == 'end' -%}Ended by its safety guardrail
                                         {%- elseif test.winnerVariant -%}{{ winnerLabel }}{{ (stats.winner ?? null) == test.winnerVariant ? ' won' : ' chosen as the winner' }}
                                         {%- else -%}No winner{%- endif -%}
                                     </div>

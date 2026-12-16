@@ -2117,15 +2117,20 @@ class VariantDraftsService extends Component
 
     /**
      * Matrix fields shown as an element index: editing a block there edits the page's own, at once and for everyone,
-     * also from a draft (Craft has no copy of it for the draft)
+     * also from a draft (Craft has no copy of it for the draft). Before Craft 5.5.1 the same goes for cards, the
+     * default view (R25-E-F2).
      *
      * @return string[]
      */
     private function liveBlockFieldNames(Entry $draft): array
     {
+        $views = [Matrix::VIEW_MODE_INDEX];
+        if (version_compare(Craft::$app->getVersion(), '5.5.1', '<')) {
+            $views[] = Matrix::VIEW_MODE_CARDS;
+        }
         $names = [];
         foreach ($draft->getFieldLayout()?->getCustomFields() ?? [] as $field) {
-            if ($field instanceof Matrix && $field->viewMode === Matrix::VIEW_MODE_INDEX) {
+            if ($field instanceof Matrix && in_array($field->viewMode, $views, true)) {
                 $names[] = Craft::t('site', (string) $field->name);
             }
         }

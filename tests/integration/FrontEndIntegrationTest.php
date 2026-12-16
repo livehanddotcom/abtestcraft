@@ -698,6 +698,70 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(1, $this->visitorCount($test));
     }
 
+    /**
+     * R25-LB-1: the same when the form answers with a redirect back to the page (Formie 3's steps, "Add to cart")
+     */
+    public function testNobodyJoinsATestOnTheRedirectAfterAForm(): void
+    {
+        $this->useSiteConfig(['requireConsent' => true]);
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $session = $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['X-Requested-With: XMLHttpRequest']);
+        $form = ['CRAFT_CSRF_TOKEN' => $session['json']['csrfTokenValue'] ?? '', 'email' => 'x'];
+        $from = fn(string $path) => ["Referer: {$this->baseUrl}{$path}"];
+        $send = fn(array $cookies, string $page) => $this->post('/pages/contact?gate=redirect', $form, $cookies, $from($page));
+
+        // Without consent there's no cookie, and nobody joins
+        $this->assertArrayNotHasKey('_abtestcraft_form', $send($session['cookies'], '/pages/original-page')['newCookies']);
+
+        $cookies = array_merge($session['cookies'], ['_abtestcraft_consent' => '1']);
+        $answer = $send($cookies, '/pages/original-page');
+        $this->assertSame([302, (string) $test->id], [$answer['status'], $answer['newCookies']['_abtestcraft_form'] ?? null]);
+        $shown = $this->get('/pages/original-page', $answer['cookies']);
+        $this->assertSame('Original page', $this->title($shown), 'As it was when they filled it in');
+        $this->assertSame([0, ''], [$this->visitorCount($test), $shown['newCookies']['_abtestcraft_form'] ?? null]);
+        $this->assertArrayNotHasKey('_abtestcraft_vid', $shown['newCookies']);
+
+        // Their next view is an ordinary one, and once they're in, a form changes nothing
+        $opened = $this->get('/pages/original-page', array_filter($shown['cookies']));
+        $this->assertSame(['Variant page', 1], [$this->title($opened), $this->visitorCount($test)]);
+        $answer = $send($opened['cookies'], '/pages/original-page');
+        $this->assertArrayNotHasKey('_abtestcraft_form', $answer['newCookies']);
+        $this->assertSame('Variant page', $this->title($this->get('/pages/original-page', $answer['cookies'])));
+
+        // A form on a page outside the test (a login that leads to the tested page, say)
+        $answer = $send($cookies, '/pages/contact');
+        $this->assertArrayNotHasKey('_abtestcraft_form', $answer['newCookies']);
+        $this->assertSame('Variant page', $this->title($this->get('/pages/original-page', $answer['cookies'])));
+    }
+
+    /**
+     * R25-LB-2: a thank-you page below the tested page joined people who had just sent the form, and counted them as
+     * converted for a version they never saw
+     */
+    public function testNobodyJoinsATestOnItsOwnGoalPage(): void
+    {
+        if (!Craft::$app->getEntries()->getSectionByHandle('guides')) {
+            $this->markTestSkipped('Needs the Guides structure from tests/ci/seed.php');
+        }
+        $page = $this->guidePage('Brochure');
+        [$thanks, $other] = [$this->guidePage('Thank you', $page), $this->guidePage('More', $page)];
+        $test = $this->createTest(['trafficSplit' => 100]);
+        TestRecord::updateAll(['controlEntryId' => (int) $page->id, 'siteId' => (int) $page->siteId], ['id' => $test->id]);
+        $goal = ['testId' => $test->id, 'goalType' => Goal::TYPE_PAGE];
+        GoalRecord::updateAll(['config' => ['pageUrl' => "/guides/{$thanks->slug}", 'matchType' => Goal::MATCH_EXACT]], $goal);
+        $test = \livehand\abtestcraft\ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertTrue(\livehand\abtestcraft\ABTestCraft::getInstance()->cascade->doRebuildDescendants($test));
+
+        $shown = $this->get("/guides/{$thanks->slug}");
+        $this->assertSame(['Thank you', 0], [$this->title($shown), $this->visitorCount($test)]);
+        $this->assertArrayNotHasKey('_abtestcraft_vid', $shown['newCookies']);
+        // Another page below it still does, and so does the tested page; the goal page then keeps their version
+        $joined = $this->get("/guides/{$other->slug}", $shown['cookies']);
+        $this->assertArrayHasKey('_abtestcraft_vid', $joined['newCookies']);
+        $this->assertSame(1, $this->visitorCount($test));
+        $this->assertStringContainsString('"variant":"variant"', $this->get("/guides/{$thanks->slug}", $joined['cookies'])['body']);
+    }
+
     // ========================================
     // Tests that aren't running
     // ========================================

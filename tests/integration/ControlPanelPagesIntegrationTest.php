@@ -774,6 +774,14 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString("The last 7 visitors who sent the form weren't counted</strong>", $html);
         $this->assertStringContainsString('The last one arrived at <code>/message-sent</code>. If', str_replace(['</p> <p style="margin: 0;">'], ' ', $html));
         $this->assertStringContainsString("The last 7 visitors who sent the form didn't reach <code>/thank-you</code>", $html);
+
+        // R25-LA-1: the weekly summary and the dashboard widget said nothing
+        $this->assertStringContainsString(
+            "Warning: The last visitors who sent the form didn't reach the goal's thank-you page, so they weren't counted.",
+            (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary()
+        );
+        Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+        $this->assertStringContainsString("The form isn't being counted: see its results", html_entity_decode((string) (new TestsWidget())->getBodyHtml(), ENT_QUOTES));
     }
 
     /**
@@ -889,6 +897,13 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringNotContainsString('This page is on other sites too', $html());
             Db::insert('{{%elements_sites}}', $row + ['enabled' => false]);
             $this->assertSame(2, substr_count($html(), 'This page is on other sites too'), 'The button and the End menu');
+            // R25-R: a deleted site doesn't count (its rows stay until Craft empties its trash)
+            Db::update('{{%sites}}', ['dateDeleted' => Db::prepareDateForDb(new DateTime())], ['id' => $row['siteId']]);
+            try {
+                $this->assertStringNotContainsString('This page is on other sites too', $html());
+            } finally {
+                Db::update('{{%sites}}', ['dateDeleted' => null], ['id' => $row['siteId']]);
+            }
         } finally {
             Db::delete('{{%elements_sites}}', $row);
             // (the draft of a test that still exists can't be deleted)
@@ -1151,8 +1166,12 @@ class ControlPanelPagesIntegrationTest extends Unit
         ], ['id' => $test->id]);
         $html = $this->results($this->lastTest());
         $this->assertSame('Ended by the safety guardrail, and the original is kept', $this->headline($html));
-        $this->assertStringContainsString('as a drop this large is very unlikely to be chance', $html);
+        // (the guardrail can watch another goal than the one shown: R25-R)
+        $this->assertStringContainsString('as the drop it found on the goal it watches is very unlikely to be chance', $html);
         $this->assertStringNotContainsString('may be chance', $html);
+        // R25-R: the Tests list said "Original chosen as the winner"
+        $list = $this->page('tests/index', ['status' => 'completed']);
+        $this->assertStringContainsString('Ended by its safety guardrail', $list);
     }
 
     /**
@@ -1290,6 +1309,26 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertNull($doubt());
         // Put right days later: those days' visitors saw another
         $at('-15 days');
+        $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
+
+        // R25-R-1: hours of one day, with many of the visitors in them (5% of the 60,000 is 3,000)
+        $noon = (new DateTime('-8 days'))->setTime(12, 0);
+        $during = fn(DateTime $when, DateTime $until) => [
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb($when)], ['id' => $item->id]),
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb($until)], ['id' => $back->id]),
+        ];
+        $join = fn(int $count, DateTime $when) => Db::batchInsert(
+            '{{%abtestcraft_visitors}}',
+            ['testId', 'visitorId', 'variant', 'converted', 'dateCreated', 'dateUpdated'],
+            array_map(fn(int $i) => [$test->id, StringHelper::UUID(), $i % 2 ? 'control' : 'variant', false, Db::prepareDateForDb($when), Db::prepareDateForDb($when)], range(1, $count))
+        );
+        $during((clone $noon)->modify('-1 hour'), (clone $noon)->modify('+1 hour'));
+        $join(2900, $noon);
+        $join(200, (clone $noon)->modify('+2 hours'));
+        ABTestCraft::getInstance()->stats->invalidateStatsCache((int) $test->id);
+        $this->assertNull($doubt());
+        $join(100, $noon);
+        ABTestCraft::getInstance()->stats->invalidateStatsCache((int) $test->id);
         $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
     }
 

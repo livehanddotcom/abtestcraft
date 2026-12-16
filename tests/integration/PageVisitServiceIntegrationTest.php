@@ -9,6 +9,7 @@ use Craft;
 use craft\db\Query;
 use craft\events\TemplateEvent;
 use craft\helpers\StringHelper;
+use craft\models\Site;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
@@ -119,6 +120,37 @@ class PageVisitServiceIntegrationTest extends Unit
         $testId = $this->createTest('https://müller.example/danke');
         $this->assignVisitor($testId);
         $this->assertCount(1, $this->service->recordPageVisit('https://xn--mller-kva.example/danke'));
+    }
+
+    /**
+     * R25-R-2: the same for another Craft site with its own domain
+     */
+    public function testAPageOnAnotherCraftSitesDomainIsntCountedOnThisOne(): void
+    {
+        $sites = Craft::$app->getSites();
+        $shop = new Site([
+            'groupId' => $sites->getPrimarySite()->groupId,
+            'name' => 'Shop',
+            'handle' => 'abtcShop' . StringHelper::randomString(6),
+            'language' => 'en-US',
+            'hasUrls' => true,
+            'baseUrl' => 'https://shop.example.test/',
+        ]);
+        $this->assertTrue($sites->saveSite($shop));
+        try {
+            $home = $this->createTest('https://shop.example.test/');
+            $offer = $this->createTest('https://shop.example.test/offer');
+            $this->assignVisitor($home);
+            $this->assignVisitor($offer);
+            $this->assertSame([], $this->service->recordPageVisit('https://example.com/'));
+            $this->assertSame([], $this->service->recordPageVisit('https://example.com/offer'));
+            // A visit on the goal's own domain matches
+            $this->assertCount(1, $this->service->recordPageVisit('https://shop.example.test/offer'));
+            $this->assertSame(0, $this->conversions($home));
+            $this->assertSame(1, $this->conversions($offer));
+        } finally {
+            $sites->deleteSite($shop);
+        }
     }
 
     public function testOnlyRunningTestsWithAnEnabledGoalCount(): void

@@ -52,7 +52,7 @@ class PageVisitService extends Component
         foreach ($this->runningTestsWithGoals($visitorId) as [$test, $variant, $goals]) {
             // A test has at most one of each type
             $goal = array_column($goals, null, 'goalType')[Goal::TYPE_PAGE] ?? null;
-            $isReached = $goal !== null && !$this->isElsewhere($goal, $url)
+            $isReached = $goal !== null && !$this->isElsewhere($goal, $url, $test)
                 && $goal->matchesPageUrl($url, $this->getSitePath((int) $test->siteId));
             if (!$isReached) {
                 continue;
@@ -67,23 +67,43 @@ class PageVisitService extends Component
     }
 
     /**
-     * Whether a goal is a page on a site that isn't one of Craft's, nor the one this visit is on. Clicks through to it
-     * are counted by the script. Compared by path alone, every view of the site's own home page counted for a goal of
-     * https://partner.example/ (R24-R-2).
+     * Whether the page that's shown is one a test counts as reached: its Page Visits goal's, or the thank-you page of
+     * its form goal
      */
-    private function isElsewhere(Goal $goal, string $url): bool
+    public function isGoalPage(Test $test): bool
+    {
+        $url = Craft::$app->getRequest()->getAbsoluteUrl();
+        $sitePath = $this->getSitePath((int) $test->siteId);
+        foreach ($test->getEnabledGoals() as $goal) {
+            $isReached = match ($goal->goalType) {
+                Goal::TYPE_PAGE => !$this->isElsewhere($goal, $url, $test) && $goal->matchesPageUrl($url, $sitePath),
+                Goal::TYPE_FORM => !$goal->isSmartMode() && $goal->getSuccessMethod() === Goal::SUCCESS_REDIRECT
+                    && $goal->matchesThankYouPage($url, $sitePath),
+                default => false,
+            };
+            if ($isReached) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether a goal is a page on another domain than this visit's and the test's own site's. Clicks through to it are
+     * counted by the script. Compared by path alone, every view of the site's own home page counted for a goal of
+     * https://partner.example/ (R24-R-2), or of another Craft site's domain (R25-R-2).
+     */
+    private function isElsewhere(Goal $goal, string $url, Test $test): bool
     {
         $host = self::hostOf((string) $goal->getPageUrl());
         if ($host === null || $host === self::hostOf($url)) {
             return false;
         }
-        foreach (Craft::$app->getSites()->getAllSites() as $site) {
-            if ($host === self::hostOf((string) $site->getBaseUrl())) {
-                return false;
-            }
-        }
+        // The test's site can be visited on another domain than the one Craft has for it
+        $site = Craft::$app->getSites()->getSiteById((int) $test->siteId);
 
-        return true;
+        return $host !== self::hostOf((string) $site?->getBaseUrl());
     }
 
     /** An address's host and port, as the tracking script compares them: without "www." or a scheme's own port */

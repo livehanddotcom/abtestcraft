@@ -573,7 +573,7 @@
                             {% if recordedText and lift < 0 %}{{ recordedText }}. {% endif -%}
                             {{ confidencePct }}% confidence{% if not stats.verdictReady %} (provisional){% endif %} on {{ goalName }},
                             from {{ stats.totalVisitors|number_format }} visitors.
-                            {% if test.guardrailTriggeredAt and not stats.verdictReady %}The safety guardrail stopped the test early, as a drop this large is very unlikely to be chance.{% elseif not stats.verdictReady and stats.totalVisitors > 0 and not (stats.unevenGoalSince ?? null) %}The test ended before a result could be called, so this difference may be chance.{% endif %}
+                            {% if test.guardrailTriggeredAt and not stats.verdictReady %}The safety guardrail stopped the test early, as the drop it found on the goal it watches is very unlikely to be chance.{% elseif not stats.verdictReady and stats.totalVisitors > 0 and not (stats.unevenGoalSince ?? null) %}The test ended before a result could be called, so this difference may be chance.{% endif %}
                             {% if stats.winnerFaded ?? false %}It was called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%, and the difference became less clear before the test ended. If much depends on it, test it again before you act on it.{% endif %}
                         {% endif %}
                         {% if pastWinner and not test.winnerVariant %}{{ pastWinnerText }}{% endif %}

@@ -27,6 +27,7 @@ use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\FormAnswer;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Settings;
@@ -533,6 +534,7 @@ class ABTestCraft extends BasePlugin
             // Choose the page's version before render, add the tracking script after
             Event::on(View::class, View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, [$this, 'beforeRenderPage']);
             Event::on(View::class, View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, [$this, 'afterRenderPage']);
+            FormAnswer::registerEvents();
         }
 
         // Scheduled starts/ends, guardrails, auto-stop and the weekly summary:

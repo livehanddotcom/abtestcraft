@@ -548,7 +548,14 @@ class VariantDraftsIntegrationTest extends Unit
 
             return html_entity_decode($event->html, ENT_QUOTES);
         };
-        $this->assertStringNotContainsString('Careful with', $notice());
+        // About the fields this page has: shown as an element index, and before Craft 5.5.1 as cards (R25-E-F2)
+        $isOld = version_compare(Craft::$app->getVersion(), '5.5.1', '<');
+        $warned = array_filter(
+            $test->getVariantEntry()->getFieldLayout()->getCustomFields(),
+            fn($field) => $field instanceof \craft\fields\Matrix && ($field->viewMode === \craft\fields\Matrix::VIEW_MODE_INDEX
+                || $isOld && $field->viewMode === \craft\fields\Matrix::VIEW_MODE_CARDS)
+        );
+        $this->assertSame($warned !== [], str_contains($notice(), 'Careful with'));
         $this->assertMatchesRegularExpression('/<input type="hidden" name="abtestcraftOpened" value="\{/', $notice());
 
         $field = null;
@@ -560,7 +567,12 @@ class VariantDraftsIntegrationTest extends Unit
         try {
             $field->viewMode = \craft\fields\Matrix::VIEW_MODE_INDEX;
             $names = (new \ReflectionMethod($drafts, 'liveBlockFieldNames'))->invoke($drafts, $test->getVariantEntry());
-            $this->assertSame([$field->name], $names);
+            $this->assertContains($field->name, $names);
+
+            // R25-E-F2: cards too, until Craft 5.5.1 kept their changes in the draft
+            $field->viewMode = \craft\fields\Matrix::VIEW_MODE_CARDS;
+            $names = (new \ReflectionMethod($drafts, 'liveBlockFieldNames'))->invoke($drafts, $test->getVariantEntry());
+            $this->assertSame($isOld, in_array($field->name, $names, true));
 
             $plugin->set('variantDrafts', new class(['testId' => (int) $test->id]) extends VariantDraftsService {
                 public int $testId = 0;
@@ -2676,20 +2688,10 @@ class VariantDraftsIntegrationTest extends Unit
      */
     public function testAnEntryInTheVariantsTextStaysWhenThePageRemovesIt(): void
     {
-        $found = null;
-        foreach (Craft::$app->getEntries()->getAllSections() as $section) {
-            foreach ($section->type === \craft\models\Section::TYPE_SINGLE ? [] : $section->getEntryTypes() as $type) {
-                foreach ($type->getFieldLayout()->getCustomFields() as $field) {
-                    if (is_a($field, 'craft\ckeditor\Field') && $type->hasTitleField && $field->getEntryTypes() !== []) {
-                        $found ??= [$section, $type, $field, array_values($field->getEntryTypes())[0]];
-                    }
-                }
-            }
+        [$section, $type, $field, $nestedType] = $this->typeWithEntriesInText();
+        if (!$nestedType->hasTitleField) {
+            $this->markTestSkipped('Needs entries in text with a title');
         }
-        if ($found === null) {
-            $this->markTestSkipped('Needs a CKEditor field with nested entries');
-        }
-        [$section, $type, $field, $nestedType] = $found;
         $siteId = (int) Craft::$app->getSites()->getPrimarySite()->id;
         foreach (['publish', 'delete'] as $end) {
             $page = $this->makePageIn(new Entry(['sectionId' => $section->id, 'typeId' => $type->id, 'siteId' => $siteId]));
@@ -2729,6 +2731,80 @@ class VariantDraftsIntegrationTest extends Unit
             $this->assertSame((int) $page->id, (int) $row['primaryOwnerId'], "The old one is the page's again ($end)");
             $this->assertNotNull($row['dateDeleted'], "And deleted, as the page left it ($end)");
         }
+    }
+
+    /**
+     * R25-E-F1: opening Preview posts a text with entries in it, unchanged. Craft took that for the variant's own change,
+     * so the page's later edits of it never arrived and publishing put the old text back
+     *
+     * @group needs-ckeditor
+     */
+    public function testTextPostedUnchangedIsntTheVariantsOwn(): void
+    {
+        [$section, $type, $field, $nestedType] = $this->typeWithEntriesInText();
+        $siteId = (int) Craft::$app->getSites()->getPrimarySite()->id;
+        $page = $this->makePageIn(new Entry(['sectionId' => $section->id, 'typeId' => $type->id, 'siteId' => $siteId]));
+        $nested = new Entry(['fieldId' => $field->id, 'typeId' => $nestedType->id, 'siteId' => $siteId, 'title' => 'C1']);
+        $nested->setOwner($page);
+        $nested->setPrimaryOwner($page);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($nested, false));
+        // As saved by a script, and as the editor and the preview post it
+        $stored = fn(string $text) => "<p>{$text}</p>\n<craft-entry data-entry-id=\"{$nested->id}\"></craft-entry><p>End</p>";
+        $posted = fn(string $text) => ['fields' => [$field->handle => "<p>{$text}</p><craft-entry data-entry-id=\"{$nested->id}\" "
+            . "data-site-id=\"{$siteId}\" data-card-html=\"&lt;div&gt;C1&lt;/div&gt;\">&nbsp;</craft-entry><p>End</p>"]];
+        $page->setFieldValue($field->handle, $stored('Call 0100'));
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        sleep(1);
+        $test = $this->createTest(Entry::find()->id($page->id)->siteId($siteId)->status(null)->one(), Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $opened = json_decode(OpenDraftForm::opened($draft), true);
+
+        // (the preview's form doesn't say what it had)
+        $this->assertSame(['fields' => []], OpenDraftForm::withoutUntouchedTexts($posted('Call 0100'), [], $draft));
+        $typed = $posted('Call now');
+        $this->assertSame($typed, OpenDraftForm::withoutUntouchedTexts($typed, $opened, $draft), 'Typed in the form');
+        $removed = ['fields' => [$field->handle => '<p>Call 0100</p><p>End</p>']];
+        $this->assertSame($removed, OpenDraftForm::withoutUntouchedTexts($removed, $opened, $draft), 'The entry removed');
+
+        // The page gets a new number, with the variant's form still open
+        sleep(1);
+        $page = Entry::find()->id($page->id)->siteId($siteId)->status(null)->one();
+        $page->setFieldValue($field->handle, $stored('Call 0199'));
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+        $draft = $test->getVariantEntry();
+        $this->assertStringContainsString('0199', (string) $draft->getFieldValue($field->handle)->getRawContent());
+        $this->assertSame(['fields' => []], OpenDraftForm::withoutUntouchedTexts($posted('Call 0100'), $opened, $draft));
+
+        // Changed in the variant and typed back: its own
+        foreach (['Call now', 'Call 0100'] as $text) {
+            $draft->setFieldValueFromRequest($field->handle, $posted($text)['fields'][$field->handle]);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+            $draft = $test->getVariantEntry();
+            $same = $posted('Call 0100');
+            $this->assertSame($same, OpenDraftForm::withoutUntouchedTexts($same, $opened, $draft), $text);
+        }
+    }
+
+    /**
+     * @return array{0: \craft\models\Section, 1: \craft\models\EntryType, 2: \craft\base\FieldInterface, 3: \craft\models\EntryType}
+     */
+    private function typeWithEntriesInText(): array
+    {
+        $found = null;
+        foreach (Craft::$app->getEntries()->getAllSections() as $section) {
+            foreach ($section->type === \craft\models\Section::TYPE_SINGLE ? [] : $section->getEntryTypes() as $type) {
+                foreach ($type->getFieldLayout()->getCustomFields() as $field) {
+                    if (is_a($field, 'craft\ckeditor\Field') && $type->hasTitleField && $field->getEntryTypes() !== []) {
+                        $found ??= [$section, $type, $field, array_values($field->getEntryTypes())[0]];
+                    }
+                }
+            }
+        }
+        if ($found === null) {
+            $this->markTestSkipped('Needs a CKEditor field with nested entries');
+        }
+
+        return $found;
     }
 
     /**

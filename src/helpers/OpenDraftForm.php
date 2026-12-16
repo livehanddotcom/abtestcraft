@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\helpers;
 
 use Craft;
 use craft\base\ElementInterface;
+use craft\base\FieldInterface;
 use craft\behaviors\DraftBehavior;
 use craft\controllers\ElementsController;
 use craft\db\Query;
@@ -39,6 +40,10 @@ use yii\base\Event;
  *
  * Each block that's edited is posted with its title, slug and status too, changed or not. Those are treated like the
  * entry's own: a block someone disabled on the page was switched back on by the open form (R23-E-F1).
+ *
+ * Opening Preview posts every CKEditor field that has entries in it, as the editor takes the cards' HTML out of it.
+ * Craft took the same text for a change of the variant's: the page's later edits of that field no longer reached it,
+ * and publishing it put the page's old text back (R25-E-F1). Text that's the same as before is left out of the post.
  */
 final class OpenDraftForm
 {
@@ -47,6 +52,12 @@ final class OpenDraftForm
     private const LAST_ID = 'lastElementId';
     private const BLOCKS = 'blocks';
     private const BLOCK_ATTRIBUTES = ['title', 'slug', 'enabled'];
+    private const BLOCK_KEYS = ['type', 'fields', 'siteId', 'collapsed', ...self::BLOCK_ATTRIBUTES];
+    private const TEXTS = 'texts';
+
+    /** CKEditor's and Redactor's, and the tag CKEditor has for an entry in its text */
+    private const HTML_FIELD = 'craft\\htmlfield\\HtmlField';
+    private const ENTRY_TAG = '<craft-entry';
 
     /** Craft 5.8 and up */
     private const CONTENT_BLOCK = 'craft\\fields\\ContentBlock';
@@ -88,6 +99,7 @@ final class OpenDraftForm
                 fn(array $block) => array_intersect_key($block, array_flip(self::BLOCK_ATTRIBUTES)),
                 self::allBlocksOf((int) $draft->id, (int) $draft->siteId)
             ),
+            self::TEXTS => self::textsOf($draft),
         ]);
     }
 
@@ -109,20 +121,24 @@ final class OpenDraftForm
         $opened = is_string($params[self::PARAM] ?? null)
             ? json_decode($params[self::PARAM], true)
             : null;
-        if (!is_array($opened)) {
+        $draftId = (int) ($params['draftId'] ?? 0);
+        // (Preview's own form doesn't say what it had)
+        if (!is_array($opened) && (!$draftId || !self::hasEntriesInText($params))) {
             return;
         }
         unset($params[self::PARAM]);
 
-        $draftId = (int) ($params['draftId'] ?? 0);
         $siteId = (int) ($params['siteId'] ?? $request->getQueryParam('siteId') ?? 0);
         $draft = $draftId
             ? Entry::find()->draftId($draftId)->siteId($siteId ?: '*')->status(null)->one()
             : null;
         // (every draft's form says what it had, as it may have become a variant since: R23-E-F4. Others are Craft's)
         if ($draft && ABTestCraft::getInstance()->variantDrafts->getTestUsingDraft($draftId)) {
-            $params = self::withoutStaleValues($params, $opened, $draft);
-            $params = self::withNewBlocks($params, $opened, $draft);
+            if (is_array($opened)) {
+                $params = self::withoutStaleValues($params, $opened, $draft);
+                $params = self::withNewBlocks($params, $opened, $draft);
+            }
+            $params = self::withoutUntouchedTexts($params, $opened ?? [], $draft);
         }
 
         // (Craft takes the editor's namespace off again the next time the parameters are read)
@@ -195,6 +211,210 @@ final class OpenDraftForm
         }
 
         return $params;
+    }
+
+    /**
+     * @param array<string, mixed> $params What the form posted
+     * @param array<string, mixed> $opened What it had when it opened, if known
+     * @return array<string, mixed>
+     */
+    public static function withoutUntouchedTexts(array $params, array $opened, Entry $draft): array
+    {
+        $location = $params['fieldsLocation'] ?? 'fields';
+        $fields = is_string($location) ? ($params[$location] ?? null) : null;
+        if (is_array($fields) && self::hasEntriesInText($fields)) {
+            $texts = is_array($opened[self::TEXTS] ?? null) ? $opened[self::TEXTS] : [];
+            $params[$location] = self::fieldsWithoutUntouchedTexts($fields, $draft, $draft, $texts);
+        }
+
+        return $params;
+    }
+
+    /**
+     * @param array<array-key, mixed> $values An element's posted fields
+     * @param array<int, array<string, string>> $texts See textsOf()
+     * @return array<array-key, mixed>
+     */
+    private static function fieldsWithoutUntouchedTexts(
+        array $values,
+        ElementInterface $owner,
+        Entry $draft,
+        array $texts,
+        int $depth = 0,
+    ): array {
+        foreach ($values as $handle => $value) {
+            $field = $owner->getFieldLayout()?->getFieldByHandle((string) $handle);
+            if (!$field || $depth > 10 || !self::hasEntriesInText($value)) {
+                continue;
+            }
+            if (is_string($value)) {
+                if (self::isHtmlField($field) && self::isUntouchedText($value, $field, $owner, $draft, $texts)) {
+                    unset($values[$handle]);
+                }
+            } elseif (get_class($field) === self::CONTENT_BLOCK && is_array($value['fields'] ?? null)) {
+                $block = self::contentBlock($owner, (int) $field->id);
+                if ($block) {
+                    $value['fields'] =
+                        self::fieldsWithoutUntouchedTexts($value['fields'], $block, $draft, $texts, $depth + 1);
+                    $values[$handle] = $value;
+                }
+                if ($value['fields'] === []) {
+                    unset($values[$handle]);
+                }
+            } elseif ($field instanceof Matrix && is_array($value['entries'] ?? null)) {
+                $value = self::blocksWithoutUntouchedTexts($value, $field, $owner, $draft, $texts, $depth);
+                $values[$handle] = $value;
+                if ($value === []) {
+                    unset($values[$handle]);
+                }
+            }
+        }
+
+        return $values;
+    }
+
+    /**
+     * @param array<array-key, mixed> $value A Matrix field's posted value
+     * @param array<int, array<string, string>> $texts
+     * @return array<array-key, mixed> Empty when nothing in it was changed
+     */
+    private static function blocksWithoutUntouchedTexts(
+        array $value,
+        Matrix $field,
+        ElementInterface $owner,
+        Entry $draft,
+        array $texts,
+        int $depth,
+    ): array {
+        $blocks = self::blocksOf((int) $owner->id, (int) $field->id);
+        foreach ($value['entries'] as $key => $data) {
+            $id = self::blockId($blocks, StringHelper::removeLeft((string) $key, 'uid:'));
+            if ($id === null || !is_array($data['fields'] ?? null) || !self::hasEntriesInText($data['fields'])) {
+                continue;
+            }
+            $block = Entry::find()->id($id)->siteId($owner->siteId)->drafts(null)->status(null)->one();
+            if (!$block) {
+                continue;
+            }
+            $data['fields'] = self::fieldsWithoutUntouchedTexts($data['fields'], $block, $draft, $texts, $depth + 1);
+            $value['entries'][$key] = $data;
+
+            // Nothing else in the block was changed: posting it would still make the variant a copy of its own
+            $isSame = $data['fields'] === []
+                && array_diff(array_keys($data), self::BLOCK_KEYS) === []
+                && (string) ($data['title'] ?? $block->title) === (string) $block->title
+                && (string) ($data['slug'] ?? $block->slug) === (string) $block->slug
+                && (bool) ($data['enabled'] ?? $block->enabled) === (bool) $block->enabled;
+            if ($isSame) {
+                unset($value['entries'][$key]);
+            }
+        }
+        if ($value['entries'] !== []) {
+            return $value;
+        }
+        unset($value['entries']);
+        // Closing the preview posts the list of blocks too, as it is
+        $list = is_array($value['sortOrder'] ?? null) ? array_values($value['sortOrder']) : [];
+        $listed = array_map(fn($key) => self::blockId($blocks, (string) $key), $list);
+
+        return $listed === array_column($blocks, 'id') ? [] : $value;
+    }
+
+    /**
+     * Whether a posted text is the one the draft has, or the one it had when the form opened and that came from the
+     * page (which may have a newer one by now)
+     *
+     * @param array<int, array<string, string>> $texts
+     */
+    private static function isUntouchedText(
+        string $posted,
+        FieldInterface $field,
+        ElementInterface $owner,
+        Entry $draft,
+        array $texts,
+    ): bool {
+        // (the page's own block, shared with the draft until it's edited there, can have changes of the page's)
+        $isOwn = $owner->getIsDerivative() && (new Query())
+            ->from(Table::CHANGEDFIELDS)
+            ->where(['elementId' => $owner->id, 'siteId' => $owner->siteId, 'fieldId' => $field->id])
+            ->exists();
+        if ($isOwn) {
+            return false;
+        }
+        $text = self::textHash($field->normalizeValueFromRequest($posted, $owner), $field, $owner);
+        if ($text === self::textHash($owner->getFieldValue($field->handle), $field, $owner)) {
+            return true;
+        }
+        $isDraft = $owner->id === $draft->id;
+        $pageBlockId = $isDraft ? 0 : (int) $owner->getCanonicalId();
+
+        return $text === ($texts[$pageBlockId][$field->handle] ?? null)
+            && ($isDraft || self::isOfPage($pageBlockId, (int) $draft->getCanonicalId()));
+    }
+
+    /**
+     * The texts with entries in them, hashed, by the page's block (0 for the entry itself) and field
+     *
+     * @return array<int, array<string, string>>
+     */
+    private static function textsOf(Entry $draft): array
+    {
+        $blocks = self::allBlocksOf((int) $draft->id, (int) $draft->siteId);
+        $ids = [0 => (int) $draft->id] + array_map(fn(array $block) => $block['id'], $blocks);
+        $contents = (new Query())
+            ->select(['elementId', 'content'])
+            ->from(Table::ELEMENTS_SITES)
+            ->where(['elementId' => array_values($ids), 'siteId' => $draft->siteId])
+            ->pairs();
+        $texts = [];
+        foreach ($ids as $pageBlockId => $id) {
+            if (!str_contains((string) ($contents[$id] ?? ''), 'craft-entry')) {
+                continue;
+            }
+            $element = $pageBlockId === 0
+                ? $draft
+                : Craft::$app->getElements()->getElementById($id, null, $draft->siteId);
+            foreach ($element?->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+                if (self::isHtmlField($field)) {
+                    $value = $element->getFieldValue($field->handle);
+                    $texts[$pageBlockId][$field->handle] = self::textHash($value, $field, $element);
+                }
+            }
+        }
+
+        return $texts;
+    }
+
+    /**
+     * Without what the editor writes differently for the same text: line breaks between tags, and what's in an entry's
+     * tag besides its ID (its site, its card, a space: Craft shows the entry whatever is there)
+     */
+    private static function textHash(mixed $value, FieldInterface $field, ElementInterface $element): string
+    {
+        $text = str_replace('&nbsp;', "\u{A0}", (string) $field->serializeValue($value, $element));
+        $entry = '#<craft-entry\b[^>]*?\bdata-entry-id="(\d+)"[^>]*>.*?</craft-entry>#s';
+        $text = (string) preg_replace($entry, '<craft-entry $1>', $text);
+
+        return md5((string) preg_replace('#>\s*\n\s*<#', '><', trim($text)));
+    }
+
+    private static function isHtmlField(FieldInterface $field): bool
+    {
+        return is_a($field, self::HTML_FIELD);
+    }
+
+    private static function hasEntriesInText(mixed $value): bool
+    {
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                if (self::hasEntriesInText($item)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        return is_string($value) && str_contains($value, self::ENTRY_TAG);
     }
 
     /**

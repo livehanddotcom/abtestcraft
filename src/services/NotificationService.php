@@ -561,11 +561,13 @@ class NotificationService extends Component
             $missingCommerce = ABTestCraft::getInstance()->commerce->testsMissingCommerce(
                 array_map(fn(Test $test) => (int) $test->id, array_values($active))
             );
+            $missedThankYou = ABTestCraft::getInstance()->pageVisits->getMissedThankYouPages(array_values($active));
             foreach ($active as $test) {
                 $body .= "\n" . $this->summariseTest(
                     $test,
                     $stats->getSummaryStats($test),
-                    in_array((int) $test->id, $missingCommerce, true)
+                    in_array((int) $test->id, $missingCommerce, true),
+                    isset($missedThankYou[$test->id])
                 );
             }
         }
@@ -682,9 +684,14 @@ class NotificationService extends Component
 
     /**
      * @param bool $commerceMissing The test's Purchases or Added to cart goal isn't counted: Commerce is gone
+     * @param bool $missedThankYou The people who send the form don't reach the goal's thank-you page (R25-LA-1)
      */
-    private function summariseTest(Test $test, array $stats, bool $commerceMissing = false): string
-    {
+    private function summariseTest(
+        Test $test,
+        array $stats,
+        bool $commerceMissing = false,
+        bool $missedThankYou = false,
+    ): string {
         $commerceNote = $commerceMissing
             ? "\n  " . ABTestCraft::getInstance()->commerce->missingReason()
                 . ", so purchases and carts aren't being counted."
@@ -759,6 +766,12 @@ class NotificationService extends Component
         }
         if (!empty($stats['doubt'])) {
             $line .= "\n  Warning: {$stats['doubt']['text']}";
+        }
+
+        if ($missedThankYou) {
+            // As the Tests list says
+            $line .= "\n  Warning: The last visitors who sent the form didn't reach the goal's thank-you page, so they "
+                . "weren't counted.";
         }
 
         return $line . $commerceNote . "\n";

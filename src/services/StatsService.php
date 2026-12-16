@@ -8,6 +8,7 @@ use Craft;
 use craft\base\Component;
 use craft\db\Query;
 use craft\helpers\DateTimeHelper;
+use craft\helpers\Db;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
@@ -1088,18 +1089,33 @@ class StatsService extends Component
         if ($times === []) {
             return null;
         }
+        $versions = array_map('strval', array_keys($activeVisitors));
+        // By when each joined: by the day, hours of one day with the wrong page went unnoticed (R25-R-1)
+        $joined = (int) (new Query())
+            ->from('{{%abtestcraft_visitors}}')
+            ->where(['testId' => $test->id, 'variant' => $versions])
+            ->andWhere(['or', ...array_map(
+                fn(array $time) => ['and',
+                    ['>=', 'dateCreated', Db::prepareDateForDb($time[0])],
+                    ['<', 'dateCreated', Db::prepareDateForDb($time[1])],
+                ],
+                $times
+            )])
+            ->count();
+        // The whole days between them, for an ended test whose visitors were cleaned up
         $day = fn(\DateTime $at) => SiteTime::at($at)->format('Y-m-d');
-        $saw = (int) (new Query())
+        $onDays = (int) (new Query())
             ->from('{{%abtestcraft_daily_stats}}')
-            ->where(['testId' => $test->id, 'goalType' => null])
-            ->andWhere(['variant' => array_map('strval', array_keys($activeVisitors))])
+            ->where(['testId' => $test->id, 'goalType' => null, 'variant' => $versions])
             ->andWhere(['or', ...array_map(
                 fn(array $time) => ['and', ['>=', 'date', $day($time[0])], ['<', 'date', $day($time[1])]],
                 $times
             )])
             ->sum('[[visitors]]');
 
-        return $saw >= max(1, array_sum($activeVisitors) * self::CHANGE_MATTERS) ? max(array_column($times, 1)) : null;
+        $matters = max(1, array_sum($activeVisitors) * self::CHANGE_MATTERS);
+
+        return max($joined, $onDays) >= $matters ? max(array_column($times, 1)) : null;
     }
 
     /**
