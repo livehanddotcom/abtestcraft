@@ -42,7 +42,7 @@
             {% endif %}
         </p>
         {% if (liveBlockFields ?? []) is not empty %}
-            <p style="margin: 0 0 6px;"><strong>Careful with {{ liveBlockFields|join(', ', ' and ') }}:</strong> Editing an existing entry in these fields can change it on the original page immediately, even before you save the draft.</p>
+            <p style="margin: 0 0 6px;"><strong>Careful with {{ liveBlockFields|join(', ', ' and ') }}:</strong> Editing an existing entry or address in these fields can change it on the original page immediately, even before you save the draft.</p>
         {% endif %}
         <p style="margin: 0;">Don't apply or delete this draft. {{ test.getDraftReleaseAdvice() }}</p>
     {% elseif kind == 'variantEntry' %}

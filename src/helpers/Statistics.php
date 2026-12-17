@@ -635,11 +635,10 @@ final class Statistics
      * the two doesn't find one, so a winner's range never includes a loss
      * (the delta method's could, R19-N5).
      *
-     * While A itself isn't clearly above zero there's no such upper end, and
-     * the delta method's range is given: Var(B/A) ≈ (B/A)² (seA²/A² + seB²/B²).
+     * When A isn't clearly above zero, the ratio has no finite upper limit.
+     * A delta approximation here could show a certain loss on just two large orders.
      *
-     * @return array{lift: float, lower: float, upper: float}|null As proportions (0.12 = 12%);
-     *     null without a positive A
+     * @return array{lift: float, lower: float, upper: float}|null As proportions (0.12 = 12%), null if unbounded
      */
     public static function liftInterval(
         float $meanA,
@@ -657,18 +656,12 @@ final class Statistics
         $varianceA = ($z * $standardErrorA) ** 2;
         $varianceB = ($z * $standardErrorB) ** 2;
         $divisor = $meanA ** 2 - $varianceA;
-        if ($divisor > 0) {
-            $spread = sqrt(max(0.0, $meanA ** 2 * $varianceB + $meanB ** 2 * $varianceA - $varianceA * $varianceB));
-            $lower = ($meanA * $meanB - $spread) / $divisor - 1;
-            $upper = ($meanA * $meanB + $spread) / $divisor - 1;
-        } else {
-            // With no B average, the ratio's spread comes from B's standard error alone
-            $margin = $z * ($meanB != 0
-                ? abs($ratio) * sqrt(($standardErrorA / $meanA) ** 2 + ($standardErrorB / $meanB) ** 2)
-                : $standardErrorB / $meanA);
-            $lower = $ratio - 1 - $margin;
-            $upper = $ratio - 1 + $margin;
+        if ($divisor <= 0) {
+            return null;
         }
+        $spread = sqrt(max(0.0, $meanA ** 2 * $varianceB + $meanB ** 2 * $varianceA - $varianceA * $varianceB));
+        $lower = ($meanA * $meanB - $spread) / $divisor - 1;
+        $upper = ($meanA * $meanB + $spread) / $divisor - 1;
 
         // An average per visitor can't fall more than 100%
         return ['lift' => $ratio - 1, 'lower' => max(-1.0, $lower), 'upper' => $upper];

@@ -87,9 +87,10 @@ final class FormAnswer
             $test = $plugin->tests->getTestById((int) $id);
 
             return $test !== null
-                && $plugin->assignment->getVisitorVariant($test) === null
                 && (($formPage !== '' && $plugin->formSubmissions->isTestedPageUrl($test, $formPage))
-                    || ($postedTo !== null && $plugin->formSubmissions->isTestedPageUrl($test, $postedTo)));
+                    || ($postedTo !== null && $plugin->formSubmissions->isTestedPageUrl($test, $postedTo)))
+                // A cookie for this handle can still belong to an earlier, deleted test.
+                && $plugin->assignment->getVisitorRecord($test) === null;
         });
         if ($testIds !== []) {
             self::setCookie(implode('.', $testIds), time() + self::SECONDS);

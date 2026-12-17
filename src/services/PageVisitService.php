@@ -493,9 +493,12 @@ on('htmx:afterSwap',done);}
 if(A._newPage){A._newPage();}else{A._pending=[];}window.ABTestCraftConfig=null;
 if(document.documentElement.hasAttribute('data-turbo-preview'))return;
 function go(){
+A._rememberFirst=function(){
 if((!A.hasConsent||A.hasConsent())&&!/(?:^|;\\s*){$first}=/.test(document.cookie)){
 document.cookie='{$first}='+Math.floor(Date.now()/1000)+';path=/;max-age={$maxAge};SameSite=Lax'
 +(location.protocol==='https:'?';Secure':'');}
+};
+A._rememberFirst();
 var F='abtestcraft_form_redirect',f=null;try{f=sessionStorage.getItem(F);sessionStorage.removeItem(F);}catch(e){}
 if(!/(?:^|;\\s*){$marker}=1(?:;|$)/.test(document.cookie)||!window.fetch)return;
 var d=new FormData();d.append('url',location.href);if(f){d.append('formRedirect',f);}

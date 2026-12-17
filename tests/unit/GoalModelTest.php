@@ -204,6 +204,10 @@ class GoalModelTest extends Unit
             'www.example.com' => 'https://www.example.com',
             'müller.example/danke?x=1' => 'https://müller.example/danke?x=1',
             '//partner.example/landing' => 'https://partner.example/landing',
+            // Two leading slashes introduce a host even when its name has no dot.
+            '//thank-you' => 'https://thank-you',
+            '//booking/contact' => 'https://booking/contact',
+            '//localhost:8901/contact' => 'https://localhost:8901/contact',
             'https://partner.example/landing' => 'https://partner.example/landing',
             // Paths on this site
             '/thank-you' => '/thank-you',
@@ -213,7 +217,6 @@ class GoalModelTest extends Unit
             'index.php/thank-you' => 'index.php/thank-you',
             'index.php?p=thank-you' => 'index.php?p=thank-you',
             'release-1.10/notes' => 'release-1.10/notes',
-            '//thank-you' => '//thank-you',
             '' => '',
         ] as $entered => $completed) {
             $this->assertSame($completed, Goal::completeAddress($entered), $entered);

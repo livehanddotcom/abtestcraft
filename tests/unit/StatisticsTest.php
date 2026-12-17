@@ -225,8 +225,11 @@ class StatisticsTest extends Unit
         $this->assertEqualsWithDelta(0.2574, $range['upper'], 0.0001);
         $this->assertNull(Statistics::liftInterval(0.0, 0.1, 1.0, 0.1));
 
-        // An original not clearly above zero, and a wide range: never a fall of more than 100%
-        $wide = Statistics::liftInterval(1.0, 0.6, 0.8, 0.4);
+        // With an unbounded ratio there is no finite interval to show.
+        $this->assertNull(Statistics::liftInterval(1.0, 0.6, 0.8, 0.4));
+
+        // A wide but bounded range can never show a fall of more than 100%.
+        $wide = Statistics::liftInterval(1.0, 0.3, 0.8, 0.5);
         $this->assertSame(-1.0, $wide['lower']);
         $this->assertGreaterThan(0, $wide['upper']);
         $this->assertEqualsWithDelta(-0.2, $wide['lift'], 1e-12);

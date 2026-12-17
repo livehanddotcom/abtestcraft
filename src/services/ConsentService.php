@@ -216,8 +216,9 @@ class ConsentService extends Component
         return <<<JS
 <script>(function(){
 var C={$cookie},S={$signal};
-function set(v){var c=C+'='+(v?'1':'0')+';path=/;max-age={$maxAge};SameSite=Lax';
+function set(v,byDefault){var c=C+'='+(v?'1':'0')+';path=/;max-age={$maxAge};SameSite=Lax';
 if(location.protocol==='https:'){c+=';Secure';}document.cookie=c;
+if(v&&!byDefault&&A._rememberFirst){A._rememberFirst();}
 if(!v){document.cookie='_abtestcraft_first=;path=/;max-age=0';setTimeout(gone,500);}}
 function gone(){if(ck(C)!=='0'||ck('{$marker}')!=='1'||document.prerendering||!window.fetch){return;}
 var d=new FormData();d.append('url',location.href);
@@ -234,7 +235,7 @@ function ours(a){return a&&a[0]==='consent'&&a[2]&&typeof a[2][S]==='string';}
 function seen(a){if(!ours(a)){return;}var g=a[2][S]==='granted';
 if(a[1]==='update'){D=false;set(g);return;}if(a[1]!=='default'){return;}
 if(a[2].region!=null){if(!R){R=true;if(D){D=false;document.cookie=C+'=;path=/;max-age=0';}}return;}
-if(g&&!R&&ck(C)===null){D=true;set(true);}}
+if(g&&!R&&ck(C)===null){D=true;set(true,true);}}
 var dl=A._dl=window.dataLayer=window.dataLayer||[];
 for(var i=0;i<dl.length;i++){if(ours(dl[i])&&dl[i][1]==='default'&&dl[i][2].region!=null){R=true;}}
 for(i=0;i<dl.length;i++){seen(dl[i]);}

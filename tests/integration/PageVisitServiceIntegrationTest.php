@@ -84,6 +84,18 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertSame(1, $this->conversions($testId, 'variant'));
     }
 
+    public function testNetworkPathsToSingleLabelHostsAreOffSite(): void
+    {
+        foreach ([Goal::MATCH_EXACT, Goal::MATCH_CONTAINS, Goal::MATCH_STARTS_WITH] as $match) {
+            $url = $match === Goal::MATCH_EXACT ? '//booking/contact' : '//booking';
+            $id = $this->createTest($url);
+            GoalRecord::updateAll(['config' => ['pageUrl' => $url, 'matchType' => $match]], ['testId' => $id]);
+            $this->assignVisitor($id);
+            $this->assertSame([], $this->service->recordPageVisit('https://example.com/contact'), $match);
+            $this->assertSame(0, $this->conversions($id));
+        }
+    }
+
     public function testOtherPagesAreNotCounted(): void
     {
         $testId = $this->createTest('/thank-you');

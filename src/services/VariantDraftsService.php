@@ -23,6 +23,7 @@ use craft\events\DuplicateNestedElementsEvent;
 use craft\events\ElementEvent;
 use craft\events\ModelEvent;
 use craft\events\RevisionEvent;
+use craft\fields\Addresses;
 use craft\fields\Matrix;
 use craft\db\Query;
 use craft\helpers\Db;
@@ -2116,7 +2117,7 @@ class VariantDraftsService extends Component
     // ========================================
 
     /**
-     * Fields where editing an existing entry can change the original page at once: a Matrix field shown as an element
+     * Fields where editing an existing item can change the original page at once: Matrix or Addresses as an element
      * index, as cards before Craft 5.5.1, and entries in CKEditor text before 5.5.0. Also where they're inside other
      * entries, with the entry types they're in: "Logos (Columns, Tabs)".
      *
@@ -2136,7 +2137,8 @@ class VariantDraftsService extends Component
 
         $found = [];
         $seen = [];
-        // Fields to look at, and the entry type they're in ('' for the page's own)
+        $labels = [];
+        // Fields to look at, and the entry type ID they're in ('' for the page's own)
         $queue = [[$draft->getFieldLayout()?->getCustomFields() ?? [], '']];
         while ($queue !== []) {
             [$fields, $in] = array_shift($queue);
@@ -2150,6 +2152,12 @@ class VariantDraftsService extends Component
                     continue;
                 }
                 $name = Craft::t('site', (string) $field->name);
+                if ($field instanceof Addresses) {
+                    if (in_array($field->viewMode, $views, true)) {
+                        $found[$name][$in] = $in;
+                    }
+                    continue;
+                }
                 $isMatrix = $field instanceof Matrix;
                 if (!$isMatrix && !(is_a($field, 'craft\ckeditor\Field') && method_exists($field, 'getEntryTypes'))) {
                     continue;
@@ -2159,9 +2167,12 @@ class VariantDraftsService extends Component
                     $found[$name][$in] = $in;
                 }
                 foreach ($types as $type) {
+                    // The same type can have a different label in each field that allows it.
+                    $label = Craft::t('site', (string) $type->name);
+                    $labels[$type->id][$label] = $label;
                     if (!isset($seen[$type->id])) {
                         $seen[$type->id] = true;
-                        $queue[] = [$type->getFieldLayout()->getCustomFields(), Craft::t('site', (string) $type->name)];
+                        $queue[] = [$type->getFieldLayout()->getCustomFields(), $type->id];
                     }
                 }
             }
@@ -2170,7 +2181,15 @@ class VariantDraftsService extends Component
         $names = [];
         foreach ($found as $name => $types) {
             // On the page itself: its name says enough
-            $names[] = isset($types['']) ? (string) $name : $name . ' (' . implode(', ', $types) . ')';
+            if (isset($types[''])) {
+                $names[] = (string) $name;
+                continue;
+            }
+            $in = [];
+            foreach ($types as $id) {
+                $in += $labels[$id];
+            }
+            $names[] = $name . ' (' . implode(', ', $in) . ')';
         }
 
         return $names;

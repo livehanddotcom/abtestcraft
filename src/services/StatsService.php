@@ -52,7 +52,7 @@ class StatsService extends Component
     /** Planned visitors per version when there's no baseline rate yet */
     public const DEFAULT_SAMPLE_SIZE = 1000;
 
-    private const CACHE_PREFIX = 'abtestcraft_stats_v10_';
+    private const CACHE_PREFIX = 'abtestcraft_stats_v11_';
 
     /** State key (plus the test's ID) of what was seen each time the test was judged: see WinnerRule */
     public const LOOKS_KEY = 'winnerLooks.';
@@ -834,7 +834,9 @@ class StatsService extends Component
             $comparisons[$key] = [
                 'pValue' => $tooFew ? 1.0 : ($welch['pValue'] ?? 1.0),
                 // Percent, like the rate comparison's improvement
-                'lift' => $lift !== null ? round($lift['lift'] * 100, 2) : null,
+                'lift' => $welch !== null && $welch['meanA'] > 0
+                    ? round(($welch['meanB'] / $welch['meanA'] - 1) * 100, 2)
+                    : null,
                 'liftRange' => $lift !== null && !$tooFew
                     ? ['lower' => round($lift['lower'] * 100, 2), 'upper' => round($lift['upper'] * 100, 2)]
                     : null,
@@ -1113,7 +1115,15 @@ class StatsService extends Component
         $saved = $test->isCompleted()
             ? ABTestCraft::getInstance()->state->get(self::PAGE_CHANGES_KEY . $test->id)
             : null;
-        $joined = $saved !== null ? (int) $saved : $this->joinsDuringChanges($test, $activeVisitors, $times);
+        if ($saved !== null) {
+            $joined = (int) $saved;
+        } else {
+            $joined = $this->joinsDuringChanges($test, $activeVisitors, $times);
+            // Cleanup saves the count before deleting rows. It may have done both during this read.
+            if ($test->isCompleted()) {
+                $joined = (int) (ABTestCraft::getInstance()->state->get(self::PAGE_CHANGES_KEY . $test->id) ?? $joined);
+            }
+        }
         $matters = max(1, array_sum($activeVisitors) * self::CHANGE_MATTERS);
 
         return $joined >= $matters ? max(array_column($times, 1)) : null;

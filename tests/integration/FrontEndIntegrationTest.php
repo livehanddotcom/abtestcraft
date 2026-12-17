@@ -734,6 +734,27 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame('Variant page', $this->title($this->get('/pages/original-page', $answer['cookies'])));
     }
 
+    public function testACookieFromADeletedTestDoesntLetSomeoneJoinOnAFormAnswer(): void
+    {
+        $this->useSiteConfig(['requireConsent' => true]);
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $session = $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['X-Requested-With: XMLHttpRequest']);
+        $url = '/pages/original-page';
+        $name = "_abtestcraft_{$test->siteId}_{$test->handle}";
+        $cookies = $session['cookies'] + [$name => 'variant.aaaaaaaaaaaa'];
+        $initial = $this->get($url, $cookies);
+        $this->assertSame('Original page', $this->title($initial));
+        $cookies = $initial['cookies'] + ['_abtestcraft_consent' => '1'];
+        $this->assertSame('variant.aaaaaaaaaaaa', $cookies[$name]);
+        $form = ['CRAFT_CSRF_TOKEN' => $session['json']['csrfTokenValue'] ?? ''];
+        $answer = $this->post($url . '?gate=redirect', $form, $cookies);
+        $this->assertSame(302, $answer['status']);
+        $shown = $this->get($url, $answer['cookies']);
+        $this->assertSame('Original page', $this->title($shown));
+        $this->assertSame(0, $this->visitorCount($test));
+        $this->assertSame('Variant page', $this->title($this->get($url, array_filter($shown['cookies']))));
+    }
+
     public function testFormPostedToThePageWithoutAReferrerPath(): void
     {
         $this->useSiteConfig(['requireConsent' => true]);

@@ -546,6 +546,40 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame(version_compare(Craft::$app->getVersion(), '5.5.1', '<') ? $expected : [], $this->warningsFor([$outer]));
     }
 
+    public function testWarningsIncludeEveryLabelOfAReusedBlockType(): void
+    {
+        $logos = new \craft\fields\Matrix(['name' => 'Logos', 'viewMode' => \craft\fields\Matrix::VIEW_MODE_INDEX]);
+        $fields = [];
+        foreach (['Shipping', 'Billing', 'Shipping'] as $name) {
+            $type = $this->createMock(\craft\models\EntryType::class);
+            $type->id = 77;
+            $type->name = $name;
+            $type->method('getFieldLayout')->willReturn($this->layoutWith([$logos]));
+            $outer = $this->createMock(\craft\fields\Matrix::class);
+            $outer->viewMode = \craft\fields\Matrix::VIEW_MODE_BLOCKS;
+            $outer->method('getEntryTypes')->willReturn([$type]);
+            $fields[] = $outer;
+        }
+        $this->assertSame(['Logos (Shipping, Billing)'], $this->warningsFor($fields));
+    }
+
+    public function testWarningsForPageAddressesAndAddressesInBlocks(): void
+    {
+        $index = new \craft\fields\Addresses(['name' => 'Studios', 'viewMode' => 'index']);
+        $cards = new \craft\fields\Addresses(['name' => 'Offices', 'viewMode' => 'cards']);
+        $expected = version_compare(Craft::$app->getVersion(), '5.5.1', '<') ? ['Studios', 'Offices'] : ['Studios'];
+        $this->assertSame($expected, $this->warningsFor([$index, $cards]));
+
+        $type = $this->createMock(\craft\models\EntryType::class);
+        $type->id = 15;
+        $type->name = 'Contact';
+        $type->method('getFieldLayout')->willReturn($this->layoutWith([$index, $cards]));
+        $outer = $this->createMock(\craft\fields\Matrix::class);
+        $outer->viewMode = \craft\fields\Matrix::VIEW_MODE_BLOCKS;
+        $outer->method('getEntryTypes')->willReturn([$type]);
+        $this->assertSame(array_map(fn($name) => "$name (Contact)", $expected), $this->warningsFor([$outer]));
+    }
+
     /**
      * Blocks that can each hold all the others: following every order they can be nested in took 10 s with ten of them
      * and two minutes with eleven, each time the variant was opened, and named the same field hundreds of times

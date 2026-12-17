@@ -7,6 +7,9 @@ const vm = require('vm');
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const jar = Object.assign({}, input.cookies || {});
 const document = {
+    documentElement: { hasAttribute: () => false },
+    addEventListener() {},
+    prerendering: !!input.prerendering,
     get cookie() {
         return Object.entries(jar).map(([k, v]) => k + '=' + v).join('; ');
     },
@@ -54,6 +57,9 @@ const context = vm.createContext({
     location: { protocol: 'https:', href: 'https://example.com/page' },
 });
 vm.runInContext(script, context);
+if (input.beacon) {
+    vm.runInContext(input.beacon.slice('<script>'.length, -'</script>'.length), context);
+}
 for (const a of input.after || []) {
     window.dataLayer.push(a);
 }

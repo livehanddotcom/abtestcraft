@@ -315,7 +315,7 @@ class Goal extends Model
     public static function completeAddress(string $address): string
     {
         $address = trim($address);
-        if (preg_match('#^//[^/?\#]+\.[^/?\#]+#', $address) === 1) {
+        if (preg_match('#^//[^/?\#]+#', $address) === 1) {
             return 'https:' . $address;
         }
         $label = '[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?';

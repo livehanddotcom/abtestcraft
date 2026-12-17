@@ -247,6 +247,40 @@ class ConsoleCommandsIntegrationTest extends Unit
         return [$test, fn(): bool => $method->invoke($plugin->stats, $test, $active) !== null];
     }
 
+    public function testCleanupBetweenReadingSavedPageChangesAndCountingVisitors(): void
+    {
+        [$test, $warning] = $this->switchedTest(false, 20);
+        $plugin = ABTestCraft::getInstance();
+        $state = $plugin->state;
+        $during = new class extends \livehand\abtestcraft\services\StateService {
+            public \Closure $afterRead;
+
+            public function get(string $key): ?string
+            {
+                $value = parent::get($key);
+                ($this->afterRead)($key);
+
+                return $value;
+            }
+        };
+        $ran = false;
+        $during->afterRead = function (string $key) use ($test, &$ran): void {
+            if (!$ran && $key === \livehand\abtestcraft\services\StatsService::PAGE_CHANGES_KEY . $test->id) {
+                $ran = true;
+                [$code, $output] = $this->craft('abtestcraft/tests/cleanup', '--days=30', '--force');
+                $this->assertSame(0, $code, $output);
+                $this->assertSame(0, $this->visitorCount($test));
+            }
+        };
+        $plugin->set('state', $during);
+        try {
+            $this->assertTrue($warning(), 'Cleanup preserved the one join during the switch');
+            $this->assertTrue($ran);
+        } finally {
+            $plugin->set('state', $state);
+        }
+    }
+
     public function testCleanupRemovesOnlyOldVisitorsOfCompletedTests(): void
     {
         $completed = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-100 days']);

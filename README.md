@@ -133,7 +133,8 @@ Drafts exist in every site of their page, and fields that aren't translatable ar
 - **A block the draft edited** gets the page's later edits to its other fields from Craft 5.6.2. On earlier versions it keeps what it had in its fields when the draft edited it, though its title and the blocks inside it still get the page's edits. On early versions of Craft 5, moving a block in the draft does the same to the field's other blocks.
 - **Reverting the page** to an earlier revision counts as a page save: the draft gets the page's content back, except where the draft has its own edits. A block the revert brings back to the page comes back to the draft too, unless the draft removed it itself: then publishing the variant would remove it from the page again.
 
-- **Editing an existing entry from a variant draft can change the original page immediately.** This applies to Matrix fields shown as an element index, Matrix cards before Craft 5.5.1 and entries in CKEditor text before Craft 5.5.0. The notice names fields at risk, including those nested inside Matrix, Content Blocks and CKEditor entries. Choose **Use a different entry** to test changes to those entries.
+- **Editing an existing entry or address from a variant draft can change the original page immediately.** This applies to Matrix and Addresses fields shown as an element index, cards in those fields before Craft 5.5.1 and entries in CKEditor text before Craft 5.5.0. The notice names fields at risk, including those nested inside Matrix, Content Blocks and CKEditor entries. Choose **Use a different entry** to test changes to those items.
+- **Check the expiry date before publishing.** Visitors can still see a variant after its draft expires. Publishing applies that date to the page and can take it offline on all its sites.
 
 The variant draft can stay open in the entry editor while someone edits the page. What you changed in it is kept, and what you didn't change follows the page.
 
@@ -342,8 +343,8 @@ The tested page is an entry, as with every test: the home page, a landing page, 
 ### Purchases and Added to cart
 
 - **Purchases** counts visitors who complete an order, on any page of the site and however long after they saw the tested page (while their visitor cookie lasts; see **Cookie Duration**). An order counts in every running test the visitor is in.
-- **Added to cart** counts visitors who add something to their cart, when they add it. If your site keeps a wish list as a second Commerce cart, saving to it counts too. A cart completed later from somewhere else (a payment gateway, or the control panel) counts as a purchase, not as an add.
-- Carts are linked to the visitor who started them, so an order that a payment gateway completes later (in a webhook, without the visitor's cookie) is still credited to the right version.
+- **Added to cart** counts visitors who add something to their cart, when they add it. Increasing a quantity counts too. Reducing it or removing the item doesn’t undo the add. Repeated adds still count as one visitor. If your site keeps a wish list as a second Commerce cart, saving to it counts too. A cart completed later from somewhere else (a payment gateway, or the control panel) counts as a purchase, not as an add.
+- A cart can link to one visitor at a time, so an order that a payment gateway completes later (in a webhook, without the visitor's cookie) is still credited to the right version.
 
 ### Judging a test on revenue
 
@@ -355,7 +356,7 @@ When **Purchases** is a test's primary goal, choose what it's judged on:
 Results show both either way. For revenue per visitor:
 
 - Each visitor's spend counts up to the 99th percentile of buyers' spend, so one very large order can't decide the test. The results say when spend was capped, and at what amount.
-- Versions are compared with Welch's t-test, with the same confidence threshold, minimum duration and correction for several variants as other tests.
+- Versions are compared with Welch's t-test, with the same confidence threshold, minimum duration and correction for several variants as other tests. If a few orders make the original’s revenue per visitor too uncertain to put an upper limit on the percentage change, you’ll see the observed change without a range.
 - A verdict needs at least 50 buyers in each version as well as the planned sample. Revenue varies much more than conversions do, so expect a revenue test to need more visitors than a purchase-rate test (the new-test form's **How long will this take?** shows both, using the store's own order values from the last 90 days).
 
 ### What counts as revenue
@@ -375,7 +376,7 @@ Results show both either way. For revenue per visitor:
 ### Orders that staff finish, split or bring in
 
 - **A customer's cart finished by staff** in the control panel, or by a payment provider's webhook, counts on the day it's completed if the cart is linked to the visitor. ABTestCraft makes that link when the visitor changes the cart while in a running test that counts purchases for the store. At completion, the order counts for each qualifying test the visitor is in, even if they joined another one after the last cart change.
-- **A cart link sent by email and opened on another device** counts for the visitor who filled the cart, unless the device that opens it is in the test itself: then it counts for that one.
+- **A cart link sent by email and opened on another device** normally keeps the visitor who filled the cart. If the second device is in any running test that counts purchases for this store, it can take over the cart link. The purchase then counts for that device’s qualifying tests, even if the devices are in different tests.
 - **An order split in two:** the original order counts, at its new value. The new order has no visitor, so it isn't counted.
 - **Phone orders and imports** made in the control panel or by code have no visitor either, and aren't counted.
 
@@ -433,7 +434,7 @@ By default, everyone who visits the tested page is in the test. Switch on **Only
 
 - **Devices**: mobile only or desktop only (tablets count as desktop: see [Results by Group](#results-by-group))
 - **Visitors**: new or returning only
-- **Campaigns** and **Sources**: one or more `utm_campaign` or `utm_source` values. A value matches exactly, ignoring case and spaces at either end (`Spring-Sale` matches `spring-sale`, not `spring-sale-2`). It's read from the address of the visit to the tested page itself, so a campaign link has to land on that page (a visitor who lands elsewhere and clicks through to it carries no campaign). With **Require Consent** on, a visitor joins only after accepting your cookie banner, and by their next page the tags are gone: have the banner reload the page when they accept, or most campaign visitors never join.
+- **Campaigns** and **Sources**: one or more `utm_campaign` or `utm_source` values. A value matches exactly, ignoring case and spaces at either end (`Spring-Sale` matches `spring-sale`, not `spring-sale-2`). It's read from the address of the visit to the tested page itself, so a campaign link has to land on that page (a visitor who lands elsewhere and clicks through to it carries no campaign). With **Require Consent** on, a visitor joins only after accepting your cookie banner, and by their next page the tags are gone: have the banner reload the page when they accept, or most campaign visitors never join. A reload can clear a form the visitor has started. Ask before they start typing or save their input across the reload.
 
 Visitors who don't match see the original page, get no test or visitor cookies and aren't counted. Conditions are checked when a visitor would be assigned; once in, a visitor keeps their version on later visits even if those don't match (for example, they came from the campaign, then came back directly), so nobody sees both versions and their later conversions still count. Changing who's in a running test only affects who joins from then on, and is recorded in the test's history.
 
@@ -551,7 +552,7 @@ Results then only reflect visitors who consented. Visitors join a test on their 
 
 **Forms after consent.** Visitors don't join on a form POST. For a redirect, ABTestCraft uses the referring page to identify the test. If the browser omits the referring path, a form that posts to its own page still identifies it. A form that posts to a separate action without a referring path can leave the answer unprotected, so the visitor can join and see a different version there.
 
-A one-minute cookie keeps the visitor out on the next view of a page in that test. It also covers successful Freeform and Formie submissions that may redirect by script. If the form shows success inline or **Add to cart** leads to an untested cart page, the next ordinary view within that minute can be skipped, along with conversions before the visitor joins. Another tab can use up the cookie before the answer loads.
+A one-minute cookie keeps the visitor out on the next view of a page in that test. It also covers successful Freeform and Formie submissions that may redirect by script. If the form shows success inline or **Add to cart** leads to an untested cart page, the next ordinary view within that minute can be skipped, along with conversions before the visitor joins. The same view can be skipped if a form on another page posts to the tested page without a referring path and redirects elsewhere. Another tab can use up the cookie before the answer loads.
 
 Changing these settings changes the small script on every page; saving them in the control panel refreshes the Blitz cache at once, and if you set them in `config/abtestcraft.php`, Blitz's cache is cleared and purged within a minute (see [Static & Full-Page Caching](#static--full-page-caching-blitz-cdns)). Purge any other CDN yourself.
 
@@ -684,7 +685,7 @@ When enabled, the plugin pushes events to `window.dataLayer` (creating it if you
 3. Create a GA4 Event tag for each, with the same event name and those variables as parameters
 4. Create event-scoped Custom Dimensions in GA4 for `abtestcraft_name`, `abtestcraft_variant_label` and `exp_variant_string`
 
-`abtestcraft_conversion` is pushed once per page each time a goal is reached, even when ABTestCraft has already counted that visitor for it (clicking the phone number again on another page, or visiting the goal page again). In GA4, compare the users who converted, not the event count.
+`abtestcraft_conversion` is pushed once per page each time a goal is reached, even when ABTestCraft has already counted that visitor for it (clicking the phone number again on another page, or visiting the goal page again). For Formie forms that reload the page, this event fires after browser validation, before the server accepts the submission. A rejected submission can therefore appear in GA4 even when ABTestCraft correctly leaves it out. In GA4, compare the users who converted, not the event count.
 
 GA4 counts visitors its own way and may not see visitors who decline cookies, so its numbers won't match ABTestCraft's exactly. Decide tests on ABTestCraft's results.
 

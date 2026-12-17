@@ -411,6 +411,9 @@
                                             <input type="radio" name="winner" value="{{ version }}" {{ not doubt and version == (stats.winner ?? '') ? 'checked autofocus' }} data-is-variant="{{ version != 'control' ? 1 : 0 }}">
                                             {{ labels[version] }} <span class="light">{{ isRevenue ? macros.money(rev.versions[version].revenuePerVisitor, currency)|trim ~ ' per visitor' : stats.conversionRates[version] ~ '%' }}</span>
                                             {% if version != 'control' and version not in (stats.activeVersions ?? versions) %}<span class="light">(switched off by the guardrail)</span>{% endif %}
+                                            {% if version != 'control' and test.isDraftVariant() and canChangePage %}
+                                                <span class="warning">{{ macros.expiryWarning(test.getVariantEntry(version)) }}</span>
+                                            {% endif %}
                                             {% if version == stats.winner %}<span class="token">Called by the results</span>{% endif %}
                                         </label>
                                     {% endfor %}
@@ -473,7 +476,7 @@
                             <ul>
                                 {% if test.isDraftVariant() and test.variantEntry and canChangePage %}
                                     <li>
-                                        <button type="submit" form="abtc-publish-form" class="menu-item" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.{{ publishWarning }}');">
+                                        <button type="submit" form="abtc-publish-form" class="menu-item" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.{{ publishWarning }} {{ macros.expiryWarning(test.variantEntry) }}');">
                                             Variant wins, publish it
                                             <span class="menu-item-description">Apply the variant draft to the page{{ groupPhrase ? ', for everyone' }}</span>
                                         </button>
@@ -523,7 +526,7 @@
                     {% elseif statsVariantWins and not canChangePage %}
                         <button type="submit" form="abtc-complete-form" name="winner" value="{{ stats.winner }}" class="btn submit">End test, {{ isMulti ? labels[stats.winner] : 'the variant' }} wins</button>
                     {% elseif statsVariantWins and test.isDraftVariant() and test.getVariantEntry(stats.winner) %}
-                        <button type="submit" form="abtc-publish-form" class="btn submit" title="End the test and apply the winning draft to the page" onclick="return confirm('End the test and apply the winning draft to the page? The page\'s revisions can undo it.{{ publishWarning }}');">Publish {{ isMulti ? labels[stats.winner] : 'the variant' }}</button>
+                        <button type="submit" form="abtc-publish-form" class="btn submit" title="End the test and apply the winning draft to the page" onclick="return confirm('End the test and apply the winning draft to the page? The page\'s revisions can undo it.{{ publishWarning }} {{ macros.expiryWarning(test.getVariantEntry(stats.winner)) }}');">Publish {{ isMulti ? labels[stats.winner] : 'the variant' }}</button>
                     {% elseif statsVariantWins %}
                         <button type="submit" form="abtc-serve-form" class="btn submit" title="End the test and show the winner to everyone on the original page">Show {{ isMulti ? labels[stats.winner] : 'the variant' }} to everyone</button>
                     {% elseif stats.isSignificant and stats.winner == 'control' %}
@@ -976,7 +979,7 @@
                         {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
                         <input type="hidden" name="testId" value="{{ test.id }}">
                         <input type="hidden" name="variant" value="{{ draftKey }}">
-                        <button type="submit" class="btn small submit" onclick="return confirm('Apply this draft to the page? The page\'s revisions can undo it.{{ publishWarning }}');">Publish {{ draftWho }}</button>
+                        <button type="submit" class="btn small submit" onclick="return confirm('Apply this draft to the page? The page\'s revisions can undo it.{{ publishWarning }} {{ macros.expiryWarning(draft) }}');">Publish {{ draftWho }}</button>
                     </form>
                     {% endif %}
                     {% if not test.isServingWinner() %}

@@ -1,3 +1,9 @@
+{% macro expiryWarning(draft) %}
+    {%- if draft and draft.expiryDate and draft.expiryDate <= now -%}
+        This draft has expired. Publishing it can take the page offline. Check its expiry date first.
+    {%- endif -%}
+{% endmacro %}
+
 {# Label for a goal type #}
 {% macro goalLabel(type) %}
     {%- switch type -%}

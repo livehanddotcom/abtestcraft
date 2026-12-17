@@ -130,6 +130,26 @@ class ConsentScriptIntegrationTest extends Unit
         $this->assertSame('1', $jar[self::C] ?? null);
     }
 
+    public function testAcceptingAfterPageLoadRemembersTheFirstVisitWithoutReloading(): void
+    {
+        $page = ['beacon' => ABTestCraft::getInstance()->pageVisits->getBeaconScript()];
+        $first = '_abtestcraft_first';
+        $this->assertArrayNotHasKey($first, $this->run_($page));
+        $grant = ['setConsent' => [true]];
+        $update = ['after' => [['consent', 'update', ['analytics_storage' => 'granted']]]];
+        foreach ([$grant, $update] as $accept) {
+            $this->assertGreaterThan(0, (int) ($this->run_($page + $accept)[$first] ?? 0));
+            $jar = $this->run_($page + $accept + ['cookies' => [$first => '123']]);
+            $this->assertSame('123', $jar[$first]);
+        }
+        $this->assertArrayNotHasKey($first, $this->run_($page + ['setConsent' => [true, false]]));
+        $this->assertArrayNotHasKey($first, $this->run_($page + $grant + ['prerendering' => true]));
+        $this->assertArrayNotHasKey($first, $this->run_($page + ['after' => [
+            ['consent', 'default', ['analytics_storage' => 'granted']],
+            ['consent', 'default', ['analytics_storage' => 'denied', 'region' => ['BE']]],
+        ]]));
+    }
+
     /**
      * R20-L2: with Turbo or htmx the script runs again for each page in the same document: it read the dataLayer from
      * the start, and a "yes" in it brought back consent the visitor had withdrawn since

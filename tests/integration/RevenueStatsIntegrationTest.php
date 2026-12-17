@@ -91,6 +91,21 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertGreaterThan(20.0, $revenue['comparisons']['variant']['liftRange']['upper']);
     }
 
+    public function testTwoLargeOrdersCanLeaveTheRevenueChangeWithoutAnUpperLimit(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 463, 'variant' => 547], ['control' => 9, 'variant' => 7]);
+        $this->buyers($test, 'control', [35.0, 45.0, 45.0, 70.0, 90.87, 100.0, 148.85, 4800.0, 4800.0]);
+        $this->buyers($test, 'variant', [35.0, 35.0, 45.0, 100.0, 100.0, 100.0, 148.85]);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $comparison = $stats['revenue']['comparisons']['variant'];
+        $this->assertFalse($stats['verdictReady']);
+        $this->assertGreaterThan(0.15, $comparison['pValue']);
+        $this->assertEqualsWithDelta(-95.29, $comparison['lift'], 0.01);
+        $this->assertNull($comparison['liftRange'], 'A finite interval would suggest a certain loss');
+    }
+
     public function testOneHugeOrderIsCappedAtThe99thPercentileOfBuyers(): void
     {
         $test = $this->createTest();

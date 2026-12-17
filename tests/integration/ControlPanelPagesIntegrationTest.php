@@ -915,6 +915,36 @@ class ControlPanelPagesIntegrationTest extends Unit
         }
     }
 
+    public function testPublishingAnExpiredVariantWarnsAboutTakingThePageOffline(): void
+    {
+        $id = (new Query())->select(['id'])->from('{{%entries}}')->orderBy(['id' => SORT_ASC])->scalar();
+        $draft = Craft::$app->getDrafts()->createDraft(Entry::find()->id($id)->status(null)->one());
+        $warning = 'This draft has expired';
+        $other = null;
+        try {
+            $test = $this->createTest(['variantType' => Test::VARIANT_TYPE_DRAFT, 'variantEntryId' => null, 'variantDraftId' => (int) $draft->draftId]);
+            $this->addStats($test, 16000, 1600, 16000, 1920);
+            $this->assertStringNotContainsString($warning, $this->results($this->lastTest()));
+            Db::update('{{%entries}}', ['expiryDate' => Db::prepareDateForDb(new DateTime('-1 day'))], ['id' => $draft->id]);
+            $this->assertSame(2, substr_count($this->results($this->lastTest()), $warning), 'End menu and winner button');
+            $other = Craft::$app->getDrafts()->createDraft(Entry::find()->id($id)->status(null)->one());
+            TestVariants::add($test->id, null, (int) $other->draftId, share: 25, key: 'variant2');
+            $html = $this->results($this->lastTest());
+            preg_match_all('~type="radio" name="winner" value="variant[2]?".*?</label>~s', $html, $choices);
+            $this->assertCount(2, $choices[0]);
+            $this->assertStringContainsString($warning, $choices[0][0]);
+            $this->assertStringNotContainsString($warning, $choices[0][1]);
+            TestRecord::updateAll(['status' => Test::STATUS_COMPLETED], ['id' => $test->id]);
+            $this->assertStringContainsString($warning, $this->results($this->lastTest()));
+        } finally {
+            TestRecord::deleteAll(['id' => $this->testIds]);
+            if ($other !== null) {
+                Craft::$app->getElements()->deleteElement($other, true);
+            }
+            Craft::$app->getElements()->deleteElement($draft, true);
+        }
+    }
+
     public function testResultsForACompletedTestServingTheVariant(): void
     {
         $test = $this->createTest([
