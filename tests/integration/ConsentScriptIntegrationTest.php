@@ -151,6 +151,22 @@ class ConsentScriptIntegrationTest extends Unit
     }
 
     /**
+     * R27 review: consent read from a banner's own cookie (Cookiebot here) isn't announced to the plugin. Someone who
+     * accepted there and left without another page had no first visit, and missed a test for returning visitors
+     */
+    public function testAcceptingOnABannerRemembersTheFirstVisitWhenLeavingThePage(): void
+    {
+        $page = ['beacon' => ABTestCraft::getInstance()->pageVisits->getBeaconScript()];
+        $first = '_abtestcraft_first';
+        $accepted = ['bannerLater' => ['CookieConsent' => '{stamp:1,necessary:true,statistics:true}']];
+        $this->assertArrayNotHasKey($first, $this->run_($page + $accepted), 'Still on the page');
+        $this->assertGreaterThan(0, (int) ($this->run_($page + $accepted + ['hide' => true])[$first] ?? 0));
+        $declined = ['bannerLater' => ['CookieConsent' => '{stamp:1,necessary:true,statistics:false}'], 'hide' => true];
+        $this->assertArrayNotHasKey($first, $this->run_($page + $declined));
+        $this->assertSame('123', $this->run_($page + $accepted + ['hide' => true, 'cookies' => [$first => '123']])[$first]);
+    }
+
+    /**
      * R20-L2: with Turbo or htmx the script runs again for each page in the same document: it read the dataLayer from
      * the start, and a "yes" in it brought back consent the visitor had withdrawn since
      */

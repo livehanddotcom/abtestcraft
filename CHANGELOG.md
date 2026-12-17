@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A test that hasn't started has **Share a preview** in its settings, which opens the results page's **Share with clients** panel, so a client can approve a variant before the test starts.
 - When Craft's email settings can't deliver ABTestCraft's emails to anyone (as with Sendmail on Craft Cloud, which has no mail server), ABTestCraft's pages now warn admins and people who manage its emails, with a link to the email settings for admins. Diagnostics say whether the last email got through. The warning goes once an email is delivered.
 - The variant draft notice names fields where editing an existing entry or address can change the original immediately, including nested fields and reused block types with different labels. It covers Matrix and Addresses indexes, their cards before Craft 5.5.1 and entries in CKEditor text before Craft 5.5.0.
-- The results page warns before publishing an expired draft that could take the page offline.
+- The results page warns before publishing a draft that has expired, or whose post date is still to come, as either takes the page offline.
 - Sites using Hotwire Turbo Drive or htmx's boosted links (`hx-boost`) are supported. Each tested page shown that way counts its own clicks, forms and page visits. They were lost or credited to the first tested page, a "Thank You Page Redirect" form was never counted, and hovering over a link counted people who never opened the page. A custom event a page's own script reports as the page arrives counts for that page, and a Page Visits goal counts when its link was redirected.
 - On a site whose Content Security Policy allows scripts by nonce, ABTestCraft's scripts get the page's nonce. The browser blocked them, so visitors were counted but their clicks, page visits and custom events weren't.
 - The test form, the results page and the scheduled-start email say when a **Change this page** variant has no changes yet, so both groups would see the same page.
@@ -48,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README has a section on sites that run on several servers, says what a visitor's record holds and how to find one visitor's data, and covers Turbo and htmx, Content Security Policy, caches that refresh in the background, goals added to a running test, and orders that staff finish, split or bring in.
 
 ### Fixed
-- Accepting cookies after page load now starts the 30-minute first visit even if the visitor leaves without opening another page. Returning visitors could miss a test limited to them.
+- Accepting cookies after page load now starts the 30-minute first visit even if the visitor leaves without opening another page, also with a banner that ABTestCraft reads by its cookie. Returning visitors could miss a test limited to them.
 - Revenue results omit the percentage range when a few large orders leave the change without a reliable upper limit. It could suggest a clear loss while the result was still uncertain.
 - A Page Visits goal such as `//booking/contact` no longer counts a local visit to `/contact` on another host.
 - Opening a completed report while cleanup runs no longer hides the page-switch warning. A cookie left over from a deleted test no longer lets someone join a new test on a form redirect.

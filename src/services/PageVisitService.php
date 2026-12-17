@@ -475,6 +475,8 @@ class PageVisitService extends Component
             JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES
         );
 
+        // A banner read by its own cookie gives no signal when the visitor accepts, so the first
+        // visit is checked again when they leave the page (A._leaveHook, R27 review)
         return <<<JS
 <script>(function(){
 var A=window.ABTestCraft=window.ABTestCraft||{};
@@ -499,6 +501,9 @@ document.cookie='{$first}='+Math.floor(Date.now()/1000)+';path=/;max-age={$maxAg
 +(location.protocol==='https:'?';Secure':'');}
 };
 A._rememberFirst();
+if(!A._leaveHook){A._leaveHook=1;var lv=function(){if(A._rememberFirst){A._rememberFirst();}};
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden'){lv();}});
+window.addEventListener('pagehide',lv);}
 var F='abtestcraft_form_redirect',f=null;try{f=sessionStorage.getItem(F);sessionStorage.removeItem(F);}catch(e){}
 if(!/(?:^|;\\s*){$marker}=1(?:;|$)/.test(document.cookie)||!window.fetch)return;
 var d=new FormData();d.append('url',location.href);if(f){d.append('formRedirect',f);}

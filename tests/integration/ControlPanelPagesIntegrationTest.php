@@ -936,6 +936,11 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringNotContainsString($warning, $choices[0][1]);
             TestRecord::updateAll(['status' => Test::STATUS_COMPLETED], ['id' => $test->id]);
             $this->assertStringContainsString($warning, $this->results($this->lastTest()));
+            // A post date still to come takes the page offline until then (R27 review)
+            Db::update('{{%entries}}', ['expiryDate' => null, 'postDate' => Db::prepareDateForDb(new DateTime('+1 day'))], ['id' => $draft->id]);
+            $html = $this->results($this->lastTest());
+            $this->assertStringNotContainsString($warning, $html);
+            $this->assertStringContainsString('The post date of this draft is in the future', $html);
         } finally {
             TestRecord::deleteAll(['id' => $this->testIds]);
             if ($other !== null) {

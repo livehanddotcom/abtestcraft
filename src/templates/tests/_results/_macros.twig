@@ -1,6 +1,8 @@
 {% macro expiryWarning(draft) %}
     {%- if draft and draft.expiryDate and draft.expiryDate <= now -%}
         This draft has expired. Publishing it can take the page offline. Check its expiry date first.
+    {%- elseif draft and draft.postDate and draft.postDate > now -%}
+        The post date of this draft is in the future. Publishing it takes the page offline until then. Check the date first.
     {%- endif -%}
 {% endmacro %}
 

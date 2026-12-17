@@ -134,7 +134,7 @@ Drafts exist in every site of their page, and fields that aren't translatable ar
 - **Reverting the page** to an earlier revision counts as a page save: the draft gets the page's content back, except where the draft has its own edits. A block the revert brings back to the page comes back to the draft too, unless the draft removed it itself: then publishing the variant would remove it from the page again.
 
 - **Editing an existing entry or address from a variant draft can change the original page immediately.** This applies to Matrix and Addresses fields shown as an element index, cards in those fields before Craft 5.5.1 and entries in CKEditor text before Craft 5.5.0. The notice names fields at risk, including those nested inside Matrix, Content Blocks and CKEditor entries. Choose **Use a different entry** to test changes to those items.
-- **Check the expiry date before publishing.** Visitors can still see a variant after its draft expires. Publishing applies that date to the page and can take it offline on all its sites.
+- **Check the expiry and post dates before publishing.** Visitors can still see a variant after its draft expires. Publishing applies the draft's dates to the page: an expiry date that has passed, or a post date still to come, takes it offline on all its sites. The results page warns about both.
 
 The variant draft can stay open in the entry editor while someone edits the page. What you changed in it is kept, and what you didn't change follows the page.
 
