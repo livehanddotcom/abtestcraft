@@ -216,7 +216,12 @@ class ConsentService extends Component
         return <<<JS
 <script>(function(){
 var C={$cookie},S={$signal};
-function set(v,byDefault){var c=C+'='+(v?'1':'0')+';path=/;max-age={$maxAge};SameSite=Lax';
+function statistics(){var v=ck('cmplz_statistics');return v===null?ck('cmplz_rt_statistics'):v;}
+function banner(){{$banner}}
+function clearChoice(){document.cookie=C+'=;path=/;max-age=0';}
+function set(v,byDefault){
+if(v&&banner()===false){if(!byDefault){clearChoice();}return;}
+var c=C+'='+(v?'1':'0')+';path=/;max-age={$maxAge};SameSite=Lax';
 if(location.protocol==='https:'){c+=';Secure';}document.cookie=c;
 if(v&&!byDefault&&A._rememberFirst){A._rememberFirst();}
 if(!v){document.cookie='_abtestcraft_first=;path=/;max-age=0';setTimeout(gone,500);}}
@@ -228,13 +233,15 @@ if(p.indexOf(n+'=')===0){var v=p.substring(n.length+1);
 try{return decodeURIComponent(v);}catch(e){return v;}}}return null;}
 var A=window.ABTestCraft=window.ABTestCraft||{};A.setConsent=function(v){set(!!v);};
 if(typeof A._consent==='boolean'){set(A._consent);delete A._consent;}
-A.hasConsent=function(){var o=ck(C);if(o==='0'){return false;}if(o==='1'){return true;}{$banner}};
+A.hasConsent=function(){var o=ck(C);if(o==='0'){return false;}var b=banner();
+if(b===false&&o==='1'){clearChoice();}
+return b===null?o==='1':b;};
 if(!S||(A._dl&&A._dl===window.dataLayer)){return;}
 var R=false,D=false;
 function ours(a){return a&&a[0]==='consent'&&a[2]&&typeof a[2][S]==='string';}
 function seen(a){if(!ours(a)){return;}var g=a[2][S]==='granted';
 if(a[1]==='update'){D=false;set(g);return;}if(a[1]!=='default'){return;}
-if(a[2].region!=null){if(!R){R=true;if(D){D=false;document.cookie=C+'=;path=/;max-age=0';}}return;}
+if(a[2].region!=null){if(!R){R=true;if(D){D=false;clearChoice();}}return;}
 if(g&&!R&&ck(C)===null){D=true;set(true,true);}}
 var dl=A._dl=window.dataLayer=window.dataLayer||[];
 for(var i=0;i<dl.length;i++){if(ours(dl[i])&&dl[i][1]==='default'&&dl[i][2].region!=null){R=true;}}
@@ -246,10 +253,8 @@ JS;
     }
 
     /**
-     * The same banner-cookie checks as bannerGrants(), in JavaScript, as the
-     * body of a function returning true or false (`ck(name)` reads a cookie).
-     * Lets the page script tell whether it may set the first-visit cookie on
-     * cached pages, where the server can't check.
+     * Mirror bannerGrants() and bannerDenies() in the page script. Null means no
+     * choice yet, so a Google or API grant still applies. A refusal overrides it.
      */
     private function getBannerCheckScript(): string
     {
@@ -261,27 +266,35 @@ JS;
             'cookiebot' => "(function(v){return v!==null&&(v==='-1'||v.indexOf('statistics:true')!==-1);})"
                 . "(ck('CookieConsent'))",
             'cookieyes' => "/(?:^|,)analytics:yes(?:,|\$)/.test(ck('cookieyes-consent')||'')",
-            'complianz' => "(ck('cmplz_statistics')||ck('cmplz_rt_statistics'))==='allow'",
+            'complianz' => "statistics()==='allow'",
             'onetrust' => "(function(v,g){return v!==null&&(','+v.replace(/[&=]/g,',')+',')"
                 . ".indexOf(','+g+':1,')!==-1;})(ck('OptanonConsent'),{$group})",
             'cookieconsent' => "(function(v){try{var d=JSON.parse(v);"
-                . "return !!d&&(d.categories||[]).indexOf('analytics')!==-1;}catch(e){return false;}})"
+                . "return !!d&&Array.isArray(d.categories)&&d.categories.indexOf('analytics')!==-1;"
+                . "}catch(e){return false;}})"
                 . "(ck('cc_cookie'))",
         ];
 
-        if ($settings->consentCookie === 'auto') {
-            return 'return ' . implode('||', $checks) . ';';
-        }
+        $denials = [
+            'cookiebot' => "ck('CookieConsent')!==null",
+            'cookieyes' => "/(?:^|,)action:yes(?:,|$)/.test(ck('cookieyes-consent')||'')",
+            'complianz' => "statistics()==='deny'",
+            'onetrust' => "/(?:^|&)interactionCount=[1-9]/.test(ck('OptanonConsent')||'')",
+            'cookieconsent' => "ck('cc_cookie')!==null",
+        ];
         if ($settings->consentCookie === 'custom') {
             if ($settings->consentCookieName === '') {
-                return 'return false;';
+                return 'return null;';
             }
             $name = Json::encode($settings->consentCookieName, $flags);
             $value = Json::encode($settings->consentCookieValue, $flags);
-            return "var v=ck({$name});return v!==null&&({$value}===''||v.indexOf({$value})!==-1);";
+            return "var v=ck({$name});return v===null?null:({$value}===''||v.indexOf({$value})!==-1);";
         }
 
-        return 'return ' . ($checks[$settings->consentCookie] ?? 'false') . ';';
+        $mode = $settings->consentCookie;
+        $yes = $mode === 'auto' ? implode('||', $checks) : ($checks[$mode] ?? 'false');
+        $no = $mode === 'auto' ? implode('||', $denials) : ($denials[$mode] ?? 'false');
+        return "if({$yes}){return true;}return {$no}?false:null;";
     }
 
     private function bannerCookieGrantsConsent(): bool

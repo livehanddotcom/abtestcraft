@@ -370,7 +370,8 @@
     function urlMatchesPath(url, goalPath, matchType) {
         if (!goalPath) return false;
 
-        var currentPath = pathOf(url || window.location.href);
+        // An external link written without a path still visits the root.
+        var currentPath = pathOf(url || window.location.href) || '/';
         var goal = pathOf(goalPath);
         // "thank-you" is the page /thank-you; "contains" means any part of the path
         if (goal && goal.charAt(0) !== '/' && matchType !== 'contains') goal = '/' + goal;

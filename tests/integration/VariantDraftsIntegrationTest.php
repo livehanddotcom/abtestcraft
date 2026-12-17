@@ -520,6 +520,95 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertStringNotContainsString('Careful with', $html);
     }
 
+    public function testAddressLayoutWarningsIncludeNestedFieldsOnlyOnce(): void
+    {
+        $cards = new \craft\fields\Addresses(['name' => 'Studios', 'viewMode' => 'cards']);
+        $other = new \craft\fields\Addresses(['name' => 'Offices', 'viewMode' => 'cards']);
+        $index = new \craft\fields\Matrix(['name' => 'Directions', 'viewMode' => 'index']);
+        $addresses = Craft::$app->getAddresses();
+        $mock = $this->createMock(\craft\services\Addresses::class);
+        $mock->expects($this->once())->method('getFieldLayout')->willReturn($this->layoutWith([$index, $cards]));
+        Craft::$app->set('addresses', $mock);
+        try {
+            $expected = version_compare(Craft::$app->getVersion(), '5.5.1', '<') ? ['Studios', 'Offices'] : [];
+            $expected[] = 'Directions (Studios, Offices)';
+            $this->assertSame($expected, $this->warningsFor([$cards, $other]));
+        } finally {
+            Craft::$app->set('addresses', $addresses);
+        }
+    }
+
+    public function testStaleResultsCannotPublishAnOfflineDraftWithoutWarning(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $service = ABTestCraft::getInstance()->variantDrafts;
+        $this->assertNull($service->publishProblem($test, null, null, []));
+        $expired = new \DateTime('-1 hour');
+        Db::update('{{%entries}}', [
+            'postDate' => Db::prepareDateForDb(new \DateTime('-1 day')),
+            'expiryDate' => Db::prepareDateForDb($expired),
+        ], ['id' => $draft->id]);
+        $problem = $service->publishProblem($test, null, null, []);
+        $this->assertStringContainsString('expired', (string) $problem);
+        $this->assertSame($problem, $service->publish($test, null, null, []));
+        $seen = [$draft->id => $test->getDraftPublishWarning($test->getVariantEntry())];
+        $this->assertNull($service->publishProblem($test, null, null, $seen));
+        $post = new \DateTime('+1 hour');
+        Db::update('{{%entries}}', ['expiryDate' => null, 'postDate' => Db::prepareDateForDb($post)], ['id' => $draft->id]);
+        $this->assertStringContainsString('future', (string) $service->publish($test, null, null, $seen));
+        $seen = [$draft->id => $test->getDraftPublishWarning($test->getVariantEntry())];
+        $this->assertNull($service->publishProblem($test, null, null, $seen));
+    }
+
+    public function testPublishingADisabledDraftNeedsAFreshWarning(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $service = ABTestCraft::getInstance()->variantDrafts;
+        $targets = [
+            '{{%elements_sites}}' => ['elementId' => $draft->id, 'siteId' => $draft->siteId],
+            '{{%elements}}' => ['id' => $draft->id],
+        ];
+        foreach ($targets as $table => $where) {
+            Db::update($table, ['enabled' => false], $where);
+            $problem = $service->publishProblem($test, null, null, []);
+            $this->assertStringContainsString('disabled', (string) $problem);
+            $this->assertSame($problem, $service->publish($test, null, null, []));
+            $warning = $test->getDraftPublishWarning($test->getVariantEntry());
+            $this->assertStringContainsString('offline', $warning);
+            $this->assertNull($service->publishProblem($test, null, null, [$draft->id => $warning]));
+            Db::update($table, ['enabled' => true], $where);
+        }
+    }
+
+    public function testEditorDoesNotPromiseTrafficOnAnExpiredPage(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        Db::update('{{%entries}}', ['expiryDate' => Db::prepareDateForDb(new \DateTime('-1 hour'))], ['id' => $page->id]);
+        foreach (['original', 'variantDraft'] as $kind) {
+            $html = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', compact('kind', 'test'), \craft\web\View::TEMPLATE_MODE_CP);
+            $this->assertStringContainsString('original page is not live', $html);
+            $this->assertStringNotContainsString('Some visitors see', $html);
+            $this->assertStringNotContainsString('are seeing this draft now', $html);
+        }
+    }
+
+    public function testEditorsWithoutTestManagementGetDraftAdviceTheyCanFollow(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        foreach ([false, true] as $canManage) {
+            $html = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', [
+                'kind' => 'variantDraft',
+                'test' => $test,
+                'canManage' => $canManage,
+            ], \craft\web\View::TEMPLATE_MODE_CP);
+            $this->assertSame($canManage, str_contains($html, 'Variant wins, publish it'));
+            $this->assertSame(!$canManage, str_contains($html, 'Ask someone who manages A/B tests'));
+        }
+    }
+
     public function testWarningsForNestedFields(): void
     {
         $type = $this->createMock(\craft\models\EntryType::class);

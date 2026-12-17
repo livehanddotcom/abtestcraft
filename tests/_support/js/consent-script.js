@@ -85,4 +85,5 @@ if (input.hide) {
         (listeners[name] || []).forEach((fn) => fn());
     }
 }
-process.stdout.write(JSON.stringify(input.requests ? { jar, requests } : jar));
+const result = input.checkConsent ? { consent: window.ABTestCraft.hasConsent() } : input.requests ? { jar, requests } : jar;
+process.stdout.write(JSON.stringify(result));

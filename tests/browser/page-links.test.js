@@ -32,5 +32,9 @@ for (const matchType of ['exact', 'startsWith', 'contains']) {
     const path = { exact: '/contact/', startsWith: '/contact/form', contains: '/en/contact' };
     follow('//partner.example' + path[matchType] + '#form');
     assert.deepEqual(sent, ['42']);
+    goals.page.id = 43;
+    config.pageUrl = 'https://partner.example/';
+    follow('//partner.example?offer');
+    assert.deepEqual(sent, ['42', '43']);
   });
 }

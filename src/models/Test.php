@@ -294,6 +294,41 @@ class Test extends Model
         return Entry::find()->id($this->controlEntryId)->siteId($this->siteId)->status(null)->one();
     }
 
+    /**
+     * What publishing would take offline. Also checked on submit, since the report may have been left open.
+     * The words go into single-quoted JavaScript strings in the results page.
+     */
+    public function getDraftPublishWarning(?Entry $draft): string
+    {
+        if (!$draft) {
+            return '';
+        }
+        $warnings = [];
+        if (!$draft->enabled || !$draft->getEnabledForSite()) {
+            $warnings[] = 'This draft is disabled. Publishing it can take the page offline. Check Enabled first.';
+        } elseif (
+            Craft::$app->getIsMultiSite() && (new Query())->from(['draft' => '{{%elements_sites}}'])
+                ->innerJoin(['page' => '{{%elements_sites}}'], '[[page.siteId]] = [[draft.siteId]]')
+                ->innerJoin(['site' => '{{%sites}}'], '[[site.id]] = [[draft.siteId]]')
+                ->where([
+                    'draft.elementId' => $draft->id, 'draft.enabled' => false,
+                    'page.elementId' => $this->controlEntryId, 'page.enabled' => true, 'site.dateDeleted' => null,
+                ])->exists()
+        ) {
+            $warnings[] = 'This draft is disabled on another site. Publishing it can take the page offline there.';
+        }
+        $now = time();
+        if ($draft->expiryDate && $draft->expiryDate->getTimestamp() <= $now) {
+            $warnings[] = 'This draft has expired. Publishing it can take the page offline.'
+                . ' Check its expiry date first.';
+        } elseif ($draft->postDate && $draft->postDate->getTimestamp() > $now) {
+            $warnings[] = 'The post date of this draft is in the future.'
+                . ' Publishing it takes the page offline until then. Check the date first.';
+        }
+
+        return implode(' ', $warnings);
+    }
+
     /** Whether the original page is on other sites too, where publishing its variant draft changes it as well */
     public function isPageOnSeveralSites(): bool
     {

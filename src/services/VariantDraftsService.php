@@ -531,8 +531,12 @@ class VariantDraftsService extends Component
      * the validation Craft's own "Apply draft" runs (applying it from code
      * skips that). Returns null, or why not.
      */
-    public function publishProblem(Test $test, ?User $user = null, ?string $key = null): ?string
-    {
+    public function publishProblem(
+        Test $test,
+        ?User $user = null,
+        ?string $key = null,
+        ?array $warnings = null,
+    ): ?string {
         $key = $this->resolveKey($test, $key);
         $draft = $test->isDraftVariant() ? $test->getVariantEntry($key) : null;
         if (!$draft) {
@@ -548,6 +552,9 @@ class VariantDraftsService extends Component
             return 'You don’t have permission to publish to this page.';
         }
 
+        if ($problem = $this->missingPublishWarning($test, $draft, $warnings)) {
+            return $problem;
+        }
         if ($draft->enabled && $draft->getEnabledForSite()) {
             $draft->setScenario(Element::SCENARIO_LIVE);
         }
@@ -565,11 +572,23 @@ class VariantDraftsService extends Component
         return null;
     }
 
+    /** Control panel forms send the warnings shown for each draft. Direct service calls have no results page. */
+    private function missingPublishWarning(Test $test, Entry $draft, ?array $warnings): ?string
+    {
+        if ($warnings !== null) {
+            $warning = $test->getDraftPublishWarning($draft);
+            if ($warning !== '' && ($warnings[$draft->id] ?? '') !== $warning) {
+                return $warning . ' Review the updated results before publishing.';
+            }
+        }
+        return null;
+    }
+
     /**
      * Apply a test's variant draft to its page. Returns true, or a message.
      * With a user, they need Craft's permissions to apply the draft.
      */
-    public function publish(Test $test, ?User $user = null, ?string $key = null): bool|string
+    public function publish(Test $test, ?User $user = null, ?string $key = null, ?array $warnings = null): bool|string
     {
         // One publish of a test at a time (a double click, two people): the second waits, then finds the draft gone
         $mutex = Craft::$app->getMutex();
@@ -578,17 +597,17 @@ class VariantDraftsService extends Component
             return 'The variant is being published in another request. Reload the page in a moment.';
         }
         try {
-            return $this->publishLocked($test, $user, $key);
+            return $this->publishLocked($test, $user, $key, $warnings);
         } finally {
             $mutex->release($lockName);
         }
     }
 
-    private function publishLocked(Test $test, ?User $user, ?string $key): bool|string
+    private function publishLocked(Test $test, ?User $user, ?string $key, ?array $warnings): bool|string
     {
         // (publishProblem() looks the draft up again, so one published while this request waited is gone)
         $key = $this->resolveKey($test, $key);
-        if (($problem = $this->publishProblem($test, $user, $key)) !== null) {
+        if (($problem = $this->publishProblem($test, $user, $key, $warnings)) !== null) {
             return $problem;
         }
         $draft = $test->getVariantEntry($key);
@@ -608,6 +627,9 @@ class VariantDraftsService extends Component
             // the variant's block order (R18-V2). So it's brought up to date here first, then read again.
             $this->mergePageInto($draft);
             $draft = $test->getVariantEntry($key) ?? $draft;
+            if ($problem = $this->missingPublishWarning($test, $draft, $warnings)) {
+                return $problem;
+            }
             // Becomes the revision note on the page
             $behavior = self::draftBehavior($draft);
             if ($behavior) {
@@ -2155,6 +2177,12 @@ class VariantDraftsService extends Component
                 if ($field instanceof Addresses) {
                     if (in_array($field->viewMode, $views, true)) {
                         $found[$name][$in] = $in;
+                    }
+                    // All addresses share one layout. It can lead back to these same fields.
+                    $labels['address'][$name] = $name;
+                    if (!isset($seen['address'])) {
+                        $seen['address'] = true;
+                        $queue[] = [Craft::$app->getAddresses()->getFieldLayout()->getCustomFields(), 'address'];
                     }
                     continue;
                 }

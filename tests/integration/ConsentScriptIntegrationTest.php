@@ -179,6 +179,46 @@ class ConsentScriptIntegrationTest extends Unit
         $this->assertSame('1', $this->run_($input + ['later' => [$update('granted')]])[self::C] ?? null);
     }
 
+    public function testBannerRefusalOverridesStoredConsentAndGoogleDefaults(): void
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        foreach (['consentCookie', 'consentCookieName', 'consentCookieValue'] as $name) {
+            $this->settingsBefore[$name] = $settings->$name;
+        }
+        $settings->consentCookieName = 'site.choice';
+        $settings->consentCookieValue = 'stats:on';
+        $denials = [
+            'cookieyes' => ['cookieyes-consent' => 'action:yes,analytics:no'],
+            'cookiebot' => ['CookieConsent' => '{statistics:false}'],
+            'complianz' => ['cmplz_rt_statistics' => 'deny'],
+            'onetrust' => ['OptanonConsent' => 'interactionCount=1&groups=C0002:0'],
+            'cookieconsent' => ['cc_cookie' => '{"categories":["necessary"]}'],
+            'custom' => ['site.choice' => 'stats:off'],
+        ];
+        $default = ['consent', 'default', ['analytics_storage' => 'granted']];
+        $first = '_abtestcraft_first';
+        foreach ($denials as $preset => $denied) {
+            foreach ($preset === 'custom' ? [$preset] : ['auto', $preset] as $mode) {
+                $settings->consentCookie = $mode;
+                $page = ['beacon' => ABTestCraft::getInstance()->pageVisits->getBeaconScript()];
+                $jar = $this->run_($page + ['cookies' => $denied, 'before' => [$default]]);
+                $this->assertArrayNotHasKey(self::C, $jar, "$mode $preset");
+                $this->assertArrayNotHasKey($first, $jar);
+                $result = $this->run_(['cookies' => [self::C => '1'], 'bannerLater' => $denied, 'checkConsent' => true]);
+                $this->assertFalse($result['consent'], "$mode $preset");
+                $this->assertArrayNotHasKey($first, $this->run_($page + ['cookies' => $denied, 'setConsent' => [true]]));
+            }
+        }
+        $settings->consentCookie = 'auto';
+        foreach ([
+            ['cookieyes-consent' => 'action:no,analytics:no'],
+            ['OptanonConsent' => 'interactionCount=0&groups=C0002:0'],
+            ['cmplz_statistics' => 'deny', 'CookieConsent' => '{statistics:true}'],
+        ] as $cookies) {
+            $this->assertTrue($this->run_(compact('cookies') + ['before' => [$default], 'checkConsent' => true])['consent']);
+        }
+    }
+
     private function run_(array $input): array
     {
         $input['script'] = ABTestCraft::getInstance()->consent->getConsentScript();

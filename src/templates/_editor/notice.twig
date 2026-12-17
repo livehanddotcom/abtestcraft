@@ -7,6 +7,7 @@
 {# From ABTestCraft::canViewResults() and canManageTests(): the plugin's permissions count only for someone who can open ABTestCraft #}
 {% set canView = canView ?? false %}
 {% set canManage = canManage ?? false %}
+{% set offline = (test.isRunning() or test.isServingWinner()) and kind in ['original', 'variantDraft', 'variantEntry'] and test.controlEntry.status|default('') != 'live' %}
 {# Pausing is for people who manage tests; anyone else who edits the page is told to ask them (R17-P4) #}
 {% set pauseFirst = canManage ? 'pause the test first' : 'ask someone who manages A/B tests to pause it first' %}
 {% set resultsUrl = url('abtestcraft/tests/' ~ test.id ~ '/results') %}
@@ -25,10 +26,12 @@
         {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
         <p style="margin: 0 0 6px;"><strong>This draft is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}){% if otherSiteName ?? null %} on {{ testSiteName ?? 'another site' }}{% endif %}.</strong></p>
         <p style="margin: 0 0 6px;">
-            {% if (otherSiteName ?? null) and (sharedFields ?? []) is not empty %}
+            {% if offline and not (otherSiteName ?? null) %}
+                The original page is not live. Visitors cannot see the test until the page is live again.
+            {% elseif (otherSiteName ?? null) and (sharedFields ?? []) is not empty %}
                 {% set testSite = testSiteName ?? 'another site' %}
                 {% set one = sharedFields|length == 1 %}
-                This is its {{ otherSiteName }} version. The test runs on {{ testSite }} only, but {{ otherSiteName }} shares {{ one ? 'this field' : 'these fields' }} with {{ testSite }}: {{ sharedFields|join(', ', ' and ') }}. Saving {{ one ? 'it' : 'them' }} here changes {{ one ? 'it' : 'them' }} in the variant there too{% if test.isRunning() or test.isServingWinner() %}, and visitors see the change right away{% endif %}. Your other changes stay on {{ otherSiteName }}, where no visitors are in the test, but publishing the variant when the test ends publishes this version on {{ otherSiteName }} too.
+                This is its {{ otherSiteName }} version. The test runs on {{ testSite }} only, but {{ otherSiteName }} shares {{ one ? 'this field' : 'these fields' }} with {{ testSite }}: {{ sharedFields|join(', ', ' and ') }}. Saving {{ one ? 'it' : 'them' }} here changes {{ one ? 'it' : 'them' }} in the variant there too{% if not offline and (test.isRunning() or test.isServingWinner()) %}, and visitors see the change right away{% endif %}. Your other changes stay on {{ otherSiteName }}, where no visitors are in the test, but publishing the variant when the test ends publishes this version on {{ otherSiteName }} too.
             {% elseif otherSiteName ?? null %}
                 This is its {{ otherSiteName }} version. The test runs on {{ testSiteName ?? 'another site' }} only, so no visitors see what you save here, but publishing the variant when the test ends publishes this version on {{ otherSiteName }} too.
             {% elseif test.isServingWinner() %}
@@ -44,12 +47,14 @@
         {% if (liveBlockFields ?? []) is not empty %}
             <p style="margin: 0 0 6px;"><strong>Careful with {{ liveBlockFields|join(', ', ' and ') }}:</strong> Editing an existing entry or address in these fields can change it on the original page immediately, even before you save the draft.</p>
         {% endif %}
-        <p style="margin: 0;">Don't apply or delete this draft. {{ test.getDraftReleaseAdvice() }}</p>
+        <p style="margin: 0;">Don't apply or delete this draft. {{ canManage ? test.getDraftReleaseAdvice() : 'Ask someone who manages A/B tests to release or publish it.' }}</p>
     {% elseif kind == 'variantEntry' %}
         {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
         <p style="margin: 0 0 6px;"><strong>This entry is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}).</strong></p>
         <p style="margin: 0;">
-            {% if test.isServingWinner() %}
+            {% if offline %}
+                The original page is not live. Visitors cannot see the test until the page is live again.
+            {% elseif test.isServingWinner() %}
                 {{ toGroup ? audienceStart ~ ' see' : 'Everyone sees' }} this entry at the original page's address while the test shows it, so anything you save here changes what they see. Its own address is kept out of search engines until then: before you give this entry the original page's place, stop showing the variant on the test's results page.
             {% elseif test.isRunning() %}
                 Visitors who get {{ which }} see this entry at the original page's address now, so anything you save here changes what they see right away. For bigger changes, {{ pauseFirst }}, or the results mix two versions of it.
@@ -70,7 +75,7 @@
         <p style="margin: 0 0 6px;"><strong>This page is in {{ test.isRunning() ? 'a running' : 'a paused' }} A/B test, “{{ test.name }}”.</strong></p>
         <p style="margin: 0;">
             {# Nobody sees a variant while the test is paused (R18-A3) #}
-            {% set sees = test.isRunning() ? 'Some visitors see ' : 'While the test is paused, everyone sees this page. Once it\'s resumed, some visitors see ' %}
+            {% set sees = offline ? 'The original page is not live. When it is live again, some visitors will see ' : (test.isRunning() ? 'Some visitors see ' : 'While the test is paused, everyone sees this page. Once it\'s resumed, some visitors see ') %}
             {% if test.isDraftVariant() %}
                 {% if test.isMultiVariant() %}
                     {{ sees }}one of the variant drafts instead. Changes you save here also appear in the variants, except in the parts each variant changed, and are noted in the test's history.

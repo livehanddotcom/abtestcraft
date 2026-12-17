@@ -897,6 +897,15 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringNotContainsString('This page is on other sites too', $html());
             Db::insert('{{%elements_sites}}', $row + ['enabled' => false]);
             $this->assertSame(2, substr_count($html(), 'This page is on other sites too'), 'The button and the End menu');
+            $draftRow = ['elementId' => $draft->id, 'siteId' => $row['siteId']];
+            Db::insert('{{%elements_sites}}', $draftRow + ['enabled' => false]);
+            try {
+                $this->assertStringNotContainsString('disabled on another site', $html());
+                Db::update('{{%elements_sites}}', ['enabled' => true], $row);
+                $this->assertStringContainsString('disabled on another site', $html());
+            } finally {
+                Db::delete('{{%elements_sites}}', $draftRow);
+            }
             // R25-R: a deleted site doesn't count (its rows stay until Craft empties its trash)
             Db::update('{{%sites}}', ['dateDeleted' => Db::prepareDateForDb(new DateTime())], ['id' => $row['siteId']]);
             try {
@@ -926,13 +935,16 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->addStats($test, 16000, 1600, 16000, 1920);
             $this->assertStringNotContainsString($warning, $this->results($this->lastTest()));
             Db::update('{{%entries}}', ['expiryDate' => Db::prepareDateForDb(new DateTime('-1 day'))], ['id' => $draft->id]);
-            $this->assertSame(2, substr_count($this->results($this->lastTest()), $warning), 'End menu and winner button');
+            $html = $this->results($this->lastTest());
+            $this->assertSame(2, preg_match_all('~onclick="return confirm\([^"]*This draft has expired~', $html), 'End menu and winner button');
+            $this->assertStringContainsString('name="draftWarning[' . $draft->id . ']" value="This draft has expired', $html);
             $other = Craft::$app->getDrafts()->createDraft(Entry::find()->id($id)->status(null)->one());
             TestVariants::add($test->id, null, (int) $other->draftId, share: 25, key: 'variant2');
             $html = $this->results($this->lastTest());
             preg_match_all('~type="radio" name="winner" value="variant[2]?".*?</label>~s', $html, $choices);
             $this->assertCount(2, $choices[0]);
             $this->assertStringContainsString($warning, $choices[0][0]);
+            $this->assertStringContainsString('name="draftWarning[' . $draft->id . ']" value="This draft has expired', $choices[0][0]);
             $this->assertStringNotContainsString($warning, $choices[0][1]);
             TestRecord::updateAll(['status' => Test::STATUS_COMPLETED], ['id' => $test->id]);
             $this->assertStringContainsString($warning, $this->results($this->lastTest()));
@@ -941,6 +953,7 @@ class ControlPanelPagesIntegrationTest extends Unit
             $html = $this->results($this->lastTest());
             $this->assertStringNotContainsString($warning, $html);
             $this->assertStringContainsString('The post date of this draft is in the future', $html);
+            $this->assertStringContainsString('name="draftWarning[' . $draft->id . ']" value="The post date', $html);
         } finally {
             TestRecord::deleteAll(['id' => $this->testIds]);
             if ($other !== null) {

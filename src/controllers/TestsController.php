@@ -1166,7 +1166,9 @@ class TestsController extends Controller
         }
         if ($publish) {
             // Check first, so a draft that can't be published doesn't end the test either
-            $problem = ABTestCraft::getInstance()->variantDrafts->publishProblem($test, static::currentUser(), $winner);
+            $warnings = (array) Craft::$app->getRequest()->getBodyParam('draftWarning', []);
+            $problem = ABTestCraft::getInstance()->variantDrafts
+                ->publishProblem($test, static::currentUser(), $winner, $warnings);
             if ($problem !== null) {
                 Craft::$app->getSession()->setError($problem);
                 return $this->redirectToPostedUrl($test);
@@ -1190,7 +1192,8 @@ class TestsController extends Controller
         $this->clearTestCounts($test);
 
         if ($publish) {
-            $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser(), $winner);
+            $result = ABTestCraft::getInstance()->variantDrafts
+                ->publish($test, static::currentUser(), $winner, $warnings);
             $result === true
                 ? Craft::$app->getSession()->setNotice('Test completed. ' . self::variantName($test, (string) $winner)
                     . ' is now published to the page.')
@@ -1256,7 +1259,8 @@ class TestsController extends Controller
 
         // The variant asked for, else the winner (or the only variant)
         $key = self::text(Craft::$app->getRequest()->getBodyParam('variant')) ?: null;
-        $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser(), $key);
+        $warnings = (array) Craft::$app->getRequest()->getBodyParam('draftWarning', []);
+        $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser(), $key, $warnings);
         $key ??= Variant::isVariantKey((string) $test->winnerVariant)
             ? (string) $test->winnerVariant
             : ($test->getVariantKeys()[0] ?? Variant::KEY_FIRST);
