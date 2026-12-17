@@ -1101,6 +1101,17 @@ class StatsService extends Component
         $plugin->state->add($key, (string) $this->joinsDuringChanges($test, $visitors, $times));
     }
 
+    /** Check early advice only on individual reports, not on every row of the list. */
+    public function hasEarlierPages(Test $test, array $stats): bool
+    {
+        if ($stats['verdictReady'] || !$stats['totalVisitors']) {
+            return false;
+        }
+        $active = array_intersect_key($stats['visitors'], array_flip($stats['activeVersions']));
+
+        return $this->pagesChangedSince($test, $active) !== null;
+    }
+
     /**
      * When the test was given another page or variant, if a good part of its visitors are from before
      *

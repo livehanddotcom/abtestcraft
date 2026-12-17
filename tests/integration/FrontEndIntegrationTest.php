@@ -109,6 +109,28 @@ class FrontEndIntegrationTest extends Unit
     // Running tests
     // ========================================
 
+    public function testOverlappingFirstVisitsFromTheSameFormBrowserShareAnAssignment(): void
+    {
+        $this->useSiteConfig(['requireConsent' => true]);
+        $test = $this->createTest();
+        $session = fn() => $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['X-Requested-With: XMLHttpRequest']);
+        $choice = ['_abtestcraft_consent' => '1', '_abtestcraft_first' => (string) time()];
+        $cookies = $session()['cookies'] + $choice;
+        $visit = fn(array $jar) => $this->get('/pages/original-page', $jar)['cookies']['_abtestcraft_vid'] ?? null;
+
+        // Both requests left before Set-Cookie from either response reached the browser.
+        $id = $visit($cookies);
+        $this->assertNotNull($id);
+        $this->assertTrue($id === $visit($cookies), 'Same browser got two visitor IDs');
+        $this->assertSame(1, $this->visitorCount($test));
+        $this->assertFalse($id === $visit($session()['cookies'] + $choice), 'Different browsers, same first second');
+        $this->assertSame(2, $this->visitorCount($test));
+        $this->assertFalse($visit($choice) === $visit($choice), 'The timestamp alone must never link visitors');
+
+        $this->get('/pages/original-page', ['_abtestcraft_consent' => '0', '_abtestcraft_vid' => $id] + $cookies);
+        $this->assertFalse($id === $visit($cookies), 'Consent withdrawal must break the link immediately');
+    }
+
     public function testAVisitorIsAssignedAndKeepsTheirVersion(): void
     {
         $test = $this->createTest(['trafficSplit' => 100]);

@@ -146,6 +146,7 @@ class ConsentService extends Component
         // Their carts are no longer linked to them either
         $visitorId = $_COOKIE[AssignmentService::VISITOR_ID_COOKIE] ?? null;
         if (is_string($visitorId) && $visitorId !== '') {
+            ABTestCraft::getInstance()->assignment->forgetPendingVisit();
             ABTestCraft::getInstance()->commerce->forgetVisitor($visitorId);
         }
 

@@ -7,7 +7,7 @@
 {# From ABTestCraft::canViewResults() and canManageTests(): the plugin's permissions count only for someone who can open ABTestCraft #}
 {% set canView = canView ?? false %}
 {% set canManage = canManage ?? false %}
-{% set offline = (test.isRunning() or test.isServingWinner()) and kind in ['original', 'variantDraft', 'variantEntry'] and test.controlEntry.status|default('') != 'live' %}
+{% set offline = (test.isRunning() or test.status == 'paused' or test.isServingWinner()) and kind in ['original', 'servedOriginal', 'variantDraft', 'variantEntry'] and test.controlEntry.status|default('') != 'live' %}
 {# Pausing is for people who manage tests; anyone else who edits the page is told to ask them (R17-P4) #}
 {% set pauseFirst = canManage ? 'pause the test first' : 'ask someone who manages A/B tests to pause it first' %}
 {% set resultsUrl = url('abtestcraft/tests/' ~ test.id ~ '/results') %}
@@ -15,7 +15,7 @@
 {% set toGroup = test.isServingWinnerToGroup() %}
 {% set audience = toGroup ? test.getTargetingDescription()|lcfirst : 'everyone' %}
 {% set audienceStart = audience|slice(0, 1)|upper ~ audience|slice(1) %}
-{% set statusLabel = test.isServingWinner() ? 'ended, shown to ' ~ audience : {
+{% set statusLabel = test.isServingWinner() ? (offline ? 'ended, page offline' : 'ended, shown to ' ~ audience) : {
     draft: 'not started', running: 'running', paused: 'paused', completed: 'ended',
 }[test.status] ?? test.status %}
 
@@ -55,27 +55,30 @@
             {% if offline %}
                 The original page is not live. Visitors cannot see the test until the page is live again.
             {% elseif test.isServingWinner() %}
-                {{ toGroup ? audienceStart ~ ' see' : 'Everyone sees' }} this entry at the original page's address while the test shows it, so anything you save here changes what they see. Its own address is kept out of search engines until then: before you give this entry the original page's place, stop showing the variant on the test's results page.
+                {{ toGroup ? audienceStart ~ ' see' : 'Everyone sees' }} this entry at the original page's address while the test shows it, so anything you save here changes what they see. Its own address is kept out of search engines until then: before you give this entry the original page's place, {{ canManage ? 'stop showing the variant on the results page' : 'ask someone who manages A/B tests to stop showing the variant' }}.
             {% elseif test.isRunning() %}
                 Visitors who get {{ which }} see this entry at the original page's address now, so anything you save here changes what they see right away. For bigger changes, {{ pauseFirst }}, or the results mix two versions of it.
             {% else %}
                 No visitors see it while the test is paused.
             {% endif %}
         </p>
+    {% elseif kind == 'servedOriginal' and offline %}
+        <p style="margin: 0;">The original page is not live. Visitors cannot see the winner of “{{ test.name }}” here until the page is live again.</p>
     {% elseif kind == 'servedOriginal' %}
         <p style="margin: 0 0 6px;"><strong>{{ toGroup ? audienceStart ~ ' see' : 'Everyone sees' }} {{ test.isDraftVariant() ? 'a variant draft' : 'another entry' }} at this page's address: the winner of the A/B test “{{ test.name }}”.</strong></p>
         <p style="margin: 0;">
             {% if test.isDraftVariant() %}
-                Changes you save here appear there too, except in the parts the variant changed. To edit those, publish the variant on the test's results page, or stop showing it.
+                Changes you save here appear there too, except in the parts the variant changed. {% if canManage %}To edit those, publish the variant on the test's results page, or stop showing it.{% else %}Ask someone who manages A/B tests to publish the variant or stop showing it.{% endif %}
             {% else %}
-                {{ toGroup ? 'They don\'t' : 'Nobody' }} see{{ toGroup ? '' : 's' }} the changes you save here until the variant is no longer shown. Edit that entry to change what they see, or stop showing the variant on the test's results page.
+                {{ toGroup ? 'They don\'t' : 'Nobody' }} see{{ toGroup ? '' : 's' }} the changes you save here until the variant is no longer shown. Edit that entry to change what they see, or {{ canManage ? 'stop showing the variant on the results page' : 'ask someone who manages A/B tests to stop showing the variant' }}.
             {% endif %}
         </p>
     {% elseif kind == 'original' %}
         <p style="margin: 0 0 6px;"><strong>This page is in {{ test.isRunning() ? 'a running' : 'a paused' }} A/B test, “{{ test.name }}”.</strong></p>
         <p style="margin: 0;">
             {# Nobody sees a variant while the test is paused (R18-A3) #}
-            {% set sees = offline ? 'The original page is not live. When it is live again, some visitors will see ' : (test.isRunning() ? 'Some visitors see ' : 'While the test is paused, everyone sees this page. Once it\'s resumed, some visitors see ') %}
+            {% if offline %}The original page is not live.{% endif %}
+            {% set sees = offline ? (test.isRunning() ? 'When it is live again, some visitors will see ' : 'Once the page is live and the test resumes, some visitors will see ') : (test.isRunning() ? 'Some visitors see ' : 'While the test is paused, everyone sees this page. Once it\'s resumed, some visitors see ') %}
             {% if test.isDraftVariant() %}
                 {% if test.isMultiVariant() %}
                     {{ sees }}one of the variant drafts instead. Changes you save here also appear in the variants, except in the parts each variant changed, and are noted in the test's history.
@@ -98,7 +101,7 @@
                 <a class="btn small" href="{{ resultsUrl }}">View results</a>
             {% endif %}
             {% if canManage and test.isRunning() and kind in ['variantDraft', 'variantEntry'] %}
-                <button type="button" class="btn small" onclick="if (confirm('Pause the test? Everyone sees the original page until it\'s resumed.')) { Craft.sendActionRequest('POST', 'abtestcraft/tests/pause', {data: {testId: {{ test.id }}}}).then(function () { location.reload(); }).catch(function () { Craft.cp.displayError('Couldn\'t pause the test.'); }); }">Pause test</button>
+                <button type="button" class="btn small" onclick="if (confirm('Pause the test?{% if not offline %} Everyone sees the original page until it\'s resumed.{% endif %}')) { Craft.sendActionRequest('POST', 'abtestcraft/tests/pause', {data: {testId: {{ test.id }}}}).then(function () { location.reload(); }).catch(function () { Craft.cp.displayError('Couldn\'t pause the test.'); }); }">Pause test</button>
             {% endif %}
         </div>
     {% endif %}

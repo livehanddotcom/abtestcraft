@@ -965,6 +965,16 @@ class PermissionsIntegrationTest extends Unit
         $this->post('serve-winner', ['testId' => $test->id, 'serve' => '1'], false);
         $this->assertFalse($this->reload($test)->isServingWinner(), 'Showed someone else\'s draft to everyone');
 
+        $this->grantSection($manager, null, [
+            'abtestcraft:managetests', 'abtestcraft:viewresults', "viewentries:$uid", "viewpeerentries:$uid",
+            "viewpeerentrydrafts:$uid", 'editsite:' . $page->getSite()->uid,
+        ]);
+        $html = (string) $this->runPage('results', ['testId' => $test->id])->content;
+        $this->assertStringContainsString('abtc-page-problem', $html);
+        $this->assertStringNotContainsString('delete-variant-draft', $html);
+        $this->assertStringNotContainsString('You can pause or end', $html);
+        $this->assertStringNotContainsString('You can show the winning variant', $html);
+
         $this->grantSection($manager, $page);
         $this->post('serve-winner', ['testId' => $test->id, 'serve' => '1'], false);
         $this->assertTrue($this->reload($test)->isServingWinner(), 'With rights to the draft');

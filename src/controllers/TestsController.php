@@ -228,6 +228,7 @@ class TestsController extends Controller
         }
 
         $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $stats['earlierPages'] = ABTestCraft::getInstance()->stats->hasEarlierPages($test, $stats);
         // None for a test judged on purchases that can't be counted, as on the Tests page (R18-A4)
         $timeEstimate = ABTestCraft::getInstance()->commerce->cantReachResult($test) ? null : $stats['timeEstimate'];
 

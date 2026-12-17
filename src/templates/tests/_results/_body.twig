@@ -545,7 +545,7 @@
         </div>
 
         {% if canManage and pageProblem %}
-            <p class="warning with-icon" id="abtc-page-problem" style="margin: 0; padding: 10px var(--m, 18px) 0;">{{ pageProblem }} You can pause or end it, but resuming it, or showing or publishing a variant, needs someone who can.</p>
+            <p class="warning with-icon" id="abtc-page-problem" style="margin: 0; padding: 10px var(--m, 18px) 0;">{{ pageProblem }}{% if test.isRunning() %} You can pause or end the test.{% elseif test.status == 'paused' %} You can end the test.{% endif %}</p>
         {% endif %}
         <div class="abtc-verdict" data-tone="{{ tone }}">
             <div>
@@ -718,9 +718,13 @@
                         {% if not stats.durationReached %}
                             {% set waitFor = waitFor|merge(['at least ' ~ stats.minimumDays ~ ' day' ~ (stats.minimumDays != 1 ? 's')]) %}
                         {% endif %}
-                        Early differences often disappear, so wait until the test reaches {{ waitFor|join(' and ') }}.
+                        {% if stats.earlierPages ?? false %}
+                            These results mix different pages. Since many visitors saw a previous original or variant, start a new test to compare the current pages.
+                        {% else %}
+                            Early differences often disappear, so wait until the test reaches {{ waitFor|join(' and ') }}.
+                        {% endif %}
                     </p>
-                    {% if test.isRunning and timeEstimate and not timeEstimate.reached %}
+                    {% if not (stats.earlierPages ?? false) and test.isRunning and timeEstimate and not timeEstimate.reached %}
                         <p>That's about <strong>{{ timeEstimate.daysRemaining|number_format }} more day{{ timeEstimate.daysRemaining != 1 ? 's' }}</strong> at the current traffic.</p>
                         {# "1,001 more days", and nothing said what to do about it (R21-JN-2) #}
                         {% if not isReport and timeEstimate.daysRemaining > 90 %}
@@ -848,7 +852,7 @@
                 </div>
                 <p class="abtc-compare-note">
                     {% if isRevenue %}
-                        Revenue per visitor: what each version's visitors spent on average, counting those who bought nothing{% if rev.cap %}, with each visitor's spend counted up to {{ macros.money(rev.cap, currency, true) }}{% endif %}. Lines show the 95% range.
+                        Revenue per visitor: what each version's visitors spent on average, counting those who bought nothing{% if rev.cap %}, with each visitor's spend counted up to {{ macros.money(rev.cap, currency) }}{% endif %}. Lines show the 95% range.
                     {% else %}
                         Conversion rate on {{ goalName }}: the share of each version's visitors who converted. Lines show the 95% range.
                     {% endif %}
@@ -923,7 +927,7 @@
                             {# The note on the draft below says which test uses it #}
                             Everyone sees the original page. Another test uses {{ isMulti ? winnerName ~ "'s draft" : 'the variant draft' }} now, so it can't be shown from here.
                         {% else %}
-                            Everyone sees the original page.{% if not isReport %} You can show the winning variant to everyone instead{{ groupPhrase ? ', or only to ' ~ groupPhrase }}.{% endif %}
+                            Everyone sees the original page.{% if canChangePage %} You can show the winning variant to everyone instead{{ groupPhrase ? ', or only to ' ~ groupPhrase }}.{% endif %}
                         {% endif %}
                         {% if groupPhrase %}
                             <div style="margin-top: 6px;">This test only included {{ groupPhrase }}. The result may not hold for everyone else.</div>
@@ -992,7 +996,7 @@
                         <button type="submit" class="btn small submit" onclick="return confirm('Apply this draft to the page? The page\'s revisions can undo it.{{ publishWarning }} {{ draftWarning }}');">Publish {{ draftWho }}</button>
                     </form>
                     {% endif %}
-                    {% if not test.isServingWinner() %}
+                    {% if not test.isServingWinner() and currentUser and craft.app.elements.canDelete(draft, currentUser) %}
                         <form method="post" style="margin: 0;">
                             {{ csrfInput() }}
                             {{ actionInput('abtestcraft/tests/delete-variant-draft') }}
@@ -1311,7 +1315,7 @@
                         <li>No orders from visitors in the test yet. Orders count when they're completed, from any page of the site.</li>
                     {% endif %}
                     {% if rev.cap %}
-                        <li>Revenue per visitor counts each visitor's spend up to {{ macros.money(rev.cap, currency, true) }} (the top 1% of buyers are capped), so one very large order can't decide the test. The revenue column is uncapped.</li>
+                        <li>Revenue per visitor counts each visitor's spend up to {{ macros.money(rev.cap, currency) }} (the 99th percentile of buyer spend), so one very large order can't decide the test. The revenue column is uncapped.</li>
                     {% endif %}
                     <li>
                         {{ rev.revenueCounts == 'total' ? 'Revenue is the order total, with tax and shipping.' : 'Revenue is products after discounts, without tax or shipping.' }}

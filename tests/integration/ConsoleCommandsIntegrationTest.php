@@ -138,6 +138,7 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertSame(0, $code, $output);
         $this->assertStringContainsString('Buyers: 6 (3.33%), orders: 6', $output);
         $this->assertStringContainsString('Revenue per visitor: $1.67', $output);
+        $this->assertStringContainsString('99th percentile', $output);
         $this->assertStringContainsString('Judged on: revenue per visitor', $output);
 
         [$code, $output] = $this->craft('abtestcraft/tests/export', (string) $test->id);

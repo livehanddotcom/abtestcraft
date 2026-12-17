@@ -169,6 +169,30 @@ class VariantDraftsIntegrationTest extends Unit
         }
     }
 
+    public function testPublishingKeepsTheAuthorChosenOnTheDraft(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $author = new User([
+            'username' => 'author-' . strtolower(StringHelper::randomString(8)),
+            'email' => strtolower(StringHelper::randomString(8)) . '@example.com',
+            'active' => true,
+        ]);
+        $elements = Craft::$app->getElements();
+        $this->assertTrue($elements->saveElement($author, false));
+        try {
+            $draft = $test->getVariantEntry();
+            $draft->setAuthorIds([(int) $author->id]);
+            $this->assertTrue($elements->saveElement($draft));
+            $this->assertSame([(int) $author->id], $test->getVariantEntry()->getAuthorIds());
+            $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+            $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+            $this->assertSame([(int) $author->id], $test->getControlEntry()->getAuthorIds());
+        } finally {
+            $elements->deleteElement($author, true);
+        }
+    }
+
     public function testDeletingTheDraftKeepsTheTest(): void
     {
         $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
@@ -561,6 +585,34 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertNull($service->publishProblem($test, null, null, $seen));
     }
 
+    public function testMovingThePageNeedsAFreshPublishWarning(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $this->assertSame('', $test->getDraftPublishWarning($draft));
+        $draft->slug .= '-moved';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        $service = ABTestCraft::getInstance()->variantDrafts;
+        $problem = $service->publish($test, null, null, []);
+        $this->assertIsString($problem);
+        $this->assertStringContainsString('address', $problem);
+        $warning = $test->getDraftPublishWarning($test->getVariantEntry());
+        $this->assertStringNotContainsString("'", $warning);
+        $this->assertNull($service->publishProblem($test, null, null, [$draft->id => $warning]));
+    }
+
+    public function testDisablingAllSitesNeedsANewWarning(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        Db::update('{{%elements_sites}}', ['enabled' => false], ['elementId' => $draft->id, 'siteId' => $draft->siteId]);
+        $warning = $test->getDraftPublishWarning($test->getVariantEntry());
+        $this->assertStringContainsString('disabled', $warning);
+        Db::update('{{%elements}}', ['enabled' => false], ['id' => $draft->id]);
+        $problem = ABTestCraft::getInstance()->variantDrafts->publishProblem($test, null, null, [$draft->id => $warning]);
+        $this->assertStringContainsString('all sites', (string) $problem);
+    }
+
     public function testPublishingADisabledDraftNeedsAFreshWarning(): void
     {
         $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
@@ -593,6 +645,31 @@ class VariantDraftsIntegrationTest extends Unit
             $this->assertStringNotContainsString('Some visitors see', $html);
             $this->assertStringNotContainsString('are seeing this draft now', $html);
         }
+    }
+
+    public function testWinnerAndPauseNoticesRespectPageStatusAndPermissions(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $test->status = Test::STATUS_COMPLETED;
+        $test->winnerVariant = Test::VARIANT_VARIANT;
+        $test->serveWinner = true;
+        $notice = fn(string $kind) => Craft::$app->getView()->renderTemplate(
+            'abtestcraft/_editor/notice',
+            ['kind' => $kind, 'test' => $test],
+            \craft\web\View::TEMPLATE_MODE_CP
+        );
+        $this->assertStringNotContainsString('publish the variant on', $notice('servedOriginal'));
+        Db::update('{{%elements}}', ['enabled' => false], ['id' => $page->id]);
+        foreach (['servedOriginal', 'variantDraft', 'variantEntry'] as $kind) {
+            $this->assertStringContainsString('original page is not live', $notice($kind));
+            $this->assertStringNotContainsString('Everyone sees', $notice($kind));
+            $this->assertStringNotContainsString('shown to everyone', $notice($kind));
+        }
+        $test->serveWinner = false;
+        $test->status = Test::STATUS_PAUSED;
+        $this->assertStringContainsString('original page is not live', $notice('original'));
+        $this->assertStringNotContainsString('everyone sees', $notice('original'));
     }
 
     public function testEditorsWithoutTestManagementGetDraftAdviceTheyCanFollow(): void

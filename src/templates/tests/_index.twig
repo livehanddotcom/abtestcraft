@@ -320,7 +320,7 @@
                                     <div class="abtc-sub">
                                         {%- if stats.isSignificant -%}Winner found{{ stats.doubt ?? null ? ', but check it first' : (stats.winnerFaded ? ', but less clear now') }}
                                         {%- elseif stats.verdictReady -%}Sample reached
-                                        {%- elseif test.status == 'running' and timeEstimate and not timeEstimate.reached -%}About {{ timeEstimate.daysRemaining|number_format }} day{{ timeEstimate.daysRemaining != 1 ? 's' }} left
+                                        {%- elseif test.status == 'running' and timeEstimate and not timeEstimate.reached -%}About {{ timeEstimate.daysRemaining|number_format }} day{{ timeEstimate.daysRemaining != 1 ? 's' }} to reach the planned sample
                                         {%- elseif stats.waitingForBaseline -%}Waiting for conversions
                                         {%- elseif progress >= 100 and (stats.judgedOn ?? 'rate') == 'revenue' and not (stats.revenue.buyersReached ?? true) -%}Waiting for buyers
                                         {%- else -%}{{ progress }}% of sample{%- endif -%}

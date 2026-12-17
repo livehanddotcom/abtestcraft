@@ -295,7 +295,7 @@ class Test extends Model
     }
 
     /**
-     * What publishing would take offline. Also checked on submit, since the report may have been left open.
+     * How publishing could move the page or take it offline. Checked again on submit.
      * The words go into single-quoted JavaScript strings in the results page.
      */
     public function getDraftPublishWarning(?Entry $draft): string
@@ -304,18 +304,40 @@ class Test extends Model
             return '';
         }
         $warnings = [];
-        if (!$draft->enabled || !$draft->getEnabledForSite()) {
-            $warnings[] = 'This draft is disabled. Publishing it can take the page offline. Check Enabled first.';
-        } elseif (
-            Craft::$app->getIsMultiSite() && (new Query())->from(['draft' => '{{%elements_sites}}'])
-                ->innerJoin(['page' => '{{%elements_sites}}'], '[[page.siteId]] = [[draft.siteId]]')
-                ->innerJoin(['site' => '{{%sites}}'], '[[site.id]] = [[draft.siteId]]')
-                ->where([
-                    'draft.elementId' => $draft->id, 'draft.enabled' => false,
-                    'page.elementId' => $this->controlEntryId, 'page.enabled' => true, 'site.dateDeleted' => null,
-                ])->exists()
-        ) {
-            $warnings[] = 'This draft is disabled on another site. Publishing it can take the page offline there.';
+        // A draft can still have the old URI even after a slug edit or a move in a structure.
+        $sites = (new Query())->from(['draft' => '{{%elements_sites}}'])
+            ->select([
+                'page.siteId', 'page.slug', 'page.uri', 'page.enabled',
+                'newSlug' => 'draft.slug', 'newEnabled' => 'draft.enabled',
+            ])
+            ->innerJoin(['page' => '{{%elements_sites}}'], '[[page.siteId]] = [[draft.siteId]]')
+            ->innerJoin(['site' => '{{%sites}}'], '[[site.id]] = [[draft.siteId]]')
+            ->where([
+                'draft.elementId' => $draft->id, 'page.elementId' => $this->controlEntryId, 'site.dateDeleted' => null,
+            ])
+            ->all();
+        $disabledHere = $disabledElsewhere = $slugChanged = false;
+        foreach ($sites as $site) {
+            if ($site['enabled'] && !$site['newEnabled']) {
+                if ((int) $site['siteId'] === (int) $draft->siteId) {
+                    $disabledHere = true;
+                } else {
+                    $disabledElsewhere = true;
+                }
+            }
+            if ($site['uri'] !== null && $site['slug'] !== $site['newSlug']) {
+                $slugChanged = true;
+            }
+        }
+        if (!$draft->enabled) {
+            $warnings[] = 'This draft is disabled on all sites. Publishing it can take the page offline.';
+        } else {
+            if ($disabledHere) {
+                $warnings[] = 'This draft is disabled on this site. Publishing it can take the page offline.';
+            }
+            if ($disabledElsewhere) {
+                $warnings[] = 'This draft is disabled on another site. Publishing it can take the page offline there.';
+            }
         }
         $now = time();
         if ($draft->expiryDate && $draft->expiryDate->getTimestamp() <= $now) {
@@ -324,6 +346,12 @@ class Test extends Model
         } elseif ($draft->postDate && $draft->postDate->getTimestamp() > $now) {
             $warnings[] = 'The post date of this draft is in the future.'
                 . ' Publishing it takes the page offline until then. Check the date first.';
+        }
+
+        $page = $draft->structureId ? $this->getControlEntry() : null;
+        if ($slugChanged || ($page && (int) $draft->getParentId() !== (int) $page->getParentId())) {
+            $warnings[] = 'This draft changes the slug or parent. Publishing it may change the page address.'
+                . ' Check redirects, links and Page Visits goals first.';
         }
 
         return implode(' ', $warnings);

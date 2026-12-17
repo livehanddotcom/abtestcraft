@@ -903,6 +903,9 @@ class ControlPanelPagesIntegrationTest extends Unit
                 $this->assertStringNotContainsString('disabled on another site', $html());
                 Db::update('{{%elements_sites}}', ['enabled' => true], $row);
                 $this->assertStringContainsString('disabled on another site', $html());
+                Db::update('{{%elements_sites}}', ['slug' => 'before', 'uri' => 'before'], $row);
+                Db::update('{{%elements_sites}}', ['slug' => 'after', 'enabled' => true], $draftRow);
+                $this->assertStringContainsString('page address', $html());
             } finally {
                 Db::delete('{{%elements_sites}}', $draftRow);
             }
@@ -1694,6 +1697,23 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertDoesNotMatchRegularExpression('/(?:likely (?:between )?)?([+-]?\d+)% (?:to|and) \1%/', $html);
     }
 
+    public function testRevenueLimitKeepsCentsEvenWhenManyBuyersTie(): void
+    {
+        $test = $this->createTest([
+            'startedAt' => '-20 days',
+            'goals' => [Goal::TYPE_PURCHASE],
+            'primaryGoalType' => Goal::TYPE_PURCHASE,
+        ]);
+        $this->addStats($test, 3000, 40, 3000, 40, Goal::TYPE_PURCHASE);
+        foreach ([Test::VARIANT_CONTROL, Test::VARIANT_VARIANT] as $version) {
+            $this->addOrders($test, $version, 40);
+        }
+        Db::update('{{%abtestcraft_orders}}', ['amountNet' => 35.80], ['testId' => $test->id, 'amountNet' => 70]);
+        $html = $this->results($test);
+        $this->assertSame(3, substr_count($html, 'up to $35.80'));
+        $this->assertStringNotContainsString('top 1% of buyers', $html);
+    }
+
     public function testResultsJudgedOnRevenue(): void
     {
         $test = $this->createTest([
@@ -1713,7 +1733,8 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('id="abtc-revenue-title"', $html, 'The revenue table');
         $this->assertStringContainsString('The result above is judged on revenue per visitor.', $html);
         $this->assertStringContainsString('2,400', $html, 'Buyers');
-        $this->assertStringContainsString('the top 1% of buyers are capped', $html);
+        $this->assertStringNotContainsString('top 1% of buyers', $html);
+        $this->assertStringContainsString('99th percentile', $html);
         $this->assertStringContainsString('<h3>Revenue per visitor</h3>', $html, 'How to read these results');
         $this->assertStringContainsString('Better than the original', $html);
         $this->assertStringNotContainsString('No orders from visitors in the test yet', $html);
@@ -1886,9 +1907,9 @@ class ControlPanelPagesIntegrationTest extends Unit
             });
             $html = $this->page('tests/index', ['status' => 'all']);
             $this->assertStringContainsString($note, $row($html, $purchases));
-            $this->assertStringNotContainsString('days left', $row($html, $purchases), 'No estimate: purchases are what it is judged on');
+            $this->assertStringNotContainsString('days to reach the planned sample', $row($html, $purchases), 'No estimate: purchases are what it is judged on');
             $this->assertStringContainsString($note, $row($html, $carts));
-            $this->assertStringContainsString('days left', $row($html, $carts), 'Judged on forms, so its estimate stands');
+            $this->assertStringContainsString('days to reach the planned sample', $row($html, $carts), 'Judged on forms, so its estimate stands');
             $this->assertStringNotContainsString('abtc-no-commerce', $row($html, $plain));
             $this->assertStringNotContainsString('abtc-no-commerce', $row($html, $ended), 'Ended tests count nothing anyway');
             $this->assertStringNotContainsString('abtc-no-commerce', $row($html, $switchedOff), 'Its Purchases goal is off');
@@ -2124,6 +2145,23 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('Expired', $html);
         $this->assertSame(3, substr_count($html, 'value="abtestcraft/tests/revoke-share-link"'), 'Each link can be revoked or removed');
         $this->assertMatchesRegularExpression('/>\s*Remove\s*<\/button>/', $html, 'The expired one is removed, not revoked');
+    }
+
+    public function testChangingPagesIsVisibleBeforeThePlannedSample(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days']);
+        $this->addStats($test, 500, 50, 500, 56);
+        $plugin = ABTestCraft::getInstance();
+        $item = $plugin->activity->record($test, Activity::TYPE_SETTINGS, [
+            'changes' => [['label' => 'Original page', 'from' => 'Old page', 'to' => 'New page']],
+        ]);
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-8 days'))], ['id' => $item->id]);
+        $link = $plugin->shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
+        foreach ([$this->results($test), $this->report($link->token)['html']] as $html) {
+            $this->assertSame('Too early to call', $this->headline($html));
+            $this->assertStringContainsString('many visitors saw a previous', $html);
+            $this->assertStringNotContainsString('Early differences often disappear', $html);
+        }
     }
 
     public function testResultsPageSharedWithClients(): void

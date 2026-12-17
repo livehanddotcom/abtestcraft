@@ -131,6 +131,20 @@ class MultiVariantIntegrationTest extends Unit
         }
     }
 
+    public function testChangingOnlyTheParentWarnsAboutThePageAddress(): void
+    {
+        $page = $this->makeStructurePage();
+        $parent = $this->makeStructurePage();
+        $test = new Test();
+        $test->controlEntryId = (int) $page->id;
+        $test->siteId = (int) $page->siteId;
+        $draft = Craft::$app->getDrafts()->createDraft($page);
+        $this->assertSame('', $test->getDraftPublishWarning($draft));
+        $draft->setParentId((int) $parent->id);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        $this->assertStringContainsString('address', $test->getDraftPublishWarning($draft));
+    }
+
     public function testTheSplitIsFollowed(): void
     {
         $test = $this->createDraftTest($this->makePage(), 2, [40, 20, 40]);

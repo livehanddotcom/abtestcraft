@@ -174,7 +174,8 @@ class TestsController extends Controller
         }
         if (($stats['revenue']['cap'] ?? null) !== null) {
             $this->stdout('Revenue per visitor counts each visitor\'s spend up to '
-                . self::money($stats['revenue']['cap'], $stats['revenue']['currency']) . " (the top 1% of buyers)\n\n");
+                . self::money($stats['revenue']['cap'], $stats['revenue']['currency'])
+                . " (the 99th percentile of buyer spend)\n\n");
         }
 
         $this->stdout("Statistical Significance:\n", Console::BOLD);

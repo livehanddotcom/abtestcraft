@@ -48,6 +48,7 @@ class ReportController extends Controller
         [$link, $test] = $found;
         $plugin->shareLinks->markUsed($link);
         $stats = $plugin->stats->getTestStats($test);
+        $stats['earlierPages'] = $plugin->stats->hasEarlierPages($test, $stats);
 
         return $this->renderTemplate('abtestcraft/report/_index', [
             'test' => $test,

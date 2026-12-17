@@ -630,6 +630,10 @@ class VariantDraftsService extends Component
             if ($problem = $this->missingPublishWarning($test, $draft, $warnings)) {
                 return $problem;
             }
+            // Craft writes authors only when loaded. Leave an untouched byline to the page.
+            if ($draft->isAttributeModified('authorIds')) {
+                $draft->getAuthorIds();
+            }
             // Becomes the revision note on the page
             $behavior = self::draftBehavior($draft);
             if ($behavior) {

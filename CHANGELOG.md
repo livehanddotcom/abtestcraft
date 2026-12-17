@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A test that hasn't started has **Share a preview** in its settings, which opens the results page's **Share with clients** panel, so a client can approve a variant before the test starts.
 - When Craft's email settings can't deliver ABTestCraft's emails to anyone (as with Sendmail on Craft Cloud, which has no mail server), ABTestCraft's pages now warn admins and people who manage its emails, with a link to the email settings for admins. Diagnostics say whether the last email got through. The warning goes once an email is delivered.
 - The variant draft notice names fields where editing an existing entry or address can change the original immediately, including nested fields and reused block types with different labels. It covers Matrix and Addresses indexes, their cards before Craft 5.5.1 and entries in CKEditor text before Craft 5.5.0.
-- The results page warns before publishing a disabled, expired or future-dated draft. If a new warning applies while results are open, publishing waits until you review it.
+- The results page warns before publishing a disabled, expired or future-dated draft or one whose slug or parent changed. If a new warning applies while results are open, publishing waits until you review it.
 - Sites using Hotwire Turbo Drive or htmx's boosted links (`hx-boost`) are supported. Each tested page shown that way counts its own clicks, forms and page visits. They were lost or credited to the first tested page, a "Thank You Page Redirect" form was never counted, and hovering over a link counted people who never opened the page. A custom event a page's own script reports as the page arrives counts for that page, and a Page Visits goal counts when its link was redirected.
 - On a site whose Content Security Policy allows scripts by nonce, ABTestCraft's scripts get the page's nonce. The browser blocked them, so visitors were counted but their clicks, page visits and custom events weren't.
 - The test form, the results page and the scheduled-start email say when a **Change this page** variant has no changes yet, so both groups would see the same page.
@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README has a section on sites that run on several servers, says what a visitor's record holds and how to find one visitor's data, and covers Turbo and htmx, Content Security Policy, caches that refresh in the background, goals added to a running test, and orders that staff finish, split or bring in.
 
 ### Fixed
+- Publishing a variant from Results now keeps the authors chosen in the draft. The confirmation distinguishes disabling a page on one site from disabling it everywhere.
+- Two tabs opening a test for the first time together could see different forms and credit a submission to the untouched version. Overlapping requests with the same verified Craft form cookie and first-visit time now share an assignment.
+- Results and shared reports warn earlier when many visitors saw a previous page. They show the spending limit with currency precision, and the Tests list labels time to the planned sample.
+- Entry notices account for offline winners and paused pages. Results hide draft actions that Craft would refuse.
 - The page script now respects a banner refusal even with an earlier consent grant or a Google default of granted. A click after withdrawal could still reach the data layer.
 - Variant draft warnings include fields inside addresses. The entry editor also accounts for an offline original and directs editors without test management permission to a manager.
 - Starts With and Contains goals count clicks to another site’s home page even if the link omits the final slash.

@@ -8,6 +8,7 @@ use Craft;
 use craft\base\Component;
 use craft\db\Query;
 use craft\helpers\StringHelper;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
@@ -421,11 +422,60 @@ class AssignmentService extends Component
         $visitorId = $this->getCookieValue(self::VISITOR_ID_COOKIE);
 
         if (!$visitorId) {
-            $visitorId = StringHelper::UUID();
+            $visitorId = FailOpen::run('Joining overlapping first visits', fn() => $this->pendingVisit())
+                ?? StringHelper::UUID();
             $this->setVisitorIdCookie($visitorId);
         }
 
         return $visitorId;
+    }
+
+    /**
+     * Two tabs can both request their first tested page before either receives the visitor cookie.
+     * Only coordinate when Craft already validated the same form cookie and the first visit matches.
+     * Never create a form cookie here, store its value, or match people by time alone.
+     */
+    private function pendingVisit(bool $forget = false): ?string
+    {
+        $request = Craft::$app->getRequest();
+        if (
+            !$request instanceof \craft\web\Request || !$request->enableCookieValidation || !$request->enableCsrfCookie
+        ) {
+            return null;
+        }
+        $form = $request->getCookies()->getValue($request->csrfParam);
+        $first = $_COOKIE[SegmentsService::FIRST_VISIT_COOKIE] ?? null;
+        if (!is_string($form) || strlen($form) < 24 || (!$forget && (!is_string($first) || !ctype_digit($first)))) {
+            return null;
+        }
+        $key = 'abtc.join.' . substr(hash('sha256', $request->getHostName() . ':' . $form), 0, 40);
+        $mutex = Craft::$app->getMutex();
+        if (!$mutex->acquire($key, 1)) {
+            return null;
+        }
+        try {
+            $cache = Craft::$app->getCache();
+            if ($forget) {
+                $cache->delete($key);
+
+                return null;
+            }
+            $pending = $cache->get($key);
+            if (is_array($pending) && $pending[0] === $first) {
+                return $pending[1];
+            }
+            $id = StringHelper::UUID();
+            $cache->set($key, [$first, $id], 5);
+
+            return $id;
+        } finally {
+            $mutex->release($key);
+        }
+    }
+
+    public function forgetPendingVisit(): void
+    {
+        FailOpen::run('Forgetting an overlapping visit', fn() => $this->pendingVisit(true));
     }
 
     /**
