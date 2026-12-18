@@ -591,6 +591,25 @@ class ControlPanelPagesIntegrationTest extends Unit
         }
     }
 
+    public function testTheListAndWidgetExplainAnUnreliableResultBeforeThePlannedSample(): void
+    {
+        foreach ([
+            'split' => [[600, 60, 400, 40], "Visitors aren't split as configured."],
+            'missing' => [[500, 50, 500, 0], 'One version has no conversions for a goal.'],
+        ] as $case => [$numbers, $warning]) {
+            $name = "000 Early {$case} " . StringHelper::randomString(4);
+            $test = $this->createTest(['name' => $name, 'primaryGoalType' => Goal::TYPE_FORM]);
+            $this->addStats($test, ...$numbers);
+            $this->assertFalse(ABTestCraft::getInstance()->stats->getTestStats($test)['verdictReady']);
+            $list = $this->page('tests/index', ['status' => 'all']);
+            Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+            $widget = (string) (new TestsWidget())->getBodyHtml();
+            foreach ([$list, $widget] as $html) {
+                $this->assertStringContainsString($warning, html_entity_decode($html, ENT_QUOTES));
+            }
+        }
+    }
+
     /**
      * R21-S4: ended, a test whose goal was added later with another split only said so on the list
      */

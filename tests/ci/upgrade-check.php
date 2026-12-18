@@ -175,6 +175,9 @@ function after(string $expectedFile, callable $check): void
         fail("No {$expectedFile}: run the before step first");
     }
 
+    $installed = Craft::$app->getPlugins()->getPluginInfo('abtestcraft')['version'] ?? '0';
+    $check(version_compare($installed, $expected['from'], '>'), "Plugin version advanced from {$expected['from']} to {$installed}");
+
     $test = (new Query())->from('{{%abtestcraft_tests}}')->where(['handle' => HANDLE])->one();
     $check($test !== null && $test['status'] === 'running' && $test['name'] === 'Upgrade check', 'The test is still there and running');
     if (!$test) {

@@ -432,7 +432,8 @@ class PageVisitService extends Component
         // site that doesn't require consent, without an error (R14-C4): the choice waits for the consent script
         return '<script>(function(){var A=window.ABTestCraft=window.ABTestCraft||{};'
             . self::QUEUE_STUB
-            . 'A.setConsent=A.setConsent||function(v){A._consent=!!v;};})();</script>';
+            . 'A.setConsent=A.setConsent||function(v){var dl=window.dataLayer;A._consent=!!v;'
+            . 'A._consentAfter=dl&&dl.length?[dl.length,dl[dl.length-1]]:null;};})();</script>';
     }
 
     /**

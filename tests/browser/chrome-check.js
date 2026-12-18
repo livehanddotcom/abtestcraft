@@ -118,8 +118,11 @@ async function submitForm(v, how) {
   const before = JSON.parse(php('count', String(submitForm.testId)));
   await v.js(`var f=document.createElement('form');f.className='abtc-check';f.innerHTML='<input name="email" value="a@example.com"><button>Send</button>';
     var ok=document.createElement('p');ok.className='abtc-thanks';ok.hidden=${JSON.stringify(how)}!=='already';ok.textContent='Thanks';
+    if(${JSON.stringify(how)}==='fade'){ok.hidden=false;ok.style.cssText='position:fixed;opacity:0;transition:opacity 120ms';}
     document.querySelectorAll('form.abtc-check,.abtc-thanks').forEach(function(e){e.remove();});document.body.append(f,ok);
     f.addEventListener('submit',function(e){e.preventDefault();setTimeout(function(){
+      if(${JSON.stringify(how)}==='fade'){ok.style.opacity='1';}
+      if(${JSON.stringify(how)}==='animate'){ok.hidden=false;ok.animate([{opacity:0},{opacity:1}],{duration:150,delay:300,fill:'backwards'});}
       if(${JSON.stringify(how)}==='hidden'){ok.hidden=false;}
       if(${JSON.stringify(how)}==='toast'){ok.remove();var t=document.createElement('div');t.className='abtc-thanks';t.style.cssText='position:fixed;right:8px;bottom:8px';t.textContent='Thanks';document.body.append(t);}
     },300);});f.querySelector('button').click();return 1;`);
@@ -197,6 +200,22 @@ async function submitForm(v, how) {
     const t0 = await submitForm(v, 'toast');
     const t1 = counts();
     check('a form whose thank-you message is a fixed-position toast is counted', (t1.form || 0) === (t0.form || 0) + 1, JSON.stringify([t0, t1]));
+    await v.close();
+
+    // An existing message fades into view without being replaced or changing its text.
+    v = await newVisitor(chrome.port);
+    await v.go(fx.tested);
+    const f0 = await submitForm(v, 'fade');
+    const f1 = counts();
+    check('a transparent toast fading in counts once', (f1.form || 0) === (f0.form || 0) + 1, JSON.stringify([f0, f1]));
+    await v.close();
+
+    // A message a script fades in after a delay (element.animate()): no DOM change or event when it becomes visible
+    v = await newVisitor(chrome.port);
+    await v.go(fx.tested);
+    const a0 = await submitForm(v, 'animate');
+    const a1 = counts();
+    check('a message a script fades in after a delay counts once', (a1.form || 0) === (a0.form || 0) + 1, JSON.stringify([a0, a1]));
     await v.close();
 
     // Pages shown in the same document (Turbo Drive, htmx's boosted links): a click counts for the page it's on

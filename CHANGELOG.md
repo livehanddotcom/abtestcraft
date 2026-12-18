@@ -5,10 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.10.1] - 2026-12-18
+
+Sites using **Require Consent** get a new page script. ABTestCraft refreshes Blitz automatically when it detects the change. Purge other full-page caches and CDNs after deploying.
 
 ### Changed
 - With Blitz, tested pages are about 20% faster. ABTestCraft now tells Blitz a page is tested as the request starts, so Blitz no longer looks for a cached copy and records the page's contents for a page it then discards. Other pages are unaffected: a page Blitz serves through PHP spends a fraction of a millisecond more on the check, and pages served by your web server's Blitz rewrite don't run it at all.
+- Clarified the conversion API parameters. A goal ID cannot replace the required conversion type.
+- Documented when to clear Blitz after turning the original entry back on while still showing a winner.
+
+### Fixed
+- When both Google Consent Mode and `ABTestCraft.setConsent()` report a choice before the page script loads, the latest update wins. An earlier Google grant could allow analytics after a visitor withdrew consent.
+- Tracking scripts now pick up the nonce from a Content Security Policy meta tag with single-quoted content or spaces around the equals sign.
+- The **Success Message Appears** form goal now counts a confirmation that's already in the page but fully transparent once it fades in, by CSS or by a script. Before, it was taken as already shown and never counted.
+- The Tests list and dashboard widget warn when the traffic split is off or a version unexpectedly has no conversions for a goal, even before the planned sample is reached.
+- Blitz can cache a winning entry at its own address again after the original goes offline, even if **Show winner** is still on.
 
 ## [1.10.0] - 2026-12-18
 

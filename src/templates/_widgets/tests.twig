@@ -6,6 +6,7 @@
  # once it's a real result), a one-line verdict, and how far the test is
  # toward its planned sample. Tests waiting for someone to act stand out.
  #}
+{% import 'abtestcraft/tests/_results/_macros' as macros %}
 {% if rows is empty %}
     <div class="abtc-w-empty">
         <p>No tests are running.</p>
@@ -69,6 +70,8 @@
                             Too early to call{{ (stats.doubt.reason ?? null) == 'goalOff' ? '. Check its goals: see its results' }}
                         {%- endif -%}
                         {%- if craft.abtestcraft.getMissedThankYouPage(test) -%}. The form isn't being counted: see its results{%- endif -%}
+                        {% set warning = visitors ? macros.resultWarning(stats)|trim : '' %}
+                        {% if warning %}<div>{{ warning }}</div>{% endif %}
                 </div>
 
                 {% if visitors %}
