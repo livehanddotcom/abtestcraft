@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\records;
 use craft\db\ActiveRecord;
 use craft\records\Element;
 use craft\records\Site;
+use livehand\abtestcraft\services\PageCacheService;
 use yii\db\ActiveQueryInterface;
 
 /**
@@ -51,6 +52,22 @@ class TestRecord extends ActiveRecord
     public static function tableName(): string
     {
         return '{{%abtestcraft_tests}}';
+    }
+
+    /**
+     * Every change to a test (starting, pausing, ending, showing its winner, trashing it) goes through here: the
+     * pages kept out of Blitz before routing may have changed
+     */
+    public function afterSave($insert, $changedAttributes): void
+    {
+        parent::afterSave($insert, $changedAttributes);
+        PageCacheService::forgetTestedPages();
+    }
+
+    public function afterDelete(): void
+    {
+        parent::afterDelete();
+        PageCacheService::forgetTestedPages();
     }
 
     public function getSite(): ActiveQueryInterface
