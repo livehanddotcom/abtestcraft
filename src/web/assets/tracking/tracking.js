@@ -357,13 +357,18 @@
 
     /**
      * Whether an element is shown: it takes up space (not display:none, not
-     * inside a hidden parent) and isn't visibility:hidden. Measured by its
+     * inside a hidden parent) and isn't hidden or transparent. Measured by its
      * boxes rather than offsetParent, which is also null for a position:fixed
      * element such as a "Thanks!" toast.
      */
     function isVisible(el) {
-        return !!el && (el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0) &&
-               getComputedStyle(el).visibility !== 'hidden';
+        if (!el || !(el.offsetWidth || el.offsetHeight || el.getClientRects().length)) return false;
+        if (getComputedStyle(el).visibility === 'hidden') return false;
+        // A transparent container also hides the message, even when its own opacity is 1.
+        for (var node = el; node; node = node.parentElement) {
+            if (getComputedStyle(node).opacity === '0') return false;
+        }
+        return true;
     }
 
     /**
@@ -670,6 +675,13 @@
         }
 
         // Observe for DOM changes
+        // When a class starts a fade the mutation can still see opacity 0. The end of the fade
+        // changes the computed style without another DOM mutation.
+        function afterFade(event) {
+            if (event.type === 'animationend' || event.propertyName === 'opacity') checkSuccess([]);
+        }
+        document.addEventListener('transitionend', afterFade);
+        document.addEventListener('animationend', afterFade);
         var observer = new MutationObserver(checkSuccess);
         observer.observe(document.body, {
             childList: true,
@@ -687,6 +699,8 @@
 
         function cleanup() {
             observer.disconnect();
+            document.removeEventListener('transitionend', afterFade);
+            document.removeEventListener('animationend', afterFade);
             clearTimeout(timeout);
             activeObservers = activeObservers.filter(function(other) { return other !== active; });
         }

@@ -1,6 +1,7 @@
 // Runs the plugin's consent script (ConsentService::getConsentScript) the way a page would, with a cookie jar
 // and Google's dataLayer, and prints the cookies it leaves. Input (JSON on stdin):
 // {script, cookies: {name: value}, before: [dataLayer entries already there], after: [entries pushed later],
+//  earlyConsent: [calls to the head stub], beforeBody: [entries pushed after those calls but before the body script],
 //  setConsent: [true|false calls], again: true to run it once more then, as Turbo does with the next page, later: [entries pushed before the script's timers run],
 //  bannerLater: {name: value} cookies a banner sets after the page loaded, hide: true to leave the page then,
 //  requests: true to print {jar, requests: [[url, posted fields]]} instead}
@@ -51,6 +52,9 @@ if (input.queue) {
     for (const v of input.earlyConsent || []) {
         window.ABTestCraft.setConsent(v);
     }
+}
+for (const a of input.beforeBody || []) {
+    window.dataLayer.push(a);
 }
 const script = input.script.replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, '');
 const context = vm.createContext({

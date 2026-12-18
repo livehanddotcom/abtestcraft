@@ -1847,6 +1847,23 @@ class PageCacheIntegrationTest extends Unit
         $this->assertSame([true, true, true], $shown['group'], 'Shown to its group: kept out, and the pages below it');
     }
 
+    public function testTheWinnersOwnPageCanBeCachedWhenTheOriginalIsOffline(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $winner = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $tests = ABTestCraft::getInstance()->tests;
+        $test = $this->createTest($parent, $winner);
+        $this->assertTrue($tests->startTest($test));
+        $this->assertTrue($tests->completeTest($tests->getTestById((int) $test->id), Test::VARIANT_VARIANT, true));
+
+        foreach ([true, false, true] as $enabled) {
+            $parent->enabled = $enabled;
+            $this->assertTrue(Craft::$app->getElements()->saveElement($parent));
+            PageCacheService::forgetTestedPages();
+            $this->assertSame($enabled, PageCacheService::isTestedPageUri((int) $winner->siteId, (string) $winner->uri));
+        }
+    }
+
     /**
      * A test above a very large structure doesn't make the map that's read on every request large: the tested page
      * first, then the pages below it, nearest first. The rest behave as before (kept out during their render).

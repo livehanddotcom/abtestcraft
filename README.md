@@ -486,6 +486,8 @@ When a test's variant wins, ABTestCraft can **show the variant to everyone** (or
 
 The original entry still supplies anything that SEO plugins build from the page's own entry, such as its title and meta description. To make the change permanent, publish the variant (for **Change this page** tests, **Publish the variant** on the results page applies the draft to the page), or copy a variant entry's content into the original entry (and give it the variant's entry type or template, if it has its own), then stop showing the variant. To have the variant entry take the original's place instead, stop showing the variant first (while it's shown, the entry's own page is kept out of search engines), then switch off the original and give the variant entry its slug. If your template itself shows the variant differently (see [Twig Variables](#twig-variables)), that isn't part of what's published: a developer makes it the page's own design first. Another test can't run on a page while a winner is being shown there.
 
+**If you turn the original back on while still showing a different entry as the winner**, clear Blitz and purge any other full-page cache for the winning entry's own URL. While the original was offline, the winner was an ordinary page at that URL. A web server serving Blitz files directly can keep sending the saved page without its `noindex` and canonical tags.
+
 **Publish it or show it?**
 
 - **Variant wins, publish it** (**Change this page** tests): the variant draft is applied to the page, so the page itself changes, as when an editor applies a draft. You can restore earlier content from a revision. Check the byline afterwards.
@@ -707,9 +709,9 @@ POST /actions/abtestcraft/track/convert
 Parameters:
 - `testHandle` (string, required): The test handle
 - `conversionType` (string, required): phone, email, form, download, page, or custom
-- `goalId` (int, optional): Specific goal ID
+- `goalId` (positive integer, optional) is accepted for compatibility. The endpoint selects the current goal by test handle and conversion type.
 
-When calling this endpoint directly, check the page scope and, for a custom goal, the event name in your own code first. The endpoint receives the goal type or ID. Only the browser tracking script checks the page and custom event name before sending the request.
+When calling this endpoint directly, check the page scope and, for a custom goal, the event name in your own code first. Only the browser tracking script checks the page and custom event name before sending the request.
 
 No CSRF token is required, so conversions keep working on cached pages. A conversion is only recorded for a visitor who was assigned a variant (identified by their first-party cookie), requests from bots and logged-in control panel users are ignored, and the endpoint is rate limited. Easy-mode form goals are counted on the server instead, so `form` reports for them are ignored.
 

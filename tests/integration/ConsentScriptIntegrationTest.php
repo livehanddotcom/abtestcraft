@@ -130,6 +130,22 @@ class ConsentScriptIntegrationTest extends Unit
         $this->assertSame('1', $jar[self::C] ?? null);
     }
 
+    public function testTheLastConsentUpdateBeforeTheBodyScriptWins(): void
+    {
+        $queue = ABTestCraft::getInstance()->pageVisits->getQueueScript();
+        $grant = ['consent', 'update', ['analytics_storage' => 'granted']];
+        $deny = ['consent', 'update', ['analytics_storage' => 'denied']];
+        foreach ([false, true] as $again) {
+            $input = ['queue' => $queue, 'again' => $again, 'before' => [$grant, null], 'earlyConsent' => [false]];
+            $this->assertSame('0', $this->run_($input)[self::C] ?? null);
+            $this->assertSame('1', $this->run_($input + ['beforeBody' => [$grant]])[self::C] ?? null);
+
+            $input = ['queue' => $queue, 'again' => $again, 'before' => [$deny], 'earlyConsent' => [true]];
+            $this->assertSame('1', $this->run_($input)[self::C] ?? null);
+            $this->assertSame('0', $this->run_($input + ['beforeBody' => [$deny]])[self::C] ?? null);
+        }
+    }
+
     public function testAcceptingAfterPageLoadRemembersTheFirstVisitWithoutReloading(): void
     {
         $page = ['beacon' => ABTestCraft::getInstance()->pageVisits->getBeaconScript()];

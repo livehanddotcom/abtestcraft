@@ -807,12 +807,12 @@ class ABTestCraft extends BasePlugin
             (array) $headers->get('Content-Security-Policy', [], false),
             array_filter(headers_list(), fn(string $header) => stripos($header, 'Content-Security-Policy:') === 0)
         );
-        if (preg_match_all('/<meta\b[^>]*http-equiv=["\']?Content-Security-Policy\b[^>]*>/i', $html, $tags) > 0) {
-            array_push($policies, ...array_map('html_entity_decode', $tags[0]));
+        if (preg_match_all('/<meta\b[^>]*\shttp-equiv\s*=\s*["\']?Content-Security-Policy\b[^>]*>/i', $html, $m) > 0) {
+            array_push($policies, ...array_map('html_entity_decode', $m[0]));
         }
         foreach ($policies as $policy) {
             foreach (['script-src-elem', 'script-src', 'default-src'] as $directive) {
-                $pattern = '/(?:^|[\s;:"])' . $directive . '\s[^;]*\'nonce-([\w+\/=-]+)\'/i';
+                $pattern = '/(?:^|[\s;:"\'])' . $directive . '\s[^;]*\'nonce-([\w+\/=-]+)\'/i';
                 if (preg_match($pattern, (string) $policy, $m) === 1) {
                     return $m[1];
                 }

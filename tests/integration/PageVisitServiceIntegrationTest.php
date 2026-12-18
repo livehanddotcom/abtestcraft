@@ -404,6 +404,10 @@ class PageVisitServiceIntegrationTest extends Unit
             $headers->remove('Content-Security-Policy');
             $meta = '<meta http-equiv="Content-Security-Policy" content="script-src-elem \'nonce-ZWxlbQ\'">';
             $this->assertSame($element, $ours($inject(sprintf($page, $meta, ''))));
+            $meta = '<meta http-equiv = "Content-Security-Policy" content="script-src-elem \'nonce-ZWxlbQ\'">';
+            $this->assertSame($element, $ours($inject(sprintf($page, $meta, ''))));
+            $meta = "<meta http-equiv='Content-Security-Policy' content='script-src-elem &#39;nonce-ZWxlbQ&#39;'>";
+            $this->assertSame($element, $ours($inject(sprintf($page, $meta, ''))));
         } finally {
             $headers->remove('Content-Security-Policy');
             foreach ((array) $sent as $policy) {

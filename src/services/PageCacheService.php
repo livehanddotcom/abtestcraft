@@ -192,6 +192,7 @@ class PageCacheService extends Component
     {
         $tests = ABTestCraft::getInstance()->tests;
         $entryIds = [];
+        $winners = [];
         // Tests whose original page and the pages below it are kept out
         $withPages = [];
         foreach ([...$tests->getActiveTests($siteId), ...$tests->getServingTests()] as $test) {
@@ -208,15 +209,22 @@ class PageCacheService extends Component
                     }
                 }
             } elseif ($test->isServingWinner()) {
-                // The winner's own page does too (while the original is live: when it isn't, this only leaves the
-                // page uncached until the map is next made)
                 $winner = $test->getVariant((string) $test->winnerVariant)?->entryId;
                 if ($winner) {
-                    $entryIds[(int) $winner] = true;
+                    $winners[(int) $test->controlEntryId][] = (int) $winner;
                 }
                 if ($test->isServingWinnerToGroup()) {
                     $withPages[] = (int) $test->id;
                     $entryIds[(int) $test->controlEntryId] = true;
+                }
+            }
+        }
+        // SeoService only adds noindex to a shown winner's own page while the original is live.
+        if ($winners !== []) {
+            $live = Entry::find()->siteId($siteId)->id(array_keys($winners))->status(Entry::STATUS_LIVE)->ids();
+            foreach ($live as $id) {
+                foreach ($winners[$id] as $winner) {
+                    $entryIds[$winner] = true;
                 }
             }
         }
