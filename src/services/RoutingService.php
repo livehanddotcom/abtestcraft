@@ -201,8 +201,13 @@ class RoutingService extends Component
             // the form, without what they had filled in, and their conversion counted for it (R24-JZ-1, KA-1)
             // The same when the form answers with a redirect, and on a page below the tested one that's the test's own
             // goal: who comes there first has seen neither version, and counted as converted at once (R25-LB-1, LB-2)
-            $mayJoin = !Craft::$app->getRequest()->getIsPost()
-                && !FormAnswer::isFor($test)
+            $isPost = Craft::$app->getRequest()->getIsPost();
+            $isFormAnswer = !$isPost && FormAnswer::isFor($test);
+            if ($isFormAnswer) {
+                FormAnswer::consume();
+            }
+            $mayJoin = !$isPost
+                && !$isFormAnswer
                 && !($this->isCascaded && ABTestCraft::getInstance()->pageVisits->isGoalPage($test));
             $variant = ABTestCraft::getInstance()->assignment->getOrAssignVariant($test, true, $mayJoin);
             if ($variant === null) {

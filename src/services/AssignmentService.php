@@ -14,6 +14,7 @@ use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\models\Visitor;
+use livehand\abtestcraft\models\VisitorState;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\ABTestCraft;
 
@@ -58,23 +59,61 @@ class AssignmentService extends Component
      */
     public function getOrAssignVariant(Test $test, bool $countLater = false, bool $mayJoin = true): ?string
     {
+        return $this->commit($test, $this->findVisitor($test), $mayJoin, $countLater);
+    }
+
+    /**
+     * What the request says about the visitor in this test: their cookies, and their row if they have a visitor ID.
+     * Writes nothing, and reads the row once (commit() uses it instead of looking again).
+     */
+    public function findVisitor(Test $test): VisitorState
+    {
+        [$version, $code] = $this->splitCookieValue($this->getRawTestCookie($test));
+        $visitorId = $this->getVisitorId();
+        $row = false;
+        if ($visitorId !== null) {
+            $row = (new Query())
+                ->select(['variant'])
+                ->from(VisitorRecord::tableName())
+                ->where(['testId' => $test->id, 'visitorId' => $visitorId])
+                ->scalar();
+        }
+
+        return new VisitorState(
+            $version !== null && in_array($version, $test->getVersionKeys(), true) ? $version : null,
+            $code,
+            $visitorId,
+            $row !== false && $row !== null,
+            is_string($row) ? $row : null,
+        );
+    }
+
+    /**
+     * The visitor's version, given what findVisitor() read: getOrAssignVariant() in two steps, with its cookies and
+     * rows written here, in the same order
+     *
+     * @param bool $mayJoin Whether someone new to the test joins it now (null for them otherwise)
+     * @param bool $countLater A new visitor is recorded, and counted with countNewVisitors() once the page has shown
+     */
+    public function commit(Test $test, VisitorState $state, bool $mayJoin = true, bool $countLater = false): ?string
+    {
         $this->countLater = $countLater;
-        $variant = $this->getVisitorVariant($test);
+        $variant = $state->cookieVersion;
         if ($variant !== null) {
-            $variant = $this->checkCookieHasVisitor($test, $variant);
+            $variant = $this->checkCookieHasVisitor($test, $variant, $state);
         }
         if ($variant !== null) {
             $this->setVariantCookie($test, $variant);
             $this->setVisitorIdCookie($this->getOrCreateVisitorId());
         }
-        $variant ??= $this->getStoredVariant($test);
+        $variant ??= $this->getStoredVariant($test, $state);
 
         if ($variant === null) {
             $groups = $mayJoin ? ABTestCraft::getInstance()->segments->getCurrentGroups() : [];
             if (!$mayJoin || !VisitorGroups::matches($test->targeting, $groups)) {
                 return null;
             }
-            $variant = $this->assignVariant($test);
+            $variant = $this->assignVariant($test, $state);
         }
 
         // Also covers visitors assigned before the marker existed. Renewed
@@ -103,13 +142,10 @@ class AssignmentService extends Component
      *
      * @return string|null Their version, or null to assign one
      */
-    private function checkCookieHasVisitor(Test $test, string $variant): ?string
+    private function checkCookieHasVisitor(Test $test, string $variant, VisitorState $state): ?string
     {
-        $visitorId = $this->getVisitorId();
-        if (
-            $visitorId !== null
-            && VisitorRecord::find()->where(['testId' => $test->id, 'visitorId' => $visitorId])->exists()
-        ) {
+        $visitorId = $state->visitorId;
+        if ($visitorId !== null && $state->hasRow) {
             return $variant;
         }
 
@@ -117,7 +153,7 @@ class AssignmentService extends Component
         // deleted test whose handle was reused) and that version still gets visitors: a version the guardrail
         // switched off gains none (R14-C3). Otherwise they're new to the test.
         $code = $this->getTestCode($test);
-        $cookieCode = $this->splitCookieValue($this->getRawTestCookie($test))[1];
+        $cookieCode = $state->cookieCode;
         // A cookie from before 1.10.0 has no code. 1.9.0 never renewed the visitor ID, so it often expired first:
         // for a test that was running before the update, the cookie is taken as this test's, or most of its
         // visitors were split again after the update, and many saw the other version (R17-JC-1).
@@ -278,24 +314,20 @@ class AssignmentService extends Component
      * The visitor's version from the database, when they have a visitor ID but
      * lost the test's own cookie (restoring the cookie)
      */
-    private function getStoredVariant(Test $test): ?string
+    private function getStoredVariant(Test $test, VisitorState $state): ?string
     {
-        $visitorId = $this->getVisitorId();
-        if ($visitorId === null) {
+        $visitorId = $state->visitorId;
+        $version = $state->rowVersion;
+        if ($visitorId === null || $version === null || !in_array($version, $test->getVersionKeys(), true)) {
             return null;
         }
 
-        $record = VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $visitorId]);
-        if (!$record || !in_array($record->variant, $test->getVersionKeys(), true)) {
-            return null;
-        }
-
-        $this->setVariantCookie($test, $record->variant);
+        $this->setVariantCookie($test, $version);
         // Renewed with it: a test cookie outliving the visitor ID is how a
         // visitor lost their ID (R13-F2)
         $this->setVisitorIdCookie($visitorId);
 
-        return $record->variant;
+        return $version;
     }
 
     /**
@@ -350,23 +382,31 @@ class AssignmentService extends Component
 
     /**
      * Assign a variant to the current visitor
+     *
+     * @param VisitorState|null $state What findVisitor() read, so the visitor's row isn't looked up again
      */
-    public function assignVariant(Test $test): string
+    public function assignVariant(Test $test, ?VisitorState $state = null): string
     {
         $visitorId = $this->getOrCreateVisitorId();
         // Renewed with each test, so it lasts as long as the newest test's cookie
         $this->setVisitorIdCookie($visitorId);
 
-        // Check database for existing assignment
-        $existingRecord = VisitorRecord::findOne([
-            'testId' => $test->id,
-            'visitorId' => $visitorId,
-        ]);
+        // Check database for existing assignment (read already, unless the visitor ID is new: one from the visitor's
+        // overlapping first visit can have a row)
+        if ($state !== null && $state->visitorId === $visitorId) {
+            $existing = $state->rowVersion;
+        } else {
+            $existing = (new Query())
+                ->select(['variant'])
+                ->from(VisitorRecord::tableName())
+                ->where(['testId' => $test->id, 'visitorId' => $visitorId])
+                ->scalar();
+        }
 
-        if ($existingRecord) {
+        if (is_string($existing)) {
             // Set cookie and return
-            $this->setVariantCookie($test, $existingRecord->variant);
-            return $existingRecord->variant;
+            $this->setVariantCookie($test, $existing);
+            return $existing;
         }
 
         // A version picked by the traffic split
