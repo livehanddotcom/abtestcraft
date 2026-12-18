@@ -54,8 +54,8 @@
         <h3>Revenue{{ isRevenue ? ' needs more visitors' }}</h3>
         <p>
             {% if isRevenue %}Spending varies a lot from one buyer to the next, so revenue per visitor takes more visitors to settle than a purchase rate: typically two to three times as many.{% endif %}
-            {% if rev.cap %}Each visitor's spend counts up to {{ macros.money(rev.cap, rev.currency, true) }}, the level only the top 1% of buyers reach (across all versions, so it can't favor one). Without it, one wholesale-sized order could decide the test.{% endif %}
-            Refunds made in Commerce are taken off while the test runs, and orders with the statuses the plugin settings leave out don't count.
+            {% if rev.cap %}Each visitor's spend counts up to {{ macros.money(rev.cap, rev.currency) }}, the 99th percentile of buyer spend across all versions. Only amounts above that limit are left out. Without the limit, one wholesale-sized order could decide the test.{% endif %}
+            Refunds made in Commerce are taken off while the test runs, not once it has ended, and orders with the statuses the plugin settings leave out don't count.
             A buyer is a visitor with at least one order: a second order adds revenue, but doesn't make them a buyer twice.
             Average order is shown to explain the result but isn't judged on its own: a variant changes who buys, so the average can rise just because fewer people made small orders.
         </p>

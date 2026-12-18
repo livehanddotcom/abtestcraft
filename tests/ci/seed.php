@@ -154,10 +154,27 @@ $matrix->setEntryTypes([$blockType, $groupType]);
 if (!Craft::$app->getFields()->saveField($matrix)) {
     $fail('the Blocks field', $matrix->getErrors());
 }
+// A list of blocks inside a Content Block field, which Craft has from 5.8 (R23-R-F1)
+$panel = null;
+if (class_exists('craft\\fields\\ContentBlock')) {
+    $panel = new \craft\fields\ContentBlock(['name' => 'Panel', 'handle' => 'panel']);
+    $panelLayout = new FieldLayout(['type' => \craft\elements\ContentBlock::class]);
+    $panelTab = new FieldLayoutTab(['layout' => $panelLayout, 'name' => 'Content']);
+    $panelTab->setElements([new CustomField($items)]);
+    $panelLayout->setTabs([$panelTab]);
+    $panel->setFieldLayout($panelLayout);
+    if (!Craft::$app->getFields()->saveField($panel)) {
+        $fail('the Panel field', $panel->getErrors());
+    }
+}
 $articleType = new EntryType(['name' => 'Article', 'handle' => 'article', 'hasTitleField' => true]);
 $articleLayout = new FieldLayout(['type' => Entry::class]);
 $articleTab = new FieldLayoutTab(['layout' => $articleLayout, 'name' => 'Content']);
-$articleTab->setElements([new EntryTitleField(), new CustomField($matrix)]);
+$articleTab->setElements([
+    new EntryTitleField(),
+    new CustomField($matrix),
+    ...($panel ? [new CustomField($panel)] : []),
+]);
 $articleLayout->setTabs([$articleTab]);
 $articleType->setFieldLayout($articleLayout);
 if (!$entriesService->saveEntryType($articleType)) {

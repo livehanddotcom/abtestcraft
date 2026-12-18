@@ -22,6 +22,8 @@ use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\FormAnswer;
 use livehand\abtestcraft\helpers\PageLocalized;
 use livehand\abtestcraft\helpers\PrivatePage;
 use livehand\abtestcraft\helpers\VisitorRequest;
@@ -33,6 +35,14 @@ class RoutingService extends Component
 {
     private ?Test $activeTest = null;
     private ?string $activeVariant = null;
+
+    /**
+     * The ended test whose winner is shown on this page, for the template functions only: nothing is tracked
+     */
+    private ?Test $servedTest = null;
+
+    /** Set (with a test's ID) once a template has asked which version is shown (StateService) */
+    public const TEMPLATE_USE_KEY = 'templateUse.';
     private bool $isCascaded = false;
     private ?array $cascadeInfo = null;
     private ?Entry $controlEntry = null;
@@ -186,12 +196,20 @@ class RoutingService extends Component
             ABTestCraft::getInstance()->consent->removeCookiesWithoutConsent();
             return;
         } else {
-            $variant = ABTestCraft::getInstance()->assignment->getOrAssignVariant($test, true);
+            // Nobody joins on a page shown in answer to a form they sent (its errors, its next step): someone who had
+            // just accepted cookies there saw the original until then. It could turn into the variant in the middle of
+            // the form, without what they had filled in, and their conversion counted for it (R24-JZ-1, KA-1)
+            // The same when the form answers with a redirect, and on a page below the tested one that's the test's own
+            // goal: who comes there first has seen neither version, and counted as converted at once (R25-LB-1, LB-2)
+            $mayJoin = !Craft::$app->getRequest()->getIsPost()
+                && !FormAnswer::isFor($test)
+                && !($this->isCascaded && ABTestCraft::getInstance()->pageVisits->isGoalPage($test));
+            $variant = ABTestCraft::getInstance()->assignment->getOrAssignVariant($test, true, $mayJoin);
             if ($variant === null) {
                 // The test is limited to some visitors and this one isn't one
-                // of them: the original page, with no cookie or count (the
-                // page stays out of shared caches, as matching visitors get
-                // another version at the same address)
+                // of them (or may not join on this page): the original page, with
+                // no cookie or count (the page stays out of shared caches, as
+                // matching visitors get another version at the same address)
                 return;
             }
         }
@@ -251,6 +269,19 @@ class RoutingService extends Component
         if (!$this->watchingResponse) {
             $this->watchingResponse = true;
             Event::on(\yii\web\Response::class, Response::EVENT_BEFORE_SEND, fn() => $this->leaveViewUncounted());
+            // A template that stops with a plain `{% exit %}` ends PHP while the response is being prepared, after that
+            // event: what it showed until then is what the page is (R21-R-A)
+            register_shutdown_function(fn() => $this->settleViewAtExit());
+        }
+    }
+
+    /**
+     * The request ended in the middle of the page: its view is still waiting only if nothing else settled it
+     */
+    public function settleViewAtExit(): void
+    {
+        if ($this->uncountedView !== null) {
+            FailOpen::run('Counting a view of a page that ended early', fn() => $this->countView());
         }
     }
 
@@ -455,6 +486,9 @@ class RoutingService extends Component
             if ($this->servedWinnerApplies($test)) {
                 $this->controlEntry = $element;
                 $this->swapToVariant($event, $test);
+                if ($this->variantEntry($test, (string) $test->winnerVariant)) {
+                    $this->servedTest = $test;
+                }
             }
             return;
         }
@@ -473,7 +507,66 @@ class RoutingService extends Component
         $variantParent = $test->getVariantEntry((string) $test->winnerVariant);
         if ($variantParent) {
             $this->overrideTestedPageAsParent($element, $variantParent, (int) $cascadeInfo['depth']);
+            $this->servedTest = $test;
+            // `isCascaded()` answers as it did for the variant's visitors (R23-H2)
+            $this->isCascaded = true;
+            $this->cascadeInfo = $cascadeInfo;
         }
+    }
+
+    /**
+     * The test on this page for its template: a running one, or an ended one whose winner is shown. A template that
+     * shows the variant differently (`craft.abtestcraft.isShowingVariant()`) has to keep doing so then: visitors got
+     * the losing design while everything said the winner was shown (R22-JS-4).
+     */
+    public function getTemplateTest(): ?Test
+    {
+        // A `{% cache %}` block that asks, and has nothing of the entry's in it, is cleared with the page too: one from
+        // before the winner was shown kept the old design, and one from after "Stop showing" the new (R23-R-F3)
+        $page = Craft::$app->getUrlManager()->getMatchedElement();
+        if ($page instanceof Entry && $page->id) {
+            Craft::$app->getElements()->collectCacheTags(["element::{$page->id}"]);
+        }
+
+        $test = $this->activeTest ?? $this->servedTest;
+        if ($test !== null) {
+            $this->noteTemplateUse($test);
+        }
+
+        return $test;
+    }
+
+    /**
+     * The version shown on this page, for its template (see getTemplateTest()), or null
+     */
+    public function getTemplateVersion(): ?string
+    {
+        $test = $this->getTemplateTest();
+
+        return $test === null || $test === $this->activeTest ? $this->activeVariant : $test->winnerVariant;
+    }
+
+    /**
+     * Whether a template has asked which version of this test is shown: publishing the variant then changes only the
+     * content, and what the template does differently is lost
+     */
+    public function isUsedInTemplates(Test $test): bool
+    {
+        return $test->id !== null
+            && ABTestCraft::getInstance()->state->get(self::TEMPLATE_USE_KEY . $test->id) !== null;
+    }
+
+    /**
+     * Recorded once a day at most, whatever the number of views
+     */
+    private function noteTemplateUse(Test $test): void
+    {
+        $key = self::TEMPLATE_USE_KEY . $test->id;
+        FailOpen::run('Noting that a template uses the test', function () use ($key) {
+            if (Craft::$app->getCache()->add('abtestcraft.' . $key, 1, 86400)) {
+                ABTestCraft::getInstance()->state->add($key, '1');
+            }
+        });
     }
 
     /**
@@ -636,11 +729,12 @@ class RoutingService extends Component
 
     /**
      * A variant entry shown in the original's place gets the original's URI
-     * for this request (a variant draft already has it)
+     * for this request. So does a variant draft: it keeps the address the page had when it was made, which stops
+     * working when the page is moved or its slug changes (R22-JT-1).
      */
     private function keepOriginalAddress(Entry $variantEntry, Entry $original): void
     {
-        if (!$variantEntry->getIsDraft() && $variantEntry->id !== $original->id && $original->uri !== null) {
+        if ($variantEntry->id !== $original->id && $original->uri !== null) {
             $variantEntry->uri = $original->uri;
         }
     }

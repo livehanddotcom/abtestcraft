@@ -582,6 +582,89 @@ class PermissionsIntegrationTest extends Unit
         $this->assertSame('No time sent', $stored()->name);
     }
 
+    /**
+     * R22-F-1: goals, the split and variants are in other tables, so a save that changed only those left the test's
+     * own date as it was, and a form opened before it undid them without a word
+     */
+    public function testAnOlderFormCantUndoGoalsOrTheSplit(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+        $opened = new DateTime('-5 minutes');
+        $openedAt = $opened->getTimestamp();
+        $goal = fn(string $type) => [$type => ['isEnabled' => '1', 'goalType' => $type, 'mode' => 'smart']];
+        $save = fn(array $goals, string $share, ?int $savedAt) => $this->post('save', [
+            'testId' => $test->id, 'savedAt' => $savedAt, 'name' => $test->name, 'handle' => $test->handle,
+            'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
+            'goalType' => Goal::TYPE_FORM, 'goals' => $goals, 'trafficMode' => 'custom', 'trafficShares' => ['variant' => $share],
+            'whenWinnerFound' => Test::WINNER_NOTIFY,
+        ], false);
+
+        // Two forms open since then: the first one adds a goal and changes the split, and nothing else
+        $save($goal(Goal::TYPE_FORM), '50', null);
+        Db::update('{{%abtestcraft_tests}}', ['dateUpdated' => Db::prepareDateForDb($opened)], ['id' => $test->id]);
+        $save($goal(Goal::TYPE_FORM) + $goal(Goal::TYPE_PHONE), '30', $openedAt);
+        $this->assertCount(2, $this->reload($test)->getEnabledGoals());
+        $save($goal(Goal::TYPE_FORM), '50', $openedAt);
+        $refused = Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
+        $this->assertStringStartsWith('This test was saved after you opened it', (string) $refused?->getFirstError('savedAt'));
+        $this->assertCount(2, $this->reload($test)->getEnabledGoals());
+        $this->assertSame(30, $this->reload($test)->getTrafficShares()['variant']);
+    }
+
+    /**
+     * R22-F-4: a running test saved without goals counted nothing from then on
+     */
+    public function testARunningTestKeepsAGoal(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        foreach ([Test::STATUS_RUNNING => 1, Test::STATUS_PAUSED => 1, Test::STATUS_DRAFT => 0] as $status => $left) {
+            $test = $this->createTest(['status' => $status, 'controlEntryId' => $page->id, 'variantEntryId' => $other->id]);
+            $this->post('save', [
+                'testId' => $test->id, 'name' => $test->name, 'handle' => $test->handle, 'controlEntryId' => $page->id,
+                'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id, 'goalType' => Goal::TYPE_FORM, 'goals' => [],
+            ], false);
+            $this->assertCount($left, $this->reload($test)->getEnabledGoals(), $status);
+        }
+    }
+
+    /**
+     * R22-F-7, F-10: saving an ended test's settings could drop the draft visitors see as its winner, and change the
+     * split its visitors are checked against
+     */
+    public function testAnEndedTestKeepsItsDraftAndItsSplit(): void
+    {
+        [$page] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $draft = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin()->id, 'R22 winner');
+        try {
+            $test = $this->createTest(['controlEntryId' => $page->id, 'variantEntryId' => $page->id]);
+            Db::update('{{%abtestcraft_tests}}', [
+                'variantType' => Test::VARIANT_TYPE_DRAFT, 'status' => Test::STATUS_COMPLETED, 'serveWinner' => true,
+                'winnerVariant' => Test::VARIANT_VARIANT, 'endedAt' => Db::prepareDateForDb(new DateTime('-1 day')),
+            ], ['id' => $test->id]);
+            Db::update('{{%abtestcraft_variants}}', ['entryId' => null, 'draftId' => $draft->draftId], ['testId' => $test->id]);
+            $this->assertTrue($this->reload($test)->isServingWinner());
+
+            $this->post('save', [
+                'testId' => $test->id, 'name' => 'Renamed after the end', 'handle' => $test->handle, 'controlEntryId' => $page->id,
+                'variantType' => Test::VARIANT_TYPE_DRAFT, 'variantDraftId' => '', 'goalType' => Goal::TYPE_FORM,
+                'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+                'trafficMode' => 'custom', 'trafficShares' => ['variant' => '10'],
+            ], false);
+
+            $after = $this->reload($test);
+            $this->assertSame('Renamed after the end', $after->name);
+            $this->assertSame((int) $draft->draftId, (int) $after->getFirstVariant()->draftId);
+            $this->assertTrue($after->isServingWinner());
+            $this->assertSame(50, $after->getTrafficShares()['variant']);
+        } finally {
+            Craft::$app->getElements()->deleteElement($draft, true);
+        }
+    }
+
     public function testEndingAnEndedTestIsRefused(): void
     {
         Craft::$app->getUser()->setIdentity($this->admin());
@@ -605,6 +688,32 @@ class PermissionsIntegrationTest extends Unit
         $this->assertEquals($endedAt, $after->endedAt);
         $this->assertSame(1, (int) (new Query())->from('{{%abtestcraft_activity}}')
             ->where(['testId' => $test->id, 'type' => 'completed'])->count(), 'One "Ended" in the history');
+    }
+
+    /**
+     * R21-JR-F4: the guardrail took a goal the test doesn't have on, and never acted
+     */
+    public function testTheGuardrailsGoalMustBeOn(): void
+    {
+        [$page, $other] = $this->twoPagesInOneSection();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $save = function(array $guardrail) use ($page, $other): ?Test {
+            $this->post('save', [
+                'name' => 'Guardrail goal ' . StringHelper::randomString(4), 'handle' => 'guardGoal' . StringHelper::randomString(4),
+                'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
+                'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
+                'guardrail' => $guardrail + ['drop' => '25', 'confidence' => '0.99'],
+            ], false);
+
+            return Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
+        };
+
+        $refused = $save(['enabled' => '1', 'goalType' => Goal::TYPE_PHONE]);
+        $this->assertStringContainsString('must be one of the enabled goals', $refused?->getErrors('guardrail')[0] ?? '');
+        // Its own goal that's on, the primary goal, or a guardrail that's off: no matter
+        foreach ([['enabled' => '1', 'goalType' => Goal::TYPE_FORM], ['enabled' => '1', 'goalType' => ''], ['enabled' => '', 'goalType' => Goal::TYPE_PHONE]] as $guardrail) {
+            $this->assertSame([], $save($guardrail)?->getErrors('guardrail') ?? []);
+        }
     }
 
     public function testSavingWithoutAHandleIsAValidationMessage(): void
@@ -855,6 +964,16 @@ class PermissionsIntegrationTest extends Unit
         ], ['id' => $test->id]);
         $this->post('serve-winner', ['testId' => $test->id, 'serve' => '1'], false);
         $this->assertFalse($this->reload($test)->isServingWinner(), 'Showed someone else\'s draft to everyone');
+
+        $this->grantSection($manager, null, [
+            'abtestcraft:managetests', 'abtestcraft:viewresults', "viewentries:$uid", "viewpeerentries:$uid",
+            "viewpeerentrydrafts:$uid", 'editsite:' . $page->getSite()->uid,
+        ]);
+        $html = (string) $this->runPage('results', ['testId' => $test->id])->content;
+        $this->assertStringContainsString('abtc-page-problem', $html);
+        $this->assertStringNotContainsString('delete-variant-draft', $html);
+        $this->assertStringNotContainsString('You can pause or end', $html);
+        $this->assertStringNotContainsString('You can show the winning variant', $html);
 
         $this->grantSection($manager, $page);
         $this->post('serve-winner', ['testId' => $test->id, 'serve' => '1'], false);

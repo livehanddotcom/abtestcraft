@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\models;
 
 use Craft;
 use craft\base\Model;
+use craft\db\Query;
 use craft\elements\Entry;
 use craft\helpers\StringHelper;
 use DateTime;
@@ -291,6 +292,88 @@ class Test extends Model
         }
         // Any status: tested entries are often disabled or scheduled
         return Entry::find()->id($this->controlEntryId)->siteId($this->siteId)->status(null)->one();
+    }
+
+    /**
+     * How publishing could move the page or take it offline. Checked again on submit.
+     * The words go into single-quoted JavaScript strings in the results page.
+     */
+    public function getDraftPublishWarning(?Entry $draft): string
+    {
+        if (!$draft) {
+            return '';
+        }
+        $warnings = [];
+        // A draft can still have the old URI even after a slug edit or a move in a structure.
+        $sites = (new Query())->from(['draft' => '{{%elements_sites}}'])
+            ->select([
+                'page.siteId', 'page.slug', 'page.uri', 'page.enabled',
+                'newSlug' => 'draft.slug', 'newEnabled' => 'draft.enabled',
+            ])
+            ->innerJoin(['page' => '{{%elements_sites}}'], '[[page.siteId]] = [[draft.siteId]]')
+            ->innerJoin(['site' => '{{%sites}}'], '[[site.id]] = [[draft.siteId]]')
+            ->where([
+                'draft.elementId' => $draft->id, 'page.elementId' => $this->controlEntryId, 'site.dateDeleted' => null,
+            ])
+            ->all();
+        $disabledHere = $disabledElsewhere = $slugChanged = false;
+        foreach ($sites as $site) {
+            if ($site['enabled'] && !$site['newEnabled']) {
+                if ((int) $site['siteId'] === (int) $draft->siteId) {
+                    $disabledHere = true;
+                } else {
+                    $disabledElsewhere = true;
+                }
+            }
+            if ($site['uri'] !== null && $site['slug'] !== $site['newSlug']) {
+                $slugChanged = true;
+            }
+        }
+        if (!$draft->enabled) {
+            $warnings[] = 'This draft is disabled on all sites. Publishing it can take the page offline.';
+        } else {
+            if ($disabledHere) {
+                $warnings[] = 'This draft is disabled on this site. Publishing it can take the page offline.';
+            }
+            if ($disabledElsewhere) {
+                $warnings[] = 'This draft is disabled on another site. Publishing it can take the page offline there.';
+            }
+        }
+        $now = time();
+        if ($draft->expiryDate && $draft->expiryDate->getTimestamp() <= $now) {
+            $warnings[] = 'This draft has expired. Publishing it can take the page offline.'
+                . ' Check its expiry date first.';
+        } elseif ($draft->postDate && $draft->postDate->getTimestamp() > $now) {
+            $warnings[] = 'The post date of this draft is in the future.'
+                . ' Publishing it takes the page offline until then. Check the date first.';
+        }
+
+        $page = $draft->structureId ? $this->getControlEntry() : null;
+        if ($slugChanged || ($page && (int) $draft->getParentId() !== (int) $page->getParentId())) {
+            $warnings[] = 'This draft changes the slug or parent. Publishing it may change the page address.'
+                . ' Check redirects, links and Page Visits goals first.';
+        }
+
+        return implode(' ', $warnings);
+    }
+
+    /** Whether the original page is on other sites too, where publishing its variant draft changes it as well */
+    public function isPageOnSeveralSites(): bool
+    {
+        // A deleted site's rows stay until Craft empties its trash
+        return $this->controlEntryId && (new Query())->from(['page' => '{{%elements_sites}}'])
+            ->innerJoin(['site' => '{{%sites}}'], '[[site.id]] = [[page.siteId]]')
+            ->where(['page.elementId' => $this->controlEntryId, 'site.dateDeleted' => null])->count() > 1;
+    }
+
+    /**
+     * Whether the original page still exists, but not on the test's site (switched off for it, not deleted)
+     */
+    public function isControlOffSite(): bool
+    {
+        return $this->controlEntryId
+            && !$this->getControlEntry()
+            && Entry::find()->id($this->controlEntryId)->site('*')->status(null)->exists();
     }
 
     /**

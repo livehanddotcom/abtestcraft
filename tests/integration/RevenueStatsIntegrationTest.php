@@ -91,6 +91,21 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertGreaterThan(20.0, $revenue['comparisons']['variant']['liftRange']['upper']);
     }
 
+    public function testTwoLargeOrdersCanLeaveTheRevenueChangeWithoutAnUpperLimit(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 463, 'variant' => 547], ['control' => 9, 'variant' => 7]);
+        $this->buyers($test, 'control', [35.0, 45.0, 45.0, 70.0, 90.87, 100.0, 148.85, 4800.0, 4800.0]);
+        $this->buyers($test, 'variant', [35.0, 35.0, 45.0, 100.0, 100.0, 100.0, 148.85]);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $comparison = $stats['revenue']['comparisons']['variant'];
+        $this->assertFalse($stats['verdictReady']);
+        $this->assertGreaterThan(0.15, $comparison['pValue']);
+        $this->assertEqualsWithDelta(-95.29, $comparison['lift'], 0.01);
+        $this->assertNull($comparison['liftRange'], 'A finite interval would suggest a certain loss');
+    }
+
     public function testOneHugeOrderIsCappedAtThe99thPercentileOfBuyers(): void
     {
         $test = $this->createTest();
@@ -366,6 +381,10 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertStringContainsString('Relative lift: +20% (likely between', $body);
         $this->assertMatchesRegularExpression('/Absolute lift: \+\D*0\.50 per visitor/', $body);
         $this->assertStringContainsString('REVENUE (revenue per visitor, buyers, orders, revenue)', $body);
+        // R22-JV-3, JV-4
+        $this->assertStringContainsString('let it run until most returns are in', $body);
+        $judged = (new \ReflectionMethod($notifications, 'judgedOn'))->invoke($notifications, $stats);
+        $this->assertSame("Judged on: Purchases, by revenue per visitor (Variant: +20% against the original)\n", $judged);
         $this->assertMatchesRegularExpression('/Variant: \D*3\.00 per visitor \(2,000 buyers, 2,000 orders/', $body);
 
         $line = (new \ReflectionMethod($notifications, 'summariseTest'))->invoke($notifications, $test, $stats);
@@ -380,6 +399,17 @@ class RevenueStatsIntegrationTest extends Unit
         );
         $this->assertStringContainsString('judged on revenue', $diagnostics);
         $this->assertStringContainsString('2000 buyers, 2000 orders, revenue 120000', $diagnostics);
+    }
+
+    public function testTheChartKeepsPrecisionUntilCurrencyFormatting(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 3254, 'variant' => 3254]);
+        $this->buyers($test, 'variant', [862.34]);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $day = end($stats['dailyStats']);
+        $this->assertEqualsWithDelta(862.34 / 3254, $day['variant']['revenuePerVisitor'], 1e-9);
     }
 
     public function testDailyRevenuePerVisitorForTheChart(): void

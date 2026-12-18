@@ -109,6 +109,28 @@ class FrontEndIntegrationTest extends Unit
     // Running tests
     // ========================================
 
+    public function testOverlappingFirstVisitsFromTheSameFormBrowserShareAnAssignment(): void
+    {
+        $this->useSiteConfig(['requireConsent' => true]);
+        $test = $this->createTest();
+        $session = fn() => $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['X-Requested-With: XMLHttpRequest']);
+        $choice = ['_abtestcraft_consent' => '1', '_abtestcraft_first' => (string) time()];
+        $cookies = $session()['cookies'] + $choice;
+        $visit = fn(array $jar) => $this->get('/pages/original-page', $jar)['cookies']['_abtestcraft_vid'] ?? null;
+
+        // Both requests left before Set-Cookie from either response reached the browser.
+        $id = $visit($cookies);
+        $this->assertNotNull($id);
+        $this->assertTrue($id === $visit($cookies), 'Same browser got two visitor IDs');
+        $this->assertSame(1, $this->visitorCount($test));
+        $this->assertFalse($id === $visit($session()['cookies'] + $choice), 'Different browsers, same first second');
+        $this->assertSame(2, $this->visitorCount($test));
+        $this->assertFalse($visit($choice) === $visit($choice), 'The timestamp alone must never link visitors');
+
+        $this->get('/pages/original-page', ['_abtestcraft_consent' => '0', '_abtestcraft_vid' => $id] + $cookies);
+        $this->assertFalse($id === $visit($cookies), 'Consent withdrawal must break the link immediately');
+    }
+
     public function testAVisitorIsAssignedAndKeepsTheirVersion(): void
     {
         $test = $this->createTest(['trafficSplit' => 100]);
@@ -264,6 +286,63 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(1, $this->convertedVisitors($test, 'phone'));
     }
 
+    /**
+     * R21-JP-1: Craft runs a job queued during a site request from that request's own page. The winner found in a
+     * tracking request had no page, so its email waited until someone opened the control panel
+     */
+    public function testAnEmailDecidedByAConversionDoesntWait(): void
+    {
+        $this->useSiteConfig(['notificationEmails' => 'smoke@example.com']);
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $start = new DateTime('-20 days');
+        Db::update('{{%abtestcraft_tests}}', ['startedAt' => Db::prepareDateForDb($start)], ['id' => $test->id]);
+        foreach ([Test::VARIANT_CONTROL => 5000, Test::VARIANT_VARIANT => 6000] as $version => $converted) {
+            foreach ([null, Goal::TYPE_PHONE] as $goalType) {
+                $stats = new DailyStatsRecord();
+                $stats->setAttributes([
+                    'testId' => $test->id,
+                    'date' => (clone $start)->modify('+1 day')->format('Y-m-d'),
+                    'variant' => $version,
+                    'goalType' => $goalType,
+                    'impressions' => $goalType === null ? 50000 : 0,
+                    'visitors' => $goalType === null ? 50000 : 0,
+                    'conversions' => $converted,
+                    'convertedVisitors' => $converted,
+                ], false);
+                $stats->save(false);
+            }
+        }
+        $cookies = $this->get('/pages/original-page')['cookies'];
+        $waiting = fn(): array => (new Query())->select(['id'])->from(Table::QUEUE)
+            ->where(['like', 'description', 'ABTestCraft email'])->column();
+        $before = $waiting();
+
+        try {
+            $conversion = ['testHandle' => $test->handle, 'conversionType' => 'phone'];
+            $this->assertTrue($this->post('/actions/abtestcraft/track/convert', $conversion, $cookies)['json']['success'] ?? null);
+            $decided = fn() => (new Query())->select(['significanceNotifiedAt'])->from('{{%abtestcraft_tests}}')
+                ->where(['id' => $test->id])->scalar();
+            $this->assertNotEmpty($decided(), 'The conversion found the winner');
+            for ($i = 0; $i < 20 && array_diff($waiting(), $before) !== []; $i++) {
+                usleep(250000);
+            }
+            $this->assertSame([], array_values(array_diff($waiting(), $before)), 'Its email is sent by that request');
+        } finally {
+            Db::delete(Table::QUEUE, ['id' => array_diff($waiting(), $before)]);
+            ABTestCraft::getInstance()->state->delete('emailDeliveryFailure');
+        }
+    }
+
+    public function testPagesRunTheQueueThemselvesUnlessNobodyRunsTheirScripts(): void
+    {
+        $runs = fn(bool ...$request): bool => \livehand\abtestcraft\helpers\QueuedJobs::isRunByPage(...$request);
+        $this->assertTrue($runs(true, true, false, false), 'A page a visitor sees');
+        $this->assertTrue($runs(true, false, false, true), 'A control panel page');
+        $this->assertFalse($runs(true, true, false, true), 'A page sent to a bot');
+        $this->assertFalse($runs(false, true, false, false), 'JSON, or a redirect');
+        $this->assertFalse($runs(true, true, true, false), 'Part of a page');
+    }
+
     public function testPageVisitGoals(): void
     {
         $test = $this->createTest(['trafficSplit' => 100]);
@@ -392,6 +471,57 @@ class FrontEndIntegrationTest extends Unit
         $this->assertPrivate($response);
     }
 
+    /**
+     * R23-H1: the winning entry given the original's place, with the original switched off: the live page told search
+     * engines to leave it out until someone clicked "Stop showing"
+     */
+    public function testAShownWinnerThatTookTheOriginalsPlaceIsIndexed(): void
+    {
+        $this->createTest([
+            'status' => Test::STATUS_COMPLETED,
+            'winnerVariant' => Test::VARIANT_VARIANT,
+            'serveWinner' => true,
+            'endedAt' => '-1 day',
+        ]);
+        $variant = $this->pages['variant-page'];
+        $seo = fn() => new \livehand\abtestcraft\services\SeoService();
+        $this->assertStringContainsString('noindex', $this->get('/pages/variant-page')['body'], 'A copy while both are live');
+        $this->assertTrue($seo()->isUnlistedEntry((int) $variant->id, (int) $variant->siteId));
+
+        $original = Entry::find()->id($this->pages['original-page']->id)->status(null)->one();
+        $original->enabled = false;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($original));
+        try {
+            $response = $this->get('/pages/variant-page');
+            $this->assertSame('Variant page', $this->title($response));
+            $this->assertStringNotContainsString('noindex', $response['body']);
+            $this->assertArrayNotHasKey('x-robots-tag', $response['headers']);
+            $this->assertFalse($seo()->isUnlistedEntry((int) $variant->id, (int) $variant->siteId));
+        } finally {
+            $original->enabled = true;
+            Craft::$app->getElements()->saveElement($original);
+        }
+    }
+
+    /**
+     * R23-H6: another variant than the one shown is a page like any other
+     */
+    public function testAVariantThatLostIsIndexedWhileAnotherIsShown(): void
+    {
+        $test = $this->createTest([
+            'status' => Test::STATUS_COMPLETED,
+            'winnerVariant' => 'variant2',
+            'serveWinner' => true,
+            'endedAt' => '-1 day',
+        ]);
+        Db::insert('{{%abtestcraft_variants}}', [
+            'testId' => $test->id, 'key' => 'variant2', 'sortOrder' => 1, 'trafficShare' => 25,
+            'entryId' => $this->pages['contact']->id,
+        ]);
+        $this->assertStringNotContainsString('noindex', $this->get('/pages/variant-page')['body']);
+        $this->assertStringContainsString('noindex', $this->get('/pages/contact')['body']);
+    }
+
     // ========================================
     // Visitors who aren't counted
     // ========================================
@@ -511,6 +641,17 @@ class FrontEndIntegrationTest extends Unit
     }
 
     /**
+     * R21-R-A: a template that shows something and stops with a plain `{% exit %}` did show the visitor the page. They
+     * were never counted, not even when they came back, and their conversions were.
+     */
+    public function testAPageThatStopsEarlyIsCounted(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $this->assertSame(200, $this->get('/pages/original-page?gate=exit')['status']);
+        $this->assertSame([1, 1, 1], [$this->visitorCount($test), $this->dailyVisitors($test)['variant'], $this->impressions($test)]);
+    }
+
+    /**
      * R20-L4: Turbo fetching a frame's link on hover, for someone in the test: their version, not counted. Told to
      * load the whole page, a click replaced the page instead of the frame.
      */
@@ -552,6 +693,134 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame('', $withdrawn['newCookies']['_abtestcraft_vid'] ?? null, 'Visitor ID cookie removed');
 
         $this->assertSame(1, $this->visitorCount($test));
+    }
+
+    /**
+     * R24-JZ-1, KA-1: cookies accepted on the tested page, then its form sent: the answer (an error, the next step) was
+     * the first view with consent, so the page turned into the variant in the middle of the form
+     */
+    public function testNobodyJoinsATestByPostingAForm(): void
+    {
+        $this->useSiteConfig(['requireConsent' => true]);
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $session = $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['X-Requested-With: XMLHttpRequest']);
+        $form = ['CRAFT_CSRF_TOKEN' => $session['json']['csrfTokenValue'] ?? '', 'email' => 'x'];
+
+        $cookies = array_merge($session['cookies'], ['_abtestcraft_consent' => '1']);
+        $answer = $this->post('/pages/original-page', $form, $cookies);
+        $this->assertSame([200, 'Original page'], [$answer['status'], $this->title($answer)], 'As it was when they filled it in');
+        $this->assertSame([0, 0], [$this->visitorCount($test), $this->impressions($test)]);
+        $this->assertArrayNotHasKey('_abtestcraft_vid', $answer['newCookies']);
+
+        // The next time they open the page they do, and from then on a form's answer is their version's
+        $opened = $this->get('/pages/original-page', $answer['cookies']);
+        $this->assertSame('Variant page', $this->title($opened));
+        $answer = $this->post('/pages/original-page', $form, $opened['cookies']);
+        $this->assertSame([200, 'Variant page'], [$answer['status'], $this->title($answer)]);
+        $this->assertSame(1, $this->visitorCount($test));
+    }
+
+    /**
+     * R25-LB-1: the same when the form answers with a redirect back to the page (Formie 3's steps, "Add to cart")
+     */
+    public function testNobodyJoinsATestOnTheRedirectAfterAForm(): void
+    {
+        $this->useSiteConfig(['requireConsent' => true]);
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $session = $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['X-Requested-With: XMLHttpRequest']);
+        $form = ['CRAFT_CSRF_TOKEN' => $session['json']['csrfTokenValue'] ?? '', 'email' => 'x'];
+        $from = fn(string $path) => ["Referer: {$this->baseUrl}{$path}"];
+        $send = fn(array $cookies, string $page) => $this->post('/pages/contact?gate=redirect', $form, $cookies, $from($page));
+
+        // Without consent there's no cookie, and nobody joins
+        $this->assertArrayNotHasKey('_abtestcraft_form', $send($session['cookies'], '/pages/original-page')['newCookies']);
+
+        $cookies = array_merge($session['cookies'], ['_abtestcraft_consent' => '1']);
+        $answer = $send($cookies, '/pages/original-page');
+        $this->assertSame([302, (string) $test->id], [$answer['status'], $answer['newCookies']['_abtestcraft_form'] ?? null]);
+        $shown = $this->get('/pages/original-page', $answer['cookies']);
+        $this->assertSame('Original page', $this->title($shown), 'As it was when they filled it in');
+        $this->assertSame([0, ''], [$this->visitorCount($test), $shown['newCookies']['_abtestcraft_form'] ?? null]);
+        $this->assertArrayNotHasKey('_abtestcraft_vid', $shown['newCookies']);
+
+        // Their next view is an ordinary one, and once they're in, a form changes nothing
+        $opened = $this->get('/pages/original-page', array_filter($shown['cookies']));
+        $this->assertSame(['Variant page', 1], [$this->title($opened), $this->visitorCount($test)]);
+        $answer = $send($opened['cookies'], '/pages/original-page');
+        $this->assertArrayNotHasKey('_abtestcraft_form', $answer['newCookies']);
+        $this->assertSame('Variant page', $this->title($this->get('/pages/original-page', $answer['cookies'])));
+
+        // A form on a page outside the test (a login that leads to the tested page, say)
+        $answer = $send($cookies, '/pages/contact');
+        $this->assertArrayNotHasKey('_abtestcraft_form', $answer['newCookies']);
+        $this->assertSame('Variant page', $this->title($this->get('/pages/original-page', $answer['cookies'])));
+    }
+
+    public function testACookieFromADeletedTestDoesntLetSomeoneJoinOnAFormAnswer(): void
+    {
+        $this->useSiteConfig(['requireConsent' => true]);
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $session = $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['X-Requested-With: XMLHttpRequest']);
+        $url = '/pages/original-page';
+        $name = "_abtestcraft_{$test->siteId}_{$test->handle}";
+        $cookies = $session['cookies'] + [$name => 'variant.aaaaaaaaaaaa'];
+        $initial = $this->get($url, $cookies);
+        $this->assertSame('Original page', $this->title($initial));
+        $cookies = $initial['cookies'] + ['_abtestcraft_consent' => '1'];
+        $this->assertSame('variant.aaaaaaaaaaaa', $cookies[$name]);
+        $form = ['CRAFT_CSRF_TOKEN' => $session['json']['csrfTokenValue'] ?? ''];
+        $answer = $this->post($url . '?gate=redirect', $form, $cookies);
+        $this->assertSame(302, $answer['status']);
+        $shown = $this->get($url, $answer['cookies']);
+        $this->assertSame('Original page', $this->title($shown));
+        $this->assertSame(0, $this->visitorCount($test));
+        $this->assertSame('Variant page', $this->title($this->get($url, array_filter($shown['cookies']))));
+    }
+
+    public function testFormPostedToThePageWithoutAReferrerPath(): void
+    {
+        $this->useSiteConfig(['requireConsent' => true]);
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $session = $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['X-Requested-With: XMLHttpRequest']);
+        $form = ['CRAFT_CSRF_TOKEN' => $session['json']['csrfTokenValue'] ?? ''];
+        $cookies = array_merge($session['cookies'], ['_abtestcraft_consent' => '1']);
+        foreach ([[], ["Referer: {$this->baseUrl}/"]] as $headers) {
+            $answer = $this->post('/pages/original-page?gate=redirect', $form, $cookies, $headers);
+            $this->assertSame(302, $answer['status']);
+            $shown = $this->get('/pages/original-page?sent=1', $answer['cookies']);
+            $this->assertSame('Original page', $this->title($shown));
+            $this->assertSame(0, $this->visitorCount($test));
+        }
+        $this->assertSame('Variant page', $this->title($this->get('/pages/original-page', array_filter($shown['cookies']))));
+        $this->assertSame(1, $this->visitorCount($test));
+    }
+
+    /**
+     * R25-LB-2: a thank-you page below the tested page joined people who had just sent the form, and counted them as
+     * converted for a version they never saw
+     */
+    public function testNobodyJoinsATestOnItsOwnGoalPage(): void
+    {
+        if (!Craft::$app->getEntries()->getSectionByHandle('guides')) {
+            $this->markTestSkipped('Needs the Guides structure from tests/ci/seed.php');
+        }
+        $page = $this->guidePage('Brochure');
+        [$thanks, $other] = [$this->guidePage('Thank you', $page), $this->guidePage('More', $page)];
+        $test = $this->createTest(['trafficSplit' => 100]);
+        TestRecord::updateAll(['controlEntryId' => (int) $page->id, 'siteId' => (int) $page->siteId], ['id' => $test->id]);
+        $goal = ['testId' => $test->id, 'goalType' => Goal::TYPE_PAGE];
+        GoalRecord::updateAll(['config' => ['pageUrl' => "/guides/{$thanks->slug}", 'matchType' => Goal::MATCH_EXACT]], $goal);
+        $test = \livehand\abtestcraft\ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $this->assertTrue(\livehand\abtestcraft\ABTestCraft::getInstance()->cascade->doRebuildDescendants($test));
+
+        $shown = $this->get("/guides/{$thanks->slug}");
+        $this->assertSame(['Thank you', 0], [$this->title($shown), $this->visitorCount($test)]);
+        $this->assertArrayNotHasKey('_abtestcraft_vid', $shown['newCookies']);
+        // Another page below it still does, and so does the tested page; the goal page then keeps their version
+        $joined = $this->get("/guides/{$other->slug}", $shown['cookies']);
+        $this->assertArrayHasKey('_abtestcraft_vid', $joined['newCookies']);
+        $this->assertSame(1, $this->visitorCount($test));
+        $this->assertStringContainsString('"variant":"variant"', $this->get("/guides/{$thanks->slug}", $joined['cookies'])['body']);
     }
 
     // ========================================
@@ -888,12 +1157,23 @@ class FrontEndIntegrationTest extends Unit
         $this->assertStringContainsString('<p id="page-parent">Guide child</p>', $grandResponse['body']);
         $this->assertStringContainsString('<p id="page-grandparent">Guide layout C</p>', $grandResponse['body']);
 
+        $this->assertStringContainsString('variant2, showing the variant, below the tested page', $childResponse['body']);
+
         // Someone not in the test sees the real parent
         $plain = $this->get('/guides/' . $child->slug, [], 'curl/8.5.0');
         $this->assertStringContainsString('<p id="page-parent">Guide original</p>', $plain['body']);
         $plainGrand = $this->get('/guides/' . $grandchild->slug, [], 'curl/8.5.0');
         $this->assertStringContainsString('<p id="page-parent">Guide child</p>', $plainGrand['body']);
         $this->assertStringContainsString('<p id="page-grandparent">Guide original</p>', $plainGrand['body']);
+
+        // Once its winner is shown, the template is told the same on child pages (R23-H2)
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, 'variant2', true));
+        foreach ([$child, $grandchild] as $below) {
+            $this->assertStringContainsString(
+                'variant2, showing the variant, below the tested page',
+                $this->get('/guides/' . $below->slug, [], 'curl/8.5.0')['body']
+            );
+        }
     }
 
     public function testAnalyticsGetTheVersionsName(): void
@@ -934,10 +1214,27 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(['control' => 0, 'variant' => 1], $this->dailyVisitors($test));
     }
 
+    /**
+     * R22-JT-1: a draft keeps the address the page had when it was made, so its links to itself (a canonical link, a
+     * share button) led to a 404 once the page's slug had changed
+     */
+    public function testAVariantDraftHasThePagesAddressNow(): void
+    {
+        $draft = $this->variantDraft('Changed in a draft');
+        $this->createTest(['trafficSplit' => 100, 'variantDraftId' => (int) $draft->draftId]);
+        // As after the page, or a page above it, got another slug
+        Db::update('{{%elements_sites}}', ['uri' => 'pages/an-older-address'], ['elementId' => $draft->id]);
+
+        $response = $this->get('/pages/original-page');
+        $this->assertSame('Changed in a draft', $this->title($response));
+        preg_match('/id="page-url" href="([^"]+)"/', $response['body'], $link);
+        $this->assertStringEndsWith('/pages/original-page', $link[1] ?? '');
+    }
+
     public function testAVariantDraftCanBeShownToEveryone(): void
     {
         $draft = $this->variantDraft('Winning draft');
-        $this->createTest([
+        $test = $this->createTest([
             'status' => Test::STATUS_COMPLETED,
             'winnerVariant' => Test::VARIANT_VARIANT,
             'serveWinner' => true,
@@ -948,6 +1245,30 @@ class FrontEndIntegrationTest extends Unit
         $response = $this->get('/pages/original-page', [], 'curl/8.5.0');
         $this->assertSame('Winning draft', $this->title($response));
         $this->assertSame([], $this->abtestcraftCookies($response));
+        // A template that shows the variant differently still does (R22-JS-4); nothing is tracked
+        $this->assertStringContainsString('<p id="page-version">variant, showing the variant</p>', $response['body']);
+        $this->assertStringNotContainsString('"testHandle"', $response['body']);
+        $this->assertTrue(ABTestCraft::getInstance()->routing->isUsedInTemplates($test));
+        $this->assertStringContainsString('<p id="page-version">none</p>', $this->get('/pages/contact')['body']);
+    }
+
+    /**
+     * R23-R-F3: a `{% cache %}` block that asks which version is shown, with nothing of the entry's in it, kept the old
+     * design once the winner was shown: it's cleared with the page now
+     */
+    public function testACachedBlockThatAsksForTheVersionBelongsToThePage(): void
+    {
+        $page = $this->pages['original-page'];
+        $elements = Craft::$app->getElements();
+        Craft::$app->getUrlManager()->setMatchedElement($page);
+        $elements->startCollectingCacheInfo();
+        try {
+            (new \livehand\abtestcraft\variables\ABTestCraftVariable())->isShowingVariant();
+        } finally {
+            [$dependency] = $elements->stopCollectingCacheInfo();
+            Craft::$app->getUrlManager()->setMatchedElement(false);
+        }
+        $this->assertContains("element::{$page->id}", $dependency->tags ?? []);
     }
 
     public function testAWinnerThatIsntServedLeavesTheOriginal(): void

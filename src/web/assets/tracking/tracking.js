@@ -33,7 +33,12 @@
 
     /** Tracking for each test running on this page */
     var instances = [];
-    var startedHandles = {};
+    var startedHandles = Object.create(null);
+
+    // The choice may have changed since the server rendered the page, even between tag callbacks.
+    function canReport() {
+        return !A.hasConsent || A.hasConsent();
+    }
 
     /**
      * Start tracking one test's goals on this page. offPage: not the test's
@@ -57,7 +62,7 @@
      * (it reads earlier entries when it loads, so nothing is lost)
      */
     function pushToDataLayer(event, extra) {
-        if (!enableDataLayer) return;
+        if (!enableDataLayer || !canReport()) return;
         window.dataLayer = window.dataLayer || [];
         var data = {
             'event': event,
@@ -130,9 +135,6 @@
             postConversion(goalType, goalId);
         }
 
-        // Push to dataLayer for GA4 if enabled (hasConsent is there when consent is required: withdrawn on this page,
-        // the server doesn't count it either)
-        if (A.hasConsent && !A.hasConsent()) return;
         pushToDataLayer('abtestcraft_conversion', { 'conversion_type': goalType });
     }
 
@@ -331,8 +333,15 @@
     function matchesSelector(element, selector) {
         if (!selector || !element) return false;
 
+        // The element itself or one it's inside, by the whole selector: split at its commas, ":not(.a, .b)" became two
+        // halves that each mean something else (R22-G-F3)
         try {
-            // Split multiple selectors and check each
+            return !!element.closest(selector);
+        } catch (e) {
+            // One of several isn't valid ("form.contact, "): each on its own, below
+        }
+
+        try {
             var selectors = selector.split(',').map(function(s) { return s.trim(); });
             for (var i = 0; i < selectors.length; i++) {
                 if (element.matches(selectors[i])) return true;
@@ -363,7 +372,8 @@
     function urlMatchesPath(url, goalPath, matchType) {
         if (!goalPath) return false;
 
-        var currentPath = pathOf(url || window.location.href);
+        // An external link written without a path still visits the root.
+        var currentPath = pathOf(url || window.location.href) || '/';
         var goal = pathOf(goalPath);
         // "thank-you" is the page /thank-you; "contains" means any part of the path
         if (goal && goal.charAt(0) !== '/' && matchType !== 'contains') goal = '/' + goal;
@@ -388,7 +398,7 @@
      */
     function pathOf(value) {
         var parts = String(value).toLowerCase().trim().split('#')[0].split('?');
-        var path = parts[0].replace(/^https?:\/\/[^\/]+/, '');
+        var path = parts[0].replace(/^(?:https?:)?\/\/[^\/]+/, '');
         var m = path.match(/^(.*?)\/index\.php(\/.*)?$/);
         if (m) {
             if (m[2]) {
@@ -877,12 +887,12 @@
         // the plugin's own event, and GA4's recommended event for A/B tests
         if (!offPage) {
             pushToDataLayer('abtestcraft_impression', {});
-            if (enableDataLayer && experienceVariant) {
+            if (enableDataLayer && experienceVariant && canReport()) {
                 window.dataLayer.push({ 'event': 'experience_impression', 'exp_variant_string': experienceVariant });
             }
         }
 
-        tagClaritySession();
+        if (canReport()) tagClaritySession();
     }
 
     /**
@@ -976,7 +986,7 @@
     A._newPage = function() {
         var before = instances;
         instances = [];
-        startedHandles = {};
+        startedHandles = Object.create(null);
         earlyEvents = [];
         A._pending = [];
         for (var i = 0; i < before.length; i++) {

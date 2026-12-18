@@ -94,6 +94,9 @@ class TestsController extends Controller
         // Tests nobody is assigned to, or whose winner isn't shown, because a page is deleted or in the trash
         $missingPages = $statusFilter === 'trashed' ? [] : ABTestCraft::getInstance()->tests->getMissingPages($tests);
 
+        // Tests whose form goal waits for a thank-you page nobody reaches
+        $missedThankYou = ABTestCraft::getInstance()->pageVisits->getMissedThankYouPages($tests);
+
         $testsWithStats = [];
         foreach ($tests as $test) {
             $stats = $batchStats[$test->id] ?? [];
@@ -109,6 +112,7 @@ class TestsController extends Controller
                     : null,
                 'commerceMissing' => $commerceMissing,
                 'missingPages' => $missingPages[$test->id] ?? [],
+                'missedThankYou' => $missedThankYou[$test->id] ?? null,
             ];
         }
 
@@ -224,6 +228,7 @@ class TestsController extends Controller
         }
 
         $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $stats['earlierPages'] = ABTestCraft::getInstance()->stats->hasEarlierPages($test, $stats);
         // None for a test judged on purchases that can't be counted, as on the Tests page (R18-A4)
         $timeEstimate = ABTestCraft::getInstance()->commerce->cantReachResult($test) ? null : $stats['timeEstimate'];
 
@@ -331,7 +336,8 @@ class TestsController extends Controller
                 $user = static::currentUser();
                 $hidden = $current !== null && !$user?->admin
                     && ($user === null || !Craft::$app->getElements()->canView($current, $user));
-                if ($hidden) {
+                // An ended test gets no new draft, and without one visitors stop seeing its winner (R22-F-7)
+                if ($hidden || ($test->isCompleted() && $current !== null)) {
                     $draftId = (int) $previousDraftId;
                 }
             }
@@ -368,6 +374,12 @@ class TestsController extends Controller
         $test->primaryGoalType = $primaryGoalType !== '' ? $primaryGoalType : null;
         $primaryGoalDisabled = $test->primaryGoalType !== null
             && empty($goalsData[$test->primaryGoalType]['isEnabled']);
+
+        // The same for the guardrail's own goal: switched off, it never has a conversion to act on (R21-JR-F4)
+        $guardrailData = (array) $request->getBodyParam('guardrail', []);
+        $guardrailGoalType = self::text($guardrailData['goalType'] ?? null) ?? '';
+        $guardrailGoalDisabled = !empty($guardrailData['enabled']) && $guardrailGoalType !== ''
+            && empty($goalsData[$guardrailGoalType]['isEnabled']);
 
         // Schedule (date/time fields post in the editor's timezone). A running
         // test has already started; a start time left on it would restart it
@@ -431,8 +443,11 @@ class TestsController extends Controller
         $openedAt = $request->getBodyParam('savedAt');
         $savedSince = $testId && is_numeric($openedAt) && $test->dateUpdated !== null
             && $test->dateUpdated->getTimestamp() > (int) $openedAt;
+        // As when starting it: a test that's on without goals counted nothing from then on, and kept its old verdict
+        $nothingCounted = $goalsToSave === []
+            && in_array($test->status, [Test::STATUS_RUNNING, Test::STATUS_PAUSED], true);
         $refused = $primaryGoalDisabled || $draftProblem !== null || $goalProblems !== [] || $entryProblems !== []
-            || $savedSince;
+            || $savedSince || $guardrailGoalDisabled || $nothingCounted;
 
         // Checked again as it's saved, under the test's lock: two people saving at once can't both win
         $openedAtTime = $testId && is_numeric($openedAt) ? (int) $openedAt : null;
@@ -442,6 +457,12 @@ class TestsController extends Controller
             }
             if ($primaryGoalDisabled) {
                 $test->addError('primaryGoalType', 'The primary goal must be one of the enabled goals.');
+            }
+            if ($guardrailGoalDisabled) {
+                $test->addError('guardrail', 'The guardrail\'s goal must be one of the enabled goals.');
+            }
+            if ($nothingCounted) {
+                $test->addError('goals', 'At least one goal must stay enabled until the test ends.');
             }
             if ($draftProblem !== null) {
                 $test->addError('variantDraftIds', $draftProblem);
@@ -496,7 +517,9 @@ class TestsController extends Controller
         Craft::$app->getSession()->setNotice(
             $test->isDraftVariant() && !$testId
                 ? 'Test saved. Make your changes in the variant ' . ($test->isMultiVariant() ? 'drafts' : 'draft')
-                    . ', then start the test.'
+                    . ($test->scheduledStartAt !== null
+                        ? ' before the test starts by itself at its scheduled time.'
+                        : ', then start the test.')
                 : 'Test saved.'
         );
 
@@ -553,8 +576,13 @@ class TestsController extends Controller
             $variants[] = $variant;
         }
 
-        // The split: equal (the original gets any remainder), or a share per version
+        // The split: equal (the original gets any remainder), or a share per version. An ended test keeps the one it
+        // ran with: its visitors are checked against it.
         $versions = $count + 1;
+        if ($test->isCompleted()) {
+            $test->setVariants($variants);
+            return;
+        }
         if ($request->getBodyParam('trafficMode', 'equal') === 'custom') {
             $shares = (array) $request->getBodyParam('trafficShares', []);
             foreach ($variants as $variant) {
@@ -890,6 +918,11 @@ class TestsController extends Controller
                 );
             }
 
+            // "partner.example/landing" is saved as https://partner.example/landing (R23-JW-1)
+            if ($goalType === Goal::TYPE_PAGE && is_string($config['pageUrl'] ?? null)) {
+                $config['pageUrl'] = Goal::completeAddress($config['pageUrl']);
+            }
+
             $goalsToSave[] = [
                 'goalType' => (string) $goalType,
                 'isEnabled' => true,
@@ -1134,7 +1167,9 @@ class TestsController extends Controller
         }
         if ($publish) {
             // Check first, so a draft that can't be published doesn't end the test either
-            $problem = ABTestCraft::getInstance()->variantDrafts->publishProblem($test, static::currentUser(), $winner);
+            $warnings = (array) Craft::$app->getRequest()->getBodyParam('draftWarning', []);
+            $problem = ABTestCraft::getInstance()->variantDrafts
+                ->publishProblem($test, static::currentUser(), $winner, $warnings);
             if ($problem !== null) {
                 Craft::$app->getSession()->setError($problem);
                 return $this->redirectToPostedUrl($test);
@@ -1158,7 +1193,8 @@ class TestsController extends Controller
         $this->clearTestCounts($test);
 
         if ($publish) {
-            $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser(), $winner);
+            $result = ABTestCraft::getInstance()->variantDrafts
+                ->publish($test, static::currentUser(), $winner, $warnings);
             $result === true
                 ? Craft::$app->getSession()->setNotice('Test completed. ' . self::variantName($test, (string) $winner)
                     . ' is now published to the page.')
@@ -1224,7 +1260,8 @@ class TestsController extends Controller
 
         // The variant asked for, else the winner (or the only variant)
         $key = self::text(Craft::$app->getRequest()->getBodyParam('variant')) ?: null;
-        $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser(), $key);
+        $warnings = (array) Craft::$app->getRequest()->getBodyParam('draftWarning', []);
+        $result = ABTestCraft::getInstance()->variantDrafts->publish($test, static::currentUser(), $key, $warnings);
         $key ??= Variant::isVariantKey((string) $test->winnerVariant)
             ? (string) $test->winnerVariant
             : ($test->getVariantKeys()[0] ?? Variant::KEY_FIRST);

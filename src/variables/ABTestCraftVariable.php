@@ -9,9 +9,12 @@ use craft\elements\Entry;
 use craft\i18n\Locale;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\helpers\Percent;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\Statistics;
+use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 
 /**
@@ -165,7 +168,7 @@ class ABTestCraftVariable
      */
     public function getActiveVariant(): ?string
     {
-        return ABTestCraft::getInstance()->routing->getActiveVariant();
+        return ABTestCraft::getInstance()->routing->getTemplateVersion();
     }
 
     /**
@@ -175,7 +178,10 @@ class ABTestCraftVariable
      */
     public function getActiveVariantLabel(): ?string
     {
-        return ABTestCraft::getInstance()->routing->getActiveVariantLabel();
+        $routing = ABTestCraft::getInstance()->routing;
+        $version = $routing->getTemplateVersion();
+
+        return $version !== null ? $routing->getTemplateTest()?->getVersionLabel($version) : null;
     }
 
     /**
@@ -204,6 +210,12 @@ class ABTestCraftVariable
         ];
     }
 
+    /** The smallest change tests are planned to find, in percent (10.0) */
+    public function getMinimumDetectablePercent(): float
+    {
+        return round(ABTestCraft::getInstance()->getSettings()->minimumDetectableEffect * 100, 1);
+    }
+
     /**
      * The site's time zone name, for dates that go with the day count and the
      * chart's days: those follow the site's clock, not the person's own zone
@@ -220,6 +232,33 @@ class ABTestCraftVariable
     public function isCommerceInstalled(): bool
     {
         return ABTestCraft::getInstance()->commerce->isCommerceInstalled();
+    }
+
+    /**
+     * Whether the settings have a kind of goal switched off for the whole site: no test counts it then, and neither the
+     * test's form nor its results said why (R21-JR-F9)
+     */
+    public function isGoalSwitchedOff(string $goalType): bool
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+
+        return match ($goalType) {
+            Goal::TYPE_PHONE => !$settings->trackPhoneClicks,
+            Goal::TYPE_EMAIL => !$settings->trackEmailClicks,
+            Goal::TYPE_FORM => !$settings->trackFormSubmissions,
+            Goal::TYPE_DOWNLOAD => !$settings->trackFileDownloads,
+            default => false,
+        };
+    }
+
+    /**
+     * The thank-you page a test's form goal waits for and the page its visitors arrive on instead, or null
+     *
+     * @return array{address: string, count: int, page: string}|null
+     */
+    public function getMissedThankYouPage(\livehand\abtestcraft\models\Test $test): ?array
+    {
+        return ABTestCraft::getInstance()->pageVisits->getMissedThankYouPages([$test])[$test->id] ?? null;
     }
 
     /**
@@ -309,7 +348,7 @@ class ABTestCraftVariable
             $threshold = (new Settings())->significanceThreshold;
         }
         $rows = [];
-        foreach ([0.05, 0.10, 0.15, 0.20, 0.25] as $mde) {
+        foreach ([0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50] as $mde) {
             $row = ['mde' => $mde, 'perVersion' => [], 'days' => [], 'time' => []];
             foreach ([1, 3] as $variants) {
                 $confidence = 1 - (1 - $threshold) / $variants;
@@ -357,13 +396,13 @@ class ABTestCraftVariable
     }
 
     /**
-     * Check if there's an active test on the current page
+     * Check if there's an active test on the current page: a running one, or an ended one whose winner is shown
      *
      * Usage: {% if craft.abtestcraft.hasActiveTest() %}...{% endif %}
      */
     public function hasActiveTest(): bool
     {
-        return ABTestCraft::getInstance()->routing->hasActiveTest();
+        return ABTestCraft::getInstance()->routing->getTemplateTest() !== null;
     }
 
     /**
@@ -373,7 +412,7 @@ class ABTestCraftVariable
      */
     public function isShowingVariant(): bool
     {
-        return ABTestCraft::getInstance()->routing->isShowingVariant();
+        return Variant::isVariantKey(ABTestCraft::getInstance()->routing->getTemplateVersion());
     }
 
     /**
@@ -383,7 +422,15 @@ class ABTestCraftVariable
      */
     public function isShowingControl(): bool
     {
-        return ABTestCraft::getInstance()->routing->isShowingControl();
+        return ABTestCraft::getInstance()->routing->getTemplateVersion() === Test::VARIANT_CONTROL;
+    }
+
+    /**
+     * Whether a template asks which version of this test is shown (the control panel says what publishing leaves out)
+     */
+    public function isUsedInTemplates(Test $test): bool
+    {
+        return ABTestCraft::getInstance()->routing->isUsedInTemplates($test);
     }
 
     // =========================================================================

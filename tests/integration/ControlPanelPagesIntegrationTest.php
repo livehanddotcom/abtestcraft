@@ -9,8 +9,10 @@ use Craft;
 use craft\controllers\PluginsController;
 use craft\db\Query;
 use craft\elements\User;
+use craft\elements\Entry;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
+use craft\models\Site;
 use craft\web\View;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
@@ -123,7 +125,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertSame('No clear winner', $this->headline($this->results($test)));
         $html = $text($test);
         $this->assertStringNotContainsString('reasonable choice', $html);
-        $this->assertStringContainsString('It came close, at 99.1% confidence, but a winner needs 99.9% now.', $html);
+        $this->assertStringContainsString('The variant came close to beating the original, at 99.1% confidence, but a winner needs 99.9% now.', $html);
         $this->assertStringContainsString('a winner needs 96% the first time the test is judged, at its planned sample, and 99.9% after that', $html);
 
         // Called, then a little less sure
@@ -398,6 +400,43 @@ class ControlPanelPagesIntegrationTest extends Unit
     }
 
     /**
+     * R21-JQ-1: "Ends in 25 days" stood beside "about 29 more days", and nobody put the two together before the email
+     * that said it had ended without a result
+     */
+    public function testAnEndBeforeTheResultIsSaid(): void
+    {
+        $test = $this->createTest(['name' => 'Smoke early end', 'startedAt' => '-10 days', 'goals' => [Goal::TYPE_FORM], 'primaryGoalType' => Goal::TYPE_FORM]);
+        $this->addStats($test, 1000, 50, 1000, 52);
+        $end = function (string $when) use ($test): string {
+            Db::update('{{%abtestcraft_tests}}', ['scheduledEndAt' => Db::prepareDateForDb(new DateTime($when))], ['id' => $test->id]);
+            $fresh = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+            preg_match('/- Smoke early end .*/', (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary(), $line);
+            return html_entity_decode(preg_replace('/\s+/', ' ', $this->results($fresh)), ENT_QUOTES) . ($line[0] ?? 'no line');
+        };
+        $early = $end('+5 days');
+        $this->assertStringContainsString('The test is set to end before that, on ', $early);
+        $this->assertStringContainsString('It ends before that, on ', $early);
+        $late = $end('+900 days');
+        $this->assertStringContainsString('more days', $late);
+        $this->assertStringNotContainsString('before that', $late);
+    }
+
+    /** R21-JQ-3: every difference on every goal was in green or red */
+    public function testOnlyTheResultIsInColourAmongTheGoals(): void
+    {
+        $cells = fn(string $html): int => preg_match_all('/<td class="abtc-lift-(up|down)">/', $html);
+        $test = $this->createTest(['startedAt' => '-20 days', 'goals' => [Goal::TYPE_FORM, Goal::TYPE_PHONE], 'primaryGoalType' => Goal::TYPE_FORM]);
+        $this->addStats($test, 50000, 5000, 50000, 5030);
+        $this->addGoalStats($test, Goal::TYPE_PHONE, 400, 412);
+        $this->assertSame(0, $cells($this->results($test)), 'Nothing decided');
+
+        $won = $this->createTest(['startedAt' => '-20 days', 'goals' => [Goal::TYPE_FORM, Goal::TYPE_PHONE], 'primaryGoalType' => Goal::TYPE_FORM]);
+        $this->addStats($won, 50000, 5000, 50000, 6000);
+        $this->addGoalStats($won, Goal::TYPE_PHONE, 400, 412);
+        $this->assertSame(1, $cells($this->results($won)), 'Only the goal the test is judged on');
+    }
+
+    /**
      * Paused: no estimate in the weekly summary, as nothing is being collected
      */
     public function testTheWeeklySummaryForAPausedTest(): void
@@ -470,7 +509,8 @@ class ControlPanelPagesIntegrationTest extends Unit
      */
     public function testFirstDayAndProvisionalWording(): void
     {
-        $test = $this->createTest(['startedAt' => '-1 hour']);
+        // (not an hour ago: run just after midnight, that's yesterday)
+        $test = $this->createTest(['startedAt' => '-1 minute']);
         $this->addStats($test, 50, 5, 50, 6);
         $html = $this->results($test);
         $this->assertStringContainsString('Started today (runs at least', $html);
@@ -513,6 +553,417 @@ class ControlPanelPagesIntegrationTest extends Unit
 
         $html = $this->results($test);
         $this->assertStringContainsString('% of visitors are seeing the variant, but the test sends', $html);
+    }
+
+    /**
+     * R21-S1: "safe to act on" stood beside the red warning about the split, or about a version without conversions,
+     * and the list, the widget and the link for clients said nothing
+     */
+    public function testAResultWithAWarningIsNeverSafeToActOn(): void
+    {
+        $cases = [
+            'split' => [[24000, 2400, 16000, 1920], "Visitors aren't split as the test is set to: the split is Original 60%, Variant 40%, but it should be Original 50%, Variant 50%."],
+            'none' => [[16000, 1600, 16000, 0], "The variant has no form submissions, though about 1,600 were expected at the other versions' rate."],
+        ];
+        foreach ($cases as $case => [$numbers, $why]) {
+            $name = "000 Doubt {$case} " . StringHelper::randomString(4);
+            $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days', 'primaryGoalType' => Goal::TYPE_FORM]);
+            $this->addStats($test, ...$numbers);
+
+            $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
+            $pages = ['results' => $this->results($test), 'link' => $this->report($link->token)['html']];
+            foreach ($pages as $page => $html) {
+                $html = (string) preg_replace('/\s+/', ' ', html_entity_decode($html, ENT_QUOTES));
+                $this->assertStringNotContainsString('safe to act on', $html, "{$case} {$page}");
+                $this->assertStringContainsString("don't act on this result yet", $html, "{$case} {$page}");
+                $this->assertStringContainsString($why, $html, "{$case} {$page}");
+            }
+            // Ending it warns too, and no button suggests it
+            $this->assertStringContainsString('a winner chosen now may be the wrong one', html_entity_decode($pages['results'], ENT_QUOTES));
+            $this->assertDoesNotMatchRegularExpression('/class="btn submit"[^>]*>\s*(Show|End test)/', $pages['results']);
+            // The shared page has the rule its hidden texts need (R21-S2)
+            $this->assertStringContainsString('.visually-hidden {', $pages['link']);
+
+            $list = $this->page('tests/index', ['status' => 'all']);
+            $this->assertMatchesRegularExpression("/{$name}[\s\S]{0,5000}Check it first/", $list);
+            Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+            $this->assertMatchesRegularExpression("/{$name}[\s\S]{0,1500}Check it first/", (string) (new TestsWidget())->getBodyHtml());
+        }
+    }
+
+    /**
+     * R21-S4: ended, a test whose goal was added later with another split only said so on the list
+     */
+    public function testAnEndedTestThatCantBeTrustedSaysSo(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days', 'endedAt' => '-1 hour', 'status' => Test::STATUS_COMPLETED, 'goals' => [Goal::TYPE_PHONE, Goal::TYPE_FORM], 'primaryGoalType' => Goal::TYPE_FORM]);
+        foreach ([[-19, 32000, 8000, 0], [-5, 24000, 24000, 2880]] as [$day, $original, $variant, $converted]) {
+            $date = (new DateTime("{$day} days"))->format('Y-m-d');
+            foreach ([Test::VARIANT_CONTROL => $original, Test::VARIANT_VARIANT => $variant] as $version => $visitors) {
+                $this->insertStats($test, $date, $version, null, $visitors, $converted);
+                $this->insertStats($test, $date, $version, Goal::TYPE_FORM, 0, $converted);
+            }
+        }
+        foreach ([['Goals', 'Phone Clicks', 'Phone Clicks, Form Submissions'], ['Traffic split', '20%', '50%']] as [$label, $from, $to]) {
+            $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => $label, 'from' => $from, 'to' => $to]]]);
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-10 days'))], ['id' => $item->id]);
+        }
+
+        $this->assertStringContainsString("This result can't be trusted.", html_entity_decode($this->results($this->lastTest()), ENT_QUOTES));
+    }
+
+    /**
+     * R21-JR-F1: an emptied Minimum Test Duration was saved as 0, which means no minimum
+     */
+    public function testAnEmptiedMinimumTestDurationIsAskedFor(): void
+    {
+        $settings = new \livehand\abtestcraft\models\Settings();
+        $settings->setAttributes(['minimumTestDays' => ''], false);
+        $settings->validate(['minimumTestDays']);
+        $this->assertNotEmpty($settings->getErrors('minimumTestDays'));
+
+        $settings->setAttributes(['minimumTestDays' => '0'], false);
+        $settings->validate(['minimumTestDays']);
+        $this->assertSame([], $settings->getErrors('minimumTestDays'), 'No minimum, if asked for');
+        $this->assertSame(0, $settings->minimumTestDays);
+    }
+
+    /**
+     * R21-JR-F9: a kind of goal switched off in the settings counted nothing, and neither the form nor the results said
+     */
+    public function testAGoalSwitchedOffInTheSettingsIsSaid(): void
+    {
+        $test = $this->createTest(['goals' => [Goal::TYPE_PHONE]]);
+        $this->addStats($test, 300, 0, 300, 0, Goal::TYPE_PHONE);
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $pages = fn() => html_entity_decode($this->page('tests/edit', [], ['testId' => $test->id]) . $this->results($test), ENT_QUOTES);
+        $this->assertStringNotContainsString('switched off in ABTestCraft', $pages());
+        $settings->trackPhoneClicks = false;
+        try {
+            $html = $pages();
+        } finally {
+            $settings->trackPhoneClicks = true;
+        }
+        $this->assertSame(1, substr_count($html, "This goal is switched off in ABTestCraft's settings"));
+        $this->assertStringContainsString("Phone clicks aren't being counted</strong>: they're switched off", $html);
+    }
+
+    /** R21-JP-2: the list had the variant's +13% in green beside "No significant difference" */
+    public function testAWinnerRecordedByHandDoesntColourTheResult(): void
+    {
+        $test = $this->createTest(['name' => 'Smoke by hand', 'status' => Test::STATUS_COMPLETED, 'startedAt' => '-30 days', 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_CONTROL]);
+        $this->addStats($test, 1000, 100, 1000, 113);
+        $this->assertMatchesRegularExpression('/<span class="abtc-muted">\s*\+13%/', $this->page('tests/index', ['status' => 'completed']));
+    }
+
+    /** R23-JY-4: Start test on a scheduled test started it days early, without asking */
+    public function testStartingAScheduledTestByHandAsksFirst(): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null]);
+        $edit = fn(): string => $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertStringNotContainsString('data-scheduled="', $edit());
+        Db::update('{{%abtestcraft_tests}}', ['scheduledStartAt' => Db::prepareDateForDb(new DateTime('+5 days'))], ['id' => $test->id]);
+        $this->assertMatchesRegularExpression('/start-test-btn"[^>]*data-scheduled="[^"]+"/', $edit());
+    }
+
+    /** R23-JY-5: the list said "won" for a winner picked by hand, where the results page says it was chosen */
+    public function testTheListSaysWhoPickedTheWinner(): void
+    {
+        $ended = ['status' => Test::STATUS_COMPLETED, 'startedAt' => '-30 days', 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT];
+        $this->addStats($this->createTest(['name' => '000 Picked'] + $ended), 100, 10, 100, 14);
+        $this->addStats($this->createTest(['name' => '000 Really'] + $ended), 50000, 5000, 50000, 6000);
+        $html = $this->page('tests/index', ['status' => 'all']);
+        $this->assertMatchesRegularExpression('/000 Picked[\s\S]{0,4000}?Variant chosen as the winner/', $html);
+        $this->assertMatchesRegularExpression('/000 Really[\s\S]{0,4000}?Variant won/', $html);
+    }
+
+    /** R21-JN-4: "The variant won, converting 5.59% better", in green, over "no significant difference" */
+    public function testAVariantChosenWithoutAResultIsntSaidToHaveWon(): void
+    {
+        $ended = ['status' => Test::STATUS_COMPLETED, 'startedAt' => '-30 days', 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT];
+        $chosen = $this->createTest($ended);
+        $this->addStats($chosen, 1000, 100, 1000, 106);
+        $html = $this->results($chosen);
+        $this->assertStringContainsString('The variant was chosen as the winner</h2>', $html);
+        $this->assertStringContainsString('<div class="abtc-verdict" data-tone="neutral">', $html);
+
+        // Nor the original (R22-JU-3)
+        $kept = $this->createTest(['winnerVariant' => Test::VARIANT_CONTROL] + $ended);
+        $this->addStats($kept, 1000, 100, 1000, 101);
+        $html = $this->results($kept);
+        $this->assertStringContainsString('The original was chosen as the winner</h2>', $html);
+        $this->assertStringContainsString('<div class="abtc-verdict" data-tone="neutral">', $html);
+
+        $won = $this->createTest($ended);
+        $this->addStats($won, 50000, 5000, 50000, 6000);
+        $html = $this->results($won);
+        $this->assertStringContainsString('The variant won, converting 20% better</h2>', $html);
+        $this->assertStringContainsString('<div class="abtc-verdict" data-tone="win">', $html);
+    }
+
+    /** R21-JN-2 and JN-3: what to do about a very long test, and about one that's done without a winner */
+    public function testTheResultsSayWhatToDoNext(): void
+    {
+        $slow = $this->createTest(['startedAt' => '-20 days']);
+        $this->addStats($slow, 100, 5, 100, 5);
+        $html = $this->results($slow);
+        $this->assertStringContainsString('An admin can then raise <strong>Smallest change worth detecting</strong>', $html);
+        // Raised on a day that gives a winner, one test in five has a false one (R23-JW-3)
+        $this->assertStringContainsString("Don't raise it while a test runs", html_entity_decode($html, ENT_QUOTES));
+
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $before = $settings->minimumDetectableEffect;
+        try {
+            $settings->minimumDetectableEffect = 0.5;
+            $this->assertTrue($settings->validate(['minimumDetectableEffect']), 'For quiet sites (R23-JW-5)');
+            $slower = $this->createTest(['startedAt' => '-20 days']);
+            $this->addStats($slower, 20, 1, 20, 1);
+            $html = preg_replace('/\s+/', ' ', $this->results($slower));
+            $this->assertStringContainsString('find a change of 50%. Test a goal more visitors reach', $html, 'It can\'t be raised further');
+        } finally {
+            $settings->minimumDetectableEffect = $before;
+        }
+
+        $done = $this->createTest(['startedAt' => '-30 days']);
+        $this->addStats($done, 50000, 5000, 50000, 5030);
+        $html = $this->results($done);
+        $this->assertStringContainsString("It's usually best to end the test", html_entity_decode($html, ENT_QUOTES));
+        $this->assertStringNotContainsString('Smallest change worth detecting</strong> in', $html);
+    }
+
+    /** R21-JN-1: Formie 4 leaves out forms the user may not open; saving the test then dropped them, so any form counted */
+    public function testATickedFormThatIsntListedStaysTicked(): void
+    {
+        $test = $this->createTest(['goals' => [Goal::TYPE_FORM]]);
+        Db::update('{{%abtestcraft_goals}}', ['config' => json_encode(['mode' => Goal::MODE_SMART, 'forms' => ['formie:goneForm']])], ['testId' => $test->id]);
+        $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertMatchesRegularExpression('/<input[^>]*value="formie:goneForm"[^>]*checked/', $html);
+        $this->assertStringContainsString('goneForm (not among the forms you can see', $html);
+        $this->assertStringNotContainsString('No forms found', $html);
+    }
+
+    /** R22-R-8: saving a test while its form plugin was switched off made its form goal count any form */
+    public function testAnEasyModeGoalStaysWithoutItsFormPlugin(): void
+    {
+        $test = $this->createTest(['name' => 'Smoke easy mode', 'goals' => [Goal::TYPE_FORM]]);
+        $config = ['mode' => Goal::MODE_SMART, 'forms' => ['formie:contact']];
+        Db::update('{{%abtestcraft_goals}}', ['config' => json_encode($config)], ['testId' => $test->id]);
+
+        $html = $this->page('tests/edit', [], ['testId' => $test->id]);
+        $this->assertSame(1, preg_match('/<option value="smart"[^>]*>/', $html, $option));
+        $this->assertStringContainsString('selected', $option[0]);
+        $this->assertStringNotContainsString('disabled', $option[0], 'A disabled option isn\'t posted');
+    }
+
+    /** R21-U1: a form goal whose thank-you page nobody reaches looked like a form nobody sends */
+    public function testAThankYouPageNobodyReachesIsSaidOnEveryPage(): void
+    {
+        $test = $this->createTest(['name' => 'Smoke wrong thank-you', 'goals' => [Goal::TYPE_FORM]]);
+        $config = ['mode' => Goal::MODE_ADVANCED, 'successMethod' => Goal::SUCCESS_REDIRECT, 'successSelector' => '/thank-you'];
+        Db::update('{{%abtestcraft_goals}}', ['config' => json_encode($config)], ['testId' => $test->id]);
+        $pages = fn(): string => html_entity_decode(preg_replace('/\s+/', ' ', $this->page('tests/index')
+            . $this->results($test) . $this->page('tests/edit', [], ['testId' => $test->id])), ENT_QUOTES);
+        $this->assertStringNotContainsString("so they weren't counted", $pages());
+
+        ABTestCraft::getInstance()->state->set(
+            \livehand\abtestcraft\services\PageVisitService::LANDINGS_KEY . $test->id,
+            json_encode(['address' => '/thank-you', 'count' => 7, 'page' => '/message-sent'])
+        );
+        $html = $pages();
+        $this->assertStringContainsString("The last visitors who sent the form didn't reach the goal's thank-you page, so they weren't counted.", $html);
+        $this->assertStringContainsString("The last 7 visitors who sent the form weren't counted</strong>", $html);
+        $this->assertStringContainsString('The last one arrived at <code>/message-sent</code>. If', str_replace(['</p> <p style="margin: 0;">'], ' ', $html));
+        $this->assertStringContainsString("The last 7 visitors who sent the form didn't reach <code>/thank-you</code>", $html);
+
+        // R25-LA-1: the weekly summary and the dashboard widget said nothing
+        $this->assertStringContainsString(
+            "Warning: The last visitors who sent the form didn't reach the goal's thank-you page, so they weren't counted.",
+            (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary()
+        );
+        Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+        $this->assertStringContainsString("The form isn't being counted: see its results", html_entity_decode((string) (new TestsWidget())->getBodyHtml(), ENT_QUOTES));
+    }
+
+    /**
+     * R21-S3: nothing in the entry editor said that visitors see an ended test's winner instead of the page
+     */
+    public function testTheEditorSaysWhenAWinnerIsShownInsteadOfThePage(): void
+    {
+        $control = Craft::$app->getEntries()->getEntryById((int) (new Query())->select(['id'])->from('{{%entries}}')->orderBy(['id' => SORT_ASC])->scalar());
+        $test = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT, 'serveWinner' => true, 'controlEntryId' => $control->id]);
+
+        $context = ABTestCraft::getInstance()->variantDrafts->getEditorContext($control);
+        $this->assertSame(['servedOriginal', $test->id], [$context['kind'] ?? null, $context['test']->id ?? null]);
+        $html = Craft::$app->getView()->renderTemplate('abtestcraft/_editor/notice', $context + ['canView' => true, 'canManage' => true], View::TEMPLATE_MODE_CP);
+        $this->assertStringContainsString("Everyone sees another entry at this page's address", html_entity_decode($html, ENT_QUOTES));
+
+        Db::update('{{%abtestcraft_tests}}', ['serveWinner' => false], ['id' => $test->id]);
+        $this->assertNull(ABTestCraft::getInstance()->variantDrafts->getEditorContext($control));
+    }
+
+    /**
+     * R23-H1, H5, H8: the original switched off, or the winner's own page gone: what was said wasn't what visitors saw
+     */
+    public function testAWinnerWithoutALiveOriginalIsntSaidToBeShown(): void
+    {
+        $ids = (new Query())->select(['id'])->from('{{%entries}}')->orderBy(['id' => SORT_ASC])->limit(2)->column();
+        [$control, $variant] = array_map(fn($id) => Entry::find()->id($id)->status(null)->one(), $ids);
+        $test = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT, 'serveWinner' => true]);
+        $this->addStats($test, 16000, 1600, 16000, 1920);
+        $elements = Craft::$app->getElements();
+        $this->assertStringContainsString('kept out of search engines', $this->results($test));
+        $this->assertStringContainsString('shown to everyone', $this->page('tests/index', ['status' => 'completed']));
+
+        $control->enabled = false;
+        $this->assertTrue($elements->saveElement($control));
+        try {
+            $html = html_entity_decode($this->results($this->lastTest()), ENT_QUOTES);
+            $this->assertStringContainsString("The original page isn't live", $html);
+            $this->assertStringContainsString('stop showing it here', $html);
+            $this->assertStringNotContainsString('The variant is shown to everyone', $html);
+            $this->assertStringNotContainsString('shown to everyone', $this->page('tests/index', ['status' => 'completed']));
+        } finally {
+            $control->enabled = true;
+            $elements->saveElement($control);
+        }
+
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertTrue($tests->setServeWinner($this->lastTest(), false));
+        $this->assertTrue($elements->deleteElement($variant));
+        try {
+            $this->assertStringContainsString('in the trash', (string) $tests->setServeWinner($this->lastTest(), true));
+            $this->assertFalse($this->lastTest()->isServingWinner());
+        } finally {
+            $elements->restoreElement($variant);
+        }
+        $this->assertTrue($tests->setServeWinner($this->lastTest(), true));
+    }
+
+    /**
+     * R24-JZ-4, JZ-5: a running test whose page had expired looked healthy, and "didn't make a measurable difference to
+     * any goal" read as "to none of the goals"
+     */
+    public function testARunningTestSaysItsPageIsntLiveAndWhatAnyGoalMeans(): void
+    {
+        $test = $this->createTest(['startedAt' => '-30 days', 'endedAt' => null]);
+        $this->addStats($test, 40000, 4800, 40000, 4810);
+        $results = fn(): string => html_entity_decode((string) preg_replace('/\s+/', ' ', $this->results($this->lastTest())), ENT_QUOTES);
+        $this->assertStringContainsString("make a measurable difference to the share of visitors who converted on any goal.", $results());
+
+        $control = $this->lastTest()->getControlEntry();
+        $wasEnabled = $control->enabled;
+        $elements = Craft::$app->getElements();
+        try {
+            $control->enabled = true;
+            $this->assertTrue($elements->saveElement($control, false));
+            $this->assertStringNotContainsString("The original page isn't live", $results());
+            $control->enabled = false;
+            $this->assertTrue($elements->saveElement($control, false));
+            $this->assertStringContainsString("The original page isn't live, so nobody sees it or joins the test.", strip_tags($results()));
+        } finally {
+            $control->enabled = $wasEnabled;
+            $elements->saveElement($control, false);
+        }
+    }
+
+    /** R24-KC, R23-JX: a variant published on one language's page changed blocks on the others', and nothing said so */
+    public function testPublishingSaysItReachesThePagesOtherSites(): void
+    {
+        $sites = Craft::$app->getSites();
+        $primary = $sites->getPrimarySite();
+        $others = array_diff($sites->getAllSiteIds(), [$primary->id]);
+        // A single-site install (CI's, say): a temporary second site
+        $made = null;
+        if ($others === []) {
+            $made = new Site([
+                'groupId' => $primary->groupId,
+                'name' => 'Second site',
+                'handle' => 'abtcSecond' . StringHelper::randomString(6),
+                'language' => $primary->language,
+                'hasUrls' => true,
+                'baseUrl' => 'https://second-site.example.test/',
+                'primary' => false,
+            ]);
+            $this->assertTrue($sites->saveSite($made), 'Second site: ' . json_encode($made->getErrors()));
+        }
+        $id = (new Query())->select(['id'])->from('{{%entries}}')->orderBy(['id' => SORT_ASC])->scalar();
+        $draft = Craft::$app->getDrafts()->createDraft(Entry::find()->id($id)->status(null)->one());
+        $row = ['elementId' => $id, 'siteId' => $made->id ?? reset($others)];
+        $html = fn(): string => html_entity_decode($this->results($this->lastTest()), ENT_QUOTES);
+        try {
+            $test = $this->createTest(['variantType' => Test::VARIANT_TYPE_DRAFT, 'variantEntryId' => null, 'variantDraftId' => (int) $draft->draftId]);
+            $this->addStats($test, 16000, 1600, 16000, 1920);
+            $this->assertStringContainsString('Publish the variant', $html());
+            $this->assertStringNotContainsString('This page is on other sites too', $html());
+            Db::insert('{{%elements_sites}}', $row + ['enabled' => false]);
+            $this->assertSame(2, substr_count($html(), 'This page is on other sites too'), 'The button and the End menu');
+            $draftRow = ['elementId' => $draft->id, 'siteId' => $row['siteId']];
+            Db::insert('{{%elements_sites}}', $draftRow + ['enabled' => false]);
+            try {
+                $this->assertStringNotContainsString('disabled on another site', $html());
+                Db::update('{{%elements_sites}}', ['enabled' => true], $row);
+                $this->assertStringContainsString('disabled on another site', $html());
+                Db::update('{{%elements_sites}}', ['slug' => 'before', 'uri' => 'before'], $row);
+                Db::update('{{%elements_sites}}', ['slug' => 'after', 'enabled' => true], $draftRow);
+                $this->assertStringContainsString('page address', $html());
+            } finally {
+                Db::delete('{{%elements_sites}}', $draftRow);
+            }
+            // R25-R: a deleted site doesn't count (its rows stay until Craft empties its trash)
+            Db::update('{{%sites}}', ['dateDeleted' => Db::prepareDateForDb(new DateTime())], ['id' => $row['siteId']]);
+            try {
+                $this->assertStringNotContainsString('This page is on other sites too', $html());
+            } finally {
+                Db::update('{{%sites}}', ['dateDeleted' => null], ['id' => $row['siteId']]);
+            }
+        } finally {
+            Db::delete('{{%elements_sites}}', $row);
+            // (the draft of a test that still exists can't be deleted)
+            TestRecord::deleteAll(['id' => $this->testIds]);
+            Craft::$app->getElements()->deleteElement($draft, true);
+            if ($made !== null) {
+                $sites->deleteSite($made);
+            }
+        }
+    }
+
+    public function testPublishingAnExpiredVariantWarnsAboutTakingThePageOffline(): void
+    {
+        $id = (new Query())->select(['id'])->from('{{%entries}}')->orderBy(['id' => SORT_ASC])->scalar();
+        $draft = Craft::$app->getDrafts()->createDraft(Entry::find()->id($id)->status(null)->one());
+        $warning = 'This draft has expired';
+        $other = null;
+        try {
+            $test = $this->createTest(['variantType' => Test::VARIANT_TYPE_DRAFT, 'variantEntryId' => null, 'variantDraftId' => (int) $draft->draftId]);
+            $this->addStats($test, 16000, 1600, 16000, 1920);
+            $this->assertStringNotContainsString($warning, $this->results($this->lastTest()));
+            Db::update('{{%entries}}', ['expiryDate' => Db::prepareDateForDb(new DateTime('-1 day'))], ['id' => $draft->id]);
+            $html = $this->results($this->lastTest());
+            $this->assertSame(2, preg_match_all('~onclick="return confirm\([^"]*This draft has expired~', $html), 'End menu and winner button');
+            $this->assertStringContainsString('name="draftWarning[' . $draft->id . ']" value="This draft has expired', $html);
+            $other = Craft::$app->getDrafts()->createDraft(Entry::find()->id($id)->status(null)->one());
+            TestVariants::add($test->id, null, (int) $other->draftId, share: 25, key: 'variant2');
+            $html = $this->results($this->lastTest());
+            preg_match_all('~type="radio" name="winner" value="variant[2]?".*?</label>~s', $html, $choices);
+            $this->assertCount(2, $choices[0]);
+            $this->assertStringContainsString($warning, $choices[0][0]);
+            $this->assertStringContainsString('name="draftWarning[' . $draft->id . ']" value="This draft has expired', $choices[0][0]);
+            $this->assertStringNotContainsString($warning, $choices[0][1]);
+            TestRecord::updateAll(['status' => Test::STATUS_COMPLETED], ['id' => $test->id]);
+            $this->assertStringContainsString($warning, $this->results($this->lastTest()));
+            // A post date still to come takes the page offline until then (R27 review)
+            Db::update('{{%entries}}', ['expiryDate' => null, 'postDate' => Db::prepareDateForDb(new DateTime('+1 day'))], ['id' => $draft->id]);
+            $html = $this->results($this->lastTest());
+            $this->assertStringNotContainsString($warning, $html);
+            $this->assertStringContainsString('The post date of this draft is in the future', $html);
+            $this->assertStringContainsString('name="draftWarning[' . $draft->id . ']" value="The post date', $html);
+        } finally {
+            TestRecord::deleteAll(['id' => $this->testIds]);
+            if ($other !== null) {
+                Craft::$app->getElements()->deleteElement($other, true);
+            }
+            Craft::$app->getElements()->deleteElement($draft, true);
+        }
     }
 
     public function testResultsForACompletedTestServingTheVariant(): void
@@ -601,8 +1052,8 @@ class ControlPanelPagesIntegrationTest extends Unit
         $test = $this->createTest($ended + ['winnerVariant' => Test::VARIANT_VARIANT]);
         $this->addStats($test, 16000, 2000, 16000, 1600);
         $html = preg_replace('/\s+/', ' ', $this->results($test));
-        $this->assertSame('The variant won', $this->headline($html));
-        $this->assertStringContainsString('By the numbers, the original won on any goal, at 99.9% confidence from 32,000 visitors; The variant was chosen when the test ended.', $html);
+        $this->assertSame('The variant was chosen as the winner', $this->headline($html));
+        $this->assertStringContainsString('By the numbers, the original won on any goal, at 99.9% confidence from 32,000 visitors; the variant was chosen when the test ended.', $html);
         $this->assertStringContainsString('The variant converted 20% worse than the original (99.9% confidence).', $html);
 
         // The recorded winner is level with the original, another variant is clearly better: the confidence is the winner's
@@ -673,7 +1124,16 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertNull($stats()['unevenGoalSince']);
         $goalsChanged('Phone Clicks', 'Phone Clicks, Form Submissions', '-10 days');
         // Uneven by chance alone, as looking often enough always finds: the split never changed (R20-R4)
+        $before = function(int $original, int $variant) use ($test): void {
+            foreach ([Test::VARIANT_CONTROL => $original, Test::VARIANT_VARIANT => $variant] as $version => $visitors) {
+                Db::update('{{%abtestcraft_daily_stats}}', ['visitors' => $visitors], ['and', ['testId' => $test->id, 'variant' => $version, 'goalType' => null], ['<', 'date', (new DateTime('-10 days'))->format('Y-m-d')]]);
+            }
+        };
+        $before(20000, 19000);
         $this->assertNull($stats()['unevenGoalSince']);
+        // Far more than chance: the split was changed, whatever the history says (R21-R-B)
+        $before(32000, 8000);
+        $this->assertNotNull($stats()['unevenGoalSince']);
         $split = [['label' => 'Traffic split', 'from' => '20%', 'to' => '50%']];
         ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => $split]);
         $this->assertNotNull($stats()['unevenGoalSince']);
@@ -681,7 +1141,7 @@ class ControlPanelPagesIntegrationTest extends Unit
 
         $html = preg_replace('/\s+/', ' ', $this->results($test));
         $this->assertSame("This result can't be trusted", $this->headline($html));
-        $this->assertStringContainsString('s judged on (form submissions) was added on ' . (new DateTime('-10 days'))->format('M j'), $html);
+        $this->assertStringContainsString('s judged on (form submissions) was added or changed on ' . (new DateTime('-10 days'))->format('M j'), $html);
         $this->assertStringContainsString("Can't be trusted: see its results", html_entity_decode($this->page('tests/index', ['status' => 'all']), ENT_QUOTES));
         Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
         $this->assertMatchesRegularExpression("/{$name}[\s\S]{0,1500}Can't be trusted/", html_entity_decode((string) (new TestsWidget())->getBodyHtml(), ENT_QUOTES));
@@ -693,6 +1153,255 @@ class ControlPanelPagesIntegrationTest extends Unit
         Db::update('{{%abtestcraft_daily_stats}}', ['visitors' => 20000], ['and', ['testId' => $test->id, 'goalType' => null], ['<', 'date', (new DateTime('-10 days'))->format('Y-m-d')]]);
         $this->assertNull($stats()['unevenGoalSince']);
         $this->assertTrue($stats()['verdictReady']);
+    }
+
+    /**
+     * R24-M-1, M-2: with every variant switched off by the guardrail, 46% worse was "no significant difference, so any
+     * version is a reasonable choice" on the results page, in the list and in the emails
+     */
+    public function testAVariantTheGuardrailSwitchedOffIsNeverAReasonableChoice(): void
+    {
+        $name = '000 Off ' . StringHelper::randomString(4);
+        $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days']);
+        TestVariants::add($test->id, $test->getVariants()[0]->entryId, share: 25, key: 'variant2');
+        $this->addStats($test, 40000, 4800, 4000, 260);
+        $this->insertStats($test, (new DateTime())->format('Y-m-d'), 'variant2', null, 4000, 250);
+        $off = fn(array $where) => Db::update('{{%abtestcraft_variants}}', ['disabledAt' => Db::prepareDateForDb(new DateTime('-1 day')), 'disabledReason' => 'Much worse.'], ['testId' => $test->id] + $where);
+        $results = fn(): string => html_entity_decode((string) preg_replace('/\s+/', ' ', $this->results($this->lastTest())), ENT_QUOTES);
+        $stats = fn(): array => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest());
+
+        $off([]);
+        $this->assertSame([true, false, ['variant', 'variant2'], ['variant', 'variant2']], [$stats()['verdictReady'], $stats()['isSignificant'], $stats()['clearlyWorse'], $stats()['switchedOff']]);
+        $this->assertStringContainsString('Variant A and Variant B converted worse than the original on any goal.', $results());
+        $this->assertStringContainsString('No winner; Variant A and Variant B clearly worse', $this->page('tests/index', ['status' => 'all']));
+
+        Db::update('{{%abtestcraft_tests}}', [
+            'status' => Test::STATUS_COMPLETED, 'winnerVariant' => Test::VARIANT_CONTROL,
+            'endedAt' => Db::prepareDateForDb(new DateTime()), 'guardrailTriggeredAt' => Db::prepareDateForDb(new DateTime()),
+            'guardrail' => ['enabled' => true, 'action' => Test::GUARDRAIL_END],
+        ], ['id' => $test->id]);
+        $html = $results();
+        $this->assertSame('Ended by the safety guardrail, and the original is kept', $this->headline($html));
+        $this->assertStringContainsString('Variant A and Variant B converted worse than it.', $html);
+        $this->assertStringNotContainsString('reasonable choice', $html);
+        $this->assertStringNotContainsString('may be chance', $html);
+
+        // One left, as good as the original: that one is, the other isn't
+        Db::update('{{%abtestcraft_tests}}', ['status' => Test::STATUS_RUNNING, 'winnerVariant' => null, 'endedAt' => null, 'guardrailTriggeredAt' => null], ['id' => $test->id]);
+        Db::update('{{%abtestcraft_variants}}', ['disabledAt' => null], ['testId' => $test->id, 'key' => 'variant2']);
+        Db::update('{{%abtestcraft_daily_stats}}', ['visitors' => 40000, 'convertedVisitors' => 4790], ['testId' => $test->id, 'variant' => 'variant2', 'goalType' => null]);
+        $html = $results();
+        $this->assertStringContainsString('Variant A converted worse than the original on any goal.', $html);
+        $this->assertStringContainsString('no measurable difference between the others', $html);
+
+        // Switched off for another goal than the one the test is judged on, where it's no worse
+        Db::update('{{%abtestcraft_daily_stats}}', ['convertedVisitors' => 24], ['testId' => $test->id, 'variant' => 'variant', 'goalType' => null]);
+        $html = $results();
+        $this->assertSame([], $stats()['clearlyWorse']);
+        $this->assertStringContainsString('The safety guardrail switched off Variant A for converting much worse', $html);
+        $this->assertStringContainsString('Any of the others is a reasonable choice', $html);
+        preg_match('/^- ' . $name . ' .*/m', (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary(), $line);
+        $this->assertStringContainsString('no significant difference between the versions still in the test. The safety guardrail switched off Variant A', $line[0] ?? '');
+    }
+
+    /** R24-M-2: ended by the guardrail on its third day, "this difference may be chance" stood above "very unlikely to be" */
+    public function testATestTheGuardrailEndedEarlySaysSo(): void
+    {
+        $test = $this->createTest([
+            'status' => Test::STATUS_COMPLETED, 'startedAt' => '-4 days', 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_CONTROL,
+        ]);
+        $this->addStats($test, 800, 160, 800, 40);
+        Db::update('{{%abtestcraft_tests}}', [
+            'guardrailTriggeredAt' => Db::prepareDateForDb(new DateTime('-1 day')),
+            'guardrail' => ['enabled' => true, 'action' => Test::GUARDRAIL_END],
+        ], ['id' => $test->id]);
+        $html = $this->results($this->lastTest());
+        $this->assertSame('Ended by the safety guardrail, and the original is kept', $this->headline($html));
+        // (the guardrail can watch another goal than the one shown: R25-R)
+        $this->assertStringContainsString('as the drop it found on the goal it watches is very unlikely to be chance', $html);
+        $this->assertStringNotContainsString('may be chance', $html);
+        // R25-R: the Tests list said "Original chosen as the winner"
+        $list = $this->page('tests/index', ['status' => 'completed']);
+        $this->assertStringContainsString('Ended by its safety guardrail', $list);
+    }
+
+    /**
+     * R23-JW-2: said only at the planned sample, weeks after the change: all of those visitors were for nothing
+     */
+    public function testAResultThatCantBeTrustedIsSaidBeforeThePlannedSample(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days', 'goals' => [Goal::TYPE_FORM], 'primaryGoalType' => Goal::TYPE_FORM]);
+        foreach ([[-19, 800, 200, 0], [-5, 500, 500, 50]] as [$day, $original, $variant, $converted]) {
+            $date = (new DateTime("{$day} days"))->format('Y-m-d');
+            foreach ([Test::VARIANT_CONTROL => $original, Test::VARIANT_VARIANT => $variant] as $version => $visitors) {
+                $this->insertStats($test, $date, $version, null, $visitors, $converted);
+                $this->insertStats($test, $date, $version, Goal::TYPE_FORM, 0, $converted);
+            }
+        }
+        $html = fn() => html_entity_decode($this->results($this->lastTest()), ENT_QUOTES);
+        $this->assertSame('Too early to call', $this->headline($html()));
+        $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [
+            ['label' => 'Goals', 'from' => 'Phone Clicks', 'to' => 'Form Submissions'],
+            ['label' => 'Traffic split', 'from' => '20%', 'to' => '50%'],
+        ]]);
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-10 days'))], ['id' => $item->id]);
+        $this->assertSame("This result can't be trusted", $this->headline($html()));
+        $this->assertFalse(ABTestCraft::getInstance()->stats->getTestStats($this->lastTest())['sampleReached']);
+    }
+
+    /**
+     * R22-F-3: the same when the goal was there but its settings, or where it counts, were changed
+     */
+    public function testAGoalChangedLaterWithAnotherSplitCantBeTrusted(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days', 'goals' => [Goal::TYPE_PHONE, Goal::TYPE_FORM], 'primaryGoalType' => Goal::TYPE_FORM]);
+        foreach ([[-19, 32000, 8000, 0], [-5, 24000, 24000, 2880]] as [$day, $original, $variant, $converted]) {
+            $date = (new DateTime("{$day} days"))->format('Y-m-d');
+            foreach ([Test::VARIANT_CONTROL => $original, Test::VARIANT_VARIANT => $variant] as $version => $visitors) {
+                $this->insertStats($test, $date, $version, null, $visitors, $converted);
+                $this->insertStats($test, $date, $version, Goal::TYPE_FORM, 0, $converted);
+            }
+        }
+        $uneven = fn() => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest())['unevenGoalSince'];
+        // As saving the form records it
+        $activity = ABTestCraft::getInstance()->activity;
+        $changed = function(callable $change) use ($activity): Activity {
+            $test = $this->lastTest();
+            $before = $activity->describeSettings($test);
+            $change($test);
+            $item = $activity->recordSettingsChanges($test, $before);
+            $this->assertNotNull($item);
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-10 days'))], ['id' => $item->id]);
+
+            return $item;
+        };
+        $setting = fn(string $type, array $config) => fn(Test $test) => $test->setPostedGoals(array_map(
+            fn(Goal $goal) => new Goal(['goalType' => $goal->goalType, 'isEnabled' => true, 'config' => $goal->goalType === $type ? $config : $goal->config]),
+            $test->getGoals()
+        ));
+        $changed($setting(Goal::TYPE_PHONE, ['somethingElse' => '1']));
+        $this->assertNull($uneven(), 'Another goal than the one judged');
+        $item = $changed($setting(Goal::TYPE_FORM, ['mode' => 'advanced', 'successMethod' => 'any']));
+        $this->assertNotNull($uneven());
+        Db::delete('{{%abtestcraft_activity}}', ['id' => $item->id]);
+        $this->assertNull($uneven());
+        $changed(fn(Test $test) => $test->goalScope = $test->goalScope === Test::GOAL_SCOPE_ANY ? Test::GOAL_SCOPE_TESTED : Test::GOAL_SCOPE_ANY);
+        $this->assertNotNull($uneven());
+    }
+
+    /**
+     * R22-F-2: judged on any goal, a goal switched off while the test ran still decided the winner
+     */
+    public function testAGoalSwitchedOffStillInAnyGoalIsSaid(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days', 'goals' => [Goal::TYPE_FORM]]);
+        $this->addStats($test, 10000, 1000, 10000, 1300, Goal::TYPE_PHONE);
+        $this->addGoalStats($test, Goal::TYPE_FORM, 300, 300);
+        $doubt = fn() => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest())['doubt'] ?? null;
+        $this->assertSame('goalOff', $doubt()['reason'] ?? null);
+        $this->assertStringContainsString('Phone Clicks is switched off', html_entity_decode($this->results($this->lastTest()), ENT_QUOTES));
+
+        // Judged on one goal, it isn't in the result
+        Db::update('{{%abtestcraft_tests}}', ['primaryGoalType' => Goal::TYPE_FORM], ['id' => $test->id]);
+        $this->assertNotSame('goalOff', $doubt()['reason'] ?? null);
+        Db::update('{{%abtestcraft_tests}}', ['primaryGoalType' => null], ['id' => $test->id]);
+        // Switched off after the test ended: its result was right
+        Db::update('{{%abtestcraft_tests}}', ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime('-1 hour'))], ['id' => $test->id]);
+        ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Goals', 'from' => 'Phone Clicks, Form Submissions', 'to' => 'Form Submissions']]]);
+        $this->assertNull($doubt());
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-5 days'))], ['testId' => $test->id]);
+        ABTestCraft::getInstance()->stats->invalidateStatsCache((int) $test->id);
+        $this->assertSame('goalOff', $doubt()['reason'] ?? null);
+    }
+
+    /**
+     * R23-JY-3: the weekly email said so, and the results page, the list and the widget only at the planned sample
+     */
+    public function testAGoalSwitchedOffIsSaidBeforeThePlannedSample(): void
+    {
+        $name = '000 Goal off ' . StringHelper::randomString(4);
+        $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days', 'goals' => [Goal::TYPE_FORM]]);
+        $this->addStats($test, 1000, 100, 1000, 110, Goal::TYPE_PHONE);
+        $this->addGoalStats($test, Goal::TYPE_FORM, 30, 30);
+        $html = html_entity_decode($this->results($this->lastTest()), ENT_QUOTES);
+        $this->assertSame('Too early to call', $this->headline($html));
+        $this->assertStringContainsString('Check its goals.</strong> Phone Clicks is switched off', $html);
+        $said = "/{$name}[\s\S]{0,3000}Too early to call\. Check its goals: see its results/";
+        $this->assertMatchesRegularExpression($said, $this->page('tests/index', ['status' => 'all']));
+        Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+        $this->assertMatchesRegularExpression($said, (string) (new TestsWidget())->getBodyHtml());
+    }
+
+    /**
+     * R22-F-5: given another page or variant, the test added up visitors who saw two different things
+     */
+    public function testAnotherPageOrVariantMidTestIsSaid(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days']);
+        $this->addStats($test, 30000, 3000, 30000, 3900);
+        $doubt = fn() => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest())['doubt'] ?? null;
+        $this->assertNull($doubt());
+        $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Variant', 'from' => 'One page', 'to' => 'Another']]]);
+        $at = fn(string $when) => Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime($when))], ['id' => $item->id]);
+        $at('-8 days');
+        $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
+        // On its first day: nearly everyone saw the new one
+        $at('-20 days +1 minute');
+        $this->assertNull($doubt());
+
+        // R23-R-F2: the wrong variant, put right the same day: everyone saw what it has now
+        $change = fn(int $from, int $to) => ['changes' => [['label' => 'Variant', 'from' => "Page {$from}", 'to' => "Page {$to}",
+            'fromEntries' => [['id' => $from, 'name' => "Page {$from}"]], 'toEntries' => [['id' => $to, 'name' => "Page {$to}"]]]]];
+        Db::update('{{%abtestcraft_activity}}', ['data' => $change(1, 2)], ['id' => $item->id]);
+        $at('-8 days');
+        $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
+        $back = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, $change(2, 1));
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-8 days +1 second'))], ['id' => $back->id]);
+        $this->assertNull($doubt());
+        // Put right days later: those days' visitors saw another
+        $at('-15 days');
+        $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
+
+        // R25-R-1: hours of one day, with many of the visitors in them (5% of the 60,000 is 3,000)
+        $noon = (new DateTime('-8 days'))->setTime(12, 0);
+        $during = fn(DateTime $when, DateTime $until) => [
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb($when)], ['id' => $item->id]),
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb($until)], ['id' => $back->id]),
+        ];
+        $join = fn(int $count, DateTime $when) => Db::batchInsert(
+            '{{%abtestcraft_visitors}}',
+            ['testId', 'visitorId', 'variant', 'converted', 'dateCreated', 'dateUpdated'],
+            array_map(fn(int $i) => [$test->id, StringHelper::UUID(), $i % 2 ? 'control' : 'variant', false, Db::prepareDateForDb($when), Db::prepareDateForDb($when)], range(1, $count))
+        );
+        $during((clone $noon)->modify('-1 hour'), (clone $noon)->modify('+1 hour'));
+        $join(2900, $noon);
+        $join(200, (clone $noon)->modify('+2 hours'));
+        ABTestCraft::getInstance()->stats->invalidateStatsCache((int) $test->id);
+        $this->assertNull($doubt());
+        $join(100, $noon);
+        ABTestCraft::getInstance()->stats->invalidateStatsCache((int) $test->id);
+        $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
+    }
+
+    /**
+     * R22-F-11, F-7: what happens to the winner visitors see, before it's lost
+     */
+    public function testTheFormOfATestWhoseWinnerIsShown(): void
+    {
+        $says = 'Its winner is being shown to visitors: they go back to the original page';
+        $new = 'Create a new draft of the original page when saving</option>';
+        $attributes = ['status' => Test::STATUS_COMPLETED, 'endedAt' => '-1 day', 'winnerVariant' => Test::VARIANT_VARIANT];
+        $served = $this->createTest($attributes + ['serveWinner' => true]);
+        $shown = $this->page('tests/edit', [], ['testId' => $served->id]);
+        // R22-JS-4: what a template does differently for the variant isn't published with it
+        $note = 'asks which version is shown';
+        $this->assertStringNotContainsString($note, $this->results($served));
+        ABTestCraft::getInstance()->state->set('templateUse.' . $served->id, '1');
+        $this->assertStringContainsString($note, $this->results($served));
+        $this->assertStringContainsString($says, $shown);
+        $this->assertStringNotContainsString($new, $shown);
+        $this->assertStringNotContainsString($says, $this->page('tests/edit', [], ['testId' => $this->createTest($attributes)->id]));
+        $this->assertStringContainsString($new, $this->page('tests/edit', [], ['testId' => $this->createTest(['status' => Test::STATUS_DRAFT])->id]));
     }
 
     /**
@@ -716,7 +1425,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         };
         $this->assertTrue($triggers(), 'A real drop of 46%');
         $changed('Goals', 'Phone Clicks', 'Phone Clicks, Form Submissions');
-        $this->assertTrue($triggers(), 'The split was the same all along');
+        $this->assertFalse($triggers(), 'Far too uneven for chance, though the history has no change of the split (R21-R-B)');
         $changed('Traffic split', '80%', '50%');
         $this->assertFalse($triggers());
     }
@@ -760,6 +1469,24 @@ class ControlPanelPagesIntegrationTest extends Unit
         $html = html_entity_decode(preg_replace('/\s+/', ' ', $this->results($ended)), ENT_QUOTES);
         $this->assertStringContainsString("The variant's page was deleted or is in the trash, so everyone sees the original page.", $html);
         $this->assertStringContainsString('Stop showing the variant', $html);
+
+        // R22-JT-9: an ended test's original page: the test and its results go with it, and nothing said so
+        $like = Entry::find()->uri(':notempty:')->status(null)->one();
+        $page = new Entry(['sectionId' => $like->sectionId, 'typeId' => $like->typeId, 'title' => 'R22 campaign']);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page, false));
+        try {
+            $over = $this->createTest(['controlEntryId' => $page->id, 'status' => Test::STATUS_COMPLETED, 'endedAt' => '-1 day']);
+            $goes = 'deleted with it when Craft empties its trash';
+            $this->assertSame([], ABTestCraft::getInstance()->tests->getMissingPages([$over]));
+            $this->assertStringNotContainsString('abtc-page-gone', $this->results($over));
+            Craft::$app->getElements()->deleteElement($page);
+            $over = $this->lastTest();
+            $this->assertSame([$over->id => ['control']], ABTestCraft::getInstance()->tests->getMissingPages([$over]));
+            $this->assertStringContainsString($goes, preg_replace('/\s+/', ' ', $this->page('tests/index', ['status' => 'completed'])));
+            $this->assertStringContainsString('abtc-page-gone', $this->results($over));
+        } finally {
+            Craft::$app->getElements()->deleteElement($page, true);
+        }
     }
 
     public function testResultsWhenTheVariantEntryIsGone(): void
@@ -970,6 +1697,23 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertDoesNotMatchRegularExpression('/(?:likely (?:between )?)?([+-]?\d+)% (?:to|and) \1%/', $html);
     }
 
+    public function testRevenueLimitKeepsCentsEvenWhenManyBuyersTie(): void
+    {
+        $test = $this->createTest([
+            'startedAt' => '-20 days',
+            'goals' => [Goal::TYPE_PURCHASE],
+            'primaryGoalType' => Goal::TYPE_PURCHASE,
+        ]);
+        $this->addStats($test, 3000, 40, 3000, 40, Goal::TYPE_PURCHASE);
+        foreach ([Test::VARIANT_CONTROL, Test::VARIANT_VARIANT] as $version) {
+            $this->addOrders($test, $version, 40);
+        }
+        Db::update('{{%abtestcraft_orders}}', ['amountNet' => 35.80], ['testId' => $test->id, 'amountNet' => 70]);
+        $html = $this->results($test);
+        $this->assertSame(3, substr_count($html, 'up to $35.80'));
+        $this->assertStringNotContainsString('top 1% of buyers', $html);
+    }
+
     public function testResultsJudgedOnRevenue(): void
     {
         $test = $this->createTest([
@@ -983,13 +1727,17 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->addOrders($test, Test::VARIANT_VARIANT, 2400);
 
         $html = $this->results($test);
+        $daily = explode('<summary>Daily figures</summary>', $html)[1] ?? '';
+        $this->assertStringContainsString('Variant revenue per visitor (cumulative)', $daily);
+        $this->assertStringContainsString('$1.50', explode('</table>', $daily)[0]);
         $this->assertSame('The variant earns 20% more per visitor', $this->headline($html));
         $this->assertStringContainsString('per visitor against the original', $html);
         $this->assertStringContainsString('Revenue per visitor: what each version', $html, 'The bars show revenue');
         $this->assertStringContainsString('id="abtc-revenue-title"', $html, 'The revenue table');
         $this->assertStringContainsString('The result above is judged on revenue per visitor.', $html);
         $this->assertStringContainsString('2,400', $html, 'Buyers');
-        $this->assertStringContainsString('the top 1% of buyers are capped', $html);
+        $this->assertStringNotContainsString('top 1% of buyers', $html);
+        $this->assertStringContainsString('99th percentile', $html);
         $this->assertStringContainsString('<h3>Revenue per visitor</h3>', $html, 'How to read these results');
         $this->assertStringContainsString('Better than the original', $html);
         $this->assertStringNotContainsString('No orders from visitors in the test yet', $html);
@@ -1011,6 +1759,21 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringStartsWith('The variant converts 20', $this->headline($html));
         $this->assertStringContainsString('judged on the purchase rate; revenue is shown to explain it', $html);
         $this->assertStringNotContainsString('<h3>Revenue per visitor</h3>', $html);
+    }
+
+    public function testTheRevenuePanelNamesTheGoalTheResultIsJudgedOn(): void
+    {
+        $test = $this->createTest([
+            'startedAt' => '-20 days',
+            'goals' => [Goal::TYPE_PURCHASE, Goal::TYPE_ADD_TO_CART],
+            'primaryGoalType' => null,
+        ]);
+        $this->addStats($test, 1600, 160, 1600, 170, Goal::TYPE_PURCHASE);
+
+        $html = $this->results($test);
+        $this->assertStringContainsString('id="abtc-revenue-title"', $html, 'The revenue table');
+        $this->assertStringContainsString('The result above is judged on any goal; revenue is shown', $html);
+        $this->assertStringNotContainsString('judged on the purchase rate', $html);
     }
 
     public function testResultsBeforeAnyOrder(): void
@@ -1147,9 +1910,9 @@ class ControlPanelPagesIntegrationTest extends Unit
             });
             $html = $this->page('tests/index', ['status' => 'all']);
             $this->assertStringContainsString($note, $row($html, $purchases));
-            $this->assertStringNotContainsString('days left', $row($html, $purchases), 'No estimate: purchases are what it is judged on');
+            $this->assertStringNotContainsString('days to reach the planned sample', $row($html, $purchases), 'No estimate: purchases are what it is judged on');
             $this->assertStringContainsString($note, $row($html, $carts));
-            $this->assertStringContainsString('days left', $row($html, $carts), 'Judged on forms, so its estimate stands');
+            $this->assertStringContainsString('days to reach the planned sample', $row($html, $carts), 'Judged on forms, so its estimate stands');
             $this->assertStringNotContainsString('abtc-no-commerce', $row($html, $plain));
             $this->assertStringNotContainsString('abtc-no-commerce', $row($html, $ended), 'Ended tests count nothing anyway');
             $this->assertStringNotContainsString('abtc-no-commerce', $row($html, $switchedOff), 'Its Purchases goal is off');
@@ -1387,6 +2150,23 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertMatchesRegularExpression('/>\s*Remove\s*<\/button>/', $html, 'The expired one is removed, not revoked');
     }
 
+    public function testChangingPagesIsVisibleBeforeThePlannedSample(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days']);
+        $this->addStats($test, 500, 50, 500, 56);
+        $plugin = ABTestCraft::getInstance();
+        $item = $plugin->activity->record($test, Activity::TYPE_SETTINGS, [
+            'changes' => [['label' => 'Original page', 'from' => 'Old page', 'to' => 'New page']],
+        ]);
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-8 days'))], ['id' => $item->id]);
+        $link = $plugin->shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
+        foreach ([$this->results($test), $this->report($link->token)['html']] as $html) {
+            $this->assertSame('Too early to call', $this->headline($html));
+            $this->assertStringContainsString('many visitors saw a previous', $html);
+            $this->assertStringNotContainsString('Early differences often disappear', $html);
+        }
+    }
+
     public function testResultsPageSharedWithClients(): void
     {
         $shareLinks = ABTestCraft::getInstance()->shareLinks;
@@ -1453,6 +2233,16 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringContainsString('16,000', $html, 'Thousands with a comma, as in English');
             $this->assertStringNotContainsString("16\u{202F}000", $html);
             $this->assertStringNotContainsString("16\u{00A0}000", $html);
+
+            // A British site's dates are its own (R22-JU-2)
+            $british = $app->getI18n()->getLocaleById('en-GB');
+            $app->language = 'en-GB';
+            $app->set('locale', $british);
+            $app->set('formattingLocale', $british);
+            $app->set('formatter', $british->getFormatter());
+            $html = $this->report($link->token)['html'];
+            $this->assertStringContainsString('<html lang="en-GB">', $html);
+            $this->assertStringContainsString((new DateTime())->format('d/m/Y'), $html);
         } finally {
             $app->language = $language;
             foreach ($components as $id => $component) {
@@ -1579,6 +2369,16 @@ class ControlPanelPagesIntegrationTest extends Unit
             $html = $this->results(ABTestCraft::getInstance()->tests->getTestById((int) $test->id));
             $this->assertStringContainsString('The variant is kept as a regular draft', $html);
             $this->assertStringContainsString('abtestcraft/tests/publish-variant', $html);
+            // R23-JY-1: only the buttons that also end the test said what a template's own design does
+            $this->assertStringNotContainsString('The template of the page asks', $html);
+            $state = ABTestCraft::getInstance()->state;
+            $use = \livehand\abtestcraft\services\RoutingService::TEMPLATE_USE_KEY . $test->id;
+            $state->add($use, '1');
+            try {
+                $this->assertMatchesRegularExpression('/Apply this draft to the page\?[^"]+The template of the page asks/', $this->results($test));
+            } finally {
+                $state->delete($use);
+            }
             $this->assertStringContainsString('Delete the variant draft', $html);
             $this->assertStringContainsString('Show the variant to everyone', $html);
 
@@ -1658,7 +2458,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertNotNull($draft->id);
 
         // A test started today: the widget counts its days as the results page does
-        $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => '-1 hour']);
+        $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => '-1 minute']);
         $widget = (string) (new TestsWidget())->getBodyHtml();
         $this->assertMatchesRegularExpression('/000 Widget today[\s\S]*?Started today/', $widget);
         $this->assertStringContainsString('<span>Started today', $this->results($today), 'As the results page says');
@@ -1910,6 +2710,15 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertNotNull($test);
 
         return $test;
+    }
+
+    public function testTheListNamesTheMinimumDurationWhenTheSampleIsReached(): void
+    {
+        $test = $this->createTest(['startedAt' => '-2 days']);
+        $this->addStats($test, 25000, 2500, 25000, 3200);
+        $list = $this->page('tests/index', ['status' => 'all']);
+        $this->assertStringContainsString('100% of the planned sample', $list);
+        $this->assertStringContainsString('5 days to reach the minimum duration', $list);
     }
 
     /**

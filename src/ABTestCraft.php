@@ -27,6 +27,7 @@ use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\FormAnswer;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Settings;
@@ -419,6 +420,10 @@ class ABTestCraft extends BasePlugin
                 };
                 return is_array($value) ? array_values(array_filter($value, 'is_string')) : [];
             };
+            // Uninstalled: there's no test left to recheck, and no table to note it in (R21-JR-F11)
+            if ($event->newValue === null && $event->path === ProjectConfig::PATH_PLUGINS . '.' . $this->handle) {
+                return;
+            }
             $before = $statuses($event->oldValue);
             $after = $statuses($event->newValue);
             // A list in config/abtestcraft.php is what the site runs with, whatever the project config says (R17-R1)
@@ -529,6 +534,7 @@ class ABTestCraft extends BasePlugin
             // Choose the page's version before render, add the tracking script after
             Event::on(View::class, View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, [$this, 'beforeRenderPage']);
             Event::on(View::class, View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, [$this, 'afterRenderPage']);
+            FormAnswer::registerEvents();
         }
 
         // Scheduled starts/ends, guardrails, auto-stop and the weekly summary:
@@ -597,6 +603,9 @@ class ABTestCraft extends BasePlugin
             $entry = $event->sender;
             try {
                 $context = $this->variantDrafts->getEditorContext($entry);
+                if (($context['kind'] ?? '') !== 'variantDraft') {
+                    $event->html .= OpenDraftForm::inputFor($entry);
+                }
                 if ($context === null) {
                     return;
                 }
@@ -802,7 +811,7 @@ class ABTestCraft extends BasePlugin
             array_push($policies, ...array_map('html_entity_decode', $tags[0]));
         }
         foreach ($policies as $policy) {
-            foreach (['script-src', 'default-src'] as $directive) {
+            foreach (['script-src-elem', 'script-src', 'default-src'] as $directive) {
                 $pattern = '/(?:^|[\s;:"])' . $directive . '\s[^;]*\'nonce-([\w+\/=-]+)\'/i';
                 if (preg_match($pattern, (string) $policy, $m) === 1) {
                     return $m[1];
@@ -1063,12 +1072,18 @@ class ABTestCraft extends BasePlugin
         if ($test->isDraftVariant()) {
             // Showing a draft to visitors is publishing it: someone else's draft needs rights to view and save it,
             // as publishing it does (R17-P2). Saving the test's settings keeps the draft it has (R13).
+            $refused = [];
             foreach ($showing ? $test->getVariants() : [] as $variant) {
                 $draft = $test->getVariantEntry($variant->key);
                 if ($draft && (!$elements->canView($draft, $user) || !$elements->canSave($draft, $user))) {
-                    $problems['variantDraftIds'] = $test->getVersionLabel($variant->key)
-                        . ' is someone else’s draft you can’t edit, so it can’t be shown to visitors.';
+                    $refused[] = $test->getVersionLabel($variant->key);
                 }
+            }
+            if ($refused !== []) {
+                $problems['variantDraftIds'] = count($refused) === 1
+                    ? "{$refused[0]} is someone else’s draft you can’t edit, so it can’t be shown to visitors."
+                    : implode(', ', array_slice($refused, 0, -1)) . ' and ' . end($refused)
+                        . ' are someone else’s drafts you can’t edit, so they can’t be shown to visitors.';
             }
         } else {
             foreach ($test->getVariants() as $variant) {

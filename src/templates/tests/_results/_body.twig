@@ -9,6 +9,12 @@
 {% set isReport = isReport ?? false %}
 {% set canManage = canManage ?? false %}
 {% set canShare = canShare ?? false %}
+{# A template that shows the variant differently isn't part of what's published (R22-JS-4) #}
+{% set publishWarning = not (isReport ?? false) and craft.abtestcraft.isUsedInTemplates(test) ? ' The template of the page asks which version is shown. Anything it does differently for the variant stops, so talk to your developer first.' %}
+{# A draft has every site's version of the page, and fields can be shared between them (R24-KC, R23-JX) #}
+{% if not (isReport ?? false) and test.isDraftVariant() and test.isPageOnSeveralSites() %}
+    {% set publishWarning = (publishWarning ?: '') ~ ' This page is on other sites too: the draft is published on all of them, so fields and blocks they share with this one change there as well.' %}
+{% endif %}
 {# Why this person can't resume the test or show or publish a variant (they can't edit its page on its site) #}
 {% set pageProblem = isReport ? null : (pageProblem ?? null) %}
 {% set canChangePage = canManage and not pageProblem %}
@@ -18,13 +24,16 @@
 {% set isRevenue = (stats.judgedOn ?? 'rate') == 'revenue' and rev %}
 {% set currency = rev.currency ?? null %}
 {% if isRevenue %}{% set goalName = 'revenue per visitor' %}{% endif %}
+{# "No difference to any goal" read as "to none of the goals", while two could move in opposite directions (R24-JZ-5) #}
+{% set goalMeasure = goalName == 'any goal' ? 'the share of visitors who converted on any goal' : goalName %}
 {# Versions (1.8.0: up to three variants), their names, and which variant the headline is about #}
 {% set versions = stats.versions ?? ['control', 'variant'] %}
 {% set labels = stats.versionLabels ?? { control: 'Original', variant: 'Variant' } %}
 {% set isMulti = versions|length > 2 %}
 {% set statsVariantWins = stats.winner and stats.winner != 'control' %}
 {% set variantWon = test.winnerVariant and test.winnerVariant != 'control' %}
-{% set headline = statsVariantWins ? stats.winner : (stats.bestVariant ?? 'variant') %}
+{# (with every variant switched off, the one the numbers beside it are about: R21-S6) #}
+{% set headline = statsVariantWins ? stats.winner : (stats.bestVariant ?? stats.headlineVariant ?? 'variant') %}
 {% set headlineName = isMulti ? labels[headline] : 'The variant' %}
 {% set winnerName = variantWon ? (isMulti ? labels[test.winnerVariant] : 'The variant') : null %}
 {% set lift = variantWon ? (stats.comparisons[test.winnerVariant].improvement ?? 0) : (stats.improvement ?? 0) %}
@@ -36,9 +45,17 @@
 {# Variants that did clearly worse while none won: named, as not any version is a fair choice (R19-N2) #}
 {% set worseNames = stats.isSignificant ? [] : (stats.clearlyWorse ?? [])|map(v => labels[v]) %}
 {% set worseText = worseNames ? worseNames|join(', ', ' and ') ~ (isRevenue ? ' earned less per visitor' : ' converted worse') ~ ' than it' : null %}
+{# Switched off by the guardrail: never among the "reasonable choices" either (R24-M-1) #}
+{% set offNames = (stats.switchedOff ?? [])|map(v => labels[v]) %}
+{% set offText = offNames ? 'The safety guardrail switched off ' ~ offNames|join(', ', ' and ') ~ ' for converting much worse' ~ (stats.guardrail.goalLabel ?? null ? ' on ' ~ stats.guardrail.goalLabel|lower) : null %}
+{% set othersLeft = (stats.activeVersions ?? versions)|filter(v => v not in (stats.clearlyWorse ?? []))|length %}
+{% set endedByGuardrail = test.isCompleted and test.guardrailTriggeredAt and test.winnerVariant == 'control' and (test.getGuardrail().action ?? 'pause') == 'end' %}
 {# An ended test whose recorded winner isn't the one the numbers give: whoever ended it chose it, so both are said (R19-N4) #}
 {% set numbersDiffer = test.isCompleted and stats.isSignificant and stats.winner != test.winnerVariant %}
-{% set liftDecided = stats.isSignificant or (test.isCompleted and test.winnerVariant) %}
+{# A version someone chose as the winner without the numbers to say so: "The variant won, converting 5.59% better" stood
+   over "no significant difference" (R21-JN-4), and so did "The original won" (R22-JU-3) #}
+{% set chosenOnly = test.isCompleted and test.winnerVariant and not (stats.isSignificant and stats.winner == test.winnerVariant) %}
+{% set liftDecided = stats.isSignificant or (test.isCompleted and test.winnerVariant and not chosenOnly) %}
 {# As the email, Diagnostics and the console say it: whole days, "less than a day" on the first (R16-J1-F4) #}
 {% set daysRunning = test.startedAt ? stats.daysRunning : 0 %}
 {% set daysPhrase = daysRunning ? daysRunning|number_format ~ ' day' ~ (daysRunning != 1 ? 's') : 'less than a day' %}
@@ -53,18 +70,30 @@
 {% set pastWinner = stats.pastWinner ?? null %}
 {% set pastWinnerText = pastWinner ? (isMulti ? labels[pastWinner.variant] : 'The variant') ~ ' was called the winner on ' ~ pastWinner.at|date('M j', craft.abtestcraft.siteTimeZone) ~ ', at ' ~ pastWinner.percent|number_format(1) ~ '% confidence, but the difference has faded too much since to count as one.' : null %}
 {% set waitingForBaseline = stats.waitingForBaseline ?? false %}
+{# Why the result shouldn't be acted on as it is: the split is off, or a version couldn't convert (R21-S1) #}
+{% set doubt = stats.doubt ?? null %}
+{# Said on the test's own line, so "the variant" is never Variant B #}
+{% set headlineWho = isMulti ? labels[headline] : 'the variant' %}
+{# Judged on revenue, enough visitors aren't enough: buyers are needed too #}
+{% set missesBuyers = isRevenue and not (rev.buyersReached ?? true) and (stats.visitorsReached ?? false) %}
 {# Who a targeted test is for, as a phrase ("mobile visitors from the spring-sale campaign") #}
 {% set groupPhrase = test.isTargeted() ? test.getTargetingDescription()|lcfirst : null %}
 
+{# A near miss, saying which version was ahead (R21-S5) #}
+{% set nearText = stats.isNearMiss ?? false ? (stats.comparisons[stats.headlineVariant].better ?? true
+    ? (isMulti ? labels[stats.headlineVariant] : 'The variant') ~ ' came close to beating the original, at '
+    : 'The original came close to beating ' ~ (isMulti ? labels[stats.headlineVariant] : 'the variant') ~ ', at ')
+    ~ (stats.headlineConfidencePercent ?? stats.confidencePercent)|number_format(1) ~ '% confidence,' : null %}
+
 {# Outcome drives the verdict's accent: win, loss, no difference, waiting or idle #}
 {% if test.isCompleted %}
-    {% set tone = test.winnerVariant ? 'win' : 'neutral' %}
+    {% set tone = test.winnerVariant and not chosenOnly ? 'win' : 'neutral' %}
 {% elseif test.status == 'paused' and test.guardrailTriggeredAt %}
     {% set tone = 'loss' %}
 {% elseif stats.totalVisitors == 0 %}
     {% set tone = 'idle' %}
 {% elseif stats.isSignificant %}
-    {% set tone = statsVariantWins ? 'win' : 'loss' %}
+    {% set tone = doubt ? 'waiting' : (statsVariantWins ? 'win' : 'loss') %}
 {% elseif stats.verdictReady %}
     {% set tone = 'neutral' %}
 {% else %}
@@ -147,6 +176,8 @@
     .abtc-row-meta { font-size: 13px; color: var(--abtc-muted); line-height: 1.45; }
     .abtc-row-meta strong { color: var(--abtc-ink); font-weight: 600; }
     .abtc-track { position: relative; height: 26px; }
+    /* (the bar only: its name and numbers stay readable, R21-S12) */
+    .abtc-row[data-off] .abtc-track { opacity: .45; }
     .abtc-track-bar { position: absolute; top: 7px; height: 12px; left: 0; border-radius: 3px; background: var(--abtc-soft); }
     .abtc-track-range { position: absolute; top: 12px; height: 2px; background: var(--abtc-hue); }
     .abtc-track-range::before, .abtc-track-range::after { content: ''; position: absolute; top: -5px; width: 2px; height: 12px; background: var(--abtc-hue); }
@@ -273,7 +304,7 @@
                     {# The days the test ran by the site's clock, like the day count and the chart #}
                     {% set siteTimeZone = craft.abtestcraft.siteTimeZone %}
                     {% if duration %}
-                        <span>Ran {{ duration|number_format }} day{{ duration != 1 ? 's' }}{% if test.startedAt and test.endedAt %}, {{ test.startedAt|date('M j', siteTimeZone) }} to {{ test.endedAt|date('M j, Y', siteTimeZone) }}{% endif %}{% if test.pausedLabel %} (not counting {{ test.pausedLabel }} paused){% endif %}</span>
+                        <span>Ran {{ duration|number_format }} day{{ duration != 1 ? 's' }}{% if test.startedAt and test.endedAt %}, {{ test.startedAt|date('Y-m-d', siteTimeZone) != test.endedAt|date('Y-m-d', siteTimeZone) ? test.startedAt|date('M j', siteTimeZone) ~ ' to ' }}{{ test.endedAt|date('M j, Y', siteTimeZone) }}{% endif %}{% if test.pausedLabel %} (not counting {{ test.pausedLabel }} paused){% endif %}</span>
                     {% endif %}
                 {% elseif test.startedAt %}
                     <span>{% if stats.daysRunning %}Day {{ stats.daysRunning|number_format }}{% if not stats.durationReached %} of at least {{ stats.minimumDays }}{% endif %}{% else %}Started {{ test.startedAt|date('Y-m-d', craft.abtestcraft.siteTimeZone) == now|date('Y-m-d', craft.abtestcraft.siteTimeZone) ? 'today' : test.startedAt|date('M j', craft.abtestcraft.siteTimeZone) }}{% if not stats.durationReached %} (runs at least {{ stats.minimumDays }} day{{ stats.minimumDays != 1 ? 's' }}){% endif %}{% endif %}{% if test.pausedLabel %} ({{ test.pausedLabel }} paused, not counted){% endif %}</span>
@@ -302,7 +333,10 @@
                         <input type="hidden" name="testId" value="{{ test.id }}">
                     </form>
                     {% if test.isDraftVariant() and test.variantEntry %}
+                        {% set publishDraft = test.getVariantEntry(headline) %}
+                        {% set draftWarning = test.getDraftPublishWarning(publishDraft) %}
                         <form method="post" id="abtc-publish-form">
+                            {% if draftWarning %}<input type="hidden" name="draftWarning[{{ publishDraft.id }}]" value="{{ draftWarning }}">{% endif %}
                             {{ csrfInput() }}
                             {{ actionInput('abtestcraft/tests/complete') }}
                             {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
@@ -311,7 +345,7 @@
                             <input type="hidden" name="publishVariant" value="1">
                         </form>
                     {% endif %}
-                    <form method="post" id="abtc-serve-form" onsubmit="return confirm('End this test and show the variant to everyone? The test can\'t be started again, but you can stop showing the variant at any time.');">
+                    <form method="post" id="abtc-serve-form" onsubmit="return confirm('End this test and show {{ headlineWho|e('js') }} to everyone? The test can\'t be started again, but you can stop showing the variant at any time.');">
                         {{ csrfInput() }}
                         {{ actionInput('abtestcraft/tests/complete') }}
                         {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
@@ -320,7 +354,7 @@
                         <input type="hidden" name="serveWinner" value="1">
                     </form>
                     {% if groupPhrase %}
-                        <form method="post" id="abtc-serve-group-form" onsubmit="return confirm('End this test and show the variant to that group? The test can\'t be started again, but you can stop showing the variant at any time.');">
+                        <form method="post" id="abtc-serve-group-form" onsubmit="return confirm('End this test and show {{ headlineWho|e('js') }} to that group? The test can\'t be started again, but you can stop showing the variant at any time.');">
                             {{ csrfInput() }}
                             {{ actionInput('abtestcraft/tests/complete') }}
                             {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
@@ -354,13 +388,13 @@
                     {% endif %}
 
                     {# Ending before the planned sample and minimum days: say so where the test is ended #}
-                    {% set endEarlyWarning = (stats.unevenGoalSince ?? null) ? 'These results can\'t be trusted: a goal was added and the traffic split changed during the test.' : (not (stats.verdictReady ?? false) ? (
+                    {% set endEarlyWarning = (stats.unevenGoalSince ?? null) ? 'These results can\'t be trusted: a goal was added or changed and the traffic split changed during the test.' : (doubt ? doubt.text ~ ' Until that\'s explained, a winner chosen now may be the wrong one.' : (not (stats.verdictReady ?? false) ? (
                         'This test hasn\'t reached '
-                        ~ (not stats.sampleReached ? (stats.waitingForBaseline ?? false) ? 'its planned sample (the original has no conversions)' : 'its planned sample (' ~ stats.progressPercent ~ '% of ' ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version)' : '')
+                        ~ (missesBuyers ? 'at least ' ~ rev.minBuyers ~ ' buyers in each version' : not stats.sampleReached ? (stats.waitingForBaseline ?? false) ? 'its planned sample (the original has no conversions)' : 'its planned sample (' ~ stats.progressPercent ~ '% of ' ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version)' : '')
                         ~ (not stats.sampleReached and not stats.durationReached ? ' or ' : '')
                         ~ (not stats.durationReached ? 'its minimum of ' ~ stats.minimumDays ~ ' day' ~ (stats.minimumDays != 1 ? 's') : '')
                         ~ ' yet. Early differences often shrink or disappear, so a winner chosen now may not hold.'
-                    ) : null) %}
+                    ) : null)) %}
                     {% if isMulti %}
                         {# Several variants: pick the winner, then what to do #}
                         <button type="button" class="btn" onclick="document.getElementById('abtc-end-dialog').showModal()">End test</button>
@@ -377,14 +411,22 @@
                                     <legend>Winner</legend>
                                     {% for version in versions %}
                                         <label class="abtc-dialog-choice">
-                                            <input type="radio" name="winner" value="{{ version }}" {{ version == (stats.winner ?? '') ? 'checked autofocus' }} data-is-variant="{{ version != 'control' ? 1 : 0 }}">
-                                            {{ labels[version] }} <span class="light">{{ stats.conversionRates[version] }}%</span>
+                                            <input type="radio" name="winner" value="{{ version }}" {{ not doubt and version == (stats.winner ?? '') ? 'checked autofocus' }} data-is-variant="{{ version != 'control' ? 1 : 0 }}">
+                                            {{ labels[version] }} <span class="light">{{ isRevenue ? macros.money(rev.versions[version].revenuePerVisitor, currency)|trim ~ ' per visitor' : stats.conversionRates[version] ~ '%' }}</span>
                                             {% if version != 'control' and version not in (stats.activeVersions ?? versions) %}<span class="light">(switched off by the guardrail)</span>{% endif %}
+                                            {% if version != 'control' and test.isDraftVariant() and canChangePage %}
+                                                {% set choice = test.getVariantEntry(version) %}
+                                                {% set choiceWarning = test.getDraftPublishWarning(choice) %}
+                                                {% if choiceWarning %}
+                                                    <span class="warning">{{ choiceWarning }}</span>
+                                                    <input type="hidden" name="draftWarning[{{ choice.id }}]" value="{{ choiceWarning }}">
+                                                {% endif %}
+                                            {% endif %}
                                             {% if version == stats.winner %}<span class="token">Called by the results</span>{% endif %}
                                         </label>
                                     {% endfor %}
                                     <label class="abtc-dialog-choice">
-                                        <input type="radio" name="winner" value="" {{ not stats.winner ? 'checked autofocus' }} data-is-variant="0"> No winner
+                                        <input type="radio" name="winner" value="" {{ doubt or not stats.winner ? 'checked autofocus' }} data-is-variant="0"> No winner
                                     </label>
                                 </fieldset>
                                 <fieldset id="abtc-end-actions">
@@ -442,7 +484,7 @@
                             <ul>
                                 {% if test.isDraftVariant() and test.variantEntry and canChangePage %}
                                     <li>
-                                        <button type="submit" form="abtc-publish-form" class="menu-item" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.');">
+                                        <button type="submit" form="abtc-publish-form" class="menu-item" onclick="return confirm('End the test and apply the variant draft to the page? The page\'s revisions can undo it.{{ publishWarning }} {{ draftWarning }}');">
                                             Variant wins, publish it
                                             <span class="menu-item-description">Apply the variant draft to the page{{ groupPhrase ? ', for everyone' }}</span>
                                         </button>
@@ -487,11 +529,12 @@
                         </div>
                     {% endif %}
 
-                    {# The recommended next step, once a winner can be called #}
-                    {% if statsVariantWins and not canChangePage %}
+                    {# The recommended next step, once a winner can be called (and trusted) #}
+                    {% if doubt %}
+                    {% elseif statsVariantWins and not canChangePage %}
                         <button type="submit" form="abtc-complete-form" name="winner" value="{{ stats.winner }}" class="btn submit">End test, {{ isMulti ? labels[stats.winner] : 'the variant' }} wins</button>
                     {% elseif statsVariantWins and test.isDraftVariant() and test.getVariantEntry(stats.winner) %}
-                        <button type="submit" form="abtc-publish-form" class="btn submit" title="End the test and apply the winning draft to the page" onclick="return confirm('End the test and apply the winning draft to the page? The page\'s revisions can undo it.');">Publish {{ isMulti ? labels[stats.winner] : 'the variant' }}</button>
+                        <button type="submit" form="abtc-publish-form" class="btn submit" title="End the test and apply the winning draft to the page" onclick="return confirm('End the test and apply the winning draft to the page? The page\'s revisions can undo it.{{ publishWarning }} {{ draftWarning }}');">Publish {{ isMulti ? labels[stats.winner] : 'the variant' }}</button>
                     {% elseif statsVariantWins %}
                         <button type="submit" form="abtc-serve-form" class="btn submit" title="End the test and show the winner to everyone on the original page">Show {{ isMulti ? labels[stats.winner] : 'the variant' }} to everyone</button>
                     {% elseif stats.isSignificant and stats.winner == 'control' %}
@@ -502,12 +545,16 @@
         </div>
 
         {% if canManage and pageProblem %}
-            <p class="warning with-icon" id="abtc-page-problem" style="margin: 0; padding: 10px var(--m, 18px) 0;">{{ pageProblem }} You can pause or end it, but resuming it, or showing or publishing a variant, needs someone who can.</p>
+            <p class="warning with-icon" id="abtc-page-problem" style="margin: 0; padding: 10px var(--m, 18px) 0;">{{ pageProblem }}{% if test.isRunning() %} You can pause or end the test.{% elseif test.status == 'paused' %} You can end the test.{% endif %}</p>
         {% endif %}
         <div class="abtc-verdict" data-tone="{{ tone }}">
             <div>
                 {% if test.isCompleted %}
-                    {% if variantWon %}
+                    {% if chosenOnly and endedByGuardrail %}
+                        <h2 id="abtc-verdict-title">Ended by the safety guardrail, and the original is kept</h2>
+                    {% elseif chosenOnly %}
+                        <h2 id="abtc-verdict-title">{{ winnerName ?? 'The original' }} was chosen as the winner</h2>
+                    {% elseif variantWon %}
                         <h2 id="abtc-verdict-title">{{ winnerName }} won{% if lift > 0 %}, {{ isRevenue ? 'earning ' ~ lift ~ '% more per visitor' : 'converting ' ~ lift ~ '% better' }}{% elseif aheadOfNothing %}: {{ headlineValue }} against the original's {{ controlValue }}{% endif %}</h2>
                     {% elseif test.winnerVariant == 'control' %}
                         <h2 id="abtc-verdict-title">The original won{% if isMulti %}{% if stats.winner == 'control' %}: every variant {{ isRevenue ? 'earned less per visitor' : 'converted worse' }}{% endif %}{% elseif lift < 0 %}: the variant {{ isRevenue ? 'earned ' ~ lift|abs ~ '% less per visitor' : 'converted ' ~ lift|abs ~ '% worse' }}{% endif %}</h2>
@@ -521,26 +568,32 @@
                         {% if numbersDiffer %}
                             By the numbers, {{ statsVariantWins ? (isMulti ? labels[stats.winner] : 'the variant') : 'the original' }} won on {{ goalName }},
                             at {{ (stats.headlineConfidencePercent ?? stats.confidencePercent)|number_format(1) }}% confidence from {{ stats.totalVisitors|number_format }} visitors;
-                            {{ variantWon ? winnerName ~ ' was chosen when the test ended.' : (test.winnerVariant ? 'the original was chosen when the test ended.' : 'no winner was chosen when the test ended.') }}
+                            {{ variantWon ? (isMulti ? winnerName : 'the variant') ~ ' was chosen when the test ended.' : (test.winnerVariant ? 'the original was chosen when the test ended.' : 'no winner was chosen when the test ended.') }}
                             {% if recordedText %}{{ recordedText }} ({{ confidencePct }}% confidence).{% endif %}
                         {% elseif stats.verdictReady and not stats.isSignificant %}
                             {% if worseText %}
                                 No variant beat the original on {{ goalName }}, and {{ worseText }}.
-                                {% if (stats.activeVersions ?? versions)|length - worseNames|length > 1 %}There was no significant difference between the others.{% endif %}
+                                {% if stats.isNearMiss %}{{ nearText }} but a winner needed {{ neededPct }}.{% elseif othersLeft > 1 %}There was no significant difference between the others.{% endif %}
                             {% elseif stats.isNearMiss %}
-                                There was no clear winner on {{ goalName }}. It came close, at {{ (stats.headlineConfidencePercent ?? stats.confidencePercent)|number_format(1) }}% confidence{{ isMulti ? ' (' ~ labels[stats.headlineVariant] ~ ')' }}, but a winner needed {{ neededPct }}.
+                                There was no clear winner on {{ goalName }}. {{ nearText }} but a winner needed {{ neededPct }}.
                             {% else %}
-                                There was no significant difference on {{ goalName }}, so {{ isMulti ? 'any version' : 'either version' }} is a reasonable choice.
+                                {% if offText %}{{ offText }}. {% endif %}{% if offText and othersLeft < 2 %}The original is the safe choice.{% elseif offText %}There was no significant difference on {{ goalName }} between the others, so any of those is a reasonable choice.{% else %}There was no significant difference on {{ goalName }}, so {{ isMulti ? 'any version' : 'either version' }} is a reasonable choice.{% endif %}
                             {% endif %}
                             {% if recordedText %}{{ recordedText }} ({{ confidencePct }}% confidence).{% endif %}
                         {% else %}
                             {% if recordedText and lift < 0 %}{{ recordedText }}. {% endif -%}
                             {{ confidencePct }}% confidence{% if not stats.verdictReady %} (provisional){% endif %} on {{ goalName }},
                             from {{ stats.totalVisitors|number_format }} visitors.
+                            {% if test.guardrailTriggeredAt and not stats.verdictReady %}The safety guardrail stopped the test early, as the drop it found on the goal it watches is very unlikely to be chance.{% elseif not stats.verdictReady and stats.totalVisitors > 0 and not (stats.unevenGoalSince ?? null) %}The test ended before a result could be called, so this difference may be chance.{% endif %}
                             {% if stats.winnerFaded ?? false %}It was called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%, and the difference became less clear before the test ended. If much depends on it, test it again before you act on it.{% endif %}
                         {% endif %}
                         {% if pastWinner and not test.winnerVariant %}{{ pastWinnerText }}{% endif %}
                     </p>
+                    {% if stats.unevenGoalSince ?? null %}
+                        <p><strong>This result can't be trusted.</strong> {{ test.primaryGoalType ? 'The goal it\'s judged on' : 'One of its goals' }} was added or changed on {{ stats.unevenGoalSince|date('M j', craft.abtestcraft.siteTimeZone) }}, after the test started, and the traffic split changed too, so one version has more visitors who couldn't have converted on it.</p>
+                    {% elseif doubt %}
+                        <p><strong>Don't rely on this result yet.</strong> {{ doubt.text }}</p>
+                    {% endif %}
                 {% elseif tone == 'loss' and not stats.isSignificant %}
                     <h2 id="abtc-verdict-title">Paused by the safety guardrail</h2>
                     <p>
@@ -561,7 +614,7 @@
                 {% elseif stats.unevenGoalSince ?? null %}
                     <h2 id="abtc-verdict-title">This result can't be trusted</h2>
                     <p>
-                        {{ test.primaryGoalType ? 'The goal it\'s judged on (' ~ macros.goalLabel(test.primaryGoalType)|trim|lower ~ ')' : 'One of its goals' }} was added on {{ stats.unevenGoalSince|date('M j', craft.abtestcraft.siteTimeZone) }}, after the test started,
+                        {{ test.primaryGoalType ? 'The goal it\'s judged on (' ~ macros.goalLabel(test.primaryGoalType)|trim|lower ~ ')' : 'One of its goals' }} was added or changed on {{ stats.unevenGoalSince|date('M j', craft.abtestcraft.siteTimeZone) }}, after the test started,
                         so earlier visitors count as not having converted on it. The traffic split changed too, and one version has more of those visitors,
                         which makes it look worse than it is.
                     </p>
@@ -582,12 +635,22 @@
                     <p>
                         On {{ goalName }}, at {{ confidencePct }}% confidence after {{ daysPhrase }}
                         and {{ stats.totalVisitors|number_format }} visitors.
-                        {% if stats.winnerFaded %}
+                        {% if doubt %}
+                            The test has reached its planned sample, but <strong>don't act on this result yet</strong>.
+                        {% elseif stats.winnerFaded %}
                             It was called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%, and the difference has become less clear since. If much depends on it, test it again before you act on it.
                         {% else %}
                             The test has reached its planned sample, so this result is safe to act on.
+                            {# Goods come back for weeks, and an ended test's result no longer follows (R22-JV-3) #}
+                            {% if isRevenue and not test.isCompleted %}Refunds made while the test runs are still taken off: if many orders are returned, let it run until most returns are in.{% endif %}
                         {% endif %}
                     </p>
+                    {% if doubt %}
+                        <p>{{ doubt.text }}{% if doubt.reason == 'lateGoal' %} To find out which version is better, end this test and start a new one.{% endif %}</p>
+                        {% if not isReport and test.isRunning and test.whenWinnerFound != 'notify' %}
+                            <p>The test is set to end by itself when a winner is found. That's on hold because of this: end it yourself if you're sure of the result.</p>
+                        {% endif %}
+                    {% endif %}
                     {% if isRevenue and statsVariantWins %}
                         {% set range = craft.abtestcraft.percentRange(rev.comparisons[stats.winner].liftRange ?? null) %}
                         <p>
@@ -610,15 +673,20 @@
                         its planned sample.
                         {% if worseText %}
                             {{ worseText|replace({' than it': ' than the original'}) }} on {{ goalName }}.
-                            {% if (stats.activeVersions ?? versions)|length - worseNames|length > 1 %}There's no measurable difference between the others.{% endif %}
+                            {% if not stats.isNearMiss and othersLeft > 1 %}There's no measurable difference between the others.{% endif %}
+                        {% elseif offText %}
+                            {{ offText }}. {% if othersLeft < 2 %}The original is the safe choice.{% elseif not stats.isNearMiss %}Any of the others is a reasonable choice: none made a measurable difference to {{ goalMeasure }}.{% endif %}
                         {% elseif not stats.isNearMiss %}
-                            {{ isMulti ? 'Any version is a reasonable choice: no variant made a measurable difference to ' ~ goalName : 'Either version is a reasonable choice: the change didn\'t make a measurable difference to ' ~ goalName }}.
+                            {{ isMulti ? 'Any version is a reasonable choice: no variant made a measurable difference to ' ~ goalMeasure : 'Either version is a reasonable choice: the change didn\'t make a measurable difference to ' ~ goalMeasure }}.{% if goalName == 'any goal' and test.getGoals()|length > 1 %} Single goals can still differ: see “Results by goal” below.{% endif %}
                         {% endif %}
                     </p>
                     {% if stats.isNearMiss %}
-                        <p>It came close, at {{ confidencePct }}% confidence{{ isMulti ? ' (' ~ headlineName ~ ')' }}, but a winner needs {{ neededPct }} now. See <em>How to read these results</em> for why that's more than {{ thresholdPct }}%.</p>
+                        <p>{{ nearText }} but a winner needs {{ neededPct }} now. See <em>How to read these results</em> for why that's more than {{ thresholdPct }}%.</p>
                     {% endif %}
+                    {% if doubt %}<p><strong>Don't rely on this result yet.</strong> {{ doubt.text }}</p>{% endif %}
                     {% if pastWinner %}<p>{{ pastWinnerText }}</p>{% endif %}
+                    {# "A winner needs 99.9%" beside it read as "keep waiting" (R21-JN-3) #}
+                    {% if not isReport and not doubt %}<p>It has reached its planned sample, so a winner is unlikely now. It's usually best to end the test and keep the version you prefer.</p>{% endif %}
                 {% else %}
                     <h2 id="abtc-verdict-title">Too early to call</h2>
                     <p>
@@ -650,11 +718,26 @@
                         {% if not stats.durationReached %}
                             {% set waitFor = waitFor|merge(['at least ' ~ stats.minimumDays ~ ' day' ~ (stats.minimumDays != 1 ? 's')]) %}
                         {% endif %}
-                        Early differences often disappear, so wait until the test reaches {{ waitFor|join(' and ') }}.
+                        {% if stats.earlierPages ?? false %}
+                            These results mix different pages. Since many visitors saw a previous original or variant, start a new test to compare the current pages.
+                        {% else %}
+                            Early differences often disappear, so wait until the test reaches {{ waitFor|join(' and ') }}.
+                        {% endif %}
                     </p>
-                    {% if test.isRunning and timeEstimate and not timeEstimate.reached %}
+                    {% if not (stats.earlierPages ?? false) and test.isRunning and timeEstimate and not timeEstimate.reached %}
                         <p>That's about <strong>{{ timeEstimate.daysRemaining|number_format }} more day{{ timeEstimate.daysRemaining != 1 ? 's' }}</strong> at the current traffic.</p>
+                        {# "1,001 more days", and nothing said what to do about it (R21-JN-2) #}
+                        {% if not isReport and timeEstimate.daysRemaining > 90 %}
+                            <p>That's long because the test is planned to find a change of {{ craft.abtestcraft.getMinimumDetectablePercent() }}%.
+                                {%- if craft.abtestcraft.getMinimumDetectablePercent() < 50 %} A test for a larger change needs far fewer visitors. To plan one, end this test. An admin can then raise <strong>Smallest change worth detecting</strong> in ABTestCraft's settings. Don't raise it while a test runs: that can call a winner too early. Start a new test with a bolder change or a goal more visitors reach.{% else %} Test a goal more visitors reach, or a page with more visitors.{% endif %}</p>
+                        {% endif %}
+                        {# Found out from the end email, otherwise (R21-JQ-1) #}
+                        {% if test.scheduledEndAt and test.scheduledEndAt < now|date_modify('+' ~ timeEstimate.daysRemaining ~ ' days') %}
+                            <p>The test is set to end before that, on {{ test.scheduledEndAt|date('short') }}. {{ isReport ? 'It may end without a clear result.' : 'To get a result, give it a later end in its settings.' }}</p>
+                        {% endif %}
                     {% endif %}
+                    {# The other reasons have their own warning on this page, or wait for the planned sample (R23-JY-3) #}
+                    {% if doubt and doubt.reason == 'goalOff' %}<p><strong>Check its goals.</strong> {{ doubt.text }}</p>{% endif %}
                     {% if pastWinner %}<p>{{ pastWinnerText }}</p>{% endif %}
                 {% endif %}
             </div>
@@ -669,7 +752,7 @@
                         <div class="abtc-meter-fill" style="width: {{ stats.confidencePercent ?? 0 }}%;{% if not stats.verdictReady %} background: #cbd5e1;{% endif %}"></div>
                         {% if not stats.winnerCalledAt %}<div class="abtc-meter-tick" style="left: calc({{ stats.neededPercent }}% - 1px);"></div>{% endif %}
                     </div>
-                    <div class="abtc-meter-note">{% if stats.winnerCalledAt %}Called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%{% else %}A winner needs {{ neededPct }}{% endif %}</div>
+                    <div class="abtc-meter-note">{% if stats.winnerCalledAt %}Called on {{ stats.winnerCalledAt|date('M j', craft.abtestcraft.siteTimeZone) }} at {{ stats.winnerCalledPercent|number_format(1) }}%{% else %}A winner needs {{ neededPct }}{{ stats.verdictReady ? '' : ' at the planned sample' }}{% endif %}</div>
 
                     {% if not stats.verdictReady and waitingForBaseline %}
                         <div class="abtc-meter-label">
@@ -716,7 +799,7 @@
                     {% set switchedOff = version != 'control' and version not in (stats.activeVersions ?? versions) %}
                     {% set rowColor = { variant2: '#0d9488', variant3: '#d97706' }[version] ?? null %}
                     {% set rowSoft = { variant2: '#ccfbf1', variant3: '#fef3c7' }[version] ?? null %}
-                    <div class="abtc-row" data-version="{{ version == 'control' ? 'control' : 'variant' }}" role="row" style="{{ switchedOff ? 'opacity: .55;' }}{{ rowColor ? '--abtc-variant: ' ~ rowColor ~ '; --abtc-variant-soft: ' ~ rowSoft ~ ';' }}">
+                    <div class="abtc-row" data-version="{{ version == 'control' ? 'control' : 'variant' }}" {{ switchedOff ? 'data-off' }} role="row" style="{{ rowColor ? '--abtc-variant: ' ~ rowColor ~ '; --abtc-variant-soft: ' ~ rowSoft ~ ';' }}">
                         <div class="abtc-row-name" role="rowheader">
                             {{ labels[version] }}
                             <small>{% if switchedOff %}Switched off by the guardrail{% else %}{{ shares[version] ?? 0 }}% of traffic{% endif %}</small>
@@ -769,7 +852,7 @@
                 </div>
                 <p class="abtc-compare-note">
                     {% if isRevenue %}
-                        Revenue per visitor: what each version's visitors spent on average, counting those who bought nothing{% if rev.cap %}, with each visitor's spend counted up to {{ macros.money(rev.cap, currency, true) }}{% endif %}. Lines show the 95% range.
+                        Revenue per visitor: what each version's visitors spent on average, counting those who bought nothing{% if rev.cap %}, with each visitor's spend counted up to {{ macros.money(rev.cap, currency) }}{% endif %}. Lines show the 95% range.
                     {% else %}
                         Conversion rate on {{ goalName }}: the share of each version's visitors who converted. Lines show the 95% range.
                     {% endif %}
@@ -780,17 +863,26 @@
         {% endif %}
 
         {# A completed variant win can be shown to everyone (not once its draft is published or deleted) #}
+        {# A template that shows the variant differently isn't part of what's published (R22-JS-4) #}
+        {% set templateNote = test.isCompleted and variantWon and not isReport and craft.abtestcraft.isUsedInTemplates(test) ? ' This test\'s template asks which version is shown (craft.abtestcraft), so the variant may also look different there. ' : null %}
         {% set winnerDraftGone = variantWon and test.isDraftVariant() and not test.isServingWinner() and not test.getVariantEntry(test.winnerVariant) %}
         {% if test.isCompleted and winnerDraftGone %}
             <div class="abtc-note" style="margin: 0 24px 22px;">
                 <span class="status {{ test.wasVariantPublished() ? 'green' : 'disabled' }}" aria-hidden="true"></span>
                 <div style="flex: 1;">
                     {% if test.wasVariantPublished() %}
-                        <strong>{{ winnerName }} was published to the page</strong>, so everyone sees it there now.
+                        {# (the page may have been changed since, or gone back to an earlier revision: R23-H4) #}
+                        <strong>{{ winnerName }} was published to the page</strong>, so it's the page's own content now, with any change made to the page since.
+                        {% if templateNote %}{{ templateNote }}That part isn't published: your developer makes it the page's own design, if they haven't yet.{% endif %}
                     {% else %}
                         {{ isMulti ? winnerName ~ "'s draft" : 'The variant draft' }} was deleted, so everyone sees the original page.
                     {% endif %}
                 </div>
+            </div>
+        {% elseif test.isCompleted and not variantWon and test.isDraftVariant() and test.wasVariantPublished() %}
+            <div class="abtc-note" style="margin: 0 24px 22px;">
+                <span class="status green" aria-hidden="true"></span>
+                <div style="flex: 1;">{{ isMulti ? 'A variant' : 'The variant' }} was published to the page after the test, so it's the page's own content now, with any change made to the page since.</div>
             </div>
         {% elseif test.isServingWinner() and (not test.controlEntry or not test.getVariantEntry(test.winnerVariant)) %}
             {# Set to be shown, but there's nothing to show (or nowhere to show it): R19-JG-2 #}
@@ -818,20 +910,24 @@
         {% elseif test.isCompleted and variantWon %}
             {# Another test uses the winning draft now: it can't be shown from here #}
             {% set winnerHeldBy = not test.isServingWinner() and test.isDraftVariant() ? test.getOtherTestHoldingDraft(test.winnerVariant) : null %}
-            <div class="abtc-note" style="margin: 0 24px 22px; {{ test.isServingWinner() ? 'background: #f0fdf4; border-color: #bbf7d0; color: #14532d;' }}">
-                <span class="status {{ test.isServingWinner() ? 'green' : 'disabled' }}" aria-hidden="true"></span>
+            {% set originalOff = test.isServingWinner() and test.controlEntry.status != 'live' %}
+            <div class="abtc-note" style="margin: 0 24px 22px; {{ test.isServingWinner() and not originalOff ? 'background: #f0fdf4; border-color: #bbf7d0; color: #14532d;' }}">
+                <span class="status {{ test.isServingWinner() ? (originalOff ? 'orange' : 'green') : 'disabled' }}" aria-hidden="true"></span>
                 <div style="flex: 1;">
-                    {% if test.isServingWinner() %}
+                    {% if originalOff %}
+                        {# R23-H1, H8 #}
+                        <strong>The original page isn't live</strong>, so {{ winnerName|lcfirst }} isn't shown there to anyone. {{ test.isDraftVariant() ? 'Publish the original page again to show it' : "If the variant's entry has taken the original's place, stop showing it here. Otherwise, publish the original page again" }}.
+                    {% elseif test.isServingWinner() %}
                         <strong>{{ winnerName }} is shown to {{ test.isServingWinnerToGroup() ? groupPhrase : 'everyone' }}</strong> on
                         {# (its address only for someone who can view it: R18-X3) #}
                         {% set controlUrl = test.controlEntry and (isReport or (currentUser and test.controlEntry.canView(currentUser))) ? test.controlEntry.url : null %}
                         {% if controlUrl %}<a href="{{ controlUrl }}" target="_blank">the original page</a>{% else %}the original page{% endif %},
-                        with no cookies or tracking.{% if test.isServingWinnerToGroup() %} Everyone else sees the original, and the page can't be cached while this is on.{% endif %}{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry, then stop showing it.{% endif %}{% endif %}
+                        with no cookies or tracking.{% if test.isServingWinnerToGroup() %} Everyone else sees the original, and the page can't be cached while this is on.{% endif %}{% if not isReport %}{% if test.isDraftVariant() %} To make it permanent, publish the variant.{% else %} To make it permanent, copy the variant's content into the original entry (and give it the variant's entry type or template, if it has its own), then stop showing it. Until then, the variant's own page is kept out of search engines.{% endif %}{% if templateNote %}{{ templateNote }}Before you do that, ask your developer to make the variant's design the page's own.{% endif %}{% endif %}
                         {% elseif winnerHeldBy %}
                             {# The note on the draft below says which test uses it #}
                             Everyone sees the original page. Another test uses {{ isMulti ? winnerName ~ "'s draft" : 'the variant draft' }} now, so it can't be shown from here.
                         {% else %}
-                            Everyone sees the original page.{% if not isReport %} You can show the winning variant to everyone instead{{ groupPhrase ? ', or only to ' ~ groupPhrase }}.{% endif %}
+                            Everyone sees the original page.{% if canChangePage %} You can show the winning variant to everyone instead{{ groupPhrase ? ', or only to ' ~ groupPhrase }}.{% endif %}
                         {% endif %}
                         {% if groupPhrase %}
                             <div style="margin-top: 6px;">This test only included {{ groupPhrase }}. The result may not hold for everyone else.</div>
@@ -840,8 +936,8 @@
                 {% if not isReport and canManage and not winnerHeldBy %}
                     <div style="display: flex; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end;">
                         {% set serveOptions = test.isServingWinner()
-                            ? [{ serve: '0', group: '0', label: 'Stop showing the variant' }]
-                            : [{ serve: '1', group: '0', label: 'Show the variant to everyone' }] %}
+                            ? [{ serve: '0', group: '0', label: 'Stop showing ' ~ (isMulti ? winnerName : 'the variant') }]
+                            : [{ serve: '1', group: '0', label: 'Show ' ~ (isMulti ? winnerName : 'the variant') ~ ' to everyone' }] %}
                         {% if groupPhrase and not test.isServingWinner() %}
                             {% set serveOptions = serveOptions|merge([{ serve: '1', group: '1', label: 'Show it only to ' ~ groupPhrase }]) %}
                         {% elseif groupPhrase and test.isServingWinnerToGroup() %}
@@ -881,7 +977,7 @@
                     <strong>{{ isMulti ? draftWho ~ "'s draft" : 'The variant draft' }} is used by another test now</strong>:
                     <a href="{{ url('abtestcraft/tests/' ~ heldBy.id ~ '/results') }}">{{ heldBy.name }}</a>.
                 {% else %}
-                    <strong>{{ draftWho|ucfirst }} is kept as a regular draft</strong> of the page{% if currentUser and draft.canView(currentUser) %}:
+                    <strong>{{ isMulti ? draftWho : 'The variant' }} is kept as a regular draft</strong> of the page{% if currentUser and draft.canView(currentUser) %}:
                     <a href="{{ draft.cpEditUrl }}">{{ draft.draftName }}</a>{% endif %}.
                 {% endif %}
                 {% if isMulti %}The other variants' drafts are kept as regular drafts of the page.{% endif %}
@@ -892,13 +988,15 @@
                     <form method="post" style="margin: 0;">
                         {{ csrfInput() }}
                         {{ actionInput('abtestcraft/tests/publish-variant') }}
+                        {% set draftWarning = test.getDraftPublishWarning(draft) %}
+                        {% if draftWarning %}<input type="hidden" name="draftWarning[{{ draft.id }}]" value="{{ draftWarning }}">{% endif %}
                         {{ redirectInput('abtestcraft/tests/' ~ test.id ~ '/results') }}
                         <input type="hidden" name="testId" value="{{ test.id }}">
                         <input type="hidden" name="variant" value="{{ draftKey }}">
-                        <button type="submit" class="btn small submit" onclick="return confirm('Apply this draft to the page? The page\'s revisions can undo it.');">Publish {{ draftWho }}</button>
+                        <button type="submit" class="btn small submit" onclick="return confirm('Apply this draft to the page? The page\'s revisions can undo it.{{ publishWarning }} {{ draftWarning }}');">Publish {{ draftWho }}</button>
                     </form>
                     {% endif %}
-                    {% if not test.isServingWinner() %}
+                    {% if not test.isServingWinner() and currentUser and craft.app.elements.canDelete(draft, currentUser) %}
                         <form method="post" style="margin: 0;">
                             {{ csrfInput() }}
                             {{ actionInput('abtestcraft/tests/delete-variant-draft') }}
@@ -910,6 +1008,22 @@
                     {% endif %}
                 </div>
             {% endif %}
+        </div>
+    {% endif %}
+
+    {# An ended test goes too when Craft deletes its page for good (R22-JT-9) #}
+    {% if not isReport and test.isCompleted and not test.controlEntry %}
+        <div class="abtc-note" id="abtc-page-gone" role="status">
+            <span class="status orange" aria-hidden="true"></span>
+            <div>
+                {% if test.isControlOffSite() %}
+                    <strong>This test's original page isn't on the test's site any more.</strong>
+                    The results are kept. Turn the page on for that site again to show a winner there.
+                {% else %}
+                    <strong>This test's original page was deleted.</strong>
+                    When Craft empties its trash, this test and its results are deleted with the page. To keep them, restore the page, or export the results first.
+                {% endif %}
+            </div>
         </div>
     {% endif %}
 
@@ -933,14 +1047,24 @@
         </div>
     {% endif %}
 
+    {# Expired, switched off or scheduled for later while the test runs: it looked healthy (R24-JZ-4) #}
+    {% if not isReport and test.isRunning and test.controlEntry and test.controlEntry.status != 'live' %}
+        <div class="abtc-note" id="abtc-original-off" role="status">
+            <span class="status orange" aria-hidden="true"></span>
+            <div>
+                <strong>The original page isn't live</strong>, so nobody sees it or joins the test. Publish the page again to go on, or end the test.
+            </div>
+        </div>
+    {% endif %}
+
     {# A variant that's still just a copy of the page: the test compares the page with itself #}
     {% set unchangedVariants = isReport ? [] : (unchangedVariants ?? []) %}
     {% if not test.isCompleted and unchangedVariants|length %}
         <div class="abtc-note" id="abtc-unchanged" role="status">
             <span class="status orange" aria-hidden="true"></span>
             <div>
-                <strong>{{ isMulti ? unchangedVariants|map(k => labels[k])|join(' and ') ~ (unchangedVariants|length > 1 ? ' have' : ' has') : 'The variant has' }} no changes yet</strong>,
-                so its visitors {{ test.isRunning ? 'see' : 'would see' }} the same page as the original. Edit its draft, unless the page's template shows the difference itself.
+                <strong>{{ isMulti ? unchangedVariants|map(k => labels[k])|join(', ', ' and ') ~ (unchangedVariants|length > 1 ? ' have' : ' has') : 'The variant has' }} no changes yet</strong>,
+                so {{ unchangedVariants|length > 1 ? 'their' : 'its' }} visitors {{ test.isRunning ? 'see' : 'would see' }} the same page as the original. Edit its draft, unless the page's template shows the difference itself.
             </div>
         </div>
     {% endif %}
@@ -974,7 +1098,7 @@
                 {% elseif isMulti %}
                     It switches off any variant that converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} when the drop is very unlikely to be chance, and {{ guard.action == 'end' ? 'ends' : 'pauses' }} the test once no variant is left.
                     {% if guard.observedDrop is not null and guard.variant %}
-                        Right now the furthest behind is {{ labels[guard.variant] }}, {{ guard.observedDrop > 0 ? guard.observedDrop ~ '% behind' : (guard.observedDrop|abs) ~ '% ahead' }}.
+                        {% if guard.observedDrop > 0 %}Right now the furthest behind is {{ labels[guard.variant] }}, {{ guard.observedDrop }}% behind.{% else %}Right now none is behind the original.{% endif %}
                     {% endif %}
                 {% else %}
                     It {{ guard.action == 'end' ? 'ends' : 'pauses' }} the test if the variant converts at least {{ guard.drop }}% worse on {{ guard.goalLabel }} and the drop is very unlikely to be chance.
@@ -985,6 +1109,27 @@
                 {% if guard.typicalVisitorsNeeded %}
                     <span class="light">At the current conversion rate, it typically can't confirm a {{ guard.drop }}% drop before about {{ guard.typicalVisitorsNeeded|number_format }} visitors per version.</span>
                 {% endif %}
+            </div>
+        </div>
+    {% endif %}
+
+    {# A goal the settings have switched off for the whole site #}
+    {% set offGoals = isReport or test.isCompleted ? [] : test.getEnabledGoals()|filter(g => craft.abtestcraft.isGoalSwitchedOff(g.goalType)) %}
+    {% if offGoals|length %}
+        <div class="abtc-note" role="status">
+            <span class="status orange" aria-hidden="true"></span>
+            <div><strong>{{ offGoals|map(g => macros.goalLabel(g.goalType)|trim)|join(' and ') }} aren't being counted</strong>: they're switched off in ABTestCraft's settings, for every test.</div>
+        </div>
+    {% endif %}
+
+    {# A form goal that waits for a page nobody arrives on (R21-U1) #}
+    {% set missedThankYou = isReport ? null : craft.abtestcraft.getMissedThankYouPage(test) %}
+    {% if missedThankYou %}
+        <div class="abtc-note is-alert" role="alert">
+            <span class="status red" aria-hidden="true"></span>
+            <div>
+                <p style="margin: 0 0 6px;"><strong>The last {{ missedThankYou.count|number_format }} visitors who sent the form weren't counted</strong>: the goal counts a submission when the visitor reaches <code>{{ missedThankYou.address }}</code>, and none of them did. The last one arrived at <code>{{ missedThankYou.page }}</code>.</p>
+                <p style="margin: 0;">If that's the page people see when the form has been sent, correct <strong>Thank You Page URL</strong> in the test's goal settings. Submissions count from then on; the ones missed can't be added.</p>
             </div>
         </div>
     {% endif %}
@@ -1033,7 +1178,7 @@
                         {{ goalHints[item.goal] ?? '' }}
                     </p>
                 {% endfor %}
-                <p style="margin: 0;">A gap like this is very unlikely to be chance. {{ test.primaryGoalType ? "Until it's fixed, results on that goal compare a version that can't convert." : "This test is judged on any goal, so if the versions are meant to lead to different ones, nothing is wrong. Otherwise, results compare a version that can't convert on that goal until it's fixed." }}</p>
+                <p style="margin: 0;">A gap like this is very unlikely to be chance. {{ test.primaryGoalType ? "Until it's fixed, results on that goal compare a version that can't convert. Once it is, start a new test: the visitors from before still count as not having converted." : "This test is judged on any goal, so if the versions are meant to lead to different ones, nothing is wrong. Otherwise, results compare a version that can't convert on that goal until it's fixed." }}</p>
             </div>
         </div>
     {% endif %}
@@ -1052,8 +1197,7 @@
                     {{ stats.srm.expectedVariantPercent }}% there.
                 {% endif %} A gap this large is very unlikely by chance, so the
                 results may be unreliable. Common causes are a page cache serving one version, redirects that
-                only affect one version, or bot traffic. If you changed the traffic split during the test, this
-                is expected.
+                only affect one version, or bot traffic.
             </div>
         </div>
     {% endif %}
@@ -1083,7 +1227,7 @@
                             From {{ chartFirst.date }} to {{ chartLast.date }}, the cumulative {{ isRevenue ? 'revenue per visitor' : 'conversion rate' }} went
                             {%- for version in versions %} {{ not loop.first and loop.last ? 'and ' }}from {{ isRevenue ? macros.money(chartFirst[version].revenuePerVisitor ?? 0, currency)|trim : chartFirst[version].rate ~ '%' }} to {{ isRevenue ? macros.money(chartLast[version].revenuePerVisitor ?? 0, currency)|trim : chartLast[version].rate ~ '%' }} for {{ labels[version] in ['Original', 'Variant'] ? 'the ' ~ labels[version]|lower : labels[version] }}{{ loop.last ? '.' : ',' }}{% endfor %}
                         {%- endif %}
-                        {{- stats.dailyStats|length > 1 ? ' Every day\'s figures are in Daily figures, further down.' -}}
+                        {{- not isReport and stats.dailyStats|length > 1 ? ' Every day\'s figures are in Daily figures, further down.' -}}
                     </p>
                 </div>
             </section>
@@ -1105,7 +1249,7 @@
                             From {{ chartFirst.date }} to {{ chartLast.date }}, new visitors:
                             {%- for version in versions %} {{ stats.dailyStats|reduce((sum, d) => sum + (d[version].visitors ?? 0), 0)|number_format }} to {{ labels[version] in ['Original', 'Variant'] ? 'the ' ~ labels[version]|lower : labels[version] }}{{ loop.last ? '.' : ',' }}{% endfor %}
                         {%- endif %}
-                        {{- stats.dailyStats|length > 1 ? ' Every day\'s figures are in Daily figures, further down.' -}}
+                        {{- not isReport and stats.dailyStats|length > 1 ? ' Every day\'s figures are in Daily figures, further down.' -}}
                     </p>
                 </div>
             </section>
@@ -1119,7 +1263,7 @@
             <div class="abtc-panel-body">
                 <h3 id="abtc-revenue-title">Revenue</h3>
                 <div class="light" style="font-size: 13px;">
-                    {% if isRevenue %}The result above is judged on revenue per visitor.{% else %}The result above is judged on the purchase rate; revenue is shown to explain it.{% endif %}
+                    {% if isRevenue %}The result above is judged on revenue per visitor.{% else %}The result above is judged on {{ test.primaryGoalType == 'purchase' ? 'the purchase rate' : goalName }}; revenue is shown to explain it.{% endif %}
                     {% if currency %}Amounts in {{ currency }}.{% endif %}
                 </div>
                 <div class="abtc-table-scroll" tabindex="0" role="region" aria-label="Revenue table (scrolls sideways)">
@@ -1171,7 +1315,7 @@
                         <li>No orders from visitors in the test yet. Orders count when they're completed, from any page of the site.</li>
                     {% endif %}
                     {% if rev.cap %}
-                        <li>Revenue per visitor counts each visitor's spend up to {{ macros.money(rev.cap, currency, true) }} (the top 1% of buyers are capped), so one very large order can't decide the test. The revenue column is uncapped.</li>
+                        <li>Revenue per visitor counts each visitor's spend up to {{ macros.money(rev.cap, currency) }} (the 99th percentile of buyer spend), so one very large order can't decide the test. The revenue column is uncapped.</li>
                     {% endif %}
                     <li>
                         {{ rev.revenueCounts == 'total' ? 'Revenue is the order total, with tax and shipping.' : 'Revenue is products after discounts, without tax or shipping.' }}
@@ -1214,6 +1358,8 @@
                         {% for goal in goals %}
                             {% set goalStats = stats.goalStats[goal.goalType] ?? null %}
                             {% set goalLift = goalStats.variant.lift ?? null %}
+                            {# In colour only where it's the test's result: any other difference here may be chance (R21-JQ-3) #}
+                            {% set isResult = stats.isSignificant and goal.goalType == test.primaryGoalType %}
                             <tr>
                                 <td>
                                     {{ macros.goalLabel(goal.goalType) }}
@@ -1226,11 +1372,11 @@
                                     {% set versionLift = goalStats[version].lift ?? null %}
                                     <td>
                                         {{ versionRate }}% <span class="light">({{ (goalStats[version].convertedVisitors ?? 0)|number_format }})</span>
-                                        {% if isMulti and versionLift is not null %}<br><span class="{{ versionLift > 0 ? 'abtc-lift-up' : (versionLift < 0 ? 'abtc-lift-down') }}" style="font-weight: 400;">{{ versionLift > 0 ? '+' }}{{ versionLift }}%</span>{% endif %}
+                                        {% if isMulti and versionLift is not null %}<br><span class="{{ isResult and version == stats.winner ? (versionLift > 0 ? 'abtc-lift-up' : 'abtc-lift-down') }}" style="font-weight: 400;">{{ versionLift > 0 ? '+' }}{{ versionLift }}%</span>{% endif %}
                                     </td>
                                 {% endfor %}
                                 {% if not isMulti %}
-                                    <td class="{% if goalLift is not null and goalLift > 0 %}abtc-lift-up{% elseif goalLift is not null and goalLift < 0 %}abtc-lift-down{% endif %}">
+                                    <td class="{% if isResult and goalLift is not null and goalLift > 0 %}abtc-lift-up{% elseif isResult and goalLift is not null and goalLift < 0 %}abtc-lift-down{% endif %}">
                                         {% if goalLift is null %}&mdash;{% else %}{% if goalLift > 0 %}+{% endif %}{{ goalLift }}%{% endif %}
                                     </td>
                                 {% endif %}
@@ -1540,11 +1686,11 @@
                 <table class="data fullwidth">
                     <thead>
                         {% if isMulti %}
-                            {# Several variants: each version's three columns under its name #}
+                            {# Several variants: each version's columns under its name #}
                             <tr>
                                 <td></td>
                                 {% for version in versions %}
-                                    <th scope="colgroup" colspan="3">{{ labels[version] }}</th>
+                                    <th scope="colgroup" colspan="{{ isRevenue ? 4 : 3 }}">{{ labels[version] }}</th>
                                 {% endfor %}
                             </tr>
                             <tr>
@@ -1553,6 +1699,7 @@
                                     <th scope="col">Visitors</th>
                                     <th scope="col">Converted</th>
                                     <th scope="col">Rate <span class="light">(cumulative)</span></th>
+                                    {% if isRevenue %}<th scope="col">Revenue per visitor (cumulative)</th>{% endif %}
                                 {% endfor %}
                             </tr>
                         {% else %}
@@ -1562,6 +1709,7 @@
                                     <th scope="col">{{ labels[version] }} visitors</th>
                                     <th scope="col">{{ labels[version] }} converted</th>
                                     <th scope="col">{{ labels[version] }} rate (cumulative)</th>
+                                    {% if isRevenue %}<th scope="col">{{ labels[version] }} revenue per visitor (cumulative)</th>{% endif %}
                                 {% endfor %}
                             </tr>
                         {% endif %}
@@ -1574,6 +1722,7 @@
                                     <td>{{ day[version].visitors|number_format }}</td>
                                     <td>{{ day[version].converted|number_format }}</td>
                                     <td>{{ day[version].rate }}%</td>
+                                    {% if isRevenue %}<td>{{ macros.money(day[version].revenuePerVisitor ?? 0, currency) }}</td>{% endif %}
                                 {% endfor %}
                             </tr>
                         {% endfor %}

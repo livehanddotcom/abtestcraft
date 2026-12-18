@@ -82,7 +82,8 @@ class Goal extends Model
     }
 
     /**
-     * An enabled goal needs what it counts: a Page Visits goal its URL, a Custom Event goal an event name
+     * An enabled goal needs what it counts: a Page Visits goal its URL, a Custom Event goal an event name, a form goal
+     * that waits for the thank-you page that page's address
      */
     public function validateConfig(string $attribute): void
     {
@@ -97,15 +98,20 @@ class Goal extends Model
      */
     public static function configProblem(string $goalType, array $config): ?string
     {
+        $goal = new self(['goalType' => $goalType, 'config' => $config]);
+
         return match ($goalType) {
+            self::TYPE_FORM => !$goal->isSmartMode() && $goal->getSuccessMethod() === self::SUCCESS_REDIRECT
+                && trim((string) $goal->getSuccessSelector()) === ''
+                ? 'Enter the thank-you page the Form Submissions goal waits for, or choose another success detection.'
+                : null,
             self::TYPE_PAGE => trim((string) ($config['pageUrl'] ?? '')) === ''
                 ? 'Enter the URL path the Page Visits goal counts, or switch the goal off.'
                 : null,
             self::TYPE_DOWNLOAD => self::normalizeExtensions($config['extensions'] ?? self::DEFAULT_EXTENSIONS) === []
                 ? 'Enter at least one file extension for the File Downloads goal, or switch the goal off.'
                 : null,
-            self::TYPE_CUSTOM => (new self(['goalType' => self::TYPE_CUSTOM, 'config' => $config]))
-                ->getEventNames() === []
+            self::TYPE_CUSTOM => $goal->getEventNames() === []
                 ? 'Enter at least one event name for the Custom Event goal, or switch the goal off.'
                 : null,
             default => null,
@@ -296,7 +302,30 @@ class Goal extends Model
      */
     public function getPageUrl(): ?string
     {
-        return $this->config['pageUrl'] ?? null;
+        $url = $this->config['pageUrl'] ?? null;
+
+        return is_string($url) ? self::completeAddress($url) : null;
+    }
+
+    /**
+     * An address entered without its scheme ("partner.example/landing", "www.example.com/thank-you"), completed.
+     * Taken for a path on this site, it was accepted and never counted (R23-JW-1). A page whose own name has a dot
+     * ("about.html", "index.php/thank-you") stays a path.
+     */
+    public static function completeAddress(string $address): string
+    {
+        $address = trim($address);
+        if (preg_match('#^//[^/?\#]+#', $address) === 1) {
+            return 'https:' . $address;
+        }
+        $label = '[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?';
+        $host = "#^(?:{$label}\.)+(\p{L}{2,}|xn--[a-z0-9-]+)(:\d+)?(/|\?|\#|$)#iu";
+        if (preg_match($host, $address, $m) !== 1 || preg_match('/^(php|html?|aspx?|jsp|cgi|pdf)$/i', $m[1]) === 1) {
+            return $address;
+        }
+        $isAddress = $m[3] === '/' || $m[2] !== '' || stripos($address, 'www.') === 0;
+
+        return $isAddress ? 'https://' . $address : $address;
     }
 
     /**
@@ -366,7 +395,7 @@ class Goal extends Model
             $value = strtolower(trim($value));
             $value = explode('#', $value, 2)[0];
             [$path, $query] = array_pad(explode('?', $value, 2), 2, '');
-            $path = (string) preg_replace('#^https?://[^/]+#', '', $path);
+            $path = (string) preg_replace('#^(?:https?:)?//[^/]+#', '', $path);
 
             if (preg_match('#^(.*?)/index\.php(/.*)?$#', $path, $m)) {
                 if (isset($m[2])) {
@@ -494,6 +523,11 @@ class Goal extends Model
         // For custom events, add eventNames array for JavaScript to use
         if ($this->goalType === self::TYPE_CUSTOM) {
             $config['eventNames'] = $this->getEventNames();
+        }
+
+        // The script tells a page on another site by its full address
+        if ($this->goalType === self::TYPE_PAGE && $this->getPageUrl() !== null) {
+            $config['pageUrl'] = $this->getPageUrl();
         }
 
         // Downloads: the extensions as the script compares them (lowercase, no dots)

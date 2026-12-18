@@ -161,7 +161,16 @@ class TestsService extends Component
                 return false;
             }
 
-            return $this->saveTest($test);
+            if (!$this->saveTest($test)) {
+                return false;
+            }
+            // Also when only its goals, split or variants changed, which are kept elsewhere: an older form undid those
+            // without a word (R22-F-1)
+            $now = new DateTime();
+            Db::update('{{%abtestcraft_tests}}', ['dateUpdated' => Db::prepareDateForDb($now)], ['id' => $test->id]);
+            $test->dateUpdated = $now;
+
+            return true;
         }, withVariants: false);
     }
 
@@ -766,7 +775,7 @@ class TestsService extends Component
 
     /**
      * Which of the pages that tests need right now are gone (deleted, or in the trash): the original, and the variants
-     * still in a running, paused or draft test, or the winner being shown
+     * still in a running, paused or draft test, or the winner being shown (of any other ended test only the original)
      *
      * @param Test[] $tests
      * @return array<int, string[]> Version keys by test ID, only for tests missing any
@@ -776,12 +785,15 @@ class TestsService extends Component
         $needed = [];
         $entryIds = $draftIds = [];
         foreach ($tests as $test) {
-            if ($test->isTrashed() || ($test->isCompleted() && !$test->isServingWinner())) {
+            if ($test->isTrashed()) {
                 continue;
             }
-            $keys = $test->isCompleted()
-                ? [Test::VARIANT_CONTROL, (string) $test->winnerVariant]
-                : $test->getActiveVersionKeys();
+            // An ended test needs its original page too: its results go when Craft deletes that for good (R22-JT-9)
+            $keys = match (true) {
+                $test->isServingWinner() => [Test::VARIANT_CONTROL, (string) $test->winnerVariant],
+                $test->isCompleted() => [Test::VARIANT_CONTROL],
+                default => $test->getActiveVersionKeys(),
+            };
             foreach ($keys as $key) {
                 $variant = $test->getVariant($key);
                 $draft = $key !== Test::VARIANT_CONTROL && $test->isDraftVariant();
@@ -834,7 +846,9 @@ class TestsService extends Component
                 ? lcfirst((string) $overlapping->getTargetingDescription())
                 : 'everyone';
             return "This page or a page above it is showing the winner of the test \"{$overlapping->name}\" to {$who}. "
-                . 'Stop showing that winner first.';
+                . ($overlapping->isDraftVariant()
+                    ? 'Publish that variant, or stop showing it, first.'
+                    : 'Make that winner permanent, or stop showing it, first.');
         }
 
         return "This page or a page above or below it is already part of the running test \"{$overlapping->name}\". "
@@ -1108,6 +1122,12 @@ class TestsService extends Component
             return 'At least one conversion goal must be enabled before starting the test.';
         }
 
+        // The next check would end it, and an ended test can't be started again (R22-F-9)
+        if ($test->scheduledEndAt !== null && $test->scheduledEndAt <= new DateTime()) {
+            return 'The test\'s end time has already passed. Choose a later one, or clear it, on the test\'s settings '
+                . 'page.';
+        }
+
         // A guardrail that switched off every variant (and paused the test): starting again tries them all again
         $variants = $test->getVariants();
         $switchedOff = array_filter($variants, fn($variant) => $variant->isDisabled());
@@ -1350,6 +1370,9 @@ class TestsService extends Component
             $winner = (string) $test->winnerVariant;
             if ($test->isDraftVariant() && !$test->getVariantEntry($winner)) {
                 return 'The variant draft no longer exists (it may have been published), so there\'s nothing to show.';
+            }
+            if (!$test->getVariantEntry($winner)) {
+                return 'The variant\'s page was deleted or is in the trash. Restore it to show it.';
             }
             if ($other = $test->getOtherTestHoldingDraft($winner)) {
                 return "The test \"{$other->name}\" uses this variant draft now.";

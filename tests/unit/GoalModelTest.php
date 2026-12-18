@@ -108,6 +108,15 @@ class GoalModelTest extends Unit
         $this->assertTrue($this->pageGoal('/shop/checkout', Goal::MATCH_STARTS_WITH)->matchesPageUrl('https://example.com/index.php?p=shop/checkout/complete'));
     }
 
+    public function testPagePathsInLinksWithoutAScheme(): void
+    {
+        $link = '//partner.example/contact/thanks/?from=here#top';
+        $this->assertTrue($this->pageGoal('https://partner.example/contact/thanks', Goal::MATCH_EXACT)->matchesPageUrl($link));
+        $this->assertTrue($this->pageGoal('/contact', Goal::MATCH_STARTS_WITH)->matchesPageUrl($link));
+        $this->assertTrue($this->pageGoal('thanks', Goal::MATCH_CONTAINS)->matchesPageUrl($link));
+        $this->assertFalse($this->pageGoal('partner', Goal::MATCH_CONTAINS)->matchesPageUrl($link));
+    }
+
     public function testMatchesPageUrlStartsWithAndContains(): void
     {
         $startsWith = $this->pageGoal('/shop/checkout', Goal::MATCH_STARTS_WITH);
@@ -182,6 +191,45 @@ class GoalModelTest extends Unit
         $goal = $this->pageGoal('https://example.com/thank-you', Goal::MATCH_EXACT);
 
         $this->assertTrue($goal->matchesPageUrl('https://www.example.org/thank-you'));
+    }
+
+    /**
+     * R23-JW-1: "book.partner.example/landing" was taken for a path on this site: accepted, and it never counted
+     */
+    public function testAnAddressWithoutItsSchemeIsCompleted(): void
+    {
+        foreach ([
+            'book.partner.example:8506/harbour-inn' => 'https://book.partner.example:8506/harbour-inn',
+            ' www.example.com/thank-you ' => 'https://www.example.com/thank-you',
+            'www.example.com' => 'https://www.example.com',
+            'müller.example/danke?x=1' => 'https://müller.example/danke?x=1',
+            '//partner.example/landing' => 'https://partner.example/landing',
+            // Two leading slashes introduce a host even when its name has no dot.
+            '//thank-you' => 'https://thank-you',
+            '//booking/contact' => 'https://booking/contact',
+            '//localhost:8901/contact' => 'https://localhost:8901/contact',
+            'https://partner.example/landing' => 'https://partner.example/landing',
+            // Paths on this site
+            '/thank-you' => '/thank-you',
+            'thank-you' => 'thank-you',
+            'contact/thank.you/page' => 'contact/thank.you/page',
+            'about.html' => 'about.html',
+            'index.php/thank-you' => 'index.php/thank-you',
+            'index.php?p=thank-you' => 'index.php?p=thank-you',
+            'release-1.10/notes' => 'release-1.10/notes',
+            '' => '',
+        ] as $entered => $completed) {
+            $this->assertSame($completed, Goal::completeAddress($entered), $entered);
+        }
+
+        $goal = $this->pageGoal('example.com/thank-you', Goal::MATCH_EXACT);
+        $this->assertTrue($goal->matchesPageUrl('https://example.com/thank-you'));
+        $this->assertFalse($goal->matchesPageUrl('https://example.com/contact'));
+        $this->assertSame('https://example.com/thank-you', $goal->toJsConfig()['config']['pageUrl'], 'For the script');
+
+        $form = new Goal(['goalType' => Goal::TYPE_FORM]);
+        $form->setFormConfig('#contact', Goal::SUCCESS_REDIRECT, 'example.com/thank-you');
+        $this->assertTrue($form->matchesThankYouPage('https://example.com/thank-you'));
     }
 
     /**

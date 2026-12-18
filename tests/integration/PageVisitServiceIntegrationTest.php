@@ -9,6 +9,7 @@ use Craft;
 use craft\db\Query;
 use craft\events\TemplateEvent;
 use craft\helpers\StringHelper;
+use craft\models\Site;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
@@ -83,6 +84,18 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertSame(1, $this->conversions($testId, 'variant'));
     }
 
+    public function testNetworkPathsToSingleLabelHostsAreOffSite(): void
+    {
+        foreach ([Goal::MATCH_EXACT, Goal::MATCH_CONTAINS, Goal::MATCH_STARTS_WITH] as $match) {
+            $url = $match === Goal::MATCH_EXACT ? '//booking/contact' : '//booking';
+            $id = $this->createTest($url);
+            GoalRecord::updateAll(['config' => ['pageUrl' => $url, 'matchType' => $match]], ['testId' => $id]);
+            $this->assignVisitor($id);
+            $this->assertSame([], $this->service->recordPageVisit('https://example.com/contact'), $match);
+            $this->assertSame(0, $this->conversions($id));
+        }
+    }
+
     public function testOtherPagesAreNotCounted(): void
     {
         $testId = $this->createTest('/thank-you');
@@ -90,6 +103,71 @@ class PageVisitServiceIntegrationTest extends Unit
 
         $this->assertSame([], $this->service->recordPageVisit('https://example.com/contact'));
         $this->assertSame(0, $this->conversions($testId));
+    }
+
+    /**
+     * R24-R-2: a goal of another site's front page was compared by its path: every view of the own home page counted
+     */
+    public function testAPageOnAnotherSiteIsntCountedAsAVisitToThisOne(): void
+    {
+        foreach (['https://partner.example/', 'www.partner.example', 'partner.example/?hotel=12', 'https://book.example.com'] as $address) {
+            $testId = $this->createTest($address);
+            $this->assignVisitor($testId);
+            $this->assertSame([], $this->service->recordPageVisit('https://example.com/'), $address);
+        }
+        $testId = $this->createTest('//partner.example/contact');
+        $this->assignVisitor($testId);
+        $this->assertSame([], $this->service->recordPageVisit('https://example.com/contact'));
+        $this->assertSame(0, $this->conversions($testId));
+
+        $testId = $this->createTest('https://partner.example:8506/contact');
+        $this->assignVisitor($testId);
+        $this->assertSame([], $this->service->recordPageVisit('https://example.com/contact'));
+        $this->assertSame(0, $this->conversions($testId));
+
+        // The site's own address, as typed: the domain the visitor is on, or the one Craft has for the site
+        $own = (string) Craft::$app->getSites()->getPrimarySite()->getBaseUrl();
+        $goals = ['https://example.com/offer', 'www.example.com/offer', 'http://example.com:80/offer', rtrim($own, '/') . '/offer'];
+        foreach ($goals as $address) {
+            $testId = $this->createTest($address);
+            $this->assignVisitor($testId);
+        }
+        $this->assertCount(4, $this->service->recordPageVisit('https://www.example.com/offer'));
+
+        $testId = $this->createTest('https://müller.example/danke');
+        $this->assignVisitor($testId);
+        $this->assertCount(1, $this->service->recordPageVisit('https://xn--mller-kva.example/danke'));
+    }
+
+    /**
+     * R25-R-2: the same for another Craft site with its own domain
+     */
+    public function testAPageOnAnotherCraftSitesDomainIsntCountedOnThisOne(): void
+    {
+        $sites = Craft::$app->getSites();
+        $shop = new Site([
+            'groupId' => $sites->getPrimarySite()->groupId,
+            'name' => 'Shop',
+            'handle' => 'abtcShop' . StringHelper::randomString(6),
+            'language' => 'en-US',
+            'hasUrls' => true,
+            'baseUrl' => 'https://shop.example.test/',
+        ]);
+        $this->assertTrue($sites->saveSite($shop));
+        try {
+            $home = $this->createTest('https://shop.example.test/');
+            $offer = $this->createTest('https://shop.example.test/offer');
+            $this->assignVisitor($home);
+            $this->assignVisitor($offer);
+            $this->assertSame([], $this->service->recordPageVisit('https://example.com/'));
+            $this->assertSame([], $this->service->recordPageVisit('https://example.com/offer'));
+            // A visit on the goal's own domain matches
+            $this->assertCount(1, $this->service->recordPageVisit('https://shop.example.test/offer'));
+            $this->assertSame(0, $this->conversions($home));
+            $this->assertSame(1, $this->conversions($offer));
+        } finally {
+            $sites->deleteSite($shop);
+        }
     }
 
     public function testOnlyRunningTestsWithAnEnabledGoalCount(): void
@@ -226,6 +304,44 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertSame(0, $this->conversions($testId, null, Goal::TYPE_FORM));
     }
 
+    /**
+     * R21-U1: before 1.10.0 the goal counted when the form was sent, whatever its address. With one that's wrong (the
+     * form filled in "/thank-you") it counted nothing after updating, and nothing said so
+     */
+    public function testAThankYouPageNobodyReachesIsSaid(): void
+    {
+        $testId = $this->createFormTest(Goal::SUCCESS_REDIRECT, '/thank-you');
+        $this->assignVisitor($testId);
+        $test = fn(): Test => ABTestCraft::getInstance()->tests->getTestById($testId);
+        $send = function (string $url, int $times, bool $isOneVisitor = false) use ($testId): void {
+            for ($i = 0; $i < $times; $i++) {
+                if (!$isOneVisitor) {
+                    $this->visitorId = $_COOKIE['_abtestcraft_vid'] = StringHelper::UUID();
+                    $this->assignVisitor($testId);
+                }
+                $this->service->recordFormRedirects($url, $this->remembered($testId));
+            }
+        };
+        $missed = fn(): ?array => $this->service->getMissedThankYouPages([$test()])[$testId] ?? null;
+
+        $send('https://example.com/message-sent?x=1', 4);
+        $this->assertNull($missed(), 'A few people leave, or get the form back with errors');
+        $send('https://example.com/message-sent?x=1', 9, true);
+        $this->assertNull($missed(), 'One visitor who keeps getting the form back counts once (R22-R-4)');
+        $send('https://example.com/message-sent?x=1', 1);
+        $this->assertSame(['address' => '/thank-you', 'count' => 5, 'page' => '/message-sent'], $missed());
+
+        $send('https://example.com/thank-you', 1);
+        $this->assertNull($missed(), 'One arrived: the address is right');
+
+        $send('https://example.com/<b>sent</b>', 6);
+        $this->assertSame(6, $missed()['count'] ?? null);
+        $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType($testId, Goal::TYPE_FORM);
+        $goal->config = ['successSelector' => '/message-sent'] + $goal->config;
+        $this->assertTrue(ABTestCraft::getInstance()->goals->saveGoal($goal));
+        $this->assertNull($missed(), 'The address has been corrected since');
+    }
+
     public function testOnlyRedirectFormGoalsOfTheVisitorsRunningTestsCount(): void
     {
         $element = $this->createFormTest(Goal::SUCCESS_ELEMENT, '.thanks');
@@ -281,6 +397,13 @@ class PageVisitServiceIntegrationTest extends Unit
 
             $headers->set('Content-Security-Policy', "style-src 'nonce-c3R5bGU'; script-src 'self' 'nonce-aGVhZGVy'");
             $this->assertSame(['<script nonce="aGVhZGVy">', '<script nonce="aGVhZGVy">'], $ours($inject(sprintf($page, '', ''))), 'The header\'s, for scripts');
+
+            $element = ['<script nonce="ZWxlbQ">', '<script nonce="ZWxlbQ">'];
+            $headers->set('Content-Security-Policy', "script-src 'nonce-YmFzZQ'; script-src-elem 'nonce-ZWxlbQ'");
+            $this->assertSame($element, $ours($inject(sprintf($page, '', ''))));
+            $headers->remove('Content-Security-Policy');
+            $meta = '<meta http-equiv="Content-Security-Policy" content="script-src-elem \'nonce-ZWxlbQ\'">';
+            $this->assertSame($element, $ours($inject(sprintf($page, $meta, ''))));
         } finally {
             $headers->remove('Content-Security-Policy');
             foreach ((array) $sent as $policy) {

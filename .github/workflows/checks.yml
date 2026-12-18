@@ -82,7 +82,7 @@ jobs:
   integration:
     name: Integration (${{ matrix.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -244,6 +244,11 @@ jobs:
         with:
           node-version: '22'
 
+      # Which links count for a Page Visits goal on another site: the script's own click handler, without a browser
+      - name: Tracking script (Node)
+        if: matrix.label == 'Postgres, PHP 8.4, newest Craft' || matrix.label == 'MySQL, PHP 8.2, Craft 5.0.0'
+        run: node --test tests/browser/page-links.test.js
+
       - name: Browser check (Chrome)
         if: matrix.label == 'Postgres, PHP 8.4, newest Craft' || matrix.label == 'MySQL, PHP 8.2, Craft 5.0.0'
         shell: bash
@@ -277,7 +282,7 @@ jobs:
     name: Upgrade from ${{ matrix.from }} (${{ matrix.db }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:

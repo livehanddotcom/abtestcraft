@@ -11,6 +11,7 @@ use craft\base\ElementInterface;
 use craft\base\NestedElementInterface;
 use craft\behaviors\DraftBehavior;
 use craft\db\Table;
+use craft\elements\Address;
 use craft\elements\Entry;
 use craft\elements\NestedElementManager;
 use craft\elements\User;
@@ -22,6 +23,7 @@ use craft\events\DuplicateNestedElementsEvent;
 use craft\events\ElementEvent;
 use craft\events\ModelEvent;
 use craft\events\RevisionEvent;
+use craft\fields\Addresses;
 use craft\fields\Matrix;
 use craft\db\Query;
 use craft\helpers\Db;
@@ -32,6 +34,7 @@ use craft\services\Revisions;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\OpenDraftForm;
+use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
@@ -436,11 +439,61 @@ class VariantDraftsService extends Component
         // draft (plain Craft does the same when such a draft is opened). An element's ID never changes, so that
         // record is dropped before merging.
         Db::delete(Table::CHANGEDATTRIBUTES, ['elementId' => $draft->getCanonicalId(), 'attribute' => 'id']);
+        // (first: what follows changes when blocks were last merged, which this goes by, R22-R-2)
+        $this->noteRemovedBlocks((int) $draft->id);
         $this->markChangedInFull($this->settleRemovedBlocks($draft));
         $this->shareChangedNestedFields((int) $draft->id);
         $before = $this->blockOrder((int) $draft->id);
-        Craft::$app->getElements()->mergeCanonicalChanges($draft);
+        try {
+            Craft::$app->getElements()->mergeCanonicalChanges($draft);
+        } finally {
+            unset($this->removedBlocks[(int) $draft->id]);
+        }
         $this->untieBlockOrder((int) $draft->id, $before);
+    }
+
+    /**
+     * @var array<int, array<int, int[]>> By draft (element) ID, blocks to take out again after its next merge
+     *                                    (blocksDraftRemoved())
+     */
+    private array $removedBlocks = [];
+
+    private function noteRemovedBlocks(int $draftId): void
+    {
+        $this->removedBlocks[$draftId] ??= $this->blocksDraftRemoved($draftId);
+    }
+
+    /**
+     * Every merge, also Craft's own when someone opens an ended test's draft (R22-R-3)
+     */
+    private function keepBlocksRemovedInMerges(): void
+    {
+        $onDraft = fn(callable $do) => function (ElementEvent $event) use ($do) {
+            $draft = $event->element;
+            if ($draft instanceof Entry && $draft->id && $draft->draftId && !$draft->isProvisionalDraft) {
+                FailOpen::run("Keeping removed blocks out of draft {$draft->id}", fn() => $do($draft));
+            }
+        };
+        Event::on(
+            Elements::class,
+            Elements::EVENT_BEFORE_MERGE_CANONICAL_CHANGES,
+            $onDraft(function (Entry $draft) {
+                if ($this->getTestUsingDraft((int) $draft->draftId) !== null) {
+                    $this->noteRemovedBlocks((int) $draft->id);
+                }
+            })
+        );
+        Event::on(
+            Elements::class,
+            Elements::EVENT_AFTER_MERGE_CANONICAL_CHANGES,
+            $onDraft(function (Entry $draft) {
+                $removed = $this->removedBlocks[(int) $draft->id] ?? [];
+                unset($this->removedBlocks[(int) $draft->id]);
+                foreach ($removed as $ownerId => $ids) {
+                    Db::delete(Table::ELEMENTS_OWNERS, ['ownerId' => $ownerId, 'elementId' => $ids]);
+                }
+            })
+        );
     }
 
     /**
@@ -478,8 +531,12 @@ class VariantDraftsService extends Component
      * the validation Craft's own "Apply draft" runs (applying it from code
      * skips that). Returns null, or why not.
      */
-    public function publishProblem(Test $test, ?User $user = null, ?string $key = null): ?string
-    {
+    public function publishProblem(
+        Test $test,
+        ?User $user = null,
+        ?string $key = null,
+        ?array $warnings = null,
+    ): ?string {
         $key = $this->resolveKey($test, $key);
         $draft = $test->isDraftVariant() ? $test->getVariantEntry($key) : null;
         if (!$draft) {
@@ -495,6 +552,9 @@ class VariantDraftsService extends Component
             return 'You don’t have permission to publish to this page.';
         }
 
+        if ($problem = $this->missingPublishWarning($test, $draft, $warnings)) {
+            return $problem;
+        }
         if ($draft->enabled && $draft->getEnabledForSite()) {
             $draft->setScenario(Element::SCENARIO_LIVE);
         }
@@ -512,11 +572,23 @@ class VariantDraftsService extends Component
         return null;
     }
 
+    /** Control panel forms send the warnings shown for each draft. Direct service calls have no results page. */
+    private function missingPublishWarning(Test $test, Entry $draft, ?array $warnings): ?string
+    {
+        if ($warnings !== null) {
+            $warning = $test->getDraftPublishWarning($draft);
+            if ($warning !== '' && ($warnings[$draft->id] ?? '') !== $warning) {
+                return $warning . ' Review the updated results before publishing.';
+            }
+        }
+        return null;
+    }
+
     /**
      * Apply a test's variant draft to its page. Returns true, or a message.
      * With a user, they need Craft's permissions to apply the draft.
      */
-    public function publish(Test $test, ?User $user = null, ?string $key = null): bool|string
+    public function publish(Test $test, ?User $user = null, ?string $key = null, ?array $warnings = null): bool|string
     {
         // One publish of a test at a time (a double click, two people): the second waits, then finds the draft gone
         $mutex = Craft::$app->getMutex();
@@ -525,17 +597,17 @@ class VariantDraftsService extends Component
             return 'The variant is being published in another request. Reload the page in a moment.';
         }
         try {
-            return $this->publishLocked($test, $user, $key);
+            return $this->publishLocked($test, $user, $key, $warnings);
         } finally {
             $mutex->release($lockName);
         }
     }
 
-    private function publishLocked(Test $test, ?User $user, ?string $key): bool|string
+    private function publishLocked(Test $test, ?User $user, ?string $key, ?array $warnings): bool|string
     {
         // (publishProblem() looks the draft up again, so one published while this request waited is gone)
         $key = $this->resolveKey($test, $key);
-        if (($problem = $this->publishProblem($test, $user, $key)) !== null) {
+        if (($problem = $this->publishProblem($test, $user, $key, $warnings)) !== null) {
             return $problem;
         }
         $draft = $test->getVariantEntry($key);
@@ -555,6 +627,13 @@ class VariantDraftsService extends Component
             // the variant's block order (R18-V2). So it's brought up to date here first, then read again.
             $this->mergePageInto($draft);
             $draft = $test->getVariantEntry($key) ?? $draft;
+            if ($problem = $this->missingPublishWarning($test, $draft, $warnings)) {
+                return $problem;
+            }
+            // Craft writes authors only when loaded. Leave an untouched byline to the page.
+            if ($draft->isAttributeModified('authorIds')) {
+                $draft->getAuthorIds();
+            }
             // Becomes the revision note on the page
             $behavior = self::draftBehavior($draft);
             if ($behavior) {
@@ -720,6 +799,7 @@ class VariantDraftsService extends Component
                 );
             }
         });
+        $this->keepBlocksRemovedInMerges();
         Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function (DraftEvent $event) {
             $canonical = $event->canonical;
             // (its blocks were saved with it)
@@ -821,8 +901,37 @@ class VariantDraftsService extends Component
                 $draft->addError('draftId', $message);
                 throw new InvalidElementException($draft, $message);
             }
+            // An ended test's draft can be applied here: that publishes the variant (its results said the draft was
+            // deleted and everyone saw the original, R23-H3)
+            if (!$this->pluginChange && $draft instanceof Entry && $draft->draftId && !$draft->isProvisionalDraft) {
+                $draftId = (int) $draft->draftId;
+                FailOpen::run('Noting that a variant is published', function () use ($draftId) {
+                    $test = $this->getTestUsingDraft($draftId);
+                    $variant = $test?->isCompleted() && !$test->isTrashed()
+                        ? $test->getVariantByDraftId($draftId)
+                        : null;
+                    if ($test && $variant) {
+                        $this->endedDraftsApplied[$draftId] = [$test, $variant->key];
+                    }
+                });
+            }
+        });
+        Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function (DraftEvent $event) {
+            $draft = $event->draft;
+            $draftId = $draft instanceof Entry ? (int) $draft->draftId : 0;
+            [$test, $key] = $this->endedDraftsApplied[$draftId] ?? [null, null];
+            unset($this->endedDraftsApplied[$draftId]);
+            if ($test !== null) {
+                FailOpen::run(
+                    'Noting that a variant was published',
+                    fn() => $this->afterDraftGone($test, Activity::TYPE_VARIANT_PUBLISHED, (string) $key)
+                );
+            }
         });
     }
+
+    /** @var array<int, array{0: Test, 1: string}> Ended tests' drafts being applied: the test and its variant */
+    private array $endedDraftsApplied = [];
 
     /**
      * The test holding a variant draft, for the safeguards on every entry save, delete and draft apply. If the plugin
@@ -927,6 +1036,16 @@ class VariantDraftsService extends Component
             Craft::$app->on(Application::EVENT_AFTER_REQUEST, $merge);
         }
     }
+
+    /** An address's own values: Craft keeps track of each as an attribute, not as a field */
+    private const ADDRESS_ATTRIBUTES = [
+        'title', 'fullName', 'firstName', 'lastName', 'organization', 'organizationTaxId', 'countryCode',
+        'administrativeArea', 'locality', 'dependentLocality', 'postalCode', 'sortingCode', 'addressLine1',
+        'addressLine2', 'addressLine3', 'latitude', 'longitude',
+    ];
+
+    /** What a revert brings back on the page itself, beside its fields */
+    private const PAGE_ATTRIBUTES = ['title', 'slug', 'typeId', 'fieldLayoutId', 'postDate', 'expiryDate', 'authorIds'];
 
     /** Whether mergePagesWithSavedBlocks() runs at the end of this request */
     private bool $mergesAfterRequest = false;
@@ -1048,9 +1167,14 @@ class VariantDraftsService extends Component
                 Craft::$app->getElements()->getElementTypeById($id) ?? Entry::class
             )->id($id)->site('*')->status(null)->all();
             foreach ($blocks as $block) {
-                $attributes = $block instanceof Entry
-                    ? ['title', 'slug', 'enabled', 'enabledForSite', 'typeId', 'fieldLayoutId']
-                    : ['enabled'];
+                $attributes = match (true) {
+                    // The page itself, when it's reverted
+                    $block instanceof Entry && $block->sectionId !== null => self::PAGE_ATTRIBUTES,
+                    $block instanceof Entry =>
+                        ['title', 'slug', 'enabled', 'enabledForSite', 'typeId', 'fieldLayoutId'],
+                    $block instanceof Address => ['enabled', ...self::ADDRESS_ATTRIBUTES],
+                    default => ['enabled'],
+                };
                 $key = ['elementId' => $id, 'siteId' => (int) $block->siteId];
                 $values = ['dateUpdated' => $now, 'propagated' => false];
                 foreach ($attributes as $attribute) {
@@ -1098,6 +1222,86 @@ class VariantDraftsService extends Component
         }
 
         return $order;
+    }
+
+    /**
+     * Blocks the page got during the test and the variant has removed since. Craft's merge gives a draft every block of
+     * the page that's newer than the draft, each time: one the variant removed came back at the page's next save, and
+     * when the variant was published, as that merges too (R21-E-F4).
+     *
+     * Not what a variant last changed on 1.9.0 or earlier lacks: there, a block the page got while the draft was open
+     * in a tab was dropped by the tab's next save, and nobody removed it (R22-JU-1). Those come back, as they did then.
+     *
+     * @return array<int, int[]> Block IDs by the ID of the draft, or of the draft's copy of a block they were in
+     */
+    private function blocksDraftRemoved(int $draftId): array
+    {
+        $updatedAt = UpdateTime::of110();
+        $removed = [];
+        $owners = [$draftId];
+        $seen = [];
+        for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
+            $seen += array_flip($owners);
+            $rows = (new Query())
+                ->select(['id', 'canonicalId', 'dateCreated', 'dateLastMerged'])
+                ->from(Table::ELEMENTS)
+                ->where(['id' => $owners])
+                ->andWhere(['not', ['canonicalId' => null]])
+                ->all();
+            $next = [];
+            foreach ($rows as $owner) {
+                $ownerId = (int) $owner['id'];
+                // What the draft has, as the page's own block or as its copy of it
+                $has = [];
+                $own = (new Query())
+                    ->select(['e.id', 'e.canonicalId'])
+                    ->from(['o' => Table::ELEMENTS_OWNERS])
+                    ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+                    ->where(['o.ownerId' => $ownerId])
+                    ->all();
+                foreach ($own as $row) {
+                    $has[(int) $row['id']] = $has[(int) ($row['canonicalId'] ?? $row['id'])] = true;
+                    if ($row['canonicalId'] !== null && !isset($seen[(int) $row['id']])) {
+                        $next[] = (int) $row['id'];
+                    }
+                }
+                if ($owner['dateLastMerged'] === null) {
+                    continue; // It never got any of the page's later blocks
+                }
+                // When the draft last changed each field's blocks itself: one added after that isn't one it removed
+                $changedAt = (new Query())
+                    ->select(['fieldId', 'at' => 'MAX([[dateUpdated]])'])
+                    ->from(Table::CHANGEDFIELDS)
+                    ->where(['elementId' => $ownerId])
+                    ->groupBy(['fieldId'])
+                    ->pairs();
+                $changedAt = array_filter($changedAt, fn(string $at) => $updatedAt === null || $at >= $updatedAt);
+                foreach ($changedAt === [] ? [] : self::nestedElementTables() as $table) {
+                    $blocks = (new Query())
+                        ->select(['e.id', 'n.fieldId', 'e.dateCreated'])
+                        ->from(['o' => Table::ELEMENTS_OWNERS])
+                        ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+                        ->innerJoin(['n' => $table], '[[n.id]] = [[e.id]]')
+                        ->where([
+                            'o.ownerId' => (int) $owner['canonicalId'],
+                            'e.dateDeleted' => null,
+                            'n.fieldId' => array_keys($changedAt),
+                        ])
+                        ->andWhere(['>', 'e.dateCreated', $owner['dateCreated']])
+                        ->andWhere(['<=', 'e.dateCreated', $owner['dateLastMerged']])
+                        ->all();
+                    foreach ($blocks as $block) {
+                        $id = (int) $block['id'];
+                        if (!isset($has[$id]) && $changedAt[$block['fieldId']] >= $block['dateCreated']) {
+                            $removed[$ownerId][] = $id;
+                        }
+                    }
+                }
+            }
+            $owners = $next;
+        }
+
+        return $removed;
     }
 
     /**
@@ -1766,14 +1970,19 @@ class VariantDraftsService extends Component
             Db::update(Table::CHANGEDFIELDS, ['dateUpdated' => $now], ['elementId' => $chunk], [], false);
         }
 
+        // Craft's clean-up (`gc`) deletes a page's records while it has no drafts. Changes from before the test that
+        // the revert undoes had none left to mark: the variant kept them, and publishing put them back (R21-E-F2).
+        $this->markChangedInFull([(int) $page->id]);
+
         // The revert's own save of the page already merged into the drafts' copies of its blocks, so Craft sees them
         // as up to date and skips them: they're marked as not merged since they were made
         $draftIds = [];
         foreach ($this->testsUsingDraftsOf((int) $page->id) as $test) {
             array_push($draftIds, ...$test->getHeldDraftIds());
         }
-        $owners = $draftIds === [] ? [] : array_map('intval', (new Query())
+        $draftElementIds = $draftIds === [] ? [] : array_map('intval', (new Query())
             ->select(['id'])->from(Table::ELEMENTS)->where(['draftId' => $draftIds])->column());
+        $owners = $draftElementIds;
         $copies = [];
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $rows = (new Query())
@@ -1793,6 +2002,10 @@ class VariantDraftsService extends Component
                     $copies[$id] = true;
                 }
             }
+        }
+        // (after which nothing tells which of the page's blocks they had and removed)
+        foreach ($draftElementIds as $draftId) {
+            $this->noteRemovedBlocks($draftId);
         }
         foreach (array_chunk(array_keys($copies), 500) as $chunk) {
             Db::update(
@@ -1930,18 +2143,85 @@ class VariantDraftsService extends Component
     // ========================================
 
     /**
-     * Matrix fields shown as an element index: editing a block there edits the page's own, at once and for everyone,
-     * also from a draft (Craft has no copy of it for the draft)
+     * Fields where editing an existing item can change the original page at once: Matrix or Addresses as an element
+     * index, as cards before Craft 5.5.1, and entries in CKEditor text before 5.5.0. Also where they're inside other
+     * entries, with the entry types they're in: "Logos (Columns, Tabs)".
+     *
+     * Each entry type is looked at once. Following every way they can be nested takes minutes when a dozen can hold
+     * each other (one Matrix field used on the page and in its own blocks), and names a field once for each.
      *
      * @return string[]
      */
     private function liveBlockFieldNames(Entry $draft): array
     {
-        $names = [];
-        foreach ($draft->getFieldLayout()?->getCustomFields() ?? [] as $field) {
-            if ($field instanceof Matrix && $field->viewMode === Matrix::VIEW_MODE_INDEX) {
-                $names[] = Craft::t('site', (string) $field->name);
+        $version = Craft::$app->getVersion();
+        $views = [Matrix::VIEW_MODE_INDEX];
+        if (version_compare($version, '5.5.1', '<')) {
+            $views[] = Matrix::VIEW_MODE_CARDS;
+        }
+        $isOldText = version_compare($version, '5.5.0', '<');
+
+        $found = [];
+        $seen = [];
+        $labels = [];
+        // Fields to look at, and the entry type ID they're in ('' for the page's own)
+        $queue = [[$draft->getFieldLayout()?->getCustomFields() ?? [], '']];
+        while ($queue !== []) {
+            [$fields, $in] = array_shift($queue);
+            foreach ($fields as $field) {
+                if ($field instanceof \craft\fields\ContentBlock) {
+                    $key = "block {$field->id} in $in";
+                    if (!isset($seen[$key])) {
+                        $seen[$key] = true;
+                        $queue[] = [$field->getFieldLayout()->getCustomFields(), $in];
+                    }
+                    continue;
+                }
+                $name = Craft::t('site', (string) $field->name);
+                if ($field instanceof Addresses) {
+                    if (in_array($field->viewMode, $views, true)) {
+                        $found[$name][$in] = $in;
+                    }
+                    // All addresses share one layout. It can lead back to these same fields.
+                    $labels['address'][$name] = $name;
+                    if (!isset($seen['address'])) {
+                        $seen['address'] = true;
+                        $queue[] = [Craft::$app->getAddresses()->getFieldLayout()->getCustomFields(), 'address'];
+                    }
+                    continue;
+                }
+                $isMatrix = $field instanceof Matrix;
+                if (!$isMatrix && !(is_a($field, 'craft\ckeditor\Field') && method_exists($field, 'getEntryTypes'))) {
+                    continue;
+                }
+                $types = $field->getEntryTypes();
+                if ($isMatrix ? in_array($field->viewMode, $views, true) : $isOldText && $types !== []) {
+                    $found[$name][$in] = $in;
+                }
+                foreach ($types as $type) {
+                    // The same type can have a different label in each field that allows it.
+                    $label = Craft::t('site', (string) $type->name);
+                    $labels[$type->id][$label] = $label;
+                    if (!isset($seen[$type->id])) {
+                        $seen[$type->id] = true;
+                        $queue[] = [$type->getFieldLayout()->getCustomFields(), $type->id];
+                    }
+                }
             }
+        }
+
+        $names = [];
+        foreach ($found as $name => $types) {
+            // On the page itself: its name says enough
+            if (isset($types[''])) {
+                $names[] = (string) $name;
+                continue;
+            }
+            $in = [];
+            foreach ($types as $id) {
+                $in += $labels[$id];
+            }
+            $names[] = $name . ' (' . implode(', ', $in) . ')';
         }
 
         return $names;
@@ -1988,6 +2268,14 @@ class VariantDraftsService extends Component
         }
 
         $test = $this->getActiveTestForPage((int) $entry->getCanonicalId(), (int) $entry->siteId);
+        if (!$test && (!$entry->getIsDraft() || $entry->isProvisionalDraft)) {
+            // An ended test shows its winner here: what's saved on the page may not be what visitors see (R21-S3)
+            $serving = ABTestCraft::getInstance()->tests
+                ->getServingTestByControlEntryId((int) $entry->getCanonicalId(), (int) $entry->siteId);
+            if ($serving !== null) {
+                return ['kind' => 'servedOriginal', 'test' => $serving];
+            }
+        }
         if (!$test) {
             // Another entry used as a variant ("Use a different entry"), while visitors can see it
             if (!$entry->getIsDraft() || $entry->isProvisionalDraft) {

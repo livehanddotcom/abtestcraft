@@ -79,6 +79,61 @@ final class Statistics
     }
 
     /**
+     * The p-value of the difference between two versions' conversion rates: the chi-squared test's, or Fisher's exact
+     * test's with fewer than 5 conversions expected in a cell (the usual rule). Chi-squared is far too sure of itself
+     * there: 1 of 1,000 against 0 of 19,000 was "99.9%", where the exact chance is 1 in 20 (R21-R-C). Null where
+     * there's nothing to test (see chiSquared2x2()).
+     */
+    public static function rateDifferencePValue(
+        int $visitorsA,
+        int $convertedA,
+        int $visitorsB,
+        int $convertedB,
+    ): ?float {
+        $chiSquared = self::chiSquared2x2($visitorsA, $convertedA, $visitorsB, $convertedB);
+        if ($chiSquared === null) {
+            return null;
+        }
+        $converted = $convertedA + $convertedB;
+        $total = $visitorsA + $visitorsB;
+        $leastExpected = min($visitorsA, $visitorsB) * min($converted, $total - $converted) / $total;
+
+        return $leastExpected < 5
+            ? self::fisherPValue($visitorsA, $convertedA, $visitorsB, $convertedB)
+            : self::chiSquaredPValue($chiSquared);
+    }
+
+    /**
+     * Fisher's exact test on a 2x2 table, two-sided: the chance, if both versions were the same, of a split of the
+     * conversions as unlikely as this one or more
+     */
+    public static function fisherPValue(int $visitorsA, int $convertedA, int $visitorsB, int $convertedB): float
+    {
+        $converted = $convertedA + $convertedB;
+        $lowest = max(0, $converted - $visitorsB);
+        $highest = min($converted, $visitorsA);
+
+        // Each possible number of A's conversions: the logarithm of how likely it is, relative to the lowest
+        $log = [$lowest => 0.0];
+        for ($k = $lowest; $k < $highest; $k++) {
+            $log[$k + 1] = $log[$k] + log(($converted - $k) * ($visitorsA - $k))
+                - log(($k + 1) * ($visitorsB - $converted + $k + 1));
+        }
+        $top = max($log);
+        $all = $extreme = 0.0;
+        foreach ($log as $value) {
+            $weight = exp($value - $top);
+            $all += $weight;
+            // (with room for rounding: the other side's equally unlikely split counts)
+            if ($value <= $log[$convertedA] + 1e-7) {
+                $extreme += $weight;
+            }
+        }
+
+        return max(0.0, min(1.0, $extreme / $all));
+    }
+
+    /**
      * Inverse of the standard normal cumulative distribution function.
      *
      * Peter Acklam's rational approximation (relative error below 1.15e-9).
@@ -580,11 +635,10 @@ final class Statistics
      * the two doesn't find one, so a winner's range never includes a loss
      * (the delta method's could, R19-N5).
      *
-     * While A itself isn't clearly above zero there's no such upper end, and
-     * the delta method's range is given: Var(B/A) ≈ (B/A)² (seA²/A² + seB²/B²).
+     * When A isn't clearly above zero, the ratio has no finite upper limit.
+     * A delta approximation here could show a certain loss on just two large orders.
      *
-     * @return array{lift: float, lower: float, upper: float}|null As proportions (0.12 = 12%);
-     *     null without a positive A
+     * @return array{lift: float, lower: float, upper: float}|null As proportions (0.12 = 12%), null if unbounded
      */
     public static function liftInterval(
         float $meanA,
@@ -602,18 +656,12 @@ final class Statistics
         $varianceA = ($z * $standardErrorA) ** 2;
         $varianceB = ($z * $standardErrorB) ** 2;
         $divisor = $meanA ** 2 - $varianceA;
-        if ($divisor > 0) {
-            $spread = sqrt(max(0.0, $meanA ** 2 * $varianceB + $meanB ** 2 * $varianceA - $varianceA * $varianceB));
-            $lower = ($meanA * $meanB - $spread) / $divisor - 1;
-            $upper = ($meanA * $meanB + $spread) / $divisor - 1;
-        } else {
-            // With no B average, the ratio's spread comes from B's standard error alone
-            $margin = $z * ($meanB != 0
-                ? abs($ratio) * sqrt(($standardErrorA / $meanA) ** 2 + ($standardErrorB / $meanB) ** 2)
-                : $standardErrorB / $meanA);
-            $lower = $ratio - 1 - $margin;
-            $upper = $ratio - 1 + $margin;
+        if ($divisor <= 0) {
+            return null;
         }
+        $spread = sqrt(max(0.0, $meanA ** 2 * $varianceB + $meanB ** 2 * $varianceA - $varianceA * $varianceB));
+        $lower = ($meanA * $meanB - $spread) / $divisor - 1;
+        $upper = ($meanA * $meanB + $spread) / $divisor - 1;
 
         // An average per visitor can't fall more than 100%
         return ['lift' => $ratio - 1, 'lower' => max(-1.0, $lower), 'upper' => $upper];

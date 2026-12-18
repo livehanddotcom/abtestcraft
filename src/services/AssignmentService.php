@@ -7,8 +7,9 @@ namespace livehand\abtestcraft\services;
 use Craft;
 use craft\base\Component;
 use craft\db\Query;
-use craft\db\Table;
 use craft\helpers\StringHelper;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
@@ -53,8 +54,9 @@ class AssignmentService extends Component
      * 30 days after their first (R20-JL-2).
      *
      * @param bool $countLater A new visitor is recorded, and counted with countNewVisitors() once the page has shown
+     * @param bool $mayJoin Whether someone new to the test joins it now (null for them otherwise)
      */
-    public function getOrAssignVariant(Test $test, bool $countLater = false): ?string
+    public function getOrAssignVariant(Test $test, bool $countLater = false, bool $mayJoin = true): ?string
     {
         $this->countLater = $countLater;
         $variant = $this->getVisitorVariant($test);
@@ -68,7 +70,8 @@ class AssignmentService extends Component
         $variant ??= $this->getStoredVariant($test);
 
         if ($variant === null) {
-            if (!VisitorGroups::matches($test->targeting, ABTestCraft::getInstance()->segments->getCurrentGroups())) {
+            $groups = $mayJoin ? ABTestCraft::getInstance()->segments->getCurrentGroups() : [];
+            if (!$mayJoin || !VisitorGroups::matches($test->targeting, $groups)) {
                 return null;
             }
             $variant = $this->assignVariant($test);
@@ -136,28 +139,17 @@ class AssignmentService extends Component
     }
 
     /**
-     * The 1.10.0 update's migration, which came with codes in test cookies
-     */
-    private const COOKIE_CODES_MIGRATION = 'm261210_000001_orders_revenue_index';
-
-    /**
-     * Whether the test was created before the site updated to 1.10.0 (cookies without a code can be its own)
+     * Whether the test was created before the site updated to 1.10.0, which came with codes in test cookies (cookies
+     * without a code can be its own)
      */
     private function predatesCookieCodes(Test $test): bool
     {
         if ($test->dateCreated === null) {
             return false;
         }
-        $applied = (new Query())
-            ->select(['applyTime'])
-            ->from(Table::MIGRATIONS)
-            ->where(['track' => 'plugin:abtestcraft', 'name' => self::COOKIE_CODES_MIGRATION])
-            ->scalar();
-        if (!is_string($applied) || $applied === '') {
-            return false;
-        }
+        $applied = UpdateTime::of110();
 
-        return $test->dateCreated < new \DateTime($applied, new \DateTimeZone('UTC'));
+        return $applied !== null && $test->dateCreated < new \DateTime($applied, new \DateTimeZone('UTC'));
     }
 
     /**
@@ -430,11 +422,60 @@ class AssignmentService extends Component
         $visitorId = $this->getCookieValue(self::VISITOR_ID_COOKIE);
 
         if (!$visitorId) {
-            $visitorId = StringHelper::UUID();
+            $visitorId = FailOpen::run('Joining overlapping first visits', fn() => $this->pendingVisit())
+                ?? StringHelper::UUID();
             $this->setVisitorIdCookie($visitorId);
         }
 
         return $visitorId;
+    }
+
+    /**
+     * Two tabs can both request their first tested page before either receives the visitor cookie.
+     * Only coordinate when Craft already validated the same form cookie and the first visit matches.
+     * Never create a form cookie here, store its value, or match people by time alone.
+     */
+    private function pendingVisit(bool $forget = false): ?string
+    {
+        $request = Craft::$app->getRequest();
+        if (
+            !$request instanceof \craft\web\Request || !$request->enableCookieValidation || !$request->enableCsrfCookie
+        ) {
+            return null;
+        }
+        $form = $request->getCookies()->getValue($request->csrfParam);
+        $first = $_COOKIE[SegmentsService::FIRST_VISIT_COOKIE] ?? null;
+        if (!is_string($form) || strlen($form) < 24 || (!$forget && (!is_string($first) || !ctype_digit($first)))) {
+            return null;
+        }
+        $key = 'abtc.join.' . substr(hash('sha256', $request->getHostName() . ':' . $form), 0, 40);
+        $mutex = Craft::$app->getMutex();
+        if (!$mutex->acquire($key, 1)) {
+            return null;
+        }
+        try {
+            $cache = Craft::$app->getCache();
+            if ($forget) {
+                $cache->delete($key);
+
+                return null;
+            }
+            $pending = $cache->get($key);
+            if (is_array($pending) && $pending[0] === $first) {
+                return $pending[1];
+            }
+            $id = StringHelper::UUID();
+            $cache->set($key, [$first, $id], 5);
+
+            return $id;
+        } finally {
+            $mutex->release($key);
+        }
+    }
+
+    public function forgetPendingVisit(): void
+    {
+        FailOpen::run('Forgetting an overlapping visit', fn() => $this->pendingVisit(true));
     }
 
     /**

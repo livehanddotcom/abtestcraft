@@ -48,6 +48,14 @@ CHROME_BIN=google-chrome node tests/browser/chrome-check.js http://127.0.0.1:808
 # BROWSER_PHP and FIXTURE when PHP runs somewhere else (a container)
 ```
 
+`tests/browser/page-links.test.js` runs the tracking script's click handler without a
+browser or a site: which links count for a Page Visits goal on another site. The same
+two jobs run it.
+
+```bash
+node --test tests/browser/page-links.test.js
+```
+
 The scripts in `tests/ci`:
 
 | File | What it does |

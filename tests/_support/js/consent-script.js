@@ -2,11 +2,19 @@
 // and Google's dataLayer, and prints the cookies it leaves. Input (JSON on stdin):
 // {script, cookies: {name: value}, before: [dataLayer entries already there], after: [entries pushed later],
 //  setConsent: [true|false calls], again: true to run it once more then, as Turbo does with the next page, later: [entries pushed before the script's timers run],
+//  bannerLater: {name: value} cookies a banner sets after the page loaded, hide: true to leave the page then,
 //  requests: true to print {jar, requests: [[url, posted fields]]} instead}
 const vm = require('vm');
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const jar = Object.assign({}, input.cookies || {});
+const listeners = {};
 const document = {
+    documentElement: { hasAttribute: () => false },
+    addEventListener(name, fn) {
+        (listeners[name] = listeners[name] || []).push(fn);
+    },
+    visibilityState: 'visible',
+    prerendering: !!input.prerendering,
     get cookie() {
         return Object.entries(jar).map(([k, v]) => k + '=' + v).join('; ');
     },
@@ -21,7 +29,7 @@ const document = {
         }
     },
 };
-const window = { dataLayer: (input.before || []).slice() };
+const window = { dataLayer: (input.before || []).slice(), addEventListener: (name, fn) => document.addEventListener(name, fn) };
 const timers = [];
 const requests = [];
 const fetch = (url, options) => {
@@ -54,6 +62,9 @@ const context = vm.createContext({
     location: { protocol: 'https:', href: 'https://example.com/page' },
 });
 vm.runInContext(script, context);
+if (input.beacon) {
+    vm.runInContext(input.beacon.slice('<script>'.length, -'</script>'.length), context);
+}
 for (const a of input.after || []) {
     window.dataLayer.push(a);
 }
@@ -67,4 +78,12 @@ for (const a of input.later || []) {
     window.dataLayer.push(a);
 }
 timers.forEach((fn) => fn());
-process.stdout.write(JSON.stringify(input.requests ? { jar, requests } : jar));
+Object.assign(jar, input.bannerLater || {});
+if (input.hide) {
+    document.visibilityState = 'hidden';
+    for (const name of ['visibilitychange', 'pagehide']) {
+        (listeners[name] || []).forEach((fn) => fn());
+    }
+}
+const result = input.checkConsent ? { consent: window.ABTestCraft.hasConsent() } : input.requests ? { jar, requests } : jar;
+process.stdout.write(JSON.stringify(result));

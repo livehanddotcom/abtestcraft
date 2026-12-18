@@ -264,6 +264,26 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->assertSame(5, $stats['timeEstimate']['daysRemaining']);
     }
 
+    /**
+     * R23-JW-4: after the split was changed from 5% to 50%, the days left were worked out as if 5% still went to the
+     * variant: ten times too many
+     */
+    public function testTheDaysLeftFollowTheSplitAsItIsNow(): void
+    {
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 9500, converted: 950);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 500, converted: 50);
+        $stats = fn() => ABTestCraft::getInstance()->stats->getTestStats($test);
+        $before = $stats();
+        $needed = $before['sampleSizeNeeded'] - 500;
+        $this->assertSame((int) ceil($needed / 50), $before['timeEstimate']['daysRemaining'], '50 a day so far');
+
+        ABTestCraft::getInstance()->activity->record($test, \livehand\abtestcraft\models\Activity::TYPE_SETTINGS, [
+            'changes' => [['label' => 'Traffic split', 'from' => '5%', 'to' => '50%']],
+        ]);
+        $this->assertSame((int) ceil($needed / 500), $stats()['timeEstimate']['daysRemaining'], '500 a day from now on');
+    }
+
     public function testNoWinnerBeforeThePlannedSample(): void
     {
         $test = $this->createTest(['startedAt' => '-10 days']);

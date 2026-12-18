@@ -90,8 +90,9 @@ class FormPluginDetectorService extends Component
         $formie = Craft::$app->plugins->getPlugin('formie');
         if ($formie !== null) {
             try {
-                // Formie uses getForms() service
-                $formieForms = $formie->getForms()->getAllForms();
+                // Every form, whoever asks, as Formie's own form field lists them: in the control panel, Formie 4
+                // otherwise leaves out the ones this user may not open (R21-JN-1). Formie 3 has no such argument.
+                $formieForms = $formie->getForms()->getAllForms(true);
                 foreach ($formieForms as $form) {
                     $forms[] = [
                         'id' => $form->id,

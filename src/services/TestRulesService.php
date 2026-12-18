@@ -262,6 +262,12 @@ class TestRulesService extends Component
                 return null;
             }
 
+            // A result that can't be trusted isn't acted on: its owner is told why, once (R21-S1)
+            if ($stats['doubt'] !== null && $test->whenWinnerFound !== Test::WINNER_NOTIFY) {
+                ABTestCraft::getInstance()->notifications->sendWinnerHeld($test, $stats);
+                return null;
+            }
+
             if ($test->whenWinnerFound === Test::WINNER_NOTIFY) {
                 ABTestCraft::getInstance()->notifications->checkAndNotifySignificance($test, $stats);
                 return null;
@@ -346,9 +352,9 @@ class TestRulesService extends Component
                 continue;
             }
 
-            // A winner only if the result can be called; serve it if the test is set to
+            // A winner only if the result can be called and trusted; serve it if the test is set to
             $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
-            $winner = $stats['isSignificant'] ? $stats['winner'] : null;
+            $winner = $stats['isSignificant'] && $stats['doubt'] === null ? $stats['winner'] : null;
             $serve = $test->whenWinnerFound === Test::WINNER_SERVE;
 
             if ($activity->by(Activity::BY_SCHEDULE, fn() => $tests->completeTest($test, $winner, $serve))) {

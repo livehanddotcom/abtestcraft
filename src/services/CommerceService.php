@@ -12,11 +12,11 @@ use craft\commerce\Plugin as Commerce;
 use craft\db\Query;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
-use craft\helpers\Queue;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\QueuedJobs;
 use livehand\abtestcraft\helpers\Statistics;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\jobs\RecheckExcludedStatusesJob;
@@ -716,7 +716,7 @@ class CommerceService extends Component
             return;
         }
         $state->set(self::RECHECK_QUEUED_KEY, (string) time());
-        Queue::push(new RecheckExcludedStatusesJob());
+        QueuedJobs::push(new RecheckExcludedStatusesJob());
     }
 
     /**

@@ -58,7 +58,7 @@ PHP
 cat > templates/_page.twig <<'TWIG'
 {# A page that turns people away in its own template (R20-JL-1) #}
 {% set gate = craft.app.request.getQueryParam('gate') %}
-{% if gate == 'login' %}{% requireLogin %}{% elseif gate == 'redirect' %}{% redirect 'pages/contact' %}{% elseif gate == '404' %}{% exit 404 %}{% endif %}
+{% if gate == 'login' %}{% requireLogin %}{% elseif gate == 'redirect' %}{% redirect 'pages/contact' %}{% elseif gate == '404' %}{% exit 404 %}{% elseif gate == 'exit' %}{% exit %}{% endif %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -76,6 +76,8 @@ cat > templates/_page.twig <<'TWIG'
     <p id="page-children">{{ entry.children.limit(10).collect().pluck('title')|join(', ') }}</p>
     {% if entry.parent %}<p id="page-siblings">{{ entry.parent.children.collect().pluck('title')|join(', ') }}</p>{% endif %}
     <p id="page-level">{{ entry.level }}</p>
+    {# What the page's template is told about the version shown #}
+    <p id="page-version">{{ craft.abtestcraft.hasActiveTest() ? craft.abtestcraft.getActiveVariant() : 'none' }}{{ craft.abtestcraft.isShowingVariant() ? ', showing the variant' }}{{ craft.abtestcraft.isCascaded() ? ', below the tested page' }}</p>
     {% cache %}<p id="page-cached">{{ entry.title }}</p>{% endcache %}
     <p><a href="tel:+15555550100">Call us</a></p>
     {{ endBody() }}

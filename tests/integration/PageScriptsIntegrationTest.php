@@ -105,16 +105,44 @@ class PageScriptsIntegrationTest extends Unit
         }
     }
 
+    public function testHandlesCanAlsoBeObjectPropertyNames(): void
+    {
+        $result = $this->run_(['/one' => ['constructor'], '/two' => ['toString']], [
+            ['page', '/one'], ['event', 'signup'],
+            ['page', '/two', ['how' => 'turbo']], ['event', 'signup'],
+        ]);
+        $this->assertSame(['constructor: custom', 'toString: custom'], $result['conversions']);
+    }
+
+    public function testWithdrawalBeforeTheTestStartsSuppressesAnalytics(): void
+    {
+        foreach ([true, false] as $granted) {
+            $result = $this->run_(['/one' => ['hero']], [['inline', '/one', ['consent' => $granted]]]);
+            $this->assertSame($granted ? ['abtestcraft_impression', 'experience_impression', 'clarity'] : [], $result['analytics']);
+        }
+    }
+
+    public function testWithdrawalWhileThePageReplyIsPendingSuppressesAnalytics(): void
+    {
+        foreach ([true, false] as $granted) {
+            $result = $this->run_(['/other' => ['hero']], [['page', '/other', ['onReply' => $granted]]]);
+            $this->assertSame(['/other'], $result['reports']);
+            $this->assertSame($granted ? ['abtestcraft_conversion', 'clarity'] : [], $result['analytics']);
+        }
+    }
+
     /**
      * @param array<string, string[]> $tests Handles of the visitor's tests per address
      * @param array<array<int, mixed>> $steps
-     * @return array{reports: string[], conversions: string[], loads: int}
+     * @return array{reports: string[], conversions: string[], loads: int, analytics: string[]}
      */
     private function run_(array $tests, array $steps): array
     {
         $plugin = ABTestCraft::getInstance();
         $config = fn(string $handle) => [
             'testHandle' => $handle,
+            'enableDataLayer' => true,
+            'experienceVariant' => 'ABTestCraft-' . $handle . '-Variant',
             'variant' => 'variant',
             'trackingEndpoint' => '/convert',
             'goals' => ['custom' => ['id' => 1, 'enabled' => true, 'config' => ['eventNames' => ['signup']]]],

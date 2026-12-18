@@ -5,18 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.10.0] - 2026-12-18
+
+> [!IMPORTANT]
+> Check running tests whose form goal uses **Thank You Page Redirect** (Advanced Mode). The goal now counts a submission when the visitor reaches its **Thank You Page URL**, not when the form is sent. If that address isn't your form's thank-you page (the form used to fill in `/thank-you`), nothing is counted until you correct it. A test that had a winner at 95% may say "No clear winner" after updating: see **Fewer false winners** below.
 
 ### Added
 - A test that hasn't started has **Share a preview** in its settings, which opens the results page's **Share with clients** panel, so a client can approve a variant before the test starts.
 - When Craft's email settings can't deliver ABTestCraft's emails to anyone (as with Sendmail on Craft Cloud, which has no mail server), ABTestCraft's pages now warn admins and people who manage its emails, with a link to the email settings for admins. Diagnostics say whether the last email got through. The warning goes once an email is delivered.
-- The entry editor's notice on a variant draft names Matrix fields shown as an element index. Craft keeps no copy of their entries for a draft, so editing one from the variant draft changes the original page right away.
+- The variant draft notice names fields where editing an existing entry or address can change the original immediately, including nested fields and reused block types with different labels. It covers Matrix and Addresses indexes, their cards before Craft 5.5.1 and entries in CKEditor text before Craft 5.5.0.
+- The results page warns before publishing a disabled, expired or future-dated draft or one whose slug or parent changed. If a new warning applies while results are open, publishing waits until you review it.
 - Sites using Hotwire Turbo Drive or htmx's boosted links (`hx-boost`) are supported. Each tested page shown that way counts its own clicks, forms and page visits. They were lost or credited to the first tested page, a "Thank You Page Redirect" form was never counted, and hovering over a link counted people who never opened the page. A custom event a page's own script reports as the page arrives counts for that page, and a Page Visits goal counts when its link was redirected.
 - On a site whose Content Security Policy allows scripts by nonce, ABTestCraft's scripts get the page's nonce. The browser blocked them, so visitors were counted but their clicks, page visits and custom events weren't.
 - The test form, the results page and the scheduled-start email say when a **Change this page** variant has no changes yet, so both groups would see the same page.
 - The Tests list says when a page a test needs is deleted or in the trash, and the results page offers **Stop showing the variant** when a winner's own page is gone. The list said the winner was shown, and a new test on the page was refused without saying why.
 
 ### Changed
+- **Smallest change worth detecting** goes up to 50%, for sites with few visitors. Its help, and the results page of a test that would take very long, now say to change it before a test starts: raising it while one runs can call a winner by chance.
+- The weekly summary says when an ended test's winner was chosen by hand, and when a test ended before a result could be called. The results page of such a test says its difference may be chance.
+- The results page, Tests list, test settings, dashboard widget and weekly summary warn when five or more visitors in a row submit a form and miss its thank-you page. The results and settings also show the last landing path. The form asks for the address and no longer fills in `/thank-you`.
+- The results page and the weekly summary say when a test's scheduled end comes before it can be judged.
+- **Results by goal** shows a difference in green or red only for the test's own result. Any other difference there may be chance.
+- The results page says what to do when a test would take more than three months, and that a test without a winner at its planned sample can be ended. A variant that was chosen as the winner without a significant result no longer has the headline "The variant won".
+- The weekly summary links to the Tests list.
+- The CSV export says which test it is: its name, site, status and dates.
+- **A result that can't be relied on is no longer called safe to act on.** With visitors not split as the test is set to, or a version that had no conversions on the goal because it doesn't have the tracked form, the results page said "safe to act on" above its own red warning, and **When a Winner Is Found** ended the test and could show the variant to everyone. Now the results, the Tests list, the dashboard widget, shared links and emails say not to act on it yet and why, nothing is applied automatically, and a scheduled end records no winner. The winner's email follows once there's nothing left to doubt. On **Any goal**, versions that each lack a goal another one has (a phone link against an email link) count as made that way.
+- Changing the traffic split while a test runs no longer sets off the warning that visitors aren't split as configured: only the days after the change are checked.
+- With fewer than 5 conversions expected in a version, results use Fisher's exact test. On a very uneven split, one or two conversions could be called a winner at 99.9%.
 - **Fewer false winners.** Results are worked out again with every visitor and every look, and each time is another chance for luck to show a winner. With two identical versions at the 95% threshold, about 16% of tests had a "winner" by twice the planned sample, not 5%. A winner now needs 96% confidence when the test reaches its planned sample and 99.9% after that (worked out from your threshold), which keeps false winners under 5% up to ten times the sample. Some real winners take longer to call. The results page shows the confidence needed now, and when a winner was called. If the difference fades afterwards, the results page, the Tests list, the dashboard widget, the weekly summary and the email when the test ends say so. A running test whose result was just past the threshold may no longer have a winner after you update; ended tests keep theirs. The README's "How Results Are Calculated" has the details.
 - **A visitor's cookies are renewed each time they see a tested page**, so **Cookie Duration** runs from their last view, not their first. Someone who came back every week was given a version again after 30 days, maybe the other one, and counted as a new visitor. If your privacy policy says how long these cookies last, check its wording.
 - **Nothing is judged until the original has a conversion.** A goal nobody had completed yet was judged at 1,000 visitors per version ("No significant difference", 0 against 0). The test now says it's waiting for conversions. A goal only the variant can reach is still judged, once the variant has about 10 conversions.
@@ -33,6 +48,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README has a section on sites that run on several servers, says what a visitor's record holds and how to find one visitor's data, and covers Turbo and htmx, Content Security Policy, caches that refresh in the background, goals added to a running test, and orders that staff finish, split or bring in.
 
 ### Fixed
+- Browser tracking works for test handles such as `constructor`. The page scripts also pick up nonces from `script-src-elem`.
+- After consent is withdrawn, the page skips analytics events and Clarity tags even when a test is still loading or a page-visit response arrives late.
+- Revenue charts keep full precision until currency formatting. Daily figures include cumulative revenue per visitor for tests judged on revenue.
+- The Tests list identifies the wait for minimum duration once the sample is complete. Results advice also works for a site with one administrator.
+- Publishing a variant from Results now keeps the authors chosen in the draft. The confirmation distinguishes disabling a page on one site from disabling it everywhere.
+- Two tabs opening a test for the first time together could see different forms and credit a submission to the untouched version. Overlapping requests with the same verified Craft form cookie and first-visit time now share an assignment.
+- Results and shared reports warn earlier when many visitors saw a previous page. They show the spending limit with currency precision, and the Tests list labels time to the planned sample.
+- Entry notices account for offline winners and paused pages. Results hide draft actions that Craft would refuse.
+- The page script now respects a banner refusal even with an earlier consent grant or a Google default of granted. A click after withdrawal could still reach the data layer.
+- Variant draft warnings include fields inside addresses. The entry editor also accounts for an offline original and directs editors without test management permission to a manager.
+- Starts With and Contains goals count clicks to another site’s home page even if the link omits the final slash.
+- Accepting cookies after page load now starts the 30-minute first visit even if the visitor leaves without opening another page, also with a banner that ABTestCraft reads by its cookie. Returning visitors could miss a test limited to them.
+- Revenue results omit the percentage range when a few large orders leave the change without a reliable upper limit. It could suggest a clear loss while the result was still uncertain.
+- A Page Visits goal such as `//booking/contact` no longer counts a local visit to `/contact` on another host.
+- Opening a completed report while cleanup runs no longer hides the page-switch warning. A cookie left over from a deleted test no longer lets someone join a new test on a form redirect.
+- Clicks on links such as `//partner.example/landing` now count for a Page Visits goal on that domain with the matching path.
+- A page switch across midnight could hold up a winner by counting visitors who joined before the switch. The warning now uses exact join times when available. Visitor cleanup preserves the count for ended tests.
+- A Page Visits goal (or a form's thank-you page) entered without `https://`, such as `partner.example/landing`, now counts. It was taken for a path on your own site, so it was accepted and never counted anything.
+- When the safety guardrail has switched variants off, the results, the Tests list and the emails no longer say that any version is a reasonable choice. They name the variants that did clearly worse.
+- A test the guardrail ended says so on its results page and in the Tests list. They said that the original was chosen as the winner, and that the difference may be chance.
+- **Start test** on a test with a scheduled start asks first, and the message after saving one no longer says to start it yourself.
+- Visitors who just accepted cookies no longer join on a form POST. A one-minute cookie also protects the next view in the test after a redirect, including Formie steps and **Add to cart**. If the browser hides the referring path, forms that post to their own page still get this protection. See the README for limits.
+- A visitor no longer joins on a goal page included as a child of the tested page, such as `/brochure/thank-you`. A goal matching the tested page itself can still count on the first view.
+- A Page Visits goal on another site counts only clicks through to it. A goal of `https://partner.example/` also counted every view of your own home page, and `https://partner.example/contact` your own contact page. The same goes for another of your Craft sites with its own domain.
+- "This result can't be trusted" (a goal was added or changed while the test ran, and the traffic split too) is said as soon as it's known. It came only once the test reached its planned sample.
+- A test judged on **Any goal** whose goal was switched off while it ran says so on the results page, the Tests list and the dashboard widget before it reaches its planned sample. Only the weekly summary did.
+- The days left follow the traffic split as it is now. After a change from 5% to 50% they were still worked out from the average since the start.
+- While a winner is shown to everyone, the variant entry's own page no longer tells search engines to leave it out once the original page is switched off. If you gave the variant entry the original's place and address, the live page stayed out of Google until you clicked **Stop showing the variant**. The results page now tells you to, and so does the entry editor.
+- A variant draft that's open in a tab no longer undoes a block's title or status that someone changed on the page meanwhile, or switches a page back on that was switched off. A draft whose tab was already open when it became a test's variant is protected in the same way.
+- Opening **Preview** on a variant draft no longer cuts a CKEditor field with entries in it off from the page. Craft took the unchanged text for the variant's own, so the page's later edits of it didn't reach the variant, and publishing the variant put the old text back. The same goes for such text inside blocks.
+- Editing an ended test's draft in an old tab no longer renames it back to "A/B test variant".
+- **Publish the variant** says when the page is on other sites too, as the fields and blocks they share with it change there as well.
+- The results page of a running test says when its original page isn't live (expired or switched off). It looked like any running test.
+- A test judged on any goal no longer says the change "didn't make a measurable difference to any goal", which read as "to none of the goals". It says what it compares, and that single goals can still differ.
+- The Tests list and the results page no longer say a winner is shown when the original page isn't live, or its entry is gone. A variant entry that's in the trash can't be shown to everyone.
+- Variant entries that lost are no longer kept out of search engines while another variant is shown as the winner.
+- Applying an ended test's variant draft in the entry editor counts as publishing the variant. The results page said the draft was deleted and everyone saw the original.
+- `craft.abtestcraft.isCascaded()` is also true on child pages while a winner is shown, as it was for the variant's visitors. A `{% cache %}` block that uses these functions is refreshed when you start or stop showing a winner.
+- A wrong page or variant chosen on a running test and put right soon after no longer stops the test from calling a winner, unless many of its visitors (5% or more) joined in between. Another entry with the same title as the one before is now noticed, and is in the test's history.
+- The email about a test that ended by itself says it was ended, not that the winner was applied, when nothing else was set to happen.
+- The results page of an ended test whose original page is switched off for the test's site no longer says the page was deleted.
+- A test's settings page that was open in another tab no longer undoes goals, a traffic split or variants saved since. Only changes to the test's other settings were noticed; now any save is.
+- On **Any goal**, a goal switched off while the test runs no longer decides the winner without a word: its earlier conversions still count, so the results say so, and nothing acts on them until you choose one goal. The same goes for a test that's given another original page or variant after many visitors saw the first one.
+- Saving an ended test's settings with "Create a new draft of the original page when saving" chosen no longer stops showing its winner to visitors, and no longer changes the split it ran with.
+- Deleting a test whose winner is shown to visitors says that they go back to the original page.
+- A goal whose settings or **Count goals on** were changed during a test is treated like a goal added then: with a changed traffic split too, the result isn't trusted.
+- A running or paused test can't be saved without any goal, and a test whose end time has passed can't be started: it ended a minute later, for good.
+- Publishing a variant no longer deletes a block from the page that the variant had lost on 1.9.0, where a block added to the page while the variant's draft was open in a tab was dropped by that tab's next save.
+- A template that shows the variant differently with `craft.abtestcraft.isShowingVariant()` (or the functions like it) keeps doing so while the test's winner is shown to everyone. The functions answered as if there were no variant, so everyone got the losing design while the results page and the email said the winner was shown. The results page also says that publishing a variant doesn't include what a template does differently for it.
+- The message about a winner that's still shown on a page, when you start another test there, says to publish it or stop showing it, not only to stop showing it, which puts the losing version back.
+- With **Require Consent** on, the test form says that visitors from a campaign join only if the cookie banner reloads the page when they accept.
+- The email about a test that ended on schedule says what it was judged on and by how much the variant differed. Judged on revenue, the winner can have the lower conversion rate, which looked like a mistake.
+- When a test judged on revenue has a winner, the results page and the email say that later refunds can still change it, and to wait for most returns before ending it.
+- The form goal's help suggested a selector for one Freeform form that Freeform 5 doesn't have, so nothing was counted. It's `form[data-handle="contact"]`. If a test uses `form[data-freeform-form="…"]`, change it.
+- A Form Selector with a comma inside brackets, such as `form:not(.search, .newsletter)`, matches what it says. It was split at the comma, so it could count forms it excludes, or none.
+- Shared results and the unsubscribe page write dates the way the site does when its language is English: on a British site, 4 January was "1/4/2027".
+- An original page chosen as the winner without a significant result has the headline "The original was chosen as the winner", not "The original won".
+- A variant draft has the original page's address also after the page moves or its slug changes. Links the template makes from `entry.url`, such as a canonical link, led visitors of the variant to the old address.
+- The Tests list and the results page say when an ended test's original page is in the trash: the test and its results are deleted with it when Craft empties its trash.
+- `abtestcraft/tests/cleanup` also removes old visitor records of ended tests in the plugin's trash.
+- The test form says that a Page Visits goal's address has to follow the page when it moves, and that no winner is called before the Minimum Test Duration, whatever the scheduled end.
+- Publishing a variant no longer deletes a block the page got while the variant's draft was open in a tab. Adding, removing or moving a block in that tab posted the list of blocks from before, so the new one left the variant, and publishing took it off the page. This includes lists of blocks inside a Content Block field.
+- A test keeps its form goal's Easy Mode and ticked forms when it's saved while Freeform or Formie is switched off.
+- The results page's Revenue panel says which goal the result is judged on. It said the purchase rate for every test not judged on revenue, also when that was any goal or another one.
+- Results shared with a link, and their PDF, no longer print the charts' descriptions for screen readers as text.
+- The entry editor says when visitors see an ended test's winner instead of the page being edited.
+- A result just short of a winner says which version was ahead, and the results page, the email and `abtestcraft/tests/stats` agree on what a winner needed when a test ends on schedule.
+- An ended test whose results can't be trusted, because a goal was added and the split changed while it ran, says so on its results page and in the CSV export, not only in the Tests list.
+- For an ended test whose recorded winner isn't the one the numbers give, the CSV export and `abtestcraft/tests/stats` give both. The export also says when results are provisional.
+- With every variant switched off by the guardrail, the Tests list and results page name the variant the numbers beside it are about.
+- For a test judged on revenue per visitor, the **End test** dialog lists that instead of the purchase rates, and says when buyers are what's still missing.
+- **Start test** and **Pause test** ask you to save first when the test's settings have unsaved changes. Both reload the page, so the changes were lost.
+- A goal a test has on, but whose tracking is switched off in ABTestCraft's settings, says so in the test's settings and on its results page.
+- The settings page refuses an emptied **Minimum Test Duration**. It was saved as 0 days.
+- Editing two variants' drafts within half an hour records both in the test's History, not only the first.
+- The safety guardrail can no longer be set to watch a goal the test doesn't have on.
+- After uninstalling, the variant drafts left on a page are named after their variant, instead of all having the same name.
+- A block added to the page while its test runs, and then removed from the variant draft, stays removed. It came back in the variant at the page's next save, and on the page when the variant was published.
+- Reverting a page to a revision from before its test started reaches the variant draft after Craft's clean-up (`gc`) too. Publishing the variant put the undone changes back.
+- With Formie 4, someone who can manage tests but not open forms no longer loses a form goal's ticked forms by saving the test. They saw "No forms found", and any form counted after they saved. A ticked form that isn't listed stays ticked until it's unticked.
+- The Tests list no longer shows a result in green or red because a winner was recorded by hand when the numbers show no significant difference.
+- The History still names someone whose account has been deleted.
+- Publishing a variant with a changed address in an Addresses field keeps the page's newer street and city after Craft's clean-up (`gc`).
 - A tested **Single** whose template reads the page from the variable named after its section (`homepage`, with `preloadSingles`, as in Craft's starter project) showed variant visitors the original, and counted them as having seen the variant.
 - A visitor whom a tested page's own template sends elsewhere or turns away (`{% requireLogin %}`, `{% redirect %}`, `{% exit 404 %}`) is no longer counted: they haven't seen the page. They're counted when they do.
 - Saving a test's settings no longer replaces its handle with one made from its name. That changed the name analytics got, lost clicks from pages already open, and stopped a second test with the same name being saved. The handle is now only filled in for a new test, and always in a form the test accepts (a site's `handleCasing` could make one it refused).

@@ -28,7 +28,7 @@
             {# tone: win (a winner, act on it), alert (stopped by the guardrail), paused, live #}
             {% if test.status == 'paused' %}
                 {% set tone = test.guardrailTriggeredAt ? 'alert' : 'paused' %}
-            {% elseif significant %}
+            {% elseif significant and not (stats.doubt ?? null) %}
                 {% set tone = 'win' %}
             {% else %}
                 {% set tone = 'live' %}
@@ -58,16 +58,17 @@
                         {%- elseif visitors == 0 -%}
                             Waiting for visitors
                         {%- elseif significant -%}
-                            <strong>Winner found:</strong> {{ stats.winner == 'control' ? 'the original' : ((stats.versions ?? [])|length > 2 ? stats.versionLabels[stats.winner] : 'the variant') }}{{ stats.winnerFaded ?? false ? ', but less clear now' }}
+                            <strong>Winner found:</strong> {{ stats.winner == 'control' ? 'the original' : ((stats.versions ?? [])|length > 2 ? stats.versionLabels[stats.winner] : 'the variant') }}{{ stats.doubt ?? null ? '. Check it first: see its results' : (stats.winnerFaded ?? false ? ', but less clear now') }}
                         {%- elseif ready and (stats.clearlyWorse ?? []) -%}
-                            No winner; {{ stats.clearlyWorse|map(v => stats.versionLabels[v])|join(', ', ' and ') }} clearly worse
+                            {{ stats.isNearMiss ? 'No clear winner' : 'No winner' }}; {{ stats.clearlyWorse|map(v => stats.versionLabels[v])|join(', ', ' and ') }} clearly worse
                         {%- elseif ready -%}
                             {{ stats.isNearMiss ? 'No clear winner' : 'No clear difference' }}
                         {%- elseif stats.unevenGoalSince ?? null -%}
                             Can't be trusted: see its results
                         {%- else -%}
-                            Too early to call
+                            Too early to call{{ (stats.doubt.reason ?? null) == 'goalOff' ? '. Check its goals: see its results' }}
                         {%- endif -%}
+                        {%- if craft.abtestcraft.getMissedThankYouPage(test) -%}. The form isn't being counted: see its results{%- endif -%}
                 </div>
 
                 {% if visitors %}

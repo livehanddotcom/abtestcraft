@@ -55,6 +55,25 @@ class StatisticsTest extends Unit
      * Two-proportion sample sizes, as given by standard calculators
      * (e.g. Evan Miller's, two-sided, 80% power)
      */
+    /**
+     * R21-R-C: with a handful of conversions the exact test decides (values summed exactly, from binomials)
+     */
+    public function testAHandfulOfConversionsUsesTheExactTest(): void
+    {
+        $this->assertEqualsWithDelta(0.05, Statistics::rateDifferencePValue(19000, 0, 1000, 1), 1e-9);
+        $this->assertEqualsWithDelta(0.00836173416818578, Statistics::fisherPValue(20, 1, 20, 9), 1e-9);
+        $this->assertEqualsWithDelta(0.00999099909990999, Statistics::fisherPValue(9000, 0, 1000, 2), 1e-9);
+        // Fisher's own tea tasting: 3 of 4 right
+        $this->assertEqualsWithDelta(0.4857142857, Statistics::fisherPValue(4, 3, 4, 1), 1e-9);
+        $this->assertSame(1.0, round(Statistics::fisherPValue(1000, 2, 1000, 2), 9));
+        // The same whichever way round, and far in the tail
+        $this->assertEqualsWithDelta(Statistics::fisherPValue(1000, 1, 19000, 60), Statistics::fisherPValue(19000, 60, 1000, 1), 1e-9);
+        $this->assertGreaterThan(0.0, Statistics::fisherPValue(100000, 0, 1000, 90));
+        // Enough conversions: chi-squared, as before
+        $this->assertSame(Statistics::chiSquaredPValue((float) Statistics::chiSquared2x2(1000, 50, 1000, 100)), Statistics::rateDifferencePValue(1000, 50, 1000, 100));
+        $this->assertNull(Statistics::rateDifferencePValue(1000, 0, 1000, 0));
+    }
+
     public function testSampleSizePerGroup(): void
     {
         // 5% baseline, +10% relative (5% -> 5.5%), 95% confidence: ~31,200 per group
@@ -206,8 +225,11 @@ class StatisticsTest extends Unit
         $this->assertEqualsWithDelta(0.2574, $range['upper'], 0.0001);
         $this->assertNull(Statistics::liftInterval(0.0, 0.1, 1.0, 0.1));
 
-        // An original not clearly above zero, and a wide range: never a fall of more than 100%
-        $wide = Statistics::liftInterval(1.0, 0.6, 0.8, 0.4);
+        // With an unbounded ratio there is no finite interval to show.
+        $this->assertNull(Statistics::liftInterval(1.0, 0.6, 0.8, 0.4));
+
+        // A wide but bounded range can never show a fall of more than 100%.
+        $wide = Statistics::liftInterval(1.0, 0.3, 0.8, 0.5);
         $this->assertSame(-1.0, $wide['lower']);
         $this->assertGreaterThan(0, $wide['upper']);
         $this->assertEqualsWithDelta(-0.2, $wide['lift'], 1e-12);

@@ -17,6 +17,10 @@ final class PluginLanguage
 {
     public static function apply(): void
     {
+        // On a British or Australian site, its own dates: 1/4/2027 was 4 January there (R22-JU-2)
+        if (preg_match('/^en\b/i', Craft::$app->language) === 1) {
+            return;
+        }
         $language = Craft::$app->sourceLanguage;
         $locale = new Locale($language);
         Craft::$app->language = $language;

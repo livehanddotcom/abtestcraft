@@ -92,6 +92,9 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertSame(['Metric', 'Original', 'Variant'], $rows[0]);
         $this->assertSame(['Visitors', '200', '180'], $rows[1]);
         $this->assertSame(['Converted visitors', '20', '27'], $rows[2]);
+        // Which test it is (R21-JP-5)
+        $this->assertContains(['Test', $test->name], $rows);
+        $this->assertContains(['Status', ucfirst($test->status)], $rows);
     }
 
     /**
@@ -135,6 +138,7 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertSame(0, $code, $output);
         $this->assertStringContainsString('Buyers: 6 (3.33%), orders: 6', $output);
         $this->assertStringContainsString('Revenue per visitor: $1.67', $output);
+        $this->assertStringContainsString('99th percentile', $output);
         $this->assertStringContainsString('Judged on: revenue per visitor', $output);
 
         [$code, $output] = $this->craft('abtestcraft/tests/export', (string) $test->id);
@@ -175,11 +179,117 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertStringContainsString('Planned sample: not known until the original has conversions', $output);
     }
 
+    public function testPageSwitchCountsOnlyJoinsDuringTheSwitch(): void
+    {
+        $this->checkPageSwitch(true);
+    }
+
+    public function testCleanupKeepsTheWarningForASameDaySwitch(): void
+    {
+        $this->checkPageSwitch(false);
+    }
+
+    /**
+     * One visitor's record deleted by hand: it counts as one more who may have joined during the switch, not as
+     * everyone who joined that day
+     */
+    public function testADeletedVisitorDoesntMakeThePageSwitchMatter(): void
+    {
+        [$test, $warning] = $this->switchedTest(true, 40);
+        $this->assertFalse($warning(), 'Nobody joined during the switch');
+        $id = (new Query())->select(['id'])->from('{{%abtestcraft_visitors}}')->where(['testId' => $test->id])->scalar();
+        Db::delete('{{%abtestcraft_visitors}}', ['id' => $id]);
+        $this->assertFalse($warning(), 'At most 1 of 40, under 5%');
+        Db::delete('{{%abtestcraft_visitors}}', ['testId' => $test->id]);
+        $this->assertTrue($warning(), 'With no records left, the whole day counts');
+    }
+
+    private function checkPageSwitch(bool $midnight): void
+    {
+        [$test, $warning] = $this->switchedTest($midnight, 20);
+        $this->assertSame(!$midnight, $warning(), 'Zero at midnight or exactly 5% at noon');
+        [$code, $output] = $this->craft('abtestcraft/tests/cleanup', '--days=30', '--force');
+        $this->assertSame(0, $code, $output);
+        $this->assertSame(0, $this->visitorCount($test));
+        $this->assertSame(!$midnight, $warning(), 'Same result after cleanup');
+    }
+
+    /**
+     * An ended test whose variant was switched for a minute, at midnight (nobody joined in it) or at noon (one did)
+     *
+     * @return array{0: Test, 1: \Closure(): bool} The test, and whether its results warn about the switch
+     */
+    private function switchedTest(bool $midnight, int $visitors): array
+    {
+        $test = $this->createTest(['status' => Test::STATUS_COMPLETED, 'startedAt' => '-60 days', 'endedAt' => '-1 day']);
+        $plugin = ABTestCraft::getInstance();
+        $day = (new DateTime('-40 days', \livehand\abtestcraft\helpers\SiteTime::zone()))->setTime(0, 0);
+        $switch = (clone $day)->setTime($midnight ? 23 : 12, 59, 30);
+        foreach ([[1, 2, 0], [2, 1, 60]] as [$from, $to, $seconds]) {
+            $item = $plugin->activity->record($test, \livehand\abtestcraft\models\Activity::TYPE_SETTINGS, [
+                'changes' => [[
+                    'label' => 'Variant', 'from' => "Page $from", 'to' => "Page $to",
+                    'fromEntries' => [['id' => $from]], 'toEntries' => [['id' => $to]],
+                ]],
+            ]);
+            Db::update('{{%abtestcraft_activity}}', [
+                'eventAt' => Db::prepareDateForDb((clone $switch)->modify("+$seconds seconds")),
+            ], ['id' => $item->id]);
+        }
+        $this->addStats($test, Test::VARIANT_CONTROL, $visitors, 0);
+        DailyStatsRecord::updateAll(['date' => $day->format('Y-m-d')], ['testId' => $test->id]);
+        for ($i = 0; $i < $visitors; $i++) {
+            $this->addVisitor($test, ($i === 0 && !$midnight ? $switch : $day)->format(DATE_ATOM));
+        }
+
+        $method = new \ReflectionMethod($plugin->stats, 'pagesChangedSince');
+        $active = ['control' => $visitors, 'variant' => 0];
+
+        return [$test, fn(): bool => $method->invoke($plugin->stats, $test, $active) !== null];
+    }
+
+    public function testCleanupBetweenReadingSavedPageChangesAndCountingVisitors(): void
+    {
+        [$test, $warning] = $this->switchedTest(false, 20);
+        $plugin = ABTestCraft::getInstance();
+        $state = $plugin->state;
+        $during = new class extends \livehand\abtestcraft\services\StateService {
+            public \Closure $afterRead;
+
+            public function get(string $key): ?string
+            {
+                $value = parent::get($key);
+                ($this->afterRead)($key);
+
+                return $value;
+            }
+        };
+        $ran = false;
+        $during->afterRead = function (string $key) use ($test, &$ran): void {
+            if (!$ran && $key === \livehand\abtestcraft\services\StatsService::PAGE_CHANGES_KEY . $test->id) {
+                $ran = true;
+                [$code, $output] = $this->craft('abtestcraft/tests/cleanup', '--days=30', '--force');
+                $this->assertSame(0, $code, $output);
+                $this->assertSame(0, $this->visitorCount($test));
+            }
+        };
+        $plugin->set('state', $during);
+        try {
+            $this->assertTrue($warning(), 'Cleanup preserved the one join during the switch');
+            $this->assertTrue($ran);
+        } finally {
+            $plugin->set('state', $state);
+        }
+    }
+
     public function testCleanupRemovesOnlyOldVisitorsOfCompletedTests(): void
     {
         $completed = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-100 days']);
         $running = $this->createTest();
-        foreach ([$completed, $running] as $test) {
+        // In the plugin's trash, where nothing else deletes them (R22-JT-6)
+        $trashed = $this->createTest(['status' => Test::STATUS_COMPLETED, 'endedAt' => '-100 days']);
+        Db::update('{{%abtestcraft_tests}}', ['dateDeleted' => Db::prepareDateForDb(new DateTime('-50 days'))], ['id' => $trashed->id]);
+        foreach ([$completed, $running, $trashed] as $test) {
             $this->addVisitor($test, '-200 days');
             $this->addVisitor($test, '-10 days');
         }
@@ -188,6 +298,7 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertSame(0, $code, $output);
 
         $this->assertSame(1, $this->visitorCount($completed), 'Old visitor of the completed test removed');
+        $this->assertSame(1, $this->visitorCount($trashed), 'And of the one in the trash');
         $this->assertSame(2, $this->visitorCount($running), 'Running tests keep every visitor');
 
         // R20-P4: text or nothing became 0 days, which deleted every one of them, and so did a date in the future

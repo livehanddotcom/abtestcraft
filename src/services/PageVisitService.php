@@ -29,6 +29,12 @@ use livehand\abtestcraft\models\Test;
  */
 class PageVisitService extends Component
 {
+    /** The submissions in a row that didn't reach a form goal's thank-you page: "formLandings.<test ID>" */
+    public const LANDINGS_KEY = 'formLandings.';
+
+    /** That many in a row: the goal's address is wrong, rather than a few visitors leaving or a form with errors */
+    private const LANDINGS_SHOWN = 5;
+
     /**
      * Record a page visit for the current visitor.
      *
@@ -46,7 +52,9 @@ class PageVisitService extends Component
         foreach ($this->runningTestsWithGoals($visitorId) as [$test, $variant, $goals]) {
             // A test has at most one of each type
             $goal = array_column($goals, null, 'goalType')[Goal::TYPE_PAGE] ?? null;
-            if ($goal === null || !$goal->matchesPageUrl($url, $this->getSitePath((int) $test->siteId))) {
+            $isReached = $goal !== null && !$this->isElsewhere($goal, $url, $test)
+                && $goal->matchesPageUrl($url, $this->getSitePath((int) $test->siteId));
+            if (!$isReached) {
                 continue;
             }
 
@@ -56,6 +64,61 @@ class PageVisitService extends Component
         }
 
         return $counted;
+    }
+
+    /**
+     * Whether the page that's shown is one a test counts as reached: its Page Visits goal's, or the thank-you page of
+     * its form goal
+     */
+    public function isGoalPage(Test $test): bool
+    {
+        $url = Craft::$app->getRequest()->getAbsoluteUrl();
+        $sitePath = $this->getSitePath((int) $test->siteId);
+        foreach ($test->getEnabledGoals() as $goal) {
+            $isReached = match ($goal->goalType) {
+                Goal::TYPE_PAGE => !$this->isElsewhere($goal, $url, $test) && $goal->matchesPageUrl($url, $sitePath),
+                Goal::TYPE_FORM => !$goal->isSmartMode() && $goal->getSuccessMethod() === Goal::SUCCESS_REDIRECT
+                    && $goal->matchesThankYouPage($url, $sitePath),
+                default => false,
+            };
+            if ($isReached) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether a goal is a page on another domain than this visit's and the test's own site's. Clicks through to it are
+     * counted by the script. Compared by path alone, every view of the site's own home page counted for a goal of
+     * https://partner.example/ (R24-R-2), or of another Craft site's domain (R25-R-2).
+     */
+    private function isElsewhere(Goal $goal, string $url, Test $test): bool
+    {
+        $host = self::hostOf((string) $goal->getPageUrl());
+        if ($host === null || $host === self::hostOf($url)) {
+            return false;
+        }
+        // The test's site can be visited on another domain than the one Craft has for it
+        $site = Craft::$app->getSites()->getSiteById((int) $test->siteId);
+
+        return $host !== self::hostOf((string) $site?->getBaseUrl());
+    }
+
+    /** An address's host and port, as the tracking script compares them: without "www." or a scheme's own port */
+    private static function hostOf(string $url): ?string
+    {
+        if (preg_match('#^(https?):/{2}([^/?\#]+)#i', trim($url), $m) !== 1) {
+            return null;
+        }
+        $host = mb_strtolower((string) preg_replace('/^.*@/', '', $m[2]));
+        $host = (string) preg_replace(strtolower($m[1]) === 'https' ? '/:443$/' : '/:80$/', '', $host);
+        [$name, $port] = array_pad(explode(':', $host, 2), 2, null);
+        // Browsers send müller.example as xn--mller-kva.example
+        $name = function_exists('idn_to_ascii') && $name !== '' ? (idn_to_ascii($name) ?: $name) : $name;
+
+        return preg_replace('/^www\./', '', $name) . ($port !== null ? ":{$port}" : '');
     }
 
     /**
@@ -109,7 +172,12 @@ class PageVisitService extends Component
             $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, Goal::TYPE_FORM);
             $isRedirectGoal = $goal && $goal->isEnabled && !$goal->isSmartMode()
                 && $goal->getSuccessMethod() === Goal::SUCCESS_REDIRECT;
-            if (!$isRedirectGoal || !$goal->matchesThankYouPage($url, $this->getSitePath((int) $test->siteId))) {
+            if (!$isRedirectGoal) {
+                continue;
+            }
+            $isThankYouPage = $goal->matchesThankYouPage($url, $this->getSitePath((int) $test->siteId));
+            $this->noteLanding($test, $goal, $visitorId, $isThankYouPage ? null : $url);
+            if (!$isThankYouPage) {
                 continue;
             }
 
@@ -119,6 +187,86 @@ class PageVisitService extends Component
         }
 
         return array_values($counted);
+    }
+
+    /**
+     * Keep count of the visitors in a row who sent the form and didn't reach the goal's thank-you page, and where the
+     * last one arrived. A wrong address counts nothing and looked like a form nobody sends; before 1.10.0 it made no
+     * difference, as the form counted when it was sent (R21-U1). Each visitor once: someone who gets the form back
+     * with errors sends it again and again (R22-R-4).
+     *
+     * @param string|null $url The page they arrived on, or null when it was the thank-you page
+     */
+    private function noteLanding(Test $test, Goal $goal, string $visitorId, ?string $url): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $key = self::LANDINGS_KEY . $test->id;
+        $stored = $state->get($key);
+        if ($url === null) {
+            if ($stored !== null) {
+                $state->delete($key);
+            }
+            return;
+        }
+
+        $address = trim((string) $goal->getSuccessSelector());
+        $noted = json_decode((string) $stored, true);
+        $isSameAddress = is_array($noted) && ($noted['address'] ?? null) === $address;
+        $count = $isSameAddress ? (int) ($noted['count'] ?? 0) : 0;
+        // Enough to tell the last few visitors apart, not who they are
+        $visitor = substr(hash('sha256', $test->id . $visitorId), 0, 8);
+        $last = $isSameAddress ? (array) ($noted['visitors'] ?? []) : [];
+        if (in_array($visitor, $last, true)) {
+            return;
+        }
+        $pathParam = (string) (Craft::$app->getConfig()->getGeneral()->pathParam ?: 'p');
+        $page = preg_replace('#^[a-z][a-z0-9+.-]*://[^/?]*#i', '', self::withoutQueryString($url, $pathParam));
+        $state->set($key, Json::encode([
+            'address' => $address,
+            'count' => $count + 1,
+            'visitors' => array_slice([...$last, $visitor], -self::LANDINGS_SHOWN),
+            'page' => mb_strimwidth(($page ?? '') === '' ? '/' : (string) $page, 0, 200, '…'),
+        ]));
+    }
+
+    /**
+     * The tests still counting whose form goal's thank-you page isn't reached by the people who send the form
+     *
+     * @param Test[] $tests
+     * @return array<int, array{address: string, count: int, page: string}> By test ID: the goal's address, how many
+     *     visitors in a row, and the page the last one's visitor arrived on
+     */
+    public function getMissedThankYouPages(array $tests): array
+    {
+        $open = [];
+        foreach ($tests as $test) {
+            if ($test->id !== null && !$test->isCompleted()) {
+                $open[self::LANDINGS_KEY . $test->id] = $test;
+            }
+        }
+
+        $missed = [];
+        foreach (ABTestCraft::getInstance()->state->getMany(array_keys($open)) as $key => $value) {
+            $noted = json_decode($value, true);
+            if (!is_array($noted) || (int) ($noted['count'] ?? 0) < self::LANDINGS_SHOWN) {
+                continue;
+            }
+            $id = (int) $open[$key]->id;
+            $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType($id, Goal::TYPE_FORM);
+            // Not since the goal was changed or switched off
+            $isSameGoal = $goal && $goal->isEnabled && !$goal->isSmartMode()
+                && $goal->getSuccessMethod() === Goal::SUCCESS_REDIRECT
+                && trim((string) $goal->getSuccessSelector()) === ($noted['address'] ?? null);
+            if ($isSameGoal) {
+                $missed[$id] = [
+                    'address' => (string) $noted['address'],
+                    'count' => (int) $noted['count'],
+                    'page' => (string) ($noted['page'] ?? '/'),
+                ];
+            }
+        }
+
+        return $missed;
     }
 
     /**
@@ -327,6 +475,8 @@ class PageVisitService extends Component
             JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES
         );
 
+        // A banner read by its own cookie gives no signal when the visitor accepts, so the first
+        // visit is checked again when they leave the page (A._leaveHook, R27 review)
         return <<<JS
 <script>(function(){
 var A=window.ABTestCraft=window.ABTestCraft||{};
@@ -345,9 +495,15 @@ on('htmx:afterSwap',done);}
 if(A._newPage){A._newPage();}else{A._pending=[];}window.ABTestCraftConfig=null;
 if(document.documentElement.hasAttribute('data-turbo-preview'))return;
 function go(){
+A._rememberFirst=function(){
 if((!A.hasConsent||A.hasConsent())&&!/(?:^|;\\s*){$first}=/.test(document.cookie)){
 document.cookie='{$first}='+Math.floor(Date.now()/1000)+';path=/;max-age={$maxAge};SameSite=Lax'
 +(location.protocol==='https:'?';Secure':'');}
+};
+A._rememberFirst();
+if(!A._leaveHook){A._leaveHook=1;var lv=function(){if(A._rememberFirst){A._rememberFirst();}};
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden'){lv();}});
+window.addEventListener('pagehide',lv);}
 var F='abtestcraft_form_redirect',f=null;try{f=sessionStorage.getItem(F);sessionStorage.removeItem(F);}catch(e){}
 if(!/(?:^|;\\s*){$marker}=1(?:;|$)/.test(document.cookie)||!window.fetch)return;
 var d=new FormData();d.append('url',location.href);if(f){d.append('formRedirect',f);}
@@ -355,7 +511,7 @@ fetch({$endpointJson},{method:'POST',body:d,credentials:'same-origin',keepalive:
 .then(function(r){return r.json();})
 .then(function(j){if(!j){return;}
 if(j.events&&j.events.length){window.dataLayer=window.dataLayer||[];
-j.events.forEach(function(e){window.dataLayer.push(e);});}
+j.events.forEach(function(e){if(!A.hasConsent||A.hasConsent()){window.dataLayer.push(e);}});}
 if(page!==A._page){return;}
 var c=window.ABTestCraftConfig,t=(j.tests||[]).filter(function(x){return !c||x.testHandle!==c.testHandle;});
 if(!t.length){return;}

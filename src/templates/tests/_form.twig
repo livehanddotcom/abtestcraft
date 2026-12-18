@@ -10,6 +10,13 @@
 
 {% import "_includes/forms" as forms %}
 
+{# A goal the settings have switched off for the whole site never counts, whatever the test says (R21-JR-F9) #}
+{% macro trackingOff(goalType) %}
+    {% if craft.abtestcraft.isGoalSwitchedOff(goalType) %}
+        <p class="warning with-icon">This goal is switched off in ABTestCraft's settings, so no test counts it.</p>
+    {% endif %}
+{% endmacro %}
+
 {% block content %}
     <input type="hidden" name="action" value="abtestcraft/tests/save">
     {{ csrfInput() }}
@@ -168,7 +175,10 @@
                         {% elseif hiddenVariantDraftId ?? null %}
                             <option value="{{ hiddenVariantDraftId }}" selected>Keep the current draft (another user’s, which you can’t view)</option>
                         {% endif %}
-                        <option value="" {{ not variantDraft and not (hiddenVariantDraftId ?? null) ? 'selected' }}>Create a new draft of the original page when saving</option>
+                        {# Not for an ended test, whose winner's draft may be shown to everyone (R22-F-7) #}
+                        {% if not test.isCompleted %}
+                            <option value="" {{ not variantDraft and not (hiddenVariantDraftId ?? null) ? 'selected' }}>Create a new draft of the original page when saving</option>
+                        {% endif %}
                         {% for option in draftOptions %}
                             {% if not variantDraft or option.value != variantDraft.draftId %}
                                 <option value="{{ option.value }}">Use an existing draft: {{ option.label }}</option>
@@ -303,17 +313,20 @@
             <div class="abtc-split-started" role="note">
                 {{ "This test has started. Changing the split now only affects new visitors, and it can skew the results: visitors who joined before and after the change may behave differently (a weekday or a campaign, say). Keep the split, or end this test and start a new one."|t('abtestcraft') }}
             </div>
+        {% elseif test.isCompleted %}
+            {# Its results are checked against the split it ran with (R22-F-10) #}
+            <div class="instructions"><p>{{ "The split the test ran with."|t('abtestcraft') }}</p></div>
         {% endif %}
         <div class="input">
-            <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="equal" {{ isEqual ? 'checked' }}> <span id="abtc-equal-label">{{ "Equal"|t('abtestcraft') }}</span></label>
-            <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="custom" {{ not isEqual ? 'checked' }}> {{ "Custom"|t('abtestcraft') }}</label>
+            <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="equal" {{ isEqual ? 'checked' }} {{ test.isCompleted ? 'disabled' }}> <span id="abtc-equal-label">{{ "Equal"|t('abtestcraft') }}</span></label>
+            <label class="abtc-inline-choice"><input type="radio" name="trafficMode" value="custom" {{ not isEqual ? 'checked' }} {{ test.isCompleted ? 'disabled' }}> {{ "Custom"|t('abtestcraft') }}</label>
         </div>
         <div id="abtc-custom-split" class="abtc-shares" {{ isEqual ? 'hidden' }}>
             <div class="abtc-share"><label>{{ "Original"|t('abtestcraft') }}</label><output id="abtc-control-share">{{ shares.control }}</output>%</div>
             {% for n, key in {1: 'variant', 2: 'variant2', 3: 'variant3'} %}
                 <div class="abtc-share" data-variant-number="{{ n }}" {{ n > variantCount ? 'hidden' }}>
                     <label for="trafficShares-{{ key }}" class="abtc-share-label" data-letter="{{ 'ABC'|slice(n - 1, 1) }}">{{ variantCount == 1 and n == 1 ? 'Variant' : 'Variant ' ~ ('ABC'|slice(n - 1, 1)) }}</label>
-                    <input type="number" class="text" min="0" max="100" id="trafficShares-{{ key }}" name="trafficShares[{{ key }}]" value="{{ shares[key] ?? equalShare }}">%
+                    <input type="number" class="text" min="0" max="100" id="trafficShares-{{ key }}" name="trafficShares[{{ key }}]" value="{{ shares[key] ?? equalShare }}" {{ test.isCompleted ? 'disabled' }}>%
                 </div>
             {% endfor %}
             {# Shown while typing: the save would be refused #}
@@ -621,6 +634,9 @@
 
         <p class="light" style="margin: 0; font-size: 13px; line-height: 1.5;">
             {{ "Checked when a visitor first sees the page. Once in the test, they keep their version on later visits, even if those don’t match (for example, they came from the campaign, then came back directly). Campaign and source tags are read from the page’s own address, so only visitors who land on it from a tagged link match."|t('abtestcraft') }}
+            {% if craft.app.plugins.getPlugin('abtestcraft').getSettings().requireConsent %}{# R22-JS-1 #}
+                {{ "Visitors join only once they’ve accepted your cookie banner, and the next page’s address has no tags any more. With campaigns or sources chosen, have the banner reload the page when they accept, or most campaign visitors never join. Reloading can clear a form, so ask before visitors start typing or keep what they entered."|t('abtestcraft') }}
+            {% endif %}
         </p>
     </div>
 
@@ -758,6 +774,7 @@
             </label>
         </div>
         <div class="instructions"><p>Track specific form submissions (contact forms, lead forms, etc.)</p></div>
+        {{ _self.trackingOff('form') }}
         <div class="goal-config" id="goal-form-config" style="margin-top: 12px; padding: 16px; background: #f8fafc; border-radius: 6px; {{ not formGoal or not formGoal.isEnabled ? 'display: none;' : '' }}">
             <input type="hidden" name="goals[form][goalType]" value="form">
 
@@ -768,7 +785,7 @@
                 id: 'goals-form-mode',
                 name: 'goals[form][config][mode]',
                 options: [
-                    { label: 'Easy Mode (Select Form)', value: 'smart', disabled: not hasFormPlugin },
+                    { label: 'Easy Mode (Select Form)', value: 'smart', disabled: not hasFormPlugin and currentFormMode != 'smart' },
                     { label: 'Advanced Mode (CSS Selector)', value: 'advanced' },
                 ],
                 value: currentFormMode,
@@ -793,6 +810,19 @@
                         <p><strong>If the original and the variants use different forms, tick every one of them</strong> (or leave all unchecked). A version whose form isn't ticked has its submissions ignored, and looks like it never converts.</p>
                     </div>
                     <div class="input" style="padding: 12px; background: #fff; border: 1px solid #e3e5e8; border-radius: 6px;">
+                        {# One that's ticked but not listed (deleted, switched off, or not for this user to see) stays
+                           ticked: saving the test dropped it, and any form counted then (R21-JN-1) #}
+                        {% set unlistedForms = selectedForms|filter(f => f not in availableForms|map(form => form.plugin ~ ':' ~ form.handle)) %}
+                        {% for unlisted in unlistedForms %}
+                            <div style="margin-bottom: 8px;">
+                                {{ forms.checkbox({
+                                    label: (unlisted|split(':')|last) ~ ' (not among the forms you can see; untick it if it has been deleted)',
+                                    name: 'goals[form][config][forms][]',
+                                    value: unlisted,
+                                    checked: true,
+                                }) }}
+                            </div>
+                        {% endfor %}
                         {% if availableForms|length > 0 %}
                             {% for form in availableForms %}
                                 <div style="margin-bottom: 8px;">
@@ -805,7 +835,7 @@
                                     }) }}
                                 </div>
                             {% endfor %}
-                        {% else %}
+                        {% elseif unlistedForms is empty %}
                             <p class="light" style="margin: 0;">No forms found. Create forms in Freeform or Formie first.</p>
                         {% endif %}
                     </div>
@@ -861,8 +891,8 @@
                             </tr>
                             <tr>
                                 <td><strong>Freeform</strong> (specific form by handle)</td>
-                                <td><code>form[data-freeform-form="contact"]</code></td>
-                                <td><button type="button" class="btn small form-selector-insert" data-selector="form[data-freeform-form=&quot;YOUR_HANDLE&quot;]">Use</button></td>
+                                <td><code>form[data-handle="contact"]</code></td>
+                                <td><button type="button" class="btn small form-selector-insert" data-selector="form[data-handle=&quot;YOUR_HANDLE&quot;]">Use</button></td>
                             </tr>
                             <tr>
                                 <td>Form with <strong>ID</strong></td>
@@ -915,7 +945,7 @@
                 </div>
                 <div class="instructions">
                     <p id="goals-form-successSelector-instructions">
-                        {{ formGoal and formGoal.getSuccessMethod() == 'redirect' ? 'URL path the form redirects to after successful submission.' : 'CSS selector for the element that appears when form submits successfully.' }}
+                        {{ formGoal and formGoal.getSuccessMethod() == 'redirect' ? 'The page people reach when the form has been sent, such as /thank-you. A submission counts when they get there. Not the page the form is on: that counts forms sent back with errors too.' : 'CSS selector for the element that appears when form submits successfully.' }}
                     </p>
                 </div>
                 <div class="input ltr">
@@ -926,6 +956,11 @@
                            value="{{ formGoal ? formGoal.getSuccessSelector()|e('html_attr') : '.freeform-form-success, .alert-success' }}"
                            placeholder="{{ formGoal and formGoal.getSuccessMethod() == 'redirect' ? '/thank-you' : '.freeform-form-success, .alert-success' }}">
                 </div>
+                {{ forms.errorList(test.getErrors('goals.form')) }}
+                {% set missedThankYou = test.id ? craft.abtestcraft.getMissedThankYouPage(test) : null %}
+                {% if missedThankYou %}
+                    <p class="warning with-icon">The last {{ missedThankYou.count|number_format }} visitors who sent the form didn't reach <code>{{ missedThankYou.address }}</code>, so they weren't counted. The last one arrived at <code>{{ missedThankYou.page }}</code>.</p>
+                {% endif %}
             </div>
             </div>{# end #form-advanced-mode #}
         </div>
@@ -948,6 +983,7 @@
             </label>
         </div>
         <div class="instructions"><p>Automatically track clicks on tel: links (phone numbers).</p></div>
+        {{ _self.trackingOff('phone') }}
         <input type="hidden" name="goals[phone][goalType]" value="phone">
     </div>
 
@@ -968,6 +1004,7 @@
             </label>
         </div>
         <div class="instructions"><p>Automatically track clicks on mailto: links.</p></div>
+        {{ _self.trackingOff('email') }}
         <input type="hidden" name="goals[email][goalType]" value="email">
     </div>
 
@@ -988,6 +1025,7 @@
             </label>
         </div>
         <div class="instructions"><p>Track downloads of specific file types.</p></div>
+        {{ _self.trackingOff('download') }}
         <div class="goal-config" id="goal-download-config" style="margin-top: 12px; padding: 16px; background: #f8fafc; border-radius: 6px; {{ not downloadGoal or not downloadGoal.isEnabled ? 'display: none;' : '' }}">
             <input type="hidden" name="goals[download][goalType]" value="download">
 
@@ -1025,7 +1063,7 @@
 
             {{ forms.textField({
                 label: "URL Path"|t('abtestcraft'),
-                instructions: "The page URL path to track as a conversion. For a page on another site, enter its full address (https://partner.example/landing): clicks through to it count."|t('abtestcraft'),
+                instructions: "The page URL path to track as a conversion. For a page on another site, enter its full address (https://partner.example/landing): clicks through to it count. If the page's address changes while the test runs, change it here too."|t('abtestcraft'),
                 id: 'goals-page-url',
                 name: 'goals[page][config][pageUrl]',
                 value: pageGoal ? pageGoal.getPageUrl() : '',
@@ -1208,7 +1246,8 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
     {{ forms.dateTimeField({
         label: "End"|t('abtestcraft'),
-        instructions: "End the test automatically at this time. If a winner can be called by then, it's recorded (and shown to everyone, if chosen below)."|t('abtestcraft'),
+        instructions: "End the test automatically at this time. If a winner can be called by then, it's recorded (and shown to everyone, if chosen below)."|t('abtestcraft')
+            ~ (est.minimumDays > 0 ? ' ' ~ "No winner is called before the test has run for {n,plural,=1{a day} other{# days}}."|t('abtestcraft', { n: est.minimumDays })),
         id: 'scheduledEndAt',
         name: 'scheduledEndAt',
         value: test.scheduledEndAt,
@@ -1250,13 +1289,13 @@ ABTestCraft.trackConversion('your-event-name');</code>
     <div id="guardrail-settings" class="{{ guardrail.enabled ? '' : 'hidden' }}" style="padding: 16px; background: #f8fafc; border-radius: 6px; margin-bottom: 24px;">
         <div style="padding: 12px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; color: #92400e; margin-bottom: 16px; font-size: 13px; line-height: 1.5;">
             <strong>On lower-traffic sites, the guardrail often won't trigger until each version has a few thousand visitors.</strong>
-            Catching a 25% drop typically takes about 3,000 visitors per version when the original converts at 10%, and about 6,500 at 5%.
+            Catching a 25% drop typically takes about 3,000 visitors per version when the original converts at 10%, and about 6,000 at 5%.
             Only very large drops are caught sooner. It's a safety net that avoids false alarms, not a substitute for checking your results.
         </div>
 
         {{ forms.textField({
             label: "Pause when the variant converts at least this much worse (%)"|t('abtestcraft'),
-            instructions: "Relative drop compared with the original: 25% means 4% instead of 5%."|t('abtestcraft'),
+            instructions: "Relative drop compared with the original: 25% means 3.75% instead of 5%."|t('abtestcraft'),
             id: 'guardrail-drop',
             name: 'guardrail[drop]',
             type: 'number',
@@ -1395,13 +1434,13 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
                 {% if unchangedVariants ?? [] %}
                     <div id="abtc-start-unchanged" style="flex-basis: 100%; padding: 8px 12px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; color: #92400e; font-size: 13px;">
-                        {{ test.isMultiVariant() ? unchangedVariants|map(k => test.getVersionLabel(k))|join(' and ') ~ (unchangedVariants|length > 1 ? ' have' : ' has') : 'The variant has' }} no changes yet, so its visitors would see the same page as the original. Edit its draft first, unless the page's template shows the difference itself.
+                        {{ test.isMultiVariant() ? unchangedVariants|map(k => test.getVersionLabel(k))|join(', ', ' and ') ~ (unchangedVariants|length > 1 ? ' have' : ' has') : 'The variant has' }} no changes yet, so {{ unchangedVariants|length > 1 ? 'their' : 'its' }} visitors would see the same page as the original. Edit {{ unchangedVariants|length > 1 ? 'their drafts' : 'its draft' }} first, unless the page's template shows the difference itself.
                     </div>
                 {% endif %}
 
                 {# Use a link styled as button to avoid nested form issues #}
                 {# Without a goal: shown as unavailable to everyone, keyboard and screen reader users included #}
-                <a href="#" role="button" class="btn submit start-test-btn" data-test-id="{{ test.id }}" {{ not hasEnabledGoals ? 'aria-disabled="true" aria-describedby="abtc-start-needs-goal" style="opacity: 0.5; cursor: not-allowed;"' : (pageProblem ? 'aria-disabled="true" aria-describedby="abtc-page-problem" style="opacity: 0.5; cursor: not-allowed;"' : '') }}>{{ test.status == 'paused' ? 'Resume test' : 'Start test' }}</a>
+                <a href="#" role="button" class="btn submit start-test-btn" data-test-id="{{ test.id }}" {% if test.scheduledStartAt %}data-scheduled="{{ test.scheduledStartAt|datetime('short') }}" {% endif %}{{ not hasEnabledGoals ? 'aria-disabled="true" aria-describedby="abtc-start-needs-goal" style="opacity: 0.5; cursor: not-allowed;"' : (pageProblem ? 'aria-disabled="true" aria-describedby="abtc-page-problem" style="opacity: 0.5; cursor: not-allowed;"' : '') }}>{{ test.status == 'paused' ? 'Resume test' : 'Start test' }}</a>
             {% endif %}
 
             {% if test.canPause %}
@@ -1424,6 +1463,8 @@ ABTestCraft.trackConversion('your-event-name');</code>
             <a href="#" role="button" class="error delete-test-btn" data-test-id="{{ test.id }}"
                data-confirm="{{ (test.isRunning
                    ? 'Move “{name}” to the trash? It’s running, so it stops and visitors see the original page. You can restore it from the Trash tab.'
+                   : test.isServingWinner()
+                   ? 'Move “{name}” to the trash? Its winner is being shown to visitors: they go back to the original page, and restoring the test doesn’t show the winner again.'
                    : 'Move “{name}” to the trash? You can restore it from the Trash tab.')|t('abtestcraft', { name: test.name }) }}">Delete test</a>
         </div>
     {% endif %}
@@ -1549,11 +1590,11 @@ ABTestCraft.trackConversion('your-event-name');</code>
             } else if (method === 'redirect') {
                 $field.show();
                 $label.text('Thank You Page URL');
-                $instructions.text('URL path the form redirects to after successful submission.');
+                $instructions.text('The page people reach when the form has been sent, such as /thank-you. A submission counts when they get there. Not the page the form is on: that counts forms sent back with errors too.');
                 $input.attr('placeholder', redirectDefault);
-                // Update value if it was the element default or empty
-                if (currentValue === elementDefault || currentValue === '') {
-                    $input.val(redirectDefault);
+                // Left empty: filled in for them, an address that isn't the site's own was easily missed, and counts nothing
+                if (currentValue === elementDefault) {
+                    $input.val('');
                 }
             } else {
                 // 'any' - hide field entirely
@@ -1642,9 +1683,30 @@ ABTestCraft.trackConversion('your-event-name');</code>
             }
         });
 
+        // Both use the test as it's saved, and reload the page: changes not saved yet were lost, or left out of the
+        // test that had just started (R21-JR-F3)
+        function hasUnsavedChanges() {
+            var $form = $('#main-form');
+            var saved = $form.data('initialSerializedValue');
+            if (saved === undefined) {
+                return false;
+            }
+            var serializer = $form.data('serializer');
+            return saved !== (typeof serializer === 'function' ? serializer() : $form.serialize());
+        }
+
         $startBtn.on('click', function(e) {
             e.preventDefault();
             if ($(this).attr('aria-disabled') === 'true') {
+                return;
+            }
+            if (hasUnsavedChanges()) {
+                Craft.cp.displayError('Save your changes first, then start the test.');
+                return;
+            }
+            // Started by hand, it doesn't wait for its schedule, and the start time is gone
+            var scheduled = $(this).attr('data-scheduled');
+            if (scheduled && !confirm('This test starts by itself on ' + scheduled + '. Start it now instead?')) {
                 return;
             }
             var testId = $(this).data('test-id');
@@ -1661,6 +1723,10 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
         $pauseBtn.on('click', function(e) {
             e.preventDefault();
+            if (hasUnsavedChanges()) {
+                Craft.cp.displayError('Save your changes first, or reload the page to leave them out.');
+                return;
+            }
             var testId = $(this).data('test-id');
 
             Craft.sendActionRequest('POST', 'abtestcraft/tests/pause', {

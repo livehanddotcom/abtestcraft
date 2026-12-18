@@ -12,6 +12,7 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use yii\db\Expression;
 use yii\db\IntegrityException;
+use livehand\abtestcraft\helpers\QueuedJobs;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\jobs\CheckTestRulesJob;
 use livehand\abtestcraft\models\Goal;
@@ -327,7 +328,7 @@ class TrackingService extends Component
             }
             $cache->set($key, true, 600);
             $state->set(CheckTestRulesJob::stateKey((int) $test->id), (string) time());
-            Craft::$app->getQueue()->push(new CheckTestRulesJob(['testId' => (int) $test->id]));
+            QueuedJobs::push(new CheckTestRulesJob(['testId' => (int) $test->id]));
         } catch (\Throwable $e) {
             Craft::error("Queueing the rules check for test '{$test->handle}' failed: " . $e->getMessage(), __METHOD__);
         }

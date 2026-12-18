@@ -94,12 +94,38 @@ class TestsController extends Controller
     }
 
     /**
-     * The winner as the results page shows it: an ended test's recorded winner (picked when it was ended, or
-     * the original when the guardrail ended it), otherwise the one the results call
+     * The winner as the results page shows it: an ended test's recorded winner, if any (picked when it was ended,
+     * or the original when the guardrail ended it), otherwise the one the results call
      */
     private static function winner(Test $test, array $stats): ?string
     {
-        return $test->isCompleted() && $test->winnerVariant !== null ? $test->winnerVariant : $stats['winner'];
+        return $test->isCompleted() ? $test->winnerVariant : $stats['winner'];
+    }
+
+    /**
+     * The winner the numbers give, when an ended test's recorded one is another (or none)
+     */
+    private static function otherWinnerByNumbers(Test $test, array $stats): ?string
+    {
+        if (!$test->isCompleted() || $stats['winner'] === null || $stats['winner'] === $test->winnerVariant) {
+            return null;
+        }
+
+        return $stats['versionLabels'][$stats['winner']] . ' ('
+            . number_format($stats['headlineConfidencePercent'], 1) . '% confidence)';
+    }
+
+    /**
+     * Why the results can't be trusted, if there's a reason
+     */
+    private static function trustWarning(array $stats): ?string
+    {
+        if ($stats['unevenGoalSince'] !== null) {
+            return "These results can't be trusted: a goal was added or changed and the traffic split changed during "
+                . 'the test.';
+        }
+
+        return isset($stats['doubt']) ? "Don't rely on these results yet. {$stats['doubt']['text']}" : null;
     }
 
     /**
@@ -123,6 +149,9 @@ class TestsController extends Controller
         $this->stdout("Handle: {$model->handle}\n");
         $this->stdout("Status: {$model->status}\n");
         $this->stdout("Primary goal: {$stats['primaryGoalLabel']}\n");
+        if ($model->isTargeted()) {
+            $this->stdout('Who\'s in the test: ' . $model->getTargetingDescription() . "\n");
+        }
         $this->stdout(str_repeat('-', 50) . "\n\n");
 
         foreach ($stats['versionLabels'] as $variant => $label) {
@@ -145,7 +174,8 @@ class TestsController extends Controller
         }
         if (($stats['revenue']['cap'] ?? null) !== null) {
             $this->stdout('Revenue per visitor counts each visitor\'s spend up to '
-                . self::money($stats['revenue']['cap'], $stats['revenue']['currency']) . " (the top 1% of buyers)\n\n");
+                . self::money($stats['revenue']['cap'], $stats['revenue']['currency'])
+                . " (the 99th percentile of buyer spend)\n\n");
         }
 
         $this->stdout("Statistical Significance:\n", Console::BOLD);
@@ -175,6 +205,12 @@ class TestsController extends Controller
             $this->stdout("  Winner: " . $stats["versionLabels"][$winner] . "\n", Console::FG_GREEN);
         }
 
+        // Ended with another winner than the numbers give: the confidence above is the recorded one's (R21-S9)
+        $byNumbers = self::otherWinnerByNumbers($model, $stats);
+        if ($byNumbers !== null) {
+            $this->stdout("  Winner by the numbers: {$byNumbers}\n", Console::FG_YELLOW);
+        }
+
         $improvement = $stats['reportedImprovement'] ?? $stats['improvement'];
         if ($improvement !== null) {
             $improvementStr = ($improvement >= 0 ? '+' : '') . $improvement . '%';
@@ -182,18 +218,9 @@ class TestsController extends Controller
             $this->stdout("  Improvement: {$improvementStr}\n", $improvementColor);
         }
 
-        if ($stats['srm']['detected'] ?? false) {
-            // Every version's share, as the results page lists them (with several variants, the first alone
-            // can look fine)
-            $split = [];
-            foreach ($stats['srm']['actual'] ?? [] as $key => $actual) {
-                $split[] = ($stats['versionLabels'][$key] ?? $key) . " {$actual}% (expected "
-                    . ($stats['srm']['expected'][$key] ?? '?') . '%)';
-            }
-            $this->stdout(
-                '  Warning: visitors split ' . implode(', ', $split) . ". Results may be unreliable.\n",
-                Console::FG_RED
-            );
+        $warning = self::trustWarning($stats);
+        if ($warning !== null) {
+            $this->stdout("  Warning: {$warning}\n", Console::FG_RED);
         }
 
         $this->stdout("\n");
@@ -266,9 +293,9 @@ class TestsController extends Controller
         }
         $this->stdout("Cleaning visitor records older than {$this->days} days for completed tests...\n\n");
 
-        // Find completed tests
+        // Find completed tests, in the plugin's trash too: nothing else deletes those (R22-JT-6)
         $completedTests = array_filter(
-            ABTestCraft::getInstance()->tests->getAllTests(),
+            ABTestCraft::getInstance()->tests->getAllTests(includeTrashed: true),
             fn($test) => $test->isCompleted()
         );
 
@@ -306,6 +333,9 @@ class TestsController extends Controller
                     ->all();
                 if ($batch === []) {
                     break;
+                }
+                if ($deleted === 0) {
+                    ABTestCraft::getInstance()->stats->rememberPageChanges($test);
                 }
                 $db->createCommand()
                     ->delete('{{%abtestcraft_visitor_goals}}', [
@@ -389,6 +419,12 @@ class TestsController extends Controller
             ];
         }
         $rows[] = [];
+        // Which test this is, so one month's file can be told from another's (R21-JP-5)
+        $rows[] = ['Test', $model->name];
+        $rows[] = ['Site', Craft::$app->getSites()->getSiteById((int) $model->siteId)?->getName() ?? ''];
+        $rows[] = ['Status', ucfirst((string) $model->status)];
+        $rows[] = ['Started', $model->startedAt ? SiteTime::at($model->startedAt)->format('Y-m-d') : ''];
+        $rows[] = ['Ended', $model->endedAt ? SiteTime::at($model->endedAt)->format('Y-m-d') : ''];
         $rows[] = ['Primary goal', $stats['primaryGoalLabel']];
         if ($revenue !== null) {
             $rows[] = ['Judged on', $stats['judgedOn'] === 'revenue' ? 'Revenue per visitor' : 'Purchase rate'];
@@ -404,11 +440,23 @@ class TestsController extends Controller
             'Confidence (%)',
             number_format($stats['confidencePercent'] ?? min($stats['confidence'] * 100, 99.9), 1),
         ];
-        $rows[] = ['Planned sample per version', $stats['sampleSizeNeeded']];
+        $rows[] = ['Provisional', $stats['verdictReady'] ? 'No' : 'Yes'];
+        $rows[] = [
+            'Planned sample per version',
+            $stats['waitingForBaseline'] ? 'Not known until the original has conversions' : $stats['sampleSizeNeeded'],
+        ];
         $rows[] = ['Days running', $stats['daysRunning']];
         $rows[] = ['Significant', $stats['isSignificant'] ? 'Yes' : 'No'];
         $winner = self::winner($model, $stats);
         $rows[] = ['Winner', $winner ? $stats['versionLabels'][$winner] : 'None'];
+        $byNumbers = self::otherWinnerByNumbers($model, $stats);
+        if ($byNumbers !== null) {
+            $rows[] = ['Winner by the numbers', $byNumbers];
+        }
+        $warning = self::trustWarning($stats);
+        if ($warning !== null) {
+            $rows[] = ['Warning', $warning];
+        }
         $rows[] = ['Improvement (%)', $stats['reportedImprovement'] ?? $stats['improvement'] ?? 'N/A'];
         $rows[] = ['Who\'s in the test', $model->getTargetingDescription() ?? 'Everyone'];
 

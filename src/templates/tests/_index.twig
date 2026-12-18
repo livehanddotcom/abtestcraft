@@ -232,8 +232,12 @@
                                 {% if item.missingPages %}
                                     {# As the results page says (R19-JG-2, JG-3) #}
                                     <div class="abtc-sub abtc-missing-page"><span class="status {{ test.isRunning ? 'red' : 'orange' }}" aria-hidden="true"></span> <span>
-                                        {{- item.missingPages|map(k => k == 'control' ? 'The original page' : (test.isMultiVariant() ? test.getVersionLabel(k) : 'The variant') ~ "'s " ~ (test.isDraftVariant() ? 'draft' : 'page'))|join(' and ') }} {{ item.missingPages|length > 1 ? 'are' : 'is' }} deleted or in the trash
-                                        {{- test.isRunning ? ', so nobody is being assigned' : (test.isCompleted ? ", so the winner isn't shown") }}.</span></div>
+                                        {{- item.missingPages|map(k => k == 'control' ? 'the original page' : (test.isMultiVariant() ? test.getVersionLabel(k) : 'the variant') ~ "'s " ~ (test.isDraftVariant() ? 'draft' : 'page'))|join(' and ')|ucfirst }} {{ item.missingPages|length > 1 ? 'are' : 'is' }} deleted or in the trash
+                                        {{- test.isRunning ? ', so nobody is being assigned' : (test.isServingWinner() ? ", so the winner isn't shown") }}.
+                                        {%- if 'control' in item.missingPages and not test.isControlOffSite() %} This test and its results are deleted with it when Craft empties its trash.{% endif %}</span></div>
+                                {% endif %}
+                                {% if item.missedThankYou %}
+                                    <div class="abtc-sub abtc-missed-thanks"><span class="status orange" aria-hidden="true"></span><span>The last visitors who sent the form didn't reach the goal's thank-you page, so they weren't counted.</span></div>
                                 {% endif %}
                                 {% if item.commerceMissing %}
                                     {# Commerce removed (1.10.0): the results page and the test form say the same #}
@@ -254,10 +258,11 @@
                                 {% elseif test.status == 'completed' %}
                                     <div class="abtc-sub">
                                         {%- set winnerLabel = test.winnerVariant ? test.getVersionLabel(test.winnerVariant) : null -%}
-                                        {%- if item.missingPages and test.isServingWinner() -%}{{ winnerLabel }} won
+                                        {%- if test.isServingWinner() and (item.missingPages or (test.controlEntry.status ?? null) != 'live') -%}{{ winnerLabel }} won
                                         {%- elseif test.isServingWinnerToGroup() -%}{{ winnerLabel }} shown to {{ test.getTargetingDescription()|lcfirst }}
                                         {%- elseif test.isServingWinner() -%}{{ winnerLabel }} shown to everyone
-                                        {%- elseif test.winnerVariant -%}{{ winnerLabel }} won
+                                        {%- elseif test.guardrailTriggeredAt and test.winnerVariant == 'control' and (stats.winner ?? null) != 'control' and (test.getGuardrail().action ?? 'pause') == 'end' -%}Ended by its safety guardrail
+                                        {%- elseif test.winnerVariant -%}{{ winnerLabel }}{{ (stats.winner ?? null) == test.winnerVariant ? ' won' : ' chosen as the winner' }}
                                         {%- else -%}No winner{%- endif -%}
                                     </div>
                                 {% endif %}
@@ -268,7 +273,7 @@
                                 {% endif %}
                             </td>
                             {# Several variants: the Variant column shows the winner, or the best so far #}
-                            {% set shownVariant = test.winnerVariant and test.winnerVariant != 'control' ? test.winnerVariant : (stats.winner and stats.winner != 'control' ? stats.winner : (stats.bestVariant ?? 'variant')) %}
+                            {% set shownVariant = test.winnerVariant and test.winnerVariant != 'control' ? test.winnerVariant : (stats.winner and stats.winner != 'control' ? stats.winner : (stats.bestVariant ?? stats.headlineVariant ?? 'variant')) %}
                             {% set isMulti = (stats.versions ?? [])|length > 2 %}
                             {% for version in ['control', shownVariant] %}
                                 <td>
@@ -286,18 +291,19 @@
                                 </td>
                             {% endfor %}
                             <td>
-                                {% set decided = stats.isSignificant or (test.status == 'completed' and test.winnerVariant) %}
+                                {# Not by a winner someone recorded: "No significant difference" stood under a green +13% (R21-JP-2) #}
+                                {% set decided = stats.isSignificant %}
                                 {% set improvement = stats.reportedImprovement ?? stats.improvement %}
                                 {% if hasData and improvement is not null %}
                                     <span class="{{ decided ? (improvement > 0 ? 'abtc-up' : (improvement < 0 ? 'abtc-down')) : 'abtc-muted' }}">
                                         {{ improvement > 0 ? '+' }}{{ improvement }}%
                                     </span>
                                     <div class="abtc-sub">
-                                        {%- if stats.isSignificant -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence
-                                        {%- elseif stats.verdictReady and (stats.clearlyWorse ?? []) -%}No winner; {{ stats.clearlyWorse|map(v => stats.versionLabels[v])|join(', ', ' and ') }} clearly worse
+                                        {%- if stats.isSignificant -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence{{ stats.winnerFaded and test.status == 'completed' and stats.winnerCalledPercent is not null ? ' (called at ' ~ stats.winnerCalledPercent|number_format(1) ~ '%)' }}{{ stats.doubt ?? null ? '. Check it first: see its results' }}
+                                        {%- elseif stats.verdictReady and (stats.clearlyWorse ?? []) -%}{{ stats.isNearMiss ? 'No clear winner' : 'No winner' }}; {{ stats.clearlyWorse|map(v => stats.versionLabels[v])|join(', ', ' and ') }} clearly worse
                                         {%- elseif stats.verdictReady -%}{{ stats.isNearMiss ? 'No clear winner' : 'No significant difference' }}
                                         {%- elseif (stats.unevenGoalSince ?? null) -%}Can't be trusted: see its results
-                                        {%- elseif test.status != 'completed' -%}Too early to call
+                                        {%- elseif test.status != 'completed' -%}Too early to call{{ (stats.doubt.reason ?? null) == 'goalOff' ? '. Check its goals: see its results' }}
                                         {#- Ended before its sample and duration: as the results page says it -#}
                                         {%- else -%}{{ (stats.confidencePercent ?? min(stats.confidence * 100, 99.9))|number_format(1) }}% confidence (provisional){%- endif -%}
                                     </div>
@@ -312,9 +318,9 @@
                                         <div style="width: {{ max(progress, 3) }}%;"></div>
                                     </div>
                                     <div class="abtc-sub">
-                                        {%- if stats.isSignificant -%}Winner found{{ stats.winnerFaded ? ', but less clear now' }}
+                                        {%- if stats.isSignificant -%}Winner found{{ stats.doubt ?? null ? ', but check it first' : (stats.winnerFaded ? ', but less clear now') }}
                                         {%- elseif stats.verdictReady -%}Sample reached
-                                        {%- elseif test.status == 'running' and timeEstimate and not timeEstimate.reached -%}About {{ timeEstimate.daysRemaining|number_format }} day{{ timeEstimate.daysRemaining != 1 ? 's' }} left
+                                        {%- elseif test.status == 'running' and timeEstimate and not timeEstimate.reached -%}About {{ timeEstimate.daysRemaining|number_format }} day{{ timeEstimate.daysRemaining != 1 ? 's' }} to reach the {{ stats.sampleReached ? 'minimum duration' : 'planned sample' }}
                                         {%- elseif stats.waitingForBaseline -%}Waiting for conversions
                                         {%- elseif progress >= 100 and (stats.judgedOn ?? 'rate') == 'revenue' and not (stats.revenue.buyersReached ?? true) -%}Waiting for buyers
                                         {%- else -%}{{ progress }}% of sample{%- endif -%}

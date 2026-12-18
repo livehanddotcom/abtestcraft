@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\elements\Entry;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\FormAnswer;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -224,6 +225,7 @@ class FormSubmissionService extends Component
         if (!VisitorRequest::isOwn()) {
             return;
         }
+        FormAnswer::formSent();
 
         // Bots, control panel users and visitors without consent aren't
         // counted (see VisitorFilterService); a visitor who withdrew consent

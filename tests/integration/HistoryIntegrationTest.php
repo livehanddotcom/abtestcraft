@@ -10,6 +10,7 @@ use craft\base\Element;
 use craft\db\Query;
 use craft\events\ModelEvent;
 use craft\elements\Entry;
+use craft\elements\User;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
@@ -110,6 +111,23 @@ class HistoryIntegrationTest extends Unit
         $this->assertSame('Ended: the variant won, shown to everyone', $history[1]->getSummary());
         $this->assertSame('Stopped showing the variant to everyone', $history[0]->getSummary());
         $this->assertStringStartsWith('Resumed after', $history[2]->getSummary());
+    }
+
+    /** R21-JP-4: the Emails page still named them, the History didn't */
+    public function testSomeoneWhoseAccountWasDeletedIsStillNamed(): void
+    {
+        $name = 'left' . StringHelper::randomString(8);
+        $user = new User(['username' => $name, 'email' => "{$name}@example.com", 'fullName' => 'Marta Left', 'active' => true]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($user, false));
+        try {
+            $item = new Activity(['type' => Activity::TYPE_STARTED, 'userId' => $user->id, 'noteUserId' => $user->id]);
+            $this->assertSame('Marta Left', $item->getActorName());
+            $this->assertTrue(Craft::$app->getElements()->deleteElement($user));
+            $this->assertSame('Marta Left', $item->getActorName());
+            $this->assertSame('Marta Left', $item->getNoteUser()?->getName());
+        } finally {
+            Craft::$app->getElements()->deleteElement($user, true);
+        }
     }
 
     public function testRulesAreCreditedRatherThanTheCurrentUser(): void
@@ -281,7 +299,33 @@ class HistoryIntegrationTest extends Unit
         $variant->draftId = 102;
         $this->assertSame([[
             'label' => 'Variant', 'from' => 'A draft of the original page', 'to' => 'Another draft of the original page',
+            'fromDrafts' => [101], 'toDrafts' => [102],
         ]], $activity->recordSettingsChanges($test, $before)?->getChanges());
+    }
+
+    /**
+     * R23-R-F5: another entry with the same title (copies of a page keep it) is another page: it wasn't in the history,
+     * and nothing said the results mixed two
+     */
+    public function testAnotherEntryWithTheSameTitleIsRecorded(): void
+    {
+        $activity = ABTestCraft::getInstance()->activity;
+        $test = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        $entry = Entry::find()->id($test->getFirstVariant()->entryId)->siteId($test->siteId)->status(null)->one();
+        $copy = Craft::$app->getElements()->duplicateElement($entry);
+        try {
+            $before = $activity->describeSettings($test);
+            $this->assertNull($activity->recordSettingsChanges($test, $before));
+            $test->getFirstVariant()->entryId = (int) $copy->id;
+            $change = $activity->recordSettingsChanges($test, $before)?->getChanges()[0] ?? [];
+            $this->assertSame(
+                ['Variant', "{$entry->title} (entry {$entry->id})", "{$copy->title} (entry {$copy->id})"],
+                [$change['label'] ?? null, $change['from'] ?? null, $change['to'] ?? null]
+            );
+            $this->assertCount(1, $activity->otherPagesShown($test));
+        } finally {
+            Craft::$app->getElements()->deleteElement($copy, true);
+        }
     }
 
     /**

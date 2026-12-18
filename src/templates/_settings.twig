@@ -296,7 +296,7 @@
 
     <div class="field" id="excludedOrderStatuses-field">
         <div class="heading"><label id="excludedOrderStatuses-label">{{ "Don't count orders with these statuses"|t('abtestcraft') }}</label></div>
-        <div class="instructions"><p>{{ "For example Cancelled, or Awaiting payment. An order that moves into one of these while its test runs stops counting, and counts again if it moves out. Changing this updates every test's results, past orders included."|t('abtestcraft') }}</p></div>
+        <div class="instructions"><p>{{ "For example Cancelled, or Awaiting payment. An order that moves into one of these while its test runs stops counting, and counts again if it moves out. Changing this updates the results of tests that haven't ended, past orders included; ended tests keep theirs."|t('abtestcraft') }}</p></div>
         <div class="input" role="group" aria-labelledby="excludedOrderStatuses-label">
             {% if not settings.isSetInConfigFile('excludedOrderStatuses') %}{{ hiddenInput('excludedOrderStatuses', '') }}{% endif %}
             {% for store in commerceStores %}
@@ -401,7 +401,7 @@
         </button>
     </div>
     <div class="instructions">
-        <p>{{ "The smallest change in conversion rate, relative to the original, that tests are planned to catch: at 10%, a page converting 5% can show a winner at 5.5%. Catching smaller changes takes many more visitors. This sets every test's planned sample, and so how long tests run."|t('abtestcraft') }}</p>
+        <p>{{ "The smallest change in conversion rate, relative to the original, that tests are planned to catch: at 10%, a page converting 5% can show a winner at 5.5%. Catching smaller changes takes many more visitors. This sets every test's planned sample, and so how long tests run. Change it before a test starts, not while one runs: ending a test sooner because of how it looks makes a false winner more likely."|t('abtestcraft') }}</p>
     </div>
     <div class="input">
         {{ forms.select({
@@ -412,7 +412,10 @@
                 { label: '10% - Balanced (Recommended)', value: '0.1' },
                 { label: '15% - Moderate changes', value: '0.15' },
                 { label: '20% - Large changes only', value: '0.2' },
-                { label: '25% - Quick validation', value: '0.25' },
+                { label: '25% - Very large changes only', value: '0.25' },
+                { label: '30% - For quiet pages', value: '0.3' },
+                { label: '40% - For quiet pages', value: '0.4' },
+                { label: '50% - For very quiet pages', value: '0.5' },
             ],
             value: settings.minimumDetectableEffect,
             disabled: settings.isSetInConfigFile('minimumDetectableEffect'),
@@ -518,7 +521,10 @@
                     10: 'Most sites and tests',
                     15: 'Medium traffic',
                     20: 'Low traffic, or a bold redesign',
-                    25: 'Very low traffic: big differences only',
+                    25: 'Low traffic: big differences only',
+                    30: 'Very low traffic: big differences only',
+                    40: 'Very low traffic: big differences only',
+                    50: 'Very low traffic, and a completely different page',
                 } %}
                 {% for row in craft.abtestcraft.getSampleSizeExamples(0.05, 1000) %}
                     {% set pct = (row.mde * 100)|round %}
@@ -539,7 +545,7 @@
         </ul>
 
         <h3>Changing it</h3>
-        <p>It applies to every test, including running ones. Their collected data stays valid, but their planned sample, progress and time left are recalculated. Lowering it mid-test can make a nearly finished test need much more data. Best practice: choose it before starting tests and leave it.</p>
+        <p>It applies to every test, including running ones. Their collected data stays valid, but their planned sample, progress and time left are recalculated. Lowering it mid-test can make a nearly finished test need much more data. Raising it mid-test can finish one at once, and doing that when a version happens to be ahead makes a false winner much more likely. Choose it before starting tests and leave it.</p>
     </div>
     <div class="footer" style="padding: 12px 24px; border-top: 1px solid #e3e5e8;">
         <button type="button" class="btn submit" id="mde-help-close" data-abtc-usable>Close</button>
@@ -600,7 +606,7 @@
         <ol style="margin-bottom: 20px;">
             <li><strong>Variables:</strong> Variables → New → Data Layer Variable, one each for <code>abtestcraft_name</code>, <code>abtestcraft_variant_label</code>, <code>conversion_type</code> and <code>exp_variant_string</code>.</li>
             <li><strong>Triggers:</strong> Triggers → New → Custom Event, one for <code>abtestcraft_conversion</code> and one for <code>experience_impression</code>.</li>
-            <li><strong>Tags:</strong> Tags → New → Google Analytics: GA4 Event, one per trigger, with the same event name and the variables above as event parameters.</li>
+            <li><strong>Tags:</strong> Tags → New → Google Analytics: GA4 Event, one per trigger, with the same event name. For <code>abtestcraft_conversion</code>, send <code>abtestcraft_name</code>, <code>abtestcraft_variant_label</code> and <code>conversion_type</code> as event parameters. For <code>experience_impression</code>, send only <code>exp_variant_string</code>: the other variables can still hold values from an earlier event.</li>
         </ol>
 
         <h3>Using it in GA4</h3>

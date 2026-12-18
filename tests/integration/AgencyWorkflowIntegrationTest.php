@@ -12,6 +12,7 @@ use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\SiteTime;
+use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
@@ -315,10 +316,21 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertNull($test->scheduledStartAt, "Cleared, so it isn't retried every minute");
     }
 
+    /**
+     * R22-F-9: a draft started after its end time had passed ended a minute later, and an ended test can't start again
+     */
+    public function testATestWhoseEndHasPassedIsntStarted(): void
+    {
+        $test = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null, 'scheduledEndAt' => '-1 hour']);
+        $this->assertStringContainsString('end time has already passed', (string) ABTestCraft::getInstance()->tests->startTest($test));
+        $this->assertSame(Test::STATUS_DRAFT, ABTestCraft::getInstance()->tests->getTestById($test->id)->status);
+    }
+
     public function testScheduledEndRecordsAWinnerAndServesIt(): void
     {
         $test = $this->createTest(['scheduledEndAt' => '-1 minute', 'whenWinnerFound' => Test::WINNER_SERVE]);
         $this->addStats($test, 3000, 300, 3000, 390);
+        $this->captureEmails();
 
         ABTestCraft::getInstance()->rules->runSchedules();
 
@@ -326,6 +338,8 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertSame(Test::STATUS_COMPLETED, $test->status);
         $this->assertSame(Test::VARIANT_VARIANT, $test->winnerVariant);
         $this->assertTrue($test->isServingWinner());
+        $this->assertStringContainsString('Judged on: ', $this->sentBodies[0]);
+        $this->assertStringContainsString('(Variant: +30% against the original)', $this->sentBodies[0]);
     }
 
     public function testScheduledEndWithoutACallableResult(): void
@@ -553,12 +567,22 @@ class AgencyWorkflowIntegrationTest extends Unit
         $running = $this->createTest(['name' => 'Summary running test']);
         $this->addStats($running, 500, 50, 500, 60);
         $this->createTest(['name' => 'Summary ended test', 'status' => Test::STATUS_COMPLETED, 'winnerVariant' => Test::VARIANT_VARIANT, 'endedAt' => '-1 day']);
+        $won = $this->createTest(['name' => 'Summary won test', 'status' => Test::STATUS_COMPLETED, 'winnerVariant' => Test::VARIANT_VARIANT, 'endedAt' => '-1 day']);
+        $this->addStats($won, 30000, 3000, 30000, 3900);
+        $stopped = $this->createTest(['name' => 'Summary stopped test', 'status' => Test::STATUS_COMPLETED, 'winnerVariant' => Test::VARIANT_CONTROL, 'endedAt' => '-1 day']);
+        Db::update('{{%abtestcraft_tests}}', [
+            'guardrailTriggeredAt' => Db::prepareDateForDb(new DateTime('-1 day')),
+            'guardrail' => ['enabled' => true, 'action' => Test::GUARDRAIL_END],
+        ], ['id' => $stopped->id]);
 
         $summary = (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary();
 
         $this->assertStringContainsString('Summary running test (running, day 10)', $summary);
         $this->assertStringContainsString('Original 10% of 500 visitors', $summary);
-        $this->assertStringContainsString('Summary ended test: Variant won', $summary);
+        // Chosen by hand, with nobody in it (R23-JW: "Variant won" at 14% of the planned sample)
+        $this->assertStringContainsString("Summary ended test: Variant was chosen as the winner, ended before a result could be called\n", $summary);
+        $this->assertStringContainsString("Summary won test: Variant won\n", $summary);
+        $this->assertStringContainsString("Summary stopped test: ended by the safety guardrail, Original kept\n", $summary);
     }
 
     /**
@@ -807,6 +831,22 @@ class AgencyWorkflowIntegrationTest extends Unit
     }
 
     /**
+     * R23-H7: "applied automatically" for a test that was only ended, with everyone back on the original
+     */
+    public function testTheEmailSaysWhatWasDoneWithTheWinner(): void
+    {
+        foreach ([Test::WINNER_END => 'ended automatically', Test::WINNER_SERVE => 'applied automatically'] as $rule => $says) {
+            $this->captureEmails();
+            $this->sentBodies = [];
+            $test = $this->createTest(['whenWinnerFound' => $rule]);
+            $this->addStats($test, 3000, 300, 3000, 390);
+            ABTestCraft::getInstance()->rules->checkTest($test);
+            $this->assertCount(1, $this->sentBodies);
+            $this->assertStringContainsString("has a winner, " . ($rule === Test::WINNER_END ? 'so' : 'and') . " it was {$says}", $this->sentBodies[0]);
+        }
+    }
+
+    /**
      * A test ended on schedule before its planned sample says how big that
      * sample was, with thousands separators
      */
@@ -823,6 +863,162 @@ class AgencyWorkflowIntegrationTest extends Unit
             '/its planned sample \(\d{1,3}(,\d{3})+ visitors per version\)/',
             $this->sentBodies[0]
         );
+    }
+
+    /**
+     * R21-S1: visitors not split as the test is set to, and a version that couldn't convert: a winner by the numbers
+     * isn't applied, and its owner is told why, once
+     *
+     * @dataProvider doubtfulResults
+     */
+    public function testAWinnerThatCantBeTrustedIsntApplied(array $numbers, ?string $goal, string $why): void
+    {
+        $this->captureEmails();
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
+        $this->addStats($test, ...$numbers);
+        $this->addGoalStats($test, $goal ?? Goal::TYPE_FORM, $numbers[1], $numbers[3]);
+        $rules = ABTestCraft::getInstance()->rules;
+
+        $rules->checkTest($test);
+        $rules->checkTest($test);
+
+        $after = ABTestCraft::getInstance()->tests->getTestById($test->id);
+        $this->assertSame(Test::STATUS_RUNNING, $after->status);
+        $this->assertCount(1, $this->sentBodies, 'Told once');
+        $this->assertStringContainsString("has a winner, but don't act on it yet", $this->sentBodies[0]);
+        $this->assertStringContainsString($why, $this->sentBodies[0]);
+        $this->assertStringContainsString("That hasn't been done, because of this", $this->sentBodies[0]);
+        $this->assertStringNotContainsString('a result you can act on', $this->sentBodies[0]);
+        $summary = (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary();
+        $this->assertStringContainsString($why, $summary);
+
+        // Its scheduled end still ends it, without a winner
+        Db::update('{{%abtestcraft_tests}}', ['scheduledEndAt' => Db::prepareDateForDb(new DateTime('-1 minute'))], ['id' => $test->id]);
+        $rules->runSchedules();
+        $after = ABTestCraft::getInstance()->tests->getTestById($test->id);
+        $this->assertSame([Test::STATUS_COMPLETED, null, false], [$after->status, $after->winnerVariant, $after->isServingWinner()]);
+        $this->assertStringContainsString('No winner was recorded', $this->sentBodies[1] ?? '');
+        $this->assertStringContainsString($why, $this->sentBodies[1] ?? '');
+    }
+
+    public static function doubtfulResults(): array
+    {
+        return [
+            'split' => [[6000, 600, 4000, 520], null, "Visitors aren't split as the test is set to: the split is Original 60%, Variant 40%"],
+            'no conversions' => [[3000, 300, 3000, 0], null, 'The variant has no form submissions, though about 300 were expected'],
+        ];
+    }
+
+    /**
+     * R22-R-5: judged on any goal, a phone link against an email link: each version has no conversions on the other's
+     * goal. That was never trusted, though nothing is wrong. One version without conversions still isn't.
+     */
+    public function testVersionsMadeForDifferentGoalsCanBeTrusted(): void
+    {
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
+        Db::insert('{{%abtestcraft_goals}}', [
+            'testId' => $test->id, 'goalType' => Goal::TYPE_EMAIL, 'isEnabled' => true,
+            'dateCreated' => Db::prepareDateForDb(new DateTime()), 'dateUpdated' => Db::prepareDateForDb(new DateTime()),
+            'uid' => \craft\helpers\StringHelper::UUID(),
+        ]);
+        $this->addStats($test, 6000, 600, 6000, 780);
+        $this->addGoalStats($test, Goal::TYPE_PHONE, 600, 0);
+        $this->assertSame('missingGoal', ABTestCraft::getInstance()->stats->getSummaryStats($test)['doubt']['reason'] ?? null);
+
+        $this->addGoalStats($test, Goal::TYPE_EMAIL, 0, 780);
+        $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
+        $this->assertCount(2, $stats['missingGoals'], 'Still said on the results page');
+        $this->assertNull($stats['doubt']);
+
+        ABTestCraft::getInstance()->rules->checkTest($test);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->getTestById($test->id)->isServingWinner());
+    }
+
+    /**
+     * R22-R-6: the email about a result that can't be trusted counted as the winner's email, which never came once
+     * there was nothing left to doubt
+     */
+    public function testTheWinnersEmailFollowsWhenTheDoubtIsGone(): void
+    {
+        $this->captureEmails();
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_NOTIFY]);
+        $this->addStats($test, 6000, 600, 5450, 720);
+        $rules = ABTestCraft::getInstance()->rules;
+        $rules->checkTest($test);
+        $rules->checkTest($test);
+        $this->assertCount(1, $this->sentBodies);
+        $this->assertStringContainsString("don't act on it yet", $this->sentBodies[0]);
+
+        Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime('-5 days'))->format('Y-m-d')], ['testId' => $test->id]);
+        $this->addStats($test, 6000, 600, 6150, 850);
+        $this->assertNull(ABTestCraft::getInstance()->stats->getSummaryStats($test)['doubt']);
+        $rules->checkTest($test);
+        $rules->checkTest($test);
+        $this->assertCount(2, $this->sentBodies);
+        $this->assertStringContainsString('a result you can act on', $this->sentBodies[1]);
+    }
+
+    /**
+     * R21-S1: the traffic split changed while the test ran, as when a careful start goes to 50/50: only the days since
+     * are compared with it, and the winner is applied
+     */
+    public function testAChangedSplitIsComparedFromTheDayAfter(): void
+    {
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
+        $this->addStats($test, 9000, 900, 1000, 130);
+        Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime('-8 days'))->format('Y-m-d')], ['testId' => $test->id]);
+        $this->addStats($test, 3000, 300, 3000, 390);
+        $stats = fn() => ABTestCraft::getInstance()->stats->getSummaryStats($test);
+        $this->assertSame('split', $stats()['doubt']['reason'] ?? null, 'As if it had been 50/50 all along');
+
+        $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Traffic split', 'from' => '10%', 'to' => '50%']]]);
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-5 days'))], ['id' => $item->id]);
+        $this->assertFalse($stats()['srm']['detected']);
+        $this->assertNull($stats()['doubt']);
+
+        ABTestCraft::getInstance()->rules->checkTest($test);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->getTestById($test->id)->isServingWinner());
+    }
+
+    /**
+     * R21-S1: the missing form was added to the test's goals after a week: the warning went with its first conversion,
+     * and the original "won" on the visitors from before
+     */
+    public function testAVersionThatCouldntConvertAtFirstCantBeTrustedLater(): void
+    {
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_END]);
+        $this->addStats($test, 3000, 300, 3000, 0);
+        $this->addGoalStats($test, Goal::TYPE_FORM, 300, 0);
+        Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime('-5 days'))->format('Y-m-d')], ['testId' => $test->id]);
+        $this->addStats($test, 1000, 100, 1000, 100);
+        $this->addGoalStats($test, Goal::TYPE_FORM, 100, 100);
+
+        $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
+        $this->assertSame([], $stats['missingGoals']);
+        $this->assertTrue($stats['isSignificant']);
+        $this->assertSame('lateGoal', $stats['doubt']['reason'] ?? null);
+        $this->assertStringContainsString('The variant had no form submissions until ' . (new DateTime())->format('M j'), $stats['doubt']['text']);
+
+        ABTestCraft::getInstance()->rules->checkTest($test);
+        $this->assertSame(Test::STATUS_RUNNING, ABTestCraft::getInstance()->tests->getTestById($test->id)->status);
+    }
+
+    /**
+     * R21-S5: a near miss says which version was ahead
+     */
+    public function testANearMissSaysWhichVersionWasAhead(): void
+    {
+        $this->captureEmails();
+        $test = $this->createTest(['scheduledEndAt' => '-1 minute', 'startedAt' => '-30 days']);
+        $this->addStats($test, 16090, 1716, 16090, 1607);
+
+        ABTestCraft::getInstance()->rules->runSchedules();
+
+        $this->assertStringContainsString('There was no clear winner. The original came close to beating the variant, at 95.', $this->sentBodies[0] ?? '');
+        $this->assertStringContainsString('but a winner needed 96%', $this->sentBodies[0]);
+        // ...and what it needed stays what it was at that one look (R21-S8)
+        $ended = ABTestCraft::getInstance()->tests->getTestById($test->id);
+        $this->assertSame(96.0, (float) ABTestCraft::getInstance()->stats->getTestStats($ended)['neededPercent']);
     }
 
     /**
@@ -901,6 +1097,20 @@ class AgencyWorkflowIntegrationTest extends Unit
         $mailer->callback = function($message): void {
             $this->sentBodies[] = (string) $message->getSymfonyEmail()->getTextBody();
         };
+    }
+
+    private function addGoalStats(Test $test, string $goal, int $controlConverted, int $variantConverted): void
+    {
+        foreach ([Test::VARIANT_CONTROL => $controlConverted, Test::VARIANT_VARIANT => $variantConverted] as $variant => $converted) {
+            $record = new DailyStatsRecord();
+            $record->testId = $test->id;
+            $record->date = (new DateTime())->format('Y-m-d');
+            $record->variant = $variant;
+            $record->goalType = $goal;
+            $record->conversions = $converted;
+            $record->convertedVisitors = $converted;
+            $record->save(false);
+        }
     }
 
     private function addStats(Test $test, int $controlVisitors, int $controlConverted, int $variantVisitors, int $variantConverted): void
