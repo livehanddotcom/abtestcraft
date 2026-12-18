@@ -4,6 +4,8 @@
 // Steps:
 //  ["page", path, {how: "load"|"turbo"|"htmx", events: [custom events of the page's own scripts], from: the address
 //    before a redirect (Turbo changes it after the page's scripts), loads: false if Turbo never says it loaded}]
+//  ["inline", path, {consent: true|false}]: a tested page starts after a choice in its head
+//  The page option onReply sets the current consent as the server returns a page goal.
 //  ["event", name]: ABTestCraft.trackConversion(name) while the page is open
 //  ["call", name]: the same, straight away after the page (before the server's answer)
 //  ["popup"]: a whole page's HTML, with the script, put inside this page
@@ -13,7 +15,7 @@
 const vm = require('vm');
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const code = (html) => html.replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, '');
-const out = { reports: [], conversions: [], loads: 0 };
+const out = { reports: [], conversions: [], loads: 0, analytics: [] };
 
 const target = () => {
     const handlers = {};
@@ -85,13 +87,23 @@ class FormData {
         this.fields[name] = value;
     }
 }
+let onReply;
 const fetch = (url, options) => {
     const address = options.body.fields.url;
     out.reports.push(address);
     const answer = { tests: input.tests[address] || [], script: '/tracking.js' };
+    if (onReply !== undefined) {
+        const granted = onReply;
+        window.ABTestCraft.hasConsent = () => granted;
+        answer.events = [{ event: 'abtestcraft_conversion' }];
+    }
     return Promise.resolve({ json: () => Promise.resolve(answer) });
 };
-const window = Object.assign(target(), { fetch });
+const window = Object.assign(target(), {
+    fetch,
+    dataLayer: { push: (data) => out.analytics.push(data.event) },
+    clarity: () => out.analytics.push('clarity'),
+});
 const context = vm.createContext({
     window,
     document,
@@ -122,7 +134,12 @@ const runBeacon = (parentNode) => {
 (async () => {
     vm.runInContext(code(input.queue), context);
     for (const [step, value, options] of input.steps) {
-        if (step === 'page') {
+        if (step === 'inline') {
+            window.ABTestCraft.hasConsent = () => options.consent;
+            window.ABTestCraftConfig = input.tests[value][0];
+            vm.runInContext(input.tracking, context);
+        } else if (step === 'page') {
+            onReply = options && options.onReply;
             const { how = 'load', events = [], from = null, loads = true } = options || {};
             if (how === 'turbo') {
                 document.fire('turbo:before-render', {});

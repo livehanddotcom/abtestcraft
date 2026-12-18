@@ -511,7 +511,7 @@ fetch({$endpointJson},{method:'POST',body:d,credentials:'same-origin',keepalive:
 .then(function(r){return r.json();})
 .then(function(j){if(!j){return;}
 if(j.events&&j.events.length){window.dataLayer=window.dataLayer||[];
-j.events.forEach(function(e){window.dataLayer.push(e);});}
+j.events.forEach(function(e){if(!A.hasConsent||A.hasConsent()){window.dataLayer.push(e);}});}
 if(page!==A._page){return;}
 var c=window.ABTestCraftConfig,t=(j.tests||[]).filter(function(x){return !c||x.testHandle!==c.testHandle;});
 if(!t.length){return;}

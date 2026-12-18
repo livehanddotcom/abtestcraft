@@ -729,7 +729,7 @@
                         {# "1,001 more days", and nothing said what to do about it (R21-JN-2) #}
                         {% if not isReport and timeEstimate.daysRemaining > 90 %}
                             <p>That's long because the test is planned to find a change of {{ craft.abtestcraft.getMinimumDetectablePercent() }}%.
-                                {%- if craft.abtestcraft.getMinimumDetectablePercent() < 50 %} A test for a larger change needs far fewer visitors. To plan one, end this test, ask an admin to raise <strong>Smallest change worth detecting</strong> in ABTestCraft's settings, and start a new test with a bolder change or a goal more visitors reach. Don't raise it while a test runs: that can call a winner too early.{% else %} Test a goal more visitors reach, or a page with more visitors.{% endif %}</p>
+                                {%- if craft.abtestcraft.getMinimumDetectablePercent() < 50 %} A test for a larger change needs far fewer visitors. To plan one, end this test. An admin can then raise <strong>Smallest change worth detecting</strong> in ABTestCraft's settings. Don't raise it while a test runs: that can call a winner too early. Start a new test with a bolder change or a goal more visitors reach.{% else %} Test a goal more visitors reach, or a page with more visitors.{% endif %}</p>
                         {% endif %}
                         {# Found out from the end email, otherwise (R21-JQ-1) #}
                         {% if test.scheduledEndAt and test.scheduledEndAt < now|date_modify('+' ~ timeEstimate.daysRemaining ~ ' days') %}
@@ -1686,11 +1686,11 @@
                 <table class="data fullwidth">
                     <thead>
                         {% if isMulti %}
-                            {# Several variants: each version's three columns under its name #}
+                            {# Several variants: each version's columns under its name #}
                             <tr>
                                 <td></td>
                                 {% for version in versions %}
-                                    <th scope="colgroup" colspan="3">{{ labels[version] }}</th>
+                                    <th scope="colgroup" colspan="{{ isRevenue ? 4 : 3 }}">{{ labels[version] }}</th>
                                 {% endfor %}
                             </tr>
                             <tr>
@@ -1699,6 +1699,7 @@
                                     <th scope="col">Visitors</th>
                                     <th scope="col">Converted</th>
                                     <th scope="col">Rate <span class="light">(cumulative)</span></th>
+                                    {% if isRevenue %}<th scope="col">Revenue per visitor (cumulative)</th>{% endif %}
                                 {% endfor %}
                             </tr>
                         {% else %}
@@ -1708,6 +1709,7 @@
                                     <th scope="col">{{ labels[version] }} visitors</th>
                                     <th scope="col">{{ labels[version] }} converted</th>
                                     <th scope="col">{{ labels[version] }} rate (cumulative)</th>
+                                    {% if isRevenue %}<th scope="col">{{ labels[version] }} revenue per visitor (cumulative)</th>{% endif %}
                                 {% endfor %}
                             </tr>
                         {% endif %}
@@ -1720,6 +1722,7 @@
                                     <td>{{ day[version].visitors|number_format }}</td>
                                     <td>{{ day[version].converted|number_format }}</td>
                                     <td>{{ day[version].rate }}%</td>
+                                    {% if isRevenue %}<td>{{ macros.money(day[version].revenuePerVisitor ?? 0, currency) }}</td>{% endif %}
                                 {% endfor %}
                             </tr>
                         {% endfor %}

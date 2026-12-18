@@ -397,6 +397,13 @@ class PageVisitServiceIntegrationTest extends Unit
 
             $headers->set('Content-Security-Policy', "style-src 'nonce-c3R5bGU'; script-src 'self' 'nonce-aGVhZGVy'");
             $this->assertSame(['<script nonce="aGVhZGVy">', '<script nonce="aGVhZGVy">'], $ours($inject(sprintf($page, '', ''))), 'The header\'s, for scripts');
+
+            $element = ['<script nonce="ZWxlbQ">', '<script nonce="ZWxlbQ">'];
+            $headers->set('Content-Security-Policy', "script-src 'nonce-YmFzZQ'; script-src-elem 'nonce-ZWxlbQ'");
+            $this->assertSame($element, $ours($inject(sprintf($page, '', ''))));
+            $headers->remove('Content-Security-Policy');
+            $meta = '<meta http-equiv="Content-Security-Policy" content="script-src-elem \'nonce-ZWxlbQ\'">';
+            $this->assertSame($element, $ours($inject(sprintf($page, $meta, ''))));
         } finally {
             $headers->remove('Content-Security-Policy');
             foreach ((array) $sent as $policy) {

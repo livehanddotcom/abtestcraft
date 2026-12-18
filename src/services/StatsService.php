@@ -1681,8 +1681,9 @@ class StatsService extends Component
                 if ($withRevenue) {
                     $cumulative[$variant]['spend'] += $spendByDay[$date][$variant] ?? 0.0;
                     $visitors = $cumulative[$variant]['visitors'];
+                    // Round only when formatting the currency, as in the headline.
                     $days[$date][$variant]['revenuePerVisitor'] = $visitors > 0
-                        ? round($cumulative[$variant]['spend'] / $visitors, 4)
+                        ? $cumulative[$variant]['spend'] / $visitors
                         : 0.0;
                 }
             }

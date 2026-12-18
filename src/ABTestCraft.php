@@ -811,7 +811,7 @@ class ABTestCraft extends BasePlugin
             array_push($policies, ...array_map('html_entity_decode', $tags[0]));
         }
         foreach ($policies as $policy) {
-            foreach (['script-src', 'default-src'] as $directive) {
+            foreach (['script-src-elem', 'script-src', 'default-src'] as $directive) {
                 $pattern = '/(?:^|[\s;:"])' . $directive . '\s[^;]*\'nonce-([\w+\/=-]+)\'/i';
                 if (preg_match($pattern, (string) $policy, $m) === 1) {
                     return $m[1];

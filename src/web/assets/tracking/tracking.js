@@ -33,7 +33,12 @@
 
     /** Tracking for each test running on this page */
     var instances = [];
-    var startedHandles = {};
+    var startedHandles = Object.create(null);
+
+    // The choice may have changed since the server rendered the page, even between tag callbacks.
+    function canReport() {
+        return !A.hasConsent || A.hasConsent();
+    }
 
     /**
      * Start tracking one test's goals on this page. offPage: not the test's
@@ -57,7 +62,7 @@
      * (it reads earlier entries when it loads, so nothing is lost)
      */
     function pushToDataLayer(event, extra) {
-        if (!enableDataLayer) return;
+        if (!enableDataLayer || !canReport()) return;
         window.dataLayer = window.dataLayer || [];
         var data = {
             'event': event,
@@ -130,9 +135,6 @@
             postConversion(goalType, goalId);
         }
 
-        // Push to dataLayer for GA4 if enabled (hasConsent is there when consent is required: withdrawn on this page,
-        // the server doesn't count it either)
-        if (A.hasConsent && !A.hasConsent()) return;
         pushToDataLayer('abtestcraft_conversion', { 'conversion_type': goalType });
     }
 
@@ -885,12 +887,12 @@
         // the plugin's own event, and GA4's recommended event for A/B tests
         if (!offPage) {
             pushToDataLayer('abtestcraft_impression', {});
-            if (enableDataLayer && experienceVariant) {
+            if (enableDataLayer && experienceVariant && canReport()) {
                 window.dataLayer.push({ 'event': 'experience_impression', 'exp_variant_string': experienceVariant });
             }
         }
 
-        tagClaritySession();
+        if (canReport()) tagClaritySession();
     }
 
     /**
@@ -984,7 +986,7 @@
     A._newPage = function() {
         var before = instances;
         instances = [];
-        startedHandles = {};
+        startedHandles = Object.create(null);
         earlyEvents = [];
         A._pending = [];
         for (var i = 0; i < before.length; i++) {

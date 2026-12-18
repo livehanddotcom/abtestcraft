@@ -401,6 +401,17 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertStringContainsString('2000 buyers, 2000 orders, revenue 120000', $diagnostics);
     }
 
+    public function testTheChartKeepsPrecisionUntilCurrencyFormatting(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 3254, 'variant' => 3254]);
+        $this->buyers($test, 'variant', [862.34]);
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+        $day = end($stats['dailyStats']);
+        $this->assertEqualsWithDelta(862.34 / 3254, $day['variant']['revenuePerVisitor'], 1e-9);
+    }
+
     public function testDailyRevenuePerVisitorForTheChart(): void
     {
         $test = $this->createTest();

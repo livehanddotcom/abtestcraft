@@ -707,7 +707,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $slow = $this->createTest(['startedAt' => '-20 days']);
         $this->addStats($slow, 100, 5, 100, 5);
         $html = $this->results($slow);
-        $this->assertStringContainsString('ask an admin to raise <strong>Smallest change worth detecting</strong>', $html);
+        $this->assertStringContainsString('An admin can then raise <strong>Smallest change worth detecting</strong>', $html);
         // Raised on a day that gives a winner, one test in five has a false one (R23-JW-3)
         $this->assertStringContainsString("Don't raise it while a test runs", html_entity_decode($html, ENT_QUOTES));
 
@@ -1727,6 +1727,9 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->addOrders($test, Test::VARIANT_VARIANT, 2400);
 
         $html = $this->results($test);
+        $daily = explode('<summary>Daily figures</summary>', $html)[1] ?? '';
+        $this->assertStringContainsString('Variant revenue per visitor (cumulative)', $daily);
+        $this->assertStringContainsString('$1.50', explode('</table>', $daily)[0]);
         $this->assertSame('The variant earns 20% more per visitor', $this->headline($html));
         $this->assertStringContainsString('per visitor against the original', $html);
         $this->assertStringContainsString('Revenue per visitor: what each version', $html, 'The bars show revenue');
@@ -2707,6 +2710,15 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertNotNull($test);
 
         return $test;
+    }
+
+    public function testTheListNamesTheMinimumDurationWhenTheSampleIsReached(): void
+    {
+        $test = $this->createTest(['startedAt' => '-2 days']);
+        $this->addStats($test, 25000, 2500, 25000, 3200);
+        $list = $this->page('tests/index', ['status' => 'all']);
+        $this->assertStringContainsString('100% of the planned sample', $list);
+        $this->assertStringContainsString('5 days to reach the minimum duration', $list);
     }
 
     /**

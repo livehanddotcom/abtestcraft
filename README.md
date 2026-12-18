@@ -27,7 +27,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 - **Microsoft Clarity**: Sessions are tagged with each visitor's version, for recordings and heatmaps per version
 - **Share with Clients**: Preview links that show the original or the variant without logging in, and read-only results pages that can be saved as a PDF
 - **Dashboard Widget**: Running tests and new winners on Craft's dashboard, with Pause and Resume
-- **History and Notes**: Every start, pause, settings change and edit to a test's pages, with who did it and when, and notes your team adds
+- **History and Notes**: Starts, pauses, settings changes and page edits, with who did it and when, and notes your team adds
 
 ## Requirements
 
@@ -113,11 +113,11 @@ Visitors stay on the original page's address in both. Everything else (goals, tr
 
 The variant is a draft of the page: **A/B test variant: *test name*** in the page's drafts menu. Visitors in the variant group see the draft in place of the page.
 
-- **Edit it like any draft.** Changes save automatically, and variant visitors see them right away (each editing session is noted in the test's History). For bigger changes, pause the test first. Until the draft has a change of its own, the test's settings and results say that both groups see the same page.
+- **Edit it like any draft.** Changes save automatically, and variant visitors see them right away. History records saves of the page draft. If you save just a Matrix card, add a note about it in History. For bigger changes, pause the test first. Until the draft has a change of its own, the test's settings and results say that both groups see the same page.
 - **It stays in step with the page.** When someone saves the original page during the test, those changes also reach the variant, except in the parts the variant changed. A fixed typo or new opening hours on the original appear in the variant too. A part is a whole field, or a block in a Matrix field: if the variant edited a rich text field (CKEditor, with or without entries inside it), the page's later edits to that field don't reach the variant, and publishing the variant puts its version of the field on the page. Make those edits in the variant too.
 - **It's protected while the test is on.** The variant draft can't be applied in the entry editor (Craft says why), and its Delete button is hidden, and its name and notes are kept. The entry editor shows a notice on the variant draft, on the original page, and on the page's other drafts.
-- **Publish the winner with one click.** Choose **Variant wins, publish it** from the **End test** menu: the draft is applied to the page, with a revision note saying where it came from, so the page's revisions can undo it. Ending the test any other way leaves the variant as a regular draft, **Variant from A/B test “…” (ended)**, which the results page can still publish or delete. (A draft you swap for another before the test ends is named **(replaced)**.)
-- **Check the address before publishing.** If the draft changes a slug or parent, the results page warns that the address may change. Check every language, set up any redirects and update links and Page Visits goals that use the old address. Craft applies these edits when you publish.
+- **Publish the winner with one click.** Choose **Variant wins, publish it** from the **End test** menu: the draft is applied to the page, with a revision note saying where it came from, so you can restore earlier content from a revision. Check the authors after reverting. Craft can leave the newer byline in place. Ending the test any other way leaves the variant as a regular draft, **Variant from A/B test “…” (ended)**, which the results page can still publish or delete. (A draft you swap for another before the test ends is named **(replaced)**.)
+- **Check the address before publishing.** The results page warns when it finds a different slug or parent. You may see this even with a fixed address or when Craft keeps a later edit to the original. Check every language, set up any redirects and update links and Page Visits goals that use the old address. Craft applies these edits when you publish.
 - **Your own drafts work too.** The test's settings can use an existing saved draft of the page instead of creating one.
 
 Only the page itself is tested: its child pages are shown as usual to both groups.
@@ -176,7 +176,7 @@ A test can compare the original with up to three variants: three headlines, or a
 
 - **Setting it up**: choose **Number of variants** in the test's settings. For **Change this page** tests, each extra variant gets its own draft of the page when you save (named "A/B test variant B: …"); for **Use a different entry** tests, pick an entry for each. A test's variants are all the same kind.
 - **Traffic split**: equal by default (34 / 33 / 33 with two variants, 25 each with three), or a custom share per version.
-- **Fixed once started**: variants can be added or removed until the test starts. Adding one part-way would compare it on different days and visitors, so to try another idea, end the test and start a new one. Editing a variant's content while it runs is fine, and recorded in History.
+- **Fixed once started**: variants can be added or removed until the test starts. Adding one part-way would compare it on different days and visitors, so to try another idea, end the test and start a new one. You can still edit a variant's content while it runs. See [History and Notes](#history-and-notes).
 - **More visitors**: each version needs its full planned sample, and the sample is larger with more variants (about 1.2 times as many visitors per version with two variants, 1.3 times with three), on top of there being more versions to fill.
 - **Results**: every variant is compared with the original. The comparisons are corrected together (Holm–Bonferroni), so at 95% there's still at most about a 5% chance that any "winner" is a fluke. The variant with the highest conversion rate among those that beat the original wins, with a note when the runner-up is close; the original wins only when every variant is significantly worse.
 - **Safety guardrail**: watches each variant separately. When one is clearly losing, it switches off just that variant: its visitors see the original from then on, its results are kept as they were, and the rest of the test carries on. When the last variant is switched off, the test pauses (or ends), as with one variant.
@@ -488,7 +488,7 @@ The original entry still supplies anything that SEO plugins build from the page'
 
 **Publish it or show it?**
 
-- **Variant wins, publish it** (**Change this page** tests): the variant draft is applied to the page, so the page itself changes, as when an editor applies a draft. The page's revisions can undo it, and nothing of the test's stays in the way.
+- **Variant wins, publish it** (**Change this page** tests): the variant draft is applied to the page, so the page itself changes, as when an editor applies a draft. You can restore earlier content from a revision. Check the byline afterwards.
 - **Variant wins, show it to everyone**: the page itself is unchanged, and ABTestCraft shows the variant in its place on every view. **Stop showing the variant** on the results page undoes it at once, but anything built from the page's own entry (SEO titles, feeds, search) still has the original. Use it to roll a win out while you decide, or for **Use a different entry** tests, whose variant can't be published onto the page.
 
 **When a Winner Is Found** can also just end the test, or (the default) only email you. Like the results page, it only acts once a winner can be called: the test has reached its planned sample size and minimum duration, and the result is significant and can be relied on (see [How Results Are Calculated](#how-results-are-calculated)).
@@ -518,6 +518,8 @@ Each test's results page has a **History** panel listing what happened to it and
 - Settings changes, with each value before and after (the pages, traffic split, goals, primary goal, schedule, winner rule, guardrail, name, hypothesis and description)
 - Edits to the test's original or variant page while it's running or paused, linking to the page, whose revisions show what changed
 - The winner shown to everyone or not, and moves to and from the trash
+
+A draft save records an editing session. Saving only a nested Matrix card can change what visitors see without saving the parent draft or adding a History item. Add a note with the date and the change.
 
 People who can manage tests can add a note to any item ("Paused while the booking system was down"), or add a note of their own, now or on an earlier date ("Newsletter promoting the exhibition went out"), and edit or delete notes later. History and notes stay in the control panel: they're not on results links shared with clients.
 
@@ -570,7 +572,7 @@ ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS
 | `_abtestcraft_consent` | `1` or `0`: the visitor's choice | Cookie Duration | With Require Consent on, when Google Consent Mode or `ABTestCraft.setConsent()` reports a choice. Kept when consent is withdrawn (as `0`), so the refusal is remembered. A `1` is removed when a banner's cookie later records a "no" |
 | `_abtestcraft_form` | The ID of the test, or tests, the form's page is in | 1 minute | When a visitor who isn't in a test yet sends a form from one of its pages, so they don't join on the page that answers it. Before the first assignment it can outlast withdrawal by up to a minute. `HttpOnly` |
 
-**Opening two tabs at once.** Two requests can leave the browser before either receives its first visitor cookie. When Craft has already verified the same form cookie and the first-visit times match, ABTestCraft uses a five-second cache entry to give both requests the same random visitor ID. The cache key uses a hash of the host and form cookie. ABTestCraft neither creates nor stores the form cookie for this check. Withdrawing consent clears the pending match. Without those cookies or a working shared cache and lock, simultaneous first requests can count as separate visitors and a later submission can count for the version whose cookie arrived last.
+**Opening two tabs at once.** Two requests can leave the browser before either receives its first visitor cookie. When Craft has already verified the same form cookie and the first-visit times match, ABTestCraft uses a five-second cache entry to give both requests the same random visitor ID. The cache key uses a hash of the host and form cookie. ABTestCraft neither creates nor stores the form cookie for this check. Withdrawing consent clears the pending match. Without those cookies or a working shared cache and lock, simultaneous first requests can count as separate visitors and a later submission can count for the version whose cookie arrived last. If two first visits overlap and one template redirects after the other tab has shown the test, the visitor and a conversion on that page can be missed. When possible, handle redirects before rendering the tested page.
 
 ## Emails
 
@@ -685,7 +687,7 @@ When enabled, the plugin pushes events to `window.dataLayer` (creating it if you
 
 1. Create Data Layer Variables for `abtestcraft_name`, `abtestcraft_variant_label`, `conversion_type` and `exp_variant_string`
 2. Create Custom Event triggers for `abtestcraft_conversion` and `experience_impression`
-3. Create a GA4 Event tag for each, with the same event name and those variables as parameters
+3. Give each trigger a GA4 Event tag of the same name. For `abtestcraft_conversion`, send `abtestcraft_name`, `abtestcraft_variant_label` and `conversion_type`. For `experience_impression`, send only `exp_variant_string`. Other variables can still hold values from a previous event.
 4. Create event-scoped Custom Dimensions in GA4 for `abtestcraft_name`, `abtestcraft_variant_label` and `exp_variant_string`
 
 `abtestcraft_conversion` is pushed once per page each time a goal is reached, even when ABTestCraft has already counted that visitor for it (clicking the phone number again on another page, or visiting the goal page again). For Formie forms that reload the page, this event fires after browser validation, before the server accepts the submission. A rejected submission can therefore appear in GA4 even when ABTestCraft correctly leaves it out. In GA4, compare the users who converted, not the event count.
@@ -706,6 +708,8 @@ Parameters:
 - `testHandle` (string, required): The test handle
 - `conversionType` (string, required): phone, email, form, download, page, or custom
 - `goalId` (int, optional): Specific goal ID
+
+When calling this endpoint directly, check the page scope and, for a custom goal, the event name in your own code first. The endpoint receives the goal type or ID. Only the browser tracking script checks the page and custom event name before sending the request.
 
 No CSRF token is required, so conversions keep working on cached pages. A conversion is only recorded for a visitor who was assigned a variant (identified by their first-party cookie), requests from bots and logged-in control panel users are ignored, and the endpoint is rate limited. Easy-mode form goals are counted on the server instead, so `form` reports for them are ignored.
 
@@ -774,7 +778,7 @@ With these, the server counts each fetch of a tested page as a view, also one fe
 
 ### Content Security Policy
 
-ABTestCraft adds small inline scripts to your pages. If your site's policy allows scripts by nonce (`script-src 'nonce-…'`), they get the same nonce as the page's own scripts, or the one in the policy Craft sends (as a header or a `<meta>` tag). A policy added later, by your web server or CDN, can't be seen from Craft: then at least one `<script>` in the page's own HTML needs its nonce. A policy that allows scripts by hash, or allows no inline scripts at all, blocks them: visitors are still counted, but not their clicks, page visits or custom events.
+ABTestCraft adds small inline scripts to your pages. If your site's policy allows scripts by nonce (`script-src 'nonce-…'` or `script-src-elem 'nonce-…'`), they get the same nonce as the page's own scripts, or the one in the policy Craft sends (as a header or a `<meta>` tag). A policy added later, by your web server or CDN, can't be seen from Craft: then at least one `<script>` in the page's own HTML needs its nonce. A policy that allows scripts by hash, or allows no inline scripts at all, blocks them: visitors are still counted, but not their clicks, page visits or custom events.
 
 ## Trial and Licensing
 

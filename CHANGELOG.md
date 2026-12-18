@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README has a section on sites that run on several servers, says what a visitor's record holds and how to find one visitor's data, and covers Turbo and htmx, Content Security Policy, caches that refresh in the background, goals added to a running test, and orders that staff finish, split or bring in.
 
 ### Fixed
+- Browser tracking works for test handles such as `constructor`. The page scripts also pick up nonces from `script-src-elem`.
+- After consent is withdrawn, the page skips analytics events and Clarity tags even when a test is still loading or a page-visit response arrives late.
+- Revenue charts keep full precision until currency formatting. Daily figures include cumulative revenue per visitor for tests judged on revenue.
+- The Tests list identifies the wait for minimum duration once the sample is complete. Results advice also works for a site with one administrator.
 - Publishing a variant from Results now keeps the authors chosen in the draft. The confirmation distinguishes disabling a page on one site from disabling it everywhere.
 - Two tabs opening a test for the first time together could see different forms and credit a submission to the untouched version. Overlapping requests with the same verified Craft form cookie and first-visit time now share an assignment.
 - Results and shared reports warn earlier when many visitors saw a previous page. They show the spending limit with currency precision, and the Tests list labels time to the planned sample.
