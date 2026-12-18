@@ -19,6 +19,7 @@ use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
+use livehand\abtestcraft\services\PageCacheService;
 use yii\base\Event;
 use yii\caching\TagDependency;
 
@@ -72,6 +73,8 @@ class PageCacheIntegrationTest extends Unit
                 Craft::$app->getElements()->deleteElement($page, true);
             }
         }
+        // Tests deleted above (deleteAll() skips the record's own events) mustn't stay in the map of tested pages
+        PageCacheService::forgetTestedPages();
     }
 
     public function recordInvalidatedTags(InvalidateElementCachesEvent $event): void
@@ -1775,6 +1778,185 @@ class PageCacheIntegrationTest extends Unit
     {
         return array_map('intval', (new \craft\db\Query())->select(['descendantEntryId'])
             ->from('{{%abtestcraft_test_descendants}}')->where(['testId' => $testId])->column());
+    }
+
+    /**
+     * Blitz is told before routing that a tested page isn't to be cached: it looked for a copy and recorded the
+     * elements the page used, then threw it all away when the plugin said no during the render. The pages are the
+     * ones RoutingService::handleBeforeRender() and SeoService::injectSeoProtection() always keep out, and no others.
+     */
+    public function testTestedPagesAreKnownBeforeRouting(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $other = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $siteId = (int) $parent->siteId;
+        $tested = fn(Entry $page) => PageCacheService::isTestedPageUri($siteId, (string) $page->uri);
+        $tests = ABTestCraft::getInstance()->tests;
+
+        $test = $this->createTest($parent, $variant);
+        $this->assertFalse($tested($parent), 'Not before it starts');
+
+        $this->assertTrue($tests->startTest($test));
+        $this->assertTrue($tested($parent), 'The tested page');
+        $this->assertTrue($tested($child), 'A page below it');
+        $this->assertTrue(
+            PageCacheService::isTestedPageUri($siteId, strtoupper((string) $parent->uri)),
+            'In any case: Craft matches the address that way too'
+        );
+        $this->assertTrue($tested($variant), 'The variant entry\'s own page: it carries the test\'s noindex');
+        $this->assertFalse($tested($other));
+        $this->assertFalse(PageCacheService::isTestedPageUri($siteId + 1000, (string) $parent->uri), 'Only on its site');
+
+        $this->assertTrue($tests->pauseTest($tests->getTestById((int) $test->id)));
+        $this->assertFalse($tested($parent), 'Paused: Blitz may cache it again at once');
+        $this->assertFalse($tested($child));
+        $this->assertFalse($tested($variant));
+    }
+
+    /**
+     * A winner shown only to the test's group depends on the visitor, so its pages stay out of Blitz; a winner shown
+     * to everyone is the same page for all, and Blitz caches it. The winner's own page carries the noindex either way.
+     */
+    public function testOnlyAWinnerShownToItsGroupStaysKnownAsTested(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $shown = [];
+        foreach (['everyone' => false, 'group' => true] as $label => $toGroup) {
+            [$parent, $child] = $this->makeParentAndChild();
+            $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+            $test = $this->createTest($parent, $variant);
+            $test->targeting = ['device' => 'mobile', 'visitorType' => 'all', 'campaigns' => [], 'sources' => []];
+            $this->assertTrue($tests->saveTest($test));
+            $this->assertTrue($tests->startTest($test));
+            $this->assertTrue($tests->completeTest(
+                $tests->getTestById((int) $test->id),
+                Test::VARIANT_VARIANT,
+                true,
+                $toGroup
+            ));
+            $this->assertSame($toGroup, $tests->getTestById((int) $test->id)->isServingWinnerToGroup(), $label);
+            $shown[$label] = [
+                PageCacheService::isTestedPageUri((int) $parent->siteId, (string) $parent->uri),
+                PageCacheService::isTestedPageUri((int) $parent->siteId, (string) $child->uri),
+                PageCacheService::isTestedPageUri((int) $parent->siteId, (string) $variant->uri),
+            ];
+        }
+
+        $this->assertSame([false, false, true], $shown['everyone'], 'Shown to everyone: Blitz caches it');
+        $this->assertSame([true, true, true], $shown['group'], 'Shown to its group: kept out, and the pages below it');
+    }
+
+    /**
+     * A test above a very large structure doesn't make the map that's read on every request large: the tested page
+     * first, then the pages below it, nearest first. The rest behave as before (kept out during their render).
+     */
+    public function testTheMapOfTestedPagesHasALimit(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $grandchild = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $child->id);
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $siteId = (int) $parent->siteId;
+        $limit = new \ReflectionProperty(PageCacheService::class, 'testedPagesLimit');
+        $was = $limit->getValue();
+
+        try {
+            $tests = ABTestCraft::getInstance()->tests;
+            $this->assertTrue($tests->startTest($this->createTest($parent, $variant)));
+            // Room for every tested and variant page on the site and every page one level below a tested page (other
+            // tests may be running on the test site): this test's child fits, its grandchild doesn't
+            $first = [];
+            $withPages = [];
+            foreach ([...$tests->getActiveTests($siteId), ...$tests->getServingTests()] as $other) {
+                if ((int) $other->siteId !== $siteId) {
+                    continue;
+                }
+                if ($other->isRunning() || $other->isServingWinnerToGroup()) {
+                    $withPages[] = (int) $other->id;
+                    $first[(int) $other->controlEntryId] = true;
+                }
+                foreach ($other->getVariants() as $version) {
+                    $shown = $other->isRunning() || ($other->isServingWinner() && $version->key === $other->winnerVariant);
+                    if ($shown && $version->entryId) {
+                        $first[(int) $version->entryId] = true;
+                    }
+                }
+            }
+            $levelOne = (new \craft\db\Query())
+                ->select(['descendantEntryId'])
+                ->from('{{%abtestcraft_test_descendants}}')
+                ->where(['testId' => $withPages, 'siteId' => $siteId])
+                ->groupBy(['descendantEntryId'])
+                ->having(new \yii\db\Expression('MIN([[depth]]) = 1'))
+                ->column();
+            $limit->setValue(null, count($first) + count(array_diff(array_map('intval', $levelOne), array_keys($first))));
+            PageCacheService::forgetTestedPages();
+
+            $this->assertTrue(PageCacheService::isTestedPageUri($siteId, (string) $parent->uri));
+            $this->assertTrue(PageCacheService::isTestedPageUri($siteId, (string) $child->uri), 'Nearest first');
+            $this->assertFalse(PageCacheService::isTestedPageUri($siteId, (string) $grandchild->uri), 'Past the limit');
+        } finally {
+            $limit->setValue(null, $was);
+            PageCacheService::forgetTestedPages();
+        }
+    }
+
+    /**
+     * A map made while a test is saved, from what was there before the save committed, isn't kept: the map is made
+     * out of date again once the save's transaction commits
+     */
+    public function testTheMapIsForgottenAgainWhenTheSaveCommits(): void
+    {
+        $cache = Craft::$app->getCache();
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        try {
+            PageCacheService::forgetTestedPages();
+            $during = $cache->get(PageCacheService::TESTED_PAGES_GENERATION_KEY);
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            $transaction->rollBack();
+            throw $e;
+        }
+
+        $this->assertIsString($during);
+        $this->assertNotSame($during, $cache->get(PageCacheService::TESTED_PAGES_GENERATION_KEY));
+    }
+
+    /**
+     * Blitz asks as the app starts, for every request: the answer comes from the request's path as Craft's router
+     * sees it, and is no for anything but a site page's GET
+     */
+    public function testTheRequestIsCheckedByItsPath(): void
+    {
+        $request = Craft::$app->getRequest();
+        if (!$request instanceof \craft\web\Request) {
+            $this->assertFalse(PageCacheService::isTestedPageRequest(), 'Never for console requests');
+
+            return;
+        }
+
+        [$parent] = $this->makeParentAndChild();
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $other = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($this->createTest($parent, $variant)));
+        $sites = Craft::$app->getSites();
+        $site = $sites->getCurrentSite();
+        $sites->setCurrentSite((int) $parent->siteId);
+
+        $path = new \ReflectionProperty(\craft\web\Request::class, '_path');
+        $was = $path->getValue($request);
+        try {
+            $path->setValue($request, (string) $parent->uri);
+            $this->assertSame(
+                $request->getIsSiteRequest() && $request->getIsGet() && !$request->getIsActionRequest(),
+                PageCacheService::isTestedPageRequest()
+            );
+            $path->setValue($request, (string) $other->uri);
+            $this->assertFalse(PageCacheService::isTestedPageRequest(), 'A page in no test');
+        } finally {
+            $path->setValue($request, $was);
+            $sites->setCurrentSite($site);
+        }
     }
 
     private function makeParentAndChild(): array
