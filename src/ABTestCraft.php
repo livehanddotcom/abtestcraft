@@ -54,6 +54,7 @@ use livehand\abtestcraft\services\ConsentService;
 use livehand\abtestcraft\services\TestRulesService;
 use livehand\abtestcraft\services\StateService;
 use livehand\abtestcraft\services\RoutingService;
+use livehand\abtestcraft\services\VersionDecider;
 use livehand\abtestcraft\services\SeoService;
 use livehand\abtestcraft\services\VariantDraftsService;
 use livehand\abtestcraft\services\DiagnosticsService;
@@ -86,6 +87,7 @@ use yii\base\Event;
  * @property GoalsService $goals
  * @property AssignmentService $assignment
  * @property RoutingService $routing
+ * @property VersionDecider $decider
  * @property TrackingService $tracking
  * @property StatsService $stats
  * @property DiagnosticsService $diagnostics
@@ -130,6 +132,7 @@ class ABTestCraft extends BasePlugin
                 'goals' => GoalsService::class,
                 'assignment' => AssignmentService::class,
                 'routing' => RoutingService::class,
+                'decider' => VersionDecider::class,
                 'tracking' => TrackingService::class,
                 'stats' => StatsService::class,
                 'seo' => SeoService::class,
