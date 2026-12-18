@@ -606,7 +606,7 @@
         <ol style="margin-bottom: 20px;">
             <li><strong>Variables:</strong> Variables → New → Data Layer Variable, one each for <code>abtestcraft_name</code>, <code>abtestcraft_variant_label</code>, <code>conversion_type</code> and <code>exp_variant_string</code>.</li>
             <li><strong>Triggers:</strong> Triggers → New → Custom Event, one for <code>abtestcraft_conversion</code> and one for <code>experience_impression</code>.</li>
-            <li><strong>Tags:</strong> Tags → New → Google Analytics: GA4 Event, one per trigger, with the same event name and the variables above as event parameters.</li>
+            <li><strong>Tags:</strong> Tags → New → Google Analytics: GA4 Event, one per trigger, with the same event name. For <code>abtestcraft_conversion</code>, send <code>abtestcraft_name</code>, <code>abtestcraft_variant_label</code> and <code>conversion_type</code> as event parameters. For <code>experience_impression</code>, send only <code>exp_variant_string</code>: the other variables can still hold values from an earlier event.</li>
         </ol>
 
         <h3>Using it in GA4</h3>
