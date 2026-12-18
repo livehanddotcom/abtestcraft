@@ -362,13 +362,20 @@
      * element such as a "Thanks!" toast.
      */
     function isVisible(el) {
-        if (!el || !(el.offsetWidth || el.offsetHeight || el.getClientRects().length)) return false;
-        if (getComputedStyle(el).visibility === 'hidden') return false;
-        // A transparent container also hides the message, even when its own opacity is 1.
+        return isLaidOut(el) && !isTransparent(el);
+    }
+
+    function isLaidOut(el) {
+        return !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length) &&
+               getComputedStyle(el).visibility !== 'hidden';
+    }
+
+    // A transparent container also hides the message, even when its own opacity is 1.
+    function isTransparent(el) {
         for (var node = el; node; node = node.parentElement) {
-            if (getComputedStyle(node).opacity === '0') return false;
+            if (getComputedStyle(node).opacity === '0') return true;
         }
-        return true;
+        return false;
     }
 
     /**
@@ -682,7 +689,21 @@
         }
         document.addEventListener('transitionend', afterFade);
         document.addEventListener('animationend', afterFade);
-        var observer = new MutationObserver(checkSuccess);
+        // A fade run by a script (element.animate(), with a delay) ends with no DOM change and no event: while a
+        // message is laid out but transparent, look again until it shows or the watch ends
+        var poll = null;
+        function watchFade() {
+            if (poll) return;
+            var fading = Array.prototype.some.call(document.querySelectorAll(selector), function(el) {
+                return isLaidOut(el) && isTransparent(el);
+            });
+            if (fading) poll = setInterval(function() { checkSuccess([]); }, 250);
+        }
+        watchFade();
+        var observer = new MutationObserver(function(changes) {
+            checkSuccess(changes);
+            if (activeObservers.indexOf(active) !== -1) watchFade();
+        });
         observer.observe(document.body, {
             childList: true,
             subtree: true,
@@ -701,6 +722,7 @@
             observer.disconnect();
             document.removeEventListener('transitionend', afterFade);
             document.removeEventListener('animationend', afterFade);
+            clearInterval(poll);
             clearTimeout(timeout);
             activeObservers = activeObservers.filter(function(other) { return other !== active; });
         }

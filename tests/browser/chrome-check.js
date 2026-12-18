@@ -122,6 +122,7 @@ async function submitForm(v, how) {
     document.querySelectorAll('form.abtc-check,.abtc-thanks').forEach(function(e){e.remove();});document.body.append(f,ok);
     f.addEventListener('submit',function(e){e.preventDefault();setTimeout(function(){
       if(${JSON.stringify(how)}==='fade'){ok.style.opacity='1';}
+      if(${JSON.stringify(how)}==='animate'){ok.hidden=false;ok.animate([{opacity:0},{opacity:1}],{duration:150,delay:300,fill:'backwards'});}
       if(${JSON.stringify(how)}==='hidden'){ok.hidden=false;}
       if(${JSON.stringify(how)}==='toast'){ok.remove();var t=document.createElement('div');t.className='abtc-thanks';t.style.cssText='position:fixed;right:8px;bottom:8px';t.textContent='Thanks';document.body.append(t);}
     },300);});f.querySelector('button').click();return 1;`);
@@ -207,6 +208,14 @@ async function submitForm(v, how) {
     const f0 = await submitForm(v, 'fade');
     const f1 = counts();
     check('a transparent toast fading in counts once', (f1.form || 0) === (f0.form || 0) + 1, JSON.stringify([f0, f1]));
+    await v.close();
+
+    // A message a script fades in after a delay (element.animate()): no DOM change or event when it becomes visible
+    v = await newVisitor(chrome.port);
+    await v.go(fx.tested);
+    const a0 = await submitForm(v, 'animate');
+    const a1 = counts();
+    check('a message a script fades in after a delay counts once', (a1.form || 0) === (a0.form || 0) + 1, JSON.stringify([a0, a1]));
     await v.close();
 
     // Pages shown in the same document (Turbo Drive, htmx's boosted links): a click counts for the page it's on
