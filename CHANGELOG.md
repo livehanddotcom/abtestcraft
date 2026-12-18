@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.10.0] - 2026-12-18
 
 > [!IMPORTANT]
 > Check running tests whose form goal uses **Thank You Page Redirect** (Advanced Mode). The goal now counts a submission when the visitor reaches its **Thank You Page URL**, not when the form is sent. If that address isn't your form's thank-you page (the form used to fill in `/thank-you`), nothing is counted until you correct it. A test that had a winner at 95% may say "No clear winner" after updating: see **Fewer false winners** below.
