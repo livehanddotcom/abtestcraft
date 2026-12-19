@@ -21,6 +21,8 @@ use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\VisitorFilterService;
 use putyourlightson\blitz\services\CacheRequestService;
 use yii\base\Event;
+use craft\web\Application;
+use yii\web\NotFoundHttpException;
 
 /** A single opportunity to replace Twig with a stored document, never a decision memo. */
 final class VersionCache
@@ -39,6 +41,8 @@ final class VersionCache
     private ?Entry $page = null;
     private ?Response $response = null;
     private ?string $reason = null;
+    private ?string $rendered = null;
+    private ?string $revision = null;
     public bool $formatting = false;
     public ?string $hit = null;
 
@@ -49,14 +53,57 @@ final class VersionCache
 
     public function register(): void
     {
+        Event::on(\craft\web\Application::class, Application::EVENT_INIT, [$this, 'reservePath'], null, false);
         Event::on(CacheRequestService::class, 'isCacheableRequest', [$this, 'onRequest']);
         Event::on(CacheRequestService::class, 'getCacheableSiteUri', [$this, 'onUri']);
         Event::on(CacheRequestService::class, 'beforeGetResponse', [$this, 'approvePlain']);
         $this->copies->register();
     }
 
+    public function reservePath(): void
+    {
+        $request = Craft::$app->getRequest();
+        if (
+            !$request instanceof Request || (!VersionKey::reserved($request->getFullUri())
+            && !VersionKey::reserved($request->getPathInfo())
+            && !VersionKey::reserved((string)($_SERVER['REQUEST_URI'] ?? '')))
+        ) {
+            return;
+        }
+        $this->copies->denyPlain = true;
+        $this->plugin->pageCache->excludeCurrentRequest();
+        $generator = $this->plugin->pageCache->isCacheGeneratorRequest();
+        if (!$generator) {
+            $response = Craft::$app->getResponse();
+            $response->format = Response::FORMAT_RAW;
+            $response->data = '';
+            $response->setStatusCode(404);
+            Craft::$app->end(0, $response);
+            return;
+        }
+        // The outer generator action must see the inner route fail so Blitz deletes its stale copy.
+        Craft::$app->on(Application::EVENT_BEFORE_ACTION, static function ($event) {
+            if ($event->action->getUniqueId() === 'blitz/generator/generate') {
+                return;
+            }
+            Craft::$app->getResponse()->setStatusCode(404);
+            throw new NotFoundHttpException();
+        });
+        Event::on(Response::class, Response::EVENT_AFTER_PREPARE, static function (Event $event) {
+            $response = $event->sender;
+            $response->setStatusCode(404);
+            $response->content = '';
+            $response->headers->remove('Content-Length');
+            VersionGuard::makePrivate($response);
+        });
+    }
+
     public function onRequest(Event $event): void
     {
+        if ($this->copies->denyPlain) {
+            $event->isValid = false;
+            return;
+        }
         $request = Craft::$app->getRequest();
         if (!$request instanceof Request) {
             return;
@@ -110,6 +157,10 @@ final class VersionCache
             return;
         }
         $this->uri = $uri->uri;
+        $this->revision = FailOpen::run('Reading version cache state', fn() => Generations::revision());
+        if ($this->revision === null) {
+            $this->cancel('storage');
+        }
     }
 
     public function approvePlain(Event $event): void
@@ -135,6 +186,7 @@ final class VersionCache
             return;
         }
         $response->formatters[$format] = new VersionFormatter($this, new TemplateResponseFormatter());
+        Event::on(Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'afterPrepare']);
     }
 
     public function begin(TemplateEvent $event, Entry $page): void
@@ -175,7 +227,10 @@ final class VersionCache
         }
         try {
             $this->generation = Generations::read((int)$decision->test->id);
-            if (!$this->generation || !$this->response || !$this->copies->denyPlain) {
+            if (
+                !$this->generation || !$this->response || !$this->copies->denyPlain
+                || !$this->revision || $this->revision !== Generations::revision()
+            ) {
                 return false;
             }
             // Replace Blitz's startup default, just as excludeCurrentRequest() does on a render.
@@ -270,6 +325,42 @@ final class VersionCache
             $this->failed();
         } elseif ($this->decision?->counted) {
             FailOpen::run('Counting a cached view', fn() => $this->plugin->routing->countView());
+        }
+    }
+
+    public function rendered(TemplateEvent $event): void
+    {
+        if (!$this->key || $this->reason || $this->hit !== null) {
+            return;
+        }
+        if (!$this->formatting || $this->rendered !== null || !$this->matches($event)) {
+            $this->cancel('render');
+        } elseif (VersionGuard::hasNonce($event->output)) {
+            $this->cancel('nonce');
+        } else {
+            $this->rendered = $event->output;
+        }
+    }
+
+    public function afterPrepare(Event $event): void
+    {
+        if (
+            !$this->rendered || !$this->key || !$this->response || $event->sender !== $this->response
+            || $this->reason || $this->hit !== null
+        ) {
+            return;
+        }
+        $output = $this->rendered;
+        $this->rendered = null;
+        try {
+            if ($this->response->content !== $output || $this->generation !== Generations::read($this->key->testId)) {
+                $this->cancel('changed');
+            } elseif (!$this->copies->save($this->key, $this->response)) {
+                $this->cancel(VersionGuard::refusal($this->response) ?? 'storage');
+            }
+        } catch (\Throwable $e) {
+            $this->cancel('storage');
+            FailOpen::log('Saving a version copy', $e);
         }
     }
 

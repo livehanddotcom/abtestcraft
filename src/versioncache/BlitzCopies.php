@@ -16,6 +16,10 @@ final class BlitzCopies
     private ?VersionKey $reading = null;
     private ?Response $temporary = null;
     private bool $found = false;
+    private ?VersionKey $writing = null;
+    private ?string $output = null;
+    private bool $prepared = false;
+    private bool $stored = false;
 
     public function __construct(private object $blitz)
     {
@@ -27,6 +31,7 @@ final class BlitzCopies
         Event::on(CacheRequestService::class, 'afterGetResponse', [$this, 'afterGet']);
         Event::on(CacheRequestService::class, 'beforeSaveAndPrepareResponse', [$this, 'beforeSave']);
         Event::on(GenerateCacheService::class, 'beforeSaveCache', [$this, 'beforeSave']);
+        Event::on(GenerateCacheService::class, 'afterSaveCache', [$this, 'afterSave']);
     }
 
     public function beforeGet(Event $event): void
@@ -50,9 +55,76 @@ final class BlitzCopies
 
     public function beforeSave(Event $event): void
     {
+        if ($this->writing && $this->writing->matches($event->siteUri) && $event->isValid) {
+            if (
+                $event->sender === $this->blitz->cacheRequest && !$this->prepared
+                && $event->response === $this->temporary && $event->response->content === $this->output
+            ) {
+                $this->prepared = true;
+                $event->handled = true;
+                return;
+            }
+            if (
+                $event->sender === $this->blitz->generateCache && $this->prepared
+                && $event->output === $this->output && !VersionGuard::hasNonce($event->output)
+            ) {
+                $this->prepared = false;
+                $event->allowEncoding = false;
+                $event->handled = true;
+                return;
+            }
+        }
         if ($this->denyPlain || VersionKey::reserved($event->siteUri->uri)) {
             $event->isValid = false;
             $event->handled = true;
+        }
+    }
+
+    public function afterSave(Event $event): void
+    {
+        if ($this->writing?->matches($event->siteUri) && $event->output === $this->output) {
+            $this->stored = true;
+        }
+    }
+
+    public function save(VersionKey $key, Response $response): bool
+    {
+        $service = $this->blitz->cacheRequest;
+        $options = $this->blitz->generateCache->options;
+        if (
+            !$response->content || !$options->cachingEnabled || !$service->getIsCacheableResponse($response)
+            || !$service->getIsCacheableSiteUri($key->model()) || VersionGuard::refusal($response)
+            || $response->headers->has('Content-Encoding')
+            || !str_starts_with(strtolower((string)$response->headers->get('Content-Type')), 'text/html')
+        ) {
+            return false;
+        }
+        $this->writing = $key;
+        $this->temporary = new Response();
+        $this->temporary->content = $this->output = $response->content;
+        $this->temporary->headers->set('Content-Type', 'text/html');
+        $previous = [$options->tags, $options->paginate, $options->outputComments];
+        try {
+            $options->addTags([VersionKey::tag($key->testId), 'abtc-versions']);
+            // A site can add vetoes while rendering. Run the exact-key checks after those, never undo them.
+            $guards = [
+                CacheRequestService::class => 'beforeSaveAndPrepareResponse',
+                GenerateCacheService::class => 'beforeSaveCache',
+            ];
+            foreach ($guards as $class => $name) {
+                Event::off($class, $name, [$this, 'beforeSave']);
+                Event::on($class, $name, [$this, 'beforeSave']);
+            }
+            $options->paginate = null;
+            $options->outputComments = false;
+            $service->saveAndPrepareResponse($this->temporary, $key->model());
+            return $this->stored;
+        } finally {
+            [$options->tags, $options->paginate, $options->outputComments] = $previous;
+            $this->temporary = null;
+            $this->output = null;
+            $this->writing = null;
+            $this->prepared = $this->stored = false;
         }
     }
 

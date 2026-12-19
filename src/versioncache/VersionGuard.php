@@ -48,7 +48,8 @@ final class VersionGuard
 
     public static function hasNonce(string $body, array $policies = []): bool
     {
-        return preg_match('/\bnonce\s*=|[\'"]nonce-|&(?:apos|#39|#x27);nonce-/i', $body) !== 0
+        // The page-visit script itself contains s.nonce=me.nonce on every page.
+        return preg_match('/\snonce\s*=|[\'"]nonce-|&(?:apos|#39|#x27);nonce-/i', $body) !== 0
             || stripos(implode("\n", $policies), "'nonce-") !== false;
     }
 

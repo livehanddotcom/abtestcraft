@@ -10,6 +10,19 @@ final class Generations
 {
     private const PREFIX = 'abtestcraft.version.';
 
+    // A test may change between routing and discovering which test owns a child page.
+    public static function revision(): ?string
+    {
+        $cache = Craft::$app->getCache();
+        $key = self::PREFIX . 'revision';
+        $value = $cache->get($key);
+        if ($value === false) {
+            $cache->add($key, bin2hex(random_bytes(8)), 0);
+            $value = $cache->get($key);
+        }
+        return is_string($value) ? $value : null;
+    }
+
     public static function read(int $testId): ?string
     {
         $cache = Craft::$app->getCache();
@@ -35,6 +48,7 @@ final class Generations
     {
         $cache = Craft::$app->getCache();
         $key = self::PREFIX . $testId;
+        $cache->set(self::PREFIX . 'revision', bin2hex(random_bytes(8)), 0);
         if (!$cache->set($key, bin2hex(random_bytes(8)), 0)) {
             $cache->delete($key);
             throw new \RuntimeException('Could not refresh the version cache generation.');

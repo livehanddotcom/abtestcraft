@@ -68,6 +68,7 @@ use livehand\abtestcraft\services\LicenseService;
 use livehand\abtestcraft\variables\ABTestCraftVariable;
 use livehand\abtestcraft\versioncache\VersionCache;
 use livehand\abtestcraft\versioncache\VersionSupport;
+use livehand\abtestcraft\versioncache\VersionInvalidation;
 use livehand\abtestcraft\widgets\TestsWidget;
 use craft\events\RegisterComponentTypesEvent;
 use craft\services\Dashboard;
@@ -391,6 +392,9 @@ class ABTestCraft extends BasePlugin
 
     private function attachEventHandlers(): void
     {
+        if (VersionSupport::enabled($this->getSettings())) {
+            VersionInvalidation::register();
+        }
         // Switched on or off: its pages' cached copies would be served as they were cached (see
         // PageCacheService::clearLiveTestPages())
         Event::on(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, function (PluginEvent $event): void {
@@ -1208,6 +1212,7 @@ class ABTestCraft extends BasePlugin
             $this->routing->countView();
             $event->output = $this->seo->protectHtml($event->output);
             $this->injectTrackingScript($event);
+            $this->versionCache?->rendered($event);
         } catch (\Throwable $e) {
             $event->output = $output;
             $this->logRenderFailure($e);

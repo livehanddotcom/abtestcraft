@@ -50,5 +50,6 @@ final class VersionKeyTest extends Unit
         self::assertTrue(VersionGuard::hasNonce("<meta content=\"script-src 'nonce-xxx'\">"));
         self::assertTrue(VersionGuard::hasNonce('', ["script-src 'nonce-xxx'"]));
         self::assertFalse(VersionGuard::hasNonce('<p>nonce</p>'));
+        self::assertFalse(VersionGuard::hasNonce('<script>s.nonce=me.nonce;</script>'));
     }
 }
