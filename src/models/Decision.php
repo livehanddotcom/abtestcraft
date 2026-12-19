@@ -15,13 +15,19 @@ final class Decision
     public const NONE = 'none';
     /** A valid preview link: the version it asks for, not counted */
     public const PREVIEW_LINK = 'previewLink';
+    /**
+     * A preview link that's expired, revoked or for another page: the page everyone sees, with a note.
+     * RoutingService shows the note, then asks VersionDecider::decideServedWinner() what everyone sees.
+     */
+    public const PREVIEW_LINK_INVALID = 'previewLinkInvalid';
     /** An ended test's winner, shown to everyone or to this visitor's group */
     public const WINNER = 'winner';
     /** A winner shown only to a group this visitor isn't in (or Blitz's generator): the original */
     public const WINNER_NOT_FOR_VISITOR = 'winnerNotForVisitor';
     /**
-     * A winner shown only to its group: commit() works out whether this visitor is in it, once the page is kept out of
-     * shared caches (and varies by device), and turns it into WINNER or WINNER_NOT_FOR_VISITOR
+     * A winner shown only to its group: commit() works out whether this visitor is in it (Blitz's generator isn't),
+     * once the page is kept out of shared caches and varies by device, and turns it into WINNER or
+     * WINNER_NOT_FOR_VISITOR
      */
     public const GROUP_WINNER = 'groupWinner';
     /** An editor asking for the original of a page showing a winner (`?abtestcraft=control`) */

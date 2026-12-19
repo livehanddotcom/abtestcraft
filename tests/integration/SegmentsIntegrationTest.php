@@ -495,44 +495,6 @@ class SegmentsIntegrationTest extends Unit
     }
 
     /**
-     * Phase 1 (docs/internal/edge-p1/DESIGN.md): reading the visitor writes nothing, and assigning them from what was
-     * read is the same as asking in one step
-     */
-    public function testFindingAVisitorWritesNothingAndCommittingAssignsThem(): void
-    {
-        $test = $this->createTest();
-        $this->visitorIn(['device' => 'desktop', 'visitorType' => 'new', 'campaign' => '', 'source' => '']);
-        $assignment = ABTestCraft::getInstance()->assignment;
-        $cookie = "_abtestcraft_{$test->siteId}_{$test->handle}";
-        $rows = fn() => (int) VisitorRecord::find()->where(['testId' => $test->id])->count();
-
-        $before = $_COOKIE;
-        $new = $assignment->findVisitor($test);
-        $this->assertSame([null, null, null, false, null], [$new->cookieVersion, $new->cookieCode, $new->visitorId, $new->hasRow, $new->rowVersion]);
-        $this->assertSame($before, $_COOKIE, 'No cookies');
-        $this->assertSame(0, $rows(), 'No rows');
-
-        $variant = $assignment->commit($test, $new);
-        $this->assertNotNull($variant);
-        $visitorId = $_COOKIE['_abtestcraft_vid'];
-        $this->assertSame(1, $rows());
-
-        $before = $_COOKIE;
-        $back = $assignment->findVisitor($test);
-        $this->assertSame([$variant, explode('.', $_COOKIE[$cookie])[1], $visitorId, true, $variant], [$back->cookieVersion, $back->cookieCode, $back->visitorId, $back->hasRow, $back->rowVersion]);
-        $this->assertSame($before, $_COOKIE);
-        $this->assertSame($variant, $assignment->commit($test, $back), 'Kept');
-        $this->assertSame(1, $rows());
-
-        // Not joining: nothing written for someone new
-        unset($_COOKIE[$cookie], $_COOKIE['_abtestcraft_vid'], $_COOKIE['_abtestcraft_on']);
-        $this->assertNull($assignment->commit($test, $assignment->findVisitor($test), false));
-        $this->assertArrayNotHasKey($cookie, $_COOKIE);
-        $this->assertArrayNotHasKey('_abtestcraft_vid', $_COOKIE);
-        $this->assertSame(1, $rows());
-    }
-
-    /**
      * A visitor ID but no row, with a cookie from another test: a deleted test's handle reused on the same site.
      * They're new to this test, so the split picks their version
      */

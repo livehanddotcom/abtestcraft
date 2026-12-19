@@ -154,7 +154,7 @@ class VersionDecider extends Component
 
     /**
      * A winner shown only to its group: whether this visitor is in it (read after the page is kept out of shared
-     * caches and set to vary by device, as before)
+     * caches and set to vary by device, as before). Blitz's generator gets the original.
      */
     private function commitGroupWinner(Decision $decision): Decision
     {
@@ -162,7 +162,14 @@ class VersionDecider extends Component
         if ($test === null) {
             return $decision->with(['kind' => Decision::NONE, 'reason' => 'Nothing to commit']);
         }
-        if (!VisitorGroups::matches($test->targeting, ABTestCraft::getInstance()->segments->getCurrentGroups())) {
+        $plugin = ABTestCraft::getInstance();
+        if ($plugin->pageCache->isCacheGeneratorRequest()) {
+            return $decision->with([
+                'kind' => Decision::WINNER_NOT_FOR_VISITOR,
+                'reason' => 'Blitz\'s generator gets the original',
+            ]);
+        }
+        if (!VisitorGroups::matches($test->targeting, $plugin->segments->getCurrentGroups())) {
             return $decision->with([
                 'kind' => Decision::WINNER_NOT_FOR_VISITOR,
                 'reason' => 'Not in the winner\'s group',
@@ -190,11 +197,13 @@ class VersionDecider extends Component
             && (int) $test->controlEntryId === (int) $page->id
             && (int) $test->siteId === (int) $page->siteId;
         if (!$isThisPage) {
-            // (Kept out of shared caches, like every page opened with a preview link)
-            return $this->decideServedWinner($page)->with([
-                'previewLink' => ['state' => 'invalid'],
-                'excluded' => true,
-            ]);
+            // (The page everyone sees is looked up once the note is shown: RoutingService::apply())
+            return new Decision(
+                Decision::PREVIEW_LINK_INVALID,
+                excluded: true,
+                previewLink: ['state' => 'invalid'],
+                reason: 'A preview link that isn\'t valid',
+            );
         }
 
         // Any of the test's versions (the first variant when none or an unknown one is asked for)
@@ -223,7 +232,7 @@ class VersionDecider extends Component
      * cookies; the page then depends on the visitor, so it's kept out of shared caches). Previews show the entry being
      * previewed; editors can see the original with ?abtestcraft=control.
      */
-    private function decideServedWinner(Entry $page): Decision
+    public function decideServedWinner(Entry $page): Decision
     {
         $plugin = ABTestCraft::getInstance();
         $filter = $plugin->visitorFilter;
@@ -261,16 +270,14 @@ class VersionDecider extends Component
         }
 
         // Shown only to the test's group: the page depends on the visitor (and on their device, for a device group).
-        // Whether this visitor is in it is for commit().
-        $isGenerator = $plugin->pageCache->isCacheGeneratorRequest();
-
+        // Whether this visitor is in it (Blitz's generator isn't) is for commit().
         return new Decision(
-            $isGenerator ? Decision::WINNER_NOT_FOR_VISITOR : Decision::GROUP_WINNER,
+            Decision::GROUP_WINNER,
             test: $test,
             excluded: true,
             cascade: $cascade,
             varyByDevice: ($test->targeting['device'] ?? VisitorGroups::ALL) !== VisitorGroups::ALL,
-            reason: $isGenerator ? 'Blitz\'s generator gets the original' : 'A winner for a group',
+            reason: 'A winner for a group',
         );
     }
 

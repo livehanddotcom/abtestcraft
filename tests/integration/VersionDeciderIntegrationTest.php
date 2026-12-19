@@ -62,10 +62,14 @@ class VersionDeciderIntegrationTest extends Unit
     protected function _before(): void
     {
         // Response handlers (a preview link's headers, Vary, the private response), the plugin's flag for a failed
-        // render, Craft's template caching: put back after each test
+        // render, Craft's template caching, the page's meta tags: put back as they were after each test. (All class
+        // handlers are put back: one registered during a test, by the code it renders, goes with it.)
+        $plugin = ABTestCraft::getInstance();
         $this->global = [
             'events' => (new \ReflectionProperty(\yii\base\Event::class, '_events'))->getValue(),
             'templateCaching' => Craft::$app->getConfig()->getGeneral()->enableTemplateCaching,
+            'renderFailed' => (new \ReflectionProperty($plugin, 'renderFailed'))->getValue($plugin),
+            'metaTags' => Craft::$app->getView()->metaTags,
         ];
         $this->admin = User::find()->admin()->status(null)->one();
         if (!$this->admin) {
@@ -132,8 +136,9 @@ class VersionDeciderIntegrationTest extends Unit
         if ($this->global !== []) {
             (new \ReflectionProperty(\yii\base\Event::class, '_events'))->setValue(null, $this->global['events']);
             Craft::$app->getConfig()->getGeneral()->enableTemplateCaching = $this->global['templateCaching'];
+            (new \ReflectionProperty($plugin, 'renderFailed'))->setValue($plugin, $this->global['renderFailed']);
+            Craft::$app->getView()->metaTags = $this->global['metaTags'];
         }
-        (new \ReflectionProperty($plugin, 'renderFailed'))->setValue($plugin, false);
     }
 
     /**
@@ -178,8 +183,6 @@ class VersionDeciderIntegrationTest extends Unit
         $this->assertSame([Decision::IN_TEST, Test::VARIANT_VARIANT, true], [$joined->kind, $joined->version, $joined->counted]);
         $this->assertSame(Decision::VISITOR, $kind('Someone in the test'));
         $this->assertTrue($decider->decide($page)->mayJoin);
-        $back = ABTestCraft::getInstance()->assignment->findVisitor($test);
-        $this->assertSame([true, Test::VARIANT_VARIANT], [$back->hasRow, $back->rowVersion], 'Read, not written');
     }
 
     /**
@@ -212,28 +215,6 @@ class VersionDeciderIntegrationTest extends Unit
         $off = $decider->commit($decider->decide($page));
         $this->assertSame([Decision::SWITCHED_OFF, null, false], [$off->kind, $off->version, $off->counted]);
         $this->assertStringStartsWith('variant.', $_COOKIE[$cookie]);
-        $this->assertSame(1, $this->rows($test));
-    }
-
-    /**
-     * Two requests of one new visitor decided at once (the page and a second tab): the second commit gets the
-     * version the first one stored, whatever the split would have given it
-     */
-    public function testTheSecondOfTwoParallelCommitsGetsTheFirstsVersion(): void
-    {
-        [$page, $test] = $this->runningTest();
-        $decider = ABTestCraft::getInstance()->decider;
-        $_COOKIE['_abtestcraft_vid'] = StringHelper::UUID();
-        $first = $decider->decide($page);
-        $second = $decider->decide($page);
-
-        $this->assertSame(Test::VARIANT_VARIANT, $decider->commit($first)->version);
-        // The split now sends everyone new to the original
-        Db::update('{{%abtestcraft_variants}}', ['trafficShare' => 0], ['testId' => $test->id]);
-        ABTestCraft::getInstance()->variants->forget((int) $test->id);
-        $late = $second->with(['test' => ABTestCraft::getInstance()->tests->getTestById((int) $test->id)]);
-
-        $this->assertSame(Test::VARIANT_VARIANT, $decider->commit($late)->version);
         $this->assertSame(1, $this->rows($test));
     }
 
@@ -317,6 +298,8 @@ class VersionDeciderIntegrationTest extends Unit
             $plugin->routing->countView();
 
             $this->assertTrue($plugin->tests->pauseTest($test));
+            $roles = $plugin->tests->getLiveRolesForEntry((int) $page->id, (int) $page->siteId);
+            $this->assertSame([false, false], [$roles['control'], $roles['descendant']]);
             $event = $this->pageEvent($page);
             $plugin->beforeRenderPage($event);
             $plugin->routing->countView();
@@ -584,28 +567,13 @@ class VersionDeciderIntegrationTest extends Unit
     }
 
     /**
-     * Deciding for a visitor with cookies that aren't valid logs nothing (the visitor is read when committing) and,
-     * with the real request checks, writes no cache entry, cookie or header (review finding 10)
+     * Deciding, with the real request checks and nothing loaded yet, writes no cache entry, cookie or header; and for
+     * a visitor with cookies that aren't valid it logs nothing (the visitor is read when committing; review finding 10)
      */
     public function testDecidingLogsAndCachesNothing(): void
     {
         [$page, $test] = $this->runningTest();
         $this->onSite($page, function (ABTestCraft $plugin) use ($page, $test) {
-            $_COOKIE['_abtestcraft_vid'] = 'incomplete';
-            $_COOKIE["_abtestcraft_{$test->siteId}_{$test->handle}"] = 'incomplete';
-            $previous = Craft::getLogger();
-            $logger = new \yii\log\Logger(['flushInterval' => 0]);
-            Craft::setLogger($logger);
-            try {
-                $decision = $plugin->decider->decide($page);
-            } finally {
-                Craft::setLogger($previous);
-            }
-            $this->assertSame(Decision::VISITOR, $decision->kind);
-            $logged = array_filter($logger->messages, fn($message) => str_ends_with((string) $message[2], 'validateCookieValue'));
-            $this->assertSame([], array_values($logged));
-            $this->forgetCookies();
-
             $plugin->set('visitorFilter', $this->replaced['visitorFilter']);
             $plugin->set('pageCache', $this->replaced['pageCache']);
             $cache = new class extends \yii\caching\ArrayCache {
@@ -628,7 +596,372 @@ class VersionDeciderIntegrationTest extends Unit
             }
             $this->assertSame([Decision::VISITOR, 0, 0], [$decision->kind, $cache->writes, $this->rows($test)]);
             $this->assertSame($before, [$_COOKIE, $response->getHeaders()->toArray(), $response->getCookies()->count()]);
+
+            $_COOKIE['_abtestcraft_vid'] = 'incomplete';
+            $_COOKIE["_abtestcraft_{$test->siteId}_{$test->handle}"] = 'incomplete';
+            $previous = Craft::getLogger();
+            $logger = new \yii\log\Logger(['flushInterval' => 0]);
+            Craft::setLogger($logger);
+            try {
+                $decision = $plugin->decider->decide($page);
+            } finally {
+                Craft::setLogger($previous);
+            }
+            $this->assertSame(Decision::VISITOR, $decision->kind);
+            $logged = array_filter($logger->messages, fn($message) => str_ends_with((string) $message[2], 'validateCookieValue'));
+            $this->assertSame([], array_values($logged));
         });
+    }
+
+    /**
+     * How often choosing a visitor's version reads the visitors table, by path: as in 1.10 (review 2, A and the
+     * query counts). Each case: a visitor ID, the test's cookie, their row's version, whether they may join, reads.
+     */
+    public function testVisitorReadsAsIn110(): void
+    {
+        [, $test] = $this->runningTest();
+        $code = substr(str_replace('-', '', strtolower((string) $test->uid)), 0, 12);
+        // (The table's schema loaded first: not counted)
+        VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => StringHelper::UUID()]);
+        $cases = [
+            'first visit' => [false, null, null, true, 1],
+            'first visit, may not join' => [false, null, null, false, 0],
+            'in another test' => [true, null, null, true, 2],
+            'in another test, may not join' => [true, null, null, false, 1],
+            'lost the test cookie' => [true, null, Test::VARIANT_CONTROL, true, 1],
+            'in the test' => [true, "variant.$code", Test::VARIANT_VARIANT, true, 1],
+            'no row' => [true, "variant.$code", null, true, 1],
+            'lost the visitor ID' => [false, "variant.$code", null, true, 0],
+            'another test\'s cookie' => [true, 'variant.000000000000', null, true, 3],
+            'another test\'s cookie, may not join' => [true, 'variant.000000000000', null, false, 2],
+            'a version that\'s gone' => [true, null, 'variant2', true, 2],
+            'a version that\'s gone, may not join' => [true, null, 'variant2', false, 1],
+        ];
+        $counts = [];
+        foreach ($cases as $case => [$hasId, $cookie, $row, $mayJoin]) {
+            $this->forgetCookies();
+            $visitorId = StringHelper::UUID();
+            if ($hasId) {
+                $_COOKIE['_abtestcraft_vid'] = $visitorId;
+            }
+            if ($cookie !== null) {
+                $_COOKIE["_abtestcraft_{$test->siteId}_{$test->handle}"] = $cookie;
+            }
+            if ($row !== null) {
+                $record = new VisitorRecord();
+                $record->testId = $test->id;
+                $record->visitorId = $visitorId;
+                $record->variant = $row;
+                $record->converted = false;
+                $record->save(false);
+            }
+            $counts[$case] = $this->visitorReads(fn() => (new AssignmentService())->getOrAssignVariant($test, true, $mayJoin));
+        }
+        $this->assertSame(array_map(fn($case) => $case[4], $cases), $counts);
+    }
+
+    /**
+     * A form's answer for a visitor in another test, whose other request joins this one between reads: the original,
+     * uncounted, as their row wasn't there when looked for (review 2, A)
+     */
+    public function testAFormAnswerIsTheOriginalWhenARowAppearsAfterTheLookup(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $visitorId = $_COOKIE['_abtestcraft_vid'] = StringHelper::UUID();
+        VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $visitorId]);
+        $_COOKIE[FormAnswer::COOKIE] = (string) $test->id;
+        $result = null;
+        $this->visitorReads(function () use ($page, &$result) {
+            $this->onSite($page, function (ABTestCraft $plugin) use ($page, &$result) {
+                $event = $this->pageEvent($page);
+                $plugin->beforeRenderPage($event);
+                $plugin->routing->countView();
+                $result = $event->variables['entry']->id == $page->id ? 'original' : 'variant';
+            });
+        }, function () use ($test, $visitorId) {
+            $record = new VisitorRecord();
+            $record->testId = $test->id;
+            $record->visitorId = $visitorId;
+            $record->variant = Test::VARIANT_VARIANT;
+            $record->converted = false;
+            $record->save(false);
+        });
+        $impressions = (int) DailyStatsRecord::find()->where(['testId' => $test->id])->sum('impressions');
+        $this->assertSame(['original', false, 1, 0], [$result, isset($_COOKIE['_abtestcraft_on']), $this->rows($test), $impressions]);
+    }
+
+    /**
+     * A site's assignment service that reads the test's cookie its own way: still asked (review 2, D)
+     */
+    public function testASitesOwnCookieReadingIsStillUsed(): void
+    {
+        [, $test] = $this->runningTest();
+        $service = new class extends AssignmentService {
+            public bool $called = false;
+
+            public function getVisitorVariant(Test $test): ?string
+            {
+                $this->called = true;
+                // A test cookie without a visitor ID doesn't count, on this site
+                return $this->getVisitorId() === null ? null : parent::getVisitorVariant($test);
+            }
+        };
+        $code = substr(str_replace('-', '', strtolower((string) $test->uid)), 0, 12);
+        $_COOKIE["_abtestcraft_{$test->siteId}_{$test->handle}"] = "variant.$code";
+        $version = $service->getOrAssignVariant($test, true, false);
+        $this->assertSame([true, null, 0], [$service->called, $version, $this->rows($test)]);
+    }
+
+    /**
+     * A site's assignVariant() that saves a row before asking the plugin's: the plugin's sees it, and picks nothing
+     * (review 2, E)
+     */
+    public function testASitesOwnAssignVariantIsSeenByThePlugins(): void
+    {
+        [, $test] = $this->runningTest();
+        $_COOKIE['_abtestcraft_vid'] = StringHelper::UUID();
+        $assignment = new class extends AssignmentService {
+            public int $picks = 0;
+
+            public function assignVariant(Test $test): string
+            {
+                // Brings in the visitor's version from elsewhere first
+                $record = new VisitorRecord();
+                $record->testId = $test->id;
+                $record->visitorId = $this->getVisitorId();
+                $record->variant = Test::VARIANT_CONTROL;
+                $record->converted = false;
+                $record->save(false);
+                return parent::assignVariant($test);
+            }
+
+            public function pickVersion(Test $test): string
+            {
+                ++$this->picks;
+                return Test::VARIANT_VARIANT;
+            }
+        };
+        $version = $assignment->getOrAssignVariant($test, true);
+        $this->assertSame([Test::VARIANT_CONTROL, 0, 1], [$version, $assignment->picks, $this->rows($test)]);
+    }
+
+    /**
+     * An editor's preview, then a visitor's render, in one request (a site's module): not counted, as before
+     * (review 2, C)
+     */
+    public function testAViewAfterAnEditorsPreviewInTheSameRequestIsntCounted(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $this->onSite($page, function (ABTestCraft $plugin) use ($page, $test) {
+            $this->filter->preview = Test::VARIANT_CONTROL;
+            $plugin->beforeRenderPage($this->pageEvent($page));
+            $plugin->routing->countView();
+            $this->assertTrue($plugin->routing->isEditorPreview());
+            $this->filter->preview = null;
+            $event = $this->pageEvent($page);
+            $plugin->beforeRenderPage($event);
+            $plugin->routing->countView();
+            $impressions = (int) DailyStatsRecord::find()->where(['testId' => $test->id])->sum('impressions');
+            $this->assertNotEquals($page->id, $event->variables['entry']->id);
+            $this->assertSame([0, 0], [$this->rows($test), $impressions]);
+        });
+    }
+
+    /**
+     * A device group's winner, when checking for Blitz's generator fails: the page still varies by device, as that
+     * comes first (review 2, F)
+     */
+    public function testAGroupWinnersPageVariesByDeviceWhenTheGeneratorCheckFails(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $this->groupWinner($test);
+        $this->onSite($page, function (ABTestCraft $plugin) use ($page) {
+            $plugin->set('pageCache', new class extends PageCacheService {
+                public function isCacheGeneratorRequest(): bool
+                {
+                    throw new \RuntimeException('Simulated generator check failure');
+                }
+            });
+            $event = $this->pageEvent($page);
+            $plugin->beforeRenderPage($event);
+            $plugin->afterRenderPage($event);
+            $response = Craft::$app->getResponse();
+            $response->trigger(\craft\web\Response::EVENT_AFTER_PREPARE);
+            $vary = (string) $response->getHeaders()->get('Vary');
+            $this->assertStringContainsString('User-Agent', $vary);
+            $this->assertStringContainsString('Sec-CH-UA-Mobile', $vary);
+            $this->assertStringContainsString('private', (string) $response->getHeaders()->get('Cache-Control'));
+        });
+    }
+
+    /**
+     * An expired preview link on a page showing a winner to everyone: kept out of caches once, and the winner shown
+     * (review 2, H)
+     */
+    public function testAnInvalidPreviewLinkOnAWinnersPageIsExcludedOnce(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT, true));
+        $this->onSite($page, function (ABTestCraft $plugin) use ($page) {
+            $cache = new class extends PageCacheService {
+                public int $exclusions = 0;
+
+                public function excludeCurrentRequest(): void
+                {
+                    if (++$this->exclusions > 1) {
+                        throw new \RuntimeException('Excluded twice');
+                    }
+                    parent::excludeCurrentRequest();
+                }
+            };
+            $plugin->set('pageCache', $cache);
+            $event = $this->pageEvent($page);
+            $plugin->beforeRenderPage($event);
+            $this->assertSame(1, $cache->exclusions);
+            $this->assertNotEquals($page->id, $event->variables['entry']->id, 'The winner');
+        }, [ShareLinksService::PREVIEW_PARAM => 'expired']);
+    }
+
+    /**
+     * An expired preview link, when looking up the page's winner fails: the note is there all the same, as it comes
+     * first (review 2, I)
+     */
+    public function testAnInvalidPreviewLinksNoteSurvivesAFailedWinnerLookup(): void
+    {
+        [$page] = $this->runningTest();
+        $this->onSite($page, function (ABTestCraft $plugin) use ($page) {
+            $this->replaced['tests'] = $plugin->get('tests');
+            $plugin->set('tests', new class extends \livehand\abtestcraft\services\TestsService {
+                public function getServingTestByControlEntryId(int|string $entryId, int|string|null $siteId = null): ?Test
+                {
+                    throw new \yii\db\Exception('Simulated winner lookup failure');
+                }
+            });
+            $event = $this->pageEvent($page);
+            $plugin->beforeRenderPage($event);
+            $plugin->afterRenderPage($event);
+            $response = Craft::$app->getResponse();
+            $response->trigger(\craft\web\Response::EVENT_AFTER_PREPARE);
+            $this->assertNotSame('', $plugin->routing->getClientPreviewBar());
+            $this->assertSame('no-referrer', $response->getHeaders()->get('Referrer-Policy'));
+            $this->assertSame('<main>page</main>', $event->output);
+        }, [ShareLinksService::PREVIEW_PARAM => 'expired']);
+    }
+
+    /**
+     * A device group's winner on a page below the tested one, for a visitor in the group: the winner as the page's
+     * parent, varying by device, nobody assigned
+     */
+    public function testAGroupWinnerOnAPageBelowTheTestedOne(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $child = $this->childOf($page);
+        $plugin = ABTestCraft::getInstance();
+        $plugin->cascade->rebuildDescendants($test);
+        $this->groupWinner($test);
+        $this->assertSame(1, $plugin->cascade->getCascadeInfo($child->id, $child->siteId, true)['depth'] ?? null);
+        $this->onSite($child, function (ABTestCraft $plugin) use ($child, $test) {
+            $this->replaced['segments'] = $plugin->get('segments');
+            $plugin->set('segments', new class extends SegmentsService {
+                public function getCurrentGroups(): array
+                {
+                    return ['device' => 'mobile', 'visitorType' => 'new', 'campaign' => '', 'source' => ''];
+                }
+            });
+            $plugin->routing->handleBeforeRender($this->pageEvent($child));
+            $response = Craft::$app->getResponse();
+            $response->trigger(\craft\web\Response::EVENT_AFTER_PREPARE);
+            $routing = $plugin->routing;
+            $this->assertSame([true, 1, Test::VARIANT_VARIANT, 0], [$routing->isCascaded(), $routing->getCascadeInfo()['depth'] ?? null, $routing->getTemplateVersion(), $this->rows($test)]);
+            $this->assertStringContainsString('User-Agent', (string) $response->getHeaders()->get('Vary'));
+            $this->assertStringContainsString('private', (string) $response->getHeaders()->get('Cache-Control'));
+        });
+    }
+
+    /**
+     * A queue job's page below a running test, itself below a page showing a winner to everyone: the winner as its
+     * grandparent, cascaded at that depth, nobody assigned
+     */
+    public function testAQueueJobsPageBelowARunningTestAndAWinner(): void
+    {
+        [$top, $winner] = $this->runningTest();
+        $plugin = ABTestCraft::getInstance();
+        $this->assertTrue($plugin->tests->completeTest($winner, Test::VARIANT_VARIANT, true));
+        [$near, $running] = $this->runningTest();
+        $near->setParentId((int) $top->id);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($near));
+        $child = $this->childOf($near);
+        $plugin->cascade->rebuildDescendants($running);
+        $plugin->cascade->rebuildDescendants($plugin->tests->getTestById((int) $winner->id));
+        $this->assertSame(1, $plugin->cascade->getCascadeInfo($child->id, $child->siteId)['depth'] ?? null);
+        $this->assertSame(2, $plugin->cascade->getCascadeInfo($child->id, $child->siteId, true)['depth'] ?? null);
+        $this->onSite($child, function (ABTestCraft $plugin) use ($child, $running) {
+            VisitorRequest::runLeftWork(true, function () use ($plugin, $child, $running) {
+                $plugin->routing->handleBeforeRender($this->pageEvent($child));
+                $routing = $plugin->routing;
+                $this->assertSame([true, 2, Test::VARIANT_VARIANT, 0], [$routing->isCascaded(), $routing->getCascadeInfo()['depth'] ?? null, $routing->getTemplateVersion(), $this->rows($running)]);
+            });
+        });
+    }
+
+    /**
+     * Reads of the visitors table while $work runs; $afterFirst runs once, just after the first one
+     */
+    private function visitorReads(callable $work, ?callable $afterFirst = null): int
+    {
+        $logger = new class (['flushInterval' => 0]) extends \yii\log\Logger {
+            public int $reads = 0;
+            /** @var callable|null */
+            public $afterFirst = null;
+
+            public function log($message, $level, $category = 'application'): void
+            {
+                $isRead = is_string($message) && preg_match('/SELECT\b.*abtestcraft_visitors/is', $message) === 1;
+                if ($isRead && $level === self::LEVEL_PROFILE_BEGIN) {
+                    $this->reads++;
+                }
+                if ($isRead && $level === self::LEVEL_PROFILE_END && $this->afterFirst !== null) {
+                    $afterFirst = $this->afterFirst;
+                    $this->afterFirst = null;
+                    $afterFirst();
+                }
+            }
+        };
+        $logger->afterFirst = $afterFirst;
+        $previous = Craft::getLogger();
+        $db = Craft::$app->getDb();
+        $profiling = $db->enableProfiling;
+        $db->enableProfiling = true;
+        Craft::setLogger($logger);
+        try {
+            $work();
+        } finally {
+            Craft::setLogger($previous);
+            $db->enableProfiling = $profiling;
+        }
+        $this->assertNull($logger->afterFirst, 'Ran after the first read');
+
+        return $logger->reads;
+    }
+
+    /**
+     * Ends the test with its variant as the winner, shown only to mobile visitors
+     */
+    private function groupWinner(Test $test): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $targeting = ['device' => 'mobile', 'visitorType' => 'all', 'campaigns' => [], 'sources' => []];
+        Db::update(TestRecord::tableName(), ['targeting' => json_encode($targeting)], ['id' => $test->id]);
+        $this->assertTrue($tests->completeTest($tests->getTestById((int) $test->id), Test::VARIANT_VARIANT, true, true));
+    }
+
+    private function childOf(Entry $page): Entry
+    {
+        $child = $this->makePage((int) $page->sectionId, (int) $page->typeId, (int) $page->siteId);
+        $child->setParentId((int) $page->id);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($child));
+
+        return $child;
     }
 
     /**

@@ -94,6 +94,10 @@ class RoutingService extends Component
         // handling only keeps the page out of page caches, and its headers would be gone
         if (PageCacheService::isPreviewLinkRequest()) {
             $this->protectPreviewLink();
+        } else {
+            // (Before anything is looked up, as before: a failed lookup leaves no earlier render's state)
+            $this->isCascaded = false;
+            $this->cascadeInfo = null;
         }
         $this->decision = ABTestCraft::getInstance()->decider->decide($element, $roles);
         $this->decision = $this->apply($this->decision, $event, $element);
@@ -118,15 +122,16 @@ class RoutingService extends Component
     private function apply(Decision $decision, TemplateEvent $event, Entry $element): Decision
     {
         $plugin = ABTestCraft::getInstance();
-        if ($decision->previewLink !== null) {
-            if ($decision->kind === Decision::PREVIEW_LINK) {
-                return $this->applyPreviewLink($decision, $event, $element);
-            }
-            // Expired, revoked or for another page: the page everyone sees (the decision's kind), with a note
+        if ($decision->kind === Decision::PREVIEW_LINK) {
+            return $this->applyPreviewLink($decision, $event, $element);
+        }
+        if ($decision->kind === Decision::PREVIEW_LINK_INVALID) {
+            // Expired, revoked or for another page: the note first, then the page everyone sees
             $this->clientPreview = ['state' => 'invalid'];
-        } else {
-            $this->isCascaded = false;
-            $this->cascadeInfo = null;
+            $decision = $plugin->decider->decideServedWinner($element)->with([
+                'previewLink' => $decision->previewLink,
+                'excluded' => true,
+            ]);
         }
         if ($decision->runningCascade !== null) {
             // A queue job's page below a running test (R19-Q4): the original, still cascaded for Twig
@@ -207,7 +212,8 @@ class RoutingService extends Component
             }
         }
 
-        if ($decision->counted) {
+        // (Not after an editor's preview in the same request, as before)
+        if ($decision->counted && !$this->isEditorPreview) {
             $this->countOncePageIsShown($test, $variant);
         }
 
@@ -421,9 +427,10 @@ class RoutingService extends Component
     private function showServedWinner(Decision $decision, TemplateEvent $event, Entry $element): Decision
     {
         $pageCache = ABTestCraft::getInstance()->pageCache;
-        if ($decision->excluded) {
-            // The original for an editor (`{% cache %}` blocks, stored by URL without the query string, and page caches
-            // mustn't keep it for everyone else), or a winner shown only to its group
+        // The original for an editor (`{% cache %}` blocks, stored by URL without the query string, and page caches
+        // mustn't keep it for everyone else), or a winner shown only to its group. (A winner shown to everyone is
+        // excluded only for a preview link, and that was done already.)
+        if ($decision->excluded && $decision->kind !== Decision::WINNER) {
             $pageCache->excludeCurrentRequest();
         }
         if ($decision->varyByDevice) {

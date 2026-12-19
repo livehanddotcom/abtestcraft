@@ -14,7 +14,6 @@ use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\models\Visitor;
-use livehand\abtestcraft\models\VisitorState;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\ABTestCraft;
 
@@ -59,69 +58,16 @@ class AssignmentService extends Component
      */
     public function getOrAssignVariant(Test $test, bool $countLater = false, bool $mayJoin = true): ?string
     {
-        return $this->commit($test, $this->findVisitor($test), $mayJoin, $countLater);
-    }
-
-    /**
-     * What the request says about the visitor in this test: their cookies, and their row if they have a visitor ID.
-     * Writes nothing (a cookie that isn't valid can be logged).
-     */
-    public function findVisitor(Test $test): VisitorState
-    {
-        [$version, $code] = $this->splitCookieValue($this->getRawTestCookie($test));
-        $visitorId = $this->getVisitorId();
-        $row = false;
-        if ($visitorId !== null) {
-            $row = (new Query())
-                ->select(['variant'])
-                ->from(VisitorRecord::tableName())
-                ->where(['testId' => $test->id, 'visitorId' => $visitorId])
-                ->scalar();
-        }
-
-        return new VisitorState(
-            $version !== null && in_array($version, $test->getVersionKeys(), true) ? $version : null,
-            $code,
-            $visitorId,
-            $row !== false && $row !== null,
-            is_string($row) ? $row : null,
-        );
-    }
-
-    /**
-     * The visitor's version, given what findVisitor() read: getOrAssignVariant() in two steps, with its cookies and
-     * rows written here, in the same order
-     *
-     * @param bool $mayJoin Whether someone new to the test joins it now (null for them otherwise)
-     * @param bool $countLater A new visitor is recorded, and counted with countNewVisitors() once the page has shown
-     */
-    public function commit(Test $test, VisitorState $state, bool $mayJoin = true, bool $countLater = false): ?string
-    {
-        try {
-            return $this->commitVisitor($test, $state, $mayJoin, $countLater);
-        } finally {
-            $this->readRow = null;
-        }
-    }
-
-    /**
-     * @var array{0: int, 1: string, 2: string|null}|null The visitor's row in a test as commit() last read it (test,
-     *      visitor ID, version): assignVariant() needn't look again
-     */
-    private ?array $readRow = null;
-
-    private function commitVisitor(Test $test, VisitorState $state, bool $mayJoin, bool $countLater): ?string
-    {
         $this->countLater = $countLater;
-        $variant = $state->cookieVersion;
+        $variant = $this->getVisitorVariant($test);
         if ($variant !== null) {
-            $variant = $this->checkCookieHasVisitor($test, $variant, $state);
+            $variant = $this->checkCookieHasVisitor($test, $variant);
         }
         if ($variant !== null) {
             $this->setVariantCookie($test, $variant);
             $this->setVisitorIdCookie($this->getOrCreateVisitorId());
         }
-        $variant ??= $this->getStoredVariant($test, $state);
+        $variant ??= $this->getStoredVariant($test);
 
         if ($variant === null) {
             $groups = $mayJoin ? ABTestCraft::getInstance()->segments->getCurrentGroups() : [];
@@ -157,10 +103,13 @@ class AssignmentService extends Component
      *
      * @return string|null Their version, or null to assign one
      */
-    private function checkCookieHasVisitor(Test $test, string $variant, VisitorState $state): ?string
+    private function checkCookieHasVisitor(Test $test, string $variant): ?string
     {
-        $visitorId = $state->visitorId;
-        if ($visitorId !== null && $state->hasRow) {
+        $visitorId = $this->getVisitorId();
+        if (
+            $visitorId !== null
+            && VisitorRecord::find()->where(['testId' => $test->id, 'visitorId' => $visitorId])->exists()
+        ) {
             return $variant;
         }
 
@@ -168,7 +117,7 @@ class AssignmentService extends Component
         // deleted test whose handle was reused) and that version still gets visitors: a version the guardrail
         // switched off gains none (R14-C3). Otherwise they're new to the test.
         $code = $this->getTestCode($test);
-        $cookieCode = $state->cookieCode;
+        $cookieCode = $this->splitCookieValue($this->getRawTestCookie($test))[1];
         // A cookie from before 1.10.0 has no code. 1.9.0 never renewed the visitor ID, so it often expired first:
         // for a test that was running before the update, the cookie is taken as this test's, or most of its
         // visitors were split again after the update, and many saw the other version (R17-JC-1).
@@ -329,26 +278,24 @@ class AssignmentService extends Component
      * The visitor's version from the database, when they have a visitor ID but
      * lost the test's own cookie (restoring the cookie)
      */
-    private function getStoredVariant(Test $test, VisitorState $state): ?string
+    private function getStoredVariant(Test $test): ?string
     {
-        $visitorId = $state->visitorId;
+        $visitorId = $this->getVisitorId();
         if ($visitorId === null) {
             return null;
         }
-        // Without a row when findVisitor() looked, it's looked for again (as before 1.11.0): the visitor's other tab
-        // can have saved one since
-        $version = $state->hasRow ? $state->rowVersion : $this->findRowVersion($test, $visitorId);
-        $this->readRow = [(int) $test->id, $visitorId, $version];
-        if ($version === null || !in_array($version, $test->getVersionKeys(), true)) {
+
+        $record = VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $visitorId]);
+        if (!$record || !in_array($record->variant, $test->getVersionKeys(), true)) {
             return null;
         }
 
-        $this->setVariantCookie($test, $version);
+        $this->setVariantCookie($test, $record->variant);
         // Renewed with it: a test cookie outliving the visitor ID is how a
         // visitor lost their ID (R13-F2)
         $this->setVisitorIdCookie($visitorId);
 
-        return $version;
+        return $record->variant;
     }
 
     /**
@@ -402,20 +349,6 @@ class AssignmentService extends Component
     }
 
     /**
-     * The version in the visitor's row in a test, if they have one
-     */
-    private function findRowVersion(Test $test, string $visitorId): ?string
-    {
-        $version = (new Query())
-            ->select(['variant'])
-            ->from(VisitorRecord::tableName())
-            ->where(['testId' => $test->id, 'visitorId' => $visitorId])
-            ->scalar();
-
-        return is_string($version) ? $version : null;
-    }
-
-    /**
      * Assign a variant to the current visitor
      */
     public function assignVariant(Test $test): string
@@ -424,17 +357,16 @@ class AssignmentService extends Component
         // Renewed with each test, so it lasts as long as the newest test's cookie
         $this->setVisitorIdCookie($visitorId);
 
-        // Check database for existing assignment (read just before by commit(), unless the visitor ID is new: one
-        // from the visitor's overlapping first visit can have a row)
-        $readRow = $this->readRow;
-        $existing = $readRow !== null && $readRow[0] === (int) $test->id && $readRow[1] === $visitorId
-            ? $readRow[2]
-            : $this->findRowVersion($test, $visitorId);
+        // Check database for existing assignment
+        $existingRecord = VisitorRecord::findOne([
+            'testId' => $test->id,
+            'visitorId' => $visitorId,
+        ]);
 
-        if (is_string($existing)) {
+        if ($existingRecord) {
             // Set cookie and return
-            $this->setVariantCookie($test, $existing);
-            return $existing;
+            $this->setVariantCookie($test, $existingRecord->variant);
+            return $existingRecord->variant;
         }
 
         // A version picked by the traffic split
