@@ -13,6 +13,7 @@ use craft\services\Entries;
 use craft\services\Plugins;
 use craft\services\ProjectConfig;
 use craft\services\Revisions;
+use craft\services\Sites;
 use craft\services\Structures;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
@@ -57,6 +58,7 @@ final class VersionInvalidation
 
         // Read old owners before a move, deletion or draft publication severs the association.
         $elements = [
+            Elements::EVENT_BEFORE_SAVE_ELEMENT,
             Elements::EVENT_BEFORE_DELETE_ELEMENT, Elements::EVENT_AFTER_DELETE_ELEMENT,
             Elements::EVENT_AFTER_RESTORE_ELEMENT, Elements::EVENT_AFTER_SAVE_ELEMENT,
             Elements::EVENT_BEFORE_UPDATE_SLUG_AND_URI, Elements::EVENT_AFTER_UPDATE_SLUG_AND_URI,
@@ -73,7 +75,12 @@ final class VersionInvalidation
         foreach ([...$moves, 'afterInsertElement'] as $on) {
             Event::on(Structures::class, $on, static fn($e) => self::entryChanged($e->element));
         }
-        Event::on(Entries::class, 'afterMoveToSection', static fn($e) => self::entryChanged($e->entry));
+        foreach (['beforeMoveToSection', 'afterMoveToSection'] as $on) {
+            Event::on(Entries::class, $on, static fn($e) => self::entryChanged($e->entry ?? null));
+        }
+        foreach ([Sites::EVENT_AFTER_SAVE_SITE, Sites::EVENT_AFTER_DELETE_SITE] as $on) {
+            Event::on(Sites::class, $on, static fn() => self::invalidate());
+        }
         Event::on(Queue::class, Queue::EVENT_AFTER_EXEC, static function ($event) {
             if ($event->job instanceof RebuildCascadeJob) {
                 self::invalidate($event->job->testId);

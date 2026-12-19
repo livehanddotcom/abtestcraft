@@ -6,6 +6,7 @@ use craft\db\Query;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
+use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\VariantsService;
@@ -29,6 +30,47 @@ if (!$test || $test->id != 1) {
 }
 $action = $argv[1];
 switch ($action) {
+    case 'goals':
+        if (GoalRecord::find()->where(['testId' => 1])->column() === []
+            || GoalRecord::find()->where(['testId' => 1])->andWhere(['<>', 'goalType', 'phone'])->exists()
+        ) {
+            exit(8);
+        }
+        $order = 1;
+        foreach ([
+            'page' => ['pageUrl' => '/about', 'matchType' => 'exact'],
+            'download' => ['extensions' => ['pdf']],
+            'form' => ['formSelector' => '#example', 'successMethod' => 'any'],
+            'custom' => ['eventName' => 'sampleClick'],
+        ] as $type => $config) {
+            $goal = new GoalRecord();
+            $goal->testId = 1;
+            $goal->goalType = $type;
+            $goal->config = $config;
+            $goal->isEnabled = true;
+            $goal->sortOrder = $order++;
+            if (!$goal->save(false)) {
+                exit(9);
+            }
+        }
+        break;
+    case 'remove-goals':
+        foreach (GoalRecord::findAll(['testId' => 1, 'goalType' => ['page', 'download', 'form', 'custom']]) as $goal) {
+            $goal->delete();
+        }
+        break;
+    case 'breakdown':
+        $counts = [];
+        foreach ([DailyStatsRecord::tableName(), '{{%abtestcraft_segment_stats}}'] as $table) {
+            foreach ((new Query())->from($table)->where(['testId' => 1])->all() as $row) {
+                $group = [$row['date'], $row['variant'], $row['goalType'], $row['dimension'] ?? null, $row['value'] ?? null];
+                foreach (['visitors', 'convertedVisitors', 'conversions', 'impressions'] as $metric) {
+                    $counts[json_encode([$table, $group, $metric])] = (int)($row[$metric] ?? 0);
+                }
+            }
+        }
+        echo json_encode($counts);
+        break;
     case 'stats':
         $result = [];
         foreach (['control', 'variant'] as $version) {

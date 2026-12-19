@@ -6,6 +6,8 @@ import sys
 import subprocess
 import json
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from time import perf_counter
 
 
 def view(path, jar, port=8942, ua="Mozilla/5.0 AppleWebKit/537.36 Chrome/126.0", headers=None, method="GET", body=None):
@@ -85,6 +87,7 @@ def replay(enabled):
         return state
 
     before = json.loads(fixture("stats"))
+    groups = json.loads(fixture("breakdown"))
     returning = {}
     for variant in ["control", "variant"]:
         fixture(variant)
@@ -94,10 +97,22 @@ def replay(enabled):
         if enabled:
             assert first == "miss" and repeat == "hit", (first, repeat)
         returning[variant] = jar.copy()
-        for _ in range(2):
+        for goal in ["phone", "phone", "form", "download", "custom"]:
             r, result, _ = view("/actions/abtestcraft/track/convert", jar, method="POST",
-                                body="testHandle=campaignLayout&conversionType=phone")
-            assert r.status == 200 and json.loads(result)["success"]
+                                body=f"testHandle=campaignLayout&conversionType={goal}")
+            assert r.status == 200 and json.loads(result)["success"], goal
+        r, result, _ = view("/actions/abtestcraft/track/page", jar, method="POST",
+                            body="url=http://127.0.0.1:8941/about?from=menu")
+        assert r.status == 200 and json.loads(result)["success"]
+        # Independent first visits to an already warm body.
+        with ThreadPoolExecutor(3) as pool:
+            batch = list(pool.map(lambda _: view("/campaign", {consent: "1"}), range(3)))
+        for r, html, names in batch:
+            private(r)
+            assert r.status == 200 and f'"variant":"{variant}"' in html
+            assert names.count(visitor) == 1
+            if enabled:
+                assert r.getheader("X-ABTestCraft-Cache") == "hit"
         show({consent: "1"}, variant)
         show({}, None, ua="Googlebot")
         show({}, None)
@@ -136,16 +151,21 @@ def replay(enabled):
     totals = {key: {field: value - before[key][field] for field, value in row.items()}
               for key, row in after.items()}
     for row in totals.values():
-        assert row["visitors"] == row["rows"] > 0 and row["convertedVisitors"] == row["conversions"] == 1
+        assert row["visitors"] == row["rows"] >= 6 and row["convertedVisitors"] == 1
+        assert row["conversions"] == 5, row
+    delta = {k: v - groups.get(k, 0) for k, v in json.loads(fixture("breakdown")).items()
+             if v != groups.get(k, 0)}
+    assert any("segment_stats" in key for key in delta)
     if enabled:
         assert hits >= 6, hits
     print("On" if enabled else "Off", hits, totals)
-    return trace, totals
+    return trace, totals, delta
 
 
 def equivalence():
     switch = Path("../on")
     assert not switch.exists()
+    fixture("goals")
     try:
         fixture("clear")
         off = replay(False)
@@ -154,6 +174,7 @@ def equivalence():
         assert on == off, "Different version, cookie, visitor or result traces"
         print("Equivalence passed")
     finally:
+        fixture("remove-goals")
         fixture("reset")
         fixture("clear")
         switch.unlink(missing_ok=True)
@@ -208,8 +229,73 @@ def matrix():
         switch.unlink(missing_ok=True)
 
 
+def profile():
+    """Supplemental samples only. The returning heavy gate runs separately with ab."""
+    switch = Path("../on")
+    fixture("clear")
+    jars = {}
+    for enabled in [False, True]:
+        if enabled:
+            switch.touch()
+        for path in ["/campaign", "/about/team", "/campaign-c", "/about/history"]:
+            tested = path in ["/campaign", "/about/team"]
+            jar = jars.setdefault(path, {})
+            for mode, count in [("first", 1), ("return", 20), ("new", 20)]:
+                if not tested and mode == "new":
+                    continue
+                times = []
+                for _ in range(count):
+                    start = perf_counter()
+                    r, body, _ = view(path, {} if mode == "new" else jar)
+                    times.append((perf_counter() - start) * 1000)
+                    assert r.status == 200
+                    assert ("window.ABTestCraftConfig =" in body) == tested
+                    if tested:
+                        private(r)
+                r, _, _ = view(path, {} if mode == "new" else jar, headers={"X-Bench-Count": "1"})
+                print("On" if enabled else "Off", path, mode, round(sum(times)/count, 2),
+                      "ms", r.getheader("X-Bench-Queries"), "queries", flush=True)
+    files = list(Path("web/cache/blitz").glob("**/__abtestcraft-*/**/index.html"))
+    print(len(files), "version files,", sum(p.stat().st_size for p in files), "bytes")
+
+
+def guards():
+    switch = Path("../on")
+    switch.touch()
+    try:
+        fixture("control")
+        fixture("clear")
+        jar = {"_abtestcraft_consent": "1"}
+        before = json.loads(fixture("stats"))
+        for gate, status in [("404", 404), ("redirect", 302)]:
+            r, _, _ = view("/campaign", jar, headers={"X-Fixture": gate})
+            assert r.status == status, (gate, r.status)
+            private(r)
+            assert fixture("copies") == "0"
+            assert json.loads(fixture("stats")) == before
+        for gate in ["nonce", "csp", "disabled", "no-store"]:
+            r, _, _ = view("/campaign", jar, headers={"X-Fixture": gate})
+            private(r)
+            assert r.status == 200 and r.getheader("X-ABTestCraft-Cache") == "bypass", gate
+            assert fixture("copies") == "0", gate
+        for expected in ["miss", "hit"]:
+            r, html, _ = view("/campaign", jar)
+            assert r.getheader("X-ABTestCraft-Cache") == expected
+            assert "nonce=" not in html.replace("s.nonce=", "")
+        assert fixture("copies") == "1"
+        print("Turn-away, CSP, template veto, no-store and repair checks passed")
+    finally:
+        fixture("reset")
+        fixture("clear")
+        switch.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
-    if "matrix" in sys.argv:
+    if "profile" in sys.argv:
+        profile()
+    elif "guards" in sys.argv:
+        guards()
+    elif "matrix" in sys.argv:
         matrix()
     elif "replay" in sys.argv:
         equivalence()

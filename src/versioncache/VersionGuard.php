@@ -40,7 +40,10 @@ final class VersionGuard
             return 'pagination';
         }
         $session = Craft::$app->getSession();
-        if ($session->getIsActive() || isset($_COOKIE[$session->getName()]) || !Craft::$app->getUser()->getIsGuest()) {
+        if (
+            $session->getIsActive() || isset($_COOKIE[$session->getName()]) || $request->headers->has('Authorization')
+            || !Craft::$app->getUser()->getIsGuest()
+        ) {
             return 'session';
         }
         return null;

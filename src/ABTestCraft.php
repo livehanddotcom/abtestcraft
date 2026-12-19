@@ -399,9 +399,6 @@ class ABTestCraft extends BasePlugin
 
     private function attachEventHandlers(): void
     {
-        if (VersionSupport::enabled($this->getSettings())) {
-            VersionInvalidation::register();
-        }
         // Switched on or off: its pages' cached copies would be served as they were cached (see
         // PageCacheService::clearLiveTestPages())
         Event::on(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, function (PluginEvent $event): void {
@@ -601,6 +598,13 @@ class ABTestCraft extends BasePlugin
 
         // Register structure change handlers for cascade synchronization
         $this->registerCascadeEventHandlers();
+        // After a move, resolve the new owners from the updated cascade map.
+        if (
+            VersionSupport::enabled($this->getSettings())
+            && VersionSupport::reason(Craft::$app->getPlugins()->getPlugin('blitz')) === null
+        ) {
+            VersionInvalidation::register();
+        }
 
         // Edits to a running or paused test's pages go in its history
         Event::on(Entry::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
@@ -1181,8 +1185,12 @@ class ABTestCraft extends BasePlugin
                 ? $this->tests->getLiveRolesForEntry((int) $element->id, (int) $element->siteId)
                 : null;
 
-            if ($this->versionCache && $element instanceof Entry && $roles !== null && !$roles['variant']) {
-                $this->versionCache->begin($event, $element);
+            if ($this->versionCache) {
+                if ($element instanceof Entry && $roles !== null && !$roles['variant']) {
+                    $this->versionCache->begin($event, $element);
+                } else {
+                    $this->versionCache->cancel('route');
+                }
             }
             $this->routing->handleBeforeRender($event, $roles);
 

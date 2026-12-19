@@ -8,6 +8,7 @@ use Craft;
 use craft\base\Element;
 use craft\elements\Entry;
 use craft\events\TemplateEvent;
+use craft\web\Application;
 use craft\web\Request;
 use craft\web\Response;
 use craft\web\TemplateResponseBehavior;
@@ -21,7 +22,6 @@ use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\VisitorFilterService;
 use putyourlightson\blitz\services\CacheRequestService;
 use yii\base\Event;
-use craft\web\Application;
 use yii\web\NotFoundHttpException;
 
 /** A single opportunity to replace Twig with a stored document, never a decision memo. */
@@ -54,7 +54,7 @@ final class VersionCache
 
     public function register(): void
     {
-        Event::on(\craft\web\Application::class, Application::EVENT_INIT, [$this, 'reservePath'], null, false);
+        Event::on(Application::class, Application::EVENT_INIT, [$this, 'reservePath'], null, false);
         Event::on(CacheRequestService::class, 'isCacheableRequest', [$this, 'onRequest']);
         Event::on(CacheRequestService::class, 'getCacheableSiteUri', [$this, 'onUri']);
         Event::on(CacheRequestService::class, 'beforeGetResponse', [$this, 'approvePlain']);
@@ -311,7 +311,7 @@ final class VersionCache
                 return;
             }
             $body = $this->copies->read($this->key);
-            if ($body !== null && $this->generation === Generations::read($this->key->testId)) {
+            if ($body !== null && $this->stillCurrent($event)) {
                 $this->hit = $body;
                 $event->isValid = false;
                 $event->handled = true;
@@ -320,6 +320,13 @@ final class VersionCache
             $this->cancel('storage');
             FailOpen::log('Looking up a version copy', $e);
         }
+    }
+
+    /** Blitz callbacks can render another page or invalidate the test during the read. */
+    private function stillCurrent(TemplateEvent $event): bool
+    {
+        return !$this->reason && $this->key && $this->matches($event)
+            && $this->generation === Generations::read($this->key->testId);
     }
 
     public function settle(Response $response): void

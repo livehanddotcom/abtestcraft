@@ -36,7 +36,10 @@ final class BlitzCopies
 
     public function beforeGet(Event $event): void
     {
-        if ($this->reading && $this->reading->matches($event->siteUri) && !$this->temporary && $event->isValid) {
+        if (
+            $this->reading && $this->reading->matches($event->siteUri) && !$this->temporary
+            && $event->sender === $this->blitz->cacheRequest && $event->isValid
+        ) {
             $event->response = $this->temporary = new Response();
             $event->handled = true;
         } elseif ($this->denyPlain || VersionKey::reserved($event->siteUri->uri)) {
@@ -135,6 +138,8 @@ final class BlitzCopies
         $options->outputComments = false;
         $this->reading = $key;
         try {
+            Event::off(CacheRequestService::class, 'beforeGetResponse', [$this, 'beforeGet']);
+            Event::on(CacheRequestService::class, 'beforeGetResponse', [$this, 'beforeGet']);
             $response = $this->blitz->cacheRequest->getCachedResponse($key->model());
             if (
                 !$this->found || !$response || $this->temporary !== $response
