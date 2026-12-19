@@ -66,6 +66,8 @@ use livehand\abtestcraft\services\TestsService;
 use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\services\LicenseService;
 use livehand\abtestcraft\variables\ABTestCraftVariable;
+use livehand\abtestcraft\versioncache\VersionCache;
+use livehand\abtestcraft\versioncache\VersionSupport;
 use livehand\abtestcraft\widgets\TestsWidget;
 use craft\events\RegisterComponentTypesEvent;
 use craft\services\Dashboard;
@@ -123,6 +125,8 @@ class ABTestCraft extends BasePlugin
 
     /** Whether the plugin failed while this request's page was rendering: the page is then served without it */
     private bool $renderFailed = false;
+
+    private ?VersionCache $versionCache = null;
 
     public static function config(): array
     {
@@ -185,7 +189,19 @@ class ABTestCraft extends BasePlugin
 
         // Before Blitz serves a cached page (it decides as the app starts)
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
-            PageCacheService::registerBlitzRequestHandler();
+            if (!VersionSupport::enabled($settings)) {
+                PageCacheService::registerBlitzRequestHandler();
+            } else {
+                Craft::$app->getPlugins()->on(Plugins::EVENT_AFTER_LOAD_PLUGINS, function () {
+                    $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
+                    if (!$blitz || VersionSupport::reason($blitz) !== null) {
+                        PageCacheService::registerBlitzRequestHandler();
+                        return;
+                    }
+                    $this->versionCache = new VersionCache($this, $blitz);
+                    $this->versionCache->register();
+                });
+            }
         }
         VisitorRequest::registerEventHandlers();
 
@@ -1154,12 +1170,16 @@ class ABTestCraft extends BasePlugin
                 ? $this->tests->getLiveRolesForEntry((int) $element->id, (int) $element->siteId)
                 : null;
 
+            if ($this->versionCache && $element instanceof Entry && $roles !== null && !$roles['variant']) {
+                $this->versionCache->begin($event, $element);
+            }
             $this->routing->handleBeforeRender($event, $roles);
 
             // Inject SEO protection for variant entries
             if ($element instanceof Entry && ($roles === null || $roles['variant'])) {
                 $this->seo->injectSeoProtection($element);
             }
+            $this->versionCache?->lookup($event);
         } catch (\Throwable $e) {
             $event->template = $template;
             $event->variables = $variables;
@@ -1200,6 +1220,7 @@ class ABTestCraft extends BasePlugin
      */
     private function logRenderFailure(\Throwable $e): void
     {
+        $this->versionCache?->cancel('render');
         // It may be a tested page: no page cache (Blitz, a CDN) may keep this copy without the test, or visitors
         // would go on getting it after the plugin works again
         try {

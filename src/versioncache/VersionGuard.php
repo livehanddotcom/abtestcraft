@@ -52,7 +52,7 @@ final class VersionGuard
             || stripos(implode("\n", $policies), "'nonce-") !== false;
     }
 
-    public static function refusal(Response $response): ?string
+    public static function refusal(Response $response, ?string $startupHeader = null): ?string
     {
         if (
             $response->getStatusCode() !== 200 || $response->stream !== null
@@ -66,7 +66,8 @@ final class VersionGuard
                 return 'status';
             }
         }
-        if (preg_match('/no-store/i', (string)$headers->get('Cache-Control'))) {
+        $control = (string)$headers->get('Cache-Control');
+        if ($control !== $startupHeader && preg_match('/no-store/i', $control)) {
             return 'no-store';
         }
         if (preg_match('/cookie|authorization|\*/i', (string)$headers->get('Vary'))) {

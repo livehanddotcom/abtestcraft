@@ -11,6 +11,12 @@ final class VersionSupport
     // First release with both cancellable response saves and CacheOptionsModel::addTags().
     public const MINIMUM = '5.12.10';
 
+    public static function enabled(mixed $settings): bool
+    {
+        // Keep the adapter disconnected until the storage and invalidation guards are installed.
+        return false;
+    }
+
     public static function supports(string $version): bool
     {
         return version_compare($version, self::MINIMUM, '>=') && version_compare($version, '6.0.0-dev', '<');

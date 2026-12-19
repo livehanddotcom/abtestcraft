@@ -24,6 +24,7 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\PageLocalized;
 use livehand\abtestcraft\helpers\PrivatePage;
+use livehand\abtestcraft\versioncache\VersionCache;
 
 /**
  * Routing service - handles template/content swapping for split tests
@@ -167,7 +168,10 @@ class RoutingService extends Component
 
         // The response depends on the visitor's variant cookie, so it must
         // never be stored in a shared/full-page cache (Blitz, CDN, proxy)
-        $plugin->pageCache->excludeCurrentRequest();
+        $cache = VersionCache::current($event, $this);
+        if (!$cache?->protect($decision)) {
+            $plugin->pageCache->excludeCurrentRequest();
+        }
 
         switch ($decision->kind) {
             case Decision::UNAVAILABLE:
@@ -181,10 +185,13 @@ class RoutingService extends Component
                 break;
             case Decision::EXCLUDED:
                 // The original; visitors who withdrew consent also lose their cookies
-                return $plugin->decider->commit($decision);
+                $decision = $plugin->decider->commit($decision);
+                $cache?->observe($decision);
+                return $decision;
             case Decision::VISITOR:
                 // Their version, assigning one if they're new: only now that the page is kept out of shared caches
                 $decision = $plugin->decider->commit($decision);
+                $cache?->observe($decision);
                 if ($decision->kind !== Decision::IN_TEST) {
                     // Someone not joining, a version switched off: the original
                     return $decision;
