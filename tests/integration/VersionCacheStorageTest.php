@@ -45,7 +45,10 @@ final class VersionCacheStorageTest extends Unit
             $this->markTestSkipped('Requires Blitz');
         }
         $copies = new BlitzCopies($blitz);
-        $test = new Test(['id' => 41, 'siteId' => 1, 'status' => 'running', 'uid' => '6b713d02b1c0']);
+        $test = new Test([
+            'id' => 41, 'siteId' => 1, 'status' => 'running', 'uid' => '6b713d02b1c0',
+            'dateUpdated' => new \DateTime(),
+        ]);
         $key = VersionKey::fromDecision(new Decision(Decision::EXCLUDED, $test), 1, 'sample', str_repeat('a', 32));
         $event = new \putyourlightson\blitz\events\ResponseEvent(['siteUri' => $key->model(), 'response' => new Response()]);
         $copies->beforeGet($event);

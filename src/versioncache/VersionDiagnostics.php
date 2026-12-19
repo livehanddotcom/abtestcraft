@@ -49,6 +49,10 @@ final class VersionDiagnostics
     {
         $enabled = VersionSupport::enabled(ABTestCraft::getInstance()->getSettings());
         $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
+        // Without Blitz and with the switch off, Diagnostics reads as it did before the switch existed
+        if (!$blitz && !$enabled) {
+            return '';
+        }
         $reason = VersionSupport::reason($blitz);
         $mode = $enabled ? 'On' : 'Off';
         $effective = $enabled && !$reason ? 'On' : 'Off';

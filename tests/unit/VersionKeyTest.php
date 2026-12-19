@@ -16,11 +16,20 @@ final class VersionKeyTest extends Unit
 {
     public function testOnlyFinalDecisionsHaveKeys(): void
     {
-        $test = new Test(['id' => 42, 'siteId' => 1, 'uid' => '6B713D02-B1C0-4607-8888-fdc35943b474', 'status' => 'running']);
+        $test = new Test([
+            'id' => 42, 'siteId' => 1, 'uid' => '6B713D02-B1C0-4607-8888-fdc35943b474', 'status' => 'running',
+            'dateUpdated' => new \DateTime('@1700000000'),
+        ]);
         $g = str_repeat('1', 32);
         $neutral = new Decision(Decision::EXCLUDED, $test);
         $key = VersionKey::fromDecision($neutral, 1, 'abc?x=1', $g);
-        self::assertSame("abc/__abtestcraft-42-control-u-6b713d02b1c0-g$g?x=1", $key->uri);
+        self::assertSame("abc/__abtestcraft-42-control-u-6b713d02b1c0-g$g-6553f100?x=1", $key->uri);
+        // A test saved while nothing rotated its generation (the switch off in a config file) gets new addresses
+        $test->dateUpdated = new \DateTime('@1700000001');
+        self::assertNotSame($key->uri, VersionKey::fromDecision($neutral, 1, 'abc?x=1', $g)->uri);
+        $test->dateUpdated = null;
+        self::assertNull(VersionKey::fromDecision($neutral, 1, 'abc?x=1', $g));
+        $test->dateUpdated = new \DateTime('@1700000000');
         self::assertTrue($key->matches((object)['siteId' => 1, 'uri' => $key->uri]));
         self::assertFalse($key->matches((object)['siteId' => 1, 'uri' => $key->uri . '2']));
         self::assertFalse($key->matches((object)['siteId' => 2, 'uri' => $key->uri]));

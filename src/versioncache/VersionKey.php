@@ -46,12 +46,15 @@ final readonly class VersionKey
 
         // AssignmentService::getTestCode(), including the code length of existing cookies.
         $code = substr(str_replace('-', '', strtolower((string)$test->uid)), 0, 12);
-        if (!preg_match('/^[0-9a-f]{12}$/D', $code)) {
+        // Every save of a test or of its variants, split or goals moves its update time, hooks or not: a test
+        // changed while the switch was off in a config file still gets new addresses once it's back on.
+        $saved = $test->dateUpdated?->getTimestamp();
+        if (!preg_match('/^[0-9a-f]{12}$/D', $code) || !$saved) {
             return null;
         }
         [$path, $query] = array_pad(explode('?', $uri, 2), 2, '');
         $prefix = $path === '' ? '' : rtrim($path, '/') . '/';
-        $address = $prefix . self::PREFIX . "{$test->id}-$label-$code-g$generation";
+        $address = $prefix . self::PREFIX . "{$test->id}-$label-$code-g$generation-" . dechex($saved);
         return new self($siteId, $test->id, $address . ($query === '' ? '' : '?' . $query), $label);
     }
 
