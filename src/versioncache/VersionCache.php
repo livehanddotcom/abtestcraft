@@ -43,6 +43,7 @@ final class VersionCache
     private ?string $reason = null;
     private ?string $rendered = null;
     private ?string $revision = null;
+    private bool $reported = false;
     public bool $formatting = false;
     public ?string $hit = null;
 
@@ -131,6 +132,7 @@ final class VersionCache
             }
             $this->response = $response;
             $this->response->on(Response::EVENT_BEFORE_SEND, [$this, 'beforeSend']);
+            Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'report']);
             $this->reason = VersionGuard::bypass($request);
             if ($this->reason || !$event->isValid || $this->plugin->pageCache->isCacheGeneratorRequest()) {
                 $event->isValid = false;
@@ -157,7 +159,9 @@ final class VersionCache
             return;
         }
         $this->uri = $uri->uri;
-        $this->revision = FailOpen::run('Reading version cache state', fn() => Generations::revision());
+        $this->revision = FailOpen::run('Reading version cache state', function () {
+            return VersionInvalidation::configurationIsCurrent($this->plugin) ? Generations::revision() : null;
+        });
         if ($this->revision === null) {
             $this->cancel('storage');
         }
@@ -375,5 +379,20 @@ final class VersionCache
     public function cancel(string $reason): void
     {
         $this->reason ??= $reason;
+    }
+
+    public function report(Event $event): void
+    {
+        if ($this->reported || !$this->response || $this->response !== $event->sender) {
+            return;
+        }
+        $this->reported = true;
+        $reason = $this->reason ?? VersionGuard::refusal($this->response);
+        if (!$this->key || !$this->protected) {
+            $reason ??= 'decision';
+        }
+        $result = $reason ? 'bypass' : ($this->hit !== null ? 'hit' : 'miss');
+        $reason ??= $result === 'hit' ? 'stored' : 'cold';
+        VersionDiagnostics::record($this->response, $this->siteId, $result, $reason);
     }
 }

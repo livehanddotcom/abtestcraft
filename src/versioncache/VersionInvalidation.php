@@ -27,6 +27,26 @@ use yii\queue\Queue;
 /** Retire the key first. Purging only reclaims files that are no longer addressable. */
 final class VersionInvalidation
 {
+    /** Config files and deployed scripts can change without a settings save. */
+    public static function configurationIsCurrent(ABTestCraft $plugin): bool
+    {
+        $cache = Craft::$app->getCache();
+        $key = 'abtestcraft.version.configuration';
+        $fingerprint = hash('sha256', serialize([
+            $plugin->version,
+            $plugin->getSettings()->getAttributes(),
+            Craft::$app->getConfig()->getGeneral()->actionTrigger,
+            hash_file('sha256', dirname(__DIR__) . '/web/assets/tracking/tracking.js'),
+            hash_file('sha256', dirname(__DIR__) . '/services/PageVisitService.php'),
+            hash_file('sha256', dirname(__DIR__) . '/services/ConsentService.php'),
+        ]));
+        if ($cache->get($key) === $fingerprint) {
+            return true;
+        }
+        Generations::rotate();
+        return $cache->set($key, $fingerprint, 0);
+    }
+
     public static function register(): void
     {
         $changes = [TestRecord::EVENT_AFTER_INSERT, TestRecord::EVENT_AFTER_UPDATE, TestRecord::EVENT_AFTER_DELETE];

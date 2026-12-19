@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\versioncache;
 
 use putyourlightson\blitz\drivers\storage\FileStorage;
+use livehand\abtestcraft\models\Settings;
 
 final class VersionSupport
 {
@@ -13,8 +14,7 @@ final class VersionSupport
 
     public static function enabled(mixed $settings): bool
     {
-        // Keep the adapter disconnected until the storage and invalidation guards are installed.
-        return false;
+        return $settings instanceof Settings && $settings->versionCache;
     }
 
     public static function supports(string $version): bool

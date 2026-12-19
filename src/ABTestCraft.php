@@ -287,7 +287,11 @@ class ABTestCraft extends BasePlugin
     public function afterSaveSettings(): void
     {
         parent::afterSaveSettings();
+        $wasCaching = $this->settingsBeforeSave['versionCache'] ?? false;
         $this->keepSavedValuesOfFileSettings();
+        if ($wasCaching || VersionSupport::enabled($this->getSettings())) {
+            VersionInvalidation::invalidate();
+        }
         $this->pageCache->clearAllIfPageScriptChanged();
     }
 
@@ -360,7 +364,10 @@ class ABTestCraft extends BasePlugin
 
     protected function settingsHtml(): ?string
     {
+        $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
         return Craft::$app->view->renderTemplate('abtestcraft/_settings', [
+            'versionCacheAvailable' => $blitz !== null,
+            'versionCacheWarning' => VersionSupport::reason($blitz),
             'plugin' => $this,
             'settings' => $this->getSettings(),
             'licenseInfo' => $this->license->getStatusInfo(),

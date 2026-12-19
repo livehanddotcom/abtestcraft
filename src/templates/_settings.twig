@@ -47,6 +47,21 @@
 
 <hr>
 
+{% if versionCacheAvailable|default(false) and currentUser.admin %}
+    <h2>{{ 'Caching'|t('abtestcraft') }}</h2>
+    {{ forms.lightswitchField({
+        label: 'Cache each version of tested pages (new)'|t('abtestcraft'),
+        instructions: 'Blitz can reuse each version’s HTML. Only include public pages that are safe to share. Keep tested addresses going to PHP and block direct requests to __abtestcraft- files before static rewrites.'|t('abtestcraft'),
+        id: 'versionCache',
+        name: 'versionCache',
+        on: settings.versionCache,
+        errors: settings.getErrors('versionCache'),
+        disabled: settings.isSetInConfigFile('versionCache'),
+        warning: versionCacheWarning ?: settings.settingWarning('versionCache'),
+    }) }}
+    <hr>
+{% endif %}
+
 <h2>Tracking Options</h2>
 
 {{ forms.lightswitchField({
