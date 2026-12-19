@@ -34,14 +34,46 @@ use livehand\abtestcraft\models\Variant;
 class VersionDecider extends Component
 {
     /**
+     * Variant entries loaded for this page, by test and version (a page asks for the same one several times, the
+     * decision included)
+     *
+     * @var array<string, Entry|null>
+     */
+    private array $variantEntries = [];
+
+    /**
+     * A version's entry, loaded once per page (RoutingService's lookups share it)
+     */
+    public function variantEntry(Test $test, string $key): ?Entry
+    {
+        $cacheKey = $test->id . ':' . $key;
+        if (!array_key_exists($cacheKey, $this->variantEntries)) {
+            $this->variantEntries[$cacheKey] = $test->getVariantEntry($key);
+        }
+
+        return $this->variantEntries[$cacheKey];
+    }
+
+    /**
+     * A new page: its variant entries are loaded again (RoutingService, as each page starts rendering)
+     */
+    public function forgetVariantEntries(): void
+    {
+        $this->variantEntries = [];
+    }
+
+    /**
      * What this request gets on this page. Writes nothing: no cookies, rows, headers or cache entries (a cookie that
      * isn't valid can be logged, as before).
      *
      * @param array{control: bool, descendant: bool, variant: bool}|null $roles How the page takes part in live tests
      *        (TestsService::getLiveRolesForEntry()), when already known: a page that's neither a test's original page
      *        nor below one needs no other lookups
+     * @param (\Closure(Test, array<string, mixed>|null): void)|null $found Told the running test, and the page above
+     *        it the page is below, as soon as they're known: before the checks a site can change (its page cache, its
+     *        filter). RoutingService shows them the page's cascade then, as before (PR #77 review 3)
      */
-    public function decide(Entry $page, ?array $roles = null): Decision
+    public function decide(Entry $page, ?array $roles = null, ?\Closure $found = null): Decision
     {
         // A preview link (any test status) decides the page on its own
         $request = Craft::$app->getRequest();
@@ -70,6 +102,9 @@ class VersionDecider extends Component
                     $test = null;
                 }
             }
+        }
+        if ($found !== null && $test && $test->isRunning()) {
+            $found($test, $cascade);
         }
 
         // (Nor for a page a queue job renders, to store or send, while a visitor's browser runs the queue: it isn't
@@ -118,8 +153,9 @@ class VersionDecider extends Component
             return $decision->with(['kind' => Decision::NONE, 'reason' => 'Nothing to commit']);
         }
         if ($decision->isFormAnswer) {
-            // Asked once: their next view of the test's pages is an ordinary one
-            FormAnswer::consume();
+            // Asked once: their next view of the test's pages is an ordinary one (as before, through isFor(); a site's
+            // module that asked it first has used the answer up, and this visitor isn't answering a form any more)
+            FormAnswer::isFor($test);
         }
         $mayJoin = $decision->mayJoin && !($decision->isCascaded() && $plugin->pageVisits->isGoalPage($test));
         // (Through getOrAssignVariant(): a site's own assignment service still decides who is in the test)
@@ -309,7 +345,7 @@ class VersionDecider extends Component
         // Without its variant entry (trashed, or not on this site) a test can't show the variant, and counting
         // visitors as "variant" while they see the original would corrupt the results
         foreach ($test->getActiveVersionKeys() as $key) {
-            if (Variant::isVariantKey($key) && !$plugin->routing->variantEntry($test, $key)) {
+            if (Variant::isVariantKey($key) && !$this->variantEntry($test, $key)) {
                 return $decision(
                     Decision::UNAVAILABLE,
                     "Test '{$test->handle}' is running but the entry for {$key} is missing; nobody is assigned"
@@ -350,7 +386,7 @@ class VersionDecider extends Component
         // goal: who comes there first has seen neither version, and counted as converted at once (R25-LB-1, LB-2)
         // (commit() also uses up the form answer, then checks for the goal page, then reads the visitor)
         $isPost = Craft::$app->getRequest()->getIsPost();
-        $isFormAnswer = !$isPost && FormAnswer::isFor($test);
+        $isFormAnswer = !$isPost && FormAnswer::has($test);
 
         return $decision(Decision::VISITOR, 'A visitor', [
             'mayJoin' => !$isPost && !$isFormAnswer,

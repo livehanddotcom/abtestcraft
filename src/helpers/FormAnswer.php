@@ -51,22 +51,27 @@ final class FormAnswer
     }
 
     /**
-     * Whether this page answers a form the visitor sent from one of the test's pages. Writes nothing: once it's used
-     * to decide, consume() clears it, so their next view of them is an ordinary one.
+     * Whether this page answers a form the visitor sent from one of the test's pages. Asked once: their next view of
+     * them is an ordinary one.
      */
     public static function isFor(Test $test): bool
+    {
+        if (!self::has($test)) {
+            return false;
+        }
+        self::setCookie('', time() - 3600);
+
+        return true;
+    }
+
+    /**
+     * The same as isFor(), without using the answer up (VersionDecider decides with it, then has isFor() use it up)
+     */
+    public static function has(Test $test): bool
     {
         $testIds = explode('.', is_string($_COOKIE[self::COOKIE] ?? null) ? $_COOKIE[self::COOKIE] : '');
 
         return in_array((string) $test->id, $testIds, true);
-    }
-
-    /**
-     * The answer has been used: the cookie goes
-     */
-    public static function consume(): void
-    {
-        self::setCookie('', time() - 3600);
     }
 
     private static function remember(Request $request): void

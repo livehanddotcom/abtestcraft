@@ -764,6 +764,10 @@ class VersionDeciderIntegrationTest extends Unit
             $impressions = (int) DailyStatsRecord::find()->where(['testId' => $test->id])->sum('impressions');
             $this->assertNotEquals($page->id, $event->variables['entry']->id);
             $this->assertSame([0, 0], [$this->rows($test), $impressions]);
+            $this->assertTrue($plugin->routing->isEditorPreview());
+            // (The final decision says so too: review 3, finding 3)
+            $decision = $plugin->routing->getDecision();
+            $this->assertSame([Decision::IN_TEST, false], [$decision?->kind, $decision?->counted]);
         });
     }
 
@@ -776,15 +780,20 @@ class VersionDeciderIntegrationTest extends Unit
         [$page, $test] = $this->runningTest();
         $this->groupWinner($test);
         $this->onSite($page, function (ABTestCraft $plugin) use ($page) {
-            $plugin->set('pageCache', new class extends PageCacheService {
+            $cache = new class extends PageCacheService {
+                public int $calls = 0;
+
                 public function isCacheGeneratorRequest(): bool
                 {
+                    ++$this->calls;
                     throw new \RuntimeException('Simulated generator check failure');
                 }
-            });
+            };
+            $plugin->set('pageCache', $cache);
             $event = $this->pageEvent($page);
             $plugin->beforeRenderPage($event);
             $plugin->afterRenderPage($event);
+            $this->assertSame([1, true], [$cache->calls, (new \ReflectionProperty($plugin, 'renderFailed'))->getValue($plugin)]);
             $response = Craft::$app->getResponse();
             $response->trigger(\craft\web\Response::EVENT_AFTER_PREPARE);
             $vary = (string) $response->getHeaders()->get('Vary');
@@ -831,15 +840,20 @@ class VersionDeciderIntegrationTest extends Unit
         [$page] = $this->runningTest();
         $this->onSite($page, function (ABTestCraft $plugin) use ($page) {
             $this->replaced['tests'] = $plugin->get('tests');
-            $plugin->set('tests', new class extends \livehand\abtestcraft\services\TestsService {
+            $tests = new class extends \livehand\abtestcraft\services\TestsService {
+                public int $calls = 0;
+
                 public function getServingTestByControlEntryId(int|string $entryId, int|string|null $siteId = null): ?Test
                 {
+                    ++$this->calls;
                     throw new \yii\db\Exception('Simulated winner lookup failure');
                 }
-            });
+            };
+            $plugin->set('tests', $tests);
             $event = $this->pageEvent($page);
             $plugin->beforeRenderPage($event);
             $plugin->afterRenderPage($event);
+            $this->assertSame([1, true], [$tests->calls, (new \ReflectionProperty($plugin, 'renderFailed'))->getValue($plugin)]);
             $response = Craft::$app->getResponse();
             $response->trigger(\craft\web\Response::EVENT_AFTER_PREPARE);
             $this->assertNotSame('', $plugin->routing->getClientPreviewBar());
@@ -901,6 +915,136 @@ class VersionDeciderIntegrationTest extends Unit
                 $routing = $plugin->routing;
                 $this->assertSame([true, 2, Test::VARIANT_VARIANT, 0], [$routing->isCascaded(), $routing->getCascadeInfo()['depth'] ?? null, $routing->getTemplateVersion(), $this->rows($running)]);
             });
+        });
+    }
+
+    /**
+     * A site's visitor filter that leaves out visitors who come in below the tested page: it sees the page as below
+     * the test when it's asked, as in 1.10, and nobody joins (review 3, finding 1)
+     */
+    public function testASitesFilterSeesThePageIsBelowTheTest(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $child = $this->childOf($page);
+        ABTestCraft::getInstance()->cascade->rebuildDescendants($test);
+        $this->onSite($child, function (ABTestCraft $plugin) use ($child, $test) {
+            $filter = new class extends VisitorFilterService {
+                /** @var bool[] */
+                public array $seen = [];
+
+                public function shouldExcludeRequest(): bool
+                {
+                    return $this->seen[] = ABTestCraft::getInstance()->routing->isCascaded();
+                }
+            };
+            $plugin->set('visitorFilter', $filter);
+            $plugin->beforeRenderPage($this->pageEvent($child));
+            $plugin->routing->countView();
+            $impressions = (int) DailyStatsRecord::find()->where(['testId' => $test->id])->sum('impressions');
+            $this->assertFalse((new \ReflectionProperty($plugin, 'renderFailed'))->getValue($plugin));
+            $this->assertSame(
+                [[true], true, 1, false, 0, 0],
+                [$filter->seen, $plugin->routing->isCascaded(), $plugin->routing->getCascadeInfo()['depth'] ?? null,
+                    isset($_COOKIE['_abtestcraft_on']), $this->rows($test), $impressions]
+            );
+        });
+    }
+
+    /**
+     * A page below a running test whose render fails once the test is found: Twig's isCascaded() still says so, as in
+     * 1.10 (review 3, finding 1; this was the exception G in DESIGN 10c)
+     */
+    public function testAFailedRenderBelowATestIsStillCascaded(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $child = $this->childOf($page);
+        ABTestCraft::getInstance()->cascade->rebuildDescendants($test);
+        $this->onSite($child, function (ABTestCraft $plugin) use ($child, $test) {
+            $filter = new class extends VisitorFilterService {
+                public int $calls = 0;
+
+                public function shouldExcludeRequest(): bool
+                {
+                    ++$this->calls;
+                    throw new \yii\db\Exception('Simulated filter failure');
+                }
+            };
+            $plugin->set('visitorFilter', $filter);
+            $plugin->beforeRenderPage($this->pageEvent($child));
+            $this->assertSame(
+                [1, true, true, 1, 0],
+                [$filter->calls, (new \ReflectionProperty($plugin, 'renderFailed'))->getValue($plugin),
+                    $plugin->routing->isCascaded(), $plugin->routing->getCascadeInfo()['depth'] ?? null, $this->rows($test)]
+            );
+        });
+    }
+
+    /**
+     * A site's routing service written for 1.10, with a private variantEntry() of its own: still loads (review 3,
+     * finding 2)
+     */
+    public function testARoutingServiceWithItsOwnVariantEntryStillLoads(): void
+    {
+        $routing = new class extends RoutingService {
+            public function first(Test $test): ?Entry
+            {
+                return $this->variantEntry($test, Test::VARIANT_VARIANT);
+            }
+
+            private function variantEntry(Test $test, string $key): ?Entry
+            {
+                return null;
+            }
+        };
+        [, $test] = $this->runningTest();
+        $this->assertNull($routing->first($test));
+    }
+
+    /**
+     * A render that fails before it decides, after one that decided: getDecision() doesn't give the earlier one
+     * (review 3, finding 4)
+     */
+    public function testAFailedRenderLeavesNoEarlierDecision(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $child = $this->childOf($page);
+        ABTestCraft::getInstance()->cascade->rebuildDescendants($test);
+        $this->onSite($child, function (ABTestCraft $plugin) use ($child) {
+            $this->pageCache->generator = true;
+            $plugin->beforeRenderPage($this->pageEvent($child));
+            $this->assertSame(Decision::GENERATOR, $plugin->routing->getDecision()?->kind);
+            $this->replaced['tests'] = $plugin->get('tests');
+            $plugin->set('tests', new class extends \livehand\abtestcraft\services\TestsService {
+                public function getTestByControlEntryId(int|string $entryId, int|string|null $siteId = null): ?Test
+                {
+                    throw new \yii\db\Exception('Simulated test lookup failure');
+                }
+            });
+            $plugin->beforeRenderPage($this->pageEvent($child));
+            $this->assertTrue((new \ReflectionProperty($plugin, 'renderFailed'))->getValue($plugin));
+            $this->assertSame([null, false, null], [
+                $plugin->routing->getDecision(), $plugin->routing->isCascaded(), $plugin->routing->getCascadeInfo(),
+            ]);
+        });
+    }
+
+    /**
+     * A site's module that asks FormAnswer::isFor() before the page renders uses the answer up, as in 1.10: the page
+     * is then an ordinary view (review 3, finding 5)
+     */
+    public function testAModuleAskingAboutAFormAnswerFirstUsesItUp(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $this->onSite($page, function (ABTestCraft $plugin) use ($page, $test) {
+            $_COOKIE[FormAnswer::COOKIE] = (string) $test->id;
+            $this->assertTrue(FormAnswer::isFor($test));
+            $this->assertArrayNotHasKey(FormAnswer::COOKIE, $_COOKIE);
+            $event = $this->pageEvent($page);
+            $plugin->beforeRenderPage($event);
+            $plugin->routing->countView();
+            $impressions = (int) DailyStatsRecord::find()->where(['testId' => $test->id])->sum('impressions');
+            $this->assertNotEquals($page->id, $event->variables['entry']->id, 'The variant');
+            $this->assertSame([1, 1], [$this->rows($test), $impressions]);
         });
     }
 

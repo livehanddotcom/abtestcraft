@@ -60,14 +60,6 @@ class RoutingService extends Component
     private ?array $clientPreview = null;
 
     /**
-     * Variant entries loaded for this page, by test and version (a page asks for the same one several times, the
-     * decision included)
-     *
-     * @var array<string, Entry|null>
-     */
-    private array $variantEntries = [];
-
-    /**
      * Handle the before render event to swap content if needed
      *
      * @param array{control: bool, descendant: bool, variant: bool}|null $roles How the page takes part in live tests
@@ -76,7 +68,9 @@ class RoutingService extends Component
      */
     public function handleBeforeRender(TemplateEvent $event, ?array $roles = null): void
     {
-        $this->variantEntries = [];
+        ABTestCraft::getInstance()->decider->forgetVariantEntries();
+        // (Nor an earlier render's decision, if this one fails before it has its own: PR #77 review 3)
+        $this->decision = null;
 
         // Only process front-end requests
         if (Craft::$app->getRequest()->getIsCpRequest()) {
@@ -99,7 +93,16 @@ class RoutingService extends Component
             $this->isCascaded = false;
             $this->cascadeInfo = null;
         }
-        $this->decision = ABTestCraft::getInstance()->decider->decide($element, $roles);
+        // A page below a running test is cascaded as soon as the test is found: a site's filter or page cache asked
+        // next sees it, as before (PR #77 review 3)
+        $this->decision = ABTestCraft::getInstance()->decider->decide(
+            $element,
+            $roles,
+            function (Test $test, ?array $cascade): void {
+                $this->isCascaded = $cascade !== null;
+                $this->cascadeInfo = $cascade;
+            }
+        );
         $this->decision = $this->apply($this->decision, $event, $element);
     }
 
@@ -215,6 +218,8 @@ class RoutingService extends Component
         // (Not after an editor's preview in the same request, as before)
         if ($decision->counted && !$this->isEditorPreview) {
             $this->countOncePageIsShown($test, $variant);
+        } elseif ($decision->counted) {
+            $decision = $decision->with(['counted' => false, 'reason' => 'After an editor\'s preview: not counted']);
         }
 
         return $decision;
@@ -703,14 +708,9 @@ class RoutingService extends Component
     /**
      * A version's entry, loaded once per page
      */
-    public function variantEntry(Test $test, string $key): ?Entry
+    private function variantEntry(Test $test, string $key): ?Entry
     {
-        $cacheKey = $test->id . ':' . $key;
-        if (!array_key_exists($cacheKey, $this->variantEntries)) {
-            $this->variantEntries[$cacheKey] = $test->getVariantEntry($key);
-        }
-
-        return $this->variantEntries[$cacheKey];
+        return ABTestCraft::getInstance()->decider->variantEntry($test, $key);
     }
 
     /**
