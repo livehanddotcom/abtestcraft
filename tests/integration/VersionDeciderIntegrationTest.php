@@ -381,7 +381,7 @@ class VersionDeciderIntegrationTest extends Unit
         [$page] = $this->runningTest();
         $this->onSite($page, function (ABTestCraft $plugin) use ($page) {
             $plugin->routing->handleBeforeRender($this->pageEvent($page));
-            $decision = $plugin->routing->getDecision();
+            $decision = $this->decision($plugin->routing);
             $this->assertSame(['invalid', true], [$decision?->previewLink['state'] ?? null, $decision?->excluded]);
             $this->assertStringContainsString('private', (string) Craft::$app->getResponse()->getHeaders()->get('Cache-Control'));
         }, [ShareLinksService::PREVIEW_PARAM => 'expired']);
@@ -766,7 +766,7 @@ class VersionDeciderIntegrationTest extends Unit
             $this->assertSame([0, 0], [$this->rows($test), $impressions]);
             $this->assertTrue($plugin->routing->isEditorPreview());
             // (The final decision says so too: review 3, finding 3)
-            $decision = $plugin->routing->getDecision();
+            $decision = $this->decision($plugin->routing);
             $this->assertSame([Decision::IN_TEST, false], [$decision?->kind, $decision?->counted]);
         });
     }
@@ -980,8 +980,8 @@ class VersionDeciderIntegrationTest extends Unit
     }
 
     /**
-     * A site's routing service written for 1.10, with a private variantEntry() of its own: still loads (review 3,
-     * finding 2)
+     * A site's routing service written for 1.10, with a private variantEntry() or getDecision() of its own: still
+     * loads (review 3, finding 2; review 4)
      */
     public function testARoutingServiceWithItsOwnVariantEntryStillLoads(): void
     {
@@ -995,13 +995,19 @@ class VersionDeciderIntegrationTest extends Unit
             {
                 return null;
             }
+
+            // (Nor with a getDecision() of its own: routing adds no public method in 1.11.0, review 4)
+            private function getDecision(): ?Decision
+            {
+                return null;
+            }
         };
         [, $test] = $this->runningTest();
         $this->assertNull($routing->first($test));
     }
 
     /**
-     * A render that fails before it decides, after one that decided: getDecision() doesn't give the earlier one
+     * A render that fails before it decides, after one that decided: routing doesn't keep the earlier one
      * (review 3, finding 4)
      */
     public function testAFailedRenderLeavesNoEarlierDecision(): void
@@ -1012,7 +1018,7 @@ class VersionDeciderIntegrationTest extends Unit
         $this->onSite($child, function (ABTestCraft $plugin) use ($child) {
             $this->pageCache->generator = true;
             $plugin->beforeRenderPage($this->pageEvent($child));
-            $this->assertSame(Decision::GENERATOR, $plugin->routing->getDecision()?->kind);
+            $this->assertSame(Decision::GENERATOR, $this->decision($plugin->routing)?->kind);
             $this->replaced['tests'] = $plugin->get('tests');
             $plugin->set('tests', new class extends \livehand\abtestcraft\services\TestsService {
                 public function getTestByControlEntryId(int|string $entryId, int|string|null $siteId = null): ?Test
@@ -1023,7 +1029,7 @@ class VersionDeciderIntegrationTest extends Unit
             $plugin->beforeRenderPage($this->pageEvent($child));
             $this->assertTrue((new \ReflectionProperty($plugin, 'renderFailed'))->getValue($plugin));
             $this->assertSame([null, false, null], [
-                $plugin->routing->getDecision(), $plugin->routing->isCascaded(), $plugin->routing->getCascadeInfo(),
+                $this->decision($plugin->routing), $plugin->routing->isCascaded(), $plugin->routing->getCascadeInfo(),
             ]);
         });
     }
@@ -1045,6 +1051,63 @@ class VersionDeciderIntegrationTest extends Unit
             $impressions = (int) DailyStatsRecord::find()->where(['testId' => $test->id])->sum('impressions');
             $this->assertNotEquals($page->id, $event->variables['entry']->id, 'The variant');
             $this->assertSame([1, 1], [$this->rows($test), $impressions]);
+        });
+    }
+
+    /**
+     * A site's page cache that uses up the form answer while the page is kept out of caches, after the decision: an
+     * ordinary view then, as in 1.10, where the answer was asked for after that (review 4, finding 1)
+     */
+    public function testAFormAnswerUsedUpAfterDecidingIsAnOrdinaryView(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $this->onSite($page, function (ABTestCraft $plugin) use ($page, $test) {
+            $cache = new class extends PageCacheService {
+                public ?Test $test = null;
+                /** @var bool[] */
+                public array $answers = [];
+
+                public function isCacheGeneratorRequest(): bool
+                {
+                    return false;
+                }
+
+                public function excludeCurrentRequest(): void
+                {
+                    $this->answers[] = FormAnswer::isFor($this->test);
+                    parent::excludeCurrentRequest();
+                }
+            };
+            $cache->test = $test;
+            $plugin->set('pageCache', $cache);
+            $_COOKIE[FormAnswer::COOKIE] = (string) $test->id;
+            $event = $this->pageEvent($page);
+            $plugin->beforeRenderPage($event);
+            $plugin->routing->countView();
+            $impressions = (int) DailyStatsRecord::find()->where(['testId' => $test->id])->sum('impressions');
+            $this->assertFalse((new \ReflectionProperty($plugin, 'renderFailed'))->getValue($plugin));
+            $this->assertSame([true], $cache->answers);
+            $this->assertNotEquals($page->id, $event->variables['entry']->id, 'The variant');
+            $this->assertSame([1, 1], [$this->rows($test), $impressions]);
+            $this->assertArrayNotHasKey(FormAnswer::COOKIE, $_COOKIE);
+        });
+    }
+
+    /**
+     * A second routing service (a site's module rendering something else meanwhile) keeps its variant entries to
+     * itself: the plugin's routing still has the page's (review 4, finding 2)
+     */
+    public function testAnotherRoutingServiceLeavesThePagesVariantEntries(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $this->onSite($page, function (ABTestCraft $plugin) use ($page, $test) {
+            $plugin->beforeRenderPage($this->pageEvent($page));
+            $entries = new \ReflectionProperty(RoutingService::class, 'variantEntries');
+            $before = $entries->getValue($plugin->routing);
+            $this->assertArrayHasKey("{$test->id}:" . Test::VARIANT_VARIANT, $before);
+            Craft::$app->getUrlManager()->setMatchedElement(false);
+            (new RoutingService())->handleBeforeRender($this->pageEvent($page));
+            $this->assertSame($before, $entries->getValue($plugin->routing));
         });
     }
 
@@ -1086,6 +1149,14 @@ class VersionDeciderIntegrationTest extends Unit
         $this->assertNull($logger->afterFirst, 'Ran after the first read');
 
         return $logger->reads;
+    }
+
+    /**
+     * The decision for the page that routing rendered last (private: routing adds no public method)
+     */
+    private function decision(RoutingService $routing): ?Decision
+    {
+        return (new \ReflectionProperty($routing, 'decision'))->getValue($routing);
     }
 
     /**

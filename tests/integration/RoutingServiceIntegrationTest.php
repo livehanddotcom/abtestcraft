@@ -97,17 +97,11 @@ class RoutingServiceIntegrationTest extends Unit
         $test->id = 2000000000;
         $test->siteId = (int) $this->page->siteId;
         $test->controlEntryId = (int) $this->page->id;
-        // (The page's variant entries are the decider's since 1.11.0: emptied again after the swap)
-        $decider = ABTestCraft::getInstance()->decider;
-        (new \ReflectionProperty($decider, 'variantEntries'))
-            ->setValue($decider, ["{$test->id}:" . Test::VARIANT_VARIANT => clone $this->variant]);
+        (new \ReflectionProperty($routing, 'variantEntries'))
+            ->setValue($routing, ["{$test->id}:" . Test::VARIANT_VARIANT => clone $this->variant]);
 
         $event = new TemplateEvent(['template' => '_module/chosen', 'variables' => $variables ?? ['entry' => $this->page]]);
-        try {
-            (new \ReflectionMethod($routing, 'swapToVariant'))->invoke($routing, $event, $test, Test::VARIANT_VARIANT);
-        } finally {
-            $decider->forgetVariantEntries();
-        }
+        (new \ReflectionMethod($routing, 'swapToVariant'))->invoke($routing, $event, $test, Test::VARIANT_VARIANT);
 
         return $event;
     }

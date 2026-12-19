@@ -60,6 +60,14 @@ class RoutingService extends Component
     private ?array $clientPreview = null;
 
     /**
+     * Variant entries loaded for this page, by test and version (a page asks for the same one several times, the
+     * decision included)
+     *
+     * @var array<string, Entry|null>
+     */
+    private array $variantEntries = [];
+
+    /**
      * Handle the before render event to swap content if needed
      *
      * @param array{control: bool, descendant: bool, variant: bool}|null $roles How the page takes part in live tests
@@ -68,8 +76,7 @@ class RoutingService extends Component
      */
     public function handleBeforeRender(TemplateEvent $event, ?array $roles = null): void
     {
-        ABTestCraft::getInstance()->decider->forgetVariantEntries();
-        // (Nor an earlier render's decision, if this one fails before it has its own: PR #77 review 3)
+        $this->variantEntries = [];
         $this->decision = null;
 
         // Only process front-end requests
@@ -101,18 +108,17 @@ class RoutingService extends Component
             function (Test $test, ?array $cascade): void {
                 $this->isCascaded = $cascade !== null;
                 $this->cascadeInfo = $cascade;
-            }
+            },
+            $this->variantEntry(...)
         );
         $this->decision = $this->apply($this->decision, $event, $element);
     }
 
-    /** This request's decision for its page (VersionDecider), once its template has started rendering */
+    /**
+     * The decision for the page rendering now (VersionDecider), as apply() finished it. Private: a public method added
+     * here could clash with one a site's subclass of this service already has (PR #77 review 4)
+     */
     private ?Decision $decision = null;
-
-    public function getDecision(): ?Decision
-    {
-        return $this->decision;
-    }
 
     /**
      * What a decision does to this response and render: headers, a refused prefetch, the variant in the page's place,
@@ -710,7 +716,12 @@ class RoutingService extends Component
      */
     private function variantEntry(Test $test, string $key): ?Entry
     {
-        return ABTestCraft::getInstance()->decider->variantEntry($test, $key);
+        $cacheKey = $test->id . ':' . $key;
+        if (!array_key_exists($cacheKey, $this->variantEntries)) {
+            $this->variantEntries[$cacheKey] = $test->getVariantEntry($key);
+        }
+
+        return $this->variantEntries[$cacheKey];
     }
 
     /**

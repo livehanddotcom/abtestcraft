@@ -34,35 +34,6 @@ use livehand\abtestcraft\models\Variant;
 class VersionDecider extends Component
 {
     /**
-     * Variant entries loaded for this page, by test and version (a page asks for the same one several times, the
-     * decision included)
-     *
-     * @var array<string, Entry|null>
-     */
-    private array $variantEntries = [];
-
-    /**
-     * A version's entry, loaded once per page (RoutingService's lookups share it)
-     */
-    public function variantEntry(Test $test, string $key): ?Entry
-    {
-        $cacheKey = $test->id . ':' . $key;
-        if (!array_key_exists($cacheKey, $this->variantEntries)) {
-            $this->variantEntries[$cacheKey] = $test->getVariantEntry($key);
-        }
-
-        return $this->variantEntries[$cacheKey];
-    }
-
-    /**
-     * A new page: its variant entries are loaded again (RoutingService, as each page starts rendering)
-     */
-    public function forgetVariantEntries(): void
-    {
-        $this->variantEntries = [];
-    }
-
-    /**
      * What this request gets on this page. Writes nothing: no cookies, rows, headers or cache entries (a cookie that
      * isn't valid can be logged, as before).
      *
@@ -72,9 +43,15 @@ class VersionDecider extends Component
      * @param (\Closure(Test, array<string, mixed>|null): void)|null $found Told the running test, and the page above
      *        it the page is below, as soon as they're known: before the checks a site can change (its page cache, its
      *        filter). RoutingService shows them the page's cascade then, as before (PR #77 review 3)
+     * @param (\Closure(Test, string): ?Entry)|null $variantEntry Loads a version's entry: RoutingService passes its
+     *        own, which keeps the page's entries for the render (each router its own, as before: PR #77 review 4)
      */
-    public function decide(Entry $page, ?array $roles = null, ?\Closure $found = null): Decision
-    {
+    public function decide(
+        Entry $page,
+        ?array $roles = null,
+        ?\Closure $found = null,
+        ?\Closure $variantEntry = null,
+    ): Decision {
         // A preview link (any test status) decides the page on its own
         $request = Craft::$app->getRequest();
         if ($request instanceof Request && $request->getQueryParam(ShareLinksService::PREVIEW_PARAM) !== null) {
@@ -118,7 +95,7 @@ class VersionDecider extends Component
             return $cascade !== null ? $served->with(['runningCascade' => $cascade]) : $served;
         }
 
-        return $this->decideRunningTest($test, $cascade);
+        return $this->decideRunningTest($test, $cascade, $variantEntry);
     }
 
     /**
@@ -152,10 +129,13 @@ class VersionDecider extends Component
         if ($test === null) {
             return $decision->with(['kind' => Decision::NONE, 'reason' => 'Nothing to commit']);
         }
-        if ($decision->isFormAnswer) {
-            // Asked once: their next view of the test's pages is an ordinary one (as before, through isFor(); a site's
-            // module that asked it first has used the answer up, and this visitor isn't answering a form any more)
-            FormAnswer::isFor($test);
+        if ($decision->mayJoin || $decision->isFormAnswer) {
+            // Not a POST: whether this page answers a form, asked here as before, through isFor(), which uses it up
+            // (their next view of the test's pages is an ordinary one). decide() only read it: a site's code asked in
+            // between (its page cache, say) may have used it up, and then this is an ordinary view, as in 1.10 (PR #77
+            // review 4)
+            $isFormAnswer = FormAnswer::isFor($test);
+            $decision = $decision->with(['mayJoin' => !$isFormAnswer, 'isFormAnswer' => $isFormAnswer]);
         }
         $mayJoin = $decision->mayJoin && !($decision->isCascaded() && $plugin->pageVisits->isGoalPage($test));
         // (Through getOrAssignVariant(): a site's own assignment service still decides who is in the test)
@@ -322,7 +302,7 @@ class VersionDecider extends Component
      *
      * @param array<string, mixed>|null $cascade
      */
-    private function decideRunningTest(Test $test, ?array $cascade): Decision
+    private function decideRunningTest(Test $test, ?array $cascade, ?\Closure $variantEntry): Decision
     {
         $plugin = ABTestCraft::getInstance();
         // The response depends on the visitor's variant cookie, so it must never be stored in a shared/full-page
@@ -344,8 +324,9 @@ class VersionDecider extends Component
 
         // Without its variant entry (trashed, or not on this site) a test can't show the variant, and counting
         // visitors as "variant" while they see the original would corrupt the results
+        $variantEntry ??= static fn(Test $test, string $key): ?Entry => $test->getVariantEntry($key);
         foreach ($test->getActiveVersionKeys() as $key) {
-            if (Variant::isVariantKey($key) && !$this->variantEntry($test, $key)) {
+            if (Variant::isVariantKey($key) && !$variantEntry($test, $key)) {
                 return $decision(
                     Decision::UNAVAILABLE,
                     "Test '{$test->handle}' is running but the entry for {$key} is missing; nobody is assigned"
