@@ -824,6 +824,149 @@ class FrontEndIntegrationTest extends Unit
     }
 
     // ========================================
+    // Choosing the version: what each outcome writes (the baseline for the VersionDecider refactor,
+    // docs/internal/edge-p1/DESIGN.md section 3)
+    // ========================================
+
+    /**
+     * Exactly the cookies and headers of a first view, a returning view and a page without a test
+     */
+    public function testAFirstAndAReturningViewSetExactlyTheseCookies(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $cookie = "_abtestcraft_{$test->siteId}_{$test->handle}";
+
+        $first = $this->get('/pages/original-page');
+        $this->assertSame(200, $first['status']);
+        $set = $this->abtestcraftCookies($first);
+        ksort($set);
+        $this->assertSame([$cookie, '_abtestcraft_on', '_abtestcraft_vid'], array_keys($set));
+        $this->assertSame([$this->cookieFor($test, 'variant'), '1'], [$set[$cookie], $set['_abtestcraft_on']]);
+        $this->assertSame('private, no-cache', strtolower($first['headers']['cache-control'] ?? ''));
+        $this->assertArrayNotHasKey('x-robots-tag', $first['headers']);
+        $this->assertSame([1, 1, 1], [$this->visitorCount($test), $this->dailyVisitors($test)['variant'], $this->impressions($test)]);
+
+        $again = $this->get('/pages/original-page', $first['cookies']);
+        $renewed = $this->abtestcraftCookies($again);
+        ksort($renewed);
+        $this->assertSame($set, $renewed, 'The same three cookies, renewed');
+        $this->assertSame('private, no-cache', strtolower($again['headers']['cache-control'] ?? ''));
+        $this->assertSame([1, 1, 2], [$this->visitorCount($test), $this->dailyVisitors($test)['variant'], $this->impressions($test)]);
+
+        $plain = $this->get('/pages/contact', $first['cookies']);
+        $this->assertSame([], $this->abtestcraftCookies($plain), 'Nothing on a page without a test');
+        $this->assertStringNotContainsString('private', strtolower($plain['headers']['cache-control'] ?? ''));
+    }
+
+    /**
+     * Someone in a version the guardrail switched off sees the original, uncounted, and their cookies are still
+     * renewed (the version is checked after the visitor is looked up)
+     */
+    public function testASwitchedOffVersionsVisitorStillHasTheirCookiesRenewed(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $cookie = "_abtestcraft_{$test->siteId}_{$test->handle}";
+        $first = $this->get('/pages/original-page');
+        Db::update('{{%abtestcraft_variants}}', ['disabledAt' => Db::prepareDateForDb(new DateTime())], ['testId' => $test->id, 'key' => 'variant']);
+        ABTestCraft::getInstance()->variants->forget((int) $test->id);
+
+        $again = $this->get('/pages/original-page', $first['cookies']);
+        $this->assertSame('Original page', $this->title($again));
+        $this->assertPrivate($again);
+        $renewed = $this->abtestcraftCookies($again);
+        ksort($renewed);
+        $this->assertSame([$cookie, '_abtestcraft_on', '_abtestcraft_vid'], array_keys($renewed));
+        $this->assertSame($this->cookieFor($test, 'variant'), $renewed[$cookie]);
+        $this->assertSame([1, 1], [$this->visitorCount($test), $this->impressions($test)], 'Not counted again');
+    }
+
+    /**
+     * A visitor ID with a row but without the test's own cookie: the cookie comes back from the row (whatever the split
+     * says now), and they aren't counted again
+     */
+    public function testAVisitorWhoLostTheTestsCookieGetsItBackFromTheirRow(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $cookie = "_abtestcraft_{$test->siteId}_{$test->handle}";
+        $first = $this->get('/pages/original-page');
+        Db::update('{{%abtestcraft_variants}}', ['trafficShare' => 0], ['testId' => $test->id]);
+        ABTestCraft::getInstance()->variants->forget((int) $test->id);
+
+        $back = $this->get('/pages/original-page', ['_abtestcraft_vid' => $first['cookies']['_abtestcraft_vid']]);
+        $this->assertSame('Variant page', $this->title($back), 'Their version, from the row');
+        $this->assertSame($this->cookieFor($test, 'variant'), $back['newCookies'][$cookie] ?? null);
+        $this->assertSame($first['cookies']['_abtestcraft_vid'], $back['newCookies']['_abtestcraft_vid'] ?? null);
+        $this->assertSame('1', $back['newCookies']['_abtestcraft_on'] ?? null);
+        $this->assertSame([1, 1, 2], [$this->visitorCount($test), $this->dailyVisitors($test)['variant'], $this->impressions($test)]);
+    }
+
+    /**
+     * The form-answer cookie is used up where the plugin asks whether someone may join: for someone already in the test
+     * too. A POST, an excluded visitor and an editor's preview never ask, so it stays.
+     */
+    public function testTheFormAnswerCookieIsUsedUpOnlyWhereJoiningIsAsked(): void
+    {
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $form = ['_abtestcraft_form' => (string) $test->id];
+        $first = $this->get('/pages/original-page');
+
+        $returning = $this->get('/pages/original-page', $first['cookies'] + $form);
+        $this->assertSame('Variant page', $this->title($returning));
+        $this->assertSame('', $returning['newCookies']['_abtestcraft_form'] ?? null, 'Used up');
+        $this->assertSame([1, 2], [$this->visitorCount($test), $this->impressions($test)]);
+
+        $new = $this->get('/pages/original-page', $form);
+        $this->assertSame('Original page', $this->title($new), 'Someone new waits for their next view');
+        $this->assertSame('', $new['newCookies']['_abtestcraft_form'] ?? null);
+        $this->assertArrayNotHasKey('_abtestcraft_vid', $new['newCookies']);
+
+        $bot = $this->get('/pages/original-page', $form, 'curl/8.5.0');
+        $this->assertArrayNotHasKey('_abtestcraft_form', $bot['newCookies'], 'Excluded: not asked');
+        $this->assertSame([1, 2], [$this->visitorCount($test), $this->impressions($test)], 'Someone new and a bot: not counted');
+
+        $session = $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['X-Requested-With: XMLHttpRequest']);
+        $post = $this->post('/pages/original-page', ['CRAFT_CSRF_TOKEN' => $session['json']['csrfTokenValue'] ?? ''], $session['cookies'] + $first['cookies'] + $form);
+        $this->assertSame('Variant page', $this->title($post));
+        $this->assertArrayNotHasKey('_abtestcraft_form', $post['newCookies'], 'A POST: not asked');
+        $this->assertSame([1, 3], [$this->visitorCount($test), $this->impressions($test)], 'Someone in the test posting: counted');
+
+        [$cookies, $user] = $this->editorSession();
+        try {
+            $preview = $this->get('/pages/original-page?abtestcraft=variant', $cookies + $form);
+            $this->assertSame('Variant page', $this->title($preview));
+            $this->assertArrayNotHasKey('_abtestcraft_form', $preview['newCookies'], 'An editor preview: not asked');
+        } finally {
+            Craft::$app->getElements()->deleteElement($user, true);
+        }
+        $this->assertSame([1, 3], [$this->visitorCount($test), $this->impressions($test)], 'An editor preview: not counted');
+    }
+
+    /**
+     * An expired preview link on a page showing an ended test's winner: the winner, as everyone gets it, with the
+     * preview link's own headers and note
+     */
+    public function testAnExpiredPreviewLinkOnAPageShowingAWinnerShowsTheWinner(): void
+    {
+        $test = $this->createTest([
+            'status' => Test::STATUS_COMPLETED,
+            'winnerVariant' => Test::VARIANT_VARIANT,
+            'serveWinner' => true,
+            'endedAt' => '-1 day',
+        ]);
+        $shareLinks = ABTestCraft::getInstance()->shareLinks;
+        $link = $shareLinks->create($test, ShareLink::TYPE_PREVIEW, 1);
+        Db::update('{{%abtestcraft_share_links}}', ['expiresAt' => Db::prepareDateForDb(new DateTime('-1 minute'))], ['id' => $link->id]);
+
+        $response = $this->get('/pages/original-page?abtestcraft-preview=' . rawurlencode($link->token));
+        $this->assertSame('Variant page', $this->title($response), 'The winner');
+        $this->assertStringContainsString('has expired or was revoked', $response['body']);
+        $this->assertSame('noindex, nofollow', $response['headers']['x-robots-tag'] ?? null);
+        $this->assertSame('no-referrer', $response['headers']['referrer-policy'] ?? null);
+        $this->assertPrivate($response);
+        $this->assertSame([], $this->abtestcraftCookies($response));
+    }
+
+    // ========================================
     // Tests that aren't running
     // ========================================
 
