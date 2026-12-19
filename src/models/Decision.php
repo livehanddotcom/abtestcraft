@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\models;
 
 /**
- * Which version of a page a request gets, and why: VersionDecider's answer. Deciding writes nothing; commit() makes
- * the visitor's part of it real (cookies, their row) and gives the final decision; RoutingService then applies it to
- * the response and the render. See docs/internal/edge-p1/DESIGN.md.
+ * Which version of a page a request gets, and why: VersionDecider's answer. Deciding writes nothing; RoutingService
+ * applies it to the response and the render, and has commit() finish it where the writes were before: the visitor's
+ * cookies and row, and the reads that came after a write. See docs/internal/edge-p1/DESIGN.md.
  */
 final class Decision
 {
@@ -19,6 +19,11 @@ final class Decision
     public const WINNER = 'winner';
     /** A winner shown only to a group this visitor isn't in (or Blitz's generator): the original */
     public const WINNER_NOT_FOR_VISITOR = 'winnerNotForVisitor';
+    /**
+     * A winner shown only to its group: commit() works out whether this visitor is in it, once the page is kept out of
+     * shared caches (and varies by device), and turns it into WINNER or WINNER_NOT_FOR_VISITOR
+     */
+    public const GROUP_WINNER = 'groupWinner';
     /** An editor asking for the original of a page showing a winner (`?abtestcraft=control`) */
     public const EDITOR_ORIGINAL = 'editorOriginal';
     /** Blitz's cache generator: the original, uncounted, kept out of the cache */
@@ -51,8 +56,10 @@ final class Decision
      *        (CascadeService::getCascadeInfo())
      * @param array{state: string, link?: ShareLink|null, variantMissing?: bool}|null $previewLink A preview link's
      *        state, `ok` or `invalid` (expired, revoked, or not for this page: the page everyone sees, with a note)
-     * @param VisitorState|null $visitor What was read about the visitor, for commit()
-     * @param bool $mayJoin Whether someone new to the test joins on this view
+     * @param array<string, mixed>|null $runningCascade A running test above the page, for a page a queue job renders
+     *        (the original for it, but Twig's isCascaded() answers as for a visitor)
+     * @param bool $mayJoin Whether someone new to the test joins on this view (commit() also keeps them out on the
+     *        test's goal page below it)
      * @param bool $isFormAnswer Whether the page answers a form sent from the test's pages (commit() uses it up)
      * @param bool $isFramePrefetch A Turbo frame's prefetch by someone in the test: their version, not counted
      * @param string $reason Why, in a few words, for logs and diagnostics
@@ -66,7 +73,7 @@ final class Decision
         public readonly bool $varyByDevice = false,
         public readonly ?array $cascade = null,
         public readonly ?array $previewLink = null,
-        public readonly ?VisitorState $visitor = null,
+        public readonly ?array $runningCascade = null,
         public readonly bool $mayJoin = false,
         public readonly bool $isFormAnswer = false,
         public readonly bool $isFramePrefetch = false,

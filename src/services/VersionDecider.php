@@ -20,37 +20,22 @@ use livehand\abtestcraft\models\Variant;
 /**
  * Which version of a page a request gets, in one place (docs/internal/edge-p1/DESIGN.md):
  * - decide() works it out and writes nothing;
- * - commit() makes the visitor's part real: their cookies and row, the form answer used up, a preview link's use, a
- *   withdrawn consent's cookies removed;
- * - RoutingService applies it to the response and the render, and counts the view once the page has shown.
+ * - RoutingService applies it to the response and the render, and counts the view once the page has shown;
+ * - commit(), called by RoutingService where the writes were before, finishes it: a withdrawn consent's cookies
+ *   removed, a preview link's use, whether the visitor is in a winner's group, the form answer used up, the visitor's
+ *   cookies and row. A write the error handling doesn't make again (a preview link's headers, Vary, a used-up form
+ *   answer) still comes before the reads that followed it, so a failed read can't lose it; and the page is kept out of
+ *   shared caches before the visitor gets cookies (PR #77 review).
  *
  * The order of the checks is the order they had in RoutingService::handleBeforeRender(): a preview link, the running
- * test (by page, then by the page above), then a shown winner.
+ * test (by page, then by the page above), then a shown winner. Each render decides again: a page rendered twice in a
+ * request (a site's module trying again after an error) gets what it got before 1.11.0.
  */
 class VersionDecider extends Component
 {
-    /** @var array<string, Decision> This request's decisions, by page */
-    private array $decisions = [];
-
     /**
-     * The decision for a page in this request, made and committed once: a page rendered twice in a request (an error
-     * page after it started) gets the same one, and the visitor's cookies are sent once. Not kept outside a visitor's
-     * own site request: a queue job's render isn't theirs, and a long-running worker renders pages again later.
-     *
-     * @param array{control: bool, descendant: bool, variant: bool}|null $roles TestsService::getLiveRolesForEntry()
-     */
-    public function forRequest(Entry $page, ?array $roles = null): Decision
-    {
-        if (!VisitorRequest::isOwn()) {
-            return $this->commit($this->decide($page, $roles));
-        }
-        $key = $page->id . ':' . $page->siteId;
-
-        return $this->decisions[$key] ??= $this->commit($this->decide($page, $roles));
-    }
-
-    /**
-     * What this request gets on this page. Writes nothing: no cookies, rows, headers or cache entries.
+     * What this request gets on this page. Writes nothing: no cookies, rows, headers or cache entries (a cookie that
+     * isn't valid can be logged, as before).
      *
      * @param array{control: bool, descendant: bool, variant: bool}|null $roles How the page takes part in live tests
      *        (TestsService::getLiveRolesForEntry()), when already known: a page that's neither a test's original page
@@ -92,15 +77,19 @@ class VersionDecider extends Component
         if (!$test || !$test->isRunning() || VisitorRequest::inJob()) {
             // No running test here: the page may be showing a finished
             // test's winning variant to everyone
-            return $this->decideServedWinner($page);
+            $served = $this->decideServedWinner($page);
+
+            // (A job's page below a running test: Twig's isCascaded() still says so)
+            return $cascade !== null ? $served->with(['runningCascade' => $cascade]) : $served;
         }
 
         return $this->decideRunningTest($test, $cascade);
     }
 
     /**
-     * Makes the visitor's part of a decision real, and gives the final decision: a visitor's version is only known
-     * once they're assigned (or not), and a version the guardrail switched off is the original for them
+     * Finishes a decision, once RoutingService has protected the response: its writes, and the reads that came after
+     * them. Gives the final decision: a visitor's version is only known once they're assigned (or not), a version the
+     * guardrail switched off is the original for them, and a group's winner is for its group only.
      */
     public function commit(Decision $decision): Decision
     {
@@ -116,6 +105,8 @@ class VersionDecider extends Component
                     $plugin->shareLinks->markUsed($link);
                 }
                 return $decision;
+            case Decision::GROUP_WINNER:
+                return $this->commitGroupWinner($decision);
             case Decision::VISITOR:
                 break;
             default:
@@ -123,20 +114,25 @@ class VersionDecider extends Component
         }
 
         $test = $decision->test;
-        $visitor = $decision->visitor;
-        if ($test === null || $visitor === null) {
+        if ($test === null) {
             return $decision->with(['kind' => Decision::NONE, 'reason' => 'Nothing to commit']);
         }
         if ($decision->isFormAnswer) {
             // Asked once: their next view of the test's pages is an ordinary one
             FormAnswer::consume();
         }
-        $version = $plugin->assignment->commit($test, $visitor, $decision->mayJoin, true);
+        $mayJoin = $decision->mayJoin && !($decision->isCascaded() && $plugin->pageVisits->isGoalPage($test));
+        // (Through getOrAssignVariant(): a site's own assignment service still decides who is in the test)
+        $version = $plugin->assignment->getOrAssignVariant($test, true, $mayJoin);
         if ($version === null) {
             // The test is limited to some visitors and this one isn't one of them (or may not join on this page): the
             // original page, with no cookie or count (the page stays out of shared caches, as matching visitors get
             // another version at the same address)
-            return $decision->with(['kind' => Decision::NOT_JOINING, 'reason' => 'Not joining the test now']);
+            return $decision->with([
+                'kind' => Decision::NOT_JOINING,
+                'mayJoin' => $mayJoin,
+                'reason' => 'Not joining the test now',
+            ]);
         }
         // A variant the safety guardrail switched off: its visitors see the original from then on, and aren't counted
         // any more (its results stay as they were when it was switched off)
@@ -150,8 +146,33 @@ class VersionDecider extends Component
         return $decision->with([
             'kind' => Decision::IN_TEST,
             'version' => $version,
+            'mayJoin' => $mayJoin,
             'counted' => !$decision->isFramePrefetch,
             'reason' => $decision->isFramePrefetch ? 'A frame prefetch: not counted again' : '',
+        ]);
+    }
+
+    /**
+     * A winner shown only to its group: whether this visitor is in it (read after the page is kept out of shared
+     * caches and set to vary by device, as before)
+     */
+    private function commitGroupWinner(Decision $decision): Decision
+    {
+        $test = $decision->test;
+        if ($test === null) {
+            return $decision->with(['kind' => Decision::NONE, 'reason' => 'Nothing to commit']);
+        }
+        if (!VisitorGroups::matches($test->targeting, ABTestCraft::getInstance()->segments->getCurrentGroups())) {
+            return $decision->with([
+                'kind' => Decision::WINNER_NOT_FOR_VISITOR,
+                'reason' => 'Not in the winner\'s group',
+            ]);
+        }
+
+        return $decision->with([
+            'kind' => Decision::WINNER,
+            'version' => $test->winnerVariant,
+            'reason' => 'The winner, shown to its group',
         ]);
     }
 
@@ -169,7 +190,11 @@ class VersionDecider extends Component
             && (int) $test->controlEntryId === (int) $page->id
             && (int) $test->siteId === (int) $page->siteId;
         if (!$isThisPage) {
-            return $this->decideServedWinner($page)->with(['previewLink' => ['state' => 'invalid']]);
+            // (Kept out of shared caches, like every page opened with a preview link)
+            return $this->decideServedWinner($page)->with([
+                'previewLink' => ['state' => 'invalid'],
+                'excluded' => true,
+            ]);
         }
 
         // Any of the test's versions (the first variant when none or an unknown one is asked for)
@@ -235,24 +260,18 @@ class VersionDecider extends Component
             );
         }
 
-        // Shown only to the test's group: the page depends on the visitor (and on their device, for a device group)
-        $groupDecision = fn(string $kind, string $reason) => new Decision(
-            $kind,
+        // Shown only to the test's group: the page depends on the visitor (and on their device, for a device group).
+        // Whether this visitor is in it is for commit().
+        $isGenerator = $plugin->pageCache->isCacheGeneratorRequest();
+
+        return new Decision(
+            $isGenerator ? Decision::WINNER_NOT_FOR_VISITOR : Decision::GROUP_WINNER,
             test: $test,
-            version: $kind === Decision::WINNER ? $test->winnerVariant : null,
             excluded: true,
             cascade: $cascade,
             varyByDevice: ($test->targeting['device'] ?? VisitorGroups::ALL) !== VisitorGroups::ALL,
-            reason: $reason,
+            reason: $isGenerator ? 'Blitz\'s generator gets the original' : 'A winner for a group',
         );
-        if ($plugin->pageCache->isCacheGeneratorRequest()) {
-            return $groupDecision(Decision::WINNER_NOT_FOR_VISITOR, 'Blitz\'s generator gets the original');
-        }
-        if (!VisitorGroups::matches($test->targeting, $plugin->segments->getCurrentGroups())) {
-            return $groupDecision(Decision::WINNER_NOT_FOR_VISITOR, 'Not in the winner\'s group');
-        }
-
-        return $groupDecision(Decision::WINNER, 'The winner, shown to its group');
     }
 
     /**
@@ -322,15 +341,12 @@ class VersionDecider extends Component
         // the form, without what they had filled in, and their conversion counted for it (R24-JZ-1, KA-1)
         // The same when the form answers with a redirect, and on a page below the tested one that's the test's own
         // goal: who comes there first has seen neither version, and counted as converted at once (R25-LB-1, LB-2)
+        // (commit() also uses up the form answer, then checks for the goal page, then reads the visitor)
         $isPost = Craft::$app->getRequest()->getIsPost();
         $isFormAnswer = !$isPost && FormAnswer::isFor($test);
-        $mayJoin = !$isPost
-            && !$isFormAnswer
-            && !($cascade !== null && $plugin->pageVisits->isGoalPage($test));
 
         return $decision(Decision::VISITOR, 'A visitor', [
-            'visitor' => $plugin->assignment->findVisitor($test),
-            'mayJoin' => $mayJoin,
+            'mayJoin' => !$isPost && !$isFormAnswer,
             'isFormAnswer' => $isFormAnswer,
             'isFramePrefetch' => $isFramePrefetch,
         ]);

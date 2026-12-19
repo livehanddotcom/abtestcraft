@@ -64,7 +64,7 @@ class AssignmentService extends Component
 
     /**
      * What the request says about the visitor in this test: their cookies, and their row if they have a visitor ID.
-     * Writes nothing, and reads the row once (commit() uses it instead of looking again).
+     * Writes nothing (a cookie that isn't valid can be logged).
      */
     public function findVisitor(Test $test): VisitorState
     {
@@ -97,6 +97,21 @@ class AssignmentService extends Component
      */
     public function commit(Test $test, VisitorState $state, bool $mayJoin = true, bool $countLater = false): ?string
     {
+        try {
+            return $this->commitVisitor($test, $state, $mayJoin, $countLater);
+        } finally {
+            $this->readRow = null;
+        }
+    }
+
+    /**
+     * @var array{0: int, 1: string, 2: string|null}|null The visitor's row in a test as commit() last read it (test,
+     *      visitor ID, version): assignVariant() needn't look again
+     */
+    private ?array $readRow = null;
+
+    private function commitVisitor(Test $test, VisitorState $state, bool $mayJoin, bool $countLater): ?string
+    {
         $this->countLater = $countLater;
         $variant = $state->cookieVersion;
         if ($variant !== null) {
@@ -113,7 +128,7 @@ class AssignmentService extends Component
             if (!$mayJoin || !VisitorGroups::matches($test->targeting, $groups)) {
                 return null;
             }
-            $variant = $this->assignVariant($test, $state);
+            $variant = $this->assignVariant($test);
         }
 
         // Also covers visitors assigned before the marker existed. Renewed
@@ -317,8 +332,14 @@ class AssignmentService extends Component
     private function getStoredVariant(Test $test, VisitorState $state): ?string
     {
         $visitorId = $state->visitorId;
-        $version = $state->rowVersion;
-        if ($visitorId === null || $version === null || !in_array($version, $test->getVersionKeys(), true)) {
+        if ($visitorId === null) {
+            return null;
+        }
+        // Without a row when findVisitor() looked, it's looked for again (as before 1.11.0): the visitor's other tab
+        // can have saved one since
+        $version = $state->hasRow ? $state->rowVersion : $this->findRowVersion($test, $visitorId);
+        $this->readRow = [(int) $test->id, $visitorId, $version];
+        if ($version === null || !in_array($version, $test->getVersionKeys(), true)) {
             return null;
         }
 
@@ -381,27 +402,34 @@ class AssignmentService extends Component
     }
 
     /**
-     * Assign a variant to the current visitor
-     *
-     * @param VisitorState|null $state What findVisitor() read, so the visitor's row isn't looked up again
+     * The version in the visitor's row in a test, if they have one
      */
-    public function assignVariant(Test $test, ?VisitorState $state = null): string
+    private function findRowVersion(Test $test, string $visitorId): ?string
+    {
+        $version = (new Query())
+            ->select(['variant'])
+            ->from(VisitorRecord::tableName())
+            ->where(['testId' => $test->id, 'visitorId' => $visitorId])
+            ->scalar();
+
+        return is_string($version) ? $version : null;
+    }
+
+    /**
+     * Assign a variant to the current visitor
+     */
+    public function assignVariant(Test $test): string
     {
         $visitorId = $this->getOrCreateVisitorId();
         // Renewed with each test, so it lasts as long as the newest test's cookie
         $this->setVisitorIdCookie($visitorId);
 
-        // Check database for existing assignment (read already, unless the visitor ID is new: one from the visitor's
-        // overlapping first visit can have a row)
-        if ($state !== null && $state->visitorId === $visitorId) {
-            $existing = $state->rowVersion;
-        } else {
-            $existing = (new Query())
-                ->select(['variant'])
-                ->from(VisitorRecord::tableName())
-                ->where(['testId' => $test->id, 'visitorId' => $visitorId])
-                ->scalar();
-        }
+        // Check database for existing assignment (read just before by commit(), unless the visitor ID is new: one
+        // from the visitor's overlapping first visit can have a row)
+        $readRow = $this->readRow;
+        $existing = $readRow !== null && $readRow[0] === (int) $test->id && $readRow[1] === $visitorId
+            ? $readRow[2]
+            : $this->findRowVersion($test, $visitorId);
 
         if (is_string($existing)) {
             // Set cookie and return

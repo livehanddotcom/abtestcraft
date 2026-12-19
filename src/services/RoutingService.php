@@ -90,8 +90,13 @@ class RoutingService extends Component
             return;
         }
 
-        $this->decision = ABTestCraft::getInstance()->decider->forRequest($element, $roles);
-        $this->apply($this->decision, $event, $element);
+        // A page opened with a preview link is protected before anything is looked up: if a lookup fails, the error
+        // handling only keeps the page out of page caches, and its headers would be gone
+        if (PageCacheService::isPreviewLinkRequest()) {
+            $this->protectPreviewLink();
+        }
+        $this->decision = ABTestCraft::getInstance()->decider->decide($element, $roles);
+        $this->decision = $this->apply($this->decision, $event, $element);
     }
 
     /** This request's decision for its page (VersionDecider), once its template has started rendering */
@@ -105,34 +110,43 @@ class RoutingService extends Component
     /**
      * What a decision does to this response and render: headers, a refused prefetch, the variant in the page's place,
      * the state the Twig helpers read, and the view counted once the page has shown. In the order
-     * handleBeforeRender() did them when it also decided.
+     * handleBeforeRender() did them when it also decided, with the decision committed (VersionDecider::commit())
+     * where its writes were.
+     *
+     * @return Decision The final decision
      */
-    private function apply(Decision $decision, TemplateEvent $event, Entry $element): void
+    private function apply(Decision $decision, TemplateEvent $event, Entry $element): Decision
     {
         $plugin = ABTestCraft::getInstance();
         if ($decision->previewLink !== null) {
-            $this->applyPreviewLink($decision, $event, $element);
             if ($decision->kind === Decision::PREVIEW_LINK) {
-                return;
+                return $this->applyPreviewLink($decision, $event, $element);
             }
+            // Expired, revoked or for another page: the page everyone sees (the decision's kind), with a note
+            $this->clientPreview = ['state' => 'invalid'];
         } else {
             $this->isCascaded = false;
             $this->cascadeInfo = null;
         }
+        if ($decision->runningCascade !== null) {
+            // A queue job's page below a running test (R19-Q4): the original, still cascaded for Twig
+            $this->isCascaded = true;
+            $this->cascadeInfo = $decision->runningCascade;
+        }
 
         switch ($decision->kind) {
             case Decision::NONE:
-                return;
+                return $decision;
             case Decision::EDITOR_ORIGINAL:
             case Decision::WINNER:
             case Decision::WINNER_NOT_FOR_VISITOR:
-                $this->showServedWinner($decision, $event, $element);
-                return;
+            case Decision::GROUP_WINNER:
+                return $this->showServedWinner($decision, $event, $element);
         }
 
         $test = $decision->test;
         if ($test === null) {
-            return;
+            return $decision;
         }
         $this->isCascaded = $decision->isCascaded();
         $this->cascadeInfo = $decision->cascade;
@@ -144,18 +158,27 @@ class RoutingService extends Component
         switch ($decision->kind) {
             case Decision::UNAVAILABLE:
                 Craft::warning($decision->reason, self::class . '::handleBeforeRender');
-                return;
+                return $decision;
             case Decision::REFUSED:
                 $this->refusePrefetch();
-                return;
+                return $decision;
             case Decision::EDITOR_PREVIEW:
                 $this->isEditorPreview = true;
                 break;
-            case Decision::IN_TEST:
+            case Decision::EXCLUDED:
+                // The original; visitors who withdrew consent also lose their cookies
+                return $plugin->decider->commit($decision);
+            case Decision::VISITOR:
+                // Their version, assigning one if they're new: only now that the page is kept out of shared caches
+                $decision = $plugin->decider->commit($decision);
+                if ($decision->kind !== Decision::IN_TEST) {
+                    // Someone not joining, a version switched off: the original
+                    return $decision;
+                }
                 break;
             default:
-                // Blitz's generator, an excluded visitor, someone not joining, a version switched off: the original
-                return;
+                // Blitz's generator: the original
+                return $decision;
         }
 
         $variant = (string) $decision->version;
@@ -187,6 +210,8 @@ class RoutingService extends Component
         if ($decision->counted) {
             $this->countOncePageIsShown($test, $variant);
         }
+
+        return $decision;
     }
 
     /** @var array{0: Test, 1: string}|null The visitor's view of a tested page, not counted yet */
@@ -256,20 +281,13 @@ class RoutingService extends Component
     }
 
     /**
-     * A page opened with a preview link: show the version the link asks for,
-     * without assigning, tracking or counting the visitor, whatever the
-     * test's status (so a client can approve a variant before it starts).
-     * A link that's expired, revoked or for another page shows the page
-     * everyone sees, also uncounted, with a note saying so.
+     * A page opened with a preview link, valid or not: never cache it, keep it out of search engines, and don't send
+     * the token to other sites in the Referer header. The headers are set again once the response is final: SEO
+     * plugins replace X-Robots-Tag.
      */
-    private function applyPreviewLink(Decision $decision, TemplateEvent $event, Entry $element): void
+    private function protectPreviewLink(): void
     {
-        $plugin = ABTestCraft::getInstance();
-
-        // Never cache it, keep it out of search engines, and don't send the
-        // token to other sites in the Referer header. The headers are set again
-        // once the response is final: SEO plugins replace X-Robots-Tag.
-        $plugin->pageCache->excludeCurrentRequest();
+        ABTestCraft::getInstance()->pageCache->excludeCurrentRequest();
         $robots = ['name' => 'robots', 'content' => 'noindex, nofollow'];
         Craft::$app->getView()->registerMetaTag($robots, 'abtestcraft-robots');
         Event::on(Response::class, Response::EVENT_AFTER_PREPARE, function (Event $event) {
@@ -280,13 +298,21 @@ class RoutingService extends Component
             }
         });
         PrivatePage::protect(false);
+    }
 
+    /**
+     * A page opened with a valid preview link: show the version the link asks for,
+     * without assigning, tracking or counting the visitor, whatever the
+     * test's status (so a client can approve a variant before it starts).
+     * (A link that's expired, revoked or for another page shows the page
+     * everyone sees, also uncounted, with a note saying so: apply().)
+     */
+    private function applyPreviewLink(Decision $decision, TemplateEvent $event, Entry $element): Decision
+    {
         $test = $decision->test;
         $version = (string) $decision->version;
-        if ($decision->kind !== Decision::PREVIEW_LINK || $test === null) {
-            // Expired, revoked or for another page: the page everyone sees (the decision's kind), with a note
-            $this->clientPreview = ['state' => 'invalid'];
-            return;
+        if ($test === null) {
+            return $decision;
         }
 
         if (Variant::isVariantKey($version)) {
@@ -304,6 +330,9 @@ class RoutingService extends Component
             'version' => $version,
             'variantMissing' => (bool) ($decision->previewLink['variantMissing'] ?? false),
         ];
+
+        // The link's use, last: a failure saving it leaves the preview as it is
+        return ABTestCraft::getInstance()->decider->commit($decision);
     }
 
     /**
@@ -389,7 +418,7 @@ class RoutingService extends Component
      * was tested on (checked on each request, with no cookies). The page then
      * depends on the visitor, so it's kept out of shared caches.
      */
-    private function showServedWinner(Decision $decision, TemplateEvent $event, Entry $element): void
+    private function showServedWinner(Decision $decision, TemplateEvent $event, Entry $element): Decision
     {
         $pageCache = ABTestCraft::getInstance()->pageCache;
         if ($decision->excluded) {
@@ -400,9 +429,13 @@ class RoutingService extends Component
         if ($decision->varyByDevice) {
             $pageCache->varyByDevice();
         }
+        if ($decision->kind === Decision::GROUP_WINNER) {
+            // Whether this visitor is in the group, now that the page varies
+            $decision = ABTestCraft::getInstance()->decider->commit($decision);
+        }
         $test = $decision->test;
         if ($decision->kind !== Decision::WINNER || $test === null) {
-            return;
+            return $decision;
         }
 
         $cascadeInfo = $decision->cascade;
@@ -412,7 +445,7 @@ class RoutingService extends Component
             if ($this->variantEntry($test, (string) $test->winnerVariant)) {
                 $this->servedTest = $test;
             }
-            return;
+            return $decision;
         }
 
         // The winning variant's entry takes the tested page's place among the page's ancestors
@@ -424,6 +457,8 @@ class RoutingService extends Component
             $this->isCascaded = true;
             $this->cascadeInfo = $cascadeInfo;
         }
+
+        return $decision;
     }
 
     /**
