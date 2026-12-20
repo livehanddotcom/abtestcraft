@@ -894,7 +894,8 @@ If Diagnostics keeps reporting `session`, check the layout as well as the page t
 - **Caching each version** switched on and in effect (Blitz with file storage).
 - **A site URL** that's HTTPS, with each site on its own host or path.
 - **Your domain on Cloudflare,** proxied. Set **Caching Level** to **Standard**, Cloudflare's default, and don't add a Cache Everything rule for HTML pages.
-- **A Cloudflare Worker.** As of December 2026, Workers Free includes 100,000 requests a day at up to 10 ms of CPU each; Workers Paid starts at USD 5 a month. Every request on the Worker's route counts, including those it passes to your server. Keep images, styles and scripts off the route where you can.
+- **A Cloudflare Worker.** As of December 2026, Workers Free includes 100,000 requests a day at up to 10 ms of CPU each; Workers Paid starts at USD 5 a month. Every request on the Worker's route counts, including those it passes to your server. Keep images, styles and scripts off the route where you can: add a route for their folder (for example `example.com/assets/*`) with no Worker.
+- **Craft's queue running.** While a page refresh waits in the queue, the Worker sends everyone to your server.
 - **One shared secret.**
 
 **The secret** is 32 random bytes, base64url without padding (43 characters). To make one:
@@ -910,7 +911,7 @@ Set it as `ABTESTCRAFT_EDGE_SECRET` in your server's environment, and as the Wor
 2. In **ABTestCraft > Settings**, switch on **Serve test visitors from Cloudflare**. Nothing changes for visitors until the Worker's route covers their pages.
 3. Select **Download Worker**. The file has your sites' addresses built in.
 4. Create the Worker from that file, with compatibility date `2026-12-01`.
-5. Add a route for just the Check address, `<your site>/_abtc-edge-check` (for a site at a path, `<host>/<path>/_abtc-edge-check`). Set the route to fail open.
+5. Add a route for just the Check address, `<your site>/_abtc-edge-check` (for a site at a path, `<host>/<path>/_abtc-edge-check`). Set the route to fail open. Add routes in Cloudflare's dashboard (your domain > **Workers Routes**), not in a Wrangler config file: deploying with Wrangler sets the routes it lists back to failing closed.
 6. Select **Check** on the settings page. It needs a running test on a page with two versions, and should say **Two versions verified.** If it says the second copy failed, set Cloudflare's Caching Level to Standard and check again.
 7. Add the route for the whole site (for example `example.com/*`), also failing open.
 
