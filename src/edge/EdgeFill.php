@@ -36,7 +36,9 @@ final class EdgeFill
             || !EdgeProtocol::verify($request, 'copy', $wire, $match[1])
             || $request->getQueryParamsWithoutPath() !== ['__abtc' => $match[2]]
         ) {
-            self::reject(Craft::$app->getResponse());
+            /** @var Response $response */
+            $response = Craft::$app->getResponse();
+            self::reject($response);
             Craft::$app->end();
             return;
         }

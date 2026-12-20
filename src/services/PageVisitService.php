@@ -508,6 +508,7 @@ window.addEventListener('pagehide',lv);}
 var F='abtestcraft_form_redirect',f=null;try{f=sessionStorage.getItem(F);sessionStorage.removeItem(F);}catch(e){}
 if(!/(?:^|;\\s*){$marker}=1(?:;|$)/.test(document.cookie)||!window.fetch)return;
 var d=new FormData();d.append('url',location.href);if(f){d.append('formRedirect',f);}
+if(me&&me.dataset&&me.dataset.abtcEdge==='1'){d.append('edgeView','1');}
 fetch({$endpointJson},{method:'POST',body:d,credentials:'same-origin',keepalive:true})
 .then(function(r){return r.json();})
 .then(function(j){if(!j){return;}

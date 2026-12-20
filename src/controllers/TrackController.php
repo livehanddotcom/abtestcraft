@@ -7,6 +7,8 @@ namespace livehand\abtestcraft\controllers;
 use Craft;
 use craft\web\Controller;
 use DateTime;
+use livehand\abtestcraft\edge\EdgeImpression;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\RateLimitRecord;
 use livehand\abtestcraft\services\PageVisitService;
@@ -213,6 +215,10 @@ class TrackController extends Controller
             $response['script'] = ABTestCraft::getInstance()->pageVisits->getTrackingScriptUrl();
         }
 
+        $plugin = ABTestCraft::getInstance();
+        if ($plugin->getSettings()->edgeMode && $request->getBodyParam('edgeView') === '1') {
+            FailOpen::run('Recording a reported page view', fn() => EdgeImpression::accept($plugin, $url));
+        }
         return $this->asJson($response);
     }
 
