@@ -23,6 +23,16 @@ final readonly class VersionKey
 
     public static function fromDecision(Decision $decision, int $siteId, string $uri, string $generation): ?self
     {
+        return self::compose($decision, $siteId, $uri, $generation, false);
+    }
+
+    public static function forEdgeCopy(Decision $decision, int $siteId, string $uri, string $generation): ?self
+    {
+        return self::compose($decision, $siteId, $uri, $generation, true);
+    }
+
+    private static function compose(Decision $decision, int $siteId, string $uri, string $generation, bool $edge): ?self
+    {
         $test = $decision->test;
         if (
             !$test || !$test->isRunning() || !$test->id || $test->siteId !== $siteId
@@ -32,7 +42,7 @@ final readonly class VersionKey
             return null;
         }
         $label = match ($decision->kind) {
-            Decision::IN_TEST => $decision->counted ? $decision->version : null,
+            Decision::IN_TEST => ($edge || $decision->counted) ? $decision->version : null,
             Decision::EXCLUDED, Decision::NOT_JOINING, Decision::SWITCHED_OFF => 'control-u',
             default => null,
         };

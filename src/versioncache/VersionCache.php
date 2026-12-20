@@ -15,6 +15,7 @@ use craft\web\TemplateResponseBehavior;
 use craft\web\TemplateResponseFormatter;
 use craft\web\View;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\edge\EdgeFill;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Decision;
 use livehand\abtestcraft\services\PageCacheService;
@@ -46,6 +47,8 @@ final class VersionCache
     private bool $reported = false;
     public bool $formatting = false;
     public ?string $hit = null;
+    public ?EdgeFill $fill = null;
+    private ?string $savedBody = null;
 
     public function __construct(private ABTestCraft $plugin, private object $blitz)
     {
@@ -266,6 +269,35 @@ final class VersionCache
         }
     }
 
+    public function fillDecision(Decision $decision): Decision
+    {
+        if ($this->fill && $this->protected && $this->generation && $this->uri !== null) {
+            $choice = $decision->with([
+                'kind' => Decision::IN_TEST, 'version' => $this->fill->label, 'counted' => false,
+            ]);
+            $key = VersionKey::forEdgeCopy($choice, $this->siteId, $this->uri, $this->generation);
+            if ($key && basename($key->uri) === $this->fill->segment && !str_contains($key->uri, '?')) {
+                $this->decision = $choice;
+                return $choice;
+            }
+        }
+        $this->cancel('key');
+        return new Decision(Decision::NONE);
+    }
+
+    public function acceptFill(Response $response): bool
+    {
+        try {
+            return $this->fill && $this->key && !$this->reason && $this->response === $response
+                && $this->revision === Generations::revision()
+                && $this->generation === Generations::read($this->key->testId)
+                && $response->content !== '' && $response->content === ($this->hit ?? $this->savedBody)
+                && EdgeFill::clean($response);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     public function observe(Decision $decision): void
     {
         $this->decision = $decision;
@@ -310,7 +342,9 @@ final class VersionCache
         }
         try {
             $this->template = $event->template;
-            $this->key = VersionKey::fromDecision($this->decision, $this->siteId, $this->uri, $this->generation);
+            $this->key = $this->fill
+                ? VersionKey::forEdgeCopy($this->decision, $this->siteId, $this->uri, $this->generation)
+                : VersionKey::fromDecision($this->decision, $this->siteId, $this->uri, $this->generation);
             if (
                 !$event->isValid || !$this->key || !$this->matches($event) || VersionGuard::refusal($this->response)
                 || !$this->blitz->generateCache->options->cachingEnabled
@@ -376,8 +410,12 @@ final class VersionCache
         try {
             if ($this->response->content !== $output || $this->generation !== Generations::read($this->key->testId)) {
                 $this->cancel('changed');
+            } elseif ($this->fill && !EdgeFill::clean($this->response)) {
+                $this->cancel('response');
             } elseif (!$this->copies->save($this->key, $this->response)) {
                 $this->cancel(VersionGuard::refusal($this->response) ?? 'storage');
+            } elseif ($this->fill) {
+                $this->savedBody = $output;
             }
         } catch (\Throwable $e) {
             $this->cancel('storage');

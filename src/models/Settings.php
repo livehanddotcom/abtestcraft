@@ -15,6 +15,7 @@ class Settings extends Model
 {
     /** Let Blitz store public pages by test version. */
     public bool $versionCache = false;
+    public bool $edgeMode = false;
 
     /** @var int Cookie duration in days */
     public int $cookieDuration = 30;
@@ -257,6 +258,7 @@ class Settings extends Model
                 [
                     'trackPhoneClicks',
                     'versionCache',
+                    'edgeMode',
                     'trackEmailClicks',
                     'trackFormSubmissions',
                     'trackFileDownloads',
