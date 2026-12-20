@@ -16,6 +16,7 @@ class Settings extends Model
     /** Let Blitz store public pages by test version. */
     public bool $versionCache = false;
     public bool $edgeMode = false;
+    public int $edgeMinutes = 30;
 
     /** @var int Cookie duration in days */
     public int $cookieDuration = 30;
@@ -249,6 +250,7 @@ class Settings extends Model
     public function defineRules(): array
     {
         return [
+            [['edgeMinutes'], 'integer', 'min' => 1, 'max' => 120],
             [['cookieDuration'], 'integer', 'min' => 1, 'max' => 365],
             [['significanceThreshold'], 'number', 'min' => 0.8, 'max' => 0.99],
             [['minimumDetectableEffect'], 'number', 'min' => 0.05, 'max' => 0.50],
