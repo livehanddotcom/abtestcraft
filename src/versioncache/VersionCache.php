@@ -183,17 +183,22 @@ final class VersionCache
         }
     }
 
-    public function beforeSend(Event $event): void
+    private function retainNoStore(Response $response): void
     {
-        $response = $event->sender;
-        // At startup even a site with no Blitz default can supply its own private directive.
-        // A null argument to refusal() is reserved for checks after protection.
         $startup = $this->blitz->settings->defaultCacheControlHeader ?? '';
-        if ($response === $this->response && VersionGuard::hasNoStore($response, $startup)) {
+        if (VersionGuard::hasNoStore($response, $startup)) {
             // The ordinary render replaces the startup header, even when a session prevented storage.
             $response->on(Response::EVENT_AFTER_PREPARE, static function (Event $event) {
                 $event->sender->getHeaders()->set('Cache-Control', 'private, no-cache, no-store');
             });
+        }
+    }
+
+    public function beforeSend(Event $event): void
+    {
+        $response = $event->sender;
+        if ($response === $this->response) {
+            $this->retainNoStore($response);
         }
         $format = TemplateResponseFormatter::FORMAT;
         if (
@@ -204,18 +209,23 @@ final class VersionCache
             $this->cancel('uri-policy');
             return;
         }
-        $reason = VersionGuard::refusal($response, $startup);
+        // A null argument to refusal() is reserved for checks after protection.
+        $reason = VersionGuard::refusal($response, $this->blitz->settings->defaultCacheControlHeader ?? '');
         if ($reason !== null) {
             $this->cancel($reason);
             return;
         }
         $response->formatters[$format] = new VersionFormatter($this, new TemplateResponseFormatter());
-        Event::on(Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'afterPrepare']);
     }
 
     public function begin(TemplateEvent $event, Entry $page): void
     {
-        if (!$this->response || $this->reason) {
+        if (!$this->response) {
+            return;
+        }
+        if ($this->reason) {
+            // A session or URI refusal skips protect(). A page listener may have added no-store since beforeSend.
+            $this->retainNoStore($this->response);
             return;
         }
         $behavior = $this->response->getBehavior(TemplateResponseBehavior::NAME);
@@ -278,7 +288,7 @@ final class VersionCache
                         $this->rendered !== null && $event->sender === $this->response
                         && VersionGuard::hasSitePrivate($event->sender, $this->protectedCacheControl)
                     ) {
-                        $this->cancel('private');
+                        $this->cancel(VersionGuard::refusal($event->sender) ?? 'private');
                     }
                     VersionGuard::makePrivate($event->sender);
                 }
@@ -384,7 +394,7 @@ final class VersionCache
                 return;
             }
             $body = $this->copies->read($this->key);
-            if ($body !== null && $this->stillCurrent($event)) {
+            if ($body !== null && $this->stillCurrent($event) && $this->allowsCopy()) {
                 $this->hit = $body;
                 $event->isValid = false;
                 $event->handled = true;
@@ -393,6 +403,16 @@ final class VersionCache
             $this->cancel('storage');
             FailOpen::log('Looking up a version copy', $e);
         }
+    }
+
+    /** Blitz listeners may change the visitor response while working with a separate copy. */
+    private function allowsCopy(): bool
+    {
+        $reason = VersionGuard::refusal($this->response);
+        if ($reason !== null || VersionGuard::hasSitePrivate($this->response, $this->protectedCacheControl)) {
+            $this->cancel($reason ?? 'private');
+        }
+        return $this->reason === null;
     }
 
     /** Blitz callbacks can render another page or invalidate the test during the read. */
@@ -426,6 +446,11 @@ final class VersionCache
             $this->cancel('nonce');
         } else {
             $this->rendered = $event->output;
+            // Yii runs the parent response handlers after Craft's. Save after both sets of site listeners,
+            // then report the actual result. A hit or an earlier refusal keeps the original report handler.
+            Event::off(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'report']);
+            Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'afterPrepare']);
+            Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'report']);
         }
     }
 
@@ -444,18 +469,19 @@ final class VersionCache
                 $this->cancel('changed');
             } elseif ($this->fill && !EdgeFill::clean($this->response)) {
                 $this->cancel('response');
-            } elseif (VersionGuard::hasSitePrivate($this->response, $this->protectedCacheControl)) {
-                // Class-level listeners can still change the policy between the first handler and this save.
-                // Our own enforcement may have added no-store. Keep the more specific reason.
-                $this->cancel(VersionGuard::refusal($this->response) ?? 'private');
-            } elseif (!$this->copies->save($this->key, $this->response)) {
+            } elseif (
+                $this->allowsCopy() && !$this->copies->save($this->key, $this->response, $this->allowsCopy(...))
+            ) {
                 $this->cancel(VersionGuard::refusal($this->response) ?? 'storage');
-            } elseif ($this->fill) {
+            } elseif ($this->fill && $this->reason === null) {
                 $this->savedBody = $output;
             }
         } catch (\Throwable $e) {
             $this->cancel('storage');
             FailOpen::log('Saving a version copy', $e);
+        } finally {
+            // A Blitz save listener can add a native no-store after the last response listener ran.
+            VersionGuard::makePrivate($this->response);
         }
     }
 

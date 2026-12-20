@@ -18,6 +18,7 @@ final class BlitzCopies
     private bool $found = false;
     private ?VersionKey $writing = null;
     private ?string $output = null;
+    private ?\Closure $allowsCopy = null;
     private bool $prepared = false;
     private bool $stored = false;
 
@@ -58,7 +59,11 @@ final class BlitzCopies
 
     public function beforeSave(Event $event): void
     {
-        if ($this->writing && $this->writing->matches($event->siteUri) && $event->isValid) {
+        if (
+            $this->writing && $this->writing->matches($event->siteUri) && $event->isValid
+            && $this->allowsCopy && ($this->allowsCopy)()
+            && $this->temporary && VersionGuard::refusal($this->temporary, '') === null
+        ) {
             if (
                 $event->sender === $this->blitz->cacheRequest && !$this->prepared
                 && $event->response === $this->temporary && $event->response->content === $this->output
@@ -90,7 +95,7 @@ final class BlitzCopies
         }
     }
 
-    public function save(VersionKey $key, Response $response): bool
+    public function save(VersionKey $key, Response $response, \Closure $allowsCopy): bool
     {
         $service = $this->blitz->cacheRequest;
         $options = $this->blitz->generateCache->options;
@@ -103,6 +108,7 @@ final class BlitzCopies
             return false;
         }
         $this->writing = $key;
+        $this->allowsCopy = $allowsCopy;
         $this->temporary = new Response();
         $this->temporary->content = $this->output = $response->content;
         $this->temporary->headers->set('Content-Type', 'text/html');
@@ -127,6 +133,7 @@ final class BlitzCopies
             $this->temporary = null;
             $this->output = null;
             $this->writing = null;
+            $this->allowsCopy = null;
             $this->prepared = $this->stored = false;
         }
     }

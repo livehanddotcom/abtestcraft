@@ -822,6 +822,8 @@ Pages that were cached before you updated to 1.1.0 don't include the page-visit 
 
 By default, a tested page is rendered fresh for every visitor while its test runs. With Blitz 5.12.10 or later and its file storage, Blitz can keep a copy of each version instead. Switch on **Cache each version of tested pages** in **ABTestCraft > Settings**. It's shown to admins on sites with Blitz; in `config/abtestcraft.php` the key is `versionCache`.
 
+**Before switching it on**, check that every version and the original give the same HTML to everyone who will share that copy. For example, some consent banners leave out their script when a visitor has already declined. If that visitor fills the original, a new visitor could miss the prompt. Put the banner decision in the browser or exclude the page's ordinary address in Blitz. Clear existing copies after changing the page.
+
 **What changes:**
 - ABTestCraft still runs on every request to a tested page. It decides the visitor's version, sets their cookie and counts them exactly as before, so results are the same with the setting on or off.
 - Only the page's templates are skipped. The first visitor to get a version renders it and Blitz stores the result. Later visitors who get the same version are sent that copy.
