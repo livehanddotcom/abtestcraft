@@ -16,6 +16,7 @@ use craft\web\TemplateResponseFormatter;
 use craft\web\View;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\edge\EdgeFill;
+use livehand\abtestcraft\edge\EdgeGrant;
 use livehand\abtestcraft\edge\EdgeMap;
 use livehand\abtestcraft\edge\EdgeProtocol;
 use livehand\abtestcraft\helpers\FailOpen;
@@ -456,5 +457,14 @@ final class VersionCache
         $result = $reason ? 'bypass' : ($this->hit !== null ? 'hit' : 'miss');
         $reason ??= $result === 'hit' ? 'stored' : 'cold';
         VersionDiagnostics::record($this->response, $this->siteId, $result, $reason);
+        if (
+            !$this->fill && $this->decision && $result !== 'bypass' && $this->plugin->getSettings()->edgeMode
+        ) {
+            FailOpen::run('Issuing version grant', function () {
+                if ($this->revision === Generations::revision()) {
+                    EdgeGrant::settle($this->plugin, $this->decision, $this->response);
+                }
+            });
+        }
     }
 }
