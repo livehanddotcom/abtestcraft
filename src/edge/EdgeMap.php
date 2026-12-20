@@ -76,9 +76,23 @@ final class EdgeMap
         $key = 'abtc.edge.' . hash('sha256', serialize([$revision, $meta, $snapshot['uris']]));
         $map = $cache->get($key);
         if (!is_array($map)) {
-            $map = self::build($plugin, $site, $snapshot['uris'], $meta);
-            if (self::revision() !== $revision || !$cache->set($key, $map, 300)) {
+            // One cold build per site at a time. A large site can take seconds, longer than the Worker
+            // waits, and every location asks on its own; the rest go to PHP until the map is stored.
+            $mutex = Craft::$app->getMutex();
+            $lock = 'abtestcraft-edge-map-' . $id;
+            if (!$mutex->acquire($lock)) {
                 return null;
+            }
+            try {
+                $map = $cache->get($key);
+                if (!is_array($map)) {
+                    $map = self::build($plugin, $site, $snapshot['uris'], $meta);
+                    if (self::revision() !== $revision || !$cache->set($key, $map, 300)) {
+                        return null;
+                    }
+                }
+            } finally {
+                $mutex->release($lock);
             }
         }
         if (self::revision() !== $revision || time() >= $start + 60) {
