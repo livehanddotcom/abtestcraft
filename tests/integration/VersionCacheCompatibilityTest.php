@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\web\Response;
+use craft\web\Session;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\versioncache\VersionDiagnostics;
 use livehand\abtestcraft\versioncache\VersionGuard;
@@ -15,6 +16,29 @@ use yii\caching\ArrayCache;
 
 final class VersionCacheCompatibilityTest extends Unit
 {
+    private Session $originalSession;
+
+    protected function _before(): void
+    {
+        // Another integration test can leave a closed session ID in the same PHP process.
+        // Each response here starts as a fresh guest request.
+        $this->originalSession = Craft::$app->getSession();
+        $this->setSession(false, '');
+    }
+
+    protected function _after(): void
+    {
+        Craft::$app->set('session', $this->originalSession);
+    }
+
+    private function setSession(bool $active, string $id): void
+    {
+        $session = $this->createMock(Session::class);
+        $session->method('getIsActive')->willReturn($active);
+        $session->method('getId')->willReturn($id);
+        Craft::$app->set('session', $session);
+    }
+
     public function testUnsupportedBlitzNeedsNoCacheComponents(): void
     {
         $settings = new Settings();
@@ -65,17 +89,31 @@ final class VersionCacheCompatibilityTest extends Unit
 
     public function testSessionOpenedDuringRenderPreventsStorage(): void
     {
-        $original = Craft::$app->getSession();
-        $session = $this->createMock(\craft\web\Session::class);
-        $session->method('getIsActive')->willReturn(false, true);
-        Craft::$app->set('session', $session);
-        try {
-            $response = new Response();
-            self::assertNull(VersionGuard::refusal($response));
-            self::assertSame('session', VersionGuard::refusal($response));
-        } finally {
-            Craft::$app->set('session', $original);
-        }
+        $response = new Response();
+        self::assertNull(VersionGuard::refusal($response));
+        $this->setSession(true, '');
+        self::assertSame('session', VersionGuard::refusal($response));
+    }
+
+    public function testSessionClosedBeforeSaveStillPreventsStorage(): void
+    {
+        $response = new Response();
+        self::assertNull(VersionGuard::refusal($response));
+        $this->setSession(false, 'closed');
+        self::assertSame('session', VersionGuard::refusal($response));
+    }
+
+    public function testOnlyBlitzStartupLineIsExemptFromNoStore(): void
+    {
+        $response = new Response();
+        $response->headers->set('Cache-Control', 'no-store');
+        $response->headers->add('Cache-Control', 'max-age=0');
+        self::assertNull(VersionGuard::refusal($response, 'no-store'));
+        self::assertSame('no-store', VersionGuard::refusal($response));
+        $response->headers->add('Cache-Control', 'private');
+        self::assertSame('private', VersionGuard::refusal($response, 'no-store'));
+        $response->headers->add('Cache-Control', 'no-store');
+        self::assertSame('no-store', VersionGuard::refusal($response, 'no-store'));
     }
 
     public function testAppendedNoStoreSurvivesPrivateResponseEnforcement(): void

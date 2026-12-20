@@ -84,6 +84,10 @@ page.write_text(page.read_text().replace(marker, marker + """
 {% if fixture == 'disabled' %}{% do craft.blitz.options({cachingEnabled: false}) %}{% endif %}
 {% if fixture == 'no-store' %}{% header 'Cache-Control: no-store' %}{% endif %}
 {% if fixture == 'session' %}{% do craft.app.session.set('campaign', 'opened') %}{% endif %}
+{% if fixture == 'closed' %}
+    {% do craft.app.session.set('campaign', 'opened') %}
+    {% do craft.app.session.close() %}
+{% endif %}
 {% if fixture == 'append' %}{% do craft.app.response.headers.add('Cache-Control', 'no-store') %}{% endif %}
 {% if fixture == 'vary' %}
     {% do craft.app.response.headers.add('Vary', 'Accept-Language') %}
@@ -91,8 +95,24 @@ page.write_text(page.read_text().replace(marker, marker + """
 {% endif %}
 """))
 PY
+    cat > config/abtestcraft.php <<'PHP'
+<?php
+$gate = $_SERVER['HTTP_X_FIXTURE'] ?? '';
+if ($gate === 'early-store') {
+    yii\base\Event::on(yii\base\Controller::class, yii\base\Controller::EVENT_BEFORE_ACTION, static function () {
+        Craft::$app->getResponse()->headers->add('Cache-Control', 'no-store');
+    });
+}
+if ($gate === 'php-store' || $gate === 'php-vary') {
+    yii\base\Event::on(craft\web\View::class, craft\web\View::EVENT_BEFORE_RENDER_TEMPLATE, static function () use ($gate) {
+        header($gate === 'php-store' ? 'Cache-Control: no-store' : 'Vary: Cookie');
+    });
+}
+return ['versionCache'=>is_file('/tmp/abtc-l1/on'),'requireConsent'=>true];
+PHP
+else
+    echo "<?php return ['versionCache'=>is_file('/tmp/abtc-l1/on'),'requireConsent'=>true];" > config/abtestcraft.php
 fi
-echo "<?php return ['versionCache'=>is_file('/tmp/abtc-l1/on'),'requireConsent'=>true];" > config/abtestcraft.php
 sed -i '/^return \[/a\    "queryStringCaching" => (int)explode(",", @file_get_contents("/tmp/abtc-l1/mode") ?: "0,3")[0],\n    "refreshMode" => (int)explode(",", @file_get_contents("/tmp/abtc-l1/mode") ?: "0,3")[1],' config/blitz.php
 bash ../serve.sh start
 python3 "$T/version-cache-check.py" "$1"

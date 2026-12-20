@@ -70,15 +70,21 @@ final class VersionGuard
                 return 'status';
             }
         }
-        // A template or module can open a session after the initial request check.
-        if (Craft::$app->getSession()->getIsActive()) {
+        // close() releases the lock but leaves the session ID for the rest of the request.
+        $session = Craft::$app->getSession();
+        if ($session->getIsActive() || $session->getId()) {
             return 'session';
         }
-        $control = implode(', ', $headers->get('Cache-Control', [], false));
-        if ($control !== $startupHeader && preg_match('/no-store/i', $control)) {
+        $control = self::cacheControl($response, $startupHeader);
+        if (stripos($control, 'no-store') !== false) {
             return 'no-store';
         }
-        if (preg_match('/cookie|authorization|\*/i', implode(', ', $headers->get('Vary', [], false)))) {
+        // Before the router installs its own private header, respect a site's private response.
+        if ($startupHeader !== null && preg_match('/\bprivate\b/i', $control)) {
+            return 'private';
+        }
+        $vary = [...$headers->get('Vary', [], false), ...self::phpValues('Vary')];
+        if (preg_match('/cookie|authorization|\*/i', implode(', ', $vary))) {
             return 'vary';
         }
         $policies = array_merge(
@@ -89,11 +95,33 @@ final class VersionGuard
         return self::hasNonce((string)$response->content, $policies) ? 'nonce' : null;
     }
 
+    /** @return string[] Values sent by PHP's header() outside Yii's collection. */
+    private static function phpValues(string $name): array
+    {
+        $values = [];
+        foreach (headers_list() as $line) {
+            if (stripos($line, $name . ':') === 0) {
+                $values[] = trim(substr($line, strlen($name) + 1));
+            }
+        }
+        return $values;
+    }
+
+    private static function cacheControl(Response $response, ?string $startupHeader = null): string
+    {
+        $control = $response->getHeaders()->get('Cache-Control', [], false);
+        // Blitz sets one line at startup. A module can append others, even another no-store.
+        if ($startupHeader !== null && ($control[0] ?? null) === $startupHeader) {
+            array_shift($control);
+        }
+        return implode(', ', [...$control, ...self::phpValues('Cache-Control')]);
+    }
+
     public static function makePrivate(Response $response): void
     {
         PageCacheService::makeResponsePrivate($response);
         $headers = $response->getHeaders();
-        $strict = stripos(implode(', ', $headers->get('Cache-Control', [], false)), 'no-store') !== false;
+        $strict = stripos(self::cacheControl($response), 'no-store') !== false;
         $headers->set('Cache-Control', 'private, no-cache' . ($strict ? ', no-store' : ''));
     }
 }

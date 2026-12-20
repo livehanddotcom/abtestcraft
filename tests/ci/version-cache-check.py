@@ -278,15 +278,15 @@ def guards():
             private(r)
             assert r.status == 200 and r.getheader("X-ABTestCraft-Cache") == "bypass", gate
             assert fixture("copies") == "0", gate
-        for gate in ["session", "append", "vary"]:
+        for gate in ["session", "append", "vary", "closed", "php-store", "php-vary", "early-store"]:
             for _ in range(2):
                 # A new visitor each time. A session cookie mustn't hide a cached response.
                 r, _, _ = view("/campaign", {"_abtestcraft_consent": "1"}, headers={"X-Fixture": gate})
                 private(r)
                 assert r.status == 200 and r.getheader("X-ABTestCraft-Cache") == "bypass", gate
                 assert fixture("copies") == "0", gate
-                if gate == "append":
-                    assert "no-store" in r.getheader("Cache-Control")
+                if gate in ("append", "php-store", "early-store"):
+                    assert "no-store" in r.getheader("Cache-Control"), gate
         for expected in ["miss", "hit"]:
             r, html, _ = view("/campaign", jar)
             assert r.getheader("X-ABTestCraft-Cache") == expected

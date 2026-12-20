@@ -826,7 +826,7 @@ By default, a tested page is rendered fresh for every visitor while its test run
 - Visitors who aren't in the test (bots, excluded people, visitors outside its traffic share) get a copy of the original.
 
 **Always rendered as usual, and never stored:**
-- logged-in users, visitors with a session and pages that start a session while rendering;
+- logged-in users, visitors with a session and pages that start a session while rendering, even if they close it again;
 - previews and share links;
 - a visitor who has just answered a form that's being tested;
 - paginated pages;
@@ -861,6 +861,8 @@ RewriteRule __abtestcraft- - [R=404,L]
 ```
 
 **Checking it:** Diagnostics shows whether the setting is on, whether it's in effect and why not, and today's approximate hits, misses and bypasses with the last few reasons. In dev mode, tested pages also carry `X-ABTestCraft-Cache` and `X-ABTestCraft-Cache-Reason` headers.
+
+If Diagnostics keeps reporting `session`, check the layout as well as the page template. Even checking for a flash message or reading a banner preference from the session can open one for every new visitor. A form that renders a CSRF token can also cause a `no-store` or `session` bypass. Keep these checks wherever the page needs them. Only cache pages that are safe to share.
 
 **Turning it off** takes effect at once: copies stop being used. If you later switch it back on in `config/abtestcraft.php` rather than on the settings page, clear Blitz's cache when you do. Changes made to a variant draft while the setting was off aren't noticed otherwise.
 

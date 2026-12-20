@@ -28,6 +28,7 @@ use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\SegmentsService;
 use livehand\abtestcraft\services\ShareLinksService;
+use livehand\abtestcraft\services\VersionDecider;
 use livehand\abtestcraft\services\VisitorFilterService;
 use craft\events\TemplateEvent;
 use livehand\abtestcraft\versioncache\VersionKey;
@@ -950,6 +951,33 @@ class VersionDeciderIntegrationTest extends Unit
                 [$filter->seen, $plugin->routing->isCascaded(), $plugin->routing->getCascadeInfo()['depth'] ?? null,
                     isset($_COOKIE['_abtestcraft_on']), $this->rows($test), $impressions]
             );
+        });
+    }
+
+    public function testImmediateRunningDecisionStillProtectsResponse(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $this->onSite($page, function (ABTestCraft $plugin) use ($page, $test) {
+            $this->replaced['decider'] = $plugin->decider;
+            $plugin->set('decider', new class extends VersionDecider {
+                public function resolvePage(
+                    Entry $page,
+                    ?array $roles,
+                    ?\Closure $found,
+                    ?\Closure $variantEntry,
+                ): Decision {
+                    $result = parent::resolvePage($page, $roles, $found, $variantEntry);
+                    return $result instanceof Decision ? $result : $result();
+                }
+            });
+            $headers = Craft::$app->getResponse()->getHeaders();
+            $headers->set('Cache-Control', 'public, max-age=900');
+            Craft::$app->getConfig()->getGeneral()->enableTemplateCaching = true;
+            $plugin->beforeRenderPage($this->pageEvent($page));
+            $this->assertSame('variant', $plugin->routing->getActiveVariant());
+            $this->assertSame(1, $this->rows($test));
+            $this->assertSame('private, no-cache', $headers->get('Cache-Control'));
+            $this->assertFalse(Craft::$app->getConfig()->getGeneral()->enableTemplateCaching);
         });
     }
 

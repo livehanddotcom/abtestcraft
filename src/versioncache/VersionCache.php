@@ -184,9 +184,19 @@ final class VersionCache
             !$this->approved || $this->reason || $this->started || $response !== $this->response
             || $response->format !== $format
             || ($response->formatters[$format] ?? null) !== TemplateResponseFormatter::class
-            || VersionGuard::refusal($response, $this->blitz->settings->defaultCacheControlHeader)
         ) {
             $this->cancel('uri-policy');
+            return;
+        }
+        $reason = VersionGuard::refusal($response, $this->blitz->settings->defaultCacheControlHeader);
+        if ($reason !== null) {
+            if ($reason === 'no-store') {
+                // The ordinary render replaces the startup header. Restore the site's stricter directive.
+                $response->on(Response::EVENT_AFTER_PREPARE, static function (Event $event) {
+                    $event->sender->getHeaders()->set('Cache-Control', 'private, no-cache, no-store');
+                });
+            }
+            $this->cancel($reason);
             return;
         }
         $response->formatters[$format] = new VersionFormatter($this, new TemplateResponseFormatter());
