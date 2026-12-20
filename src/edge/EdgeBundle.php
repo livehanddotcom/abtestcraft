@@ -1,0 +1,115 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\edge;
+
+use Craft;
+use livehand\abtestcraft\ABTestCraft;
+
+final class EdgeBundle
+{
+    public static function routes(): array
+    {
+        $routes = [];
+        $config = Craft::$app->getConfig()->getGeneral();
+        foreach (Craft::$app->getSites()->getAllSites(false) as $site) {
+            if (!$site->hasUrls) {
+                continue;
+            }
+            $parts = EdgeProtocol::site($site);
+            if (!$parts) {
+                throw new \RuntimeException('Use a canonical HTTPS site URL.');
+            }
+            $base = $parts['base'];
+            $index = $parts['host'] . $base;
+            if (isset($routes[$index])) {
+                throw new \RuntimeException('Each site needs its own URL.');
+            }
+            $routes[$index] = [
+                'site' => (string)$site->id, 'host' => $parts['host'], 'base' => $base,
+                'plugin' => ABTestCraft::getInstance()->version, 'action' => $base . $config->actionTrigger . '/',
+                'cp' => $base . $config->cpTrigger . '/',
+            ];
+        }
+        return array_values($routes);
+    }
+
+    public static function render(): string
+    {
+        $dir = dirname(__DIR__) . '/resources/edge/';
+        $script = file_get_contents($dir . 'worker.mjs');
+        $manifest = json_decode((string)file_get_contents($dir . 'manifest.json'), true, 8, JSON_THROW_ON_ERROR);
+        if (
+            !$script || $manifest['build'] !== EdgeProtocol::BUILD || $manifest['sha256'] !== hash('sha256', $script)
+            || substr_count($script, '__ABTC_ROUTES__') !== 1
+        ) {
+            throw new \RuntimeException('Worker bundle mismatch.');
+        }
+        return str_replace('__ABTC_ROUTES__', json_encode(self::routes(), JSON_THROW_ON_ERROR), $script);
+    }
+
+    public static function check(int $siteId): string
+    {
+        foreach (self::routes() as $route) {
+            if ((int)$route['site'] !== $siteId) {
+                continue;
+            }
+            $host = $route['host'];
+            $address = gethostbyname($host);
+            if (!filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                throw new \RuntimeException('Use a public HTTPS hostname.');
+            }
+            $path = $route['base'] . '_abtc-edge-check';
+            $time = time();
+            $nonce = EdgeProtocol::encode(random_bytes(16));
+            $mac = EdgeProtocol::mac([
+                'ABTC1', 'check', EdgeProtocol::KID, $time, $nonce, 'GET', 'https',
+                $host, $siteId, $route['base'], $path, '-', EdgeProtocol::BUILD,
+            ]);
+            $response = Craft::createGuzzleClient()->get("https://$host$path", [
+                'headers' => [EdgeProtocol::HEADER => "1.1.$time.$nonce.$mac"],
+                'timeout' => 14, 'allow_redirects' => false, 'cookies' => false, 'proxy' => '',
+                'curl' => [CURLOPT_RESOLVE => ["$host:443:$address"]],
+            ]);
+            $body = $response->getBody()->read(4096);
+            $proof = EdgeProtocol::mac([
+                'ABTC1/check-result', $nonce, $host, $siteId, $route['base'], EdgeProtocol::BUILD,
+                EdgeProtocol::KID, hash('sha256', $body),
+            ]);
+            if (!hash_equals($proof, $response->getHeaderLine('X-ABTestCraft-Proof'))) {
+                throw new \RuntimeException('Worker proof missing.');
+            }
+            $result = json_decode($body, true, 8, JSON_THROW_ON_ERROR);
+            $status = match ($result['status']) {
+                'verified' => 'Two versions verified.',
+                'second-failed' => "Second copy failed. Set Cloudflare's Caching Level to Standard and check again.",
+                'no-pair' => 'No page with two active versions. Delivery unverified.',
+                default => 'Copy unavailable. Check Blitz and page eligibility.',
+            };
+            $summary = sprintf(
+                '%s Key %s. Map age %ds, %d bytes, %d paths. %s',
+                EdgeProtocol::BUILD,
+                EdgeProtocol::KID,
+                $result['age'],
+                $result['bytes'],
+                $result['count'],
+                $status
+            );
+            Craft::$app->getCache()->set('abtc.check.' . $siteId, gmdate('c') . ' ' . $summary, 86400);
+            return $summary;
+        }
+        throw new \RuntimeException('Unknown site.');
+    }
+
+    public static function summary(int $siteId): string
+    {
+        $plugin = ABTestCraft::getInstance();
+        if (!$plugin->getSettings()->edgeMode) {
+            return '';
+        }
+        $state = EdgePolicy::effective($plugin) ? 'active' : 'unavailable (verify site, secret and version cache)';
+        $check = Craft::$app->getCache()->get('abtc.check.' . $siteId) ?: 'No recent Check';
+        return "\nEdge " . EdgeProtocol::BUILD . " $state. Map 60s, copy 120s. $check";
+    }
+}

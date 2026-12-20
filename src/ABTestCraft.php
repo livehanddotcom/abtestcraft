@@ -372,6 +372,7 @@ class ABTestCraft extends BasePlugin
         $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
         return Craft::$app->view->renderTemplate('abtestcraft/_settings', [
             'versionCacheAvailable' => $blitz !== null,
+            'edgeSecretReady' => $blitz && \livehand\abtestcraft\edge\EdgeProtocol::available(),
             'versionCacheWarning' => VersionSupport::reason($blitz),
             'plugin' => $this,
             'settings' => $this->getSettings(),
@@ -553,6 +554,7 @@ class ABTestCraft extends BasePlugin
             UrlManager::EVENT_REGISTER_CP_URL_RULES,
             function (RegisterUrlRulesEvent $event) {
                 $event->rules['abtestcraft'] = 'abtestcraft/tests/index';
+                $event->rules['abtestcraft/edge/download'] = 'abtestcraft/edge/download';
                 $event->rules['abtestcraft/tests'] = 'abtestcraft/tests/index';
                 $event->rules['abtestcraft/tests/new'] = 'abtestcraft/tests/new';
                 $event->rules['abtestcraft/tests/<testId:\d+>'] = 'abtestcraft/tests/edit';

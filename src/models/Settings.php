@@ -216,6 +216,21 @@ class Settings extends Model
             }
         }
 
+        if (is_array($values)) {
+            if (
+                array_key_exists('edgeMode', $values)
+                && !in_array($values['edgeMode'], [true, false, 0, 1, '0', '1'], true)
+            ) {
+                $values['edgeMode'] = false;
+                $this->listsSent[] = 'edgeMode';
+            }
+            if (
+                array_key_exists('edgeMinutes', $values)
+                && !preg_match('/^[1-9][0-9]{0,2}$/D', (string)$values['edgeMinutes'])
+            ) {
+                $values['edgeMinutes'] = 0;
+            }
+        }
         parent::setAttributes($values, $safeOnly);
     }
 

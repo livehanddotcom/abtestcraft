@@ -88,6 +88,22 @@ it.each(['merged','changed','cookie','stale','redirect','error'])('passes once o
     expect(fills-before).toBe(1)
   } finally {fault=null}
 })
+it('requires a challenge and checks both versions for a collapsed key',async()=>{
+  const path = '/_abtc-edge-check'
+  expect((await get({},path)).status).toBe(404)
+  try {
+    for (const failure of [null,'merged']) {
+      fault = failure
+      const at = String(now())
+      const nonce = randomBytes(16).toString('base64url')
+      const signature = mac(['ABTC1','check','1',at,nonce,'GET','https',route.host,'1','/',path,'-',cfg.build])
+      const result = await get({'X-ABTestCraft-Edge':['1','1',at,nonce,signature].join('.')},path)
+      const text = await result.text()
+      expect(result.headers.get('X-ABTestCraft-Proof')).toBe(mac(['ABTC1/check-result',nonce,route.host,'1','/',cfg.build,'1',hash(text)]))
+      expect(JSON.parse(text).status).toBe(failure?'second-failed':'verified')
+    }
+  } finally {fault=null}
+})
 it('passes every uncertain navigation and preserves a POST body',async()=>{
   const start = fills
   const base = headers()
