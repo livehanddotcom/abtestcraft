@@ -953,6 +953,27 @@ class VersionDeciderIntegrationTest extends Unit
         });
     }
 
+    public function testFilterSeesPrivateResponseBeforeDecidingParticipation(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $this->onSite($page, function (ABTestCraft $plugin) use ($page, $test) {
+            Craft::$app->getConfig()->getGeneral()->enableTemplateCaching = true;
+            $plugin->set('visitorFilter', new class extends VisitorFilterService {
+                public function shouldExcludeRequest(): bool
+                {
+                    return Craft::$app->getConfig()->getGeneral()->enableTemplateCaching
+                        || Craft::$app->getResponse()->getHeaders()->get('Cache-Control') !== 'private, no-cache';
+                }
+            });
+
+            $plugin->beforeRenderPage($this->pageEvent($page));
+            $plugin->routing->countView();
+            $this->assertSame('variant', $plugin->routing->getActiveVariant());
+            $this->assertSame(1, $this->rows($test));
+            $this->assertSame(1, (int) DailyStatsRecord::find()->where(['testId' => $test->id])->sum('impressions'));
+        });
+    }
+
     /**
      * A page below a running test whose render fails once the test is found: Twig's isCascaded() still says so, as in
      * 1.10 (review 3, finding 1; this was the exception G in DESIGN 10c)

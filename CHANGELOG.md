@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Cache each version of tested pages** (Blitz 5.12.10 or later, with its file storage). A new setting, off by default and shown to admins on sites with Blitz. Blitz keeps a copy of each version of a tested page. The first visitor to get a version renders it, and later visitors who get the same version are sent the copy. ABTestCraft still decides each visitor's version, sets their cookie and counts them on every request, so results are the same with the setting on or off; only the page's templates are skipped. Visitors outside the test get a copy of the original. Copies are replaced when the test, its goals, its entries, the site or ABTestCraft's settings change. Logged-in users, previews, share links, a visitor who has just answered a tested form, paginated pages and pages with a CSP nonce are rendered as before. If Blitz isn't set up for it, the setting says why and stays off. Diagnostics shows whether it's in effect and today's hits, misses and bypasses. See [Caching each version of a tested page](README.md#caching-each-version-of-a-tested-page).
 
+### Fixed
+- A tested page that starts a session during rendering is left out of the version cache. Each new visitor now runs the template's session setup.
+- The version cache checks every `Vary` and `Cache-Control` header value. It respects a later `Vary: Cookie` or `no-store` directive and preserves `no-store` on the visitor's response.
+- Custom visitor filters again see a private response with template caching disabled before deciding whether a visitor joins, as in 1.10.1.
+
 ## [1.10.1] - 2026-12-18
 
 Sites using **Require Consent** get a new page script. ABTestCraft refreshes Blitz automatically when it detects the change. Purge other full-page caches and CDNs after deploying.

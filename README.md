@@ -826,7 +826,7 @@ By default, a tested page is rendered fresh for every visitor while its test run
 - Visitors who aren't in the test (bots, excluded people, visitors outside its traffic share) get a copy of the original.
 
 **Always rendered as usual, and never stored:**
-- logged-in users, and anyone with a session;
+- logged-in users, visitors with a session and pages that start a session while rendering;
 - previews and share links;
 - a visitor who has just answered a form that's being tested;
 - paginated pages;
@@ -838,11 +838,11 @@ By default, a tested page is rendered fresh for every visitor while its test run
 
 **What Blitz needs:**
 - caching switched on;
-- the tested pages included in its URI patterns;
+- URI patterns that allow both the tested page and its copies (for example, `campaign` and paths beginning with `campaign/__abtestcraft-`);
 - file storage;
 - no server-side or edge-side includes on those pages.
 
-If something is missing, the setting says why and stays off.
+The setting explains site-wide problems, such as an empty list of included URI patterns. Blitz checks the patterns for individual pages and copies at request time. A pattern that only allows the exact page address can leave the setting on while that page always renders fresh.
 
 **Server rewrites.** Blitz's server rewrite looks up a page's own address. Blitz never stores that address for a tested page, so tested pages still reach PHP. The copies are stored under addresses containing `__abtestcraft-`. ABTestCraft refuses those addresses, but a rewrite that serves Blitz's files directly would serve one to anyone who guessed it. That person would see one version, uncounted. We recommend blocking those addresses ahead of Blitz's rewrite.
 
@@ -868,7 +868,7 @@ RewriteRule __abtestcraft- - [R=404,L]
 
 Tests work the same on a site that runs on several web servers with one database. Visitors don't need to stay on one server. A few things to set up, most of which Craft asks for anyway:
 
-- **Cache:** let the servers share it (Redis, or Craft's database cache). With a cache on each server, clear Craft's data caches on all of them after you start or stop showing a winner: `{% cache %}` blocks on the other servers can keep the old version for up to a day.
+- **Cache:** let the servers share it (Redis, or Craft's database cache). When caching each version, use a shared Craft data cache so every server sees a change to a test or its entries at the same time. With a cache on each server, clear Craft's data caches on all of them after you start or stop showing a winner: `{% cache %}` blocks on the other servers can keep the old version for up to a day.
 - **Locks:** keep Craft's default (the database), or use Redis. With a file lock on each server, two of them can start, end or change the same test at once.
 - **Cron:** `abtestcraft/tests/run-scheduled` can run on one server or on all of them.
 - **Clocks:** keep them in step (NTP), as Craft's own dates need. A difference of up to 10 seconds doesn't matter.

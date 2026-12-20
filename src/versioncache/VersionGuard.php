@@ -70,11 +70,15 @@ final class VersionGuard
                 return 'status';
             }
         }
-        $control = (string)$headers->get('Cache-Control');
+        // A template or module can open a session after the initial request check.
+        if (Craft::$app->getSession()->getIsActive()) {
+            return 'session';
+        }
+        $control = implode(', ', $headers->get('Cache-Control', [], false));
         if ($control !== $startupHeader && preg_match('/no-store/i', $control)) {
             return 'no-store';
         }
-        if (preg_match('/cookie|authorization|\*/i', (string)$headers->get('Vary'))) {
+        if (preg_match('/cookie|authorization|\*/i', implode(', ', $headers->get('Vary', [], false)))) {
             return 'vary';
         }
         $policies = array_merge(
@@ -89,7 +93,7 @@ final class VersionGuard
     {
         PageCacheService::makeResponsePrivate($response);
         $headers = $response->getHeaders();
-        $strict = stripos((string)$headers->get('Cache-Control'), 'no-store') !== false;
+        $strict = stripos(implode(', ', $headers->get('Cache-Control', [], false)), 'no-store') !== false;
         $headers->set('Cache-Control', 'private, no-cache' . ($strict ? ', no-store' : ''));
     }
 }

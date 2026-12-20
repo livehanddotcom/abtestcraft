@@ -52,6 +52,25 @@ class VersionDecider extends Component
         ?\Closure $found = null,
         ?\Closure $variantEntry = null,
     ): Decision {
+        $result = $this->resolvePage($page, $roles, $found, $variantEntry);
+        return $result instanceof Decision ? $result : $result();
+    }
+
+    /**
+     * A running test needs the router to protect the response before consulting site services.
+     * Defer those reads so the router can do that without introducing writes into decide().
+     *
+     * @param array{control: bool, descendant: bool, variant: bool}|null $roles
+     * @param (\Closure(Test, array<string, mixed>|null): void)|null $found
+     * @param (\Closure(Test, string): ?Entry)|null $variantEntry
+     * @return Decision|(\Closure(): Decision)
+     */
+    public function resolvePage(
+        Entry $page,
+        ?array $roles,
+        ?\Closure $found,
+        ?\Closure $variantEntry,
+    ): Decision|\Closure {
         // A preview link (any test status) decides the page on its own
         $request = Craft::$app->getRequest();
         if ($request instanceof Request && $request->getQueryParam(ShareLinksService::PREVIEW_PARAM) !== null) {
@@ -95,7 +114,7 @@ class VersionDecider extends Component
             return $cascade !== null ? $served->with(['runningCascade' => $cascade]) : $served;
         }
 
-        return $this->decideRunningTest($test, $cascade, $variantEntry);
+        return fn(): Decision => $this->decideRunningTest($test, $cascade, $variantEntry);
     }
 
     /**

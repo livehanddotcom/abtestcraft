@@ -103,7 +103,8 @@ class RoutingService extends Component
         }
         // A page below a running test is cascaded as soon as the test is found: a site's filter or page cache asked
         // next sees it, as before (PR #77 review 3)
-        $this->decision = ABTestCraft::getInstance()->decider->decide(
+        $plugin = ABTestCraft::getInstance();
+        $result = $plugin->decider->resolvePage(
             $element,
             $roles,
             function (Test $test, ?array $cascade): void {
@@ -112,7 +113,18 @@ class RoutingService extends Component
             },
             $this->variantEntry(...)
         );
-        $this->decision = $this->apply($this->decision, $event, $element);
+        $cache = null;
+        if ($result instanceof \Closure) {
+            // As in 1.10.1, exclude before the generator, entry and filter checks. Only a version
+            // cache attempt needs the result first, and it requires the stock filter and cache.
+            $cache = VersionCache::current($event, $this);
+            if ($cache === null) {
+                $plugin->pageCache->excludeCurrentRequest();
+            }
+            $result = $result();
+        }
+        $this->decision = $result;
+        $this->decision = $this->apply($this->decision, $event, $element, $cache);
     }
 
     /**
@@ -129,7 +141,7 @@ class RoutingService extends Component
      *
      * @return Decision The final decision
      */
-    private function apply(Decision $decision, TemplateEvent $event, Entry $element): Decision
+    private function apply(Decision $decision, TemplateEvent $event, Entry $element, ?VersionCache $cache): Decision
     {
         $plugin = ABTestCraft::getInstance();
         if ($decision->kind === Decision::PREVIEW_LINK) {
@@ -168,8 +180,7 @@ class RoutingService extends Component
 
         // The response depends on the visitor's variant cookie, so it must
         // never be stored in a shared/full-page cache (Blitz, CDN, proxy)
-        $cache = VersionCache::current($event, $this);
-        if (!$cache?->protect($decision)) {
+        if ($cache !== null && !$cache->protect($decision)) {
             $plugin->pageCache->excludeCurrentRequest();
         }
 

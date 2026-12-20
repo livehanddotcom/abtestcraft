@@ -83,6 +83,12 @@ page.write_text(page.read_text().replace(marker, marker + """
 {% if fixture == 'csp' %}{% header "Content-Security-Policy: script-src 'nonce-sample'" %}{% endif %}
 {% if fixture == 'disabled' %}{% do craft.blitz.options({cachingEnabled: false}) %}{% endif %}
 {% if fixture == 'no-store' %}{% header 'Cache-Control: no-store' %}{% endif %}
+{% if fixture == 'session' %}{% do craft.app.session.set('campaign', 'opened') %}{% endif %}
+{% if fixture == 'append' %}{% do craft.app.response.headers.add('Cache-Control', 'no-store') %}{% endif %}
+{% if fixture == 'vary' %}
+    {% do craft.app.response.headers.add('Vary', 'Accept-Language') %}
+    {% do craft.app.response.headers.add('Vary', 'Cookie') %}
+{% endif %}
 """))
 PY
 fi

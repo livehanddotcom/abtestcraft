@@ -63,6 +63,40 @@ final class VersionCacheCompatibilityTest extends Unit
         self::assertSame('nonce', VersionGuard::refusal($response));
     }
 
+    public function testSessionOpenedDuringRenderPreventsStorage(): void
+    {
+        $original = Craft::$app->getSession();
+        $session = $this->createMock(\craft\web\Session::class);
+        $session->method('getIsActive')->willReturn(false, true);
+        Craft::$app->set('session', $session);
+        try {
+            $response = new Response();
+            self::assertNull(VersionGuard::refusal($response));
+            self::assertSame('session', VersionGuard::refusal($response));
+        } finally {
+            Craft::$app->set('session', $original);
+        }
+    }
+
+    public function testAppendedNoStoreSurvivesPrivateResponseEnforcement(): void
+    {
+        $response = new Response();
+        $response->headers->set('Cache-Control', 'private, no-cache');
+        $response->headers->add('Cache-Control', 'no-store');
+        $reason = VersionGuard::refusal($response);
+        VersionGuard::makePrivate($response);
+        self::assertSame(['no-store', 'private, no-cache, no-store'], [$reason, $response->headers->get('Cache-Control')]);
+    }
+
+    public function testVaryChecksEveryHeaderLine(): void
+    {
+        $response = new Response();
+        $response->headers->set('Vary', 'Accept-Language');
+        self::assertNull(VersionGuard::refusal($response));
+        $response->headers->add('Vary', 'Cookie');
+        self::assertSame('vary', VersionGuard::refusal($response));
+    }
+
     public function testDiagnosticCountsAreSeparatePerSiteAndKeepOnlyFiveReasons(): void
     {
         $original = Craft::$app->getCache();
