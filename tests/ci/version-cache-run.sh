@@ -103,6 +103,36 @@ PY
     cat > config/abtestcraft.php <<'PHP'
 <?php
 $gate = $_SERVER['HTTP_X_FIXTURE'] ?? '';
+// Site modules can set cache policy after the response instance's before-send handler.
+if (in_array($gate, ['send-private', 'send-store', 'send-age', 'page-private', 'page-store',
+    'after-page-private', 'instance-private', 'prepared-private', 'prepared-php-private'], true)) {
+    $add = static function () use ($gate) {
+        if ($gate === 'prepared-php-private') {
+            header('Cache-Control: private', false);
+            return;
+        }
+        Craft::$app->getResponse()->headers->add('Cache-Control', match ($gate) {
+            'send-age' => 'max-age=120',
+            'send-store', 'page-store' => 'no-store',
+            default => 'private',
+        });
+    };
+    if (str_starts_with($gate, 'page-')) {
+        yii\base\Event::on(craft\web\View::class, craft\web\View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, $add);
+    } elseif (str_starts_with($gate, 'prepared-')) {
+        yii\base\Event::on(craft\web\Response::class, craft\web\Response::EVENT_AFTER_PREPARE, $add);
+    } else {
+        yii\base\Event::on(craft\web\Response::class, craft\web\Response::EVENT_BEFORE_SEND, static function ($event) use ($gate, $add) {
+            if ($gate === 'after-page-private') {
+                yii\base\Event::on(craft\web\View::class, craft\web\View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, $add);
+            } elseif ($gate === 'instance-private') {
+                $event->sender->on(craft\web\Response::EVENT_AFTER_PREPARE, $add);
+            } else {
+                $add();
+            }
+        });
+    }
+}
 if (in_array($gate, ['early-store', 'early-private', 'early-php-private', 'max-age', 'session-store', 'session-php-store'], true)) {
     yii\base\Event::on(yii\base\Controller::class, yii\base\Controller::EVENT_BEFORE_ACTION, static function () use ($gate) {
         if (str_starts_with($gate, 'session-')) {
