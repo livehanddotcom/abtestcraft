@@ -115,7 +115,9 @@ class VersionDeciderIntegrationTest extends Unit
     protected function _after(): void
     {
         $plugin = ABTestCraft::getInstance();
-        $plugin->assignment->forgetUncountedVisitors();
+        // A render without a send can still have a shutdown callback. Discard its pending
+        // view and visitors before the fixture router is replaced and Craft tears down the app.
+        $plugin->routing->leaveViewUncounted();
         foreach ($this->replaced as $id => $service) {
             $plugin->set($id, $service);
         }
