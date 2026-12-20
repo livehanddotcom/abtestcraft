@@ -34,6 +34,7 @@ final class EdgeGrantIntegrationTest extends EdgeCase
         }
     }
 
+    /** @group needs-blitz */
     public function testGrantBindsSortedLocalRowsRawConsentAndCookieOptions(): void
     {
         $this->requireBlitz();
@@ -81,6 +82,7 @@ final class EdgeGrantIntegrationTest extends EdgeCase
         self::assertStringContainsString('private', $this->response->headers->get('Cache-Control'));
     }
 
+    /** @group needs-blitz */
     public function testUnsettledOrIneligibleNavigationAndMismatchExpiry(): void
     {
         $this->requireBlitz();
@@ -126,6 +128,7 @@ final class EdgeGrantIntegrationTest extends EdgeCase
         self::assertSame([], $settle());
     }
 
+    /** @group needs-blitz */
     public function testReportOnlyGrantsForSuccessfulCountedVisitsWithSwitchOn(): void
     {
         $this->requireBlitz();

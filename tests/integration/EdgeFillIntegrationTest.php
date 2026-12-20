@@ -75,6 +75,7 @@ final class EdgeFillIntegrationTest extends EdgeCase
         }
     }
 
+    /** @group needs-blitz */
     public function testCaptureRemovesTransportBeforeRendering(): void
     {
         $this->requireBlitz();
@@ -170,11 +171,13 @@ final class EdgeFillIntegrationTest extends EdgeCase
         }
     }
 
+    /** @group needs-blitz */
     public function testFillRoutesToRequestedCopyWithoutSettlementOrStorageChanges(): void
     {
         $this->route(true);
     }
 
+    /** @group needs-blitz */
     public function testEdgeOffStillServesAndCountsLayerOneHitWithoutAGrant(): void
     {
         $this->route(false);

@@ -19,6 +19,7 @@ use yii\mutex\FileMutex;
 
 final class EdgeMapIntegrationTest extends EdgeCase
 {
+    /** @group needs-blitz */
     public function testEveryPolicyGate(): void
     {
         $this->requireBlitz();
@@ -117,6 +118,7 @@ final class EdgeMapIntegrationTest extends EdgeCase
         self::assertContains('choice_analytics', $cookies['consent']);
     }
 
+    /** @group needs-blitz */
     public function testOnlyCacheablePathsAndBoundedOwners(): void
     {
         $this->requireBlitz();
@@ -150,6 +152,7 @@ final class EdgeMapIntegrationTest extends EdgeCase
         self::assertSame([], $this->map()['paths']);
     }
 
+    /** @group needs-blitz */
     public function testDisabledLabelAndEndedOwnerLeaveTheMap(): void
     {
         $this->requireBlitz();

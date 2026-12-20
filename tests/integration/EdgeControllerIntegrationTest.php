@@ -49,6 +49,7 @@ final class EdgeControllerIntegrationTest extends EdgeCase
         }
     }
 
+    /** @group needs-blitz */
     public function testMapProofBindsFreshNonceAndExactJson(): void
     {
         $this->requireBlitz();
