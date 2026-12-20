@@ -137,3 +137,23 @@ it('keeps the site caching of assets and an origin no-store on pages',async()=>{
   expect(strict.headers.get('Cache-Control')).toBe('private, no-cache, no-store')
   expect(strict.headers.get('CDN-Cache-Control')).toBe('private, no-cache, no-store')
 })
+it('replaces a stored map at its deadline instead of sending the visitor to PHP',async()=>{
+  // Cloudflare's cache can return the map in the second its max-age runs out (seen on staging).
+  const fresh = new Miniflare(convertV4MiniflareOptions({host:"127.0.0.1",cf:false,modules:true,
+    compatibilityDate:'2026-12-01',script:script.replace('__ABTC_ROUTES__',JSON.stringify([route])),
+    bindings:{ABTC_EDGE_SECRET:secret.toString('base64url')}, outboundService:origin}))
+  try {
+    const nonce = randomBytes(16).toString('base64url')
+    const body = JSON.stringify({...cfg,issued:now()-60,validUntil:now()})
+    const caches = await fresh.getCaches()
+    await caches.default.put('https://example.test/__abtestcraft-map/abtc1.1/1/1', new Response(body,{headers:{
+      'Cache-Control':'public, max-age=60','X-Nonce':nonce,
+      'X-Proof':mac(['ABTC1/map-result',nonce,route.host,'1','/',cfg.build,'1',hash(body)])}}))
+    const [start, before] = [passed, maps]
+    const res = await fresh.dispatchFetch('https://example.test/page',{headers:headers('variant')})
+    expect(await res.text()).toBe('variant')
+    expect(res.headers.get('X-ABTestCraft-Edge-Status')).not.toBe('pass')
+    expect(maps-before).toBe(1)
+    expect(passed-start).toBe(0)
+  } finally {await fresh.dispose()}
+})

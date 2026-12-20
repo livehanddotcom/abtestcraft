@@ -83,7 +83,9 @@ async function internal(site, url, key, copy) {
       "User-Agent": "ABTestCraft Edge/1",
       "Accept-Encoding": "identity"
     },
-    ...copy ? { cf: { cacheEverything: true, cacheTtlByStatus: { "100-199": -1, "200": 120, "201-599": -1 } } } : { cache: "no-store" }
+    // Cloudflare drops a copy before its signed 120 seconds run out, so a stored copy is never one the
+    // Worker must refuse (which would send that visitor to PHP).
+    ...copy ? { cf: { cacheEverything: true, cacheTtlByStatus: { "100-199": -1, "200": 115, "201-599": -1 } } } : { cache: "no-store" }
   });
   const h = response.headers;
   if (response.status !== 200 || h.has("set-cookie") || h.has("location") || h.has("content-range") || h.has("cf-mitigated") || h.has("content-disposition") || h.has("www-authenticate") || ![null, "identity"].includes(h.get("content-encoding")) || !h.get("content-type")?.toLowerCase().startsWith(copy ? "text/html" : "application/json")) throw Error("origin");
@@ -169,39 +171,50 @@ function validate(data, route) {
   }
   return data;
 }
+var EARLY = 2;
+var STORE_EARLY = 5;
+async function accept(body, nonce, proof, route, key, started) {
+  if (body.byteLength > LIMIT) throw Error("size");
+  await verify(key, proof, ["ABTC1/map-result", nonce, route.host, route.site, route.base, BUILD, KID, await digest(body)]);
+  const map = validate(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)), route);
+  map.validUntil = Math.min(map.validUntil, started + 60);
+  return map;
+}
 var parsed = /* @__PURE__ */ new Map();
 async function getMap(origin, route, key, fresh = false) {
   const started = now();
   const address = origin + route.base + "__abtestcraft-map/" + BUILD + "/" + route.site + "/" + KID;
   const current = parsed.get(address);
-  if (!fresh && current?.key === key && current.map.issued <= started && current.map.validUntil > started) {
+  if (!fresh && current?.key === key && current.map.issued <= started && current.map.validUntil > started + EARLY) {
     return current.map;
   }
   const cache = caches.default;
   const cached = fresh ? void 0 : await cache.match(address);
-  let body, nonce, proof;
-  if (cached) {
-    if (Number(cached.headers.get("Content-Length")) > LIMIT) throw Error("length");
-    body = await cached.arrayBuffer();
-    nonce = cached.headers.get("X-Nonce") ?? "";
-    proof = cached.headers.get("X-Proof");
-  } else {
-    const result = await internal(route, new URL(route.action + "abtestcraft/edge/map", origin), key, false);
-    body = result.body;
-    nonce = result.nonce;
-    proof = result.h.get("X-ABTestCraft-Proof");
+  if (cached && Number(cached.headers.get("Content-Length")) <= LIMIT) {
+    try {
+      const map2 = await accept(
+        await cached.arrayBuffer(),
+        cached.headers.get("X-Nonce") ?? "",
+        cached.headers.get("X-Proof"),
+        route,
+        key,
+        started
+      );
+      if (map2.validUntil > now() + EARLY) {
+        parsed.set(address, { key, map: map2 });
+        return map2;
+      }
+    } catch {
+    }
   }
-  if (body.byteLength > LIMIT) throw Error("size");
-  await verify(key, proof, ["ABTC1/map-result", nonce, route.host, route.site, route.base, BUILD, KID, await digest(body)]);
-  const map = validate(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)), route);
-  map.validUntil = Math.min(map.validUntil, started + 60);
-  if (!cached) {
-    await cache.put(address, new Response(body, { headers: {
-      "Cache-Control": "public, max-age=" + Math.max(0, map.validUntil - now()),
-      "X-Nonce": nonce,
-      "X-Proof": proof
-    } }));
-  }
+  const result = await internal(route, new URL(route.action + "abtestcraft/edge/map", origin), key, false);
+  const proof = result.h.get("X-ABTestCraft-Proof");
+  const map = await accept(result.body, result.nonce, proof, route, key, started);
+  await cache.put(address, new Response(result.body, { headers: {
+    "Cache-Control": "public, max-age=" + Math.max(0, map.validUntil - now() - STORE_EARLY),
+    "X-Nonce": result.nonce,
+    "X-Proof": proof
+  } }));
   parsed.set(address, { key, map });
   return map;
 }
