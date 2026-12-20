@@ -98,6 +98,14 @@ abstract class EdgeCase extends Unit
         $app->set('cache', new ArrayCache());
         $app->set('user', clone $app->getUser());
         $app->getUser()->setIdentity(null);
+        // Another integration test can leave a closed session's ID in the same PHP process, which
+        // VersionGuard treats as a session. Each case starts as a fresh guest: the rest of the
+        // session stays real (its name and status are PHP's own).
+        $session = $this->createPartialMock(\craft\web\Session::class, ['getId']);
+        $session->method('getId')->willReturnCallback(
+            static fn() => session_status() === PHP_SESSION_ACTIVE ? (string)session_id() : ''
+        );
+        $app->set('session', $session);
         $transaction = $app->getDb()->beginTransaction();
         $this->restore[] = fn() => $transaction->rollBack();
         $this->web($this->base);
