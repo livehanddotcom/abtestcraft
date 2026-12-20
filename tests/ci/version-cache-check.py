@@ -261,13 +261,13 @@ def profile():
 
 def cache_directives():
     """Each case starts cold. A page the site keeps private must render for every guest."""
-    def visit(gate):
-        response, html, _ = view("/campaign", {"_abtestcraft_consent": "1"}, headers={"X-Fixture": gate})
+    def visit(gate, path="/campaign"):
+        response, html, _ = view(path, {"_abtestcraft_consent": "1"}, headers={"X-Fixture": gate})
         assert response.status == 200, gate
         private(response)
         return response, re.search(r'data-render="(\d+)"', html)[1]
 
-    for gate in ("same-private", "no-default", "max-age", "send-age"):
+    for gate in ("same-private", "no-default", "max-age", "send-age", "yii-age"):
         fixture("clear")
         first, marker = visit(gate)
         second, repeat = visit(gate)
@@ -298,6 +298,37 @@ def cache_directives():
                 assert response.getheader("X-ABTestCraft-Cache-Reason") == "private", gate
             assert marker not in markers and fixture("copies") == "0", gate
             markers.add(marker)
+    for gate in ("yii-private", "yii-store", "save-private", "save-store", "save-php-store", "write-store", "temporary-store"):
+        fixture("clear")
+        response, marker = visit(gate)
+        # Blitz records tags before beforeSaveCache. Check the actual file and the next render.
+        assert not any("__abtestcraft-1-" in str(p) for p in Path("web/cache/blitz").rglob("*.html")), gate
+        assert visit(gate)[1] != marker, gate
+        assert response.getheader("X-ABTestCraft-Cache") == "bypass", gate
+        if gate.endswith("-store") and gate != "temporary-store":
+            assert "no-store" in response.getheader("Cache-Control"), gate
+
+    fixture("clear")
+    for gate, path in (("closed-late", "/campaign"), ("send-store", "/campaign?no-cache=1"),
+                       ("page-store", "/campaign?no-cache=1")):
+        response, _ = visit(gate, path)
+        assert response.getheader("X-ABTestCraft-Cache") == "bypass", gate
+        assert "no-store" in response.getheader("Cache-Control"), gate
+        assert fixture("copies") == "0", gate
+
+    # Blitz read listeners run after the lookup starts but before the formatter accepts a copy.
+    fixture("clear")
+    _, original = visit("send-age")
+    for gate in ("read-store", "read-private"):
+        before = json.loads(fixture("stats"))["control"]
+        response, marker = visit(gate)
+        after = json.loads(fixture("stats"))["control"]
+        assert all(after[k] == before[k] + 1 for k in ("rows", "visitors", "impressions")), gate
+        assert response.getheader("X-ABTestCraft-Cache") == "bypass" and marker != original, gate
+        if gate == "read-store":
+            assert "no-store" in response.getheader("Cache-Control"), gate
+    response, repeat = visit("send-age")
+    assert response.getheader("X-ABTestCraft-Cache") == "hit" and repeat == original
     print("Site cache directives, session responses and ordinary reuse passed")
 
 

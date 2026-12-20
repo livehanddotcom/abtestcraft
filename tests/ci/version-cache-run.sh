@@ -103,6 +103,43 @@ PY
     cat > config/abtestcraft.php <<'PHP'
 <?php
 $gate = $_SERVER['HTTP_X_FIXTURE'] ?? '';
+// The parent response event runs after all handlers on Craft's subclass.
+if (in_array($gate, ['yii-private', 'yii-store', 'yii-age'], true)) {
+    yii\base\Event::on(yii\web\Response::class, yii\web\Response::EVENT_AFTER_PREPARE, static function ($event) use ($gate) {
+        $event->sender->headers->add('Cache-Control', match ($gate) {
+            'yii-store' => 'no-store',
+            'yii-age' => 'max-age=120',
+            default => 'private',
+        });
+    });
+}
+if (in_array($gate, ['read-store', 'read-private', 'save-store', 'save-private', 'save-php-store', 'write-store', 'temporary-store'], true)) {
+    $read = str_starts_with($gate, 'read-');
+    $write = $gate === 'write-store';
+    $service = $write ? putyourlightson\blitz\services\GenerateCacheService::class
+        : putyourlightson\blitz\services\CacheRequestService::class;
+    $name = $write ? 'beforeSaveCache' : ($read ? 'afterGetResponse' : 'beforeSaveAndPrepareResponse');
+    yii\base\Event::on($service, $name, static function ($event) use ($gate, $write) {
+        $response = Craft::$app->getResponse();
+        if (!$write && $event->response === $response) {
+            return;
+        }
+        if ($gate === 'save-php-store') {
+            header('Cache-Control: no-store', false);
+            return;
+        }
+        $target = $gate === 'temporary-store' ? $event->response : $response;
+        $target->headers->add('Cache-Control', str_ends_with($gate, '-store') ? 'no-store' : 'private');
+    });
+}
+if ($gate === 'closed-late') {
+    yii\base\Event::on(yii\base\Controller::class, yii\base\Controller::EVENT_BEFORE_ACTION, static function () {
+        session_cache_limiter('private');
+        Craft::$app->session->set('visit', true);
+        Craft::$app->session->close();
+    });
+    $gate = 'send-store';
+}
 // Site modules can set cache policy after the response instance's before-send handler.
 if (in_array($gate, ['send-private', 'send-store', 'send-age', 'page-private', 'page-store',
     'after-page-private', 'instance-private', 'prepared-private', 'prepared-php-private'], true)) {
