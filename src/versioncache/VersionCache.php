@@ -16,6 +16,8 @@ use craft\web\TemplateResponseFormatter;
 use craft\web\View;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\edge\EdgeFill;
+use livehand\abtestcraft\edge\EdgeMap;
+use livehand\abtestcraft\edge\EdgeProtocol;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Decision;
 use livehand\abtestcraft\services\PageCacheService;
@@ -276,7 +278,12 @@ final class VersionCache
                 'kind' => Decision::IN_TEST, 'version' => $this->fill->label, 'counted' => false,
             ]);
             $key = VersionKey::forEdgeCopy($choice, $this->siteId, $this->uri, $this->generation);
-            if ($key && basename($key->uri) === $this->fill->segment && !str_contains($key->uri, '?')) {
+            $site = EdgeProtocol::site();
+            if (
+                $key && $site && $this->page && basename($key->uri) === $this->fill->segment
+                && EdgeMap::path($site, (string)$this->page->uri) === $this->fill->page
+                && !str_contains($key->uri, '?')
+            ) {
                 $this->decision = $choice;
                 return $choice;
             }
@@ -292,7 +299,7 @@ final class VersionCache
                 && $this->revision === Generations::revision()
                 && $this->generation === Generations::read($this->key->testId)
                 && $response->content !== '' && $response->content === ($this->hit ?? $this->savedBody)
-                && EdgeFill::clean($response);
+                && EdgeFill::clean($response) && $this->fill->seal($response, $this->plugin);
         } catch (\Throwable) {
             return false;
         }

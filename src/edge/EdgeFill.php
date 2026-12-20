@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\edge;
 use Craft;
 use craft\web\Request;
 use craft\web\Response;
+use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\versioncache\VersionCache;
 use livehand\abtestcraft\versioncache\VersionGuard;
 use yii\base\Event;
@@ -31,6 +32,7 @@ final class EdgeFill
             . '-[a-f0-9]{12}-g[a-f0-9]{32}-[a-f0-9]{1,16})$~D';
         if (
             !preg_match($pattern, $wire, $match) || $request->getIsActionRequest()
+            || !EdgePolicy::effective(ABTestCraft::getInstance())
             || !EdgeProtocol::verify($request, 'copy', $wire, $match[1])
             || $request->getQueryParamsWithoutPath() !== ['__abtc' => $match[2]]
         ) {
@@ -53,6 +55,39 @@ final class EdgeFill
                 self::reject($response);
             }
         });
+    }
+
+    /** Only the transport gets a marker. The shared Blitz object stays usable by PHP. */
+    public function seal(Response $response, ABTestCraft $plugin): bool
+    {
+        $site = EdgeProtocol::site();
+        $body = (string)$response->content;
+        $beacon = $plugin->pageVisits->getBeaconScript();
+        if (
+            !$site || !str_starts_with($beacon, '<script>') || substr_count($body, $beacon) !== 1
+            || str_contains($body, 'data-abtc-edge') || $response->headers->has('Content-Encoding')
+            || !str_starts_with(strtolower((string)$response->headers->get('Content-Type')), 'text/html')
+        ) {
+            return false;
+        }
+        $marked = str_replace($beacon, '<script data-abtc-edge="1">' . substr($beacon, 8), $body);
+        if (strlen($marked) > EdgeProtocol::LIMIT) {
+            return false;
+        }
+        $minted = time();
+        $wire = $this->page . '?__abtc=' . $this->segment;
+        $proof = EdgeProtocol::mac([
+            'ABTC1/copy-result', EdgeProtocol::KID, $site['host'], $site['id'], $site['base'],
+            EdgeProtocol::BUILD, $this->page, $wire, $minted, 120, hash('sha256', $marked),
+        ]);
+        $response->content = $marked;
+        foreach (['Content-Length', 'ETag', 'Last-Modified'] as $name) {
+            $response->headers->remove($name);
+        }
+        $response->headers->set('X-ABTestCraft-Proof', $proof);
+        $response->headers->set('X-ABTestCraft-Minted', (string)$minted);
+        VersionGuard::makePrivate($response);
+        return true;
     }
 
     public static function clean(Response $response): bool
