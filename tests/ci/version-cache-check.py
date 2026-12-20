@@ -267,7 +267,7 @@ def cache_directives():
         private(response)
         return response, re.search(r'data-render="(\d+)"', html)[1]
 
-    for gate in ("same-private", "no-default", "max-age"):
+    for gate in ("same-private", "no-default", "max-age", "send-age"):
         fixture("clear")
         first, marker = visit(gate)
         second, repeat = visit(gate)
@@ -275,15 +275,24 @@ def cache_directives():
         assert second.getheader("X-ABTestCraft-Cache") == "hit" and repeat == marker, gate
         assert fixture("copies") == "1", gate
 
+    # A module can ask for a fresh render even when the same version is already stored.
+    for gate in ("send-private", "page-store"):
+        response, current = visit(gate)
+        assert response.getheader("X-ABTestCraft-Cache") == "bypass" and current != marker, gate
+    response, repeat = visit("send-age")
+    assert response.getheader("X-ABTestCraft-Cache") == "hit" and repeat == marker
+
     for gate in ("layout-private", "append-private", "php-private", "early-private", "early-php-private",
-                 "session-store", "session-php-store"):
+                 "session-store", "session-php-store", "send-store", "page-store", "send-private", "page-private",
+                 "after-page-private", "instance-private", "prepared-private", "prepared-php-private"):
         fixture("clear")
         markers = set()
         for _ in range(3):
             response, marker = visit(gate)
             assert response.getheader("X-ABTestCraft-Cache") == "bypass", gate
-            if gate.startswith("session-"):
-                assert response.getheader("X-ABTestCraft-Cache-Reason") == "session", gate
+            if gate.endswith("-store"):
+                reason = "session" if gate.startswith("session-") else "no-store"
+                assert response.getheader("X-ABTestCraft-Cache-Reason") == reason, gate
                 assert "no-store" in response.getheader("Cache-Control"), gate
             else:
                 assert response.getheader("X-ABTestCraft-Cache-Reason") == "private", gate

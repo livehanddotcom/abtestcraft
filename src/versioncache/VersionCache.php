@@ -251,13 +251,29 @@ final class VersionCache
             ) {
                 return false;
             }
-            // Replace Blitz's startup default, just as excludeCurrentRequest() does on a render.
-            $this->response->headers->set('Cache-Control', 'private, no-cache');
+            // Class-level before-send and page listeners can run after our response instance's check.
+            // Read their additions before replacing Blitz's default, even when a copy is already warm.
+            $startup = $this->blitz->settings->defaultCacheControlHeader ?? '';
+            if (VersionGuard::hasNoStore($this->response, $startup)) {
+                $this->cancel('no-store');
+            } else {
+                if (VersionGuard::hasSitePrivate($this->response, [$startup])) {
+                    $this->cancel('private');
+                }
+                $this->response->headers->set('Cache-Control', 'private, no-cache');
+            }
             VersionGuard::makePrivate($this->response);
             $this->protectedCacheControl = $this->response->headers->get('Cache-Control', [], false);
             Craft::$app->getConfig()->getGeneral()->enableTemplateCaching = false;
-            $enforce = static function (Event $event) {
+            $enforce = function (Event $event) {
                 if ($event->sender instanceof Response) {
+                    // A late page listener or an instance after-prepare listener may have changed the policy.
+                    if (
+                        $this->rendered !== null && $event->sender === $this->response
+                        && VersionGuard::hasSitePrivate($event->sender, $this->protectedCacheControl)
+                    ) {
+                        $this->cancel('private');
+                    }
                     VersionGuard::makePrivate($event->sender);
                 }
             };
@@ -384,6 +400,10 @@ final class VersionCache
         try {
             if ($this->response->content !== $output || $this->generation !== Generations::read($this->key->testId)) {
                 $this->cancel('changed');
+            } elseif (VersionGuard::hasSitePrivate($this->response, $this->protectedCacheControl)) {
+                // Class-level listeners can still change the policy between the first handler and this save.
+                // Our own enforcement may have added no-store. Keep the more specific reason.
+                $this->cancel(VersionGuard::refusal($this->response) ?? 'private');
             } elseif (!$this->copies->save($this->key, $this->response)) {
                 $this->cancel(VersionGuard::refusal($this->response) ?? 'storage');
             }
