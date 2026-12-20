@@ -11,7 +11,7 @@ const route = {host:'example.test', site:'1', base:'/', plugin:'1.12', action:'/
 const cfg = {protocol:1,build:'abtc1.1',kid:'1',...route,policy:hash('policy'),dev:true,
   cookies:{session:'customSession',identity:'customUser',consent:['consent'],days:30,minutes:30},
   paths:{'/page':'1'},tests:{1:{code:'abcdef123456',labels:['control','variant'],g:'a'.repeat(32),
-    updated:'123abc',cookie:'_abtestcraft_1_first'}}}
+    updated:'123abc',cookie:'_abtestcraft_1_spring-offer'}}}
 const vid = '12345678-1234-1234-1234-123456789abc'
 const ua = 'Mozilla/5.0 Chrome/126.0'
 function headers(label='control', expires=now()+1500) {
@@ -19,7 +19,7 @@ function headers(label='control', expires=now()+1500) {
   const fields = [prefix,route.host,'/',cfg.build,cfg.policy,vid,ua,'consent','1yes']
   const grant = prefix+'.'+mac(['ABTC1/grant',...fields.map(s=>Buffer.from(s).toString('base64url'))])
   return {'Sec-Fetch-Dest':'document','Sec-Fetch-Mode':'navigate',Accept:'text/html','User-Agent':ua,
-    Cookie:'_abtestcraft_vid='+vid+'; _abtestcraft_on=1; consent=yes; _abtestcraft_1_first='+label+
+    Cookie:'_abtestcraft_vid='+vid+'; _abtestcraft_on=1; consent=yes; _abtestcraft_1_spring-offer='+label+
       '.abcdef123456; _abtestcraft_vk='+grant}
 }
 let fault, passed = 0, fills = 0, maps = 0

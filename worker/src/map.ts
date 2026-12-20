@@ -13,7 +13,7 @@ export function validate(data: Snapshot, route: Route) {
   for (const [id, owner] of Object.entries(data.tests)) {
     if (!/^[1-9]\d*$/.test(id) || !/^[0-9a-f]{12}$/.test(owner.code) ||
         !/^[0-9a-f]{32}$/.test(owner.g) || !/^[0-9a-f]+$/.test(owner.updated) ||
-        !owner.cookie.startsWith('_abtestcraft_' + data.site + '_') || !/^\w+$/.test(owner.cookie) ||
+        !owner.cookie.startsWith('_abtestcraft_' + data.site + '_') || !/^[\w-]+$/.test(owner.cookie) ||
         !Array.isArray(owner.labels) || !owner.labels.length ||
         owner.labels.some(l => !/^(control|variant[23]?)$/.test(l))) throw Error('owner')
   }
