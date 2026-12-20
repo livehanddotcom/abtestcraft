@@ -16,6 +16,33 @@ final class EdgeController extends Controller
 {
     protected array|int|bool $allowAnonymous = ['map'];
 
+    public function actionDownload(): \yii\web\Response
+    {
+        $this->requireCpRequest();
+        $this->requireAdmin(false);
+        $bundle = \livehand\abtestcraft\edge\EdgeBundle::render();
+        return Craft::$app->getResponse()->sendContentAsFile($bundle, 'abtestcraft-worker.mjs', [
+            'mimeType' => 'text/javascript',
+        ]);
+    }
+
+    public function actionCheck(): \yii\web\Response
+    {
+        $this->requirePostRequest();
+        $this->requireCpRequest();
+        $this->requireAdmin(false);
+        $results = [];
+        try {
+            foreach (\livehand\abtestcraft\edge\EdgeBundle::routes() as $route) {
+                $id = (int)$route['site'];
+                $results[] = "Site $id. " . \livehand\abtestcraft\edge\EdgeBundle::check($id);
+            }
+        } catch (\Throwable) {
+            $results[] = 'Check failed. Verify the route, Worker version, shared secret and Blitz settings.';
+        }
+        return $this->asJson(['message' => implode("\n", $results)]);
+    }
+
     public function actionMap(): Response
     {
         /** @var Response $response */

@@ -41,9 +41,9 @@ final class EdgeProtocol
         return self::encode(hash_hmac('sha256', implode("\n", $fields), $key, true));
     }
 
-    public static function site(): ?array
+    public static function site(?\craft\models\Site $site = null): ?array
     {
-        $site = Craft::$app->getSites()->getCurrentSite();
+        $site ??= Craft::$app->getSites()->getCurrentSite();
         $url = rtrim((string)$site->getBaseUrl(), '/') . '/';
         if (!preg_match('~^(https?)://([a-z0-9.-]+(?::[0-9]+)?)(/(?:[a-zA-Z0-9_-]+/)*)$~D', $url, $parts)) {
             return null;
