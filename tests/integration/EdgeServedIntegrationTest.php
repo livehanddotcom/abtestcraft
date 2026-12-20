@@ -10,7 +10,11 @@ use craft\helpers\App;
 use GuzzleHttp\Client;
 use livehand\abtestcraft\tests\Support\EdgeSigning;
 
-/** Opt-in disposable Blitz fixture. The server and runner inherit a single ephemeral key. */
+/**
+ * Opt-in disposable Blitz fixture. The server and runner inherit a single ephemeral key.
+ *
+ * @group needs-blitz
+ */
 final class EdgeServedIntegrationTest extends Unit
 {
     use EdgeSigning;

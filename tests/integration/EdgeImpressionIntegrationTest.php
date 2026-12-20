@@ -33,6 +33,7 @@ final class EdgeImpressionIntegrationTest extends EdgeCase
         self::assertSame($cookies, $_COOKIE);
     }
 
+    /** @group needs-blitz */
     public function testOnlyMarkedBeaconAddsOneViewWithoutChangingResults(): void
     {
         $this->requireBlitz();
@@ -70,6 +71,7 @@ final class EdgeImpressionIntegrationTest extends EdgeCase
         self::assertSame(1, (int)VisitorRecord::find()->where(['testId' => $test->id])->count());
     }
 
+    /** @group needs-blitz */
     public function testOnlyCurrentOwnerAtCanonicalLiveUrlWithMatchingRow(): void
     {
         $this->requireBlitz();
