@@ -40,6 +40,7 @@ final class VersionCache
     private ?string $template = null;
     private ?Entry $page = null;
     private ?Response $response = null;
+    private array $protectedCacheControl = [];
     private ?string $reason = null;
     private ?string $rendered = null;
     private ?string $revision = null;
@@ -179,6 +180,15 @@ final class VersionCache
     public function beforeSend(Event $event): void
     {
         $response = $event->sender;
+        // At startup even a site with no Blitz default can supply its own private directive.
+        // A null argument to refusal() is reserved for checks after protection.
+        $startup = $this->blitz->settings->defaultCacheControlHeader ?? '';
+        if ($response === $this->response && VersionGuard::hasNoStore($response, $startup)) {
+            // The ordinary render replaces the startup header, even when a session prevented storage.
+            $response->on(Response::EVENT_AFTER_PREPARE, static function (Event $event) {
+                $event->sender->getHeaders()->set('Cache-Control', 'private, no-cache, no-store');
+            });
+        }
         $format = TemplateResponseFormatter::FORMAT;
         if (
             !$this->approved || $this->reason || $this->started || $response !== $this->response
@@ -188,14 +198,8 @@ final class VersionCache
             $this->cancel('uri-policy');
             return;
         }
-        $reason = VersionGuard::refusal($response, $this->blitz->settings->defaultCacheControlHeader);
+        $reason = VersionGuard::refusal($response, $startup);
         if ($reason !== null) {
-            if ($reason === 'no-store') {
-                // The ordinary render replaces the startup header. Restore the site's stricter directive.
-                $response->on(Response::EVENT_AFTER_PREPARE, static function (Event $event) {
-                    $event->sender->getHeaders()->set('Cache-Control', 'private, no-cache, no-store');
-                });
-            }
             $this->cancel($reason);
             return;
         }
@@ -250,6 +254,7 @@ final class VersionCache
             // Replace Blitz's startup default, just as excludeCurrentRequest() does on a render.
             $this->response->headers->set('Cache-Control', 'private, no-cache');
             VersionGuard::makePrivate($this->response);
+            $this->protectedCacheControl = $this->response->headers->get('Cache-Control', [], false);
             Craft::$app->getConfig()->getGeneral()->enableTemplateCaching = false;
             $enforce = static function (Event $event) {
                 if ($event->sender instanceof Response) {
@@ -356,6 +361,9 @@ final class VersionCache
         }
         if (!$this->formatting || $this->rendered !== null || !$this->matches($event)) {
             $this->cancel('render');
+        } elseif (VersionGuard::hasSitePrivate($this->response, $this->protectedCacheControl)) {
+            // Check the template's headers before the after-prepare handlers make the response private again.
+            $this->cancel('private');
         } elseif (VersionGuard::hasNonce($event->output)) {
             $this->cancel('nonce');
         } else {
