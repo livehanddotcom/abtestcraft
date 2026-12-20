@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Serve test visitors from Cloudflare (beta).** A Cloudflare Worker, downloaded from the settings page, serves visitors who are already in a test their version from Cloudflare's cache, for up to **Minutes before Craft rechecks a visitor** (30 by default). Your server still decides versions and counts visitors and conversions. The Worker never chooses a version and sends anything it can't verify to your server. Page views on pages served from Cloudflare are reported by the page. Requires caching each version of tested pages, an HTTPS site URL, a shared secret in `ABTESTCRAFT_EDGE_SECRET` and Cloudflare's Standard caching level; **Check** on the settings page verifies the setup. See [Serving tested pages from Cloudflare](README.md#serving-tested-pages-from-cloudflare-edge-delivery-beta).
+
 ## [1.10.1] - 2026-12-18
 
 Sites using **Require Consent** get a new page script. ABTestCraft refreshes Blitz automatically when it detects the change. Purge other full-page caches and CDNs after deploying.
