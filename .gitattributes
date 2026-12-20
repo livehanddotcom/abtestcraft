@@ -7,3 +7,4 @@
 /codeception.yml export-ignore
 /phpcs.xml export-ignore
 /phpstan.neon export-ignore
+/worker export-ignore
