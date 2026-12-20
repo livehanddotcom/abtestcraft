@@ -75,7 +75,7 @@ final class VersionGuard
         if ($session->getIsActive() || $session->getId()) {
             return 'session';
         }
-        $control = self::cacheControl($response, $startupHeader);
+        $control = self::cacheControl($response, $startupHeader === null ? [] : [$startupHeader]);
         if (stripos($control, 'no-store') !== false) {
             return 'no-store';
         }
@@ -107,12 +107,25 @@ final class VersionGuard
         return $values;
     }
 
-    private static function cacheControl(Response $response, ?string $startupHeader = null): string
+    public static function hasNoStore(Response $response, string $startupHeader): bool
+    {
+        return stripos(self::cacheControl($response, [$startupHeader]), 'no-store') !== false;
+    }
+
+    public static function hasSitePrivate(Response $response, array $protectedLines): bool
+    {
+        // Twig can replace a line. An identical replacement is indistinguishable from our own header.
+        return preg_match('/\bprivate\b/i', self::cacheControl($response, $protectedLines)) === 1;
+    }
+
+    private static function cacheControl(Response $response, array $expected = []): string
     {
         $control = $response->getHeaders()->get('Cache-Control', [], false);
-        // Blitz sets one line at startup. A module can append others, even another no-store.
-        if ($startupHeader !== null && ($control[0] ?? null) === $startupHeader) {
-            array_shift($control);
+        // Ignore only the exact lines in their original positions. Keep duplicates and all PHP lines.
+        foreach ($expected as $index => $line) {
+            if (($control[$index] ?? null) === $line) {
+                unset($control[$index]);
+            }
         }
         return implode(', ', [...$control, ...self::phpValues('Cache-Control')]);
     }

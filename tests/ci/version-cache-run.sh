@@ -77,6 +77,10 @@ marker = "{% block content %}"
 assert marker in page.read_text()
 page.write_text(page.read_text().replace(marker, marker + """
 {% set fixture = craft.app.request.headers.get('X-Fixture') %}
+{% if fixture %}<span data-render="{{ random() }}"></span>{% endif %}
+{% if fixture == 'layout-private' %}{% header 'Cache-Control: private' %}{% endif %}
+{% if fixture == 'same-private' %}{% header 'Cache-Control: private, no-cache' %}{% endif %}
+{% if fixture == 'append-private' %}{% do craft.app.response.headers.add('Cache-Control', 'private') %}{% endif %}
 {% if fixture == '404' %}{% exit 404 %}{% endif %}
 {% if fixture == 'redirect' %}{% redirect 'about' %}{% endif %}
 {% if fixture == 'nonce' %}<script nonce="example"></script>{% endif %}
@@ -95,17 +99,35 @@ page.write_text(page.read_text().replace(marker, marker + """
 {% endif %}
 """))
 PY
+    sed -i '/^return \[/a\    "defaultCacheControlHeader" => in_array($_SERVER["HTTP_X_FIXTURE"] ?? "", ["early-private", "early-php-private", "no-default"]) ? null : "no-store",' config/blitz.php
     cat > config/abtestcraft.php <<'PHP'
 <?php
 $gate = $_SERVER['HTTP_X_FIXTURE'] ?? '';
-if ($gate === 'early-store') {
-    yii\base\Event::on(yii\base\Controller::class, yii\base\Controller::EVENT_BEFORE_ACTION, static function () {
-        Craft::$app->getResponse()->headers->add('Cache-Control', 'no-store');
+if (in_array($gate, ['early-store', 'early-private', 'early-php-private', 'max-age', 'session-store', 'session-php-store'], true)) {
+    yii\base\Event::on(yii\base\Controller::class, yii\base\Controller::EVENT_BEFORE_ACTION, static function () use ($gate) {
+        if (str_starts_with($gate, 'session-')) {
+            Craft::$app->getSession()->set('campaign', 'opened');
+            Craft::$app->getSession()->close();
+        }
+        $value = match ($gate) {
+            'early-private', 'early-php-private' => 'private',
+            'max-age' => 'max-age=120',
+            default => 'no-store',
+        };
+        if (str_contains($gate, '-php-')) {
+            header('Cache-Control: ' . $value, false);
+        } else {
+            Craft::$app->getResponse()->headers->add('Cache-Control', $value);
+        }
     });
 }
-if ($gate === 'php-store' || $gate === 'php-vary') {
+if (in_array($gate, ['php-store', 'php-vary', 'php-private'], true)) {
     yii\base\Event::on(craft\web\View::class, craft\web\View::EVENT_BEFORE_RENDER_TEMPLATE, static function () use ($gate) {
-        header($gate === 'php-store' ? 'Cache-Control: no-store' : 'Vary: Cookie');
+        header(match ($gate) {
+            'php-store' => 'Cache-Control: no-store',
+            'php-private' => 'Cache-Control: private',
+            default => 'Vary: Cookie',
+        }, false);
     });
 }
 return ['versionCache'=>is_file('/tmp/abtc-l1/on'),'requireConsent'=>true];

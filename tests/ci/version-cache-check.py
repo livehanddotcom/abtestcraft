@@ -259,11 +259,45 @@ def profile():
     print(len(files), "version files,", sum(p.stat().st_size for p in files), "bytes")
 
 
+def cache_directives():
+    """Each case starts cold. A page the site keeps private must render for every guest."""
+    def visit(gate):
+        response, html, _ = view("/campaign", {"_abtestcraft_consent": "1"}, headers={"X-Fixture": gate})
+        assert response.status == 200, gate
+        private(response)
+        return response, re.search(r'data-render="(\d+)"', html)[1]
+
+    for gate in ("same-private", "no-default", "max-age"):
+        fixture("clear")
+        first, marker = visit(gate)
+        second, repeat = visit(gate)
+        assert first.getheader("X-ABTestCraft-Cache") == "miss", gate
+        assert second.getheader("X-ABTestCraft-Cache") == "hit" and repeat == marker, gate
+        assert fixture("copies") == "1", gate
+
+    for gate in ("layout-private", "append-private", "php-private", "early-private", "early-php-private",
+                 "session-store", "session-php-store"):
+        fixture("clear")
+        markers = set()
+        for _ in range(3):
+            response, marker = visit(gate)
+            assert response.getheader("X-ABTestCraft-Cache") == "bypass", gate
+            if gate.startswith("session-"):
+                assert response.getheader("X-ABTestCraft-Cache-Reason") == "session", gate
+                assert "no-store" in response.getheader("Cache-Control"), gate
+            else:
+                assert response.getheader("X-ABTestCraft-Cache-Reason") == "private", gate
+            assert marker not in markers and fixture("copies") == "0", gate
+            markers.add(marker)
+    print("Site cache directives, session responses and ordinary reuse passed")
+
+
 def guards():
     switch = Path("../on")
     switch.touch()
     try:
         fixture("control")
+        cache_directives()
         fixture("clear")
         jar = {"_abtestcraft_consent": "1"}
         before = json.loads(fixture("stats"))
