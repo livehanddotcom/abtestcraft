@@ -21,7 +21,8 @@ final class EdgePolicy
         ) {
             return false;
         }
-        return EdgeProtocol::available() && EdgeProtocol::site() && $plugin->routing::class === Services\RoutingService::class
+        return EdgeProtocol::available() && EdgeProtocol::site()
+            && $plugin->routing::class === Services\RoutingService::class
             && $plugin->assignment::class === Services\AssignmentService::class
             && $plugin->tests::class === Services\TestsService::class
             && $plugin->decider::class === Services\VersionDecider::class
@@ -34,7 +35,9 @@ final class EdgePolicy
     public static function metadata(ABTestCraft $plugin, array $site): array
     {
         $config = Craft::$app->getConfig()->getGeneral();
+        /** @var Settings $settings */
         $settings = $plugin->getSettings();
+        /** @var string[] $names */
         $names = [
             '_abtestcraft_consent', 'CookieConsent', 'cookieyes-consent', 'cmplz_statistics',
             'cmplz_rt_statistics', 'OptanonConsent', 'cc_cookie',
@@ -43,11 +46,12 @@ final class EdgePolicy
             $names[] = $settings->consentCookieName;
             $names[] = str_replace('.', '_', $settings->consentCookieName);
         }
-        sort($names, SORT_STRING);
+        $byName = array_fill_keys($names, true);
+        ksort($byName, SORT_STRING);
         $cookies = [
             'session' => Craft::$app->getSession()->getName(),
             'identity' => Craft::$app->getUser()->identityCookie['name'] ?? '',
-            'consent' => array_values(array_unique($names)), 'days' => $settings->cookieDuration,
+            'consent' => array_map('strval', array_keys($byName)), 'days' => $settings->cookieDuration,
             'minutes' => $settings->edgeMinutes,
         ];
         $data = [

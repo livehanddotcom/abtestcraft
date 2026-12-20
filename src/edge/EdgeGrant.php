@@ -105,8 +105,11 @@ final class EdgeGrant
         if ($current && ($items[$choice->test->id] ?? null) === $current && count($items) <= 32) {
             ksort($items, SORT_NUMERIC);
             $prefix = implode('.', ['1', EdgeProtocol::KID, $meta['site'], $expires, ...array_values($items)]);
-            $fields = [$prefix, $meta['host'], $meta['base'], $meta['build'], $meta['policy'], $id, $agent, ...$evidence];
-            $value = $prefix . '.' . EdgeProtocol::mac(['ABTC1/grant', ...array_map(EdgeProtocol::encode(...), $fields)]);
+            $fields = [
+                $prefix, $meta['host'], $meta['base'], $meta['build'], $meta['policy'], $id, $agent, ...$evidence,
+            ];
+            $encoded = array_map(EdgeProtocol::encode(...), $fields);
+            $value = $prefix . '.' . EdgeProtocol::mac(['ABTC1/grant', ...$encoded]);
             if (strlen($value) > 2048) {
                 $value = '';
             }

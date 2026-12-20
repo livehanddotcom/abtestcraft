@@ -37,8 +37,10 @@ final class EdgeMap
 
     private static function revision(): ?array
     {
-        if ((new Query())->from('{{%abtestcraft_state}}')->where(['like', 'key', CascadeService::QUEUED_REBUILD_KEY])
-            ->exists()) {
+        if (
+            (new Query())->from('{{%abtestcraft_state}}')->where(['like', 'key', CascadeService::QUEUED_REBUILD_KEY])
+                ->exists()
+        ) {
             return null;
         }
         $revision = Generations::revision();
@@ -114,9 +116,12 @@ final class EdgeMap
                 }
                 foreach ($labels as $label) {
                     $decision = new Decision(Decision::IN_TEST, $test, $label);
-                    $key = VersionKey::forEdgeCopy($decision, $id, $uri === Element::HOMEPAGE_URI ? '' : (string)$uri, $g);
-                    if (!$key || !$blitz->cacheRequest->getIsCacheableSiteUri($key->model())
-                        || !$blitz->cacheStorage->getFilePaths($key->model())) {
+                    $plain = $uri === Element::HOMEPAGE_URI ? '' : (string)$uri;
+                    $key = VersionKey::forEdgeCopy($decision, $id, $plain, $g);
+                    if (
+                        !$key || !$blitz->cacheRequest->getIsCacheableSiteUri($key->model())
+                        || !$blitz->cacheStorage->getFilePaths($key->model())
+                    ) {
                         continue 2;
                     }
                 }

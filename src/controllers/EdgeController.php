@@ -18,6 +18,7 @@ final class EdgeController extends Controller
 
     public function actionMap(): Response
     {
+        /** @var Response $response */
         $response = Craft::$app->getResponse();
         $response->format = Response::FORMAT_RAW;
         $response->headers->set('Cache-Control', 'private, no-cache, no-store');
@@ -26,9 +27,13 @@ final class EdgeController extends Controller
         try {
             $plugin = ABTestCraft::getInstance();
             $site = EdgeProtocol::site();
+            /** @var \craft\web\Request $request */
             $request = Craft::$app->getRequest();
+            if (!$site) {
+                return $response;
+            }
             $path = $site['base'] . Craft::$app->getConfig()->getGeneral()->actionTrigger . '/abtestcraft/edge/map';
-            if (!$site || !EdgeProtocol::verify($request, 'map', $path) || !EdgePolicy::effective($plugin)) {
+            if (!EdgeProtocol::verify($request, 'map', $path) || !EdgePolicy::effective($plugin)) {
                 return $response;
             }
             $body = EdgeMap::body($plugin, $site);
