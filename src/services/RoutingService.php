@@ -173,6 +173,11 @@ class RoutingService extends Component
             $plugin->pageCache->excludeCurrentRequest();
         }
 
+        if ($cache?->fill) {
+            $choice = $cache->fillDecision($decision);
+            return $choice->kind === Decision::IN_TEST ? $this->applyVersion($choice, $event, $element) : $choice;
+        }
+
         switch ($decision->kind) {
             case Decision::UNAVAILABLE:
                 Craft::warning($decision->reason, self::class . '::handleBeforeRender');
@@ -202,6 +207,12 @@ class RoutingService extends Component
                 return $decision;
         }
 
+        return $this->applyVersion($decision, $event, $element);
+    }
+
+    private function applyVersion(Decision $decision, TemplateEvent $event, Entry $element): Decision
+    {
+        $test = $decision->test;
         $variant = (string) $decision->version;
 
         // Store for later use (tracking, SEO, Twig helpers)

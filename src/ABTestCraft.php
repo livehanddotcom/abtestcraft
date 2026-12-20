@@ -66,6 +66,7 @@ use livehand\abtestcraft\services\TestsService;
 use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\services\LicenseService;
 use livehand\abtestcraft\variables\ABTestCraftVariable;
+use livehand\abtestcraft\edge\EdgeFill;
 use livehand\abtestcraft\versioncache\VersionCache;
 use livehand\abtestcraft\versioncache\VersionSupport;
 use livehand\abtestcraft\versioncache\VersionInvalidation;
@@ -201,6 +202,10 @@ class ABTestCraft extends BasePlugin
                     }
                     $this->versionCache = new VersionCache($this, $blitz);
                     $this->versionCache->register();
+                    $request = Craft::$app->getRequest();
+                    if ($this->getSettings()->edgeMode && $request instanceof \craft\web\Request) {
+                        EdgeFill::capture($request, $this->versionCache);
+                    }
                 });
             }
         }
@@ -1191,6 +1196,11 @@ class ABTestCraft extends BasePlugin
                 } else {
                     $this->versionCache->cancel('route');
                 }
+            }
+            // Never fall through to visitor settlement if Blitz or routing declined this internal request.
+            if ($this->versionCache?->fill && !VersionCache::current($event, $this->routing)) {
+                $this->versionCache->cancel('route');
+                return;
             }
             $this->routing->handleBeforeRender($event, $roles);
 
