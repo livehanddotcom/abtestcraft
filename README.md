@@ -266,6 +266,8 @@ Configure global settings in **ABTestCraft > Settings**:
 | Revenue Counts (Commerce) | `revenueCounts` | Products after discounts (`net`) | Or the order total (`total`); see [What counts as revenue](#what-counts-as-revenue) |
 | Don't count orders with these statuses (Commerce) | `excludedOrderStatuses` | None | Order statuses (their UIDs, as a list or separated by commas) whose orders don't count, such as Cancelled |
 | Cache each version of tested pages (Blitz, admins only) | `versionCache` | Off | Let Blitz keep a copy of each version of a tested page (see [Caching each version of a tested page](#caching-each-version-of-a-tested-page)) |
+| Serve test visitors from Cloudflare (Blitz, admins only, beta) | `edgeMode` | Off | Let a Cloudflare Worker serve visitors already in a test (see [Serving tested pages from Cloudflare](#serving-tested-pages-from-cloudflare-edge-delivery-beta)) |
+| Minutes before Craft rechecks a visitor | `edgeMinutes` | 30 | How long, from 1 to 120, the Worker may serve a visitor before their next page goes to your server again |
 
 ### Settings in `config/abtestcraft.php`
 
@@ -865,6 +867,64 @@ RewriteRule __abtestcraft- - [R=404,L]
 If Diagnostics keeps reporting `session`, check the layout as well as the page template. Even checking for a flash message or reading a banner preference from the session can open one for every new visitor. A form that renders a CSRF token can also cause a `no-store` or `session` bypass. Keep these checks wherever the page needs them. Only cache pages that are safe to share.
 
 **Turning it off** takes effect at once: copies stop being used. If you later switch it back on in `config/abtestcraft.php` rather than on the settings page, clear Blitz's cache when you do. Changes made to a variant draft while the setting was off aren't noticed otherwise.
+
+### Serving tested pages from Cloudflare (edge delivery, beta)
+
+**Beta.** A Cloudflare Worker in front of your site can serve visitors who are already in a test their version straight from Cloudflare's cache, for a while, without reaching your server. It builds on [caching each version of a tested page](#caching-each-version-of-a-tested-page): Cloudflare keeps the same per-version copies.
+
+**What it does:**
+- Your server still decides each visitor's version, and still counts visitors and conversions, exactly as without it.
+- After a visit on your server, a visitor in a test gets a short-lived cookie (`_abtestcraft_vk`) that names their versions.
+- Until it expires, the Worker sends them their version's copy from Cloudflare. That's **Minutes before Craft rechecks a visitor**: 30 by default, from 1 to 120. The Worker also renews their version cookie.
+- After that, their next page goes to your server again. The server checks they're still in the test and issues a new cookie.
+- **The Worker never chooses a version.** A request it can't verify goes to your server unchanged.
+- **Page views are reported by the page.** On pages served from Cloudflare, the page's script reports the view instead of the server counting it. Visitors, conversions and results don't use page views, but blocked reports can lower the count and retries can raise it. The test's results page says when this is on.
+
+**Always served by your server, never from Cloudflare:**
+- first visits, and anyone without the cookie;
+- logged-in users, and anyone with a session;
+- a visitor who has just answered a form that's being tested;
+- visitors who withdrew consent;
+- bots and monitors;
+- requests with a query string (`?utm_source=…` too), previews and share links;
+- POST, prefetch, Turbo and htmx frame, range and conditional requests;
+- pages that aren't being tested.
+
+**What you need:**
+- **Caching each version** switched on and in effect (Blitz with file storage).
+- **A site URL** that's HTTPS, with each site on its own host or path.
+- **Your domain on Cloudflare,** proxied. Set **Caching Level** to **Standard**, Cloudflare's default, and don't add a Cache Everything rule for HTML pages.
+- **A Cloudflare Worker.** As of December 2026, Workers Free includes 100,000 requests a day at up to 10 ms of CPU each; Workers Paid starts at USD 5 a month. Every request on the Worker's route counts, including those it passes to your server. Keep images, styles and scripts off the route where you can.
+- **One shared secret.**
+
+**The secret** is 32 random bytes, base64url without padding (43 characters). To make one:
+
+```bash
+php -r 'echo rtrim(strtr(base64_encode(random_bytes(32)), "+/", "-_"), "="), PHP_EOL;'
+```
+
+Set it as `ABTESTCRAFT_EDGE_SECRET` in your server's environment, and as the Worker secret `ABTC_EDGE_SECRET`. Never put it in project config or `config/abtestcraft.php`. The settings page shows whether it's set, without showing it.
+
+**Setting it up:**
+1. Set the secret on your server and in the Worker.
+2. In **ABTestCraft > Settings**, switch on **Serve test visitors from Cloudflare**. Nothing changes for visitors until the Worker's route covers their pages.
+3. Select **Download Worker**. The file has your sites' addresses built in.
+4. Create the Worker from that file, with compatibility date `2026-12-01`.
+5. Add a route for just the Check address, `<your site>/_abtc-edge-check` (for a site at a path, `<host>/<path>/_abtc-edge-check`). Set the route to fail open.
+6. Select **Check** on the settings page. It needs a running test on a page with two versions, and should say **Two versions verified.** If it says the second copy failed, set Cloudflare's Caching Level to Standard and check again.
+7. Add the route for the whole site (for example `example.com/*`), also failing open.
+
+**After updating ABTestCraft, or changing a site's URL,** download the Worker again and redeploy it. Until you do, the old Worker sends every visitor to your server.
+
+**Freshness.** After a test is paused, ended, edited or shows a winner, visitors served from Cloudflare can see the old state for up to a minute. Content Blitz refreshes on its own (globals, related entries) can take up to two minutes.
+
+**Checking it:**
+- Diagnostics says whether edge delivery is active and shows the last Check.
+- In dev mode, the Worker adds `X-ABTestCraft-Edge-Status` (`hit`, `fill` or `pass`) and `X-ABTestCraft-Edge-Reason` to pages.
+
+**Turning it off:** take the Worker's route off first, wait a minute, then switch the setting off. Switching only the setting off stops new copies at once, but Cloudflare can serve copies it already has for up to a minute.
+
+**Changing the secret:** take visitor pages off the Worker's route, set the new secret on both ends, run **Check**, then put the route back.
 
 ## Several Servers
 
