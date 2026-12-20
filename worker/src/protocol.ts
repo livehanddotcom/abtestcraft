@@ -70,7 +70,9 @@ export async function internal(site: Route, url: URL, key: CryptoKey, copy: bool
     method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(copy ? 5000 : 1500),
     headers: {'X-ABTestCraft-Edge': ['1', KID, at, nonce, proof].join('.'),
       'Accept': copy ? 'text/html' : 'application/json', 'User-Agent': 'ABTestCraft Edge/1', 'Accept-Encoding': 'identity'},
-    ...(copy ? {cf: {cacheEverything: true, cacheTtlByStatus: {'100-199': -1, '200': 120, '201-599': -1}}}
+    // Cloudflare drops a copy before its signed 120 seconds run out, so a stored copy is never one the
+    // Worker must refuse (which would send that visitor to PHP).
+    ...(copy ? {cf: {cacheEverything: true, cacheTtlByStatus: {'100-199': -1, '200': 115, '201-599': -1}}}
       : {cache: 'no-store' as const}),
   })
   const h = response.headers

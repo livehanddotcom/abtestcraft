@@ -24,37 +24,49 @@ export function validate(data: Snapshot, route: Route) {
   return data
 }
 
+// A map is replaced a little before its deadline, so a request that starts just before it doesn't end past
+// it and go to PHP. Cloudflare's stored copy ends earlier still: its cache can return an entry in the second
+// its max-age runs out, when the map is already at its deadline.
+const EARLY = 2
+const STORE_EARLY = 5
+
+async function accept(body: ArrayBuffer, nonce: string, proof: string | null, route: Route, key: CryptoKey, started: number) {
+  if (body.byteLength > LIMIT) throw Error('size')
+  await verify(key, proof, ['ABTC1/map-result', nonce, route.host, route.site, route.base, BUILD, KID, await digest(body)])
+  const map = validate(JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(body)), route)
+  map.validUntil = Math.min(map.validUntil, started + 60)
+  return map
+}
+
 const parsed = new Map<string, {key: CryptoKey, map: Snapshot}>()
 export async function getMap(origin: string, route: Route, key: CryptoKey, fresh = false) {
   const started = now()
   const address = origin + route.base + '__abtestcraft-map/' + BUILD + '/' + route.site + '/' + KID
   const current = parsed.get(address)
-  if (!fresh && current?.key === key && current.map.issued <= started && current.map.validUntil > started) {
+  if (!fresh && current?.key === key && current.map.issued <= started && current.map.validUntil > started + EARLY) {
     return current.map
   }
   const cache = caches.default
   const cached = fresh ? undefined : await cache.match(address)
-  let body: ArrayBuffer, nonce: string, proof: string | null
-  if (cached) {
-    if (Number(cached.headers.get('Content-Length')) > LIMIT) throw Error('length')
-    body = await cached.arrayBuffer()
-    nonce = cached.headers.get('X-Nonce') ?? ''
-    proof = cached.headers.get('X-Proof')
-  } else {
-    const result = await internal(route, new URL(route.action + 'abtestcraft/edge/map', origin), key, false)
-    body = result.body
-    nonce = result.nonce
-    proof = result.h.get('X-ABTestCraft-Proof')
+  if (cached && Number(cached.headers.get('Content-Length')) <= LIMIT) {
+    try {
+      const map = await accept(await cached.arrayBuffer(), cached.headers.get('X-Nonce') ?? '',
+        cached.headers.get('X-Proof'), route, key, started)
+      if (map.validUntil > now() + EARLY) {
+        parsed.set(address, {key, map})
+        return map
+      }
+    } catch {
+      // A stored map at its deadline, or one that doesn't verify: ask the server instead.
+    }
   }
-  if (body.byteLength > LIMIT) throw Error('size')
-  await verify(key, proof, ['ABTC1/map-result', nonce, route.host, route.site, route.base, BUILD, KID, await digest(body)])
-  const map = validate(JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(body)), route)
-  map.validUntil = Math.min(map.validUntil, started + 60)
-  if (!cached) {
-    await cache.put(address, new Response(body, {headers: {
-      'Cache-Control': 'public, max-age=' + Math.max(0, map.validUntil - now()), 'X-Nonce': nonce, 'X-Proof': proof!,
-    }}))
-  }
+  const result = await internal(route, new URL(route.action + 'abtestcraft/edge/map', origin), key, false)
+  const proof = result.h.get('X-ABTestCraft-Proof')
+  const map = await accept(result.body, result.nonce, proof, route, key, started)
+  await cache.put(address, new Response(result.body, {headers: {
+    'Cache-Control': 'public, max-age=' + Math.max(0, map.validUntil - now() - STORE_EARLY),
+    'X-Nonce': result.nonce, 'X-Proof': proof!,
+  }}))
   parsed.set(address, {key, map})
   return map
 }
