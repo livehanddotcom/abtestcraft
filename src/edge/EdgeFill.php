@@ -24,7 +24,7 @@ final class EdgeFill
     public static function capture(Request $request, VersionCache $cache): void
     {
         $wire = $_SERVER['REQUEST_URI'] ?? '';
-        if (!isset($_GET['__abtc']) && !$request->headers->has(EdgeProtocol::HEADER)) {
+        if (!isset($_GET['__abtc'])) {
             return;
         }
         $pattern = '~^(/[a-zA-Z0-9_./-]*)\?__abtc=(__abtestcraft-[1-9]\d*-(control|variant[23]?)'
