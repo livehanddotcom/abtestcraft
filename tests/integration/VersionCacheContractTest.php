@@ -47,6 +47,7 @@ final class VersionCacheContractTest extends Unit
         }
     }
 
+    /** @group needs-blitz */
     public function testBlitzEventsCanIsolateAndVetoTheResponse(): void
     {
         $blitz = Craft::$app->getPlugins()->getPlugin('blitz');

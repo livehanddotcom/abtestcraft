@@ -38,6 +38,7 @@ final class VersionCacheStorageTest extends Unit
         }
     }
 
+    /** @group needs-blitz */
     public function testNoUnchosenReadOrSaveEvenForAnExistingKey(): void
     {
         $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
