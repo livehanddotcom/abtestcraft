@@ -50,6 +50,16 @@ def request(segment='', reject=False, leak=False, signed=True):
         assert not body
     else:
         assert b'/campaign|http://127.0.0.1:8951/campaign||||' in body
+    if segment and not reject:
+        assert body.count(b'data-abtc-edge="1"') == 1
+        minted = response.getheader('X-ABTestCraft-Minted')
+        fields = ['ABTC1/copy-result', '1', host, '1', '/', 'abtc1.1', '/campaign', path,
+                  minted, '120', hashlib.sha256(body).hexdigest()]
+        signature = hmac.digest(secret, '\n'.join(fields).encode(), hashlib.sha256)
+        assert response.getheader('X-ABTestCraft-Proof') == base64.urlsafe_b64encode(signature).decode().rstrip('=')
+        body = body.replace(b' data-abtc-edge="1"', b'')
+    else:
+        assert b'data-abtc-edge="1"' not in body and not response.getheader('X-ABTestCraft-Proof')
     return state, body
 
 
