@@ -11,8 +11,15 @@ const routes = __ABTC_ROUTES__.slice().sort((a,b) => b.base.length - a.base.leng
 async function pass(request: Request, debug = false) {
   const headers = new Headers(request.headers)
   for (const name of [...headers.keys()]) if (/^x-abtestcraft-/i.test(name)) headers.delete(name)
-  const upstream = await fetch(new Request(request, {headers, redirect: 'manual'}), {cache: 'no-store'})
-  const response = privateResponse(upstream.body, upstream)
+  // A page could be a tested page, so it skips the CDN and leaves private. Images, styles, scripts and
+  // other traffic keep the site's own caching and come back untouched.
+  const page = request.headers.get('Sec-Fetch-Dest') === 'document' ||
+    /text\/html/i.test(request.headers.get('Accept') ?? '')
+  const upstream = await fetch(new Request(request, {headers, redirect: 'manual'}), page ? {cache: 'no-store'} : {})
+  const html = page || /^\s*text\/html/i.test(upstream.headers.get('Content-Type') ?? '')
+  const marked = upstream.headers.has('X-ABTestCraft-Proof') || upstream.headers.has('X-ABTestCraft-Minted')
+  if (!html && !marked && !debug) return upstream
+  const response = html ? privateResponse(upstream.body, upstream) : new Response(upstream.body, upstream)
   for (const name of ['X-ABTestCraft-Proof','X-ABTestCraft-Minted']) response.headers.delete(name)
   if (debug) {
     response.headers.set('X-ABTestCraft-Edge-Status', 'pass')

@@ -28,7 +28,9 @@ const origin = async req => {
   const sig = req.headers.get('X-ABTestCraft-Edge')
   if (!sig) {
     passed++
-    return new Response(req.method === 'HEAD'? null:'ordinary'+await req.text(), {headers:{'Cache-Control':'public'}})
+    const css = url.pathname.endsWith('.css')
+    return new Response(req.method === 'HEAD'? null:'ordinary'+await req.text(), {headers:{
+      'Cache-Control':url.pathname==='/strict'?'no-store':'public, max-age=600','Content-Type':css?'text/css':'text/html'}})
   }
   expect(req.headers.has('cookie')).toBe(false)
   const [,kid,at,nonce,proof] = sig.split('.')
@@ -123,4 +125,15 @@ it('passes every uncertain navigation and preserves a POST body',async()=>{
   expect(await (await get(headers('control',now()-1))).text()).toBe('ordinary')
   expect(await (await get(base,'/page',{method:'POST',body:'abc'})).text()).toBe('ordinaryabc')
   expect(fills).toBe(start)
+})
+it('keeps the site caching of assets and an origin no-store on pages',async()=>{
+  const asset = await get({Accept:'text/css','Sec-Fetch-Dest':'style',Cookie:'x=1'},'/site.css')
+  expect(asset.headers.get('Cache-Control')).toBe('public, max-age=600')
+  expect(asset.headers.has('CDN-Cache-Control')).toBe(false)
+  const page = await get({Accept:'text/html','Sec-Fetch-Dest':'document'},'/about')
+  expect(page.headers.get('Cache-Control')).toBe('private, no-cache')
+  const strict = await get(headers(),'/strict')
+  expect(await strict.text()).toBe('ordinary')
+  expect(strict.headers.get('Cache-Control')).toBe('private, no-cache, no-store')
+  expect(strict.headers.get('CDN-Cache-Control')).toBe('private, no-cache, no-store')
 })
