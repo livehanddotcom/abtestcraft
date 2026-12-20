@@ -2,8 +2,10 @@ import {BUILD, KID, digest, internal, now, verify, type Snapshot} from './protoc
 
 export function privateResponse(body: BodyInit | null, init: ResponseInit = {}) {
   const response = new Response(body, init)
+  // Keep an origin's stronger no-store (account and form pages): private alone would let browsers store them.
+  const value = /no-store/i.test(response.headers.get('Cache-Control') ?? '') ? 'private, no-cache, no-store' : 'private, no-cache'
   for (const name of ['Cache-Control','CDN-Cache-Control','Cloudflare-CDN-Cache-Control']) {
-    response.headers.set(name, 'private, no-cache')
+    response.headers.set(name, value)
   }
   response.headers.delete('Surrogate-Control')
   return response

@@ -209,8 +209,9 @@ async function getMap(origin, route, key, fresh = false) {
 // src/delivery.ts
 function privateResponse(body, init = {}) {
   const response = new Response(body, init);
+  const value = /no-store/i.test(response.headers.get("Cache-Control") ?? "") ? "private, no-cache, no-store" : "private, no-cache";
   for (const name of ["Cache-Control", "CDN-Cache-Control", "Cloudflare-CDN-Cache-Control"]) {
-    response.headers.set(name, "private, no-cache");
+    response.headers.set(name, value);
   }
   response.headers.delete("Surrogate-Control");
   return response;
@@ -316,8 +317,12 @@ var routes = __ABTC_ROUTES__.slice().sort((a, b) => b.base.length - a.base.lengt
 async function pass(request, debug = false) {
   const headers = new Headers(request.headers);
   for (const name of [...headers.keys()]) if (/^x-abtestcraft-/i.test(name)) headers.delete(name);
-  const upstream = await fetch(new Request(request, { headers, redirect: "manual" }), { cache: "no-store" });
-  const response = privateResponse(upstream.body, upstream);
+  const page = request.headers.get("Sec-Fetch-Dest") === "document" || /text\/html/i.test(request.headers.get("Accept") ?? "");
+  const upstream = await fetch(new Request(request, { headers, redirect: "manual" }), page ? { cache: "no-store" } : {});
+  const html = page || /^\s*text\/html/i.test(upstream.headers.get("Content-Type") ?? "");
+  const marked = upstream.headers.has("X-ABTestCraft-Proof") || upstream.headers.has("X-ABTestCraft-Minted");
+  if (!html && !marked && !debug) return upstream;
+  const response = html ? privateResponse(upstream.body, upstream) : new Response(upstream.body, upstream);
   for (const name of ["X-ABTestCraft-Proof", "X-ABTestCraft-Minted"]) response.headers.delete(name);
   if (debug) {
     response.headers.set("X-ABTestCraft-Edge-Status", "pass");
