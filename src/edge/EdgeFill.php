@@ -8,6 +8,7 @@ use Craft;
 use craft\web\Request;
 use craft\web\Response;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\versioncache\VersionCache;
 use livehand\abtestcraft\versioncache\VersionGuard;
 use yii\base\Event;
@@ -38,6 +39,7 @@ final class EdgeFill
             || !EdgePolicy::effective(ABTestCraft::getInstance())
             || !EdgeProtocol::verify($request, 'copy', $wire, $match[1])
             || $request->getQueryParamsWithoutPath() !== ['__abtc' => $match[2]]
+            || !self::stillTested($request)
         ) {
             /** @var Response $response */
             $response = Craft::$app->getResponse();
@@ -53,6 +55,9 @@ final class EdgeFill
         $request->setQueryParams($params);
         $request->setUrl($match[1]);
         $request->headers->remove(EdgeProtocol::HEADER);
+        // Craft stores `{% cache %}` blocks by URL, and a fill renders one version for every visitor's copy.
+        // A protected render turns them off too, but a fill can stop before protection (R39).
+        Craft::$app->getConfig()->getGeneral()->enableTemplateCaching = false;
         $cache->fill = new self($match[1], $match[2], $match[3]);
         $cache->fill->accept = static function (Event $event) use ($cache) {
             $response = $event->sender;
@@ -103,6 +108,20 @@ final class EdgeFill
             && !preg_grep('/^(set-cookie|location):/i', headers_list())
             && is_string($response->content) && strlen($response->content) <= EdgeProtocol::LIMIT
             && stripos($response->content, '__abtc') === false;
+    }
+
+    /**
+     * A Worker can keep a map from before its test ended. That page mustn't render at all: Twig could keep the old
+     * version in a `{% cache %}` block, and the page's next ordinary visitor would see it (R39).
+     */
+    private static function stillTested(Request $request): bool
+    {
+        try {
+            $site = (int)Craft::$app->getSites()->getCurrentSite()->id;
+            return PageCacheService::isTestedPageUri($site, $request->getPathInfo());
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     private static function reject(Response $response): void

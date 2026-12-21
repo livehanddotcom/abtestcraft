@@ -83,8 +83,17 @@ final class EdgeFillIntegrationTest extends EdgeCase
         $this->web($wire);
         $_SERVER['HTTP_X_ABTESTCRAFT_EDGE'] = $this->signature('copy', $wire, self::PAGE);
         $this->request->headers->set(EdgeProtocol::HEADER, $_SERVER['HTTP_X_ABTESTCRAFT_EDGE']);
+        $this->snapshot([$this->request->getPathInfo()]);
         $cache = $this->cacheAttempt([]);
-        EdgeFill::capture($this->request, $cache);
+        $general = Craft::$app->getConfig()->getGeneral();
+        $caching = $general->enableTemplateCaching;
+        $general->enableTemplateCaching = true;
+        try {
+            EdgeFill::capture($this->request, $cache);
+            self::assertFalse($general->enableTemplateCaching, 'A fill must not read or write {% cache %} blocks');
+        } finally {
+            $general->enableTemplateCaching = $caching;
+        }
         self::assertSame(self::SEGMENT, $cache->fill->segment);
         self::assertSame('control', $cache->fill->label);
         self::assertSame(self::PAGE, $cache->fill->page);
@@ -98,22 +107,48 @@ final class EdgeFillIntegrationTest extends EdgeCase
         self::assertArrayNotHasKey('HTTP_X_ABTESTCRAFT_EDGE', $_SERVER);
     }
 
-    /** @group needs-blitz */
-    public function testOldMapFillCannotPopulateTheOrdinaryPageAfterAWinner(): void
+    /**
+     * A Worker's old map can still ask for a page whose test has ended. Nothing may render: Blitz or a Twig
+     * `{% cache %}` block would keep the old version for the page's next ordinary visitor (R38 E-1, R39).
+     *
+     * @group needs-blitz
+     */
+    public function testOldMapFillEndsBeforeThePageRenders(): void
     {
         $this->requireBlitz();
         $this->snapshot([]);
         $wire = self::PAGE . '?__abtc=' . self::SEGMENT;
         $this->web($wire);
         $this->request->headers->set(EdgeProtocol::HEADER, $this->signature('copy', $wire, self::PAGE));
+        $response = new class extends Response {
+            public function send(): void
+            {
+                throw new ExitException(0);
+            }
+        };
+        Craft::$app->set('response', $response);
+        $app = Craft::$app;
+        $state = $app->state;
+        $app->state = $app::STATE_INIT;
+        $general = $app->getConfig()->getGeneral();
+        $caching = $general->enableTemplateCaching;
+        $general->enableTemplateCaching = true;
         // Use the real startup state. The normal fixture preemptively blocks plain copies.
         $cache = new \livehand\abtestcraft\versioncache\VersionCache($this->plugin, $this->blitz);
         $cache->register();
-        EdgeFill::capture($this->request, $cache);
-        self::assertNotNull($cache->fill);
-        $event = new \yii\base\ModelEvent();
-        $cache->onRequest($event);
-        self::assertFalse($event->isValid, 'Blitz must not cache the losing page while this fill is rejected');
+        try {
+            EdgeFill::capture($this->request, $cache);
+            self::fail('The old fill went on to render');
+        } catch (ExitException) {
+            self::assertNull($cache->fill);
+            self::assertSame(404, $response->statusCode);
+            self::assertSame('', $response->content);
+            self::assertStringContainsString('private', $response->headers->get('Cache-Control'));
+            self::assertTrue($general->enableTemplateCaching, 'The refusal ends the request instead');
+        } finally {
+            $app->state = $state;
+            $general->enableTemplateCaching = $caching;
+        }
     }
 
     public function testCleanRefusesStateAndTransportLeaks(): void
