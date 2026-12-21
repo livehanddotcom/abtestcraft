@@ -1497,6 +1497,68 @@ class PageCacheIntegrationTest extends Unit
     }
 
     /**
+     * Blitz's generator renders a page for no one: a winner shown to everyone is what it stores; a winner shown only to
+     * the test's group gets the original, and the page is kept out of Blitz (by device too when the group is a device).
+     * The baseline for the VersionDecider refactor (docs/internal/edge-p1/DESIGN.md).
+     */
+    public function testBlitzsGeneratorGetsAWinnerShownToEveryoneButNotOneShownToAGroup(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $plugin = ABTestCraft::getInstance();
+        $cache = $plugin->get('pageCache');
+        $routing = $plugin->get('routing');
+        $urls = Craft::$app->getUrlManager();
+        $matched = $urls->getMatchedElement();
+        $seen = [];
+        try {
+            foreach (['everyone' => false, 'group' => true] as $label => $toGroup) {
+                [$parent] = $this->makeParentAndChild();
+                $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+                $test = $this->createTest($parent, $variant);
+                $test->targeting = ['device' => 'mobile', 'visitorType' => 'all', 'campaigns' => [], 'sources' => []];
+                $this->assertTrue($tests->saveTest($test));
+                $this->assertTrue($tests->startTest($test));
+                $this->assertTrue($tests->completeTest($tests->getTestById((int) $test->id), Test::VARIANT_VARIANT, true, $toGroup));
+
+                $asked = new \ArrayObject();
+                $plugin->set('pageCache', new class($asked) extends PageCacheService {
+                    public function __construct(private \ArrayObject $asked)
+                    {
+                        parent::__construct();
+                    }
+
+                    public function excludeCurrentRequest(): void
+                    {
+                        $this->asked[] = 'kept out';
+                    }
+
+                    public function varyByDevice(): void
+                    {
+                        $this->asked[] = 'by device';
+                    }
+
+                    public function isCacheGeneratorRequest(): bool
+                    {
+                        return true;
+                    }
+                });
+                $plugin->set('routing', new \livehand\abtestcraft\services\RoutingService());
+                $urls->setMatchedElement($parent);
+                $event = new \craft\events\TemplateEvent(['template' => 'x', 'variables' => ['entry' => $parent]]);
+                $plugin->routing->handleBeforeRender($event);
+                $seen[$label] = [(int) $event->variables['entry']->id === (int) $variant->id ? 'winner' : 'original', $asked->getArrayCopy()];
+            }
+        } finally {
+            $plugin->set('pageCache', $cache);
+            $plugin->set('routing', $routing);
+            $urls->setMatchedElement($matched);
+        }
+
+        $this->assertSame(['winner', []], $seen['everyone'], 'Shown to everyone: what Blitz stores');
+        $this->assertSame(['original', ['kept out', 'by device']], $seen['group'], 'Shown to a group: the original, kept out');
+    }
+
+    /**
      * R14-P7: "Move to section" (Craft 5.3+) takes a page out of its structure without a structure event, so a page
      * below a tested one moved into a channel stayed mapped as its child page
      */

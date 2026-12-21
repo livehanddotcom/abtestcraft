@@ -56,13 +56,22 @@ final class FormAnswer
      */
     public static function isFor(Test $test): bool
     {
-        $testIds = explode('.', is_string($_COOKIE[self::COOKIE] ?? null) ? $_COOKIE[self::COOKIE] : '');
-        if (!in_array((string) $test->id, $testIds, true)) {
+        if (!self::has($test)) {
             return false;
         }
         self::setCookie('', time() - 3600);
 
         return true;
+    }
+
+    /**
+     * The same as isFor(), without using the answer up (VersionDecider decides with it, then has isFor() use it up)
+     */
+    public static function has(Test $test): bool
+    {
+        $testIds = explode('.', is_string($_COOKIE[self::COOKIE] ?? null) ? $_COOKIE[self::COOKIE] : '');
+
+        return in_array((string) $test->id, $testIds, true);
     }
 
     private static function remember(Request $request): void

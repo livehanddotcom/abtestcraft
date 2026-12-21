@@ -17,16 +17,13 @@ use craft\models\Section;
 use craft\web\Request;
 use craft\web\Response;
 use yii\base\Event;
-use livehand\abtestcraft\models\ShareLink;
-use livehand\abtestcraft\helpers\VisitorGroups;
+use livehand\abtestcraft\models\Decision;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
-use livehand\abtestcraft\helpers\FormAnswer;
 use livehand\abtestcraft\helpers\PageLocalized;
 use livehand\abtestcraft\helpers\PrivatePage;
-use livehand\abtestcraft\helpers\VisitorRequest;
 
 /**
  * Routing service - handles template/content swapping for split tests
@@ -63,7 +60,8 @@ class RoutingService extends Component
     private ?array $clientPreview = null;
 
     /**
-     * Variant entries loaded for this page, by test and version (a page asks for the same one several times)
+     * Variant entries loaded for this page, by test and version (a page asks for the same one several times, the
+     * decision included)
      *
      * @var array<string, Entry|null>
      */
@@ -79,6 +77,7 @@ class RoutingService extends Component
     public function handleBeforeRender(TemplateEvent $event, ?array $roles = null): void
     {
         $this->variantEntries = [];
+        $this->decision = null;
 
         // Only process front-end requests
         if (Craft::$app->getRequest()->getIsCpRequest()) {
@@ -92,134 +91,111 @@ class RoutingService extends Component
             return;
         }
 
-        // A preview link (any test status) decides the page on its own
-        $request = Craft::$app->getRequest();
-        if ($request instanceof Request && $request->getQueryParam(ShareLinksService::PREVIEW_PARAM) !== null) {
-            $this->handleClientPreview($event, $element, $request);
-            return;
+        // A page opened with a preview link is protected before anything is looked up: if a lookup fails, the error
+        // handling only keeps the page out of page caches, and its headers would be gone
+        if (PageCacheService::isPreviewLinkRequest()) {
+            $this->protectPreviewLink();
+        } else {
+            // (Before anything is looked up, as before: a failed lookup leaves no earlier render's state)
+            $this->isCascaded = false;
+            $this->cascadeInfo = null;
         }
-
-        $this->isCascaded = false;
-        $this->cascadeInfo = null;
-
-        // In no running test, and showing no test's winner: nothing to do
-        if ($roles !== null && !$roles['control'] && !$roles['descendant']) {
-            return;
-        }
-
-        // Check if there's an active test for this entry (direct match)
-        $test = ABTestCraft::getInstance()->tests->getTestByControlEntryId(
-            $element->id,
-            $element->siteId
+        // A page below a running test is cascaded as soon as the test is found: a site's filter or page cache asked
+        // next sees it, as before (PR #77 review 3)
+        $this->decision = ABTestCraft::getInstance()->decider->decide(
+            $element,
+            $roles,
+            function (Test $test, ?array $cascade): void {
+                $this->isCascaded = $cascade !== null;
+                $this->cascadeInfo = $cascade;
+            },
+            $this->variantEntry(...)
         );
+        $this->decision = $this->apply($this->decision, $event, $element);
+    }
 
-        // If no direct test, check if this is a descendant of a tested entry (cascade)
-        if (!$test || !$test->isRunning()) {
-            $cascadeInfo = ABTestCraft::getInstance()->cascade->getCascadeInfo(
-                $element->id,
-                $element->siteId
-            );
+    /**
+     * The decision for the page rendering now (VersionDecider), as apply() finished it. Private: a public method added
+     * here could clash with one a site's subclass of this service already has (PR #77 review 4)
+     */
+    private ?Decision $decision = null;
 
-            if ($cascadeInfo) {
-                $test = ABTestCraft::getInstance()->tests->getTestById($cascadeInfo['testId']);
-                if ($test && $test->isRunning()) {
-                    $this->isCascaded = true;
-                    $this->cascadeInfo = $cascadeInfo;
-                } else {
-                    $test = null;
-                }
-            }
+    /**
+     * What a decision does to this response and render: headers, a refused prefetch, the variant in the page's place,
+     * the state the Twig helpers read, and the view counted once the page has shown. In the order
+     * handleBeforeRender() did them when it also decided, with the decision committed (VersionDecider::commit())
+     * where its writes were.
+     *
+     * @return Decision The final decision
+     */
+    private function apply(Decision $decision, TemplateEvent $event, Entry $element): Decision
+    {
+        $plugin = ABTestCraft::getInstance();
+        if ($decision->kind === Decision::PREVIEW_LINK) {
+            return $this->applyPreviewLink($decision, $event, $element);
+        }
+        if ($decision->kind === Decision::PREVIEW_LINK_INVALID) {
+            // Expired, revoked or for another page: the note first, then the page everyone sees
+            $this->clientPreview = ['state' => 'invalid'];
+            $decision = $plugin->decider->decideServedWinner($element)->with([
+                'previewLink' => $decision->previewLink,
+                'excluded' => true,
+            ]);
+        }
+        if ($decision->runningCascade !== null) {
+            // A queue job's page below a running test (R19-Q4): the original, still cascaded for Twig
+            $this->isCascaded = true;
+            $this->cascadeInfo = $decision->runningCascade;
         }
 
-        // (Nor for a page a queue job renders, to store or send, while a visitor's browser runs the queue: it isn't
-        // that visitor's, so it's the original, and nobody is counted. R19-Q4)
-        if (!$test || !$test->isRunning() || VisitorRequest::inJob()) {
-            // No running test here: the page may be showing a finished
-            // test's winning variant to everyone
-            $this->showServedWinner($event, $element);
-            return;
+        switch ($decision->kind) {
+            case Decision::NONE:
+                return $decision;
+            case Decision::EDITOR_ORIGINAL:
+            case Decision::WINNER:
+            case Decision::WINNER_NOT_FOR_VISITOR:
+            case Decision::GROUP_WINNER:
+                return $this->showServedWinner($decision, $event, $element);
         }
 
-        $pageCache = ABTestCraft::getInstance()->pageCache;
+        $test = $decision->test;
+        if ($test === null) {
+            return $decision;
+        }
+        $this->isCascaded = $decision->isCascaded();
+        $this->cascadeInfo = $decision->cascade;
 
         // The response depends on the visitor's variant cookie, so it must
         // never be stored in a shared/full-page cache (Blitz, CDN, proxy)
-        $pageCache->excludeCurrentRequest();
+        $plugin->pageCache->excludeCurrentRequest();
 
-        // Blitz's cache generator isn't a real visitor: render the control
-        // without assigning a variant, setting cookies, or counting an impression
-        if ($pageCache->isCacheGeneratorRequest()) {
-            return;
+        switch ($decision->kind) {
+            case Decision::UNAVAILABLE:
+                Craft::warning($decision->reason, self::class . '::handleBeforeRender');
+                return $decision;
+            case Decision::REFUSED:
+                $this->refusePrefetch();
+                return $decision;
+            case Decision::EDITOR_PREVIEW:
+                $this->isEditorPreview = true;
+                break;
+            case Decision::EXCLUDED:
+                // The original; visitors who withdrew consent also lose their cookies
+                return $plugin->decider->commit($decision);
+            case Decision::VISITOR:
+                // Their version, assigning one if they're new: only now that the page is kept out of shared caches
+                $decision = $plugin->decider->commit($decision);
+                if ($decision->kind !== Decision::IN_TEST) {
+                    // Someone not joining, a version switched off: the original
+                    return $decision;
+                }
+                break;
+            default:
+                // Blitz's generator: the original
+                return $decision;
         }
 
-        // Without its variant entry (trashed, or not on this site) a test can't
-        // show the variant, and counting visitors as "variant" while they see
-        // the original would corrupt the results
-        foreach ($test->getActiveVersionKeys() as $key) {
-            if (Variant::isVariantKey($key) && !$this->variantEntry($test, $key)) {
-                Craft::warning(
-                    "Test '{$test->handle}' is running but the entry for {$key} is missing; nobody is assigned",
-                    __METHOD__
-                );
-                return;
-            }
-        }
-
-        $filter = ABTestCraft::getInstance()->visitorFilter;
-
-        // A browser fetching the page ahead of a visit that may never come
-        // (speculation rules, prefetch links, the address bar's prerender):
-        // refuse it, so nobody is assigned or counted for a page they didn't
-        // see. Browsers drop a prefetch that isn't a success and load the page
-        // normally if the visitor does open it, and that visit counts.
-        // (Turbo fetching part of the page for a frame, for someone in the test
-        // already: their version, not counted again. Refused, a click on a
-        // frame's link loaded the whole page: R20-L4.)
-        $isFramePrefetch = $filter->isTurboPrefetchRequest()
-            && Craft::$app->getRequest()->getHeaders()->get('Turbo-Frame') !== null
-            && ABTestCraft::getInstance()->assignment->getVisitorVariant($test) !== null;
-        if ($filter->isPrefetchRequest() && !$isFramePrefetch) {
-            $this->refusePrefetch();
-            return;
-        }
-
-        $previewVariant = $filter->getEditorPreviewVariant($test);
-
-        if ($previewVariant !== null) {
-            // An editor previewing a variant: shown, not assigned or counted
-            $variant = $previewVariant;
-            $this->isEditorPreview = true;
-        } elseif ($filter->shouldExcludeRequest()) {
-            // Previews, bots, control panel users and visitors without consent
-            // see the control, with no assignment, cookies or impression.
-            // Visitors who withdrew consent also lose their cookies.
-            ABTestCraft::getInstance()->consent->removeCookiesWithoutConsent();
-            return;
-        } else {
-            // Nobody joins on a page shown in answer to a form they sent (its errors, its next step): someone who had
-            // just accepted cookies there saw the original until then. It could turn into the variant in the middle of
-            // the form, without what they had filled in, and their conversion counted for it (R24-JZ-1, KA-1)
-            // The same when the form answers with a redirect, and on a page below the tested one that's the test's own
-            // goal: who comes there first has seen neither version, and counted as converted at once (R25-LB-1, LB-2)
-            $mayJoin = !Craft::$app->getRequest()->getIsPost()
-                && !FormAnswer::isFor($test)
-                && !($this->isCascaded && ABTestCraft::getInstance()->pageVisits->isGoalPage($test));
-            $variant = ABTestCraft::getInstance()->assignment->getOrAssignVariant($test, true, $mayJoin);
-            if ($variant === null) {
-                // The test is limited to some visitors and this one isn't one
-                // of them (or may not join on this page): the original page, with
-                // no cookie or count (the page stays out of shared caches, as
-                // matching visitors get another version at the same address)
-                return;
-            }
-        }
-
-        // A variant the safety guardrail switched off: its visitors see the
-        // original from then on, and aren't counted any more (its results stay
-        // as they were when it was switched off)
-        if (!$this->isEditorPreview && !$test->isVersionActive($variant)) {
-            return;
-        }
+        $variant = (string) $decision->version;
 
         // Store for later use (tracking, SEO, Twig helpers)
         $this->activeTest = $test;
@@ -245,9 +221,14 @@ class RoutingService extends Component
             }
         }
 
-        if (!$this->isEditorPreview && !$isFramePrefetch) {
+        // (Not after an editor's preview in the same request, as before)
+        if ($decision->counted && !$this->isEditorPreview) {
             $this->countOncePageIsShown($test, $variant);
+        } elseif ($decision->counted) {
+            $decision = $decision->with(['counted' => false, 'reason' => 'After an editor\'s preview: not counted']);
         }
+
+        return $decision;
     }
 
     /** @var array{0: Test, 1: string}|null The visitor's view of a tested page, not counted yet */
@@ -317,20 +298,13 @@ class RoutingService extends Component
     }
 
     /**
-     * A page opened with a preview link: show the version the link asks for,
-     * without assigning, tracking or counting the visitor, whatever the
-     * test's status (so a client can approve a variant before it starts).
-     * A link that's expired, revoked or for another page shows the page
-     * everyone sees, also uncounted, with a note saying so.
+     * A page opened with a preview link, valid or not: never cache it, keep it out of search engines, and don't send
+     * the token to other sites in the Referer header. The headers are set again once the response is final: SEO
+     * plugins replace X-Robots-Tag.
      */
-    private function handleClientPreview(TemplateEvent $event, Entry $element, Request $request): void
+    private function protectPreviewLink(): void
     {
-        $plugin = ABTestCraft::getInstance();
-
-        // Never cache it, keep it out of search engines, and don't send the
-        // token to other sites in the Referer header. The headers are set again
-        // once the response is final: SEO plugins replace X-Robots-Tag.
-        $plugin->pageCache->excludeCurrentRequest();
+        ABTestCraft::getInstance()->pageCache->excludeCurrentRequest();
         $robots = ['name' => 'robots', 'content' => 'noindex, nofollow'];
         Craft::$app->getView()->registerMetaTag($robots, 'abtestcraft-robots');
         Event::on(Response::class, Response::EVENT_AFTER_PREPARE, function (Event $event) {
@@ -341,26 +315,21 @@ class RoutingService extends Component
             }
         });
         PrivatePage::protect(false);
+    }
 
-        $token = $request->getQueryParam(ShareLinksService::PREVIEW_PARAM);
-        [$link, $test] = $plugin->shareLinks->findValid($token, ShareLink::TYPE_PREVIEW) ?? [null, null];
-        $isThisPage = $test
-            && (int) $test->controlEntryId === (int) $element->id
-            && (int) $test->siteId === (int) $element->siteId;
-        if (!$isThisPage) {
-            $this->clientPreview = ['state' => 'invalid'];
-            $this->showServedWinner($event, $element);
-            return;
-        }
-
-        // Any of the test's versions (the first variant when none or an unknown one is asked for)
-        $asked = $request->getQueryParam(ShareLinksService::VERSION_PARAM);
-        $version = is_string($asked) && in_array($asked, $test->getVersionKeys(), true)
-            ? $asked
-            : ($test->getVariantKeys()[0] ?? Test::VARIANT_CONTROL);
-        $variantMissing = Variant::isVariantKey($version) && !$test->getVariantEntry($version);
-        if ($variantMissing) {
-            $version = Test::VARIANT_CONTROL;
+    /**
+     * A page opened with a valid preview link: show the version the link asks for,
+     * without assigning, tracking or counting the visitor, whatever the
+     * test's status (so a client can approve a variant before it starts).
+     * (A link that's expired, revoked or for another page shows the page
+     * everyone sees, also uncounted, with a note saying so: apply().)
+     */
+    private function applyPreviewLink(Decision $decision, TemplateEvent $event, Entry $element): Decision
+    {
+        $test = $decision->test;
+        $version = (string) $decision->version;
+        if ($test === null) {
+            return $decision;
         }
 
         if (Variant::isVariantKey($version)) {
@@ -376,10 +345,11 @@ class RoutingService extends Component
             'state' => 'ok',
             'test' => $test,
             'version' => $version,
-            'variantMissing' => $variantMissing,
+            'variantMissing' => (bool) ($decision->previewLink['variantMissing'] ?? false),
         ];
 
-        $plugin->shareLinks->markUsed($link);
+        // The link's use, last: a failure saving it leaves the preview as it is
+        return ABTestCraft::getInstance()->decider->commit($decision);
     }
 
     /**
@@ -465,42 +435,35 @@ class RoutingService extends Component
      * was tested on (checked on each request, with no cookies). The page then
      * depends on the visitor, so it's kept out of shared caches.
      */
-    private function showServedWinner(TemplateEvent $event, Entry $element): void
+    private function showServedWinner(Decision $decision, TemplateEvent $event, Entry $element): Decision
     {
-        $filter = ABTestCraft::getInstance()->visitorFilter;
-        if ($filter->isPreviewRequest()) {
-            return;
+        $pageCache = ABTestCraft::getInstance()->pageCache;
+        // The original for an editor (`{% cache %}` blocks, stored by URL without the query string, and page caches
+        // mustn't keep it for everyone else), or a winner shown only to its group. (A winner shown to everyone is
+        // excluded only for a preview link, and that was done already.)
+        if ($decision->excluded && $decision->kind !== Decision::WINNER) {
+            $pageCache->excludeCurrentRequest();
         }
-        if ($filter->getEditorPreviewVariant() === Test::VARIANT_CONTROL) {
-            // The original, for an editor only: `{% cache %}` blocks (stored by
-            // URL, without the query string) and page caches mustn't keep it
-            // for everyone else
-            ABTestCraft::getInstance()->pageCache->excludeCurrentRequest();
-            return;
+        if ($decision->varyByDevice) {
+            $pageCache->varyByDevice();
+        }
+        if ($decision->kind === Decision::GROUP_WINNER) {
+            // Whether this visitor is in the group, now that the page varies
+            $decision = ABTestCraft::getInstance()->decider->commit($decision);
+        }
+        $test = $decision->test;
+        if ($decision->kind !== Decision::WINNER || $test === null) {
+            return $decision;
         }
 
-        $tests = ABTestCraft::getInstance()->tests;
-
-        $test = $tests->getServingTestByControlEntryId($element->id, $element->siteId);
-        if ($test) {
-            if ($this->servedWinnerApplies($test)) {
-                $this->controlEntry = $element;
-                $this->swapToVariant($event, $test);
-                if ($this->variantEntry($test, (string) $test->winnerVariant)) {
-                    $this->servedTest = $test;
-                }
+        $cascadeInfo = $decision->cascade;
+        if ($cascadeInfo === null) {
+            $this->controlEntry = $element;
+            $this->swapToVariant($event, $test);
+            if ($this->variantEntry($test, (string) $test->winnerVariant)) {
+                $this->servedTest = $test;
             }
-            return;
-        }
-
-        $cascadeInfo = ABTestCraft::getInstance()->cascade->getCascadeInfo($element->id, $element->siteId, true);
-        if (!$cascadeInfo) {
-            return;
-        }
-
-        $test = $tests->getTestById($cascadeInfo['testId']);
-        if (!$test || !$test->isServingWinner() || !$this->servedWinnerApplies($test)) {
-            return;
+            return $decision;
         }
 
         // The winning variant's entry takes the tested page's place among the page's ancestors
@@ -512,6 +475,8 @@ class RoutingService extends Component
             $this->isCascaded = true;
             $this->cascadeInfo = $cascadeInfo;
         }
+
+        return $decision;
     }
 
     /**
@@ -567,29 +532,6 @@ class RoutingService extends Component
                 ABTestCraft::getInstance()->state->add($key, '1');
             }
         });
-    }
-
-    /**
-     * Whether a served winner is shown to the current visitor: always when
-     * it's shown to everyone; when it's shown only to the test's group, if the
-     * visitor is in that group (and the page is kept out of shared caches)
-     */
-    private function servedWinnerApplies(Test $test): bool
-    {
-        if (!$test->isServingWinnerToGroup()) {
-            return true;
-        }
-
-        $pageCache = ABTestCraft::getInstance()->pageCache;
-        $pageCache->excludeCurrentRequest();
-        if (($test->targeting['device'] ?? VisitorGroups::ALL) !== VisitorGroups::ALL) {
-            $pageCache->varyByDevice();
-        }
-        if ($pageCache->isCacheGeneratorRequest()) {
-            return false;
-        }
-
-        return VisitorGroups::matches($test->targeting, ABTestCraft::getInstance()->segments->getCurrentGroups());
     }
 
     /**
