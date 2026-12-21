@@ -143,7 +143,7 @@ final class EdgeGrantIntegrationTest extends EdgeCase
                 $decision = $choice->with(['isFormAnswer' => true]);
             }
             $this->web('/fr/page');
-            $cache = $this->attempt(['decision' => $decision, 'protected' => true,
+            $cache = $this->cacheAttempt(['decision' => $decision, 'protected' => true,
                 'key' => VersionKey::fromDecision($decision, $this->siteId, $this->page()->uri, Generations::read($test->id))]);
             if ($case === 'bypass') {
                 $cache->cancel('uri-policy');

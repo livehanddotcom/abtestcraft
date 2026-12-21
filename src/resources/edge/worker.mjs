@@ -268,8 +268,9 @@ async function fetchCopy(map, url, id, label, key) {
 function renew(response, map, id, cookies) {
   const age = map.cookies.days * 86400;
   const expires = new Date((now() + age) * 1e3).toUTCString();
-  for (const name of [map.tests[id].cookie, "_abtestcraft_vid"]) {
-    response.headers.append("Set-Cookie", name + "=" + cookies.get(name) + "; Max-Age=" + age + "; Expires=" + expires + "; Path=/; HttpOnly; SameSite=Lax; Secure");
+  for (const name of [map.tests[id].cookie, "_abtestcraft_vid", "_abtestcraft_on"]) {
+    const scope = name === "_abtestcraft_on" ? "" : "; HttpOnly";
+    response.headers.append("Set-Cookie", name + "=" + cookies.get(name) + "; Max-Age=" + age + "; Expires=" + expires + "; Path=/" + scope + "; SameSite=Lax; Secure");
   }
   return response;
 }

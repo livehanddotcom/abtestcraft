@@ -25,7 +25,7 @@ final class EdgeFill
     ) {
     }
 
-    public static function capture(Request $request, VersionCache $cache): void
+    public static function capture(Request $request, ?VersionCache $cache): void
     {
         $wire = $_SERVER['REQUEST_URI'] ?? '';
         if (!isset($_GET['__abtc'])) {
@@ -34,7 +34,7 @@ final class EdgeFill
         $pattern = '~^(/[a-zA-Z0-9_./-]*)\?__abtc=(__abtestcraft-[1-9]\d*-(control|variant[23]?)'
             . '-[a-f0-9]{12}-g[a-f0-9]{32}-[a-f0-9]{1,16})$~D';
         if (
-            !preg_match($pattern, $wire, $match) || $request->getIsActionRequest()
+            !$cache || !preg_match($pattern, $wire, $match) || $request->getIsActionRequest()
             || !EdgePolicy::effective(ABTestCraft::getInstance())
             || !EdgeProtocol::verify($request, 'copy', $wire, $match[1])
             || $request->getQueryParamsWithoutPath() !== ['__abtc' => $match[2]]

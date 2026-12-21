@@ -112,6 +112,11 @@ final class VersionCache
             $event->isValid = false;
             return;
         }
+        // A fill can outlive the running test. Even a rejected render must never become
+        // a plain Blitz copy, especially when that page should now show a winner.
+        if ($this->fill) {
+            $this->copies->denyPlain = true;
+        }
         $request = Craft::$app->getRequest();
         if (!$request instanceof Request) {
             return;
@@ -128,6 +133,9 @@ final class VersionCache
             }
             $id = (int) Craft::$app->getSites()->getCurrentSite()->id;
             if (!PageCacheService::isTestedPageUri($id, $request->getPathInfo())) {
+                if ($this->fill) {
+                    $event->isValid = false;
+                }
                 return;
             }
             $this->copies->denyPlain = true;

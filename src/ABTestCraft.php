@@ -191,19 +191,25 @@ class ABTestCraft extends BasePlugin
 
         // Before Blitz serves a cached page (it decides as the app starts)
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
-            if (!VersionSupport::enabled($settings)) {
+            // An old Worker map can still ask for a copy after delivery or Blitz was switched off.
+            // Decline that request before it can reach normal visitor assignment.
+            $internalFill = isset($_GET['__abtc'], $_SERVER['HTTP_X_ABTESTCRAFT_EDGE']);
+            if (!VersionSupport::enabled($settings) && !$internalFill) {
                 PageCacheService::registerBlitzRequestHandler();
             } else {
-                Craft::$app->getPlugins()->on(Plugins::EVENT_AFTER_LOAD_PLUGINS, function () {
+                Craft::$app->getPlugins()->on(Plugins::EVENT_AFTER_LOAD_PLUGINS, function () use ($internalFill) {
                     $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
-                    if (!$blitz || VersionSupport::reason($blitz) !== null) {
+                    if (
+                        !VersionSupport::enabled($this->getSettings())
+                        || !$blitz || VersionSupport::reason($blitz) !== null
+                    ) {
                         PageCacheService::registerBlitzRequestHandler();
-                        return;
+                    } else {
+                        $this->versionCache = new VersionCache($this, $blitz);
+                        $this->versionCache->register();
                     }
-                    $this->versionCache = new VersionCache($this, $blitz);
-                    $this->versionCache->register();
                     $request = Craft::$app->getRequest();
-                    if ($this->getSettings()->edgeMode && $request instanceof \craft\web\Request) {
+                    if (($internalFill || $this->getSettings()->edgeMode) && $request instanceof \craft\web\Request) {
                         EdgeFill::capture($request, $this->versionCache);
                     }
                 });

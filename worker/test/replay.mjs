@@ -216,6 +216,25 @@ async function browser() {
 }
 
 async function changes() {
+  // A map can outlive the switch or its Blitz prerequisite. Only the visitor counts.
+  for (const layer of [1,0]) {
+    await rpc({layer:2})
+    await fixture('variant')
+    await reset()
+    const member = {}
+    await visit(member)
+    assert((await visit(member)).includes(marker))
+    await rpc({layer})
+    cdn.clear()
+    const before = await fixture('stats')
+    const fills = counters.fill
+    assert(!(await visit(member)).includes(marker))
+    assert.equal(counters.fill, fills+1)
+    const counts = delta(before,await fixture('stats'))
+    assert.equal(counts.variant.impressions,1)
+    assert.equal(counts.control.impressions,0)
+    assert.equal(counts.variant.rows + counts.control.rows,0)
+  }
   await rpc({layer:2,consent:true})
   await fixture('variant')
   await reset()

@@ -205,6 +205,14 @@ final class EdgeControllerIntegrationTest extends EdgeCase
                 self::assertSame("abtc1.1 Key 1. Map age 3s, 502 bytes, 2 paths. $message", EdgeBundle::check($this->siteId));
                 self::assertStringContainsString($message, EdgeBundle::summary($this->siteId));
             }
+            $status = 'verified';
+            EdgeBundle::check($this->siteId);
+            $status = 'missing';
+            $result = $this->cp(true, true, 'POST')->actionCheck();
+            self::assertStringContainsString("Site $this->siteId. Check failed", $result->data['message']);
+            $summary = EdgeBundle::summary($this->siteId);
+            self::assertStringContainsString('Check failed', $summary);
+            self::assertStringNotContainsString('Two versions verified', $summary);
         } finally {
             Craft::$app->set('config', $original);
         }

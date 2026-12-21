@@ -39,6 +39,7 @@ final class EdgeMap
     {
         if (
             (new Query())->from('{{%abtestcraft_state}}')->where(['like', 'key', CascadeService::QUEUED_REBUILD_KEY])
+                ->andWhere(['<>', 'value', '']) // RebuildCascadeJob leaves an empty row when it takes the job.
                 ->exists()
         ) {
             return null;

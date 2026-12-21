@@ -212,8 +212,12 @@ final class EdgeMapIntegrationTest extends EdgeCase
         Craft::$app->set('cache', $cache);
         $this->snapshot();
         $old = $this->map();
-        $this->plugin->state->set(CascadeService::QUEUED_REBUILD_KEY . '1', '{}');
+        $queued = CascadeService::QUEUED_REBUILD_KEY . '1';
+        $this->plugin->state->set($queued, '{}');
         self::assertNull($this->body());
+        // RebuildCascadeJob clears the value, leaving the row in place.
+        $this->plugin->state->set($queued, '');
+        self::assertSame($old['policy'], $this->map()['policy']);
         $this->snapshot();
         $this->settings->edgeMinutes++;
         $cache->failConfig = true;

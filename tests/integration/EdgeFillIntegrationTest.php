@@ -59,7 +59,7 @@ final class EdgeFillIntegrationTest extends EdgeCase
             $app = Craft::$app;
             $state = $app->state;
             $app->state = $app::STATE_INIT;
-            $cache = $this->attempt([]);
+            $cache = $this->cacheAttempt([]);
             try {
                 EdgeFill::capture($this->request, $cache);
                 self::fail($case);
@@ -83,7 +83,7 @@ final class EdgeFillIntegrationTest extends EdgeCase
         $this->web($wire);
         $_SERVER['HTTP_X_ABTESTCRAFT_EDGE'] = $this->signature('copy', $wire, self::PAGE);
         $this->request->headers->set(EdgeProtocol::HEADER, $_SERVER['HTTP_X_ABTESTCRAFT_EDGE']);
-        $cache = $this->attempt([]);
+        $cache = $this->cacheAttempt([]);
         EdgeFill::capture($this->request, $cache);
         self::assertSame(self::SEGMENT, $cache->fill->segment);
         self::assertSame('control', $cache->fill->label);
@@ -96,6 +96,24 @@ final class EdgeFillIntegrationTest extends EdgeCase
         self::assertSame(self::PAGE, $this->request->getUrl());
         self::assertFalse($this->request->headers->has(EdgeProtocol::HEADER));
         self::assertArrayNotHasKey('HTTP_X_ABTESTCRAFT_EDGE', $_SERVER);
+    }
+
+    /** @group needs-blitz */
+    public function testOldMapFillCannotPopulateTheOrdinaryPageAfterAWinner(): void
+    {
+        $this->requireBlitz();
+        $this->snapshot([]);
+        $wire = self::PAGE . '?__abtc=' . self::SEGMENT;
+        $this->web($wire);
+        $this->request->headers->set(EdgeProtocol::HEADER, $this->signature('copy', $wire, self::PAGE));
+        // Use the real startup state. The normal fixture preemptively blocks plain copies.
+        $cache = new \livehand\abtestcraft\versioncache\VersionCache($this->plugin, $this->blitz);
+        $cache->register();
+        EdgeFill::capture($this->request, $cache);
+        self::assertNotNull($cache->fill);
+        $event = new \yii\base\ModelEvent();
+        $cache->onRequest($event);
+        self::assertFalse($event->isValid, 'Blitz must not cache the losing page while this fill is rejected');
     }
 
     public function testCleanRefusesStateAndTransportLeaks(): void
@@ -155,14 +173,14 @@ final class EdgeFillIntegrationTest extends EdgeCase
         $key = VersionKey::forEdgeCopy($choice, $this->siteId, $page->uri, $generation);
         $segment = basename($key->uri);
         foreach (['valid', 'wrong segment', 'unmapped', 'stale revision', 'stale generation'] as $case) {
-            $cache = $this->attempt(['page' => $page, 'uri' => $page->uri]);
+            $cache = $this->cacheAttempt(['page' => $page, 'uri' => $page->uri]);
             $cache->fill = new EdgeFill($case === 'unmapped' ? '/fr/other' : $path,
                 $case === 'wrong segment' ? str_replace('control', 'variant', $segment) : $segment, 'control');
             if ($case === 'stale revision') {
                 Generations::rotate($test->id + 1);
             } elseif ($case === 'stale generation') {
                 Generations::rotate($test->id);
-                $cache = $this->attempt(['page' => $page, 'uri' => $page->uri, 'fill' => $cache->fill]);
+                $cache = $this->cacheAttempt(['page' => $page, 'uri' => $page->uri, 'fill' => $cache->fill]);
             }
             self::assertSame($case !== 'stale revision', $cache->protect($initial));
             $result = $cache->fillDecision($initial);
@@ -197,7 +215,7 @@ final class EdgeFillIntegrationTest extends EdgeCase
         $key = VersionKey::forEdgeCopy($decision, $this->siteId, $page->uri, Generations::read($test->id));
         $path = EdgeMap::path(EdgeProtocol::site(), $page->uri);
         $this->web($path);
-        $cache = $this->attempt(['uri' => $page->uri]);
+        $cache = $this->cacheAttempt(['uri' => $page->uri]);
         $cache->fill = new EdgeFill($path, basename($key->uri), 'variant');
         $accepted = null;
         // As EdgeFill::capture() registers it, before the render.
@@ -248,7 +266,7 @@ final class EdgeFillIntegrationTest extends EdgeCase
         $key = VersionKey::forEdgeCopy($decision, $this->siteId, $page->uri, Generations::read($test->id));
         $path = EdgeMap::path(EdgeProtocol::site(), $page->uri);
         $this->web($path);
-        $cache = $this->attempt(['uri' => $page->uri]);
+        $cache = $this->cacheAttempt(['uri' => $page->uri]);
         if ($fill) {
             $cache->fill = new EdgeFill($path, basename($key->uri), 'variant');
         } else {

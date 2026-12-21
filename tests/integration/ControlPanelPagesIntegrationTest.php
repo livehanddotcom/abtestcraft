@@ -1554,6 +1554,9 @@ class ControlPanelPagesIntegrationTest extends Unit
             $config->allowAdminChanges = $allow;
         }
         $this->assertMatchesRegularExpression('/<input[^>]*name="settings\[cookieDuration\]"[^>]*disabled/', $html, 'Settings stay read-only');
+        if (Craft::$app->getPlugins()->getPlugin('blitz')) {
+            $this->assertMatchesRegularExpression('/<button(?![^>]*\sdisabled)[^>]*data-abtc-check[^>]*>Check/', $html);
+        }
         $this->assertMatchesRegularExpression('/<button[^>]*data-abtc-usable[^>]*>\s*Get help/', $html);
         $this->assertDoesNotMatchRegularExpression('/<button[^>]*data-abtc-usable[^>]*\sdisabled/', $html, 'Get help and Help can be used');
         $this->assertMatchesRegularExpression('/<button[^>]*abtc-help-copy[^>]*disabled/', $html, 'Copy waits for the diagnostics');

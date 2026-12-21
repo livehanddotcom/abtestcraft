@@ -35,10 +35,16 @@ final class EdgeController extends Controller
         try {
             foreach (\livehand\abtestcraft\edge\EdgeBundle::routes() as $route) {
                 $id = (int)$route['site'];
-                $results[] = "Site $id. " . \livehand\abtestcraft\edge\EdgeBundle::check($id);
+                try {
+                    $message = \livehand\abtestcraft\edge\EdgeBundle::check($id);
+                } catch (\Throwable) {
+                    $message = 'Check failed. Verify the route, Worker version, shared secret and Blitz settings.';
+                    Craft::$app->getCache()->set('abtc.check.' . $id, gmdate('c') . ' ' . $message, 86400);
+                }
+                $results[] = "Site $id. " . $message;
             }
         } catch (\Throwable) {
-            $results[] = 'Check failed. Verify the route, Worker version, shared secret and Blitz settings.';
+            $results[] = 'Check failed. Verify site addresses and cache settings.';
         }
         return $this->asJson(['message' => implode("\n", $results)]);
     }

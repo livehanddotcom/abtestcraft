@@ -68,14 +68,16 @@ it('ships the tested bundle and reserves the transport',async()=>{
   }
   expect(passed).toBe(0)
 })
-it.each(['control','variant'])('serves the authenticated %s copy and renews two existing cookies',async label=>{
+it.each(['control','variant'])('serves the authenticated %s copy and renews the existing assignment, visitor and readable page marker',async label=>{
   const res = await get(headers(label))
   expect(await res.text()).toBe(label)
   expect(res.headers.get('Cache-Control')).toBe('private, no-cache')
   expect(res.headers.has('X-ABTestCraft-Proof')).toBe(false)
   const renewals = res.headers.getSetCookie()
-  expect(renewals.length).toBe(2)
-  for (const c of renewals) expect(c).toMatch(/Path=\/; HttpOnly; SameSite=Lax; Secure/)
+  expect(renewals.length).toBe(3)
+  const marker = renewals.find(c => c.startsWith('_abtestcraft_on='))
+  expect(marker).toMatch(/^_abtestcraft_on=1; Max-Age=2592000; Expires=[^;]+; Path=\/; SameSite=Lax; Secure$/)
+  for (const c of renewals.filter(c=>c!==marker)) expect(c).toMatch(/Path=\/; HttpOnly; SameSite=Lax; Secure/)
   expect(maps).toBe(1)
 })
 it.each(['merged','changed','cookie','stale','redirect','error'])('passes once on %s',async type=>{

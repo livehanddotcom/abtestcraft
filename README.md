@@ -925,11 +925,11 @@ Set it as `ABTESTCRAFT_EDGE_SECRET` in your server's environment, and as the Wor
 
 **Checking it:**
 - Diagnostics says whether edge delivery is active and shows the last Check.
-- In dev mode, the Worker adds `X-ABTestCraft-Edge-Status` (`hit`, `fill` or `pass`) and `X-ABTestCraft-Edge-Reason` to pages.
+- In dev mode, once the Worker has loaded the page map, it adds `X-ABTestCraft-Edge-Status` (`hit`, `fill` or `pass`) and `X-ABTestCraft-Edge-Reason`. Earlier passes, including first visits and query strings, have no Worker status.
 
 **Turning it off:** take the Worker's route off first, wait a minute, then switch the setting off. Switching only the setting off stops new copies at once, but Cloudflare can serve copies it already has for up to a minute.
 
-**Changing the secret:** take visitor pages off the Worker's route, set the new secret on both ends, run **Check**, then put the route back.
+**Changing the secret:** take visitor pages off the Worker's route and set the new secret on both ends. Allow two minutes for copies made with the old secret to expire before running **Check**. An earlier check can report an unavailable copy even when Blitz is working. Put the route back after each site verifies.
 
 ## Several Servers
 

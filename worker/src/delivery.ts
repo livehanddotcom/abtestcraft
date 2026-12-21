@@ -41,9 +41,11 @@ export async function fetchCopy(map: Snapshot, url: URL, id: string, label: stri
 export function renew(response: Response, map: Snapshot, id: string, cookies: Map<string,string>) {
   const age = map.cookies.days * 86400
   const expires = new Date((now() + age) * 1000).toUTCString()
-  for (const name of [map.tests[id].cookie, '_abtestcraft_vid']) {
+  // Keep the existing readable page-beacon marker alive for as long as the visitor ID.
+  for (const name of [map.tests[id].cookie, '_abtestcraft_vid', '_abtestcraft_on']) {
+    const scope = name === '_abtestcraft_on' ? '' : '; HttpOnly'
     response.headers.append('Set-Cookie', name + '=' + cookies.get(name) +
-      '; Max-Age=' + age + '; Expires=' + expires + '; Path=/; HttpOnly; SameSite=Lax; Secure')
+      '; Max-Age=' + age + '; Expires=' + expires + '; Path=/' + scope + '; SameSite=Lax; Secure')
   }
   return response
 }

@@ -57,7 +57,7 @@ abstract class EdgeCase extends Unit
             // FileStorage memoizes site paths. Scope both the directory and memo to this case.
             $storage = $this->blitz->cacheStorage;
             $paths = new \ReflectionProperty($storage, 'sitePaths');
-            $saved = $paths->getValue($storage);
+            $saved = $paths->isInitialized($storage) ? $paths->getValue($storage) : null;
             $temp = sys_get_temp_dir() . '/abtc-edge-' . bin2hex(random_bytes(12));
             $paths->setValue($storage, [$app->getSites()->getPrimarySite()->id => $temp]);
             $this->restore[] = function() use ($paths, $storage, $saved, $temp) {
@@ -223,7 +223,7 @@ abstract class EdgeCase extends Unit
         return "$test->id-$label-$code";
     }
 
-    protected function attempt(array $fields): VersionCache
+    protected function cacheAttempt(array $fields): VersionCache
     {
         $cache = new VersionCache($this->plugin, $this->blitz ?? new \stdClass());
         foreach ($fields + ['siteId' => $this->siteId, 'response' => $this->response,
