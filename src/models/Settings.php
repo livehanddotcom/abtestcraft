@@ -13,6 +13,9 @@ use craft\helpers\App;
  */
 class Settings extends Model
 {
+    /** Let Blitz store public pages by test version. */
+    public bool $versionCache = false;
+
     /** @var int Cookie duration in days */
     public int $cookieDuration = 30;
 
@@ -253,6 +256,7 @@ class Settings extends Model
             [
                 [
                     'trackPhoneClicks',
+                    'versionCache',
                     'trackEmailClicks',
                     'trackFormSubmissions',
                     'trackFileDownloads',

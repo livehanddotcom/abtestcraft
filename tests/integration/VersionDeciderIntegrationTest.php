@@ -28,8 +28,10 @@ use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\SegmentsService;
 use livehand\abtestcraft\services\ShareLinksService;
+use livehand\abtestcraft\services\VersionDecider;
 use livehand\abtestcraft\services\VisitorFilterService;
 use craft\events\TemplateEvent;
+use livehand\abtestcraft\versioncache\VersionKey;
 
 /**
  * Phase 1 (docs/internal/edge-p1/DESIGN.md, section 9.2): VersionDecider's decide() writes nothing, whatever the
@@ -952,6 +954,54 @@ class VersionDeciderIntegrationTest extends Unit
         });
     }
 
+    public function testImmediateRunningDecisionStillProtectsResponse(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $this->onSite($page, function (ABTestCraft $plugin) use ($page, $test) {
+            $this->replaced['decider'] = $plugin->decider;
+            $plugin->set('decider', new class extends VersionDecider {
+                public function resolvePage(
+                    Entry $page,
+                    ?array $roles,
+                    ?\Closure $found,
+                    ?\Closure $variantEntry,
+                ): Decision {
+                    $result = parent::resolvePage($page, $roles, $found, $variantEntry);
+                    return $result instanceof Decision ? $result : $result();
+                }
+            });
+            $headers = Craft::$app->getResponse()->getHeaders();
+            $headers->set('Cache-Control', 'public, max-age=900');
+            Craft::$app->getConfig()->getGeneral()->enableTemplateCaching = true;
+            $plugin->beforeRenderPage($this->pageEvent($page));
+            $this->assertSame('variant', $plugin->routing->getActiveVariant());
+            $this->assertSame(1, $this->rows($test));
+            $this->assertSame('private, no-cache', $headers->get('Cache-Control'));
+            $this->assertFalse(Craft::$app->getConfig()->getGeneral()->enableTemplateCaching);
+        });
+    }
+
+    public function testFilterSeesPrivateResponseBeforeDecidingParticipation(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $this->onSite($page, function (ABTestCraft $plugin) use ($page, $test) {
+            Craft::$app->getConfig()->getGeneral()->enableTemplateCaching = true;
+            $plugin->set('visitorFilter', new class extends VisitorFilterService {
+                public function shouldExcludeRequest(): bool
+                {
+                    return Craft::$app->getConfig()->getGeneral()->enableTemplateCaching
+                        || Craft::$app->getResponse()->getHeaders()->get('Cache-Control') !== 'private, no-cache';
+                }
+            });
+
+            $plugin->beforeRenderPage($this->pageEvent($page));
+            $plugin->routing->countView();
+            $this->assertSame('variant', $plugin->routing->getActiveVariant());
+            $this->assertSame(1, $this->rows($test));
+            $this->assertSame(1, (int) DailyStatsRecord::find()->where(['testId' => $test->id])->sum('impressions'));
+        });
+    }
+
     /**
      * A page below a running test whose render fails once the test is found: Twig's isCascaded() still says so, as in
      * 1.10 (review 3, finding 1; this was the exception G in DESIGN 10c)
@@ -1116,6 +1166,30 @@ class VersionDeciderIntegrationTest extends Unit
     /**
      * Reads of the visitors table while $work runs; $afterFirst runs once, just after the first one
      */
+    /**
+     * Layer 1: a visitor's final decision on a stored test has a version address (the stored test carries its update
+     * time), and saving the test's settings moves it, with or without the version cache's hooks (a switch turned off
+     * and on again in a config file registers none in between)
+     */
+    public function testAStoredTestsVersionAddressMovesWhenItsSettingsAreSaved(): void
+    {
+        [$page, $test] = $this->runningTest();
+        $plugin = ABTestCraft::getInstance();
+        $generation = str_repeat('a', 32);
+        Db::update('{{%abtestcraft_tests}}', ['dateUpdated' => '2020-01-01 00:00:00'], ['id' => $test->id]);
+        $joined = $plugin->decider->commit($plugin->decider->decide($page));
+        $this->assertSame([Decision::IN_TEST, true], [$joined->kind, $joined->counted]);
+        $before = VersionKey::fromDecision($joined, (int) $page->siteId, (string) $page->uri, $generation);
+        $this->assertNotNull($before, 'The decided test carries its update time');
+
+        $stored = $plugin->tests->getTestById((int) $test->id);
+        $this->assertTrue($plugin->tests->saveSettings($stored));
+        $again = $plugin->decider->commit($plugin->decider->decide($page));
+        $after = VersionKey::fromDecision($again, (int) $page->siteId, (string) $page->uri, $generation);
+        $this->assertSame($joined->version, $again->version, 'Still the same version');
+        $this->assertNotSame($before->uri, $after?->uri, 'A new address after the save');
+    }
+
     private function visitorReads(callable $work, ?callable $afterFirst = null): int
     {
         $logger = new class (['flushInterval' => 0]) extends \yii\log\Logger {

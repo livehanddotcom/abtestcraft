@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] - 2026-12-21
+
+No database changes. The new setting is off by default, so nothing changes until you switch it on.
+
+### Added
+- **Cache each version of tested pages** (Blitz 5.12.10 or later, with its file storage). A new setting, off by default and shown to admins on sites with Blitz. Blitz keeps a copy of each version of a tested page. The first visitor to get a version renders it, and later visitors who get the same version are sent the copy. ABTestCraft still decides each visitor's version, sets their cookie and counts them on every request, so results are the same with the setting on or off; only the page's templates are skipped. Visitors outside the test get a copy of the original. Copies are replaced when the test, its goals, its entries, the site or ABTestCraft's settings change. Logged-in users, visitors with a session, previews, share links, a visitor who has just answered a tested form, paginated pages and pages with a CSP nonce are rendered as before. So is a page whose own `Cache-Control` says `private` or `no-store`, or that varies by cookie, whether a template, a module or another plugin says so; a site's `no-store` stays on the response. If Blitz isn't set up for it, the setting says why and stays off. Diagnostics shows whether it's in effect, today's hits, misses and bypasses, and the reasons for the last few bypasses. See [Caching each version of a tested page](README.md#caching-each-version-of-a-tested-page).
+
 ## [1.10.1] - 2026-12-18
 
 Sites using **Require Consent** get a new page script. ABTestCraft refreshes Blitz automatically when it detects the change. Purge other full-page caches and CDNs after deploying.

@@ -24,6 +24,7 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\PageLocalized;
 use livehand\abtestcraft\helpers\PrivatePage;
+use livehand\abtestcraft\versioncache\VersionCache;
 
 /**
  * Routing service - handles template/content swapping for split tests
@@ -102,7 +103,8 @@ class RoutingService extends Component
         }
         // A page below a running test is cascaded as soon as the test is found: a site's filter or page cache asked
         // next sees it, as before (PR #77 review 3)
-        $this->decision = ABTestCraft::getInstance()->decider->decide(
+        $plugin = ABTestCraft::getInstance();
+        $result = $plugin->decider->resolvePage(
             $element,
             $roles,
             function (Test $test, ?array $cascade): void {
@@ -111,7 +113,20 @@ class RoutingService extends Component
             },
             $this->variantEntry(...)
         );
-        $this->decision = $this->apply($this->decision, $event, $element);
+        $cache = null;
+        $excluded = false;
+        if ($result instanceof \Closure) {
+            // As in 1.10.1, exclude before the generator, entry and filter checks. Only a version
+            // cache attempt needs the result first, and it requires the stock filter and cache.
+            $cache = VersionCache::current($event, $this);
+            if ($cache === null) {
+                $plugin->pageCache->excludeCurrentRequest();
+                $excluded = true;
+            }
+            $result = $result();
+        }
+        $this->decision = $result;
+        $this->decision = $this->apply($this->decision, $event, $element, $cache, $excluded);
     }
 
     /**
@@ -128,8 +143,13 @@ class RoutingService extends Component
      *
      * @return Decision The final decision
      */
-    private function apply(Decision $decision, TemplateEvent $event, Entry $element): Decision
-    {
+    private function apply(
+        Decision $decision,
+        TemplateEvent $event,
+        Entry $element,
+        ?VersionCache $cache,
+        bool $excluded,
+    ): Decision {
         $plugin = ABTestCraft::getInstance();
         if ($decision->kind === Decision::PREVIEW_LINK) {
             return $this->applyPreviewLink($decision, $event, $element);
@@ -165,9 +185,11 @@ class RoutingService extends Component
         $this->isCascaded = $decision->isCascaded();
         $this->cascadeInfo = $decision->cascade;
 
-        // The response depends on the visitor's variant cookie, so it must
-        // never be stored in a shared/full-page cache (Blitz, CDN, proxy)
-        $plugin->pageCache->excludeCurrentRequest();
+        // A custom decider may return a running decision immediately, skipping the deferred reads
+        // and their early exclusion. Always protect the response before committing the visitor.
+        if (!$excluded && !$cache?->protect($decision)) {
+            $plugin->pageCache->excludeCurrentRequest();
+        }
 
         switch ($decision->kind) {
             case Decision::UNAVAILABLE:
@@ -181,10 +203,13 @@ class RoutingService extends Component
                 break;
             case Decision::EXCLUDED:
                 // The original; visitors who withdrew consent also lose their cookies
-                return $plugin->decider->commit($decision);
+                $decision = $plugin->decider->commit($decision);
+                $cache?->observe($decision);
+                return $decision;
             case Decision::VISITOR:
                 // Their version, assigning one if they're new: only now that the page is kept out of shared caches
                 $decision = $plugin->decider->commit($decision);
+                $cache?->observe($decision);
                 if ($decision->kind !== Decision::IN_TEST) {
                     // Someone not joining, a version switched off: the original
                     return $decision;
