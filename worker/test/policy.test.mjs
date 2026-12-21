@@ -26,8 +26,12 @@ it.each(['control-u','variant4','unknown','control\n'])('declines unlisted label
   data.tests[3].labels.push(label)
   expect(()=>validate(data,route)).toThrow()
 })
-it.each(['/x/%255f%255fabtestcraft-1','/fr/?__abtc=x','/__ABTESTCRAFT-x','/x?p=__abtestcraft-1'])(
+it.each(['/x/%255f%255fabtestcraft-1','/fr/?__abtc=x','/__ABTESTCRAFT-x','/x?p=__abtestcraft-1',
+  '/x/%25252525255f%25252525255fabtc','/%-x/%255F%255Fabtc','/x%zz/%5f%5fABTC'])(
   'reserves transport spellings %s',path=>expect(reserved(new URL(path,'https://example.test'))).toBe(true))
+// R39 R-2: these file names reached the server before the Worker was added. They still must.
+it.each(['/assets/20%25-off.png','/assets/50%25%20off.png','/assets/100%.png','/assets/%zz.png','/fr/caf%C3%A9'])(
+  'passes a literal percent sign through %s',path=>expect(reserved(new URL(path,'https://example.test'))).toBe(false))
 it('sends missing navigation information and duplicate or aliased consent evidence to PHP',()=>{
   const url = new URL('https://example.test/fr/')
   const h={'User-Agent':'Mozilla/5.0','Accept':'text/html','Sec-Fetch-Dest':'document','Sec-Fetch-Mode':'navigate',

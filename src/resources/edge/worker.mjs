@@ -93,21 +93,20 @@ async function internal(site, url, key, copy) {
 }
 
 // src/policy.ts
+var TRANSPORT = /__abtc|__abtestcraft/i;
 function reserved(url) {
   let path = url.pathname;
-  for (let i = 0; i < 3; i++) {
-    if (/__abtc|__abtestcraft/i.test(path)) return true;
-    if (!path.includes("%")) break;
-    try {
-      path = decodeURIComponent(path);
-    } catch {
-      return true;
-    }
+  for (let depth = 0; ; depth++) {
+    if (TRANSPORT.test(path)) return true;
+    const next = path.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    if (next === path) break;
+    if (depth === 8) return true;
+    path = next;
   }
   for (const [k, v] of url.searchParams) {
-    if (/__abtc|__abtestcraft/i.test(k) || /__abtc|__abtestcraft/i.test(v)) return true;
+    if (TRANSPORT.test(k) || TRANSPORT.test(v)) return true;
   }
-  return /__abtc|__abtestcraft|%25/i.test(path);
+  return false;
 }
 function classify(req, url) {
   const h = req.headers;
