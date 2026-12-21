@@ -183,6 +183,62 @@ final class EdgeFillIntegrationTest extends EdgeCase
         $this->route(false);
     }
 
+    /**
+     * @group needs-blitz
+     * A cold fill's body exists only once VersionCache saves it, during Yii's response listeners. The fill's own
+     * check is registered when the request starts, so it must be moved after that save.
+     */
+    public function testColdFillIsCheckedAfterItsSave(): void
+    {
+        $this->requireBlitz();
+        $test = $this->experiment();
+        $page = $this->page();
+        $decision = new Decision(Decision::IN_TEST, $test, 'variant');
+        $key = VersionKey::forEdgeCopy($decision, $this->siteId, $page->uri, Generations::read($test->id));
+        $path = EdgeMap::path(EdgeProtocol::site(), $page->uri);
+        $this->web($path);
+        $cache = $this->attempt(['uri' => $page->uri]);
+        $cache->fill = new EdgeFill($path, basename($key->uri), 'variant');
+        $accepted = null;
+        // As EdgeFill::capture() registers it, before the render.
+        $cache->fill->accept = static function (\yii\base\Event $event) use ($cache, &$accepted) {
+            $accepted = $cache->acceptFill($event->sender);
+        };
+        \yii\base\Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, $cache->fill->accept);
+        $storage = $this->blitz->cacheStorage;
+        $this->configure($this->blitz->generateCache->options, ['cachingEnabled' => true]);
+        $this->response->attachBehavior(TemplateResponseBehavior::NAME, new TemplateResponseBehavior(['template' => '_page']));
+        Craft::$app->set('urlManager', clone Craft::$app->getUrlManager());
+        Craft::$app->getUrlManager()->setMatchedElement($page);
+        $event = new TemplateEvent(['template' => '_page', 'templateMode' => View::TEMPLATE_MODE_SITE,
+            'variables' => ['entry' => $page]]);
+        $cache->formatting = true;
+        $cache->begin($event, $page);
+        $router = $this->plugin->routing;
+        $assignment = $this->plugin->assignment;
+        $this->plugin->set('assignment', new \livehand\abtestcraft\services\AssignmentService());
+        $this->plugin->set('routing', new RoutingService());
+        try {
+            $this->plugin->routing->handleBeforeRender($event);
+            $cache->lookup($event);
+            self::assertNull($cache->hit);
+            $output = '<html>cold variant' . $this->plugin->pageVisits->getBeaconScript() . '</html>';
+            $event->output = $output;
+            $cache->rendered($event);
+            $this->response->content = $output;
+            // Craft's and then Yii's class listeners, in their real order.
+            $this->response->trigger(Response::EVENT_AFTER_PREPARE);
+            self::assertSame($output, $storage->get($key->model()));
+            self::assertTrue($accepted);
+            self::assertStringContainsString('data-abtc-edge="1"', $this->response->content);
+        } finally {
+            \yii\base\Event::off(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, $cache->fill->accept);
+            $this->plugin->routing->leaveViewUncounted();
+            $this->plugin->set('assignment', $assignment);
+            $this->plugin->set('routing', $router);
+        }
+    }
+
     private function route(bool $fill): void
     {
         $this->requireBlitz();

@@ -15,6 +15,9 @@ use yii\base\Event;
 /** Request-local transport. A missing or aborted render must never become a successful fill. */
 final class EdgeFill
 {
+    /** The response check. VersionCache moves it after a cold save, which it schedules during the render. */
+    public ?\Closure $accept = null;
+
     public function __construct(
         public readonly string $page,
         public readonly string $segment,
@@ -51,12 +54,13 @@ final class EdgeFill
         $request->setUrl($match[1]);
         $request->headers->remove(EdgeProtocol::HEADER);
         $cache->fill = new self($match[1], $match[2], $match[3]);
-        Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, static function (Event $event) use ($cache) {
+        $cache->fill->accept = static function (Event $event) use ($cache) {
             $response = $event->sender;
             if ($response instanceof Response && !$cache->acceptFill($response)) {
                 self::reject($response);
             }
-        });
+        };
+        Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, $cache->fill->accept);
     }
 
     /** Only the transport gets a marker. The shared Blitz object stays usable by PHP. */

@@ -450,6 +450,11 @@ final class VersionCache
             // then report the actual result. A hit or an earlier refusal keeps the original report handler.
             Event::off(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'report']);
             Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'afterPrepare']);
+            if ($this->fill?->accept) {
+                // A cold fill's body is known only once it's saved. Check the fill after the save.
+                Event::off(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, $this->fill->accept);
+                Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, $this->fill->accept);
+            }
             Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'report']);
         }
     }
