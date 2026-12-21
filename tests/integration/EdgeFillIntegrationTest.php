@@ -151,6 +151,44 @@ final class EdgeFillIntegrationTest extends EdgeCase
         }
     }
 
+    /** A declined fill never reaches Twig: nothing renders, so nothing is left in the site's caches (R39). */
+    public function testDeclinedFillSkipsTheRender(): void
+    {
+        $test = $this->experiment();
+        $page = $this->page();
+        $this->web(EdgeMap::path(EdgeProtocol::site(), $page->uri));
+        Craft::$app->set('urlManager', clone Craft::$app->getUrlManager());
+        Craft::$app->getUrlManager()->setMatchedElement($page);
+        $key = VersionKey::forEdgeCopy(new Decision(Decision::IN_TEST, $test, 'control'), $this->siteId, $page->uri,
+            Generations::read($test->id));
+        $property = new \ReflectionProperty($this->plugin, 'versionCache');
+        $previous = $property->getValue($this->plugin);
+        try {
+            foreach (['untested page', 'refused before render', 'no key', 'cold copy'] as $case) {
+                $cache = $this->cacheAttempt(['page' => $page, 'uri' => $page->uri]);
+                $cache->fill = new EdgeFill('/x', basename($key->uri), 'control');
+                $event = new TemplateEvent(['template' => '_page', 'templateMode' => View::TEMPLATE_MODE_SITE,
+                    'variables' => ['entry' => $page]]);
+                if ($case === 'untested page') {
+                    // Through the plugin's own hook, as Craft calls it before rendering the page.
+                    $property->setValue($this->plugin, $cache);
+                    $this->plugin->beforeRenderPage($event);
+                } else {
+                    if ($case !== 'no key') {
+                        (new \ReflectionProperty($cache, 'key'))->setValue($cache, $key);
+                    }
+                    if ($case === 'refused before render') {
+                        $cache->cancel('session');
+                    }
+                    $cache->skipDeclinedFill($event);
+                }
+                self::assertSame($case === 'cold copy', $event->isValid, $case);
+            }
+        } finally {
+            $property->setValue($this->plugin, $previous);
+        }
+    }
+
     public function testCleanRefusesStateAndTransportLeaks(): void
     {
         $r = $this->response;

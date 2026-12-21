@@ -332,6 +332,17 @@ final class VersionCache
         return new Decision(Decision::NONE);
     }
 
+    /**
+     * A fill renders only the copy it asked for. Once it's declined, Craft skips the template: the empty page is
+     * refused, and a render nobody sees can't leave anything in the site's own caches or cost a full render (R39).
+     */
+    public function skipDeclinedFill(TemplateEvent $event): void
+    {
+        if ($this->fill && ($this->reason !== null || $this->key === null)) {
+            $event->isValid = false;
+        }
+    }
+
     public function acceptFill(Response $response): bool
     {
         try {

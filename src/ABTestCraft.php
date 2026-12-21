@@ -1208,6 +1208,7 @@ class ABTestCraft extends BasePlugin
             // Never fall through to visitor settlement if Blitz or routing declined this internal request.
             if ($this->versionCache?->fill && !VersionCache::current($event, $this->routing)) {
                 $this->versionCache->cancel('route');
+                $this->versionCache->skipDeclinedFill($event);
                 return;
             }
             $this->routing->handleBeforeRender($event, $roles);
@@ -1217,9 +1218,15 @@ class ABTestCraft extends BasePlugin
                 $this->seo->injectSeoProtection($element);
             }
             $this->versionCache?->lookup($event);
+            $this->versionCache?->skipDeclinedFill($event);
         } catch (\Throwable $e) {
             $event->template = $template;
             $event->variables = $variables;
+            if ($this->versionCache?->fill) {
+                // Failing open serves the page as it is. Cloudflare's request goes to PHP instead.
+                $this->versionCache->cancel('decision');
+                $event->isValid = false;
+            }
             $this->renderFailed = true;
             $this->logRenderFailure($e);
         }

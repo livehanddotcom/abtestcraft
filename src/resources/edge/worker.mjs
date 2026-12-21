@@ -98,6 +98,7 @@ function reserved(url) {
   let path = url.pathname;
   for (let depth = 0; ; depth++) {
     if (TRANSPORT.test(path)) return true;
+    if (!path.includes("%")) break;
     const next = path.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
     if (next === path) break;
     if (depth === 8) return true;
