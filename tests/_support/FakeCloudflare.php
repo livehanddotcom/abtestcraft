@@ -1,0 +1,114 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\Support;
+
+use GuzzleHttp\Client;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Psr7\Response;
+use Psr\Http\Message\RequestInterface;
+
+/** Cloudflare's zones, Workers and routes in memory, answering as the real API did on staging (22 December 2026) */
+final class FakeCloudflare
+{
+    public array $routes = [];
+    /** @var array<string, string> Worker name => the upload's body */
+    public array $workers = [];
+    /** @var list<string> "METHOD path" of each change */
+    public array $changes = [];
+    public int $requests = 0;
+    public bool $forgetsFailOpen = false;
+    /** @var \Closure(RequestInterface): ?Response|null Answers instead of the rest when it returns something */
+    public ?\Closure $before = null;
+    private int $next = 1;
+
+    public function __construct(public string $zone = 'edge.test')
+    {
+    }
+
+    public function client(): Client
+    {
+        return new Client(['handler' => fn(RequestInterface $request) => Create::promiseFor($this->answer($request))]);
+    }
+
+    /** @return list<string> Patterns that point to a Worker */
+    public function patterns(): array
+    {
+        $patterns = array_column(array_filter($this->routes, static fn($route) => $route['script'] !== null), 'pattern');
+        sort($patterns);
+        return $patterns;
+    }
+
+    public function add(string $pattern, ?string $script, bool $open = true): void
+    {
+        $id = 'r' . $this->next++;
+        $this->routes[$id] = ['id' => $id, 'pattern' => $pattern, 'script' => $script, 'request_limit_fail_open' => $open];
+    }
+
+    private function answer(RequestInterface $request): Response
+    {
+        $this->requests++;
+        $path = str_replace('/client/v4', '', $request->getUri()->getPath());
+        $method = $request->getMethod();
+        $early = $this->before ? ($this->before)($request) : null;
+        if ($early) {
+            return $early;
+        }
+        if ($request->getHeaderLine('Authorization') !== 'Bearer good-token') {
+            return self::error(403, 9109, 'Invalid access token');
+        }
+        if ($path === '/zones') {
+            parse_str($request->getUri()->getQuery(), $query);
+            return self::ok($query['name'] === $this->zone
+                ? [['id' => 'z1', 'name' => $this->zone, 'status' => 'active', 'account' => ['id' => 'a1']]] : []);
+        }
+        if ($method !== 'GET') {
+            $this->changes[] = "$method $path";
+        }
+        if (preg_match('~^/accounts/a1/workers/scripts/([\w-]+)$~', $path, $m)) {
+            if ($method === 'PUT') {
+                $this->workers[$m[1]] = (string)$request->getBody();
+                return self::ok(['id' => $m[1]]);
+            }
+            if (!isset($this->workers[$m[1]])) {
+                return self::error(404, 10007, 'This Worker does not exist on your account.');
+            }
+            unset($this->workers[$m[1]]);
+            $this->routes = array_filter($this->routes, static fn($route) => $route['script'] !== $m[1]);
+            return self::ok(null);
+        }
+        if (preg_match('~^/zones/z1/workers/routes(?:/(\w+))?$~', $path, $m)) {
+            $id = $m[1] ?? '';
+            if ($method === 'GET') {
+                return self::ok(array_values($this->routes));
+            }
+            if ($method === 'DELETE') {
+                unset($this->routes[$id]);
+                return self::ok(['id' => $id]);
+            }
+            $body = json_decode((string)$request->getBody(), true);
+            if (!isset($this->workers[$body['script']])) {
+                return self::error(400, 10019, 'Cannot configure a route for a Worker which does not exist.');
+            }
+            if (!$id && in_array($body['pattern'], array_column($this->routes, 'pattern'), true)) {
+                return self::error(409, 10020, 'A route with the same pattern already exists.');
+            }
+            $id = $id ?: 'r' . $this->next++;
+            $open = !$this->forgetsFailOpen && ($body['request_limit_fail_open'] ?? false);
+            return self::ok($this->routes[$id] = ['id' => $id, 'request_limit_fail_open' => $open] + $body);
+        }
+        return self::error(404, 7003, 'No route for that URI');
+    }
+
+    private static function ok(mixed $result): Response
+    {
+        return new Response(200, [], json_encode(['success' => true, 'errors' => [], 'result' => $result]));
+    }
+
+    public static function error(int $status, int $code, string $message, array $headers = []): Response
+    {
+        $errors = [['code' => $code, 'message' => $message]];
+        return new Response($status, $headers, json_encode(['success' => false, 'errors' => $errors, 'result' => null]));
+    }
+}

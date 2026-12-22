@@ -93,7 +93,8 @@ final class EdgeSync
     {
         return $this->exclusively(function (): array {
             $api = $this->api();
-            $sites = self::sites();
+            [$account, $zones] = $this->zones($api, self::sites());
+            $sites = array_intersect_key(self::sites(), array_filter($zones));
             $this->proveLive($sites);
             $old = self::state();
             // A copied database brings the original's connection along: never take over its Worker
@@ -101,7 +102,10 @@ final class EdgeSync
             $id = $known ? $old['worker'] : 'abtestcraft-' . bin2hex(random_bytes(4));
             $state = ['worker' => $id, 'sites' => array_map(self::address(...), $sites)]
                 + ($known ? $old : []);
-            [$state['account'], $state['zones']] = $this->zones($api, $sites);
+            if ($account !== ($state['account'] ?? $account)) {
+                $state['uploaded'] = ''; // The domain moved to another Cloudflare account
+            }
+            $state = ['account' => $account, 'zones' => $zones] + $state;
             $this->save($state);
             return $this->apply($state, $api, $sites);
         });
@@ -120,25 +124,28 @@ final class EdgeSync
             if (!$state) {
                 return ['Not connected to Cloudflare.'];
             }
-            $sites = self::sites();
-            $moved = self::moved($state, $sites);
+            $all = self::sites();
+            $moved = self::moved($state, $all);
             if ($moved !== null) {
                 throw new CloudflareException(
                     "This site's address isn't the one that was connected ($moved), so nothing was changed at "
                     . 'Cloudflare. If this is a copy of the site, leave it. If the address changed, connect again.'
                 );
             }
+            $api = $this->api();
+            $new = array_diff_key($all, $state['zones']);
+            if ($new) {
+                [, $zones] = $this->zones($api, $new, $state['account']);
+                $state['zones'] += $zones;
+            }
+            $sites = array_intersect_key($all, array_filter($state['zones']));
             $isCurrent = ($state['applied'] ?? '') === $this->fingerprint($state, $sites)
                 && ($state['syncedAt'] ?? 0) > time() - self::REFRESH && empty($state['error']);
             if ($isCurrent && !$force) {
                 $this->save(['signature' => self::signature($this->plugin), 'queuedAt' => 0] + $state);
                 return ['Nothing changed.'];
             }
-            $api = $this->api();
             $this->proveLive($sites);
-            if (array_diff_key($sites, $state['zones'] ?? [])) {
-                [$state['account'], $state['zones']] = $this->zones($api, $sites);
-            }
             $state['sites'] = array_map(self::address(...), $sites);
             return $this->apply($state, $api, $sites);
         });
@@ -158,7 +165,7 @@ final class EdgeSync
                 $this->plugin->state->delete(self::STATE_KEY);
                 return ['Forgot the connection. Nothing was changed at Cloudflare, as this isn\'t the connected site.'];
             }
-            $this->proveLive($sites);
+            $this->proveLive(array_intersect_key($sites, $state['sites']));
             $this->api()->deleteWorker($state['account'], $state['worker']);
             $this->plugin->state->delete(self::STATE_KEY);
             return ["Removed the Worker {$state['worker']} and its routes from Cloudflare."];
@@ -254,7 +261,10 @@ final class EdgeSync
     private static function sites(): array
     {
         try {
-            $sites = array_column(EdgeBundle::routes(true), null, 'site');
+            $sites = array_filter(
+                array_column(EdgeBundle::routes(true), null, 'site'),
+                static fn(array $site) => !str_starts_with($site['host'], '127.0.0.1'),
+            );
         } catch (\yii\base\InvalidConfigException $e) {
             throw new CloudflareException($e->getMessage());
         }
@@ -325,23 +335,24 @@ final class EdgeSync
             ? $response->getBody()->read(128) : '';
     }
 
-    /** @return array{string, array<int, string>} The account, and each site's zone */
-    private function zones(CloudflareApi $api, array $sites): array
+    /**
+     * Each site's zone, null where the token can't see its domain or it's in another account than the first site's
+     *
+     * @return array{string, array<int, ?string>} The account, and the zones by site ID
+     */
+    private function zones(CloudflareApi $api, array $sites, ?string $account = null): array
     {
+        $isFirst = $account === null;
         $zones = $byHost = [];
-        $account = null;
         foreach ($sites as $id => $site) {
             $host = $site['host'];
-            $zone = $byHost[$host] ??= $api->zone($host);
-            if (!$zone) {
-                throw new CloudflareException("The token can't see an active Cloudflare domain for $host.");
-            }
-            $account ??= $zone['account'];
-            if ($zone['account'] !== $account) {
-                throw new CloudflareException('The sites\' domains are in different Cloudflare accounts. Set up the '
-                    . 'Worker by hand instead (see the README).');
-            }
-            $zones[$id] = $zone['id'];
+            $zone = $byHost[$host] ??= $api->zone($host) ?? [];
+            $account ??= $zone['account'] ?? null;
+            $zones[$id] = $zone && $zone['account'] === $account ? $zone['id'] : null;
+        }
+        if ($isFirst && !array_filter($zones)) {
+            throw new CloudflareException('The token can\'t see an active Cloudflare domain for '
+                . implode(', ', array_keys($byHost)) . '.');
         }
         return [(string)$account, $zones];
     }
@@ -368,6 +379,9 @@ final class EdgeSync
 
         $skipped = $wanted = [];
         $pages = 0;
+        foreach (array_diff_key(self::sites(), $sites) as $site) {
+            $skipped[self::address($site)] = 'the token can\'t see its domain, or it\'s in another Cloudflare account';
+        }
         foreach ($sites as $id => $site) {
             $wanted[$id] = [];
             $address = self::address($site) . '_abtc-edge-check';
@@ -389,9 +403,9 @@ final class EdgeSync
             array_push($wanted[$id], ...array_map(static fn(string $path) => $site['host'] . $path, $paths));
             $skipped += $left;
         }
-        foreach (array_unique($state['zones']) as $zone) {
+        foreach (array_unique(array_filter($state['zones'])) as $zone) {
             $all = array_merge(...array_map(
-                static fn(int $id) => $state['zones'][$id] === $zone ? $wanted[$id] : [],
+                static fn(int|string $id) => $state['zones'][$id] === $zone ? $wanted[$id] : [],
                 array_keys($wanted),
             ));
             $pages += $this->routes($api, $zone, $all, $worker, $upload, true, $log, $skipped);
