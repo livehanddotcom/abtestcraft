@@ -26,6 +26,9 @@ $mode = $argv[2] ?? '';
 require $root . '/bootstrap.php';
 $app = require CRAFT_VENDOR_PATH . '/craftcms/cms/bootstrap/console.php';
 
+// A console GC run at shutdown must leave stdout as one JSON document.
+$app->getGc()->silent = true;
+
 $fail = static function (string $what): never {
     fwrite(STDERR, "fixture: {$what}\n");
     exit(1);
