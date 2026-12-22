@@ -333,7 +333,7 @@ final class EdgeSync
             throw new CloudflareException('Set ' . self::TOKEN . ' in this site\'s environment first.');
         }
         if (!preg_match('/^[\w.-]+$/D', self::token())) {
-            throw new CloudflareException(self::TOKEN . ' has a space, line break or other character that no token has.');
+            throw new CloudflareException(self::TOKEN . ' has a space, line break or another character no token has.');
         }
         return new CloudflareApi(self::token(), $this->http);
     }
@@ -741,7 +741,8 @@ final class EdgeSync
         );
         $config = Craft::$app->getConfig()->getGeneral();
         return hash('sha256', serialize([
-            $config->cpTrigger, $config->actionTrigger, $config->addTrailingSlashesToUrls, $plugin->version, $plugin->getSettings()->getAttributes(), $addresses, EdgeProtocol::forWorker(),
+            $config->cpTrigger, $config->actionTrigger, $config->addTrailingSlashesToUrls, $plugin->version,
+            $plugin->getSettings()->getAttributes(), $addresses, EdgeProtocol::forWorker(),
             Generations::revision(), Craft::$app->getCache()->get(PageCacheService::TESTED_PAGES_GENERATION_KEY),
         ]));
     }
