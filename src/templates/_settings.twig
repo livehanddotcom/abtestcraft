@@ -61,7 +61,7 @@
     }) }}
     {{ forms.lightswitchField({
         label: 'Serve test visitors from Cloudflare (new)'|t('abtestcraft'),
-        instructions: 'Requires version caching, a Worker route and Standard caching level. Bypass the Worker before switching this off.'|t('abtestcraft'),
+        instructions: 'Requires version caching, your domain on Cloudflare and its Standard caching level. Set it up below.'|t('abtestcraft'),
         name: 'edgeMode', id: 'edgeMode', on: settings.edgeMode, errors: settings.getErrors('edgeMode'),
         disabled: settings.isSetInConfigFile('edgeMode'), warning: settings.settingWarning('edgeMode'),
     }) }}

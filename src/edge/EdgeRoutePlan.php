@@ -9,7 +9,7 @@ final class EdgeRoutePlan
 {
     /** @var list<string> Patterns to add */
     public array $add = [];
-    /** @var array<string, string> Our routes that don't fail open: ID => pattern */
+    /** @var array<string, string> Our routes that don't fail open, or aren't quite right otherwise: ID => address */
     public array $repair = [];
     /** @var array<string, string> Our routes that are no longer wanted: ID => pattern */
     public array $remove = [];
@@ -19,18 +19,34 @@ final class EdgeRoutePlan
     /**
      * @param list<string> $wanted Exact addresses without a scheme, such as example.com/pricing
      * @param list<array{id: string, pattern: string, script: ?string, open: bool}> $existing
+     * @param array<string, bool> $sites Each site's address => whether its routes stay as they are for now
+     * @param array<string, string> $former Site address => the Worker an earlier connection of that site used
      */
-    public function __construct(array $wanted, array $existing, string $worker)
+    public function __construct(array $wanted, array $existing, string $worker, array $sites = [], array $former = [])
     {
-        $ours = $others = [];
+        krsort($sites); // The longest match first: example.com/fr/ before example.com/
+        $ours = $others = $keep = [];
         foreach ($existing as $route) {
-            if ($route['script'] === $worker) {
-                $ours[self::plain($route['pattern'])] = $route;
-            } else {
+            $pattern = self::plain($route['pattern']);
+            $site = null;
+            foreach (array_keys($sites) as $address) {
+                if (str_starts_with($pattern, $address)) {
+                    $site = $address;
+                    break;
+                }
+            }
+            $isFormer = $route['script'] !== null && ($former[$site] ?? null) === $route['script'];
+            if ($route['script'] !== $worker && !$isFormer) {
                 $others[] = $route;
+            } elseif (isset($ours[$pattern])) {
+                $this->remove[$route['id']] = $route['pattern']; // The same address twice, with and without a scheme
+            } else {
+                $ours[$pattern] = $route;
+                if ($site !== null && $sites[$site]) {
+                    $keep[$pattern] = true;
+                }
             }
         }
-        $keep = [];
         foreach (array_unique($wanted) as $address) {
             $pattern = self::plain($address);
             $covering = array_filter($others, static fn(array $route) => self::covers($route['pattern'], $pattern));
@@ -42,10 +58,13 @@ final class EdgeRoutePlan
                 continue;
             }
             $keep[$pattern] = true;
-            if (!isset($ours[$pattern])) {
+            $route = $ours[$pattern] ?? null;
+            if (!$route) {
                 $this->add[] = $address;
-            } elseif (!$ours[$pattern]['open']) {
-                $this->repair[$ours[$pattern]['id']] = $address;
+            } elseif (
+                !$route['open'] || $route['script'] !== $worker || !str_starts_with($route['pattern'], 'https://')
+            ) {
+                $this->repair[$route['id']] = $address;
             }
         }
         foreach ($ours as $pattern => $route) {
@@ -53,6 +72,20 @@ final class EdgeRoutePlan
                 $this->remove[$route['id']] = $route['pattern'];
             }
         }
+    }
+
+    /** The Worker of an earlier connection that a site's Check address still points to, if any */
+    public static function formerWorker(array $existing, string $site, string $worker): ?string
+    {
+        foreach ($existing as $route) {
+            if (
+                self::plain($route['pattern']) === $site . '_abtc-edge-check' && $route['script'] !== $worker
+                && preg_match('/^abtestcraft-[0-9a-f]{8}$/D', (string)$route['script'])
+            ) {
+                return $route['script'];
+            }
+        }
+        return null;
     }
 
     /** Whether a route pattern matches an address. Only a leading host wildcard and a trailing one are possible. */

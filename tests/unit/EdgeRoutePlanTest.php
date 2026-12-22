@@ -19,7 +19,7 @@ final class EdgeRoutePlanTest extends Unit
     public function testAddsRepairsAndRemovesOnlyOurs(): void
     {
         $plan = new EdgeRoutePlan(['example.com/a', 'example.com/b', 'example.com/c', 'example.com/a'], [
-            self::route('1', 'example.com/b'),
+            self::route('1', 'https://example.com/b'),
             self::route('2', 'https://Example.com/c', open: false),
             self::route('3', 'example.com/gone'),
             self::route('4', 'example.com/shop/*', 'their-shop', false),
@@ -45,6 +45,54 @@ final class EdgeRoutePlanTest extends Unit
         self::assertStringContainsString('their-shop', $plan->skipped['example.com/shop/sale']);
         self::assertStringContainsString('without a Worker', $plan->skipped['example.com/free']);
         self::assertStringContainsString('their-www', $plan->skipped['www.example.com/']);
+    }
+
+    public function testMakesOurRoutesHttpsOnlyAndRemovesTwins(): void
+    {
+        $plan = new EdgeRoutePlan(['example.com/a', 'example.com/b'], [
+            self::route('1', 'example.com/a'),
+            self::route('2', 'https://example.com/b'),
+            self::route('3', 'example.com/b'),
+            self::route('4', 'http://example.com/*', 'their-redirect'),
+        ], self::US);
+        self::assertSame([[], [1 => 'example.com/a'], [3 => 'example.com/b'], []], [
+            $plan->add, $plan->repair, $plan->remove, $plan->skipped,
+        ]);
+    }
+
+    public function testKeepsTheRoutesOfASiteThatIsHeld(): void
+    {
+        $plan = new EdgeRoutePlan([], [
+            self::route('1', 'https://example.com/a'), self::route('2', 'https://example.com/fr/a'),
+        ], self::US, ['example.com/' => false, 'example.com/fr/' => true]);
+        self::assertSame([1], array_keys($plan->remove));
+        $plan = new EdgeRoutePlan([], [
+            self::route('1', 'https://example.com/a'), self::route('2', 'https://example.com/fr/a'),
+        ], self::US, ['example.com/' => true, 'example.com/fr/' => false]);
+        self::assertSame([2], array_keys($plan->remove));
+    }
+
+    public function testTakesOverOnlyTheSiteWhoseCheckAddressShowsIt(): void
+    {
+        $old = 'abtestcraft-00000000';
+        $routes = [
+            self::route('1', 'https://example.com/fr/_abtc-edge-check', $old),
+            self::route('2', 'https://example.com/fr/a', $old), self::route('3', 'https://example.com/fr/gone', $old),
+            self::route('4', 'https://example.com/other', $old), self::route('5', 'https://example.com/fr/b', 'theirs'),
+        ];
+        self::assertNull(EdgeRoutePlan::formerWorker($routes, 'example.com/', self::US));
+        self::assertNull(EdgeRoutePlan::formerWorker($routes, 'example.com/fr/', $old));
+        self::assertSame($old, EdgeRoutePlan::formerWorker($routes, 'example.com/fr/', self::US));
+        $plan = new EdgeRoutePlan(
+            ['example.com/fr/_abtc-edge-check', 'example.com/fr/a', 'example.com/fr/b', 'example.com/other'],
+            $routes,
+            self::US,
+            ['example.com/' => false, 'example.com/fr/' => false],
+            ['example.com/fr/' => $old],
+        );
+        self::assertSame([1, 2], array_keys($plan->repair));
+        self::assertSame([3], array_keys($plan->remove));
+        self::assertSame(['example.com/fr/b', 'example.com/other'], array_keys($plan->skipped));
     }
 
     /** @dataProvider patterns */

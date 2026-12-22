@@ -6,7 +6,6 @@ namespace livehand\abtestcraft\edge;
 
 use Craft;
 use GuzzleHttp\ClientInterface;
-use GuzzleHttp\Exception\GuzzleException;
 
 /** The few Cloudflare calls that setting up edge delivery needs */
 final class CloudflareApi
@@ -50,19 +49,19 @@ final class CloudflareApi
     }
 
     /**
-     * Add a route, or replace one of ours. When the account's Worker requests for the day run out, a route that
-     * doesn't fail open shows visitors a Cloudflare error. The setting isn't in Cloudflare's published schema, so
-     * one that didn't take is removed again.
+     * Add a route, or replace one of ours. HTTPS only, so that a route the owner has for http:// keeps working.
+     * When the account's Worker requests for the day run out, a route that doesn't fail open shows visitors a
+     * Cloudflare error. The setting isn't in Cloudflare's published schema, so one that didn't take is removed again.
      */
-    public function putRoute(string $zone, string $pattern, string $worker, ?string $id = null): void
+    public function putRoute(string $zone, string $address, string $worker, ?string $id = null): void
     {
         $path = "/zones/$zone/workers/routes";
         $route = $this->call($id ? 'PUT' : 'POST', $id ? "$path/$id" : $path, ['json' => [
-            'pattern' => $pattern, 'script' => $worker, 'request_limit_fail_open' => true,
+            'pattern' => "https://$address", 'script' => $worker, 'request_limit_fail_open' => true,
         ]]);
         if (($route['request_limit_fail_open'] ?? false) !== true) {
             $this->deleteRoute($zone, (string)($route['id'] ?? $id));
-            throw new CloudflareException("Cloudflare didn't set the route $pattern to fail open, so it was removed.");
+            throw new CloudflareException("Cloudflare didn't set the route $address to fail open, so it was removed.");
         }
     }
 
@@ -108,8 +107,8 @@ final class CloudflareApi
                 'headers' => ['Authorization' => 'Bearer ' . $this->token], 'http_errors' => false,
                 'timeout' => 20, 'connect_timeout' => 5, 'allow_redirects' => false,
             ]);
-        } catch (GuzzleException) {
-            // (its message can quote the request)
+        } catch (\Throwable) {
+            // (its message can quote the request, token included)
             throw new CloudflareException("Couldn't reach Cloudflare.");
         }
         $status = $response->getStatusCode();
@@ -133,8 +132,13 @@ final class CloudflareApi
                 "Cloudflare refused the token ($detail). It needs Workers Scripts: Edit, Workers Routes: Edit and "
                 . 'Zone: Read for this domain, and may have expired.',
                 $code,
+                isOutOfReach: true,
             ),
-            default => new CloudflareException("Cloudflare answered $status. $detail", $code),
+            default => new CloudflareException(
+                "Cloudflare answered $status. $detail",
+                $code,
+                isOutOfReach: $status === 404,
+            ),
         };
     }
 }

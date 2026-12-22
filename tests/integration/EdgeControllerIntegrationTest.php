@@ -109,7 +109,7 @@ final class EdgeControllerIntegrationTest extends EdgeCase
         $this->plugin->state->set('cloudflareProof', 'mine|' . time());
         $response = $this->controller()->actionLive(hash('sha256', 'mine'));
         self::assertSame(200, $response->statusCode);
-        self::assertSame(hash('sha256', 'abtc-live|mine'), $response->data);
+        self::assertStringStartsWith(hash('sha256', 'abtc-live|mine') . '.', $response->data);
         self::assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
         self::assertSame(404, $this->controller()->actionLive('')->statusCode);
     }

@@ -51,6 +51,27 @@ final class EdgeSyncIntegrationTest extends EdgeCase
         }, 0);
     }
 
+    private function secondSite(string $url): \craft\models\Site
+    {
+        $other = clone $this->site;
+        $other->id = $this->siteId + 100;
+        $other->setBaseUrl($url);
+        $this->useSites($this->site, $other);
+        return $other;
+    }
+
+    private function useSites(\craft\models\Site ...$all): void
+    {
+        $sites = $this->createMock(\craft\services\Sites::class);
+        $sites->method('getAllSites')->willReturn($all);
+        $sites->method('getSiteById')->willReturnCallback(
+            static fn($id) => array_column($all, null, 'id')[(int)$id] ?? null
+        );
+        $sites->method('getPrimarySite')->willReturn($all[0]);
+        $sites->method('getCurrentSite')->willReturn($all[0]);
+        Craft::$app->set('sites', $sites);
+    }
+
     private function address(int $page = 0): string
     {
         return $this->host . $this->base . $this->page($page)->uri;
@@ -129,7 +150,7 @@ final class EdgeSyncIntegrationTest extends EdgeCase
         $this->edgeSync()->connect();
         self::assertNotSame($state['worker'], EdgeSync::state()['worker']);
         self::assertCount(2, $this->cloud->workers);
-        self::assertContains($this->address(), $this->cloud->patterns());
+        self::assertContains($this->address(), $this->cloud->patterns($state['worker']));
     }
 
     public function testTheProofIsAnsweredOnlyForTheValueAskedFor(): void
@@ -165,7 +186,9 @@ final class EdgeSyncIntegrationTest extends EdgeCase
         self::assertNotEmpty(EdgeSync::state()['error']);
         self::assertGreaterThan(time(), EdgeSync::state()['retryAt']);
         $this->cloud->forgetsFailOpen = false;
-        $this->edgeSync()->sync();
+        self::assertStringContainsString('try again later', $this->edgeSync()->sync()[0]);
+        self::assertSame([], $this->cloud->patterns());
+        $this->edgeSync()->sync(true);
         self::assertCount(2, $this->cloud->patterns());
         self::assertEmpty(EdgeSync::state()['error']);
     }
@@ -176,7 +199,7 @@ final class EdgeSyncIntegrationTest extends EdgeCase
         $silent = static fn(int $id) => throw new \RuntimeException('Worker proof missing.');
         $this->refuses(fn() => $this->edgeSync($silent)->connect(), 'didn\'t answer on');
         self::assertSame([$this->host . $this->base . '_abtc-edge-check'], $this->cloud->patterns());
-        $this->edgeSync()->sync();
+        $this->edgeSync()->sync(true);
         self::assertContains($this->address(), $this->cloud->patterns());
     }
 
@@ -193,7 +216,7 @@ final class EdgeSyncIntegrationTest extends EdgeCase
         self::assertCount(2, $this->cloud->patterns());
         self::assertGreaterThan(time() + 890, EdgeSync::state()['retryAt']);
         self::assertFalse(EdgeSync::queueIfNeeded($this->plugin));
-        $this->edgeSync()->sync();
+        $this->edgeSync()->sync(true);
         self::assertCount(3, $this->cloud->patterns());
     }
 
@@ -223,15 +246,7 @@ final class EdgeSyncIntegrationTest extends EdgeCase
     public function testSetsUpTheSitesItCanAndSaysWhichItLeftOut(): void
     {
         $this->experiment();
-        $other = clone $this->site;
-        $other->id = $this->siteId + 100;
-        $other->setBaseUrl('https://elsewhere.test/');
-        $sites = $this->createMock(\craft\services\Sites::class);
-        $sites->method('getAllSites')->willReturn([$this->site, $other]);
-        $sites->method('getSiteById')->willReturnCallback(fn($id) => (int)$id === $this->siteId ? $this->site : $other);
-        $sites->method('getPrimarySite')->willReturn($this->site);
-        $sites->method('getCurrentSite')->willReturn($this->site);
-        Craft::$app->set('sites', $sites);
+        $this->secondSite('https://elsewhere.test/');
         $this->edgeSync()->connect();
         self::assertContains($this->address(), $this->cloud->patterns());
         self::assertArrayHasKey('elsewhere.test/', EdgeSync::state()['skipped']);
@@ -260,6 +275,186 @@ final class EdgeSyncIntegrationTest extends EdgeCase
         self::assertFalse(EdgeSync::queueIfNeeded($this->plugin));
         $this->experiment(1);
         self::assertTrue(EdgeSync::queueIfNeeded($this->plugin));
+        self::assertFalse(EdgeSync::queueIfNeeded($this->plugin));
+    }
+
+    public function testAnotherCopyOnTheSameDatabaseChangesNothing(): void
+    {
+        $this->experiment();
+        $this->edgeSync()->connect();
+        $changes = $this->cloud->changes;
+        $state = $this->plugin->state->get(EdgeSync::STATE_KEY);
+        // The live site answers with its own settings; this copy has delivery off
+        $live = $this->fetch;
+        $this->fetch = function(string $url) use ($live): string {
+            $this->settings->edgeMode = true;
+            try {
+                return $live($url);
+            } finally {
+                $this->settings->edgeMode = false;
+            }
+        };
+        $this->settings->edgeMode = false;
+        foreach (['connect', 'sync', 'disconnect'] as $action) {
+            $this->refuses(fn() => $this->edgeSync()->$action(), 'set up differently');
+        }
+        // ... and with an address of its own
+        $this->settings->edgeMode = true;
+        $url = $this->site->getBaseUrl();
+        $this->fetch = function(string $asked) use ($live, $url): string {
+            $own = $this->site->getBaseUrl();
+            $this->site->setBaseUrl(str_contains($asked, '//staging.') ? $own : $url);
+            try {
+                return $live($asked);
+            } finally {
+                $this->site->setBaseUrl($own);
+            }
+        };
+        $this->site->setBaseUrl('https://staging.edge.test/');
+        self::assertStringContainsString('connect again', EdgeSync::summary());
+        self::assertFalse(EdgeSync::queueIfNeeded($this->plugin));
+        $this->refuses(fn() => $this->edgeSync()->sync(true), 'isn\'t the one that was connected');
+        foreach (['connect', 'disconnect'] as $action) {
+            $this->refuses(fn() => $this->edgeSync()->$action(), 'uses the same database');
+        }
+        self::assertSame($changes, $this->cloud->changes);
+        self::assertSame($state, $this->plugin->state->get(EdgeSync::STATE_KEY));
+    }
+
+    public function testTakesOverThePagesOfAnEarlierConnection(): void
+    {
+        $test = $this->experiment();
+        $this->edgeSync()->connect();
+        $old = EdgeSync::state()['worker'];
+        $this->cloud->add('https://' . $this->host . '/not-ours', $old);
+        // Restored from a backup made before connecting, and one test ended since
+        $this->plugin->state->delete(EdgeSync::STATE_KEY);
+        TestRecord::findOne($test->id)->updateAttributes(['status' => 'paused']);
+        $this->experiment(1);
+        // Stops after the Check route, which is what shows the earlier Worker
+        $puts = 0;
+        $this->cloud->before = static function(RequestInterface $request) use (&$puts): ?Response {
+            $isRoute = str_contains($request->getUri()->getPath(), '/routes') && $request->getMethod() !== 'GET';
+            return $isRoute && ++$puts > 1 ? FakeCloudflare::error(429, 971, 'Rate limited') : null;
+        };
+        $this->refuses(fn() => $this->edgeSync()->connect(), 'limiting requests');
+        $this->cloud->before = null;
+        $this->edgeSync()->sync(true);
+        $new = EdgeSync::state()['worker'];
+        self::assertNotSame($old, $new);
+        $expected = [$this->host . $this->base . '_abtc-edge-check', $this->address(1)];
+        sort($expected);
+        self::assertSame($expected, $this->cloud->patterns($new));
+        self::assertNotContains($this->address(), $this->cloud->patterns());
+        self::assertArrayHasKey($old, $this->cloud->workers);
+        self::assertSame([], EdgeSync::state()['former']);
+    }
+
+    public function testOneSiteThatFailsDoesntHoldBackTheOthers(): void
+    {
+        $test = $this->experiment();
+        $other = $this->secondSite("https://{$this->host}/other/");
+        $this->edgeSync()->connect();
+        $check = $this->host . '/other/_abtc-edge-check';
+        self::assertContains($check, $this->cloud->patterns());
+        $live = $this->fetch;
+        $this->fetch = static fn(string $url): string => str_contains($url, '/other/') ? '' : $live($url);
+        TestRecord::findOne($test->id)->updateAttributes(['status' => 'paused']);
+        $this->experiment(1);
+        $this->refuses(fn() => $this->edgeSync()->sync(), '/other/ is left as it was');
+        self::assertContains($this->address(1), $this->cloud->patterns());
+        self::assertNotContains($this->address(), $this->cloud->patterns());
+        self::assertContains($check, $this->cloud->patterns());
+        self::assertGreaterThan(time(), EdgeSync::state()['retryAt']);
+
+        // Deleted for good: its routes go, and the rest is current again
+        $this->useSites($this->site);
+        $this->edgeSync()->sync(true);
+        self::assertNotContains($check, $this->cloud->patterns());
+        self::assertEmpty(EdgeSync::state()['error']);
+        self::assertSame(['Nothing changed.'], $this->edgeSync()->sync());
+    }
+
+    public function testRemovesBeforeAddingInAFullDomain(): void
+    {
+        $test = $this->experiment();
+        $this->edgeSync()->connect();
+        $this->cloud->limit = 2;
+        TestRecord::findOne($test->id)->updateAttributes(['status' => 'paused']);
+        $this->experiment(1);
+        $this->edgeSync()->sync();
+        self::assertContains($this->address(1), $this->cloud->patterns());
+        self::assertNotContains($this->address(), $this->cloud->patterns());
+    }
+
+    public function testRoutesAreHttpsOnly(): void
+    {
+        $this->experiment();
+        $this->cloud->add('http://' . $this->host . '/*', 'their-redirect');
+        $this->edgeSync()->connect();
+        self::assertContains($this->address(), $this->cloud->patterns());
+        $ours = array_filter($this->cloud->routes, static fn($route) => $route['script'] !== 'their-redirect');
+        self::assertCount(2, $ours);
+        foreach ($ours as $route) {
+            self::assertStringStartsWith('https://', $route['pattern']);
+        }
+    }
+
+    public function testABrokenTokenIsRefusedWithoutQuotingIt(): void
+    {
+        foreach (["token-value\ntoken-value", 'token-value token-value', 'token-value"'] as $token) {
+            putenv(EdgeSync::TOKEN . '=' . $token);
+            $this->refuses(fn() => $this->edgeSync()->connect(), 'no token has');
+        }
+        try {
+            (new \livehand\abtestcraft\edge\CloudflareApi("token-value\nx"))->routes('z1');
+            self::fail('Expected a refusal.');
+        } catch (CloudflareException $e) {
+            self::assertStringNotContainsString('token-value', (string)$e);
+        }
+        self::assertSame(0, $this->cloud->requests);
+    }
+
+    public function testATokenThatSeesMoreLaterAddsTheSite(): void
+    {
+        $this->experiment();
+        $this->secondSite('https://elsewhere.test/');
+        $this->edgeSync()->connect();
+        self::assertArrayHasKey('elsewhere.test/', EdgeSync::state()['skipped']);
+        $this->cloud->before = static function(RequestInterface $request): ?Response {
+            parse_str($request->getUri()->getQuery(), $query);
+            $zone = ['id' => 'z1', 'name' => 'elsewhere.test', 'status' => 'active', 'account' => ['id' => 'a1']];
+            return ($query['name'] ?? '') === 'elsewhere.test'
+                ? new Response(200, [], json_encode(['success' => true, 'result' => [$zone]])) : null;
+        };
+        $this->edgeSync()->sync(true);
+        self::assertContains('elsewhere.test/_abtc-edge-check', $this->cloud->patterns());
+        self::assertSame([], EdgeSync::state()['skipped']);
+    }
+
+    public function testDoesntPileUpJobsOrGoBackAndForth(): void
+    {
+        $this->experiment();
+        $this->edgeSync()->connect();
+        $this->experiment(1);
+        self::assertTrue(EdgeSync::queueIfNeeded($this->plugin));
+        // Still waiting long after: one is enough
+        $queued = json_decode((string)$this->plugin->state->get('cloudflareQueued'), true);
+        self::assertNotEmpty($queued['job']);
+        $this->plugin->state->set('cloudflareQueued', json_encode(['at' => time() - 3600] + $queued));
+        self::assertFalse(EdgeSync::queueIfNeeded($this->plugin));
+        $this->edgeSync()->sync();
+        self::assertNull($this->plugin->state->get('cloudflareQueued'));
+        self::assertFalse(EdgeSync::queueIfNeeded($this->plugin));
+
+        // The web server sees another cache than the queue: its view is taken over, and it calms down
+        for ($i = 0; $i < 3; $i++) {
+            $state = EdgeSync::state();
+            $this->plugin->state->set(EdgeSync::STATE_KEY, json_encode(['signature' => "other $i"] + $state));
+            self::assertTrue(EdgeSync::queueIfNeeded($this->plugin));
+            self::assertSame(['Nothing changed.'], $this->edgeSync()->sync());
+        }
+        $this->plugin->state->set(EdgeSync::STATE_KEY, json_encode(['signature' => 'other'] + EdgeSync::state()));
         self::assertFalse(EdgeSync::queueIfNeeded($this->plugin));
     }
 }

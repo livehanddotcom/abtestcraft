@@ -19,6 +19,7 @@ final class FakeCloudflare
     public array $changes = [];
     public int $requests = 0;
     public bool $forgetsFailOpen = false;
+    public int $limit = 1000;
     /** @var \Closure(RequestInterface): ?Response|null Answers instead of the rest when it returns something */
     public ?\Closure $before = null;
     private int $next = 1;
@@ -32,10 +33,12 @@ final class FakeCloudflare
         return new Client(['handler' => fn(RequestInterface $request) => Create::promiseFor($this->answer($request))]);
     }
 
-    /** @return list<string> Patterns that point to a Worker */
-    public function patterns(): array
+    /** @return list<string> Addresses that point to a Worker (to this one, if named), without the scheme */
+    public function patterns(?string $worker = null): array
     {
-        $patterns = array_column(array_filter($this->routes, static fn($route) => $route['script'] !== null), 'pattern');
+        $routes = array_filter($this->routes, static fn($route) => $route['script'] !== null
+            && ($worker === null || $route['script'] === $worker));
+        $patterns = str_replace('https://', '', array_column($routes, 'pattern'));
         sort($patterns);
         return $patterns;
     }
@@ -90,6 +93,9 @@ final class FakeCloudflare
             $body = json_decode((string)$request->getBody(), true);
             if (!isset($this->workers[$body['script']])) {
                 return self::error(400, 10019, 'Cannot configure a route for a Worker which does not exist.');
+            }
+            if (!$id && count($this->routes) >= $this->limit) {
+                return self::error(400, 10021, 'Too many routes.');
             }
             if (!$id && in_array($body['pattern'], array_column($this->routes, 'pattern'), true)) {
                 return self::error(409, 10020, 'A route with the same pattern already exists.');
