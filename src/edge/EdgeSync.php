@@ -69,6 +69,12 @@ final class EdgeSync
         $this->check = $check ?? EdgeBundle::check(...);
     }
 
+    /** Whether ABTestCraft sets up the Worker here, one way or the other */
+    public static function hasAccess(): bool
+    {
+        return self::hasToken() || CloudflareLogin::exists();
+    }
+
     public static function hasToken(): bool
     {
         return self::token() !== '';
@@ -105,11 +111,12 @@ final class EdgeSync
     /**
      * Connect this install and set everything up
      *
+     * @param ?\Closure(CloudflareLogin): void $signIn Finishes signing in, once this has proven to be the live site
      * @return list<string> What happened
      */
-    public function connect(): array
+    public function connect(?\Closure $signIn = null): array
     {
-        return $this->exclusively(function (): array {
+        return $this->exclusively(function () use ($signIn): array {
             $all = self::sites();
             [$live, $elsewhere] = $this->live($all);
             $old = self::state();
@@ -119,6 +126,9 @@ final class EdgeSync
                 $this->refuseSharedDatabase($old);
             }
             $this->isLive = true;
+            if ($signIn) {
+                $signIn($this->login());
+            }
             $api = $this->api();
             [$account, $zones] = $this->zones($api, $live);
             $sites = array_intersect_key($live, array_filter($zones));
@@ -209,6 +219,7 @@ final class EdgeSync
                 // A copy, or a new address: forget the connection here, and leave the Worker alone
                 $this->refuseSharedDatabase($state);
                 $this->plugin->state->delete(self::STATE_KEY);
+                CloudflareLogin::forget(); // Not ended at Cloudflare: a copied database holds the live site's
                 return ["Forgot the connection. The Worker {$state['worker']} is still at Cloudflare, as this isn't "
                     . 'the address it was connected for.'];
             }
@@ -218,7 +229,7 @@ final class EdgeSync
             $api = $this->api();
             if (count($live) === count($connected)) {
                 $api->deleteWorker($state['account'], $state['worker']);
-                $this->plugin->state->delete(self::STATE_KEY);
+                $this->signOut();
                 return ["Removed the Worker {$state['worker']} and its routes from Cloudflare."];
             }
             // Another install may use the same Worker for the sites that don't answer here
@@ -227,7 +238,7 @@ final class EdgeSync
             foreach (array_unique(array_filter(array_intersect_key($state['zones'], $live))) as $zone) {
                 $this->routes($api, $state, $zone, [], $held, static fn() => null, true, $log, $skipped);
             }
-            $this->plugin->state->delete(self::STATE_KEY);
+            $this->signOut();
             $log[] = "The Worker {$state['worker']} is still at Cloudflare, as not every site it was made for answers "
                 . 'as this install. If nothing else uses it, delete it there.';
             return $log;
@@ -393,9 +404,27 @@ final class EdgeSync
         }
     }
 
+    private function login(): CloudflareLogin
+    {
+        return new CloudflareLogin($this->http);
+    }
+
+    private function signOut(): void
+    {
+        $this->plugin->state->delete(self::STATE_KEY);
+        if (CloudflareLogin::exists()) {
+            $this->login()->revoke();
+            CloudflareLogin::forget();
+        }
+    }
+
+    /** Only once this has proven to be the live site: signing in anew can end what another copy holds */
     private function api(): CloudflareApi
     {
         if (!self::hasToken()) {
+            if (CloudflareLogin::exists()) {
+                return new CloudflareApi($this->login()->token(), $this->http);
+            }
             throw new CloudflareException('Set ' . self::TOKEN . ' in this site\'s environment first.');
         }
         if (!preg_match('/^[\w.-]+$/D', self::token())) {

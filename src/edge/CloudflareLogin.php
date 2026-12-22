@@ -31,6 +31,8 @@ final class CloudflareLogin
     private const TIME = 600;
 
     private ClientInterface $http;
+    /** Looked up once in a page view. A queue runner lives longer, so it looks each time. */
+    private static ?bool $exists = null;
 
     public function __construct(?ClientInterface $http = null)
     {
@@ -55,7 +57,10 @@ final class CloudflareLogin
     /** Whether this install was connected this way, even if Cloudflare has ended the access since */
     public static function exists(): bool
     {
-        return ABTestCraft::getInstance()->state->get(self::STATE_KEY) !== null;
+        if (self::$exists === null || Craft::$app->getRequest()->getIsConsoleRequest()) {
+            self::$exists = ABTestCraft::getInstance()->state->get(self::STATE_KEY) !== null;
+        }
+        return self::$exists;
     }
 
     /** Where to send the administrator. The answer is only accepted in the same session. */
@@ -149,6 +154,7 @@ final class CloudflareLogin
     public static function forget(): void
     {
         ABTestCraft::getInstance()->state->delete(self::STATE_KEY);
+        self::$exists = null;
     }
 
     private function keep(#[\SensitiveParameter] array $answer, #[\SensitiveParameter] ?string $refresh): string
@@ -160,10 +166,15 @@ final class CloudflareLogin
         return (string)$answer['access_token'];
     }
 
+    private static function key(): string
+    {
+        return (string)Craft::$app->getConfig()->getGeneral()->securityKey;
+    }
+
     private static function read(): array
     {
         $value = base64_decode((string)ABTestCraft::getInstance()->state->get(self::STATE_KEY), true);
-        $plain = $value ? Craft::$app->getSecurity()->decryptByKey($value, null, self::STATE_KEY) : false;
+        $plain = $value ? Craft::$app->getSecurity()->decryptByKey($value, self::key(), self::STATE_KEY) : false;
         // (unreadable after the security key changed)
         return $plain ? (array)json_decode($plain, true) : [];
     }
@@ -173,8 +184,9 @@ final class CloudflareLogin
         $plain = json_encode($login, JSON_THROW_ON_ERROR);
         ABTestCraft::getInstance()->state->set(
             self::STATE_KEY,
-            base64_encode(Craft::$app->getSecurity()->encryptByKey($plain, null, self::STATE_KEY))
+            base64_encode(Craft::$app->getSecurity()->encryptByKey($plain, self::key(), self::STATE_KEY))
         );
+        self::$exists = null;
     }
 
     /** @return array The answer, empty if Cloudflare refused what was sent */

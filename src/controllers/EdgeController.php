@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\controllers;
 
 use Craft;
 use craft\helpers\App;
+use craft\helpers\UrlHelper;
 use craft\web\Controller;
 use craft\web\Response;
 use livehand\abtestcraft\ABTestCraft;
@@ -13,6 +14,7 @@ use livehand\abtestcraft\edge\EdgeBundle;
 use livehand\abtestcraft\edge\EdgeMap;
 use livehand\abtestcraft\edge\EdgePolicy;
 use livehand\abtestcraft\edge\CloudflareException;
+use livehand\abtestcraft\edge\CloudflareLogin;
 use livehand\abtestcraft\edge\EdgeProtocol;
 use livehand\abtestcraft\edge\EdgeSync;
 
@@ -64,6 +66,41 @@ final class EdgeController extends Controller
     public function actionConnect(): \yii\web\Response
     {
         return $this->cloudflare(static fn(EdgeSync $sync) => $sync->connect());
+    }
+
+    /** Where to approve ABTestCraft at Cloudflare. It comes back to actionConnected(). */
+    public function actionSignIn(): \yii\web\Response
+    {
+        $this->requirePostRequest();
+        $this->requireCpRequest();
+        $this->requireAdmin(false);
+        try {
+            return $this->asJson(['url' => CloudflareLogin::start()]);
+        } catch (CloudflareException $e) {
+            return $this->asJson(['message' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Back from Cloudflare, through the page on our site. A GET that changes something: the state, which only the
+     * administrator's own session knows, takes the place of the CSRF token and works once.
+     */
+    public function actionConnected(string $code = '', string $state = ''): \yii\web\Response
+    {
+        $this->requireCpRequest();
+        $this->requireAdmin(false);
+        App::maxPowerCaptain();
+        try {
+            $verifier = CloudflareLogin::verifier($state);
+            $log = (new EdgeSync(ABTestCraft::getInstance()))
+                ->connect(static fn(CloudflareLogin $login) => $login->finish($code, $verifier));
+            $this->setSuccessFlash('Connected to Cloudflare. ' . end($log));
+        } catch (CloudflareException $e) {
+            $this->setFailFlash($e->getMessage());
+        }
+        $response = $this->redirect(UrlHelper::cpUrl('settings/plugins/abtestcraft'));
+        $response->headers->set('Referrer-Policy', 'no-referrer');
+        return $response;
     }
 
     public function actionSync(): \yii\web\Response

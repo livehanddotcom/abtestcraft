@@ -23,6 +23,15 @@ final class FakeCloudflare
     /** @var \Closure(RequestInterface): ?Response|null Answers instead of the rest when it returns something */
     public ?\Closure $before = null;
     private int $next = 1;
+    /** @var array<string, string> Sign-in: code => its challenge */
+    public array $codes = [];
+    /** @var list<string> Refresh tokens that work, access tokens that work */
+    public array $refresh = [];
+    public array $access = ['good-token'];
+    /** Whether a refresh replaces the refresh token, which ends the previous one */
+    public bool $rotates = true;
+    /** @var list<array> What the sign-in was asked, in order */
+    public array $signIns = [];
 
     public function __construct(public string $zone = 'edge.test')
     {
@@ -58,7 +67,11 @@ final class FakeCloudflare
         if ($early) {
             return $early;
         }
-        if ($request->getHeaderLine('Authorization') !== 'Bearer good-token') {
+        if (str_starts_with($path, '/oauth2/')) {
+            parse_str((string)$request->getBody(), $fields);
+            return $this->signIn(substr($path, 8), $fields);
+        }
+        if (!in_array(substr($request->getHeaderLine('Authorization'), 7), $this->access, true)) {
             return self::error(403, 9109, 'Invalid access token');
         }
         if ($path === '/zones') {
@@ -105,6 +118,33 @@ final class FakeCloudflare
             return self::ok($this->routes[$id] = ['id' => $id, 'request_limit_fail_open' => $open] + $body);
         }
         return self::error(404, 7003, 'No route for that URI');
+    }
+
+    private function signIn(string $what, array $fields): Response
+    {
+        $this->signIns[] = ['what' => $what] + $fields;
+        if ($what === 'revoke') {
+            $this->refresh = array_values(array_diff($this->refresh, [$fields['token']]));
+            return new Response(200);
+        }
+        $isRefresh = $fields['grant_type'] === 'refresh_token';
+        if ($isRefresh) {
+            $isRight = in_array($fields['refresh_token'], $this->refresh, true);
+        } else {
+            $challenge = rtrim(strtr(base64_encode(hash('sha256', $fields['code_verifier'], true)), '+/', '-_'), '=');
+            $isRight = ($this->codes[$fields['code']] ?? null) === $challenge;
+            unset($this->codes[$fields['code']]);
+        }
+        if (!$isRight) {
+            return new Response(400, [], '{"error":"invalid_grant"}');
+        }
+        $answer = ['access_token' => 'access-' . $this->next++, 'expires_in' => 3600];
+        $this->access = [$answer['access_token']];
+        if (!$isRefresh || $this->rotates) {
+            $answer['refresh_token'] = 'refresh-' . $this->next++;
+            $this->refresh = [$answer['refresh_token']];
+        }
+        return new Response(200, [], json_encode($answer));
     }
 
     private static function ok(mixed $result): Response

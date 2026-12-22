@@ -381,6 +381,8 @@ class ABTestCraft extends BasePlugin
             'edgeAddressProblems' => $blitz ? \livehand\abtestcraft\edge\EdgeBundle::addressProblems() : [],
             'edgeSecretReady' => $blitz && \livehand\abtestcraft\edge\EdgeProtocol::available(),
             'cloudflareHasToken' => \livehand\abtestcraft\edge\EdgeSync::hasToken(),
+            'cloudflareSignIn' => \livehand\abtestcraft\edge\CloudflareLogin::isOffered(),
+            'cloudflareSignedIn' => \livehand\abtestcraft\edge\CloudflareLogin::exists(),
             'cloudflareTokenUrl' => \livehand\abtestcraft\edge\EdgeSync::tokenUrl(),
             'cloudflareSummary' => $blitz ? \livehand\abtestcraft\edge\EdgeSync::summary() : '',
             'versionCacheWarning' => VersionSupport::reason($blitz),

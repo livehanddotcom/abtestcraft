@@ -35,7 +35,7 @@ final class EdgeProtocol
     private static function secret(): ?string
     {
         $value = App::env('ABTESTCRAFT_EDGE_SECRET');
-        if (($value === null || $value === '') && EdgeSync::hasToken()) {
+        if (($value === null || $value === '') && EdgeSync::hasAccess()) {
             // The plugin uploads the Worker itself, so nobody has to handle a secret. Every server has the same key.
             $key = (string)Craft::$app->getConfig()->getGeneral()->securityKey;
             return $key === '' ? null : hash_hmac('sha256', 'abtestcraft-edge-secret-1', $key, true);

@@ -72,19 +72,25 @@
         disabled: settings.isSetInConfigFile('edgeMinutes'), warning: settings.settingWarning('edgeMinutes'),
     }) }}
     <h3>{{ 'Set up Cloudflare for me'|t('abtestcraft') }}</h3>
-    {% if cloudflareHasToken|default(false) %}
+    {% set connectBy = cloudflareHasToken|default(false) ? 'connect' : 'sign-in' %}
+    {% if cloudflareHasToken|default(false) or cloudflareSignedIn|default(false) %}
         <p>{{ 'ABTestCraft creates a Worker in your Cloudflare account, keeps it up to date, and adds a route for each page under a running test. It changes nothing else there.'|t('abtestcraft') }}</p>
-        <button type="button" class="btn" data-abtc-cloudflare="{{ cloudflareSummary ? 'sync' : 'connect' }}" data-abtc-usable>
+        <button type="button" class="btn" data-abtc-cloudflare="{{ cloudflareSummary ? 'sync' : connectBy }}" data-abtc-usable>
             {{- (cloudflareSummary ? 'Update now' : 'Connect to Cloudflare')|t('abtestcraft') -}}
         </button>
         {% if cloudflareSummary %}
-            <button type="button" class="btn" data-abtc-cloudflare="connect" data-abtc-usable>{{ 'Connect again'|t('abtestcraft') }}</button>
+            <button type="button" class="btn" data-abtc-cloudflare="{{ connectBy }}" data-abtc-usable>{{ 'Connect again'|t('abtestcraft') }}</button>
             <button type="button" class="btn" data-abtc-cloudflare="disconnect" data-abtc-usable
                 data-abtc-confirm="{{ 'Remove the Worker and its routes from Cloudflare? Your tests keep running from your server.'|t('abtestcraft') }}">
                 {{- 'Disconnect'|t('abtestcraft') -}}
             </button>
         {% endif %}
     {% else %}
+        {% if cloudflareSignIn|default(false) %}
+            <p>{{ 'Sign in to Cloudflare and approve ABTestCraft. It creates a Worker in your account, keeps it up to date, and adds a route for each page under a running test. Cloudflare gives access to Workers and routes in the whole account you pick.'|t('abtestcraft') }}</p>
+            <button type="button" class="btn submit" data-abtc-cloudflare="sign-in" data-abtc-usable>{{ 'Connect to Cloudflare'|t('abtestcraft') }}</button>
+            <h4>{{ 'Or use a token'|t('abtestcraft') }}</h4>
+        {% endif %}
         <p>{{ 'Create a Cloudflare token for this site\'s domain, set it as ABTESTCRAFT_CLOUDFLARE_TOKEN in the site\'s environment, then reload this page. The token can change any Worker in the Cloudflare account, so keep it as safe as a password.'|t('abtestcraft') }}</p>
         <a class="btn" href="{{ cloudflareTokenUrl|default('') }}" target="_blank" rel="noopener noreferrer">{{ 'Create the token'|t('abtestcraft') }}</a>
     {% endif %}
@@ -98,6 +104,10 @@
                 output.textContent = {{ 'Working. This can take half a minute.'|t('abtestcraft')|json_encode|raw }};
                 try {
                     const {data} = await Craft.sendActionRequest('POST', 'abtestcraft/edge/' + this.dataset.abtcCloudflare);
+                    if (data.url) {
+                        window.location.href = data.url;
+                        return;
+                    }
                     output.textContent = data.message + (data.summary ? '\n\n' + data.summary : '');
                 } catch {
                     output.textContent = {{ 'Could not reach Cloudflare setup. Try again.'|t('abtestcraft')|json_encode|raw }};

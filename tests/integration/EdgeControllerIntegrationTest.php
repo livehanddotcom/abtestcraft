@@ -87,7 +87,8 @@ final class EdgeControllerIntegrationTest extends EdgeCase
     public function testAdminCpAndPostRequired(): void
     {
         $this->onlyRoute('127.0.0.1');
-        foreach (['actionDownload', 'actionCheck', 'actionConnect', 'actionSync', 'actionDisconnect'] as $method) {
+        foreach (['actionDownload', 'actionCheck', 'actionConnect', 'actionSync', 'actionDisconnect', 'actionSignIn',
+            'actionConnected'] as $method) {
             foreach ([[true, false, 400], [false, true, 403]] as [$admin, $cp, $status]) {
                 try {
                     $this->cp($admin, $cp, 'POST')->$method();
@@ -112,6 +113,28 @@ final class EdgeControllerIntegrationTest extends EdgeCase
         self::assertStringStartsWith(hash('sha256', 'abtc-live|mine') . '.', $response->data);
         self::assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
         self::assertSame(404, $this->controller()->actionLive('')->statusCode);
+    }
+
+    public function testSignInAndTheWayBack(): void
+    {
+        $this->configure(Craft::$app->getConfig()->getGeneral(), ['baseCpUrl' => 'https://cp.edge.test/', 'omitScriptNameInUrls' => true]);
+        // As in Craft's own configuration
+        Craft::$app->getSession()->attachBehavior('session', \craft\behaviors\SessionBehavior::class);
+        $answer = $this->cp(true, true, 'POST')->actionSignIn();
+        self::assertStringContainsString('HTTPS', $answer->data['message']);
+        putenv('ABTESTCRAFT_CLOUDFLARE_CLIENT=our-app');
+        try {
+            $answer = $this->cp(true, true, 'POST')->actionSignIn();
+            self::assertStringStartsWith('https://dash.cloudflare.com/oauth2/auth?', $answer->data['url']);
+            $response = $this->cp(true, true, 'GET')->actionConnected('a-code', 'a-state-nobody-asked-for');
+            self::assertSame(302, $response->statusCode);
+            self::assertStringContainsString('/settings/plugins/abtestcraft', $response->headers->get('Location'));
+            self::assertStringNotContainsString('a-code', $response->headers->get('Location'));
+            self::assertStringContainsString('wasn\'t asked for here', (string)Craft::$app->getSession()->getError());
+            self::assertFalse(\livehand\abtestcraft\edge\CloudflareLogin::exists());
+        } finally {
+            putenv('ABTESTCRAFT_CLOUDFLARE_CLIENT');
+        }
     }
 
     public function testCheckRejectsMissingCsrfBeforeDispatch(): void
