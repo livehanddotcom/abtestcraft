@@ -251,7 +251,10 @@ class TestsController extends Controller
         }
 
         return $this->renderTemplate('abtestcraft/tests/_results', [
-            'edgeActive' => \livehand\abtestcraft\edge\EdgePolicy::effective(ABTestCraft::getInstance()),
+            'edgeActive' => \livehand\abtestcraft\edge\EdgePolicy::effective(
+                ABTestCraft::getInstance(),
+                Craft::$app->getSites()->getSiteById((int)$test->siteId)
+            ),
             'test' => $test,
             'pageProblem' => ABTestCraft::canManageTests(static::currentUser()) ? $this->pageProblem($test) : null,
             'stats' => $stats,

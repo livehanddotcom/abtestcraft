@@ -378,6 +378,7 @@ class ABTestCraft extends BasePlugin
         $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
         return Craft::$app->view->renderTemplate('abtestcraft/_settings', [
             'versionCacheAvailable' => $blitz !== null,
+            'edgeAddressProblems' => $blitz ? \livehand\abtestcraft\edge\EdgeBundle::addressProblems() : [],
             'edgeSecretReady' => $blitz && \livehand\abtestcraft\edge\EdgeProtocol::available(),
             'versionCacheWarning' => VersionSupport::reason($blitz),
             'plugin' => $this,

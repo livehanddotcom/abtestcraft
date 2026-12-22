@@ -142,6 +142,44 @@ final class EdgeControllerIntegrationTest extends EdgeCase
         EdgeBundle::render();
     }
 
+    public function testHttpSiteClearsEarlierSuccessAndDoesNotBlockOtherChecks(): void
+    {
+        $controller = $this->cp(true, true, 'POST');
+        $bad = clone $this->site;
+        $bad->id = $this->siteId + 10;
+        $bad->name = 'Newsroom';
+        $bad->setBaseUrl('http://news.example.test/');
+        $this->site->setBaseUrl('https://192.168.1.1/');
+        $sites = $this->createMock(Sites::class);
+        $sites->method('getAllSites')->willReturn([$bad, $this->site]);
+        $sites->method('getCurrentSite')->willReturn($this->site);
+        $sites->method('getSiteById')->willReturnCallback(fn($id) => $id === $bad->id ? $bad : $this->site);
+        Craft::$app->set('sites', $sites);
+        foreach ([$this->siteId, $bad->id] as $id) {
+            Craft::$app->getCache()->set("abtc.check.$id", 'Two versions verified.');
+        }
+        $message = $controller->actionCheck()->data['message'];
+        self::assertStringContainsString('Newsroom', $message);
+        self::assertStringContainsString('HTTPS', $message);
+        self::assertStringContainsString("Site $this->siteId. Check failed. Verify the route", $message);
+        self::assertStringContainsString('unavailable', EdgeBundle::summary($bad->id));
+        self::assertStringNotContainsString('Newsroom', EdgeBundle::summary($bad->id, true));
+        $bad->setBaseUrl('https://news.example.test/');
+        foreach ([$this->siteId, $bad->id] as $id) {
+            self::assertStringNotContainsString('Two versions verified', EdgeBundle::summary($id));
+        }
+    }
+
+    public function testHttpSiteExplainsWhyTheWorkerCannotBeDownloaded(): void
+    {
+        $controller = $this->cp(true, true, 'GET');
+        $this->onlyRoute('edge.test');
+        $this->site->setBaseUrl('http://edge.test/');
+        $this->expectException(BadRequestHttpException::class);
+        $this->expectExceptionMessage('HTTPS');
+        $controller->actionDownload();
+    }
+
     public function testDownloadRefusesChangedBytes(): void
     {
         $controller = $this->cp(true, true, 'GET');

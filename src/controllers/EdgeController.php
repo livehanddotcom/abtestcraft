@@ -8,6 +8,7 @@ use Craft;
 use craft\web\Controller;
 use craft\web\Response;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\edge\EdgeBundle;
 use livehand\abtestcraft\edge\EdgeMap;
 use livehand\abtestcraft\edge\EdgePolicy;
 use livehand\abtestcraft\edge\EdgeProtocol;
@@ -20,7 +21,11 @@ final class EdgeController extends Controller
     {
         $this->requireCpRequest();
         $this->requireAdmin(false);
-        $bundle = \livehand\abtestcraft\edge\EdgeBundle::render();
+        $problems = EdgeBundle::addressProblems();
+        if ($problems) {
+            throw new \yii\web\BadRequestHttpException('Cannot download Worker. ' . implode(' ', $problems));
+        }
+        $bundle = EdgeBundle::render();
         return Craft::$app->getResponse()->sendContentAsFile($bundle, 'abtestcraft-worker.mjs', [
             'mimeType' => 'text/javascript',
         ]);
@@ -33,10 +38,14 @@ final class EdgeController extends Controller
         $this->requireAdmin(false);
         $results = [];
         try {
-            foreach (\livehand\abtestcraft\edge\EdgeBundle::routes() as $route) {
+            foreach (EdgeBundle::addressProblems() as $id => $problem) {
+                Craft::$app->getCache()->delete('abtc.check.' . $id);
+                $results[] = "Site $id. Edge delivery unavailable for $problem";
+            }
+            foreach (EdgeBundle::routes(true) as $route) {
                 $id = (int)$route['site'];
                 try {
-                    $message = \livehand\abtestcraft\edge\EdgeBundle::check($id);
+                    $message = EdgeBundle::check($id);
                 } catch (\Throwable) {
                     $message = 'Check failed. Verify the route, Worker version, shared secret and Blitz settings.';
                     Craft::$app->getCache()->set('abtc.check.' . $id, gmdate('c') . ' ' . $message, 86400);

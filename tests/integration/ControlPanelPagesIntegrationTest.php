@@ -1558,13 +1558,19 @@ class ControlPanelPagesIntegrationTest extends Unit
             // Craft before read-only settings pages refuses the page itself
             $this->expectException(\yii\web\ForbiddenHttpException::class);
         }
+        $site = Craft::$app->getSites()->getPrimarySite();
+        $address = $site->getBaseUrl(false);
         try {
+            $site->setBaseUrl('http://news.example.test/');
             $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
         } finally {
+            $site->setBaseUrl($address);
             $config->allowAdminChanges = $allow;
         }
         $this->assertMatchesRegularExpression('/<input[^>]*name="settings\[cookieDuration\]"[^>]*disabled/', $html, 'Settings stay read-only');
         if (Craft::$app->getPlugins()->getPlugin('blitz')) {
+            $this->assertStringContainsString('Cannot download Worker.', $html);
+            $this->assertStringNotContainsString('abtestcraft/edge/download', $html);
             $this->assertMatchesRegularExpression('/<button(?![^>]*\sdisabled)[^>]*data-abtc-check[^>]*>Check/', $html);
         }
         $this->assertMatchesRegularExpression('/<button[^>]*data-abtc-usable[^>]*>\s*Get help/', $html);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\edge;
 
 use Craft;
+use craft\models\Site;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\services as Services;
@@ -12,7 +13,7 @@ use livehand\abtestcraft\versioncache\VersionSupport;
 
 final class EdgePolicy
 {
-    public static function effective(ABTestCraft $plugin): bool
+    public static function effective(ABTestCraft $plugin, ?Site $site = null): bool
     {
         $settings = $plugin->getSettings();
         if (
@@ -21,7 +22,7 @@ final class EdgePolicy
         ) {
             return false;
         }
-        return EdgeProtocol::available() && EdgeProtocol::site()
+        return EdgeProtocol::available() && EdgeProtocol::site($site)
             && $plugin->routing::class === Services\RoutingService::class
             && $plugin->assignment::class === Services\AssignmentService::class
             && $plugin->tests::class === Services\TestsService::class

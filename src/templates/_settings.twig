@@ -72,7 +72,11 @@
         disabled: settings.isSetInConfigFile('edgeMinutes'), warning: settings.settingWarning('edgeMinutes'),
     }) }}
     <p>ABTESTCRAFT_EDGE_SECRET {{ edgeSecretReady|default(false) ? '••••••••' : 'missing or invalid' }}</p>
-    <a class="btn" href="{{ url('abtestcraft/edge/download') }}">Download Worker</a>
+    {% if edgeAddressProblems|default([]) %}
+        <p class="warning">Cannot download Worker. {{ edgeAddressProblems|join(' ') }}</p>
+    {% else %}
+        <a class="btn" href="{{ url('abtestcraft/edge/download') }}">Download Worker</a>
+    {% endif %}
     <button type="button" class="btn" data-abtc-check data-abtc-usable>Check</button>
     <pre data-abtc-result role="status"></pre>
     {% js %}

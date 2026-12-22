@@ -9,7 +9,19 @@ use livehand\abtestcraft\ABTestCraft;
 
 final class EdgeBundle
 {
-    public static function routes(): array
+    /** @return array<int, string> Sites that cannot go into a downloadable Worker. */
+    public static function addressProblems(): array
+    {
+        $problems = [];
+        foreach (Craft::$app->getSites()->getAllSites(false) as $site) {
+            if ($site->hasUrls && !EdgeProtocol::site($site)) {
+                $problems[(int)$site->id] = "$site->name. Use a canonical HTTPS site URL.";
+            }
+        }
+        return $problems;
+    }
+
+    public static function routes(bool $skipInvalid = false): array
     {
         $routes = [];
         $config = Craft::$app->getConfig()->getGeneral();
@@ -19,6 +31,9 @@ final class EdgeBundle
             }
             $parts = EdgeProtocol::site($site);
             if (!$parts) {
+                if ($skipInvalid) {
+                    continue;
+                }
                 throw new \RuntimeException('Use a canonical HTTPS site URL.');
             }
             $base = $parts['base'];
@@ -51,7 +66,7 @@ final class EdgeBundle
 
     public static function check(int $siteId): string
     {
-        foreach (self::routes() as $route) {
+        foreach (self::routes(true) as $route) {
             if ((int)$route['site'] !== $siteId) {
                 continue;
             }
@@ -108,7 +123,12 @@ final class EdgeBundle
         if (!$plugin->getSettings()->edgeMode) {
             return '';
         }
-        $state = EdgePolicy::effective($plugin) ? 'active' : 'unavailable (verify site, secret and version cache)';
+        $site = Craft::$app->getSites()->getSiteById($siteId);
+        if (!$site || !EdgeProtocol::site($site)) {
+            $name = $hideNames || !$site ? "Site $siteId" : $site->name;
+            return "\nEdge " . EdgeProtocol::BUILD . " unavailable for $name. Use a canonical HTTPS site URL.";
+        }
+        $state = EdgePolicy::effective($plugin, $site) ? 'active' : 'unavailable (verify site, secret and version cache)';
         if (EdgeMap::waitingForRebuild()) {
             $state = 'waiting for a rebuild of pages below a test. Run the Craft queue to update the map';
         }
