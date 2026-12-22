@@ -215,9 +215,22 @@ final class EdgeSync
             $connected = array_intersect_key($sites, $state['sites']);
             [$live] = $this->live($connected);
             $this->isLive = true;
-            $api = $this->api();
-            if (count($live) === count($connected)) {
-                $api->deleteWorker($state['account'], $state['worker']);
+            $isAll = count($live) === count($connected);
+            try {
+                $api = $this->api();
+                if ($isAll) {
+                    $api->deleteWorker($state['account'], $state['worker']);
+                }
+            } catch (CloudflareException $e) {
+                if (!$e->isOutOfReach) {
+                    throw $e;
+                }
+                $this->plugin->state->delete(self::STATE_KEY);
+                return ["Forgot the connection. ABTestCraft no longer has access to Cloudflare, so the Worker "
+                    . "{$state['worker']} is still there. Its pages are served by your server. Delete it in "
+                    . 'Cloudflare: its routes go with it.'];
+            }
+            if ($isAll) {
                 $this->plugin->state->delete(self::STATE_KEY);
                 return ["Removed the Worker {$state['worker']} and its routes from Cloudflare."];
             }
@@ -396,7 +409,11 @@ final class EdgeSync
     private function api(): CloudflareApi
     {
         if (!self::hasToken()) {
-            throw new CloudflareException('Set ' . self::TOKEN . ' in this site\'s environment first.');
+            throw new CloudflareException(
+                'Set ' . self::TOKEN . ' in this site\'s environment first.',
+                CloudflareException::NO_ACCESS,
+                isOutOfReach: true,
+            );
         }
         if (!preg_match('/^[\w.-]+$/D', self::token())) {
             throw new CloudflareException(self::TOKEN . ' has a space, line break or another character no token has.');

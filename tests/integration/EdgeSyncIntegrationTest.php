@@ -556,4 +556,23 @@ final class EdgeSyncIntegrationTest extends EdgeCase
         self::assertSame([$check], $this->cloud->patterns($first));
         self::assertContains($this->address(), $this->cloud->patterns(EdgeSync::state()['worker']));
     }
+
+    public function testDisconnectsAfterTheTokenIsGone(): void
+    {
+        foreach (['', '=revoked-token'] as $token) {
+            putenv(EdgeSync::TOKEN . '=good-token');
+            $this->experiment();
+            $this->edgeSync()->connect();
+            $worker = EdgeSync::state()['worker'];
+            putenv(EdgeSync::TOKEN . $token);
+            self::assertStringContainsString("$worker is still there", $this->edgeSync()->disconnect()[0]);
+            self::assertNull(EdgeSync::state());
+        }
+        // Cloudflare being down is another matter: then it can still be done properly later
+        putenv(EdgeSync::TOKEN . '=good-token');
+        $this->edgeSync()->connect();
+        $this->cloud->before = static fn(RequestInterface $request): ?Response => new Response(503);
+        $this->refuses(fn() => $this->edgeSync()->disconnect(), '503');
+        self::assertNotNull(EdgeSync::state());
+    }
 }

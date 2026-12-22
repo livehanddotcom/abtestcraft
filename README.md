@@ -868,6 +868,8 @@ RewriteRule __abtestcraft- - [R=404,L]
 
 If Diagnostics keeps reporting `session`, check the layout as well as the page template. Even checking for a flash message or reading a banner preference from the session can open one for every new visitor. A form that renders a CSRF token can also cause a `no-store` or `session` bypass. Keep these checks wherever the page needs them. Only cache pages that are safe to share.
 
+**Shops:** a copy keeps whatever the template printed. If a tested page prints a cart count or total in its HTML, visitors can see an old number, or another visitor's. Load it with JavaScript after the page instead, or exclude the page in Blitz. The add-to-cart form needs an uncached CSRF token too: see [Cached product pages](#cached-product-pages).
+
 If Diagnostics reports `private`, check whether a layout, module or plugin sets its own `Cache-Control: private`. ABTestCraft's usual `private, no-cache` response still allows a version copy. Replacing that line with exactly the same value looks unchanged. To keep a page out of Blitz, exclude its URI or disable caching for that page in Blitz. Clear existing copies after changing a template, since a hit skips the template.
 
 **Turning it off** takes effect at once: copies stop being used. If you later switch it back on in `config/abtestcraft.php` rather than on the settings page, clear Blitz's cache when you do. Changes made to a variant draft while the setting was off aren't noticed otherwise.
