@@ -905,6 +905,9 @@ class ControlPanelPagesIntegrationTest extends Unit
             ]);
             $this->assertTrue($sites->saveSite($made), 'Second site: ' . json_encode($made->getErrors()));
         }
+        // Craft remembers that the install had one site, and then leaves the site out of its entry queries: the draft could
+        // come back from the second site
+        Craft::$app->getIsMultiSite(true, true);
         // A shared fixture entry may already have a row on the second site.
         $section = Craft::$app->getEntries()->getSectionByHandle('pages');
         $entry = new Entry([
