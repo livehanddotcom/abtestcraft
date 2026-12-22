@@ -1600,8 +1600,16 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringContainsString('dash.cloudflare.com/?to=/:account/api-tokens', $html);
             $this->assertStringNotContainsString('data-abtc-cloudflare="connect"', $html);
 
+            // Signing in is offered only once our app exists at Cloudflare, and the token stays the other way
+            $this->assertStringNotContainsString('data-abtc-cloudflare="sign-in"', $html);
+            putenv('ABTESTCRAFT_CLOUDFLARE_CLIENT=our-app');
+            $html = $page();
+            $this->assertStringContainsString('data-abtc-cloudflare="sign-in"', $html);
+            $this->assertStringContainsString('dash.cloudflare.com/?to=/:account/api-tokens', $html);
+
             putenv('ABTESTCRAFT_CLOUDFLARE_TOKEN=very-secret-token');
             $html = $page();
+            $this->assertStringNotContainsString('data-abtc-cloudflare="sign-in"', $html);
             $this->assertStringContainsString('data-abtc-cloudflare="connect"', $html);
             $this->assertStringNotContainsString('data-abtc-cloudflare="disconnect"', $html);
 
@@ -1622,6 +1630,7 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertStringNotContainsString('very-secret-token', $html);
         } finally {
             putenv('ABTESTCRAFT_CLOUDFLARE_TOKEN');
+            putenv('ABTESTCRAFT_CLOUDFLARE_CLIENT');
             $config->allowAdminChanges = $allow;
             $old === null ? $state->delete($key) : $state->set($key, $old);
         }

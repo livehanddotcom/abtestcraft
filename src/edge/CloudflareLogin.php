@@ -26,11 +26,13 @@ final class CloudflareLogin
     private const SCOPES = 'workers-scripts.write workers-routes.write zone.read offline_access';
     /** Our app at Cloudflare. Empty until it's public: then there's no button, only the token. */
     private const CLIENT = '';
-    private const RETURN_PAGE = 'https://abtestcraft.com/connect/cloudflare';
+    private const RETURN_PAGE = 'https://abtestcraft.com/connect/cloudflare/';
     /** How long an administrator has to approve it */
     private const TIME = 600;
 
     private ClientInterface $http;
+    /** A new sign-in, not kept until it's known to reach this site's domain */
+    private ?array $new = null;
     /** Looked up once in a page view. A queue runner lives longer, so it looks each time. */
     private static ?bool $exists = null;
 
@@ -66,9 +68,15 @@ final class CloudflareLogin
     /** Where to send the administrator. The answer is only accepted in the same session. */
     public static function start(): string
     {
-        $back = UrlHelper::cpUrl('actions/abtestcraft/edge/connected');
+        $config = Craft::$app->getConfig()->getGeneral();
+        $back = UrlHelper::cpUrl($config->actionTrigger . '/abtestcraft/edge/connected');
         if (!self::isOffered() || !str_starts_with($back, 'https://')) {
             throw new CloudflareException('Connecting this way needs a control panel on HTTPS.');
+        }
+        if (strcasecmp((string)$config->sameSiteCookieValue, 'Strict') === 0) {
+            // Browsers then leave out the session on the way back
+            throw new CloudflareException('Connecting this way doesn\'t work while sameSiteCookieValue is Strict. '
+                . 'Use a token.');
         }
         $verifier = EdgeProtocol::encode(random_bytes(48));
         $state = EdgeProtocol::encode(json_encode(
@@ -102,7 +110,7 @@ final class CloudflareLogin
         return $asked['verifier'];
     }
 
-    /** Trade the approval for access, and keep it. Only on the live site: see EdgeSync. */
+    /** Trade the approval for access. It isn't kept until save(). Only on the live site: see EdgeSync. */
     public function finish(#[\SensitiveParameter] string $code, #[\SensitiveParameter] string $verifier): void
     {
         $answer = $this->ask('token', [
@@ -112,7 +120,25 @@ final class CloudflareLogin
         if (!isset($answer['access_token'])) {
             throw new CloudflareException('Cloudflare didn\'t accept the approval. Start again.');
         }
-        $this->keep($answer, null);
+        $this->new = self::login($answer);
+    }
+
+    public function save(): void
+    {
+        if ($this->new) {
+            self::write($this->new);
+            $this->new = null;
+        }
+    }
+
+    /** Give up a new sign-in, and leave the kept one as it is */
+    public function discard(): void
+    {
+        $login = $this->new;
+        $this->new = null;
+        if ($login) {
+            $this->end($login);
+        }
     }
 
     /**
@@ -121,26 +147,40 @@ final class CloudflareLogin
      */
     public function token(): string
     {
+        if ($this->new) {
+            return $this->new['access'];
+        }
         $login = self::read();
         if (($login['until'] ?? 0) > time() + 60) {
             return $login['access'];
         }
         if (empty($login['refresh'])) {
-            throw new CloudflareException('Cloudflare ended the access. Connect again on the settings page.');
+            throw self::ended();
         }
         $answer = $this->ask('token', ['grant_type' => 'refresh_token', 'refresh_token' => $login['refresh']]);
         if (!isset($answer['access_token'])) {
+            // Another process can have renewed it a moment ago: Craft's lock isn't always shared by web and console
+            $now = self::read();
+            if (($now['refresh'] ?? '') !== $login['refresh'] && ($now['until'] ?? 0) > time() + 60) {
+                return $now['access'];
+            }
             // Refused for good. Kept without its keys, so the Worker and the site still share a secret.
             self::write(['ended' => time()]);
-            throw new CloudflareException('Cloudflare ended the access. Connect again on the settings page.');
+            throw self::ended();
         }
-        return $this->keep($answer, $login['refresh']);
+        $login = self::login($answer, $login['refresh']);
+        self::write($login);
+        return $login['access'];
     }
 
     /** End the access at Cloudflare. Leaves the kept copy: forget() removes that. */
     public function revoke(): void
     {
-        $login = self::read();
+        $this->end(self::read());
+    }
+
+    private function end(#[\SensitiveParameter] array $login): void
+    {
         $key = ($login['refresh'] ?? '') ?: ($login['access'] ?? '');
         if ($key) {
             try {
@@ -157,13 +197,24 @@ final class CloudflareLogin
         self::$exists = null;
     }
 
-    private function keep(#[\SensitiveParameter] array $answer, #[\SensitiveParameter] ?string $refresh): string
+    private static function ended(): CloudflareException
     {
-        self::write([
+        return new CloudflareException(
+            'Cloudflare ended the access. Connect again on the settings page.',
+            CloudflareException::NO_ACCESS,
+            isOutOfReach: true,
+        );
+    }
+
+    /** @return array{access: string, until: int, refresh: string} */
+    private static function login(
+        #[\SensitiveParameter] array $answer,
+        #[\SensitiveParameter] string $refresh = '',
+    ): array {
+        return [
             'access' => (string)$answer['access_token'], 'until' => time() + (int)($answer['expires_in'] ?? 0),
-            'refresh' => (string)($answer['refresh_token'] ?? $refresh ?? ''),
-        ]);
-        return (string)$answer['access_token'];
+            'refresh' => (string)($answer['refresh_token'] ?? $refresh),
+        ];
     }
 
     private static function key(): string

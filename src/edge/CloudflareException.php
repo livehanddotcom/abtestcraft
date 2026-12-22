@@ -11,6 +11,8 @@ final class CloudflareException extends \RuntimeException
     public const WORKER_MISSING = 10019;
     /** Ours, not Cloudflare's: the connection belongs to another copy of the site */
     public const NOT_THIS_INSTALL = -1;
+    /** Ours: there's no token, or Cloudflare ended the access */
+    public const NO_ACCESS = -2;
 
     /** @param bool $isOutOfReach The token can't see what was asked for, or it's gone */
     public function __construct(

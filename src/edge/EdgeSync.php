@@ -126,14 +126,24 @@ final class EdgeSync
                 $this->refuseSharedDatabase($old);
             }
             $this->isLive = true;
-            if ($signIn) {
-                $signIn($this->login());
-            }
-            $api = $this->api();
-            [$account, $zones] = $this->zones($api, $live);
-            $sites = array_intersect_key($live, array_filter($zones));
             // Nor when another install runs one of its sites now
             $known = $isSame && !array_intersect_key($old['sites'], $elsewhere);
+            $login = $this->login();
+            if ($signIn) {
+                $signIn($login);
+            } elseif (!$known && !self::hasToken() && CloudflareLogin::exists()) {
+                // It came with the copied database. Renewing it here could end the original's.
+                throw new CloudflareException('Connect to Cloudflare again on the settings page.');
+            }
+            try {
+                $api = $signIn ? new CloudflareApi($login->token(), $this->http) : $this->api();
+                [$account, $zones] = $this->zones($api, $live);
+            } catch (CloudflareException $e) {
+                $login->discard(); // Such as the wrong account: what worked before still does
+                throw $e;
+            }
+            $login->save();
+            $sites = array_intersect_key($live, array_filter($zones));
             $id = $known ? $old['worker'] : 'abtestcraft-' . bin2hex(random_bytes(4));
             $state = ['worker' => $id, 'sites' => array_map(self::address(...), $sites)]
                 + ($known ? $old : []);
@@ -145,7 +155,7 @@ final class EdgeSync
             $state = ['account' => $account] + $state;
             $this->save($state);
             return $this->apply($state, $api, $live);
-        });
+        }, $signIn ? 60 : 0);
     }
 
     /**
@@ -212,6 +222,7 @@ final class EdgeSync
         return $this->exclusively(function (): array {
             $state = self::state();
             if (!$state) {
+                CloudflareLogin::forget();
                 return ['Not connected to Cloudflare.'];
             }
             $sites = self::sites();
@@ -226,9 +237,22 @@ final class EdgeSync
             $connected = array_intersect_key($sites, $state['sites']);
             [$live] = $this->live($connected);
             $this->isLive = true;
-            $api = $this->api();
-            if (count($live) === count($connected)) {
-                $api->deleteWorker($state['account'], $state['worker']);
+            $isAll = count($live) === count($connected);
+            try {
+                $api = $this->api();
+                if ($isAll) {
+                    $api->deleteWorker($state['account'], $state['worker']);
+                }
+            } catch (CloudflareException $e) {
+                if (!$e->isOutOfReach) {
+                    throw $e;
+                }
+                $this->signOut(false);
+                return ["Forgot the connection. ABTestCraft no longer has access to Cloudflare, so the Worker "
+                    . "{$state['worker']} is still there. Its pages are served by your server. Delete it in "
+                    . 'Cloudflare: its routes go with it.'];
+            }
+            if ($isAll) {
                 $this->signOut();
                 return ["Removed the Worker {$state['worker']} and its routes from Cloudflare."];
             }
@@ -238,7 +262,7 @@ final class EdgeSync
             foreach (array_unique(array_filter(array_intersect_key($state['zones'], $live))) as $zone) {
                 $this->routes($api, $state, $zone, [], $held, static fn() => null, true, $log, $skipped);
             }
-            $this->signOut();
+            $this->signOut(false);
             $log[] = "The Worker {$state['worker']} is still at Cloudflare, as not every site it was made for answers "
                 . 'as this install. If nothing else uses it, delete it there.';
             return $log;
@@ -366,10 +390,13 @@ final class EdgeSync
      * @param \Closure(): list<string> $work
      * @return list<string>
      */
-    private function exclusively(\Closure $work): array
+    private function exclusively(\Closure $work, int $wait = 0): array
     {
         $mutex = Craft::$app->getMutex();
-        if (!$mutex->acquire(self::LOCK)) {
+        if (!$mutex->acquire(self::LOCK, $wait)) {
+            if ($wait) {
+                throw new CloudflareException('Another Cloudflare update is running. Connect again in a minute.');
+            }
             return ['Another Cloudflare update is running.'];
         }
         $this->isLive = false;
@@ -409,13 +436,14 @@ final class EdgeSync
         return new CloudflareLogin($this->http);
     }
 
-    private function signOut(): void
+    /** @param bool $revoke End the access at Cloudflare too. Not when another install may hold the same. */
+    private function signOut(bool $revoke = true): void
     {
         $this->plugin->state->delete(self::STATE_KEY);
-        if (CloudflareLogin::exists()) {
+        if ($revoke && CloudflareLogin::exists()) {
             $this->login()->revoke();
-            CloudflareLogin::forget();
         }
+        CloudflareLogin::forget();
     }
 
     /** Only once this has proven to be the live site: signing in anew can end what another copy holds */
@@ -425,7 +453,11 @@ final class EdgeSync
             if (CloudflareLogin::exists()) {
                 return new CloudflareApi($this->login()->token(), $this->http);
             }
-            throw new CloudflareException('Set ' . self::TOKEN . ' in this site\'s environment first.');
+            throw new CloudflareException(
+                'Set ' . self::TOKEN . ' in this site\'s environment first.',
+                CloudflareException::NO_ACCESS,
+                isOutOfReach: true,
+            );
         }
         if (!preg_match('/^[\w.-]+$/D', self::token())) {
             throw new CloudflareException(self::TOKEN . ' has a space, line break or another character no token has.');

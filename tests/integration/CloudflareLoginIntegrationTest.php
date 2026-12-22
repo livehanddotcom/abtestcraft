@@ -231,4 +231,126 @@ final class CloudflareLoginIntegrationTest extends EdgeCase
         self::assertFalse(CloudflareLogin::exists());
         self::assertSame([], $this->cloud->changes);
     }
+
+    public function testTheWrongAccountKeepsWhatWorked(): void
+    {
+        $this->experiment();
+        $this->cloud->zone = 'theirs.test';
+        $this->refuses(fn() => $this->signIn(), 'can\'t see an active Cloudflare domain');
+        self::assertFalse(CloudflareLogin::exists());
+        self::assertSame('revoke', end($this->cloud->signIns)['what']);
+
+        $this->cloud->zone = 'edge.test';
+        $this->signIn();
+        $login = $this->plugin->state->get(CloudflareLogin::STATE_KEY);
+        [$access, $refresh] = [$this->cloud->access, $this->cloud->refresh];
+        $this->cloud->zone = 'theirs.test';
+        $this->refuses(fn() => $this->signIn(), 'can\'t see an active Cloudflare domain');
+        self::assertSame($login, $this->plugin->state->get(CloudflareLogin::STATE_KEY));
+        $this->cloud->zone = 'edge.test';
+        [$this->cloud->access, $this->cloud->refresh] = [$access, $refresh];
+        $this->edgeSync()->sync(true);
+        self::assertEmpty(EdgeSync::state()['error']);
+    }
+
+    public function testAnEndedAccessCanBeDisconnected(): void
+    {
+        $this->experiment();
+        $this->signIn();
+        $worker = EdgeSync::state()['worker'];
+        $this->expire();
+        $this->cloud->refresh = [];
+        self::assertStringContainsString("$worker is still there", $this->edgeSync()->disconnect()[0]);
+        self::assertNull(EdgeSync::state());
+        self::assertFalse(CloudflareLogin::exists());
+
+        // Nor does a changed security key hold it up
+        $this->signIn();
+        $this->configure(Craft::$app->getConfig()->getGeneral(), ['securityKey' => 'another-key']);
+        self::assertStringContainsString('is still there', $this->edgeSync()->disconnect()[0]);
+        self::assertFalse(CloudflareLogin::exists());
+
+        // Cloudflare being down does: then it can still be done properly later
+        $this->signIn();
+        $this->cloud->before = static fn(RequestInterface $request): ?Response => new Response(503);
+        $this->refuses(fn() => $this->edgeSync()->disconnect(), '503');
+        self::assertNotNull(EdgeSync::state());
+    }
+
+    public function testTwoProcessesThatRenewAtOnce(): void
+    {
+        $this->experiment();
+        $this->signIn();
+        $this->expire();
+        $slow = false;
+        $this->cloud->before = function(RequestInterface $request) use (&$slow): ?Response {
+            if (!$slow && str_contains((string)$request->getUri(), 'oauth2/token')) {
+                $slow = true; // The other one is first, and Cloudflare replaces the refresh token
+                (new CloudflareLogin($this->cloud->client()))->token();
+            }
+            return null;
+        };
+        $this->edgeSync()->sync(true);
+        self::assertTrue($slow);
+        self::assertEmpty(EdgeSync::state()['error']);
+        self::assertCount(1, $this->cloud->refresh);
+    }
+
+    public function testACopyWithItsOwnAddressMustSignInItself(): void
+    {
+        $this->experiment();
+        $this->signIn();
+        $this->expire();
+        $asked = $this->cloud->signIns;
+        $changes = $this->cloud->changes;
+        $live = $this->fetch;
+        $this->fetch = static fn(string $url): string => str_contains($url, '//staging.') ? $live($url) : EdgeSync::NOT_ASKED;
+        $this->site->setBaseUrl('https://staging.edge.test/');
+        $this->refuses(fn() => $this->edgeSync()->connect(), 'Connect to Cloudflare again');
+        self::assertSame($asked, $this->cloud->signIns);
+        self::assertSame($changes, $this->cloud->changes);
+    }
+
+    public function testDisconnectingOneOfTwoInstallsKeepsTheOthersAccess(): void
+    {
+        $this->experiment();
+        $other = clone $this->site;
+        $other->id = $this->siteId + 100;
+        $other->setBaseUrl("https://{$this->host}/other/");
+        $sites = $this->createMock(\craft\services\Sites::class);
+        $sites->method('getAllSites')->willReturn([$this->site, $other]);
+        $sites->method('getSiteById')->willReturnCallback(fn($id) => (int)$id === $this->siteId ? $this->site : $other);
+        $sites->method('getPrimarySite')->willReturn($this->site);
+        $sites->method('getCurrentSite')->willReturn($this->site);
+        Craft::$app->set('sites', $sites);
+        $this->signIn();
+        $live = $this->fetch;
+        $this->fetch = static fn(string $url): string => str_contains($url, '/other/') ? EdgeSync::NOT_ASKED : $live($url);
+        $this->edgeSync()->disconnect();
+        self::assertFalse(CloudflareLogin::exists());
+        self::assertNotContains('revoke', array_column($this->cloud->signIns, 'what'));
+        self::assertCount(1, $this->cloud->workers);
+    }
+
+    public function testAnApprovalIsNeverLostToARunningUpdate(): void
+    {
+        $asked = $this->start();
+        $verifier = CloudflareLogin::verifier($asked['state']);
+        $mutex = $this->createMock(\yii\mutex\Mutex::class);
+        $mutex->expects(self::once())->method('acquire')->with(self::anything(), 60)->willReturn(false);
+        Craft::$app->set('mutex', $mutex);
+        $this->refuses(fn() => $this->edgeSync()->connect(
+            static fn(CloudflareLogin $login) => $login->finish('the-code', $verifier)
+        ), 'Another Cloudflare update is running');
+    }
+
+    public function testFollowsTheActionTriggerAndRefusesStrictCookies(): void
+    {
+        $config = Craft::$app->getConfig()->getGeneral();
+        $this->configure($config, ['actionTrigger' => 'do']);
+        $state = json_decode(base64_decode(strtr($this->start()['state'], '-_', '+/')), true);
+        self::assertStringContainsString('do/abtestcraft/edge/connected', $state['to']);
+        $this->configure($config, ['sameSiteCookieValue' => 'Strict']);
+        $this->refuses(fn() => CloudflareLogin::start(), 'Use a token');
+    }
 }
