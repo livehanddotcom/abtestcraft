@@ -905,12 +905,24 @@ class ControlPanelPagesIntegrationTest extends Unit
             ]);
             $this->assertTrue($sites->saveSite($made), 'Second site: ' . json_encode($made->getErrors()));
         }
-        $id = (new Query())->select(['id'])->from('{{%entries}}')->orderBy(['id' => SORT_ASC])->scalar();
-        $draft = Craft::$app->getDrafts()->createDraft(Entry::find()->id($id)->status(null)->one());
-        $row = ['elementId' => $id, 'siteId' => $made->id ?? reset($others)];
+        // Craft remembers that the install had one site, and then leaves the site out of its entry queries: the draft could
+        // come back from the second site
+        Craft::$app->getIsMultiSite(true, true);
+        // A shared fixture entry may already have a row on the second site.
+        $section = Craft::$app->getEntries()->getSectionByHandle('pages');
+        $entry = new Entry([
+            'sectionId' => $section->id,
+            'typeId' => $section->getEntryTypes()[0]->id,
+            'siteId' => $primary->id,
+            'title' => 'Publishing ' . StringHelper::randomString(8),
+        ]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($entry, false, false));
+        $draft = Craft::$app->getDrafts()->createDraft($entry);
+        $row = ['elementId' => $entry->id, 'siteId' => $made->id ?? reset($others)];
         $html = fn(): string => html_entity_decode($this->results($this->lastTest()), ENT_QUOTES);
         try {
-            $test = $this->createTest(['variantType' => Test::VARIANT_TYPE_DRAFT, 'variantEntryId' => null, 'variantDraftId' => (int) $draft->draftId]);
+            $test = $this->createTest(['controlEntryId' => $entry->id, 'variantType' => Test::VARIANT_TYPE_DRAFT,
+                'variantEntryId' => null, 'variantDraftId' => (int) $draft->draftId]);
             $this->addStats($test, 16000, 1600, 16000, 1920);
             $this->assertStringContainsString('Publish the variant', $html());
             $this->assertStringNotContainsString('This page is on other sites too', $html());
@@ -940,6 +952,7 @@ class ControlPanelPagesIntegrationTest extends Unit
             // (the draft of a test that still exists can't be deleted)
             TestRecord::deleteAll(['id' => $this->testIds]);
             Craft::$app->getElements()->deleteElement($draft, true);
+            Craft::$app->getElements()->deleteElement($entry, true);
             if ($made !== null) {
                 $sites->deleteSite($made);
             }

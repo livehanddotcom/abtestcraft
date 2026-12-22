@@ -24,7 +24,13 @@ use livehand\abtestcraft\models\Variant;
 $root = rtrim($argv[1] ?? '', '/');
 $mode = $argv[2] ?? '';
 require $root . '/bootstrap.php';
-$app = require CRAFT_VENDOR_PATH . '/craftcms/cms/bootstrap/console.php';
+require CRAFT_VENDOR_PATH . '/craftcms/cms/bootstrap/console.php';
+
+// Craft can print too (its random garbage collection does, as it starts or as it ends), so the result has a line of its
+// own, which chrome-check.js looks for
+$result = static function (array $data): void {
+    echo "\nfixture-result:" . json_encode($data, JSON_THROW_ON_ERROR) . "\n";
+};
 
 $fail = static function (string $what): never {
     fwrite(STDERR, "fixture: {$what}\n");
@@ -43,7 +49,7 @@ if ($mode === 'count') {
     foreach ($goals as $row) {
         $out[$row['goalType']] = (int) $row['converted'];
     }
-    echo json_encode($out);
+    $result($out);
     exit(0);
 }
 if ($mode !== 'setup') {
@@ -132,7 +138,7 @@ file_put_contents($root . '/web/' . $spec, '<!DOCTYPE html><html><head><meta cha
     . '<title>Speculation rules</title><script type="speculationrules">' . $rules . '</script></head><body>'
     . '<p><a id="tested" href="' . htmlspecialchars($path($tested)) . '">Tested page</a></p></body></html>');
 
-echo json_encode([
+$result([
     'testId' => $test->id,
     'secondId' => $other->id,
     'second' => $path($second),
@@ -141,4 +147,4 @@ echo json_encode([
     'plain' => $path($plain),
     'spec' => '/' . $spec,
     'titles' => ['control' => $tested->title, 'variant' => $draft->title],
-], JSON_UNESCAPED_SLASHES);
+]);

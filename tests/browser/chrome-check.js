@@ -24,7 +24,13 @@ if (!base || !siteRoot) {
 }
 const phpCmd = (process.env.BROWSER_PHP || 'php').split(' ');
 const fixture = process.env.FIXTURE || path.join(__dirname, 'fixture.php');
-const php = (...args) => execFileSync(phpCmd[0], [...phpCmd.slice(1), fixture, siteRoot, ...args]).toString();
+// The fixture's result: its marked line only, as Craft may print around it
+const php = (...args) => {
+  const out = execFileSync(phpCmd[0], [...phpCmd.slice(1), fixture, siteRoot, ...args]).toString();
+  const line = out.split('\n').find(l => l.startsWith('fixture-result:'));
+  if (!line) throw new Error(`No result from fixture.php ${args.join(' ')}:\n${out}`);
+  return JSON.parse(line.slice('fixture-result:'.length));
+};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const results = [];
 const check = (name, ok, detail = '') => {
@@ -115,7 +121,7 @@ async function newVisitor(port) {
 // one on a page that still shows an earlier message).
 // Returns the counts from before the submission.
 async function submitForm(v, how) {
-  const before = JSON.parse(php('count', String(submitForm.testId)));
+  const before = php('count', String(submitForm.testId));
   await v.js(`var f=document.createElement('form');f.className='abtc-check';f.innerHTML='<input name="email" value="a@example.com"><button>Send</button>';
     var ok=document.createElement('p');ok.className='abtc-thanks';ok.hidden=${JSON.stringify(how)}!=='already';ok.textContent='Thanks';
     if(${JSON.stringify(how)}==='fade'){ok.hidden=false;ok.style.cssText='position:fixed;opacity:0;transition:opacity 120ms';}
@@ -131,9 +137,9 @@ async function submitForm(v, how) {
 }
 
 (async () => {
-  const fx = JSON.parse(php('setup'));
+  const fx = php('setup');
   submitForm.testId = fx.testId;
-  const counts = () => JSON.parse(php('count', String(fx.testId)));
+  const counts = () => php('count', String(fx.testId));
   const chrome = await startChrome();
   let v;
   const title = () => v.js("var h=document.getElementById('page-title');return h?h.textContent:null;");
@@ -219,7 +225,7 @@ async function submitForm(v, how) {
     await v.close();
 
     // Pages shown in the same document (Turbo Drive, htmx's boosted links): a click counts for the page it's on
-    const second = () => JSON.parse(php('count', String(fx.secondId)));
+    const second = () => php('count', String(fx.secondId));
     const phone = async () => {
       await v.js("window.addEventListener('click',function(e){e.preventDefault();},{once:true});document.querySelector('a[href^=\"tel:\"]').click();return 1;");
       await sleep(1200);
