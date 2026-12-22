@@ -913,10 +913,10 @@ Set it as `ABTESTCRAFT_EDGE_SECRET` in your server's environment, and as the Wor
 **Setting it up:**
 1. Set the secret on your server and in the Worker.
 2. In **ABTestCraft > Settings**, switch on **Serve test visitors from Cloudflare**. Nothing changes for visitors until the Worker's route covers their pages.
-3. Select **Download Worker**. The file has your sites' addresses built in.
+3. Select **Download Worker**. The file includes the addresses of all your sites. If one uses HTTP, **Check** names the site and still checks the others. Set the site's base URL to HTTPS before downloading the Worker.
 4. Create the Worker from that file, with compatibility date `2026-12-01`.
 5. Add a route for just the Check address, `<your site>/_abtc-edge-check` (for a site at a path, `<host>/<path>/_abtc-edge-check`). Set the route to fail open. Add routes in Cloudflare's dashboard (your domain > **Workers Routes**), not in a Wrangler config file: deploying with Wrangler sets the routes it lists back to failing closed.
-6. Select **Check** on the settings page. It needs a running test on a page with two versions, and should say **Two versions verified.** If it says the second copy failed, set Cloudflare's Caching Level to Standard and check again.
+6. Select **Check** on the settings page. It tries pages with two active versions in turn, skips pages already marked **served by your server** and lists the addresses it tried. Look for **Two versions verified** and the verified address. If no pair works, review the reasons shown. If the second copy failed, check that Cloudflare's Caching Level is Standard. If Check ran out of time, run it again.
 7. Add the route for the whole site (for example `example.com/*`), also failing open.
 
 **After updating ABTestCraft, or changing a site's URL,** download the Worker again and redeploy it. Until you do, the old Worker sends every visitor to your server.
@@ -924,7 +924,9 @@ Set it as `ABTESTCRAFT_EDGE_SECRET` in your server's environment, and as the Wor
 **Freshness.** After a test is paused, ended, edited or shows a winner, visitors served from Cloudflare can see the old state for up to a minute. Content Blitz refreshes on its own (globals, related entries) can take up to two minutes.
 
 **Checking it:**
-- Diagnostics says whether edge delivery is active and shows the last Check.
+- Diagnostics shows the last Check and whether delivery is active for the selected site. If a rebuild of pages below a test is waiting, run the Craft queue so Cloudflare can get an updated page map.
+- **Served by your server** means Craft still shows the visitor's assigned version and counts the visit as usual. Cloudflare skips that address on its next map update, within a minute. Other pages in the same test can still be served from Cloudflare.
+- Diagnostics lists each of these addresses, the reason and when Cloudflare can try again. For example, a cart in your header might start a session, or a form might set a cookie. Keep personal content on your server. If the page can be shared, check its template and cache headers. A new copy can be tried after an hour or as soon as the test's version cache is refreshed, whichever comes first.
 - In dev mode, once the Worker has loaded the page map, it adds `X-ABTestCraft-Edge-Status` (`hit`, `fill` or `pass`) and `X-ABTestCraft-Edge-Reason`. Earlier passes, including first visits and query strings, have no Worker status.
 
 **Turning it off:** take the Worker's route off first, wait a minute, then switch the setting off. Switching only the setting off stops new copies at once, but Cloudflare can serve copies it already has for up to a minute.
