@@ -5,7 +5,7 @@ export type Route = {host: string, base: string, site: string, plugin: string, a
 export type Owner = {cookie: string, code: string, labels: string[], g: string, updated: string}
 export type Snapshot = Route & {
   protocol: number, build: string, kid: string, policy: string, dev: boolean,
-  issued: number, validUntil: number, tests: Record<string, Owner>, paths: Record<string, string>,
+  issued: number, validUntil: number, truncated?: boolean, tests: Record<string, Owner>, paths: Record<string, string>,
   cookies: {consent: string[], identity: string, session: string, days: number, minutes: number}
 }
 export type Env = { ABTC_EDGE_SECRET: string }

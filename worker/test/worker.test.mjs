@@ -37,7 +37,7 @@ const origin = async req => {
   const isMap = url.pathname.startsWith('/actions/')
   const wire = url.pathname+url.search
   expect(proof).toBe(mac(['ABTC1',isMap?'map':'copy',kid,at,nonce,'GET','https','example.test','1','/',wire,
-    isMap?'-':'/page',cfg.build]))
+    isMap?'-':url.pathname,cfg.build]))
   if (isMap) {
     maps++
     const body = JSON.stringify({...cfg,issued:now(),validUntil:now()+60})
@@ -45,6 +45,7 @@ const origin = async req => {
       mac(['ABTC1/map-result',nonce,route.host,'1','/',cfg.build,kid,hash(body)])}})
   }
   fills++
+  if (url.pathname === '/first') return new Response(null,{status:404})
   const address = fault==='merged'?wire.replace('-variant-','-control-'):wire
   const body = address.includes('-variant-')?'variant':'control'
   const minted = String(now()-(fault==='stale'?121:0))
@@ -98,15 +99,51 @@ it('requires a challenge and checks both versions for a collapsed key',async()=>
   try {
     for (const failure of [null,'merged']) {
       fault = failure
-      const at = String(now())
-      const nonce = randomBytes(16).toString('base64url')
-      const signature = mac(['ABTC1','check','1',at,nonce,'GET','https',route.host,'1','/',path,'-',cfg.build])
-      const result = await get({'X-ABTestCraft-Edge':['1','1',at,nonce,signature].join('.')},path)
-      const text = await result.text()
-      expect(result.headers.get('X-ABTestCraft-Proof')).toBe(mac(['ABTC1/check-result',nonce,route.host,'1','/',cfg.build,'1',hash(text)]))
-      expect(JSON.parse(text).status).toBe(failure?'second-failed':'verified')
+      expect((await runCheck()).status).toBe(failure?'second-failed':'verified')
     }
   } finally {fault=null}
+})
+async function runCheck() {
+  const path = '/_abtc-edge-check'
+  const at = String(now())
+  const nonce = randomBytes(16).toString('base64url')
+  const signature = mac(['ABTC1','check','1',at,nonce,'GET','https',route.host,'1','/',path,'-',cfg.build])
+  const result = await get({'X-ABTestCraft-Edge':['1','1',at,nonce,signature].join('.')},path)
+  const text = await result.text()
+  expect(result.headers.get('X-ABTestCraft-Proof')).toBe(mac(['ABTC1/check-result',nonce,route.host,'1','/',cfg.build,'1',hash(text)]))
+  return JSON.parse(text)
+}
+it('tries the next pair and stops on the verified address',async()=>{
+  const before = fills
+  const original = cfg.paths
+  try {
+    cfg.paths = {'/first':'1','/page':'1','/unused':'1'}
+    expect(await runCheck()).toMatchObject({status:'verified',tried:['/first','/page']})
+    expect(fills-before).toBe(3)
+  } finally {
+    cfg.paths = original
+    await runCheck()
+  }
+})
+it('skips a recorded page in Check and passes each return to the server exactly once',async()=>{
+  const original = cfg.paths
+  try {
+    cfg.paths = {'/first':'1'}
+    expect(await runCheck()).toMatchObject({status:'fill-failed',tried:['/first']})
+    cfg.paths = {}
+    const before = fills
+    const visits = passed
+    expect(await runCheck()).toMatchObject({status:'no-pair',tried:[]})
+    for (let n=0;n<3;n++) expect(await (await get(headers(),'/first')).text()).toBe('ordinary')
+    expect(passed-visits).toBe(3)
+    expect(fills).toBe(before)
+    cfg.truncated = true
+    expect(await runCheck()).toMatchObject({status:'incomplete'})
+  } finally {
+    cfg.paths = original
+    delete cfg.truncated
+    await runCheck()
+  }
 })
 it('passes every uncertain navigation and preserves a POST body',async()=>{
   const start = fills

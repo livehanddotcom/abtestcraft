@@ -201,7 +201,8 @@ final class EdgeControllerIntegrationTest extends EdgeCase
         $host = '192.0.2.1';
         $this->onlyRoute($host);
         $status = '';
-        $handler = function($request, array $options) use (&$status, $host) {
+        $tried = null;
+        $handler = function($request, array $options) use (&$status, &$tried, $host) {
             $base = '/fr/path_1-x/';
             self::assertSame("https://$host" . $base . '_abtc-edge-check', (string)$request->getUri());
             self::assertFalse($options['allow_redirects']);
@@ -210,7 +211,7 @@ final class EdgeControllerIntegrationTest extends EdgeCase
             [, , $time, $nonce, $mac] = explode('.', $request->getHeaderLine(EdgeProtocol::HEADER));
             self::assertSame($this->mac(['ABTC1', 'check', '1', $time, $nonce, 'GET', 'https', $host,
                 $this->siteId, $base, $base . '_abtc-edge-check', '-', 'abtc1.1']), $mac);
-            $body = json_encode(['status' => $status, 'age' => 3, 'bytes' => 502, 'count' => 2]);
+            $body = json_encode(['status' => $status, 'tried' => $tried, 'age' => 3, 'bytes' => 502, 'count' => 2]);
             $proof = $this->mac(['ABTC1/check-result', $nonce, $host, $this->siteId, $base,
                 'abtc1.1', '1', hash('sha256', $body)]);
             $headers = $status === 'missing' ? [] : ['X-ABTestCraft-Proof' => $status === 'wrong' ? 'bad' : $proof];
@@ -243,6 +244,27 @@ final class EdgeControllerIntegrationTest extends EdgeCase
                 self::assertSame("abtc1.1 Key 1. Map age 3s, 502 bytes, 2 paths. $message", EdgeBundle::check($this->siteId));
                 self::assertStringContainsString($message, EdgeBundle::summary($this->siteId));
             }
+            $this->snapshot();
+            $path = '/fr/path_1-x/cart';
+            $good = '/fr/path_1-x/News';
+            $generation = \livehand\abtestcraft\versioncache\Generations::read(7);
+            \livehand\abtestcraft\edge\EdgeRefusals::remember($this->siteId, $path, 7, $generation, 'session');
+            $tried = [$path, $good];
+            $status = 'verified';
+            $result = EdgeBundle::check($this->siteId);
+            self::assertStringContainsString('Two versions verified.', $result);
+            self::assertStringContainsString($good, $result);
+            self::assertStringContainsString($path, $result);
+            self::assertStringNotContainsString('No page with two versions', $result);
+            self::assertStringNotContainsString($good, EdgeBundle::summary($this->siteId, true));
+            foreach (['no-pair' => [], 'fill-failed' => [$path], 'second-failed' => [$good]] as $status => $tried) {
+                $result = EdgeBundle::check($this->siteId);
+                self::assertStringContainsString('No page with two versions that can be copied', $result);
+                self::assertStringContainsString($path, $result);
+                self::assertStringContainsString('starts a session', $result);
+            }
+            $status = 'incomplete';
+            self::assertStringNotContainsString('No page with two versions', EdgeBundle::check($this->siteId));
             $status = 'verified';
             EdgeBundle::check($this->siteId);
             $status = 'missing';

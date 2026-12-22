@@ -87,7 +87,7 @@ final class EdgeBundle
                 'timeout' => 14, 'allow_redirects' => false, 'cookies' => false, 'proxy' => '',
                 'curl' => [CURLOPT_RESOLVE => ["$host:443:$address"]],
             ]);
-            $body = $response->getBody()->read(4096);
+            $body = $response->getBody()->read(EdgeProtocol::LIMIT);
             $proof = EdgeProtocol::mac([
                 'ABTC1/check-result', $nonce, $host, $siteId, $route['base'], EdgeProtocol::BUILD,
                 EdgeProtocol::KID, hash('sha256', $body),
@@ -100,8 +100,18 @@ final class EdgeBundle
                 'verified' => 'Two versions verified.',
                 'second-failed' => "Second copy failed. Set Cloudflare's Caching Level to Standard and check again.",
                 'no-pair' => 'No page with two active versions. Delivery unverified.',
+                'incomplete' => 'Check could not try every page. Review the map size and server response time.',
                 default => 'Copy unavailable. Check Blitz and page eligibility.',
             };
+            // Older Workers did not send the addresses and might have stopped after the first pair.
+            $tried = $result['tried'] ?? null;
+            if (is_array($tried) && in_array($result['status'], ['no-pair', 'fill-failed', 'second-failed'], true)) {
+                $status = 'No page with two versions that can be copied. ' . match ($result['status']) {
+                    'no-pair' => 'The map has no eligible pair of active versions.',
+                    'second-failed' => "A second copy failed. Check the page and Cloudflare's Standard caching level.",
+                    default => 'Check Blitz and the page settings.',
+                };
+            }
             $summary = sprintf(
                 '%s Key %s. Map age %ds, %d bytes, %d paths. %s',
                 EdgeProtocol::BUILD,
@@ -112,6 +122,18 @@ final class EdgeBundle
                 $status
             );
             Craft::$app->getCache()->set('abtc.check.' . $siteId, gmdate('c') . ' ' . $summary, 86400);
+            // Keep addresses out of the saved message shared by both versions of Diagnostics.
+            if ($tried) {
+                $summary .= "\nTried " . implode(', ', $tried) . '.';
+                if ($result['status'] === 'verified') {
+                    $summary .= ' Verified ' . end($tried) . '.';
+                }
+            }
+            if ($result['status'] !== 'verified') {
+                foreach (EdgeRefusals::active($siteId) as $page => $reason) {
+                    $summary .= "\n{$page}: served by your server, $reason";
+                }
+            }
             return $summary;
         }
         throw new \RuntimeException('Unknown site.');
@@ -128,7 +150,8 @@ final class EdgeBundle
             $name = $hideNames || !$site ? "Site $siteId" : $site->name;
             return "\nEdge " . EdgeProtocol::BUILD . " unavailable for $name. Use a canonical HTTPS site URL.";
         }
-        $state = EdgePolicy::effective($plugin, $site) ? 'active' : 'unavailable (verify site, secret and version cache)';
+        $state = EdgePolicy::effective($plugin, $site)
+            ? 'active' : 'unavailable (verify site, secret and version cache)';
         if (EdgeMap::waitingForRebuild()) {
             $state = 'waiting for a rebuild of pages below a test. Run the Craft queue to update the map';
         }
