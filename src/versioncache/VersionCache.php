@@ -19,6 +19,7 @@ use livehand\abtestcraft\edge\EdgeFill;
 use livehand\abtestcraft\edge\EdgeGrant;
 use livehand\abtestcraft\edge\EdgeMap;
 use livehand\abtestcraft\edge\EdgeProtocol;
+use livehand\abtestcraft\edge\EdgeRefusals;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Decision;
 use livehand\abtestcraft\services\PageCacheService;
@@ -323,6 +324,7 @@ final class VersionCache
                 $key && $site && $this->page && basename($key->uri) === $this->fill->segment
                 && EdgeMap::path($site, (string)$this->page->uri) === $this->fill->page
                 && !str_contains($key->uri, '?')
+                && !EdgeRefusals::contains($this->siteId, $this->fill->page, $key->testId, $this->generation)
             ) {
                 $this->decision = $choice;
                 return $choice;
@@ -346,11 +348,31 @@ final class VersionCache
     public function acceptFill(Response $response): bool
     {
         try {
-            return $this->fill && $this->key && !$this->reason && $this->response === $response
-                && $this->revision === Generations::revision()
-                && $this->generation === Generations::read($this->key->testId)
-                && $response->content !== '' && $response->content === ($this->hit ?? $this->savedBody)
-                && EdgeFill::clean($response) && $this->fill->seal($response, $this->plugin);
+            if (
+                !$this->fill || !$this->key || $this->response !== $response || !$this->generation
+                || $this->revision !== Generations::revision()
+                || $this->generation !== Generations::read($this->key->testId)
+            ) {
+                return false;
+            }
+            $reason = EdgeFill::refusal($response) ?? $this->reason;
+            if ($reason !== null) {
+                if (
+                    $this->fill->rendered && Craft::$app->getErrorHandler()->exception === null
+                    && !in_array($this->reason, ['render', 'storage', 'changed'], true)
+                ) {
+                    EdgeRefusals::remember(
+                        $this->siteId,
+                        $this->fill->page,
+                        $this->key->testId,
+                        $this->generation,
+                        $reason
+                    );
+                }
+                return false;
+            }
+            return $response->content !== '' && $response->content === ($this->hit ?? $this->savedBody)
+                && $this->fill->seal($response, $this->plugin);
         } catch (\Throwable) {
             return false;
         }
@@ -468,7 +490,12 @@ final class VersionCache
         }
         if (!$this->formatting || $this->rendered !== null || !$this->matches($event)) {
             $this->cancel('render');
-        } elseif (VersionGuard::hasSitePrivate($this->response, $this->protectedCacheControl)) {
+            return;
+        }
+        if ($this->fill) {
+            $this->fill->rendered = true;
+        }
+        if (VersionGuard::hasSitePrivate($this->response, $this->protectedCacheControl)) {
             // Check the template's headers before the after-prepare handlers make the response private again.
             $this->cancel('private');
         } elseif (VersionGuard::hasNonce($event->output)) {

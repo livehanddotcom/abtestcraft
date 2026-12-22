@@ -11,6 +11,7 @@ use livehand\abtestcraft\edge\EdgeBundle;
 use livehand\abtestcraft\edge\EdgeMap;
 use livehand\abtestcraft\edge\EdgePolicy;
 use livehand\abtestcraft\edge\EdgeProtocol;
+use livehand\abtestcraft\edge\EdgeRefusals;
 use livehand\abtestcraft\records\TestDescendantRecord;
 use livehand\abtestcraft\services\CascadeService;
 use livehand\abtestcraft\services\RoutingService;
@@ -194,6 +195,62 @@ final class EdgeMapIntegrationTest extends EdgeCase
             ['status' => 'completed'], ['id' => $test->id])->execute();
         Generations::rotate($test->id);
         self::assertSame([], $this->map()['paths']);
+    }
+
+    /** @group needs-blitz */
+    public function testRefusalExpiresByClockOrGenerationAndLeavesNeighboursAlone(): void
+    {
+        $this->requireBlitz();
+        $test = $this->experiment();
+        $child = $this->page(4);
+        $link = new TestDescendantRecord();
+        $link->testId = $test->id;
+        $link->siteId = $this->siteId;
+        $link->controlEntryId = $test->controlEntryId;
+        $link->variantAncestorId = $this->page(1)->id;
+        $link->descendantEntryId = $child->id;
+        $link->depth = 1;
+        self::assertTrue($link->save(false));
+        $this->snapshot([$this->page()->uri, $child->uri]);
+        $all = $this->map()['paths'];
+        self::assertCount(2, $all);
+        $path = EdgeMap::path(EdgeProtocol::site(), $child->uri);
+        $key = 'edgeRefusals.' . $this->siteId;
+        $state = $this->plugin->state;
+        $remember = fn() => EdgeRefusals::remember($this->siteId, $path, $test->id, Generations::read($test->id), 'session');
+        $start = time();
+        $remember();
+        $row = json_decode($state->get($key), true);
+        self::assertGreaterThanOrEqual($start + 3600, $row[$path]['until']);
+        self::assertLessThanOrEqual(time() + 3600, $row[$path]['until']);
+        self::assertSame(array_diff_key($all, [$path => true]), $this->map()['paths']);
+        $row[$path]['until'] = time();
+        $state->set($key, json_encode($row));
+        self::assertSame($all, $this->map()['paths']);
+        $remember();
+        self::assertCount(1, $this->map()['paths']);
+        Generations::rotate($test->id);
+        self::assertSame($all, $this->map()['paths']);
+        self::assertStringNotContainsString($path, EdgeBundle::summary($this->siteId));
+    }
+
+    public function testRefusalCapDropsOldestAndIsPerSite(): void
+    {
+        $this->snapshot();
+        $g = Generations::read(1);
+        $state = $this->plugin->state;
+        $key = 'edgeRefusals.' . $this->siteId;
+        $rows = [];
+        foreach (range(1, 500) as $i) {
+            $rows["/a$i"] = ['test' => 1, 'g' => $g, 'reason' => 'cookie', 'until' => time() + $i + 60];
+        }
+        $state->set($key, json_encode($rows));
+        EdgeRefusals::remember($this->siteId, '/A501', 1, $g, 'session');
+        $rows = json_decode($state->get($key), true);
+        self::assertCount(500, $rows);
+        self::assertArrayNotHasKey('/a1', $rows);
+        self::assertArrayHasKey('/A501', $rows);
+        self::assertSame([], EdgeRefusals::active($this->siteId + 1));
     }
 
     public function testSnapshotLimit(): void

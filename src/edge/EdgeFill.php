@@ -16,8 +16,11 @@ use yii\base\Event;
 /** Request-local transport. A missing or aborted render must never become a successful fill. */
 final class EdgeFill
 {
+    private const MARKER = ' data-abtc-edge="1"';
+
     /** The response check. VersionCache moves it after a cold save, which it schedules during the render. */
     public ?\Closure $accept = null;
+    public bool $rendered = false;
 
     public function __construct(
         public readonly string $page,
@@ -81,7 +84,7 @@ final class EdgeFill
         ) {
             return false;
         }
-        $marked = str_replace($beacon, '<script data-abtc-edge="1">' . substr($beacon, 8), $body);
+        $marked = str_replace($beacon, '<script' . self::MARKER . '>' . substr($beacon, 8), $body);
         if (strlen($marked) > EdgeProtocol::LIMIT) {
             return false;
         }
@@ -103,11 +106,43 @@ final class EdgeFill
 
     public static function clean(Response $response): bool
     {
-        return !VersionGuard::refusal($response) && !Craft::$app->getSession()->getIsActive()
-            && !$response->cookies->count() && !$response->headers->has('Set-Cookie')
-            && !preg_grep('/^(set-cookie|location):/i', headers_list())
-            && is_string($response->content) && strlen($response->content) <= EdgeProtocol::LIMIT
-            && stripos($response->content, '__abtc') === false;
+        return self::refusal($response) === null;
+    }
+
+    public static function refusal(Response $response): ?string
+    {
+        $reason = VersionGuard::refusal($response);
+        if (
+            $response->headers->has('Location') || $response->headers->has('X-Redirect')
+            || preg_grep('/^location:/i', headers_list())
+        ) {
+            return 'redirect';
+        }
+        if ($reason !== null) {
+            // A stream or a Content-Disposition header can also make the guard return 'status'.
+            return $reason === 'status' && $response->getStatusCode() === 200 ? 'response' : $reason;
+        }
+        if (
+            $response->cookies->count() || $response->headers->has('Set-Cookie')
+            || preg_grep('/^set-cookie:/i', headers_list())
+        ) {
+            return 'cookie';
+        }
+        if (!is_string($response->content) || stripos($response->content, '__abtc') !== false) {
+            return 'response';
+        }
+        $size = strlen($response->content);
+        if ($size > EdgeProtocol::LIMIT) {
+            return 'size';
+        }
+        // Only the transport carries this extra markup.
+        if (
+            $size + strlen(self::MARKER) > EdgeProtocol::LIMIT
+            && str_contains($response->content, ABTestCraft::getInstance()->pageVisits->getBeaconScript())
+        ) {
+            return 'size';
+        }
+        return null;
     }
 
     /**

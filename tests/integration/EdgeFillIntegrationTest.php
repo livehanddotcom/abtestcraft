@@ -11,6 +11,7 @@ use craft\web\Response;
 use craft\web\Session;
 use craft\web\TemplateResponseBehavior;
 use craft\web\View;
+use livehand\abtestcraft\edge\EdgeBundle;
 use livehand\abtestcraft\edge\EdgeFill;
 use livehand\abtestcraft\edge\EdgeMap;
 use livehand\abtestcraft\edge\EdgeOutput;
@@ -296,11 +297,34 @@ final class EdgeFillIntegrationTest extends EdgeCase
         $this->renderFill('read-session');
     }
 
-    private function renderFill(string $case = ''): void
+    public static function pageRefusals(): array
+    {
+        return [
+            ['session', 'starts a session'], ['cookie', 'sets a cookie'],
+            ['private', 'private'], ['no-store', 'no-store'], ['nonce', 'nonce'],
+            ['vary', 'Vary'], ['size', 'too large'], ['marker', 'too large'], ['redirect', 'redirect'],
+            ['status', 'status'], ['exception', null], ['generation', null], ['revision', null],
+            ['queue', null], ['transport', null],
+        ];
+    }
+
+    /**
+     * @group needs-blitz
+     * @dataProvider pageRefusals
+     */
+    public function testOnlyPageRefusalsAreRemembered(string $case, ?string $text): void
+    {
+        $this->renderFill($case, $text);
+    }
+
+    private function renderFill(string $case = '', ?string $text = null): void
     {
         $this->requireBlitz();
         $test = $this->experiment();
         $page = $this->page();
+        $this->snapshot([$page->uri]);
+        $map = fn() => json_decode(EdgeMap::body($this->plugin, EdgeProtocol::site()), true)['paths'];
+        self::assertNotEmpty($map());
         $decision = new Decision(Decision::IN_TEST, $test, 'variant');
         $key = VersionKey::forEdgeCopy($decision, $this->siteId, $page->uri, Generations::read($test->id));
         $path = EdgeMap::path(EdgeProtocol::site(), $page->uri);
@@ -358,11 +382,77 @@ final class EdgeFillIntegrationTest extends EdgeCase
             $cache->lookup($event);
             self::assertNull($cache->hit);
             $output = '<html>cold variant' . $this->plugin->pageVisits->getBeaconScript() . '</html>';
+            switch ($case) {
+                case 'session':
+                    $session = $this->createPartialMock(Session::class, ['getId']);
+                    $session->method('getId')->willReturn('closed');
+                    Craft::$app->set('session', $session);
+                    break;
+                case 'cookie':
+                    $this->response->cookies->add(new Cookie(['name' => 'cart', 'value' => '1']));
+                    break;
+                case 'private':
+                case 'no-store':
+                    $this->response->headers->set('Cache-Control', $case);
+                    break;
+                case 'vary':
+                    $this->response->headers->set('Vary', 'Cookie');
+                    break;
+                case 'nonce':
+                    $output .= '<script nonce="example"></script>';
+                    break;
+                case 'size':
+                    $output .= str_repeat('x', EdgeProtocol::LIMIT);
+                    break;
+                case 'marker':
+                    $output = str_pad($output, EdgeProtocol::LIMIT);
+                    break;
+                case 'redirect':
+                    $this->response->headers->set('Location', '/other');
+                    $this->response->setStatusCode(302);
+                    break;
+                case 'status':
+                    $this->response->setStatusCode(410);
+                    break;
+                case 'generation':
+                case 'revision':
+                    Generations::rotate($case === 'generation' ? $test->id : $test->id + 1);
+                    $this->response->headers->set('Cache-Control', 'no-store');
+                    break;
+                case 'queue':
+                    $this->plugin->state->set(\livehand\abtestcraft\services\CascadeService::QUEUED_REBUILD_KEY . $test->id, '{}');
+                    $this->response->headers->set('Cache-Control', 'no-store');
+                    break;
+                case 'exception':
+                    $cache->failed();
+                    $this->response->setStatusCode(500);
+                    break;
+                case 'transport':
+                    $output .= '__abtc';
+                    break;
+            }
             $event->output = $output;
             $cache->rendered($event);
             $this->response->content = $output;
             // Craft's and then Yii's class listeners, in their real order.
             $this->response->trigger(Response::EVENT_AFTER_PREPARE);
+            if ($case !== '') {
+                self::assertFalse($accepted);
+                $summary = EdgeBundle::summary($this->siteId);
+                if ($text === null) {
+                    self::assertStringNotContainsString('served by your server', $summary);
+                    self::assertNull($this->plugin->state->get('edgeRefusals.' . $this->siteId));
+                    return;
+                }
+                self::assertStringContainsString("$path: served by your server", $summary);
+                self::assertStringContainsString($text, $summary);
+                self::assertStringContainsString('until ', $summary);
+                self::assertStringNotContainsString($path, EdgeBundle::summary($this->siteId, true));
+                self::assertSame([], $map(), 'Even the warm map immediately drops the page');
+                self::assertFalse(VisitorRecord::find()->where(['testId' => $test->id])->exists());
+                self::assertFalse(DailyStatsRecord::find()->where(['testId' => $test->id])->exists());
+                return;
+            }
             self::assertSame($output, $storage->get($key->model()));
             self::assertTrue($accepted);
             self::assertStringContainsString('data-abtc-edge="1"', $this->response->content);

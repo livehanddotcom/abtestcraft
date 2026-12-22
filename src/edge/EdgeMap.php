@@ -103,6 +103,7 @@ final class EdgeMap
         if (self::revision() !== $revision || time() >= $start + 60) {
             return null;
         }
+        $map = EdgeRefusals::filter($id, $map);
         $body = json_encode($map + ['issued' => $start, 'validUntil' => $start + 60], self::FLAGS);
         return strlen($body) <= EdgeProtocol::LIMIT ? $body : null;
     }

@@ -108,6 +108,7 @@ abstract class EdgeCase extends Unit
         $app->set('session', $session);
         $transaction = $app->getDb()->beginTransaction();
         $this->restore[] = fn() => $transaction->rollBack();
+        $this->plugin->state->delete('edgeRefusals.' . $this->siteId);
         $this->web($this->base);
     }
 

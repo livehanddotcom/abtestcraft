@@ -102,7 +102,7 @@ final class EdgeBundle
         throw new \RuntimeException('Unknown site.');
     }
 
-    public static function summary(int $siteId): string
+    public static function summary(int $siteId, bool $hideNames = false): string
     {
         $plugin = ABTestCraft::getInstance();
         if (!$plugin->getSettings()->edgeMode) {
@@ -113,6 +113,11 @@ final class EdgeBundle
             $state = 'waiting for a rebuild of pages below a test. Run the Craft queue to update the map';
         }
         $check = Craft::$app->getCache()->get('abtc.check.' . $siteId) ?: 'No recent Check';
-        return "\nEdge " . EdgeProtocol::BUILD . " $state. Map 60s, copy 120s. $check";
+        $summary = "\nEdge " . EdgeProtocol::BUILD . " $state. Map 60s, copy 120s. $check";
+        foreach (EdgeRefusals::active($siteId) as $path => $reason) {
+            $address = $hideNames ? '[page]' : $path;
+            $summary .= "\nSite $siteId {$address}: served by your server, $reason";
+        }
+        return $summary;
     }
 }
