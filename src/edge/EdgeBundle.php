@@ -109,6 +109,9 @@ final class EdgeBundle
             return '';
         }
         $state = EdgePolicy::effective($plugin) ? 'active' : 'unavailable (verify site, secret and version cache)';
+        if (EdgeMap::waitingForRebuild()) {
+            $state = 'waiting for a rebuild of pages below a test. Run the Craft queue to update the map';
+        }
         $check = Craft::$app->getCache()->get('abtc.check.' . $siteId) ?: 'No recent Check';
         return "\nEdge " . EdgeProtocol::BUILD . " $state. Map 60s, copy 120s. $check";
     }

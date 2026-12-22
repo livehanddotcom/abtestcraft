@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\tests\integration;
 use Craft;
 use livehand\abtestcraft\tests\Support\EdgeCase;
 use craft\mutex\Mutex;
+use livehand\abtestcraft\edge\EdgeBundle;
 use livehand\abtestcraft\edge\EdgeMap;
 use livehand\abtestcraft\edge\EdgePolicy;
 use livehand\abtestcraft\edge\EdgeProtocol;
@@ -150,6 +151,29 @@ final class EdgeMapIntegrationTest extends EdgeCase
         ]]);
         $this->snapshot([$uri]);
         self::assertSame([], $this->map()['paths']);
+    }
+
+    /** @group needs-blitz */
+    public function testMixedCaseAddressUsesOnlyTheCanonicalSpelling(): void
+    {
+        $this->requireBlitz();
+        $test = $this->experiment();
+        $uri = 'shop/CaMpaign';
+        Craft::$app->db->createCommand()->update('{{%elements_sites}}', ['uri' => $uri],
+            ['elementId' => $this->page()->id, 'siteId' => $this->siteId])->execute();
+        $this->snapshot([strtolower($uri)]);
+        self::assertSame([EdgeMap::path(EdgeProtocol::site(), $uri) => (string)$test->id], $this->map()['paths']);
+    }
+
+    public function testDiagnosticsExplainsTheQueueWaitUntilTheJobStarts(): void
+    {
+        $this->snapshot();
+        $key = CascadeService::QUEUED_REBUILD_KEY . '12';
+        $this->plugin->state->set($key, '{}');
+        self::assertNull($this->body());
+        self::assertStringContainsString('Run the Craft queue', EdgeBundle::summary($this->siteId));
+        $this->plugin->state->set($key, '');
+        self::assertStringNotContainsString('Run the Craft queue', EdgeBundle::summary($this->siteId));
     }
 
     /** @group needs-blitz */

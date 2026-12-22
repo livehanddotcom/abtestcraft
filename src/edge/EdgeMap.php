@@ -8,6 +8,7 @@ use Craft;
 use craft\base\Element;
 use craft\db\Query;
 use craft\elements\Entry;
+use yii\db\Expression;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Decision;
 use livehand\abtestcraft\models\Test;
@@ -35,13 +36,16 @@ final class EdgeMap
         return $test?->isRunning() && $test->siteId === $site ? $test : null;
     }
 
+    public static function waitingForRebuild(): bool
+    {
+        return (new Query())->from('{{%abtestcraft_state}}')->where(['like', 'key', CascadeService::QUEUED_REBUILD_KEY])
+            ->andWhere(['<>', 'value', '']) // RebuildCascadeJob leaves an empty row when it takes the job.
+            ->exists();
+    }
+
     private static function revision(): ?array
     {
-        if (
-            (new Query())->from('{{%abtestcraft_state}}')->where(['like', 'key', CascadeService::QUEUED_REBUILD_KEY])
-                ->andWhere(['<>', 'value', '']) // RebuildCascadeJob leaves an empty row when it takes the job.
-                ->exists()
-        ) {
+        if (self::waitingForRebuild()) {
             return null;
         }
         $revision = Generations::revision();
@@ -111,15 +115,25 @@ final class EdgeMap
         $truncated = count($uris) >= 2000;
         $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
         foreach (array_chunk(array_keys($uris), 100) as $chunk) {
-            $entries = Entry::find()->siteId($id)->status(Entry::STATUS_LIVE)->uri($chunk)
+            // The layer 1 snapshot folds case for routing. Only publish the spelling stored by Craft.
+            $entries = Entry::find()->siteId($id)->status(Entry::STATUS_LIVE)
+                ->andWhere(['in', new Expression('LOWER([[elements_sites.uri]])'), array_map('strtolower', $chunk)])
                 ->select(['elements.id', 'elements_sites.uri'])->asArray()->all();
-            $lookup = array_column($entries, 'id', 'uri');
-            foreach ($chunk as $uri) {
-                $path = self::path($site, (string)$uri);
-                if (!$path || !isset($lookup[$uri]) || VersionKey::reserved($path)) {
+            $lookup = [];
+            foreach ($entries as $entry) {
+                $lookup[strtolower($entry['uri'])][] = $entry;
+            }
+            foreach ($chunk as $address) {
+                $matches = $lookup[strtolower((string)$address)] ?? [];
+                if (count($matches) !== 1) {
                     continue;
                 }
-                $test = self::owner($plugin, (int)$lookup[$uri], $id);
+                $uri = $matches[0]['uri'];
+                $path = self::path($site, $uri);
+                if (!$path || VersionKey::reserved($path)) {
+                    continue;
+                }
+                $test = self::owner($plugin, (int)$matches[0]['id'], $id);
                 if (!$test || !$test->id || !$test->dateUpdated) {
                     continue;
                 }

@@ -281,6 +281,23 @@ final class EdgeFillIntegrationTest extends EdgeCase
      */
     public function testColdFillIsCheckedAfterItsSave(): void
     {
+        $this->renderFill();
+    }
+
+    /** @group needs-blitz */
+    public function testColdBlitzListenerCanDeclineBeforeTwig(): void
+    {
+        $this->renderFill('read-no-store');
+    }
+
+    /** @group needs-blitz */
+    public function testWarmBlitzListenerCanDeclineBeforeTwig(): void
+    {
+        $this->renderFill('read-session');
+    }
+
+    private function renderFill(string $case = ''): void
+    {
         $this->requireBlitz();
         $test = $this->experiment();
         $page = $this->page();
@@ -311,6 +328,33 @@ final class EdgeFillIntegrationTest extends EdgeCase
         $this->plugin->set('routing', new RoutingService());
         try {
             $this->plugin->routing->handleBeforeRender($event);
+            if (str_starts_with($case, 'read-')) {
+                if ($case === 'read-session') {
+                    $storage->save('warm', $key->model(), null, false);
+                }
+                $read = false;
+                $listener = function() use ($case, &$read) {
+                    $read = true;
+                    if ($case === 'read-session') {
+                        $session = $this->createPartialMock(Session::class, ['getId']);
+                        $session->method('getId')->willReturn('opened');
+                        Craft::$app->set('session', $session);
+                    } else {
+                        $this->response->headers->add('Cache-Control', 'no-store');
+                    }
+                };
+                $this->blitz->cacheRequest->on('beforeGetResponse', $listener);
+                try {
+                    $cache->lookup($event);
+                    $cache->skipDeclinedFill($event);
+                    self::assertTrue($read);
+                    self::assertFalse($event->isValid);
+                    self::assertNull($cache->hit);
+                } finally {
+                    $this->blitz->cacheRequest->off('beforeGetResponse', $listener);
+                }
+                return;
+            }
             $cache->lookup($event);
             self::assertNull($cache->hit);
             $output = '<html>cold variant' . $this->plugin->pageVisits->getBeaconScript() . '</html>';

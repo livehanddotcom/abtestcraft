@@ -413,7 +413,17 @@ final class VersionCache
                 return;
             }
             $body = $this->copies->read($this->key);
-            if ($body !== null && $this->stillCurrent($event) && $this->allowsCopy()) {
+            // A Blitz listener can make even a miss ineligible before Twig starts.
+            if ($body === null && !$this->fill) {
+                return;
+            }
+            if (!$this->stillCurrent($event) || !$this->allowsCopy()) {
+                if ($this->fill) {
+                    $this->cancel('changed');
+                }
+                return;
+            }
+            if ($body !== null) {
                 $this->hit = $body;
                 $event->isValid = false;
                 $event->handled = true;
