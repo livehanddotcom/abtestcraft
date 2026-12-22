@@ -31,6 +31,15 @@ final class EdgeSync
     private const PROOF_KEY = 'cloudflareProof';
     /** The update waiting in the queue. Apart from the connection, so writing it can't bring back a removed one. */
     private const QUEUED_KEY = 'cloudflareQueued';
+    /** Why this wasn't allowed to change anything. Apart from the connection, which may be another copy's. */
+    private const REFUSED_KEY = 'cloudflareRefused';
+    /** What answered at a site's public address */
+    private const HERE = 'here';
+    private const SAME_DATABASE = 'same-database';
+    private const ELSEWHERE = 'elsewhere';
+    private const NOTHING = 'nothing';
+    /** What an install says that didn't ask */
+    public const NOT_ASKED = 'other';
     private const LOCK = 'abtestcraft-cloudflare';
     /** Pages with their own route on each site. A zone holds 1,000 routes, the owner's own included. */
     public const PAGE_LIMIT = 100;
@@ -46,6 +55,8 @@ final class EdgeSync
     private \Closure $check;
     /** What this install looked like when the update was asked for */
     private string $seen = '';
+    /** Whether this has proven to be the live site in this run, so the connection is its own to write to */
+    private bool $isLive = false;
 
     public function __construct(
         private readonly ABTestCraft $plugin,
@@ -99,17 +110,20 @@ final class EdgeSync
     public function connect(): array
     {
         return $this->exclusively(function (): array {
-            $api = $this->api();
             $all = self::sites();
-            [$account, $zones] = $this->zones($api, $all);
-            $zoned = array_intersect_key($all, array_filter($zones));
-            $sites = $this->live($zoned);
+            [$live, $elsewhere] = $this->live($all);
             $old = self::state();
             // A copied database brings the original's connection along: never take over its Worker
-            $known = $old && self::moved($old, $all) === null;
-            if ($old && !$known) {
+            $isSame = $old && self::moved($old, $all) === null;
+            if ($old && !$isSame) {
                 $this->refuseSharedDatabase($old);
             }
+            $this->isLive = true;
+            $api = $this->api();
+            [$account, $zones] = $this->zones($api, $live);
+            $sites = array_intersect_key($live, array_filter($zones));
+            // Nor when another install runs one of its sites now
+            $known = $isSame && !array_intersect_key($old['sites'], $elsewhere);
             $id = $known ? $old['worker'] : 'abtestcraft-' . bin2hex(random_bytes(4));
             $state = ['worker' => $id, 'sites' => array_map(self::address(...), $sites)]
                 + ($known ? $old : []);
@@ -117,10 +131,10 @@ final class EdgeSync
                 $state['uploaded'] = ''; // The domain moved to another Cloudflare account
             }
             // (zones of sites deleted since stay until their routes are gone)
-            $state['zones'] = $zones + ($state['zones'] ?? []);
+            $state['zones'] = $zones + ($state['zones'] ?? []) + array_map(static fn() => null, $all);
             $state = ['account' => $account] + $state;
             $this->save($state);
-            return $this->apply($state, $api, $zoned, $sites);
+            return $this->apply($state, $api, $live);
         });
     }
 
@@ -151,22 +165,34 @@ final class EdgeSync
                 && !array_diff_key($all, $state['zones']);
             if ($isCurrent && !$force) {
                 // Two servers that don't share a cache each see changes the other doesn't: don't go back and forth
-                $idle = ($state['idle'] ?? 0) + 1;
+                $idle = ($state['idleAt'] ?? 0) > time() - self::QUEUED_FOR ? ($state['idle'] ?? 0) + 1 : 1;
                 $quiet = $idle > 2 ? time() + self::QUEUED_FOR : 0;
-                $this->save(['signature' => $this->seen, 'idle' => $idle, 'quietUntil' => $quiet] + $state);
+                $this->save(['signature' => $this->seen, 'idle' => $idle, 'idleAt' => time(), 'quietUntil' => $quiet]
+                    + $state);
                 return ['Nothing changed.'];
             }
+            [$live, $elsewhere] = $this->live($all);
+            $other = array_intersect_key($state['sites'], $elsewhere);
+            if ($other) {
+                throw new CloudflareException(
+                    'Another install answers at https://' . reset($other) . ', which was connected here, so nothing '
+                    . 'was changed at Cloudflare. If this is a copy of the site, leave it. If you split the sites '
+                    . 'up, connect again.',
+                    CloudflareException::NOT_THIS_INSTALL
+                );
+            }
+            $this->isLive = true;
             $api = $this->api();
             // New sites, and the ones the token couldn't see before
-            $new = array_diff_key($all, array_filter($state['zones']));
+            $new = array_diff_key($live, array_filter($state['zones']));
             if ($new) {
                 [, $zones] = $this->zones($api, $new, $state['account']);
                 $state['zones'] = $zones + $state['zones'];
-                $zoned = array_intersect_key($all, array_filter($state['zones']));
             }
-            $sites = $this->live($zoned);
+            $state['zones'] += array_map(static fn() => null, $all);
+            $sites = array_intersect_key($live, array_filter($state['zones']));
             $state['sites'] = array_map(self::address(...), $sites) + array_intersect_key($state['sites'], $all);
-            return $this->apply($state, $api, $zoned, $sites);
+            return $this->apply($state, $api, $live);
         });
     }
 
@@ -186,10 +212,25 @@ final class EdgeSync
                 return ["Forgot the connection. The Worker {$state['worker']} is still at Cloudflare, as this isn't "
                     . 'the address it was connected for.'];
             }
-            $this->live(array_intersect_key($sites, $state['sites']));
-            $this->api()->deleteWorker($state['account'], $state['worker']);
+            $connected = array_intersect_key($sites, $state['sites']);
+            [$live] = $this->live($connected);
+            $this->isLive = true;
+            $api = $this->api();
+            if (count($live) === count($connected)) {
+                $api->deleteWorker($state['account'], $state['worker']);
+                $this->plugin->state->delete(self::STATE_KEY);
+                return ["Removed the Worker {$state['worker']} and its routes from Cloudflare."];
+            }
+            // Another install may use the same Worker for the sites that don't answer here
+            $log = $skipped = [];
+            $held = array_map(static fn() => true, array_diff_key($sites, $live));
+            foreach (array_unique(array_filter(array_intersect_key($state['zones'], $live))) as $zone) {
+                $this->routes($api, $state, $zone, [], $held, static fn() => null, true, $log, $skipped);
+            }
             $this->plugin->state->delete(self::STATE_KEY);
-            return ["Removed the Worker {$state['worker']} and its routes from Cloudflare."];
+            $log[] = "The Worker {$state['worker']} is still at Cloudflare, as not every site it was made for answers "
+                . 'as this install. If nothing else uses it, delete it there.';
+            return $log;
         });
     }
 
@@ -246,27 +287,41 @@ final class EdgeSync
 
     /**
      * What this install says at its public address: that its database holds the value asked for, and how it's set up,
-     * so that another copy on the same database can tell the difference
+     * so that another copy on the same database can tell the difference. Null when it didn't ask.
      */
     public static function answer(string $id): ?string
     {
-        [$value, $time] = explode('|', (string)ABTestCraft::getInstance()->state->get(self::PROOF_KEY)) + ['', '0'];
+        if (!preg_match('/^[0-9a-f]{64}$/D', $id)) {
+            return null;
+        }
+        [$value, $time] = explode('|', (string)ABTestCraft::getInstance()->state->get(self::proofKey($id))) + ['', '0'];
         if ($value === '' || (int)$time < time() - 120 || !hash_equals(hash('sha256', $value), $id)) {
             return null;
         }
-        return self::expected($value);
+        return implode('.', self::expected($value));
     }
 
-    private static function expected(string $value): string
+    /** One for each request, so copies on the same database don't overwrite each other's */
+    private static function proofKey(string $id): string
+    {
+        return self::PROOF_KEY . '.' . substr($id, 0, 16);
+    }
+
+    /** @return array{string, string, string} Proof of the value, the setup, and the environment ('' if it has no name) */
+    private static function expected(string $value): array
     {
         $plugin = ABTestCraft::getInstance();
         $on = [];
         foreach (self::sites() as $id => $site) {
             $on[$id] = EdgePolicy::effective($plugin, Craft::$app->getSites()->getSiteById((int)$id));
         }
-        return hash('sha256', 'abtc-live|' . $value) . '.' . hash('sha256', serialize([
-            $value, EdgeBundle::render(true), EdgeProtocol::forWorker(), $on, Craft::$app->env,
-        ]));
+        // Not Craft::$app->env: without a name in the environment it's the domain on the web, and empty in the console
+        $environment = (string)(App::env('CRAFT_ENVIRONMENT') ?: App::env('ENVIRONMENT'));
+        return [
+            hash('sha256', 'abtc-live|' . $value),
+            hash('sha256', serialize([$value, EdgeBundle::render(true), EdgeProtocol::forWorker(), $on])),
+            $environment === '' ? '' : hash('sha256', "abtc-env|$value|$environment"),
+        ];
     }
 
     /** What the settings page and Diagnostics show */
@@ -289,6 +344,10 @@ final class EdgeSync
         foreach ($state['skipped'] ?? [] as $page => $why) {
             $summary .= "\nServed by your server: $page, $why.";
         }
+        $refused = json_decode((string)ABTestCraft::getInstance()->state->get(self::REFUSED_KEY), true);
+        if (($refused['at'] ?? 0) >= ($state['syncedAt'] ?? 0) && isset($refused['message'])) {
+            $summary .= "\nRefused " . gmdate('Y-m-d H:i', $refused['at']) . " UTC: {$refused['message']}";
+        }
         return $summary . (empty($state['error']) ? '' : "\nLast try failed: {$state['error']}");
     }
 
@@ -302,10 +361,12 @@ final class EdgeSync
         if (!$mutex->acquire(self::LOCK)) {
             return ['Another Cloudflare update is running.'];
         }
+        $this->isLive = false;
         try {
             $this->seen = self::queued()['signature'] ?? self::signature($this->plugin);
             $done = $work();
             $this->plugin->state->delete(self::QUEUED_KEY);
+            $this->plugin->state->delete(self::REFUSED_KEY);
             return $done;
         } catch (\Throwable $e) {
             $message = $e instanceof CloudflareException ? $e->getMessage() : 'Unexpected error, see the logs.';
@@ -314,8 +375,13 @@ final class EdgeSync
                     . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')', 'abtestcraft');
             }
             $state = self::state();
-            // Another install's connection isn't ours to write to
-            if ($state && $e->getCode() !== CloudflareException::NOT_THIS_INSTALL) {
+            if (!$this->isLive) {
+                // Perhaps another copy's connection: leave it alone. (The queued update stays, which spaces the tries.)
+                $this->plugin->state->set(self::REFUSED_KEY, json_encode(
+                    ['at' => time(), 'message' => $message],
+                    JSON_THROW_ON_ERROR
+                ));
+            } elseif ($state) {
                 $this->plugin->state->delete(self::QUEUED_KEY);
                 $fails = min(6, (int)($state['fails'] ?? 0) + 1);
                 $wait = max(60 * 2 ** $fails, $e instanceof CloudflareException ? $e->retryAfter : 0);
@@ -384,20 +450,21 @@ final class EdgeSync
      * a value over each site's public address that only this install's database holds, and leave out the sites where it
      * doesn't come back.
      *
-     * @return array<int, array> The sites that are live here
+     * @return array{array<int, array>, array<int, array>} The sites that are live here, and those another install runs
      */
     private function live(array $sites): array
     {
         $answers = $this->ask(array_map(static fn(array $site) => "https://{$site['host']}{$site['action']}", $sites));
-        if (in_array(false, $answers, true)) {
+        if (in_array(self::SAME_DATABASE, $answers, true)) {
             throw new CloudflareException(
                 'The public site uses this database, but it\'s set up differently: other settings, site addresses or '
                 . 'environment. Nothing was changed at Cloudflare. If this is a copy of the site, leave it. Otherwise '
-                . 'check that no site address relies on @web, and that the web server runs the same code and settings.',
+                . 'check that no site address relies on @web, and that the web server, the console and the queue run '
+                . 'the same code and settings.',
                 CloudflareException::NOT_THIS_INSTALL
             );
         }
-        $live = array_intersect_key($sites, array_filter($answers));
+        $live = array_intersect_key($sites, array_flip(array_keys($answers, self::HERE, true)));
         if (!$live) {
             $site = (array)reset($sites);
             throw new CloudflareException(
@@ -406,13 +473,13 @@ final class EdgeSync
                 . 'block the check.'
             );
         }
-        return $live;
+        return [$live, array_intersect_key($sites, array_flip(array_keys($answers, self::ELSEWHERE, true)))];
     }
 
     /** A copy with its own address can still share the live site's database. Then the connection is the live site's. */
     private function refuseSharedDatabase(array $state): void
     {
-        if (in_array(false, $this->ask($state['asked'] ?? []), true)) {
+        if (in_array(self::SAME_DATABASE, $this->ask($state['asked'] ?? []), true)) {
             throw new CloudflareException(
                 'Another copy of this site uses the same database and is the one connected. Nothing was changed.',
                 CloudflareException::NOT_THIS_INSTALL
@@ -422,24 +489,31 @@ final class EdgeSync
 
     /**
      * @param array<int, string> $urls Where actions are, by site ID
-     * @return array<int, ?bool> True: this install. False: another one on the same database. Null: neither.
+     * @return array<int, string> What answered at each
      */
     private function ask(array $urls): array
     {
         $value = bin2hex(random_bytes(16));
-        $this->plugin->state->set(self::PROOF_KEY, $value . '|' . time());
+        $id = hash('sha256', $value);
+        $this->plugin->state->set(self::proofKey($id), $value . '|' . time());
         try {
-            $expected = self::expected($value);
-            return array_map(function (string $url) use ($value, $expected): ?bool {
-                $answer = ($this->fetch)($url . 'abtestcraft/edge/live?id=' . hash('sha256', $value));
-                return match (true) {
-                    hash_equals($expected, $answer) => true,
-                    hash_equals(substr($expected, 0, 65), substr($answer, 0, 65)) => false,
-                    default => null,
-                };
+            [$proof, $setup, $environment] = self::expected($value);
+            return array_map(function (string $url) use ($id, $proof, $setup, $environment): string {
+                $answer = ($this->fetch)($url . 'abtestcraft/edge/live?id=' . $id);
+                if ($answer === self::NOT_ASKED) {
+                    return self::ELSEWHERE;
+                }
+                $parts = explode('.', $answer);
+                if (count($parts) !== 3 || !hash_equals($proof, $parts[0])) {
+                    return self::NOTHING;
+                }
+                // An environment without a name on either side says nothing
+                $isSame = hash_equals($setup, $parts[1])
+                    && ($environment === '' || $parts[2] === '' || hash_equals($environment, $parts[2]));
+                return $isSame ? self::HERE : self::SAME_DATABASE;
             }, $urls);
         } finally {
-            $this->plugin->state->delete(self::PROOF_KEY);
+            $this->plugin->state->delete(self::proofKey($id));
         }
     }
 
@@ -455,7 +529,7 @@ final class EdgeSync
             return '';
         }
         // Only an answer that came through Cloudflare counts: a laptop can send the domain to itself
-        return $response->getStatusCode() === 200 && $response->hasHeader('CF-RAY')
+        return in_array($response->getStatusCode(), [200, 404], true) && $response->hasHeader('CF-RAY')
             ? $response->getBody()->read(256) : '';
     }
 
@@ -482,12 +556,13 @@ final class EdgeSync
     }
 
     /**
-     * @param array<int, array> $zoned Sites in a zone the token can see
-     * @param array<int, array> $sites Those that are live here
+     * @param array<int, array> $live The sites that are live here
      * @return list<string>
      */
-    private function apply(array $state, CloudflareApi $api, array $zoned, array $sites): array
+    private function apply(array $state, CloudflareApi $api, array $live): array
     {
+        $zoned = array_intersect_key(self::sites(), array_filter($state['zones']));
+        $sites = array_intersect_key($live, $zoned);
         $log = $problems = $skipped = $wanted = [];
         $pages = 0;
         $applied = $this->fingerprint($state, $zoned);
@@ -509,9 +584,9 @@ final class EdgeSync
         // Sites whose routes stay as they are in this run
         $held = array_map(static fn() => true, array_diff_key(self::sites(), $sites));
         foreach (array_intersect_key(self::sites(), $held) as $id => $site) {
-            $skipped[self::address($site)] = isset($zoned[$id])
-                ? 'its public address didn\'t answer as this install'
-                : 'the token can\'t see its domain, or it\'s in another Cloudflare account';
+            $skipped[self::address($site)] = isset($live[$id])
+                ? 'the token can\'t see its domain, or it\'s in another Cloudflare account'
+                : 'its public address didn\'t answer as this install';
             if (isset($state['sites'][$id])) {
                 $problems[] = "https://{$site['host']}{$site['base']} is left as it was: "
                     . $skipped[self::address($site)] . '.';
@@ -656,7 +731,9 @@ final class EdgeSync
             $log[] = "Added a route for $address.";
         }
         if ($remove) {
-            $state['former'] = array_diff_key($state['former'] ?? [], $former);
+            // (kept for a site that isn't done: its Check route no longer shows the earlier Worker)
+            $done = array_filter($former, static fn($address) => !$addresses[$address], ARRAY_FILTER_USE_KEY);
+            $state['former'] = array_diff_key($state['former'] ?? [], $done);
         }
         $skipped += $plan->skipped;
         return count(array_unique($wanted)) - count($plan->skipped);

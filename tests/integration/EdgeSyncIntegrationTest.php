@@ -156,10 +156,11 @@ final class EdgeSyncIntegrationTest extends EdgeCase
     public function testTheProofIsAnsweredOnlyForTheValueAskedFor(): void
     {
         self::assertNull(EdgeSync::answer(hash('sha256', '')));
-        $this->plugin->state->set('cloudflareProof', 'abc|' . time());
+        $key = 'cloudflareProof.' . substr(hash('sha256', 'abc'), 0, 16);
+        $this->plugin->state->set($key, 'abc|' . time());
         self::assertNull(EdgeSync::answer(hash('sha256', 'other')));
         self::assertNotNull(EdgeSync::answer(hash('sha256', 'abc')));
-        $this->plugin->state->set('cloudflareProof', 'abc|' . (time() - 121));
+        $this->plugin->state->set($key, 'abc|' . (time() - 121));
         self::assertNull(EdgeSync::answer(hash('sha256', 'abc')));
     }
 
@@ -456,5 +457,103 @@ final class EdgeSyncIntegrationTest extends EdgeCase
         }
         $this->plugin->state->set(EdgeSync::STATE_KEY, json_encode(['signature' => 'other'] + EdgeSync::state()));
         self::assertFalse(EdgeSync::queueIfNeeded($this->plugin));
+    }
+
+    public function testAnEnvironmentWithoutANameIsNoReasonToRefuse(): void
+    {
+        $this->experiment();
+        $live = $this->fetch;
+        $before = $_SERVER;
+        $web = '';
+        // Craft reads $_SERVER first
+        $name = static function(string $value): void {
+            unset($_SERVER['ENVIRONMENT']);
+            $_SERVER['CRAFT_ENVIRONMENT'] = $value;
+            self::assertSame($value, (string)\craft\helpers\App::env('CRAFT_ENVIRONMENT'));
+        };
+        $this->fetch = static function(string $url) use ($live, &$web, $name): string {
+            $here = $_SERVER['CRAFT_ENVIRONMENT'];
+            $name($web);
+            try {
+                return $live($url);
+            } finally {
+                $name($here);
+            }
+        };
+        try {
+            foreach ([['', ''], ['production', ''], ['', 'production'], ['production', 'production']] as [$web, $here]) {
+                $name($here);
+                $this->edgeSync()->connect();
+                self::assertContains($this->address(), $this->cloud->patterns());
+            }
+            $web = 'production';
+            $name('dev');
+            $changes = $this->cloud->changes;
+            $this->refuses(fn() => $this->edgeSync()->sync(true), 'set up differently');
+            self::assertSame($changes, $this->cloud->changes);
+            self::assertStringContainsString('set up differently', EdgeSync::summary());
+        } finally {
+            $_SERVER = $before;
+        }
+    }
+
+    public function testRemembersTheEarlierWorkerUntilTheSiteIsDone(): void
+    {
+        $test = $this->experiment();
+        $this->edgeSync()->connect();
+        $old = EdgeSync::state()['worker'];
+        $this->plugin->state->delete(EdgeSync::STATE_KEY);
+        TestRecord::findOne($test->id)->updateAttributes(['status' => 'paused']);
+        $this->experiment(1);
+        $silent = static fn(int $id) => throw new \RuntimeException('Worker proof missing.');
+        $this->refuses(fn() => $this->edgeSync($silent)->connect(), 'didn\'t answer on');
+        self::assertContains($old, EdgeSync::state()['former']);
+        self::assertContains($this->address(), $this->cloud->patterns($old));
+        $this->edgeSync()->sync(true);
+        self::assertSame([], $this->cloud->patterns($old));
+        self::assertContains($this->address(1), $this->cloud->patterns(EdgeSync::state()['worker']));
+    }
+
+    public function testAFailureBeforeTheProofLeavesTheConnectionAlone(): void
+    {
+        $this->experiment();
+        $this->edgeSync()->connect();
+        $state = $this->plugin->state->get(EdgeSync::STATE_KEY);
+        $this->experiment(1);
+        self::assertTrue(EdgeSync::queueIfNeeded($this->plugin));
+        $this->fetch = static fn(string $url): string => '';
+        $this->refuses(fn() => $this->edgeSync()->sync(), 'didn\'t answer as this install');
+        self::assertSame($state, $this->plugin->state->get(EdgeSync::STATE_KEY));
+        self::assertStringContainsString('Refused ', EdgeSync::summary());
+        // The next try waits, although nothing was written to the connection
+        self::assertFalse(EdgeSync::queueIfNeeded($this->plugin));
+    }
+
+    public function testTwoInstallsNeverShareAWorkerAfterASplit(): void
+    {
+        $this->experiment();
+        $this->secondSite("https://{$this->host}/other/");
+        $this->edgeSync()->connect();
+        $first = EdgeSync::state()['worker'];
+        $check = $this->host . '/other/_abtc-edge-check';
+        self::assertContains($check, $this->cloud->patterns($first));
+        // Another install, started from a copy of this database, runs /other/ now
+        $live = $this->fetch;
+        $this->fetch = static fn(string $url): string => str_contains($url, '/other/') ? EdgeSync::NOT_ASKED : $live($url);
+        $changes = $this->cloud->changes;
+        $this->refuses(fn() => $this->edgeSync()->sync(true), 'Another install answers');
+        self::assertSame($changes, $this->cloud->changes);
+        $copied = $this->plugin->state->get(EdgeSync::STATE_KEY);
+
+        $this->edgeSync()->disconnect();
+        self::assertSame([$check], $this->cloud->patterns($first));
+        self::assertArrayHasKey($first, $this->cloud->workers);
+        self::assertNull(EdgeSync::state());
+
+        $this->plugin->state->set(EdgeSync::STATE_KEY, $copied);
+        $this->edgeSync()->connect();
+        self::assertNotSame($first, EdgeSync::state()['worker']);
+        self::assertSame([$check], $this->cloud->patterns($first));
+        self::assertContains($this->address(), $this->cloud->patterns(EdgeSync::state()['worker']));
     }
 }

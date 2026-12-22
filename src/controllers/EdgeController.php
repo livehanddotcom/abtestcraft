@@ -91,7 +91,7 @@ final class EdgeController extends Controller
         return $this->asJson(['message' => $message, 'summary' => EdgeSync::summary()]);
     }
 
-    /** Answers EdgeSync::proveLive(): only the install that asked has the value in its database */
+    /** Answers EdgeSync's question which install is live: only the install that asked has the value in its database */
     public function actionLive(string $id = ''): Response
     {
         /** @var Response $response */
@@ -100,7 +100,7 @@ final class EdgeController extends Controller
         $response->headers->set('Cache-Control', 'private, no-cache, no-store');
         $answer = EdgeSync::answer($id);
         $response->setStatusCode($answer === null ? 404 : 200);
-        $response->data = (string)$answer;
+        $response->data = $answer ?? EdgeSync::NOT_ASKED;
         return $response;
     }
 
