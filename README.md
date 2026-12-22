@@ -920,11 +920,11 @@ You connect a site once. ABTestCraft then creates the Worker, updates it when ne
 
 **Keeping it up to date.** Within a minute or so of a test starting or stopping, the scheduled check queues an update, so Craft's queue must be running. `./craft abtestcraft/cloudflare/sync` does it at once, for example at the end of a deploy. `status` shows the connection. If an update fails, tests carry on and visitors get their pages from your server; the settings page shows why, and it's tried again.
 
-**Copies of your site** (staging, a laptop) can't change the live site's Cloudflare, even with a copy of its database and the same token. Before each update, the site has to answer at its own public address, through Cloudflare. A copy that shares the live site's own database is refused too, as long as its address, settings or `CRAFT_ENVIRONMENT` differ. If a firewall or bot rule blocks that, allow requests to `/actions/abtestcraft/edge/live`.
+**Copies of your site** (staging, a laptop) can't change the live site's Cloudflare, even with a copy of its database and the same token. Before each update, the site has to answer at its own public address, through Cloudflare. A copy that shares the live site's own database is refused too, as long as its address, settings or `CRAFT_ENVIRONMENT` differ. So give each server the same `CRAFT_ENVIRONMENT` for the web, the console and the queue, and a different one on copies. If a firewall or bot rule blocks that, allow requests to `/actions/abtestcraft/edge/live`.
 
 **Several sites** work when their domains are in one Cloudflare account. The token must cover each domain. Sites it can't see are left on your server. If one site can't be updated, the others still are, and the settings page says which one and why.
 
-**A new address, or a restored backup:** select **Connect** again. ABTestCraft makes a new Worker and takes over the routes of the old one on the addresses it still serves. The settings page names the old Worker, so you can delete it in Cloudflare.
+**A new address, a restored backup, or a site moved to its own install:** select **Connect** again. ABTestCraft makes a new Worker and takes over the routes of the old one on the addresses it still serves. The settings page names the old Worker, so you can delete it in Cloudflare.
 
 **Site URLs** must not rely on `@web` for the console commands or a queue that runs from the console: set the site's full address.
 

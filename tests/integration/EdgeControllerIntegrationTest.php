@@ -105,8 +105,8 @@ final class EdgeControllerIntegrationTest extends EdgeCase
     {
         $this->web('/actions/abtestcraft/edge/live');
         $response = $this->controller()->actionLive(hash('sha256', 'mine'));
-        self::assertSame([404, ''], [$response->statusCode, $response->data]);
-        $this->plugin->state->set('cloudflareProof', 'mine|' . time());
+        self::assertSame([404, 'other'], [$response->statusCode, $response->data]);
+        $this->plugin->state->set('cloudflareProof.' . substr(hash('sha256', 'mine'), 0, 16), 'mine|' . time());
         $response = $this->controller()->actionLive(hash('sha256', 'mine'));
         self::assertSame(200, $response->statusCode);
         self::assertStringStartsWith(hash('sha256', 'abtc-live|mine') . '.', $response->data);
