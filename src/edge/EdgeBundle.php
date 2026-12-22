@@ -34,12 +34,12 @@ final class EdgeBundle
                 if ($skipInvalid) {
                     continue;
                 }
-                throw new \RuntimeException('Use a canonical HTTPS site URL.');
+                throw new \yii\base\InvalidConfigException("$site->name. Use a canonical HTTPS site URL.");
             }
             $base = $parts['base'];
             $index = $parts['host'] . $base;
             if (isset($routes[$index])) {
-                throw new \RuntimeException('Each site needs its own URL.');
+                throw new \yii\base\InvalidConfigException('Each site needs its own URL.');
             }
             $routes[$index] = [
                 'site' => (string)$site->id, 'host' => $parts['host'], 'base' => $base,

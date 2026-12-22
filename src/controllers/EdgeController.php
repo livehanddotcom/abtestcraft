@@ -21,11 +21,11 @@ final class EdgeController extends Controller
     {
         $this->requireCpRequest();
         $this->requireAdmin(false);
-        $problems = EdgeBundle::addressProblems();
-        if ($problems) {
-            throw new \yii\web\BadRequestHttpException('Cannot download Worker. ' . implode(' ', $problems));
+        try {
+            $bundle = EdgeBundle::render();
+        } catch (\yii\base\InvalidConfigException $e) {
+            throw new \yii\web\BadRequestHttpException('Cannot download Worker. ' . $e->getMessage());
         }
-        $bundle = EdgeBundle::render();
         return Craft::$app->getResponse()->sendContentAsFile($bundle, 'abtestcraft-worker.mjs', [
             'mimeType' => 'text/javascript',
         ]);

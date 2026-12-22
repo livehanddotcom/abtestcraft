@@ -183,6 +183,9 @@ final class EdgeControllerIntegrationTest extends EdgeCase
     public function testDownloadRefusesChangedBytes(): void
     {
         $controller = $this->cp(true, true, 'GET');
+        // The bundle must still be checked first, even when a site's address also needs fixing.
+        $this->onlyRoute('edge.test');
+        $this->site->setBaseUrl('http://edge.test/');
         EdgeOutput::$changeBundle = true;
         $this->expectExceptionMessage('Worker bundle mismatch.');
         $controller->actionDownload();
