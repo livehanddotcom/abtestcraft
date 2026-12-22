@@ -82,8 +82,9 @@ final class EdgeRefusals
                 unset($paths[$path]);
             }
         }
+        // Even a test with no remaining paths can be in a visitor's grant on a different test's page.
+        // The Worker needs all those test rows to validate the grant. Only paths enable delivery.
         $map['paths'] = (object)$paths;
-        $map['tests'] = (object)array_intersect_key($tests, array_flip($paths));
         return $map;
     }
 

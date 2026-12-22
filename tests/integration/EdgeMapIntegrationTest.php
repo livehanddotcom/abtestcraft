@@ -234,6 +234,23 @@ final class EdgeMapIntegrationTest extends EdgeCase
         self::assertStringNotContainsString($path, EdgeBundle::summary($this->siteId));
     }
 
+    /** @group needs-blitz */
+    public function testRefusedLastPathStillAllowsOtherTestsForTheSameVisitor(): void
+    {
+        $this->requireBlitz();
+        $first = $this->experiment();
+        $this->experiment(2);
+        $this->snapshot([$this->page()->uri, $this->page(2)->uri]);
+        $all = $this->map();
+        self::assertCount(2, $all['paths']);
+        $path = EdgeMap::path(EdgeProtocol::site(), $this->page()->uri);
+        EdgeRefusals::remember($this->siteId, $path, $first->id, Generations::read($first->id), 'session');
+        $filtered = $this->map();
+        self::assertSame(array_diff_key($all['paths'], [$path => true]), $filtered['paths']);
+        // Worker select() validates every assignment in a visitor's grant, even on another test's page.
+        self::assertSame($all['tests'], $filtered['tests']);
+    }
+
     public function testRefusalCapDropsOldestAndIsPerSite(): void
     {
         $this->snapshot();
