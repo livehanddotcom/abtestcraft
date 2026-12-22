@@ -87,7 +87,7 @@ final class EdgeControllerIntegrationTest extends EdgeCase
     public function testAdminCpAndPostRequired(): void
     {
         $this->onlyRoute('127.0.0.1');
-        foreach (['actionDownload', 'actionCheck'] as $method) {
+        foreach (['actionDownload', 'actionCheck', 'actionConnect', 'actionSync', 'actionDisconnect'] as $method) {
             foreach ([[true, false, 400], [false, true, 403]] as [$admin, $cp, $status]) {
                 try {
                     $this->cp($admin, $cp, 'POST')->$method();
@@ -99,6 +99,19 @@ final class EdgeControllerIntegrationTest extends EdgeCase
         }
         $this->expectException(MethodNotAllowedHttpException::class);
         $this->cp(true, true, 'GET')->actionCheck();
+    }
+
+    public function testLiveAnswersOnlyTheValueInItsOwnDatabase(): void
+    {
+        $this->web('/actions/abtestcraft/edge/live');
+        $response = $this->controller()->actionLive(hash('sha256', 'mine'));
+        self::assertSame([404, ''], [$response->statusCode, $response->data]);
+        $this->plugin->state->set('cloudflareProof', 'mine|' . time());
+        $response = $this->controller()->actionLive(hash('sha256', 'mine'));
+        self::assertSame(200, $response->statusCode);
+        self::assertSame(hash('sha256', 'abtc-live|mine'), $response->data);
+        self::assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
+        self::assertSame(404, $this->controller()->actionLive('')->statusCode);
     }
 
     public function testCheckRejectsMissingCsrfBeforeDispatch(): void

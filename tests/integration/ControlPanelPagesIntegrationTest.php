@@ -1582,6 +1582,51 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString("$('#settings-mde-help-btn')", $html, 'The Help dialogs\' script is kept');
     }
 
+    /** @group needs-blitz */
+    public function testTheSettingsPageOffersToSetUpCloudflare(): void
+    {
+        if (!Craft::$app->getPlugins()->getPlugin('blitz')) {
+            $this->markTestSkipped('Requires Blitz.');
+        }
+        $state = \livehand\abtestcraft\ABTestCraft::getInstance()->state;
+        $key = \livehand\abtestcraft\edge\EdgeSync::STATE_KEY;
+        $old = $state->get($key);
+        $config = Craft::$app->getConfig()->getGeneral();
+        $allow = $config->allowAdminChanges;
+        $page = fn() => $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
+        try {
+            $state->delete($key);
+            $html = $page();
+            $this->assertStringContainsString('dash.cloudflare.com/?to=/:account/api-tokens', $html);
+            $this->assertStringNotContainsString('data-abtc-cloudflare="connect"', $html);
+
+            putenv('ABTESTCRAFT_CLOUDFLARE_TOKEN=very-secret-token');
+            $html = $page();
+            $this->assertStringContainsString('data-abtc-cloudflare="connect"', $html);
+            $this->assertStringNotContainsString('data-abtc-cloudflare="disconnect"', $html);
+
+            $state->set($key, json_encode([
+                'worker' => 'abtestcraft-12345678', 'sites' => [1 => 'example.test/'], 'pages' => 3, 'syncedAt' => time(),
+                'skipped' => ['example.test/<b>shop' => 'the Worker "x" already covers it'], 'error' => 'Try <i>again',
+            ]));
+            // On production too, where settings are read-only
+            $config->allowAdminChanges = !method_exists(\craft\base\Plugin::class, 'getReadOnlySettingsResponse');
+            $html = $page();
+            foreach (['sync', 'connect', 'disconnect'] as $action) {
+                $button = '/<button(?![^>]*\sdisabled)[^>]*data-abtc-cloudflare="' . $action . '"[^>]*>/';
+                $this->assertMatchesRegularExpression($button, $html);
+            }
+            $this->assertStringContainsString('Pages with a route: 3', $html);
+            $this->assertStringContainsString('example.test/&lt;b&gt;shop', $html);
+            $this->assertStringNotContainsString('<i>again', $html);
+            $this->assertStringNotContainsString('very-secret-token', $html);
+        } finally {
+            putenv('ABTESTCRAFT_CLOUDFLARE_TOKEN');
+            $config->allowAdminChanges = $allow;
+            $old === null ? $state->delete($key) : $state->set($key, $old);
+        }
+    }
+
     /**
      * R16-D4: a deployed value that isn't valid said "until you save the settings", which can't be done on an
      * environment without admin changes

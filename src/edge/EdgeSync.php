@@ -416,6 +416,9 @@ final class EdgeSync
             'skipped' => array_slice($skipped, 0, 20, true), 'error' => null, 'fails' => 0, 'retryAt' => 0,
             'queuedAt' => 0,
         ] + $state);
+        if (!$this->plugin->getSettings()->edgeMode) {
+            $log[] = 'No routes yet: "Serve test visitors from Cloudflare" is off.';
+        }
         return $log ?: ['Cloudflare was already up to date.'];
     }
 
@@ -458,7 +461,9 @@ final class EdgeSync
     /** The Worker answers its Check address with a signed reply. A new route takes a moment to reach every location. */
     private function prove(int $id, array $site): string
     {
-        for ($try = 1; ; $try++) {
+        $try = 0;
+        while (true) {
+            $try++;
             try {
                 return "Site $id. " . strtok(($this->check)($id), "\n");
             } catch (\Throwable) {

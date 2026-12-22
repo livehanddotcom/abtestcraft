@@ -898,9 +898,41 @@ If Diagnostics reports `private`, check whether a layout, module or plugin sets 
 - **Caching each version** switched on and in effect (Blitz with file storage).
 - **A site URL** that's HTTPS, with each site on its own host or path.
 - **Your domain on Cloudflare,** proxied. Set **Caching Level** to **Standard**, Cloudflare's default, and don't add a Cache Everything rule for HTML pages.
-- **A Cloudflare Worker.** As of December 2026, Workers Free includes 100,000 requests a day at up to 10 ms of CPU each; Workers Paid starts at USD 5 a month. Every request on the Worker's route counts, including those it passes to your server. Keep images, styles and scripts off the route where you can: add a route for their folder (for example `example.com/assets/*`) with no Worker.
+- **A Cloudflare Worker,** which ABTestCraft can set up for you. As of December 2026, Workers Free includes 100,000 requests a day at up to 10 ms of CPU each; Workers Paid starts at USD 5 a month. Every request on the Worker's routes counts, including those it passes to your server.
 - **Craft's queue running.** While a page refresh waits in the queue, the Worker sends everyone to your server.
-- **One shared secret.**
+
+#### Letting ABTestCraft set up Cloudflare
+
+You connect a site once. ABTestCraft then creates the Worker, updates it when needed, and gives each page under a running test its own route. There's nothing else to configure in Cloudflare.
+
+1. In **ABTestCraft > Settings**, switch on **Serve test visitors from Cloudflare**.
+2. Under **Set up Cloudflare for me**, select **Create the token**. Cloudflare opens with the permissions already picked: Workers Scripts: Edit, Workers Routes: Edit and Zone: Read. Limit it to this site's domain and create it.
+3. Set it as `ABTESTCRAFT_CLOUDFLARE_TOKEN` in the environment of the live site only. Never put it in project config or `config/abtestcraft.php`.
+4. Select **Connect to Cloudflare**, or run `./craft abtestcraft/cloudflare/connect`.
+
+**Keep the token as safe as a password.** Cloudflare can limit its routes to one domain, but Worker permissions cover the whole account, so it can change any Worker there.
+
+**What it does in your account:**
+- It creates one Worker, named `abtestcraft-` and eight characters. The secret is made from Craft's security key and sent with it, so you don't need `ABTESTCRAFT_EDGE_SECRET`.
+- It adds a route for each tested page and the pages below it, up to 100 on each site, and one for the Check address. Other pages, images, styles and scripts never reach the Worker.
+- Every route fails open: if your Worker requests for the day run out, visitors get the page from your server.
+- It never changes a route or Worker that isn't its own. If one of yours already covers a tested page, that page stays on your server, and the settings page says so.
+
+**Keeping it up to date.** Within a minute or so of a test starting or stopping, the scheduled check queues an update, so Craft's queue must be running. `./craft abtestcraft/cloudflare/sync` does it at once, for example at the end of a deploy. `status` shows the connection. If an update fails, tests carry on and visitors get their pages from your server; the settings page shows why, and it's tried again.
+
+**Copies of your site** (staging, a laptop) can't change the live site's Cloudflare, even with the same database and token. Before each update, the site has to answer at its own public address, through Cloudflare. If a firewall or bot rule blocks that, allow requests to `/actions/abtestcraft/edge/live`.
+
+**Several sites** work when their domains are in one Cloudflare account. The token must cover each domain. Sites it can't see are left on your server.
+
+**Site URLs** must not rely on `@web` for the console commands or a queue that runs from the console: set the site's full address.
+
+**Removing it:** select **Disconnect**, or run `./craft abtestcraft/cloudflare/disconnect`. That deletes the Worker and its routes. Then switch the setting off, remove the token from the environment and delete it in Cloudflare. Do this before uninstalling ABTestCraft.
+
+**Moving from a setup you made by hand:** delete your Worker's routes, connect, then delete the old Worker and `ABTESTCRAFT_EDGE_SECRET`.
+
+#### Setting it up by hand
+
+Use this if you'd rather not give the site a Cloudflare token.
 
 **The secret** is 32 random bytes, base64url without padding (43 characters). To make one:
 
@@ -910,16 +942,18 @@ php -r 'echo rtrim(strtr(base64_encode(random_bytes(32)), "+/", "-_"), "="), PHP
 
 Set it as `ABTESTCRAFT_EDGE_SECRET` in your server's environment, and as the Worker secret `ABTC_EDGE_SECRET`. Never put it in project config or `config/abtestcraft.php`. The settings page shows whether it's set, without showing it.
 
-**Setting it up:**
+**The steps:**
 1. Set the secret on your server and in the Worker.
 2. In **ABTestCraft > Settings**, switch on **Serve test visitors from Cloudflare**. Nothing changes for visitors until the Worker's route covers their pages.
 3. Select **Download Worker**. The file includes the addresses of all your sites. If one uses HTTP, **Check** names the site and still checks the others. Set the site's base URL to HTTPS before downloading the Worker.
 4. Create the Worker from that file, with compatibility date `2026-12-01`.
 5. Add a route for just the Check address, `<your site>/_abtc-edge-check` (for a site at a path, `<host>/<path>/_abtc-edge-check`). Set the route to fail open. Add routes in Cloudflare's dashboard (your domain > **Workers Routes**), not in a Wrangler config file: deploying with Wrangler sets the routes it lists back to failing closed.
 6. Select **Check** on the settings page. It tries pages with two active versions in turn, skips pages already marked **served by your server** and lists the addresses it tried. Look for **Two versions verified** and the verified address. If no pair works, review the reasons shown. If the second copy failed, check that Cloudflare's Caching Level is Standard. If Check ran out of time, run it again.
-7. Add the route for the whole site (for example `example.com/*`), also failing open.
+7. Add a fail-open route for each page you're testing (`example.com/pricing`), or for the whole site (`example.com/*`). With the whole site, also add a route without a Worker for your images, styles and scripts (for example `example.com/assets/*`), so they don't use up requests.
 
-**After updating ABTestCraft, or changing a site's URL,** download the Worker again and redeploy it. Until you do, the old Worker sends every visitor to your server.
+**After changing a site's URL, or when the changelog says the Worker changed,** download the Worker again and redeploy it. Until you do, the old Worker sends every visitor to your server.
+
+#### Using it
 
 **Freshness.** After a test is paused, ended, edited or shows a winner, visitors served from Cloudflare can see the old state for up to a minute. Content Blitz refreshes on its own (globals, related entries) can take up to two minutes.
 
@@ -929,9 +963,9 @@ Set it as `ABTESTCRAFT_EDGE_SECRET` in your server's environment, and as the Wor
 - Diagnostics lists each of these addresses, the reason and when Cloudflare can try again. For example, a cart in your header might start a session, or a form might set a cookie. Keep personal content on your server. If the page can be shared, check its template and cache headers. A new copy can be tried after an hour or as soon as the test's version cache is refreshed, whichever comes first.
 - In dev mode, once the Worker has loaded the page map, it adds `X-ABTestCraft-Edge-Status` (`hit`, `fill` or `pass`) and `X-ABTestCraft-Edge-Reason`. Earlier passes, including first visits and query strings, have no Worker status.
 
-**Turning it off:** take the Worker's route off first, wait a minute, then switch the setting off. Switching only the setting off stops new copies at once, but Cloudflare can serve copies it already has for up to a minute.
+**Turning it off:** if ABTestCraft set up Cloudflare, just switch the setting off: it removes the routes. By hand, take the Worker's route off first, wait a minute, then switch the setting off. Switching only the setting off stops new copies at once, but Cloudflare can serve copies it already has for up to a minute.
 
-**Changing the secret:** take visitor pages off the Worker's route and set the new secret on both ends. Allow two minutes for copies made with the old secret to expire before running **Check**. An earlier check can report an unavailable copy even when Blitz is working. Put the route back after each site verifies.
+**Changing a secret you set by hand:** take visitor pages off the Worker's route and set the new secret on both ends. Allow two minutes for copies made with the old secret to expire before running **Check**. An earlier check can report an unavailable copy even when Blitz is working. Put the route back after each site verifies.
 
 ## Several Servers
 

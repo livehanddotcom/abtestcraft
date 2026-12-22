@@ -70,6 +70,7 @@ final class EdgeRoutePlan
     {
         $pattern = (string)preg_replace('~^https?://~i', '', $pattern);
         $parts = explode('/', $pattern, 2);
-        return strtolower($parts[0]) . (isset($parts[1]) ? '/' . $parts[1] : (str_ends_with($parts[0], '*') ? '' : '/'));
+        $path = isset($parts[1]) ? '/' . $parts[1] : (str_ends_with($parts[0], '*') ? '' : '/');
+        return strtolower($parts[0]) . $path;
     }
 }

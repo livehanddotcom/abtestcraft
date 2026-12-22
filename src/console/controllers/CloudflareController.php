@@ -20,7 +20,7 @@ class CloudflareController extends Controller
      */
     public function actionConnect(): int
     {
-        return $this->run_(static fn(EdgeSync $sync) => $sync->connect());
+        return $this->report(static fn(EdgeSync $sync) => $sync->connect());
     }
 
     /**
@@ -28,7 +28,7 @@ class CloudflareController extends Controller
      */
     public function actionSync(): int
     {
-        return $this->run_(static fn(EdgeSync $sync) => $sync->sync(true));
+        return $this->report(static fn(EdgeSync $sync) => $sync->sync(true));
     }
 
     /**
@@ -36,7 +36,7 @@ class CloudflareController extends Controller
      */
     public function actionDisconnect(): int
     {
-        return $this->run_(static fn(EdgeSync $sync) => $sync->disconnect());
+        return $this->report(static fn(EdgeSync $sync) => $sync->disconnect());
     }
 
     /**
@@ -49,7 +49,7 @@ class CloudflareController extends Controller
     }
 
     /** @param \Closure(EdgeSync): list<string> $work */
-    private function run_(\Closure $work): int
+    private function report(\Closure $work): int
     {
         try {
             foreach ($work(new EdgeSync(ABTestCraft::getInstance())) as $line) {
