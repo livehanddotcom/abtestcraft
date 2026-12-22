@@ -131,6 +131,9 @@ abstract class EdgeCase extends Unit
             EdgeOutput::$cookies = null;
             EdgeOutput::$changeBundle = false;
             $this->stopSigning();
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                session_destroy(); // A test that signs in opens one, and the next case starts as a guest
+            }
         }
     }
 
