@@ -25,9 +25,21 @@ final class EdgeProtocol
         return self::secret() !== null;
     }
 
+    /** The secret as the Worker takes it. Only for the upload: never show or log it. */
+    public static function forWorker(): ?string
+    {
+        $secret = self::secret();
+        return $secret === null ? null : self::encode($secret);
+    }
+
     private static function secret(): ?string
     {
         $value = App::env('ABTESTCRAFT_EDGE_SECRET');
+        if (($value === null || $value === '') && EdgeSync::hasToken()) {
+            // The plugin uploads the Worker itself, so nobody has to handle a secret. Every server has the same key.
+            $key = (string)Craft::$app->getConfig()->getGeneral()->securityKey;
+            return $key === '' ? null : hash_hmac('sha256', 'abtestcraft-edge-secret-1', $key, true);
+        }
         if (!is_string($value) || strlen($value) !== 43) {
             return null;
         }

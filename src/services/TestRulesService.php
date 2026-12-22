@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\helpers\Db;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\edge\EdgeSync;
 use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
@@ -155,6 +156,10 @@ class TestRulesService extends Component
         // and the emptied cache would fill with nothing but Craft's 503 (R17-S2, R18-X2)
         if (Craft::$app->getUpdates()->getIsUpdatePending()) {
             return $log;
+        }
+
+        if (EdgeSync::queueIfNeeded(ABTestCraft::getInstance())) {
+            $log[] = 'Queued an update of the Worker at Cloudflare.';
         }
 
         // The script on every page changed (consent settings in config/abtestcraft.php,

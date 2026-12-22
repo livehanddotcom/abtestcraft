@@ -1,10 +1,11 @@
 import { BUILD, KID, LIMIT, digest, internal, now, verify, type Route, type Snapshot } from './protocol'
 
+// The plugin's version isn't compared: a change here that needs a new Worker changes BUILD.
 export function validate(data: Snapshot, route: Route) {
   const c = data.cookies
   if (data.protocol !== 1 || data.build !== BUILD || data.kid !== KID ||
       data.site !== route.site || data.host !== route.host || data.base !== route.base ||
-      data.action !== route.action || data.cp !== route.cp || data.plugin !== route.plugin ||
+      data.action !== route.action || data.cp !== route.cp ||
       !Number.isInteger(data.issued) || data.validUntil !== data.issued + 60 ||
       data.issued > now() || data.validUntil <= now() || !/^[a-f0-9]{64}$/.test(data.policy) ||
       !c.session || !c.identity || !Array.isArray(c.consent) || !Number.isInteger(c.days) ||

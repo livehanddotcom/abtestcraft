@@ -1,7 +1,7 @@
 export const BUILD = 'abtc1.1'
 export const LIMIT = 524288
 export const KID = '1'
-export type Route = {host: string, base: string, site: string, plugin: string, action: string, cp: string}
+export type Route = {host: string, base: string, site: string, action: string, cp: string}
 export type Owner = {cookie: string, code: string, labels: string[], g: string, updated: string}
 export type Snapshot = Route & {
   protocol: number, build: string, kid: string, policy: string, dev: boolean,

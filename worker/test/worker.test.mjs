@@ -7,7 +7,7 @@ const secret = randomBytes(32)
 const mac = parts => createHmac('sha256',secret).update(parts.join('\n')).digest('base64url')
 const hash = body => createHash('sha256').update(body).digest('hex')
 const now = () => Math.floor(Date.now()/1000)
-const route = {host:'example.test', site:'1', base:'/', plugin:'1.12', action:'/actions/', cp:'/admin/'}
+const route = {host:'example.test', site:'1', base:'/', action:'/actions/', cp:'/admin/'}
 const cfg = {protocol:1,build:'abtc1.1',kid:'1',...route,policy:hash('policy'),dev:true,
   cookies:{session:'customSession',identity:'customUser',consent:['consent'],days:30,minutes:30},
   paths:{'/page':'1'},tests:{1:{code:'abcdef123456',labels:['control','variant'],g:'a'.repeat(32),

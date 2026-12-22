@@ -5,17 +5,20 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\controllers;
 
 use Craft;
+use craft\helpers\App;
 use craft\web\Controller;
 use craft\web\Response;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\edge\EdgeBundle;
 use livehand\abtestcraft\edge\EdgeMap;
 use livehand\abtestcraft\edge\EdgePolicy;
+use livehand\abtestcraft\edge\CloudflareException;
 use livehand\abtestcraft\edge\EdgeProtocol;
+use livehand\abtestcraft\edge\EdgeSync;
 
 final class EdgeController extends Controller
 {
-    protected array|int|bool $allowAnonymous = ['map'];
+    protected array|int|bool $allowAnonymous = ['map', 'live'];
 
     public function actionDownload(): \yii\web\Response
     {
@@ -56,6 +59,49 @@ final class EdgeController extends Controller
             $results[] = 'Check failed. Verify site addresses and cache settings.';
         }
         return $this->asJson(['message' => implode("\n", $results)]);
+    }
+
+    public function actionConnect(): \yii\web\Response
+    {
+        return $this->cloudflare(static fn(EdgeSync $sync) => $sync->connect());
+    }
+
+    public function actionSync(): \yii\web\Response
+    {
+        return $this->cloudflare(static fn(EdgeSync $sync) => $sync->sync(true));
+    }
+
+    public function actionDisconnect(): \yii\web\Response
+    {
+        return $this->cloudflare(static fn(EdgeSync $sync) => $sync->disconnect());
+    }
+
+    /** @param \Closure(EdgeSync): list<string> $work */
+    private function cloudflare(\Closure $work): \yii\web\Response
+    {
+        $this->requirePostRequest();
+        $this->requireCpRequest();
+        $this->requireAdmin(false);
+        App::maxPowerCaptain();
+        try {
+            $message = implode("\n", $work(new EdgeSync(ABTestCraft::getInstance())));
+        } catch (CloudflareException $e) {
+            $message = $e->getMessage();
+        }
+        return $this->asJson(['message' => $message, 'summary' => EdgeSync::summary()]);
+    }
+
+    /** Answers EdgeSync::proveLive(): only the install that asked has the value in its database */
+    public function actionLive(string $id = ''): Response
+    {
+        /** @var Response $response */
+        $response = Craft::$app->getResponse();
+        $response->format = Response::FORMAT_RAW;
+        $response->headers->set('Cache-Control', 'private, no-cache, no-store');
+        $answer = EdgeSync::answer($id);
+        $response->setStatusCode($answer === null ? 404 : 200);
+        $response->data = (string)$answer;
+        return $response;
     }
 
     public function actionMap(): Response

@@ -3,7 +3,7 @@ import {classify,reserved} from '../src/policy'
 import {validate} from '../src/map'
 import {BUILD, KID,now} from '../src/protocol'
 
-const route={site:'2',base:'/fr/',plugin:'1.12',host:'example.test',action:'/fr/run/',cp:'/fr/admin/'}
+const route={site:'2',base:'/fr/',host:'example.test',action:'/fr/run/',cp:'/fr/admin/'}
 const map=()=>({
   ...route,protocol:1,build:BUILD,kid:KID,issued:now(),validUntil:now()+60,
   cookies:{session:'CraftSessionId',identity:'id',days:30,minutes:30,consent:[]},
@@ -14,7 +14,7 @@ it('accepts a site root and non-contiguous active labels',()=>{
   expect(validate(map(),route).paths['/fr/']).toBe('3')
 })
 it.each([
-  {site:'3'},{host:'other.test'},{base:'/'},{plugin:'older'},{build:'older'},{kid:'2'},
+  {site:'3'},{host:'other.test'},{base:'/'},{build:'older'},{kid:'2'},
   {validUntil:0},{issued:now()+20},{issued:now()-70,validUntil:now()-10},
   {paths:{'/fr/example':'5'}},{paths:{'/other':'3'}},{paths:{'/fr/x?y':'3'}},
   {paths:Object.fromEntries(Array.from({length:2001},(_,i)=>['/fr/'+i,'3']))}

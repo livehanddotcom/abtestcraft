@@ -71,6 +71,44 @@
         value: settings.edgeMinutes, errors: settings.getErrors('edgeMinutes'),
         disabled: settings.isSetInConfigFile('edgeMinutes'), warning: settings.settingWarning('edgeMinutes'),
     }) }}
+    <h3>{{ 'Set up Cloudflare for me'|t('abtestcraft') }}</h3>
+    {% if cloudflareHasToken|default(false) %}
+        <p>{{ 'ABTestCraft creates a Worker in your Cloudflare account, keeps it up to date, and adds a route for each page under a running test. It changes nothing else there.'|t('abtestcraft') }}</p>
+        <button type="button" class="btn" data-abtc-cloudflare="{{ cloudflareSummary ? 'sync' : 'connect' }}" data-abtc-usable>
+            {{- (cloudflareSummary ? 'Update now' : 'Connect to Cloudflare')|t('abtestcraft') -}}
+        </button>
+        {% if cloudflareSummary %}
+            <button type="button" class="btn" data-abtc-cloudflare="connect" data-abtc-usable>{{ 'Connect again'|t('abtestcraft') }}</button>
+            <button type="button" class="btn" data-abtc-cloudflare="disconnect" data-abtc-usable
+                data-abtc-confirm="{{ 'Remove the Worker and its routes from Cloudflare? Your tests keep running from your server.'|t('abtestcraft') }}">
+                {{- 'Disconnect'|t('abtestcraft') -}}
+            </button>
+        {% endif %}
+    {% else %}
+        <p>{{ 'Create a Cloudflare token for this site\'s domain, set it as ABTESTCRAFT_CLOUDFLARE_TOKEN in the site\'s environment, then reload this page. The token can change any Worker in the Cloudflare account, so keep it as safe as a password.'|t('abtestcraft') }}</p>
+        <a class="btn" href="{{ cloudflareTokenUrl|default('') }}" target="_blank" rel="noopener noreferrer">{{ 'Create the token'|t('abtestcraft') }}</a>
+    {% endif %}
+    <pre data-abtc-cloudflare-result role="status">{{ cloudflareSummary|default('') }}</pre>
+    {% js %}
+        document.querySelectorAll('[data-abtc-cloudflare]').forEach(function (button, _, all) {
+            button.addEventListener('click', async function () {
+                if (this.dataset.abtcConfirm && !confirm(this.dataset.abtcConfirm)) return;
+                all.forEach(b => { b.disabled = true; });
+                const output = document.querySelector('[data-abtc-cloudflare-result]');
+                output.textContent = {{ 'Working. This can take half a minute.'|t('abtestcraft')|json_encode|raw }};
+                try {
+                    const {data} = await Craft.sendActionRequest('POST', 'abtestcraft/edge/' + this.dataset.abtcCloudflare);
+                    output.textContent = data.message + (data.summary ? '\n\n' + data.summary : '');
+                } catch {
+                    output.textContent = {{ 'Could not reach Cloudflare setup. Try again.'|t('abtestcraft')|json_encode|raw }};
+                } finally {
+                    all.forEach(b => { b.disabled = false; });
+                }
+            });
+        });
+    {% endjs %}
+
+    <h3>{{ 'Or set it up by hand'|t('abtestcraft') }}</h3>
     <p>ABTESTCRAFT_EDGE_SECRET {{ edgeSecretReady|default(false) ? '••••••••' : 'missing or invalid' }}</p>
     {% if edgeAddressProblems|default([]) %}
         <p class="warning">Cannot download Worker. {{ edgeAddressProblems|join(' ') }}</p>

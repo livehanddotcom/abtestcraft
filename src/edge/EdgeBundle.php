@@ -43,14 +43,15 @@ final class EdgeBundle
             }
             $routes[$index] = [
                 'site' => (string)$site->id, 'host' => $parts['host'], 'base' => $base,
-                'plugin' => ABTestCraft::getInstance()->version, 'action' => $base . $config->actionTrigger . '/',
+                'action' => $base . $config->actionTrigger . '/',
                 'cp' => $base . $config->cpTrigger . '/',
             ];
         }
         return array_values($routes);
     }
 
-    public static function render(): string
+    /** @param bool $skipInvalid Leave out sites without an HTTPS address, rather than refuse */
+    public static function render(bool $skipInvalid = false): string
     {
         $dir = dirname(__DIR__) . '/resources/edge/';
         $script = file_get_contents($dir . 'worker.mjs');
@@ -61,7 +62,23 @@ final class EdgeBundle
         ) {
             throw new \RuntimeException('Worker bundle mismatch.');
         }
-        return str_replace('__ABTC_ROUTES__', json_encode(self::routes(), JSON_THROW_ON_ERROR), $script);
+        return str_replace('__ABTC_ROUTES__', json_encode(self::routes($skipInvalid), JSON_THROW_ON_ERROR), $script);
+    }
+
+    public static function compatibilityDate(): string
+    {
+        $manifest = (string)file_get_contents(dirname(__DIR__) . '/resources/edge/manifest.json');
+        return json_decode($manifest, true, 8, JSON_THROW_ON_ERROR)['compatibilityDate'];
+    }
+
+    /** A host's public address. Private ones are refused, so a check can't be sent into the server's own network. */
+    public static function address(string $host): string
+    {
+        $address = gethostbyname($host);
+        if (!filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+            throw new \RuntimeException('Use a public HTTPS hostname.');
+        }
+        return $address;
     }
 
     public static function check(int $siteId): string
@@ -71,10 +88,7 @@ final class EdgeBundle
                 continue;
             }
             $host = $route['host'];
-            $address = gethostbyname($host);
-            if (!filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
-                throw new \RuntimeException('Use a public HTTPS hostname.');
-            }
+            $address = self::address($host);
             $path = $route['base'] . '_abtc-edge-check';
             $time = time();
             $nonce = EdgeProtocol::encode(random_bytes(16));
@@ -157,6 +171,17 @@ final class EdgeBundle
         }
         $check = Craft::$app->getCache()->get('abtc.check.' . $siteId) ?: 'No recent Check';
         $summary = "\nEdge " . EdgeProtocol::BUILD . " $state. Map 60s, copy 120s. $check";
+        $connection = EdgeSync::state();
+        if ($connection) {
+            // Counts only: the summary on the settings page names pages
+            $summary .= sprintf(
+                "\nCloudflare set up by ABTestCraft: %d pages with a route, %d left out, last updated %s%s",
+                $connection['pages'] ?? 0,
+                count($connection['skipped'] ?? []),
+                ($connection['syncedAt'] ?? 0) ? gmdate('Y-m-d H:i', $connection['syncedAt']) . ' UTC' : 'never',
+                empty($connection['error']) ? '.' : '. The last try failed.'
+            );
+        }
         foreach (EdgeRefusals::active($siteId) as $path => $reason) {
             $address = $hideNames ? '[page]' : $path;
             $summary .= "\nSite $siteId {$address}: served by your server, $reason";
