@@ -861,6 +861,14 @@ class PageCacheService extends Component
     }
 
     /**
+     * Whether the plugin has been switched off, and clearIfSwitchedBackOn() hasn't dealt with it yet
+     */
+    public function wasSwitchedOff(): bool
+    {
+        return ABTestCraft::getInstance()->state->get(self::SWITCHED_OFF_KEY) === '1';
+    }
+
+    /**
      * Switched back on since it was switched off: pages cached while it was
      * off were cached without the test, and are served without Craft running
      *
@@ -868,11 +876,10 @@ class PageCacheService extends Component
      */
     public function clearIfSwitchedBackOn(): bool
     {
-        $state = ABTestCraft::getInstance()->state;
-        if ($state->get(self::SWITCHED_OFF_KEY) !== '1') {
+        if (!$this->wasSwitchedOff()) {
             return false;
         }
-        $state->set(self::SWITCHED_OFF_KEY, '');
+        ABTestCraft::getInstance()->state->set(self::SWITCHED_OFF_KEY, '');
         $this->clearLiveTestPages();
         // Every page cached while it was off was cached without the page script, so goals counted on any page (a
         // thank-you page) and the first-visit cookie went missing there for good (R14-P3): all of them, as when

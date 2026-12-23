@@ -14,6 +14,7 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use craft\services\Plugins;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\jobs\UpdateVariantDraftsJob;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\migrations\Install;
 use livehand\abtestcraft\models\Activity;
@@ -2619,6 +2620,79 @@ class VariantDraftsIntegrationTest extends Unit
             $this->assertSame(array_fill(0, 4, $postDate), $dates(), $how);
             $variant = $plugin->tests->getTestById((int) $test->id)->getVariantEntry();
             $this->assertSame(["X, edited ($how)" => ['Y1 (variant)', 'Y2', 'Y3'], 'K' => []], $blocks($variant), $how);
+        }
+    }
+
+    /**
+     * It's mostly noticed during someone's page view, which merged every page's changes before it was answered: that's
+     * left to Craft's queue, a job for each page with a variant draft. A page being saved just then was skipped for
+     * good: its job is tried again.
+     */
+    public function testCatchingUpAfterSwitchingOnIsLeftToTheQueue(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $published = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $this->assertTrue($plugin->tests->completeTest($published, Test::VARIANT_VARIANT));
+        $this->assertTrue($plugin->variantDrafts->publish($published));
+        $variantTitle = fn(): string => $plugin->tests->getTestById((int) $test->id)->getVariantEntry()->title;
+        $editWhileOff = function (string $title) use ($page): void {
+            sleep(1);
+            $edited = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            SwitchedOff::during(fn() => $this->saveAs($edited, ['title' => $title]));
+        };
+        $jobs = [];
+        $catch = function (\yii\queue\PushEvent $event) use (&$jobs): void {
+            if ($event->job instanceof UpdateVariantDraftsJob) {
+                $jobs[$event->job->pageId] = $event->job;
+                $event->handled = true;
+            }
+        };
+        $queue = Craft::$app->getQueue();
+        $queue->on(\yii\queue\Queue::EVENT_BEFORE_PUSH, $catch);
+
+        try {
+            $this->duringTwoRequests(function (callable $visitor, callable $editor) use ($page, $published, $plugin, $variantTitle, $editWhileOff, $queue, &$jobs): void {
+                $pageId = (int) $page->id;
+                $startSave = fn() => $this->assertTrue(Craft::$app->getMutex()->acquire("element:{$pageId}"));
+                $endSave = fn() => Craft::$app->getMutex()->release("element:{$pageId}");
+
+                $editWhileOff('Edited while off');
+                $plugin->pageCache->markSwitchedOff();
+                $visitor(fn() => $plugin->rules->tick());
+                $this->assertSame($page->title, $variantTitle(), 'Not while the visitor waits');
+                $this->assertArrayHasKey($pageId, $jobs);
+                $this->assertArrayNotHasKey((int) $published->controlEntryId, $jobs, 'Nothing left to update there');
+
+                $editor($startSave);
+                try {
+                    $visitor(fn() => $jobs[$pageId]->execute($queue));
+                    $this->fail('It should have waited for the save');
+                } catch (\RuntimeException $e) {
+                    $this->assertTrue($jobs[$pageId]->canRetry(1, $e));
+                }
+                $editor($endSave);
+                $visitor(fn() => $jobs[$pageId]->execute($queue));
+                $this->assertSame('Edited while off', $variantTitle());
+
+                // Nobody waits for a command, so it does it at once, and leaves only what it can't do to a job
+                Craft::$app->getRequest()->setIsConsoleRequest(true);
+                $editWhileOff('Edited while off again');
+                $jobs = [];
+                $editor($startSave);
+                $visitor(fn() => $plugin->variantDrafts->catchUpWithPages());
+                $this->assertSame([$pageId], array_keys($jobs));
+                $this->assertSame('Edited while off', $variantTitle());
+                $jobs = [];
+                $editor($endSave);
+                $visitor(fn() => $plugin->variantDrafts->catchUpWithPages());
+                $this->assertSame([], $jobs);
+                $this->assertSame('Edited while off again', $variantTitle());
+            });
+        } finally {
+            $queue->off(\yii\queue\Queue::EVENT_BEFORE_PUSH, $catch);
+            $plugin->state->set(\livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY, '');
         }
     }
 

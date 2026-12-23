@@ -171,8 +171,10 @@ class TestRulesService extends Component
         // Switched back on by a deploy: pages cached while it was off. Or off without any event, which shows as a
         // running test's page in Blitz (R16-D1)
         ABTestCraft::getInstance()->pageCache->markSwitchedOffIfTestPagesCached();
-        if (ABTestCraft::getInstance()->pageCache->clearIfSwitchedBackOn()) {
+        if (ABTestCraft::getInstance()->pageCache->wasSwitchedOff()) {
+            // (first: it's not done again if clearing a large cache takes longer than this request may)
             ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
+            ABTestCraft::getInstance()->pageCache->clearIfSwitchedBackOn();
             $log[] = 'ABTestCraft was switched back on, so its tests\' cached pages were cleared.';
         }
 
