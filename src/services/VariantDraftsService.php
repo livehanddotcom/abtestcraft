@@ -26,6 +26,7 @@ use craft\events\RevisionEvent;
 use craft\fields\Addresses;
 use craft\fields\Matrix;
 use craft\db\Query;
+use craft\helpers\App;
 use craft\helpers\Db;
 use craft\helpers\ElementHelper;
 use craft\services\Drafts;
@@ -939,7 +940,7 @@ class VariantDraftsService extends Component
                 'Updating variant drafts after a revert',
                 function () use ($canonical) {
                     if ($canonical instanceof Entry) {
-                        $this->markRevertAsNewChanges($canonical);
+                        $this->markAllAsNewChanges($canonical);
                     }
                     $this->handleEntrySaved($canonical, false);
                 }
@@ -1205,18 +1206,24 @@ class VariantDraftsService extends Component
         }
     }
 
-    private function mergePage(int $pageId): void
+    /**
+     * @param bool $isInFull Whatever Craft has recorded about what changed on it, and when
+     */
+    private function mergePage(int $pageId, bool $isInFull = false): void
     {
         $page = Entry::find()->id($pageId)->site('*')->unique()->status(null)->one();
         if ($page) {
+            if ($isInFull) {
+                $this->markAllAsNewChanges($page);
+            }
             $this->mergeIntoVariantDrafts($page);
         }
     }
 
     /**
      * Switched back on: while ABTestCraft was off, nothing brought what changed on the tested pages into their
-     * variants, and variant visitors would see the old content until each page's next save. This does what that save
-     * would. For every page, whatever its date says: before Craft 5.12, a block saved by itself didn't change it.
+     * variants, and variant visitors would see the old content until that part of the page's next edit. For every page,
+     * whatever its date says: before Craft 5.12, a block saved by itself didn't change it.
      *
      * It's noticed during someone's page view or in the control panel, who shouldn't wait for it: a job for each page
      * does it. From the console it's done at once, and what fails is left to a job.
@@ -1237,6 +1244,9 @@ class VariantDraftsService extends Component
             ->orderBy(['t.controlEntryId' => SORT_ASC])
             ->column();
         $isConsole = Craft::$app->getRequest()->getIsConsoleRequest();
+        if ($isConsole) {
+            App::maxPowerCaptain();
+        }
         foreach (array_map('intval', $pageIds) as $pageId) {
             $isDone = $isConsole && FailOpen::run(
                 "Updating page {$pageId}'s variants after ABTestCraft was off",
@@ -1254,8 +1264,8 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * Bring what changed on a page into its tests' variants, once a save of it that's under way is done (it may have
-     * begun while the plugin was off)
+     * Bring whatever changed on a page while the plugin was off into its tests' variants, once a save of it that's
+     * under way is done (it may have begun before the plugin was back on)
      *
      * @throws \RuntimeException if that save takes too long
      */
@@ -1266,7 +1276,8 @@ class VariantDraftsService extends Component
             throw new \RuntimeException("Page {$pageId} is still being saved, so its variants weren't updated.");
         }
         try {
-            $this->mergePage($pageId);
+            // (in full: it may have been reverted too)
+            $this->mergePage($pageId, true);
         } finally {
             $unlockPage();
         }
@@ -2158,14 +2169,13 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * Craft doesn't record a revert's changes as new (it keeps the times of
-     * the edits that were undone), so Craft's merge, which copies only
-     * what changed since a draft's last merge, can leave a variant draft with
-     * the content the page was reverted away from. Every change the page has
-     * recorded is marked as made now: the merge then brings the variant draft
-     * the page's current content, except where the draft has its own edits.
+     * After a page is reverted, or may have been. Craft doesn't record a revert's changes as new (it keeps the times
+     * of the edits that were undone), so Craft's merge, which copies only what changed since a draft's last merge, can
+     * leave a variant draft with the content the page was reverted away from. Every change the page has recorded is
+     * marked as made now: the merge then brings the variant draft the page's current content, except where the draft
+     * has its own edits.
      */
-    private function markRevertAsNewChanges(Entry $page): void
+    private function markAllAsNewChanges(Entry $page): void
     {
         if (!$page->id || $this->testsUsingDraftsOf((int) $page->id) === []) {
             return;

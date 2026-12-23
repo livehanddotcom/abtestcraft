@@ -404,10 +404,16 @@ class ABTestCraft extends BasePlugin
         Event::on(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, function (PluginEvent $event): void {
             if ($event->plugin === $this) {
                 // Craft has switched it on already: a failure here mustn't show the admin an error (R14-F6)
-                FailOpen::run('Updating variant drafts', fn() => $this->variantDrafts->catchUpWithPages());
+                $isCaughtUp = FailOpen::run('Updating variant drafts', function (): bool {
+                    $this->variantDrafts->catchUpWithPages();
+
+                    return true;
+                }, false);
+                // (if that failed, it stays marked as switched off, and the next scheduled check does both)
                 FailOpen::run(
                     'Clearing tested pages',
-                    fn() => $this->pageCache->clearIfSwitchedBackOn() || $this->pageCache->clearLiveTestPages()
+                    fn() => ($isCaughtUp && $this->pageCache->clearIfSwitchedBackOn())
+                        || $this->pageCache->clearLiveTestPages()
                 );
             } elseif ($event->plugin->handle === 'blitz') {
                 // It still has the pages it had when it was switched off: a test started, or a winner shown, since

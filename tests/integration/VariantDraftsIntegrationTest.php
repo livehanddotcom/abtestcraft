@@ -2431,6 +2431,10 @@ class VariantDraftsIntegrationTest extends Unit
             return;
         }
         $this->assertSame($reordered, $order(), "The variant keeps its own order ($then)");
+        if ($then === 'during') {
+            ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
+            $this->assertSame($reordered, $order(), 'Also after the plugin was switched off for a while');
+        }
     }
 
     /**
@@ -2698,9 +2702,48 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * And a page reverted to an older revision meanwhile. Craft records as changed only what had been changed by the
+     * time of that revision. What was first changed after it keeps the time of that edit, which the variant has.
+     */
+    public function testARevertMadeWhileThePluginWasOffReachesTheVariant(): void
+    {
+        [$page] = $this->makeVersionedPage();
+        $firstTitle = $page->title;
+        // (as Craft's clean-up leaves it)
+        Db::delete('{{%changedattributes}}', ['elementId' => $page->id]);
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $this->saveAs($test->getVariantEntry(), ['postDate' => new \DateTime('2020-01-02 03:04:00')]);
+        sleep(1);
+        $this->saveAs($page, ['expiryDate' => new \DateTime('2040-01-02 03:04:00')]);
+        sleep(1);
+        $this->saveAs($page, ['title' => 'A later title', 'postDate' => new \DateTime('2021-01-02 03:04:00')]);
+        // (merged a moment after it was changed, as when the entry editor saves it)
+        sleep(1);
+        ABTestCraft::getInstance()->variantDrafts->mergeIntoVariantDrafts($page);
+        $variant = fn(): array => [$test->getVariantEntry()->title, $test->getVariantEntry()->postDate->format('Y')];
+        $this->assertSame(['A later title', '2020'], $variant());
+
+        $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)
+            ->orderBy(['elements.id' => SORT_DESC])->offset(1)->one();
+        $this->assertSame([$firstTitle, '2040'], [$revision->title, $revision->expiryDate?->format('Y')]);
+        sleep(1);
+        SwitchedOff::during(function () use ($revision): void {
+            Craft::$app->getRevisions()->revertToRevision($revision, (int) $this->admin->id);
+            Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+        });
+        $this->assertSame($firstTitle, Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one()->title);
+        $this->assertSame(['A later title', '2020'], $variant(), 'Off: the variant stays as it was');
+
+        $switchedOn = new PluginEvent(['plugin' => ABTestCraft::getInstance()]);
+        Event::trigger(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, $switchedOn);
+
+        $this->assertSame([$firstTitle, '2020'], $variant(), 'The page as it is now, and the variant\'s own change');
+    }
+
+    /**
      * It's mostly noticed during someone's page view, which merged every page's changes before it was answered: that's
      * left to Craft's queue, a job for each page with a variant draft. A page being saved just then was skipped for
-     * good: its job is tried again.
+     * good: another job tries again.
      */
     public function testCatchingUpAfterSwitchingOnIsLeftToTheQueue(): void
     {
@@ -2717,9 +2760,15 @@ class VariantDraftsIntegrationTest extends Unit
             SwitchedOff::during(fn() => $this->saveAs($edited, ['title' => $title]));
         };
         $jobs = [];
-        $catch = function (\yii\queue\PushEvent $event) use (&$jobs): void {
+        $delays = [];
+        $isQueueDown = false;
+        $catch = function (\yii\queue\PushEvent $event) use (&$jobs, &$delays, &$isQueueDown): void {
             if ($event->job instanceof UpdateVariantDraftsJob) {
+                if ($isQueueDown) {
+                    throw new \RuntimeException('The queue is down');
+                }
                 $jobs[$event->job->pageId] = $event->job;
+                $delays[] = (int) $event->delay;
                 $event->handled = true;
             }
         };
@@ -2727,7 +2776,7 @@ class VariantDraftsIntegrationTest extends Unit
         $queue->on(\yii\queue\Queue::EVENT_BEFORE_PUSH, $catch);
 
         try {
-            $this->duringTwoRequests(function (callable $visitor, callable $editor) use ($page, $published, $plugin, $variantTitle, $editWhileOff, $queue, &$jobs): void {
+            $this->duringTwoRequests(function (callable $visitor, callable $editor) use ($page, $published, $plugin, $variantTitle, $editWhileOff, $queue, &$jobs, &$delays, &$isQueueDown): void {
                 $pageId = (int) $page->id;
                 $startSave = fn() => $this->assertTrue(Craft::$app->getMutex()->acquire("element:{$pageId}"));
                 $endSave = fn() => Craft::$app->getMutex()->release("element:{$pageId}");
@@ -2739,16 +2788,38 @@ class VariantDraftsIntegrationTest extends Unit
                 $this->assertArrayHasKey($pageId, $jobs);
                 $this->assertArrayNotHasKey((int) $published->controlEntryId, $jobs, 'Nothing left to update there');
 
+                // Tried again by another job a minute later, twice (Craft's own retry keeps other jobs waiting on a site
+                // without a queue worker)
                 $editor($startSave);
+                $delays = [];
+                $visitor(fn() => $jobs[$pageId]->execute($queue));
+                $visitor(fn() => $jobs[$pageId]->execute($queue));
+                $this->assertSame([60, 60], $delays);
+                $this->assertSame($page->title, $variantTitle(), 'Not while the page is being saved');
                 try {
                     $visitor(fn() => $jobs[$pageId]->execute($queue));
-                    $this->fail('It should have waited for the save');
+                    $this->fail('The last attempt shows in Craft\'s queue as failed');
                 } catch (\RuntimeException $e) {
-                    $this->assertTrue($jobs[$pageId]->canRetry(1, $e));
+                    $this->assertStringContainsString('still being saved', $e->getMessage());
                 }
                 $editor($endSave);
                 $visitor(fn() => $jobs[$pageId]->execute($queue));
                 $this->assertSame('Edited while off', $variantTitle());
+                $this->assertCount(2, $delays, 'And not again');
+
+                // Switched on in the control panel while the queue is down: the next check tries again
+                $jobs = [];
+                $plugin->pageCache->markSwitchedOff();
+                $isQueueDown = true;
+                $visitor(fn() => Event::trigger(
+                    Plugins::class,
+                    Plugins::EVENT_AFTER_ENABLE_PLUGIN,
+                    new PluginEvent(['plugin' => $plugin])
+                ));
+                $isQueueDown = false;
+                $this->assertSame([], $jobs);
+                $visitor(fn() => $plugin->rules->tick());
+                $this->assertArrayHasKey($pageId, $jobs);
 
                 // Nobody waits for a command, so it does it at once, and leaves only what it can't do to a job
                 Craft::$app->getRequest()->setIsConsoleRequest(true);
@@ -2882,6 +2953,10 @@ class VariantDraftsIntegrationTest extends Unit
         $add($fresh(), 'R');
         $this->assertSame(['X', 'K', 'R'], $names($test->getVariantEntry()));
         $this->assertSame(['X', 'K', 'Q', 'R'], $names($fresh()), 'The page keeps its own');
+
+        // Nor when the plugin was switched off for a while, and the variant takes over all of the page again
+        ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
+        $this->assertSame(['X', 'K', 'R'], $names($test->getVariantEntry()));
 
         $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
         $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
