@@ -321,7 +321,8 @@ class SegmentsIntegrationTest extends Unit
         $this->assertTrue($test->isServingWinner());
         $this->assertFalse($test->isServingWinnerToGroup(), 'Shown to everyone instead');
 
-        // An untargeted test can't serve "to its group"
+        // An untargeted test can't serve "to its group" (on the same page, so the first winner goes first)
+        $this->assertTrue(ABTestCraft::getInstance()->tests->setServeWinner($test, false));
         $plain = $this->createTest();
         $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($plain, Test::VARIANT_VARIANT, true, true));
         $this->assertFalse($plain->serveWinnerToGroup);

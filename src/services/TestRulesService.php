@@ -279,7 +279,7 @@ class TestRulesService extends Component
             $notShown = $this->whyNotShown($test, $stats['winner']);
             $serve = $rule === Test::WINNER_SERVE && $notShown === null;
             // (unless someone paused it, or chose another rule, while its results were worked out)
-            $isStillSet = fn() => $test->isRunning() && $test->whenWinnerFound === $rule;
+            $isStillSet = fn(Test $test) => $test->isRunning() && $test->whenWinnerFound === $rule;
             if (!$this->endByItself($test, Activity::BY_WINNER_RULE, $isStillSet, $stats['winner'], $serve)) {
                 return null;
             }
@@ -388,7 +388,7 @@ class TestRulesService extends Component
             $serve = $test->whenWinnerFound === Test::WINNER_SERVE && $notShown === null;
 
             // (unless someone gave it a later end time while its results were worked out)
-            $isStillDue = fn() => self::isDue($test->scheduledEndAt);
+            $isStillDue = fn(Test $test) => self::isDue($test->scheduledEndAt);
             if ($this->endByItself($test, Activity::BY_SCHEDULE, $isStillDue, $winner, $serve)) {
                 ABTestCraft::getInstance()->notifications->sendScheduledEnd($test, $stats, $notShown);
                 $log[] = "'{$test->name}' ended on schedule"
@@ -408,13 +408,13 @@ class TestRulesService extends Component
      * End a test without anyone asking, if it's still set to: that's checked under its lock, on the test as it's
      * stored then. An ended test can't be started again.
      *
-     * @param callable(): bool $isStillSet
+     * @param callable(Test): bool $isStillSet
      */
     private function endByItself(Test $test, string $by, callable $isStillSet, ?string $winner, bool $serve): bool
     {
         $tests = ABTestCraft::getInstance()->tests;
 
-        return (bool) $tests->changeExclusively($test, fn(): bool => $isStillSet()
+        return (bool) $tests->changeExclusively($test, fn(): bool => $isStillSet($test)
             && ABTestCraft::getInstance()->activity->by($by, fn() => $tests->completeTest($test, $winner, $serve)));
     }
 

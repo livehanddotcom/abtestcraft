@@ -607,7 +607,8 @@ class VariantDraftsService extends Component
             // (held already when this is called from code that has it)
             $isMine = !$mutex->isAcquired($pageLock);
             if ($isMine && !$mutex->acquire($pageLock, $this->pageWaitSeconds)) {
-                return 'Someone is saving the page right now, so the variant isn’t published yet. Try again in a moment.';
+                return 'Someone is saving the page right now, so the variant isn’t published yet. '
+                    . 'Try again in a moment.';
             }
             try {
                 return $this->publishLocked($test, $user, $key, $warnings);
@@ -1104,7 +1105,7 @@ class VariantDraftsService extends Component
             ->where(['variantType' => Test::VARIANT_TYPE_DRAFT])
             ->column();
         foreach (array_filter(array_map('intval', $pageIds)) as $pageId) {
-            FailOpen::run("Updating page {$pageId}'s variant drafts after ABTestCraft was off", function () use ($pageId) {
+            FailOpen::run("Updating page {$pageId}'s variants after ABTestCraft was off", function () use ($pageId) {
                 // After a save of the page that's under way (it may have begun while the plugin was off)
                 $mutex = Craft::$app->getMutex();
                 $lock = "element:{$pageId}";
