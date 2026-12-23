@@ -1745,6 +1745,33 @@ class PageCacheIntegrationTest extends Unit
     }
 
     /**
+     * An unpublished page can have published ones below it: moved below a tested page, it takes them along
+     */
+    public function testAnUnpublishedPageMovedBelowATestedOneBringsThePagesBelowIt(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $test = $this->createTest($parent, $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId));
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+
+        $new = new Entry();
+        $new->sectionId = $parent->sectionId;
+        $new->typeId = $parent->typeId;
+        $new->siteId = $parent->siteId;
+        $new->title = 'Not published yet';
+        $new->setAuthorIds([(int) $this->admin->id]);
+        $this->assertTrue(Craft::$app->getDrafts()->saveElementAsDraft($new, (int) $this->admin->id));
+        $this->pageIds[] = (int) $new->id;
+        $below = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $new->id);
+        $this->assertNotContains((int) $below->id, $this->mappedIds((int) $test->id));
+
+        $draft = Entry::find()->id($new->id)->drafts()->siteId($parent->siteId)->status(null)->one();
+        $this->assertTrue($draft->getIsUnpublishedDraft());
+        $this->assertTrue(Craft::$app->getStructures()->append((int) $draft->structureId, $draft, $parent));
+
+        $this->assertContains((int) $below->id, $this->mappedIds((int) $test->id));
+    }
+
+    /**
      * R15-P2: a "Change this page" test on a parent page was refused when a test on a child page had started first
      * (started the other way round, both ran). Its child pages aren't in it, so the two don't overlap.
      */

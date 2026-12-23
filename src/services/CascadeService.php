@@ -313,7 +313,8 @@ class CascadeService extends Component
      */
     public function handleEntryMoved(Entry $entry): void
     {
-        if (!self::isPage($entry)) {
+        // (an unpublished page changes nothing by itself, but there can be published ones below it)
+        if (!self::isPage($entry) && !($entry->getIsUnpublishedDraft() && $entry->getHasDescendants())) {
             return;
         }
 
