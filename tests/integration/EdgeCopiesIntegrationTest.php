@@ -190,7 +190,6 @@ class EdgeCopiesIntegrationTest extends Unit
         }
     }
 
-    /** @group needs-blitz */
     public function testTheWithdrawalAPageReportsTakesItsCopyAway(): void
     {
         $this->configure($this->plugin->getSettings(), ['requireConsent' => true]);
@@ -210,6 +209,7 @@ class EdgeCopiesIntegrationTest extends Unit
         }
     }
 
+    /** @group needs-blitz */
     public function testDiagnosticsSayWhetherCloudflareIsUsedAndHowMuch(): void
     {
         $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
@@ -481,6 +481,7 @@ class EdgeCopiesIntegrationTest extends Unit
         self::assertEquals([$home->model()], EdgeCopies::purged([$home->model()]));
     }
 
+    /** @group needs-blitz */
     public function testBlitzCanClearAWholeSiteByItsTag(): void
     {
         $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
