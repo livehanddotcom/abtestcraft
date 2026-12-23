@@ -16,6 +16,8 @@ const SETTINGS = { versionCache: true, cloudflareCopies: true, requireConsent: f
 export const settings = more => fixture('settings', JSON.stringify({ ...SETTINGS, ...more }));
 /** New pages, a test each */
 export const setUp = () => fixture('setup');
+/** Leave the site as it was, for whatever is tested on it next */
+export const finish = () => fixture('finish');
 
 /** The stand-in's settings, and what it did */
 export const zone = async change => (await fetch(`${BASE}/__proxy`, change && { method: 'POST', body: JSON.stringify(change) })).json();
