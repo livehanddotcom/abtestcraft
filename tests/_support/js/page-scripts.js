@@ -123,7 +123,7 @@ const context = vm.createContext({
 
 let script = null;
 const runBeacon = (parentNode) => {
-    document.currentScript = { isConnected: true, parentNode, nonce: '' };
+    document.currentScript = { isConnected: true, parentNode, nonce: '', getAttribute: () => null };
     if (parentNode === body) {
         script = document.currentScript;
     }

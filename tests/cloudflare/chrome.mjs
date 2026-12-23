@@ -41,12 +41,14 @@ async function newVisitor(send, tabs, base, userAgent) {
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const tab = (method, params) => send(method, params, sessionId);
   let loads = [], reports = 0;
-  const pages = [];
+  const pages = [], codes = new Map();
   tabs.set(sessionId, (method, params) => {
     if (method === 'Page.loadEventFired') loads.splice(0).forEach(done => done());
+    // The code that was really sent: a page that hasn't changed (304) is a 200 to everything else
+    if (method === 'Network.responseReceivedExtraInfo') codes.set(params.requestId, params.statusCode);
     if (method !== 'Network.responseReceived') return;
-    const { url, status, headers, protocol } = params.response;
-    if (params.type === 'Document') pages.push({ url, status, protocol, cache: headers['cf-cache-status'] ?? headers['CF-Cache-Status'] });
+    const { url, headers, protocol } = params.response, cache = headers['cf-cache-status'] ?? headers['CF-Cache-Status'];
+    if (params.type === 'Document') pages.push({ url, protocol, cache, get code() { return codes.get(params.requestId); } });
     if (url.includes('track/page') || url.includes('track%2Fpage')) reports++;
   });
   for (const part of ['Page', 'Runtime', 'Network']) await tab(`${part}.enable`);

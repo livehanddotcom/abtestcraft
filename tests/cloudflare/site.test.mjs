@@ -54,7 +54,7 @@ test('a copy has nothing of the visitor who asked for it', async () => {
   assert.equal(page.headers.get('cache-control'), 'private, no-cache');
   assert.equal(page.headers.get('cloudflare-cdn-cache-control'), null);
   assert.ok(!page.html.includes(control.get('_abtestcraft_vid')), 'their ID');
-  const allowed = /^(age|alt-svc|cache-control|cf-.*|connection|content-(encoding|language|length|type)|date|host|keep-alive|nel|report-to|server|server-timing|speculation-rules|transfer-encoding|vary|x-(powered-by|robots-tag))$/;
+  const allowed = /^(age|alt-svc|cache-control|cf-.*|connection|content-(encoding|language|length|type)|date|host|keep-alive|last-modified|nel|report-to|server|server-timing|speculation-rules|transfer-encoding|vary|x-(powered-by|robots-tag))$/;
   assert.deepEqual([...page.headers.keys()].filter(name => !allowed.test(name)), []);
 });
 

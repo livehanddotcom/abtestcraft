@@ -375,8 +375,8 @@ class EdgeCopiesIntegrationTest extends Unit
             self::assertSame(self::PAGE, EdgeCopies::address((int) $this->site->id, 'pricing'));
         } finally {
             putenv('ABTC_TEST_URL');
-            Craft::setAlias('@abtcTest', null);
-            Craft::setAlias('@abtcFixed', null);
+            // Craft 5.0.0 can't take an alias away with setAlias(…, null)
+            unset(Craft::$aliases['@abtcTest'], Craft::$aliases['@abtcFixed']);
         }
     }
 

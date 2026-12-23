@@ -67,6 +67,8 @@ async function fill(key, req, url) {
   if (!waiting.has(key)) {
     waiting.set(key, ask(req, url).then(answer => {
       const life = lifetime(answer);
+      // Cloudflare says when it got the copy, so a browser that still has it can ask whether there's a newer one
+      if (life) answer.headers['last-modified'] ??= new Date(now() * 1000).toUTCString();
       if (life) kept.set(key, { answer, until: now() + life.fresh, stale: now() + life.fresh + life.stale });
       // An error leaves the old copy; an answer that says it can't be kept drops it
       else if (answer.status < 500) kept.delete(key);
@@ -107,8 +109,11 @@ async function handle(req, body) {
   delete out.connection;
   if (isEligible && status !== 'BYPASS' && !(settings && zone.respectBrowser)) out['cache-control'] = `private, max-age=${zone.browserTtl}`;
   if (zone.isCloudflare) Object.assign(out, { 'cf-ray': randomBytes(8).toString('hex') + '-SEA', 'cf-cache-status': status });
-  log.push({ time: now(), method: req.method, path: req.url, asked: request.query !== query ? request.query : null, status, code: answer.status });
-  return { status: answer.status, headers: out, body: answer.body };
+  const isSame = isEligible && Date.parse(req.headers['if-modified-since']) >= Date.parse(out['last-modified']);
+  const code = isSame ? 304 : answer.status;
+  if (isSame) delete out['content-length'];
+  log.push({ time: now(), method: req.method, path: req.url, asked: request.query !== query ? request.query : null, status, code });
+  return { status: code, headers: out, body: isSame ? undefined : answer.body };
 }
 
 http.createServer((req, res) => {

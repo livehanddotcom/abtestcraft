@@ -15,7 +15,7 @@ test.before(async () => {
 });
 test.after(() => chrome?.stop());
 
-const versionOf = visitor => visitor.js("return document.querySelector('#page-version')?.textContent.trim()");
+const versionOf = visitor => visitor.js("return document.querySelector('#page-version').textContent.split(',')[0]");
 const KEPT = ['HIT', 'UPDATING', 'EXPIRED', 'MISS'];
 
 test('a visitor who comes back gets the copy, and can\'t tell', async () => {
@@ -35,7 +35,35 @@ test('a visitor who comes back gets the copy, and can\'t tell', async () => {
   await visitor.close();
 });
 
-/** What a visitor does on the site. Returns whether they had a copy. */
+test('a browser that still has the copy isn\'t sent it again, until the page changes', async () => {
+  let visitor;
+  for (let i = 0; i < 30 && !visitor; i++) {
+    visitor = await chrome.visitor(BASE);
+    await visitor.go(site.tested.path);
+    if (await versionOf(visitor) === 'variant') break;
+    await visitor.close();
+    visitor = null;
+  }
+  const title = () => visitor.js("return document.querySelector('h1').textContent");
+  const views = async () => total(await fixture('count', site.tested.id), 'impressions');
+  const before = await views(), was = await title();
+  await visitor.reload();
+  for (let i = 0; i < 3; i++) assert.ok(await visitor.reload(), 'its view is reported');
+  assert.equal(visitor.pages.at(-1).code, 304);
+  assert.equal(await title(), was);
+  assert.equal(await views(), before + 4, 'and counted');
+
+  await fixture('edit', site.tested.id);
+  await visitor.reload();
+  await visitor.reload();
+  assert.equal(await title(), `${was}!`);
+  assert.equal(visitor.pages.at(-1).code, 200);
+  await visitor.reload();
+  assert.equal(await title(), `${was}!`);
+  await visitor.close();
+});
+
+/** What a visitor does on the site. Returns how often they had a copy. */
 async function journey(browser, { tested, goal, plain }) {
   const visitor = await browser.visitor(BASE);
   await visitor.go(tested.path);
