@@ -8,7 +8,6 @@ use Craft;
 use craft\base\Component;
 use craft\helpers\Json;
 use livehand\abtestcraft\ABTestCraft;
-use livehand\abtestcraft\edge\EdgeCopies;
 use livehand\abtestcraft\edge\EdgeRules;
 
 /**
@@ -161,14 +160,18 @@ class ConsentService extends Component
             if (!is_string($name) || !str_starts_with($name, '_abtestcraft_') || $kept) {
                 continue;
             }
-            setcookie($name, '', [
-                'expires' => time() - 3600,
+            if ($name === EdgeRules::COOKIE) {
                 // Each tested page has its own: this page's. The others end by themselves within a day, and do nothing
                 // without the marker cookie, which goes too (EdgeRules).
-                'path' => $name === EdgeRules::COOKIE ? EdgeCopies::pathOf($request->getUrl()) : '/',
-                'secure' => $secure,
-                'samesite' => 'Lax',
-            ]);
+                ABTestCraft::getInstance()->edgeCopies->take($request->getUrl());
+            } else {
+                setcookie($name, '', [
+                    'expires' => time() - 3600,
+                    'path' => '/',
+                    'secure' => $secure,
+                    'samesite' => 'Lax',
+                ]);
+            }
             unset($_COOKIE[$name]);
         }
     }

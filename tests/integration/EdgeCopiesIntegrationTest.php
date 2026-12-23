@@ -22,6 +22,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
+use livehand\abtestcraft\services\ConsentService;
 use livehand\abtestcraft\tests\Support\TestVariants;
 use livehand\abtestcraft\versioncache\Generations;
 use livehand\abtestcraft\versioncache\VersionDiagnostics;
@@ -169,6 +170,21 @@ class EdgeCopiesIntegrationTest extends Unit
         self::assertSame([['/pricing', '']], $this->pointers());
         self::assertTrue($this->plugin->edgeCheck->passed(self::PAGE));
         self::assertSame(0, (int) VisitorRecord::find()->where(['testId' => $this->test->id])->count());
+    }
+
+    /** On any address below the page too, where the browser also sends its cookie: PHP refuses a path with a comma */
+    public function testWithdrawingConsentTakesThePagesCopyAway(): void
+    {
+        $this->configure($this->plugin->getSettings(), ['requireConsent' => true]);
+        foreach (['/pricing' => [['/pricing', '']], '/pricing/a,b' => [], '/pricing/a;b?x=1' => []] as $url => $expected) {
+            $this->visit($url);
+            $_COOKIE = [ConsentService::CONSENT_COOKIE => '0', EdgeRules::COOKIE => '1~c0123456789abcdef012~'];
+
+            $this->plugin->consent->removeCookiesWithoutConsent();
+
+            self::assertSame($expected, $this->pointers(), $url);
+            self::assertSame([ConsentService::CONSENT_COOKIE => '0'], $_COOKIE);
+        }
     }
 
     /** @group needs-blitz */
