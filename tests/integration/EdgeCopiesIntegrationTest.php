@@ -409,34 +409,59 @@ class EdgeCopiesIntegrationTest extends Unit
             $page(['uri' => 'pricing']),
             $page(['uri' => 'contact']),
         ];
-        $was = $this->plugin->tests;
-        $this->restore[] = fn() => $this->plugin->set('tests', $was);
         foreach ([[$pages, self::PAGE], [array_slice($pages, 0, 3), self::HOST . '/']] as [$tested, $expected]) {
-            $siteId = (int) $this->site->id;
-            $this->plugin->set('tests', new class ($tested, $siteId) extends TestsService {
-                public function __construct(private readonly array $pages, private readonly int $siteId)
-                {
-                    parent::__construct();
-                }
-
-                public function getActiveTests(int|string|null $siteId = null): array
-                {
-                    return array_map(fn(?Entry $page) => new class ($page, $this->siteId) extends Test {
-                        public function __construct(private readonly ?Entry $page, int $siteId)
-                        {
-                            parent::__construct(['siteId' => $siteId]);
-                        }
-
-                        public function getControlEntry(): ?Entry
-                        {
-                            return $this->page;
-                        }
-                    }, $this->pages);
-                }
-            });
+            $this->haveRunningTests($tested, (int) $this->site->id);
 
             self::assertSame($expected, EdgeSetup::hosts()['www.example.com']);
         }
+    }
+
+    public function testASiteThatIsSwitchedOffHasNothingToCheck(): void
+    {
+        // As Craft has one: known in the control panel and the console, and not to visitors
+        Craft::$app->set('request', new \craft\console\Request());
+        $sites = Craft::$app->getSites();
+        $known = new \ReflectionProperty($sites, '_allSitesById');
+        $was = $known->getValue($sites);
+        $this->restore[] = static fn() => $known->setValue($sites, $was);
+        $later = new Site(['id' => 9999, 'handle' => 'later', 'language' => 'de', 'hasUrls' => true, 'enabled' => false]);
+        $later->setBaseUrl('https://later.example.com/');
+        $known->setValue($sites, $was + [$later->id => $later]);
+        self::assertSame('https://later.example.com/preise', EdgeCopies::address($later->id, 'preise'));
+
+        $page = new Entry(['uri' => 'preise', 'enabled' => true, 'postDate' => new \DateTime('-1 day')]);
+        $this->haveRunningTests([$page], $later->id);
+
+        self::assertArrayNotHasKey('later.example.com', EdgeSetup::hosts());
+        self::assertArrayHasKey('www.example.com', EdgeSetup::hosts());
+    }
+
+    /** @param array<Entry|null> $pages The tested pages, one for each test */
+    private function haveRunningTests(array $pages, int $siteId): void
+    {
+        $was = $this->plugin->tests;
+        $this->restore[] = fn() => $this->plugin->set('tests', $was);
+        $this->plugin->set('tests', new class ($pages, $siteId) extends TestsService {
+            public function __construct(private readonly array $pages, private readonly int $siteId)
+            {
+                parent::__construct();
+            }
+
+            public function getActiveTests(int|string|null $siteId = null): array
+            {
+                return array_map(fn(?Entry $page) => new class ($page, $this->siteId) extends Test {
+                    public function __construct(private readonly ?Entry $page, int $siteId)
+                    {
+                        parent::__construct(['siteId' => $siteId]);
+                    }
+
+                    public function getControlEntry(): ?Entry
+                    {
+                        return $this->page;
+                    }
+                }, $this->pages);
+            }
+        });
     }
 
     public function testACopyHasNothingOfTheVisitorWhoAskedForIt(): void

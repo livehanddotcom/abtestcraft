@@ -30,17 +30,19 @@ final class EdgeSetup
      */
     public static function hosts(): array
     {
+        // Not one that's switched off: outside of the front end, Craft lists those too unless it's told
+        $sites = Craft::$app->getSites()->getAllSiteIds(false);
         $addresses = [];
         foreach (ABTestCraft::getInstance()->tests->getActiveTests() as $test) {
-            $page = $test->getControlEntry();
+            $page = in_array((int) $test->siteId, $sites, true) ? $test->getControlEntry() : null;
             // One that nobody can open yet says nothing about Cloudflare
             $uri = $page?->getStatus() === Entry::STATUS_LIVE ? $page->uri : null;
             $addresses[] = $uri === null
                 ? null
                 : EdgeCopies::address((int) $test->siteId, $uri === '__home__' ? '' : $uri);
         }
-        foreach (Craft::$app->getSites()->getAllSites() as $site) {
-            $addresses[] = EdgeCopies::address((int) $site->id, '');
+        foreach ($sites as $siteId) {
+            $addresses[] = EdgeCopies::address($siteId, '');
         }
         $hosts = [];
         foreach (array_filter($addresses) as $address) {

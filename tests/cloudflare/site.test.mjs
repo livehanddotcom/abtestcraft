@@ -290,6 +290,16 @@ test('a zone that keeps the wrong thing is found out before anyone gets a copy',
   assert.equal((await fixture('check', site.tested.address)).reason, 'passed');
 });
 
+test('a zone that already hands out the page to everyone is told so', ofStandIn, async () => {
+  // One rule that forces a lifetime and ignores the query string: the check's own requests get the page it has, too
+  await fresh({ forceTtl: 3600, ignoreQuery: true });
+  const asBot = () => fetch(site.tested.address, { headers: { 'user-agent': 'Some other bot' } });
+  await asBot();
+  assert.equal((await asBot()).headers.get('cf-cache-status'), 'HIT');
+  assert.equal((await fixture('check', site.tested.address)).reason, 'kept-for-all');
+  await fresh();
+});
+
 test('a page the web server has a file of can be checked too', ofStandIn, async () => {
   const address = BASE + site.plain;
   await fresh({ servesStored: true });
