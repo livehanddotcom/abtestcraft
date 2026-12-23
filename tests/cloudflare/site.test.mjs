@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Visitor, each } from './visitor.mjs';
-import { BASE, fixture, fresh, isReal, setUp, settings, total, warm, zone } from './site.mjs';
+import { BASE, finish, fixture, fresh, isReal, setUp, settings, total, warm, zone } from './site.mjs';
 
 const ofStandIn = { skip: isReal && 'needs the stand-in' };
 let site;
@@ -17,6 +17,7 @@ test.before(async () => {
   site = await setUp();
   await fresh();
 });
+test.after(finish);
 
 test('the first view is the server\'s, and the page is checked before anyone gets a copy', ofStandIn, async () => {
   await fresh();

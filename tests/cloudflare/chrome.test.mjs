@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startChrome, sleep } from './chrome.mjs';
-import { BASE, fixture, fresh, setUp, settings, total, warm } from './site.mjs';
+import { BASE, finish, fixture, fresh, setUp, settings, total, warm } from './site.mjs';
 
 let site, chrome;
 test.before(async () => {
@@ -13,7 +13,10 @@ test.before(async () => {
   [site, chrome] = await Promise.all([setUp(), startChrome()]);
   await warm(site.tested);
 });
-test.after(() => chrome?.stop());
+test.after(async () => {
+  await chrome?.stop();
+  await finish();
+});
 
 const versionOf = visitor => visitor.js("return document.querySelector('#page-version').textContent.split(',')[0]");
 const KEPT = ['HIT', 'UPDATING', 'EXPIRED', 'MISS'];

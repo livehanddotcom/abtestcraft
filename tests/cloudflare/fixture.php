@@ -10,6 +10,7 @@
  *   php fixture.php <site root> forget           The check's results
  *   php fixture.php <site root> check <address>  Runs the check now
  *   php fixture.php <site root> purge <test id>  The addresses a purger of Cloudflare is given for the test's copies
+ *   php fixture.php <site root> finish           Every test it made goes to the trash, and the settings are the site's
  */
 
 use craft\db\Query;
@@ -37,10 +38,11 @@ $result = static function (mixed $data): never {
 };
 
 $settings = "{$root}/storage/abtestcraft-copies.json";
+$file = "{$root}/config/abtestcraft.php";
+$config = "<?php // tests/cloudflare/fixture.php\nreturn json_decode(file_get_contents('{$settings}'), true);\n";
+$isOurs = is_file($file) && file_get_contents($file) === $config;
 if ($mode === 'settings') {
-    $file = "{$root}/config/abtestcraft.php";
-    $config = "<?php // tests/cloudflare/fixture.php\nreturn json_decode(file_get_contents('{$settings}'), true);\n";
-    if (is_file($file) && file_get_contents($file) !== $config) {
+    if (is_file($file) && !$isOurs) {
         $fail("{$file} isn't this fixture's");
     }
     file_put_contents("{$settings}.new", json_encode(json_decode($argv[3], true, flags: JSON_THROW_ON_ERROR)));
@@ -78,6 +80,16 @@ if ($mode === 'check') {
 if ($mode === 'purge') {
     $uris = SiteUriHelper::getSiteUrisFromTags([VersionKey::tag((int) $argv[3])]);
     $result(SiteUriHelper::getUrlsFromSiteUris(EdgeCopies::purged($uris)));
+}
+if ($mode === 'finish') {
+    // Also those of a run that was stopped halfway: a running test keeps other tests off its page
+    foreach ($plugin->tests->getAllTests() as $test) {
+        if (preg_match('/^copies(tested|below|home)\d{6}$/D', $test->handle) === 1) {
+            $plugin->tests->deleteTest($test) || $fail("delete {$test->handle}");
+        }
+    }
+    $isOurs && unlink($file);
+    $result(true);
 }
 
 $admin = User::find()->admin()->status(null)->one() ?? $fail('no admin user');
