@@ -10,6 +10,14 @@ if ($file !== false && is_file($file) && str_starts_with($file, realpath("{$root
     readfile($file);
     return;
 }
+// A web server that serves the pages Blitz has stored by itself, as with Blitz's own server rewrite: PHP hears nothing
+$stored = "{$root}/web/cache/blitz/" . str_replace(':', '', (string) ($_SERVER['HTTP_HOST'] ?? '')) . rtrim($path, '/') . '/index.html';
+if (isset($_SERVER['HTTP_X_SERVE_STORED']) && ($_SERVER['QUERY_STRING'] ?? '') === '' && is_file($stored)) {
+    header('Content-Type: text/html; charset=UTF-8');
+    header('X-Served-By: file');
+    readfile($stored);
+    return;
+}
 // A site that greets a visitor it knows, in the finished page, as a module or another plugin can. On a parent class,
 // which Yii asks after the response's own.
 if (isset($_COOKIE['fixture_name'])) {

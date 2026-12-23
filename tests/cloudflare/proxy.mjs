@@ -13,12 +13,15 @@ import { rules } from './rules.mjs';
 const [listen, site, file] = process.argv.slice(2);
 const DEFAULTS = {
   rewrite: true, cache: true,
-  // Another rule's "Cache Key: Ignore query string"; its "Edge TTL: ignore the header, use this"
-  ignoreQuery: false, forceTtl: 0,
+  // Another rule's "Cache Key: Ignore query string", wherever it is; its "Edge TTL: ignore the header, use this", after
+  // the site's own rule or before it (then only for what that one isn't about)
+  ignoreQuery: false, forceTtl: 0, forceTtlBefore: 0,
   // The zone's Browser Cache TTL, unless a rule says to respect the site's header
   browserTtl: 14400, respectBrowser: true,
   // The site's server can't be reached (true), or answers with this error
   isDown: false, challenge: false, isCloudflare: true,
+  // The site's web server serves the pages Blitz has stored by itself (router.php)
+  servesStored: false,
 };
 let zone, does, kept, log, shift = 0;
 function change({ clear, later = 0, ...settings }) {
@@ -39,7 +42,8 @@ const directives = value => Object.fromEntries((value ?? '').toLowerCase().split
 function ask(req, url, body) {
   if (zone.isDown) return Promise.resolve({ status: zone.isDown === true ? 521 : zone.isDown, headers: {}, body: Buffer.from('Down') });
   return new Promise((done, failed) => {
-    const headers = { ...req.headers, 'cf-ray': 'test', 'cf-connecting-ip': '203.0.113.7', 'accept-encoding': 'identity' };
+    const headers = { ...req.headers, 'cf-ray': 'test', 'cf-connecting-ip': '203.0.113.7', 'accept-encoding': 'identity',
+      ...(zone.servesStored ? { 'x-serve-stored': '1' } : {}) };
     const up = http.request({ host: '127.0.0.1', port: site, method: req.method, path: url, headers, agent: false }, res => {
       const parts = [];
       res.on('data', d => parts.push(d));
@@ -50,10 +54,12 @@ function ask(req, url, body) {
   });
 }
 
+/** How long the owner's own rule has an answer kept, whatever the site says */
+const forced = settings => zone.forceTtl || (settings === null ? zone.forceTtlBefore : 0);
 /** How long to keep an answer: null for not at all */
-function lifetime(answer) {
+function lifetime(answer, settings) {
   if (answer.status !== 200 || answer.headers['set-cookie']) return null;
-  if (zone.forceTtl) return { fresh: zone.forceTtl, stale: 0, onError: Infinity };
+  if (forced(settings)) return { fresh: forced(settings), stale: 0, onError: Infinity };
   const own = answer.headers['cloudflare-cdn-cache-control'] ?? answer.headers['cdn-cache-control'];
   const d = directives(own ?? answer.headers['cache-control']);
   if (d['no-store'] || d.private || d['no-cache']) return null;
@@ -65,10 +71,10 @@ function lifetime(answer) {
 
 const waiting = new Map();
 /** Ask the site once for everyone who's waiting for the same copy */
-async function fill(key, req, url) {
+async function fill(key, req, url, settings) {
   if (!waiting.has(key)) {
     waiting.set(key, ask(req, url).then(answer => {
-      const life = lifetime(answer);
+      const life = lifetime(answer, settings);
       // Cloudflare says when it got the copy, so a browser that still has it can ask whether there's a newer one
       if (life) answer.headers['last-modified'] ??= new Date(now() * 1000).toUTCString();
       const until = now() + life?.fresh;
@@ -87,7 +93,7 @@ async function handle(req, body) {
   const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, [].concat(v)]));
   const { request, settings } = does.apply({ method: req.method, path, query, headers });
   const url = path + (request.query ? `?${request.query}` : '');
-  const isEligible = req.method === 'GET' && (settings !== null || zone.forceTtl > 0 || zone.ignoreQuery);
+  const isEligible = req.method === 'GET' && (settings !== null || forced(settings) > 0 || zone.ignoreQuery);
   let status = 'DYNAMIC', answer;
   if (isEligible) {
     const key = req.headers.host + (zone.ignoreQuery ? path : url);
@@ -95,9 +101,9 @@ async function handle(req, body) {
     if (copy && copy.until > now()) [status, answer] = ['HIT', copy.answer];
     else if (copy && copy.stale > now()) {
       [status, answer] = ['UPDATING', copy.answer];
-      fill(key, req, url).catch(() => {});
+      fill(key, req, url, settings).catch(() => {});
     } else {
-      const got = await fill(key, req, url);
+      const got = await fill(key, req, url, settings);
       // A private answer was the first visitor's: the others get their own
       answer = got.isOwn || got.isKept ? got.answer : await ask(req, url);
       status = got.isKept ? (copy ? 'EXPIRED' : 'MISS') : 'BYPASS';

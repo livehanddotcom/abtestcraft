@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\edge;
 
 use Craft;
+use craft\elements\Entry;
 use livehand\abtestcraft\ABTestCraft;
 
 /**
@@ -31,7 +32,9 @@ final class EdgeSetup
     {
         $addresses = [];
         foreach (ABTestCraft::getInstance()->tests->getActiveTests() as $test) {
-            $uri = $test->getControlEntry()?->uri;
+            $page = $test->getControlEntry();
+            // One that nobody can open yet says nothing about Cloudflare
+            $uri = $page?->getStatus() === Entry::STATUS_LIVE ? $page->uri : null;
             $addresses[] = $uri === null
                 ? null
                 : EdgeCopies::address((int) $test->siteId, $uri === '__home__' ? '' : $uri);
@@ -112,7 +115,7 @@ final class EdgeSetup
     {
         $host = (string) preg_replace('/:\d+$/', '', $host);
         $zone = $this->api->zone($host) ?? throw new CloudflareException(
-            "Cloudflare shows no active domain for $host. A token has to include it under Zone Resources. When you "
+            "Cloudflare shows no active domain for $host. A token’s permissions have to be for that domain. When you "
             . 'sign in, choose the account it’s in.'
         );
 

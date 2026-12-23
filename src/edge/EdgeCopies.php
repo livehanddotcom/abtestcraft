@@ -44,7 +44,8 @@ final class EdgeCopies extends Component
 
     /** Response headers about the page, which a copy keeps. Another could be about the visitor who asked for it. */
     private const PAGE_HEADERS = [
-        'content-type', 'content-language', 'content-security-policy', 'content-security-policy-report-only',
+        'content-type', 'content-encoding', 'content-language', 'content-security-policy',
+        'content-security-policy-report-only',
         'cross-origin-embedder-policy', 'cross-origin-opener-policy', 'cross-origin-resource-policy',
         'feature-policy', 'link', 'nel', 'origin-agent-cluster', 'permissions-policy', 'referrer-policy', 'report-to',
         'reporting-endpoints', 'speculation-rules', 'strict-transport-security', 'vary', 'x-content-type-options',
@@ -72,10 +73,9 @@ final class EdgeCopies extends Component
         if (!$request instanceof Request) {
             return;
         }
+        $isCheck = false;
         try {
-            if (ABTestCraft::getInstance()->edgeCheck->answer($request)) {
-                return;
-            }
+            $isCheck = ABTestCraft::getInstance()->edgeCheck->isAsking($request);
         } catch (\Throwable $e) {
             FailOpen::log('Answering the Cloudflare check', $e);
         }
@@ -100,7 +100,9 @@ final class EdgeCopies extends Component
         // Unless this ends in a copy (share()): whatever answers, Cloudflare doesn't keep it, and the visitor's
         // browser forgets the name. Their page gives them the current one.
         self::keepOutOfCloudflare();
-        $this->take(self::pathOf($address));
+        if (!$isCheck) {
+            $this->take(self::pathOf($address));
+        }
     }
 
     /** Whether this request came with a copy's name: Cloudflare would keep the answer if it said so */
@@ -130,6 +132,22 @@ final class EdgeCopies extends Component
         if (!self::isForEveryone($response) || !$this->mark($response, $key, true)) {
             return false;
         }
+        self::letCloudflareKeep($response);
+        // Blitz can clear a whole site there by its tag, which Cloudflare takes off
+        $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
+        $purger = $blitz instanceof Blitz ? $blitz->cachePurger : null;
+        if ($purger instanceof CloudflarePurger && ($purger->purgeBySiteTag ?? false)) {
+            $response->getHeaders()->set('Cache-Tag', (string) $purger->getSiteCacheTag($key->siteId));
+        }
+
+        return true;
+    }
+
+    /** With nothing but the page in the response. Browsers ask again each time: only Cloudflare keeps it. */
+    public static function letCloudflareKeep(Response $response, string $howLong = self::LIFETIME): void
+    {
+        $response->getCookies()->removeAll();
+        $response->getRawCookies()->removeAll();
         $headers = $response->getHeaders();
         foreach ([...array_keys($headers->toArray()), ...array_keys(self::sentByPhp())] as $name) {
             if (!in_array(strtolower((string) $name), self::PAGE_HEADERS, true)) {
@@ -139,21 +157,7 @@ final class EdgeCopies extends Component
                 }
             }
         }
-        self::letCloudflareKeep($response);
-        // Blitz can clear a whole site there by its tag, which Cloudflare takes off
-        $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
-        $purger = $blitz instanceof Blitz ? $blitz->cachePurger : null;
-        if ($purger instanceof CloudflarePurger && ($purger->purgeBySiteTag ?? false)) {
-            $headers->set('Cache-Tag', (string) $purger->getSiteCacheTag($key->siteId));
-        }
-
-        return true;
-    }
-
-    /** Browsers ask again each time: only Cloudflare keeps it */
-    public static function letCloudflareKeep(Response $response): void
-    {
-        $response->getHeaders()->set('Cache-Control', 'private, no-cache')->set(self::HEADER, self::LIFETIME);
+        $headers->set('Cache-Control', 'private, no-cache')->set(self::HEADER, $howLong);
     }
 
     /** Sent with PHP's own function, so it's there whoever sends the response */

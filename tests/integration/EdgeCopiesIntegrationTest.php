@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\db\Query;
+use craft\elements\Entry;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use craft\models\Site;
@@ -18,6 +19,7 @@ use livehand\abtestcraft\edge\EdgeCheck;
 use livehand\abtestcraft\edge\EdgeCopies;
 use livehand\abtestcraft\edge\EdgeOutput;
 use livehand\abtestcraft\edge\EdgeRules;
+use livehand\abtestcraft\edge\EdgeSetup;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
@@ -25,12 +27,15 @@ use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\AssignmentService;
 use livehand\abtestcraft\services\ConsentService;
+use livehand\abtestcraft\services\TestsService;
 use livehand\abtestcraft\tests\Support\TestVariants;
 use livehand\abtestcraft\versioncache\Generations;
 use livehand\abtestcraft\versioncache\VersionDiagnostics;
 use livehand\abtestcraft\versioncache\VersionKey;
 use livehand\abtestcraft\versioncache\VersionSupport;
 use putyourlightson\blitz\drivers\purgers\CloudflarePurger;
+use yii\base\Configurable;
+use yii\base\Event;
 use yii\caching\ArrayCache;
 use yii\web\Cookie;
 
@@ -99,6 +104,7 @@ class EdgeCopiesIntegrationTest extends Unit
             $undo();
         }
         $this->restore = [];
+        Event::off(Configurable::class, Response::EVENT_AFTER_PREPARE);
         EdgeOutput::stop();
     }
 
@@ -324,6 +330,113 @@ class EdgeCopiesIntegrationTest extends Unit
         self::assertFalse($this->copies->isAsked());
         self::assertSame([[], []], [EdgeOutput::$headers, EdgeOutput::$cookies]);
         self::assertSame(['utm_source' => 'x'], $_GET);
+    }
+
+    /**
+     * An owner's cache rule can keep any answer to the check at the page's own address, for everyone. So it's the page.
+     *
+     * @dataProvider checks
+     */
+    public function testTheCheckIsAnsweredWithThePage(
+        string $name,
+        string $said,
+        ?string $edge,
+        string $browser,
+        bool $isCopy = false,
+        int $status = 200,
+    ): void {
+        $this->visit('/pricing' . ($name === '' ? '' : "?__abtc=$name"));
+        $this->askAsCheck('www.example.com/pricing');
+        $this->copies->begin();
+        self::assertSame(['/pricing', []], [Craft::$app->getRequest()->getUrl(), $this->pointers()]);
+
+        $response = $this->page();
+        $response->setStatusCode($status);
+        $response->getCookies()->add(new Cookie(['name' => 'cart']));
+        $response->getHeaders()->set('Cache-Control', $browser)->set('X-Visitor', 'Ann')->set('Content-Encoding', 'gzip');
+        $before = $response->content;
+        // A listener of the site's, on the class that comes last
+        $theirs = static fn(Event $event) => $event->sender->getHeaders()->set('X-Late', '1');
+        Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, $theirs);
+        $response->trigger(Response::EVENT_AFTER_PREPARE);
+        Event::off(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, $theirs);
+
+        $headers = $response->getHeaders();
+        self::assertSame($before, $response->content);
+        self::assertMatchesRegularExpression('/^' . sprintf($said, $name) . '$/D', $headers->get('X-ABTestCraft-Check'));
+        self::assertSame($edge, $headers->get(EdgeCopies::HEADER));
+        self::assertSame($name === '' ? $browser : 'private, no-cache', $headers->get('Cache-Control'));
+        self::assertSame('gzip', $headers->get('Content-Encoding'), 'It’s how the page is written');
+        self::assertSame($isCopy ? 0 : 1, $response->getCookies()->getCount());
+        self::assertSame([!$isCopy, !$isCopy], [$headers->has('X-Visitor'), $headers->has('X-Late')]);
+    }
+
+    public static function checks(): array
+    {
+        [$mayBeKept, $mayNot] = ['e' . str_repeat('1', 19), 'f' . str_repeat('1', 19)];
+        $kept = 'public, max-age=30, stale-if-error=0';
+
+        return [
+            'one to keep' => [$mayBeKept, '%s\.[a-f0-9]{16}\.private', $kept, 'private, no-cache', true],
+            'one to keep, of a page for everyone' => [$mayBeKept, '%s\.[a-f0-9]{16}', $kept, 'public, s-maxage=9', true],
+            'one not to' => [$mayNot, '%s\.[a-f0-9]{16}\.private', 'no-store', 'no-store'],
+            'an error is never kept' => [$mayBeKept, '%s\.[a-f0-9]{16}', 'no-store', 'public', false, 503],
+            'without the first rule' => ['', '%s\.[a-f0-9]{16}\.private', null, 'private'],
+        ];
+    }
+
+    public function testOnlyTheSiteItselfCanCheckAPage(): void
+    {
+        foreach (['', 'www.example.com/pricing', EdgeCopies::sign('www.example.com/contact')] as $seal) {
+            $this->visit('/pricing?__abtc=e' . str_repeat('1', 19));
+            Craft::$app->getRequest()->getHeaders()->set('X-ABTestCraft-Check', $seal);
+            $this->copies->begin();
+
+            $response = $this->page();
+            $response->trigger(Response::EVENT_AFTER_PREPARE);
+            self::assertSame(['content-type'], array_keys($response->getHeaders()->toArray()), $seal);
+            self::assertSame([EdgeCopies::HEADER . ': no-store'], EdgeOutput::$headers);
+        }
+    }
+
+    public function testEachHostIsCheckedWithATestedPageThatOpens(): void
+    {
+        $page = static fn(array $values) => new Entry($values + ['enabled' => true, 'postDate' => new \DateTime('-1 day')]);
+        $pages = [
+            $page(['uri' => 'off', 'enabled' => false]),
+            $page(['uri' => 'later', 'postDate' => new \DateTime('+1 day')]),
+            null,
+            $page(['uri' => 'pricing']),
+            $page(['uri' => 'contact']),
+        ];
+        $was = $this->plugin->tests;
+        $this->restore[] = fn() => $this->plugin->set('tests', $was);
+        foreach ([[$pages, self::PAGE], [array_slice($pages, 0, 3), self::HOST . '/']] as [$tested, $expected]) {
+            $siteId = (int) $this->site->id;
+            $this->plugin->set('tests', new class ($tested, $siteId) extends TestsService {
+                public function __construct(private readonly array $pages, private readonly int $siteId)
+                {
+                    parent::__construct();
+                }
+
+                public function getActiveTests(int|string|null $siteId = null): array
+                {
+                    return array_map(fn(?Entry $page) => new class ($page, $this->siteId) extends Test {
+                        public function __construct(private readonly ?Entry $page, int $siteId)
+                        {
+                            parent::__construct(['siteId' => $siteId]);
+                        }
+
+                        public function getControlEntry(): ?Entry
+                        {
+                            return $this->page;
+                        }
+                    }, $this->pages);
+                }
+            });
+
+            self::assertSame($expected, EdgeSetup::hosts()['www.example.com']);
+        }
     }
 
     public function testACopyHasNothingOfTheVisitorWhoAskedForIt(): void
@@ -571,6 +684,11 @@ class EdgeCopiesIntegrationTest extends Unit
         Craft::$app->set('request', $request);
         Craft::$app->set('response', new Response());
         EdgeOutput::$headers = EdgeOutput::$cookies = [];
+    }
+
+    private function askAsCheck(string $page): void
+    {
+        Craft::$app->getRequest()->getHeaders()->set('X-ABTestCraft-Check', EdgeCopies::sign($page));
     }
 
     private function page(): Response
