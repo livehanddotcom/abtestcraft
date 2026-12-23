@@ -313,7 +313,7 @@ class CascadeService extends Component
      */
     public function handleEntryMoved(Entry $entry): void
     {
-        if (!$entry->id || !$entry->getIsCanonical()) {
+        if (!self::isPage($entry)) {
             return;
         }
 
@@ -336,6 +336,16 @@ class CascadeService extends Component
         }
 
         $this->rebuildLive($affected);
+    }
+
+    /**
+     * Not a draft or a revision. A page being written, which hasn't been published yet, is canonical to Craft, and
+     * testsAbove() finds the pages above it: each autosave would map a tested page's child pages again and clear its
+     * cached pages, for a page that isn't one of them until it's published.
+     */
+    private static function isPage(Entry $entry): bool
+    {
+        return $entry->id && !$entry->getIsDraft() && !$entry->getIsRevision();
     }
 
     /**
@@ -372,7 +382,7 @@ class CascadeService extends Component
      */
     public function handleUnmappedEntrySaved(Entry $entry): void
     {
-        if (!$entry->id || !$entry->getIsCanonical()) {
+        if (!self::isPage($entry)) {
             return;
         }
         $plugin = ABTestCraft::getInstance();

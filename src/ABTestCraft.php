@@ -731,7 +731,9 @@ class ABTestCraft extends BasePlugin
                     !$entry instanceof Entry
                     || $entry->propagating
                     || !$entry->structureId
-                    || !$entry->getIsCanonical()
+                    // (a page being written is a draft too, saved every few seconds)
+                    || $entry->getIsDraft()
+                    || $entry->getIsRevision()
                 ) {
                     return;
                 }

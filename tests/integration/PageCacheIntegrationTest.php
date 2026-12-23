@@ -69,7 +69,7 @@ class PageCacheIntegrationTest extends Unit
         }
         // Children first, so deleting a parent doesn't leave them to the structure
         foreach (array_reverse($this->pageIds) as $id) {
-            $page = Entry::find()->id($id)->site('*')->status(null)->one();
+            $page = Entry::find()->id($id)->site('*')->status(null)->drafts(null)->one();
             if ($page) {
                 Craft::$app->getElements()->deleteElement($page, true);
             }
@@ -1707,6 +1707,44 @@ class PageCacheIntegrationTest extends Unit
     }
 
     /**
+     * A new page is a draft until it's published, and Craft saves it every few seconds while someone writes it. Below
+     * a tested page that changes nothing yet: no pages are mapped again, and none of the cached ones cleared.
+     */
+    public function testWritingANewPageBelowATestedOneChangesNothingUntilItsPublished(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $test = $this->createTest($parent, $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId));
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        $testId = (int) $test->id;
+        $mapped = $this->mappedIds($testId);
+
+        $new = new Entry();
+        $new->sectionId = $parent->sectionId;
+        $new->typeId = $parent->typeId;
+        $new->siteId = $parent->siteId;
+        $new->title = 'A new page';
+        $new->setAuthorIds([(int) $this->admin->id]);
+        $new->setParentId((int) $parent->id);
+        $drafts = Craft::$app->getDrafts();
+        $draft = fn(): Entry => Entry::find()->id($new->id)->drafts()->siteId($parent->siteId)->status(null)->one();
+        $cleared = $this->testsClearedDuring(function () use ($new, $drafts, $draft): void {
+            $this->assertTrue($drafts->saveElementAsDraft($new, (int) $this->admin->id));
+            $this->pageIds[] = (int) $new->id;
+            $autosaved = $draft();
+            $this->assertTrue($autosaved->getIsUnpublishedDraft());
+            $this->assertNotNull($autosaved->structureId);
+            $autosaved->title = 'A new page, a few words later';
+            $this->assertTrue(Craft::$app->getElements()->saveElement($autosaved));
+        });
+        $this->assertSame([], $cleared);
+        $this->assertSame($mapped, $this->mappedIds($testId));
+
+        $cleared = $this->testsClearedDuring(fn() => $drafts->applyDraft($draft()));
+        $this->assertSame([$testId], array_values(array_unique($cleared)), 'Published');
+        $this->assertContains((int) $new->id, $this->mappedIds($testId));
+    }
+
+    /**
      * R15-P2: a "Change this page" test on a parent page was refused when a test on a child page had started first
      * (started the other way round, both ran). Its child pages aren't in it, so the two don't overlap.
      */
@@ -1901,6 +1939,29 @@ class PageCacheIntegrationTest extends Unit
             array_values(array_diff(array_map('intval', $original->getSiblings()->status(null)->ids()), [(int) $variant->id])),
             $siblings
         );
+    }
+
+    /** @return int[] The tests whose cached pages $work clears */
+    private function testsClearedDuring(callable $work): array
+    {
+        $plugin = ABTestCraft::getInstance();
+        $original = $plugin->get('pageCache');
+        $fake = new class extends PageCacheService {
+            public array $cleared = [];
+
+            public function clearTestPages(Test $test): void
+            {
+                $this->cleared[] = (int) $test->id;
+            }
+        };
+        $plugin->set('pageCache', $fake);
+        try {
+            $work();
+        } finally {
+            $plugin->set('pageCache', $original);
+        }
+
+        return $fake->cleared;
     }
 
     /** @return int[] */
