@@ -9,13 +9,16 @@ use Craft;
 use craft\console\Controller as ConsoleController;
 use craft\elements\User;
 use craft\helpers\StringHelper;
+use craft\behaviors\SessionBehavior;
 use craft\web\View;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Psr7\Response;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\console\controllers\CloudflareController as Commands;
 use livehand\abtestcraft\controllers\CloudflareController;
 use livehand\abtestcraft\edge\CloudflareApi;
+use livehand\abtestcraft\edge\CloudflareLogin;
 use livehand\abtestcraft\edge\EdgeCheck;
 use livehand\abtestcraft\edge\EdgeSetup;
 use livehand\abtestcraft\tests\Support\FakeCloudflare;
@@ -32,7 +35,8 @@ use yii\web\HttpException;
  */
 class CloudflareControllersIntegrationTest extends Unit
 {
-    private const ACTIONS = ['check', 'connect', 'disconnect'];
+    private const ACTIONS = ['check', 'connect', 'disconnect', 'sign-in'];
+    private const SIGN_IN = 'abtestcraft.cloudflareLogin';
 
     private FakeCloudflare $cloudflare;
     private User $admin;
@@ -53,6 +57,7 @@ class CloudflareControllersIntegrationTest extends Unit
             Craft::$app->set('cache', $cache);
             $plugin->set('edgeCheck', $check);
             Craft::$container->clear(CloudflareApi::class);
+            Craft::$container->clear(CloudflareLogin::class);
             $user->setIdentity($identity);
             Craft::$app->controller = $controller;
             $request->setIsCpRequest($isCp);
@@ -77,6 +82,7 @@ class CloudflareControllersIntegrationTest extends Unit
             CloudflareApi::class,
             fn($container, array $params) => new CloudflareApi($params[0], $this->cloudflare->client()),
         );
+        Craft::$container->set(CloudflareLogin::class, fn() => new CloudflareLogin($this->cloudflare->client()));
         // No page of the site is asked for in earnest
         $plugin->set('edgeCheck', new EdgeCheck(['wait' => 0]));
         $plugin->edgeCheck->setClient(new Client(['handler' => static function (RequestInterface $request) {
@@ -208,7 +214,7 @@ class CloudflareControllersIntegrationTest extends Unit
             $_ENV['ABTESTCRAFT_CLOUDFLARE_TOKEN'] = $_SERVER['ABTESTCRAFT_CLOUDFLARE_TOKEN'] = 'another-token-entirely';
             [$code, $said] = $this->command('connect');
             self::assertSame(ExitCode::UNSPECIFIED_ERROR, $code);
-            self::assertStringContainsString('Cloudflare refused the token', $said);
+            self::assertStringContainsString('Cloudflare refused this', $said);
             self::assertStringNotContainsString('another-token-entirely', $said);
         } finally {
             unset($_ENV['ABTESTCRAFT_CLOUDFLARE_TOKEN'], $_SERVER['ABTESTCRAFT_CLOUDFLARE_TOKEN']);
@@ -216,6 +222,147 @@ class CloudflareControllersIntegrationTest extends Unit
         [$code, $said] = $this->command('connect');
         self::assertSame(ExitCode::UNSPECIFIED_ERROR, $code);
         self::assertStringContainsString('Set ABTESTCRAFT_CLOUDFLARE_TOKEN', $said);
+    }
+
+    public function testSigningInAddsTheRulesAndGivesTheAccessBack(): void
+    {
+        $this->offerSignIn();
+        $asked = $this->startSignIn();
+
+        self::assertSame(['code', 'our-app', 'S256', 'https://abtestcraft.com/connect/cloudflare/'], [
+            $asked['response_type'], $asked['client_id'], $asked['code_challenge_method'], $asked['redirect_uri'],
+        ]);
+        self::assertSame('zone.read zone-transform-rules.write cache-settings.write', $asked['scope']);
+        $state = json_decode((string) base64_decode(strtr($asked['state'], '-_', '+/')), true);
+        // (Craft adds ?site= where there are several)
+        self::assertSame('https://cp.example.com/admin/actions/abtestcraft/cloudflare/connected', strtok($state['to'], '?'));
+
+        self::assertSame('Both rules are in Cloudflare for example.com.', $this->comeBack($asked));
+        self::assertCount(1, $this->cloudflare->ids(EdgeSetup::REWRITE));
+        self::assertCount(1, $this->cloudflare->ids(EdgeSetup::CACHE));
+        [$trade, $revoke] = $this->cloudflare->signIns;
+        self::assertSame(['token', 'revoke'], [$trade['what'], $revoke['what']]);
+        self::assertArrayNotHasKey('client_secret', $trade);
+        self::assertSame([FakeCloudflare::TOKEN], $this->cloudflare->tokens, 'Its access has ended');
+        // What went through the browser is no use without this
+        self::assertStringNotContainsString($trade['code_verifier'], (string) json_encode([$asked, $state]));
+
+        self::assertSame('The rules are gone from example.com.', $this->comeBack($this->startSignIn(true)));
+        self::assertSame([], $this->cloudflare->ids(EdgeSetup::REWRITE));
+        self::assertSame([FakeCloudflare::TOKEN], $this->cloudflare->tokens);
+    }
+
+    public function testAnApprovalWorksOnceForWhoAskedAndNotTooLate(): void
+    {
+        $this->offerSignIn();
+        $session = Craft::$app->getSession();
+        $refused = 'This approval wasn’t asked for here, or took too long. Start again.';
+        $asked = $this->startSignIn();
+        // A wrong answer ends it
+        self::assertSame($refused, $this->comeBack(['state' => 'another'] + $asked));
+        self::assertSame($refused, $this->comeBack($asked));
+        self::assertSame($refused, $this->comeBack(['state' => ''] + $asked));
+
+        $asked = $this->startSignIn();
+        $session->set(self::SIGN_IN, ['time' => time() - 601] + $session->get(self::SIGN_IN));
+        self::assertSame($refused, $this->comeBack($asked));
+
+        $asked = $this->startSignIn();
+        $session->set(self::SIGN_IN, ['user' => $this->admin->id + 1] + $session->get(self::SIGN_IN));
+        self::assertSame($refused, $this->comeBack($asked));
+        self::assertSame([], $this->cloudflare->signIns, 'Cloudflare isn’t even asked');
+
+        // Someone else's approval, with a state of ours
+        $asked = $this->startSignIn();
+        self::assertSame(
+            'Cloudflare didn’t accept the approval. Start again.',
+            $this->comeBack(['code_challenge' => 'theirs'] + $asked),
+        );
+        self::assertSame([], $this->cloudflare->changes);
+    }
+
+    public function testTheAccessIsGivenBackWhateverHappens(): void
+    {
+        $this->offerSignIn();
+        $this->cloudflare->readOnly = [EdgeSetup::CACHE];
+        self::assertStringContainsString('Cloudflare refused this', $this->comeBack($this->startSignIn()));
+        self::assertSame([FakeCloudflare::TOKEN], $this->cloudflare->tokens);
+
+        // An account without the site's domain
+        $this->cloudflare = new FakeCloudflare(['example.org' => 'active']);
+        self::assertStringContainsString('choose the account it’s in', $this->comeBack($this->startSignIn()));
+        self::assertSame([FakeCloudflare::TOKEN], $this->cloudflare->tokens);
+        self::assertSame([], $this->cloudflare->changes);
+
+        // Cloudflare can't take it back: the rules are in all the same
+        $this->cloudflare = new FakeCloudflare();
+        $this->cloudflare->before = static fn(RequestInterface $request) =>
+            str_ends_with((string) $request->getUri(), '/revoke') ? new Response(503) : null;
+        self::assertSame('Both rules are in Cloudflare for example.com.', $this->comeBack($this->startSignIn()));
+    }
+
+    public function testWhereSigningInCantWork(): void
+    {
+        $button = 'data-abtc-do="sign-in"';
+        $page = static fn() => Craft::$app->getView()->renderTemplate('abtestcraft/_cloudflare/setup');
+        self::assertStringNotContainsString($button, $page(), 'Until our app is public');
+        $this->offerSignIn();
+        self::assertStringContainsString("btn submit\" data-abtc-usable $button", $page());
+        $passed = ['https://www.example.com/', EdgeCheck::PASSED, ''];
+        (new \ReflectionMethod(EdgeCheck::class, 'save'))->invoke(ABTestCraft::getInstance()->edgeCheck, ...$passed);
+        self::assertStringContainsString("btn\" data-abtc-usable $button", $page(), 'It works: nothing left to do');
+
+        $general = Craft::$app->getConfig()->getGeneral();
+        $general->sameSiteCookieValue = 'Strict';
+        self::assertStringContainsString('sameSiteCookieValue is Strict', $this->press('sign-in')['message']);
+        $general->sameSiteCookieValue = null;
+        $general->baseCpUrl = 'http://cp.example.com/';
+        self::assertStringContainsString('on https://', $this->press('sign-in')['message']);
+    }
+
+    private function offerSignIn(): void
+    {
+        $general = Craft::$app->getConfig()->getGeneral();
+        $was = [$general->baseCpUrl, $general->omitScriptNameInUrls, $general->sameSiteCookieValue];
+        $_SERVER['ABTESTCRAFT_CLOUDFLARE_CLIENT'] = 'our-app';
+        $this->restore[] = static function () use ($general, $was) {
+            [$general->baseCpUrl, $general->omitScriptNameInUrls, $general->sameSiteCookieValue] = $was;
+            unset($_SERVER['ABTESTCRAFT_CLOUDFLARE_CLIENT']);
+            Craft::$app->getSession()->remove(self::SIGN_IN);
+        };
+        [$general->baseCpUrl, $general->omitScriptNameInUrls] = ['https://cp.example.com/', true];
+        // As in Craft's own configuration
+        Craft::$app->getSession()->attachBehavior('session', SessionBehavior::class);
+    }
+
+    /** @return array<string, string> What the button asks Cloudflare */
+    private function startSignIn(bool $isRemoval = false): array
+    {
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        Craft::$app->getRequest()->setBodyParams(['remove' => $isRemoval ? '1' : '0']);
+        $url = $this->controller()->runAction('sign-in')->data['url'];
+        self::assertStringStartsWith('https://dash.cloudflare.com/oauth2/auth?', $url);
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $asked);
+
+        return $asked;
+    }
+
+    /** Approve it there and come back through the page on our site. Returns what the settings page then says. */
+    private function comeBack(array $asked): string
+    {
+        $code = 'code-' . StringHelper::randomString(8);
+        $this->cloudflare->codes[$code] = $asked['code_challenge'];
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $session = Craft::$app->getSession();
+        $session->getSuccess();
+        $session->getError();
+        $response = $this->controller()->runAction('connected', ['code' => $code, 'state' => $asked['state']]);
+        self::assertSame(302, $response->getStatusCode());
+        $location = strtok($response->getHeaders()->get('Location'), '?');
+        self::assertSame('https://cp.example.com/admin/settings/plugins/abtestcraft', $location);
+        self::assertSame('no-referrer', $response->getHeaders()->get('Referrer-Policy'));
+
+        return $session->getSuccess() ?? $session->getError();
     }
 
     private function press(string $action, ?string $token = null): array

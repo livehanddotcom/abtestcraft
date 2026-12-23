@@ -30,6 +30,16 @@
 
         <p style="margin: 14px 0 6px;">Cloudflare needs two rules in the site’s zone. They’re the same for every site and test, so you add them once. Any plan will do.</p>
 
+        {% if create('livehand\\abtestcraft\\edge\\CloudflareLogin').isOffered() %}
+            {% set hosts = craft.app.plugins.getPlugin('abtestcraft').edgeCheck.hosts() %}
+            {% set isConnected = hosts and hosts|filter(last => not (last.isPassed ?? false)) is empty %}
+            <div class="flex" style="margin: 0 0 4px;">
+                <button type="button" class="btn{{ isConnected ? '' : ' submit' }}" data-abtc-usable data-abtc-do="sign-in">Connect to Cloudflare</button>
+                <button type="button" class="btn" data-abtc-usable data-abtc-do="sign-in" data-abtc-remove>Remove the rules</button>
+            </div>
+            <p class="light" style="margin: 0 0 12px;">You sign in at Cloudflare and approve ABTestCraft. It does this one thing, then gives the access back.</p>
+        {% endif %}
+
         <details style="margin-bottom: 8px;">
             <summary>Add them with an API token</summary>
             <ol style="margin: 8px 0 8px 18px; list-style: decimal;">
@@ -40,7 +50,7 @@
             <div class="flex">
                 <input type="password" class="text" size="50" autocomplete="off" spellcheck="false" aria-label="Cloudflare API token" data-abtc-usable>
                 <button type="button" class="btn submit" data-abtc-usable data-abtc-do="connect">Add the rules</button>
-                <button type="button" class="btn" data-abtc-usable data-abtc-do="disconnect">Remove them</button>
+                <button type="button" class="btn" data-abtc-usable data-abtc-do="disconnect" data-abtc-remove>Remove them</button>
             </div>
         </details>
 
@@ -68,6 +78,7 @@
     const token = root.querySelector('input[type=password]');
     const said = root.querySelector('[data-abtc-said]');
     const buttons = [...root.querySelectorAll('button')];
+    const isRemoval = (button) => 'abtcRemove' in button.dataset;
 
     const copy = async (button) => {
         const text = button.previousElementSibling;
@@ -86,8 +97,12 @@
         button.classList.add('loading');
         said.textContent = 'This can take half a minute…';
         try {
-            const data = action === 'check' ? {} : {token: token.value};
+            const data = {'check': {}, 'sign-in': {remove: isRemoval(button) ? 1 : 0}}[action] ?? {token: token.value};
             const answer = (await Craft.sendActionRequest('POST', 'abtestcraft/cloudflare/' + action, {data})).data;
+            if (answer.url) {
+                window.location.href = answer.url;
+                return;
+            }
             root.querySelector('[data-abtc-status]').innerHTML = answer.status;
             said.textContent = answer.message;
             if (answer.isDone && action !== 'check') {
@@ -109,7 +124,7 @@
         const action = button.dataset.abtcDo;
         if (action === 'copy') {
             copy(button);
-        } else if (action !== 'disconnect' || confirm('Remove the two rules from Cloudflare? Every site in the same zone uses them.')) {
+        } else if (!isRemoval(button) || confirm('Remove the two rules from Cloudflare? Every site in the same zone uses them.')) {
             ask(button, action);
         }
     });

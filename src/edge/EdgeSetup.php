@@ -112,7 +112,8 @@ final class EdgeSetup
     {
         $host = (string) preg_replace('/:\d+$/', '', $host);
         $zone = $this->api->zone($host) ?? throw new CloudflareException(
-            "The token can’t see a Cloudflare zone for $host. Under Zone Resources, it has to include that domain."
+            "Cloudflare shows no active domain for $host. A token has to include it under Zone Resources. When you "
+            . 'sign in, choose the account it’s in.'
         );
 
         return [$zone, [

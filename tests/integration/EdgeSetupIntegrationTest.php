@@ -271,13 +271,13 @@ class EdgeSetupIntegrationTest extends Unit
         self::assertSame('example.co.uk', $this->edge()->connect('eu.shop.example.co.uk:8443'));
 
         $message = $this->problem(fn() => $this->edge()->connect('www.example.org'));
-        self::assertStringContainsString('can’t see a Cloudflare zone for www.example.org', $message);
+        self::assertStringContainsString('no active domain for www.example.org', $message);
     }
 
     public function testProblemsAreExplainedWithoutTheToken(): void
     {
         $answers = [
-            'refused the token' => FakeCloudflare::error(403, 10000, 'Authentication error'),
+            'Cloudflare refused this' => FakeCloudflare::error(403, 10000, 'Authentication error'),
             'has expired' => FakeCloudflare::error(401, 1000, 'The token has expired'),
             'Invalid request headers' => FakeCloudflare::error(400, 6003, 'Invalid request headers'),
             'too many requests' => FakeCloudflare::error(429, 971, 'Please wait'),

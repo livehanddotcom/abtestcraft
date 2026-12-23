@@ -29,6 +29,12 @@ final class FakeCloudflare
     /** @var \Closure(RequestInterface): ?Response|null Answers instead when it returns something */
     public ?\Closure $before = null;
     private int $next = 1;
+    /** @var string[] Tokens that work */
+    public array $tokens = [self::TOKEN];
+    /** @var array<string, string> Approvals given at Cloudflare: one-time code => the challenge it was given for */
+    public array $codes = [];
+    /** @var list<array<string, string>> What the sign-in server was asked, in order */
+    public array $signIns = [];
 
     /** @param array<string, string> $zones Name => status */
     public function __construct(private readonly array $zones = ['example.com' => 'active'])
@@ -61,7 +67,12 @@ final class FakeCloudflare
         if ($early) {
             return $early;
         }
-        if ($request->getHeaderLine('Authorization') !== 'Bearer ' . self::TOKEN) {
+        if ($request->getUri()->getHost() === 'dash.cloudflare.com') {
+            parse_str((string) $request->getBody(), $fields);
+
+            return $this->signIn(basename($request->getUri()->getPath()), $fields);
+        }
+        if (!in_array(substr($request->getHeaderLine('Authorization'), strlen('Bearer ')), $this->tokens, true)) {
             return self::error(403, 9109, 'Invalid access token');
         }
         $method = $request->getMethod();
@@ -102,6 +113,26 @@ final class FakeCloudflare
         }
 
         return $response;
+    }
+
+    /** OAuth for an app without a secret (RFC 6749, 7009 and 7636) */
+    private function signIn(string $what, array $fields): Response
+    {
+        $this->signIns[] = ['what' => $what] + $fields;
+        if ($what === 'revoke') {
+            $this->tokens = array_values(array_diff($this->tokens, [$fields['token']]));
+
+            return new Response(200);
+        }
+        $challenge = $this->codes[$fields['code']] ?? null;
+        unset($this->codes[$fields['code']]);
+        $answer = rtrim(strtr(base64_encode(hash('sha256', $fields['code_verifier'], true)), '+/', '-_'), '=');
+        if ($challenge !== $answer || $fields['grant_type'] !== 'authorization_code') {
+            return new Response(400, [], '{"error":"invalid_grant"}');
+        }
+        $this->tokens[] = $token = 'access.' . bin2hex(random_bytes(16));
+
+        return new Response(200, [], (string) json_encode(['access_token' => $token, 'expires_in' => 3600]));
     }
 
     private function run(string $method, string $phase, bool $isRule, string $id, int|false $at, array $body): Response
