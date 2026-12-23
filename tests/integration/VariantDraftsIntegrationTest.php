@@ -2450,6 +2450,43 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * An ended test's draft is a regular draft again, so a new test can use it. After that, nothing could be saved in
+     * the ended test any more: not what it taught, and it couldn't be brought back from the trash.
+     */
+    public function testAnEndedTestWhoseDraftANewTestUsesCanStillBeSaved(): void
+    {
+        $page = $this->makePage();
+        $tests = ABTestCraft::getInstance()->tests;
+        $ended = $this->createTest($page, Test::STATUS_RUNNING);
+        $this->assertTrue($tests->completeTest($ended, Test::VARIANT_VARIANT));
+        $withItsDraft = function () use ($page, $ended): Test {
+            $test = $this->newTest($page);
+            $test->createVariantDraft = false;
+            $test->getFirstVariant()->draftId = $ended->getFirstVariant()->draftId;
+
+            return $test;
+        };
+        $new = $withItsDraft();
+        $this->assertTrue($tests->saveTest($new), json_encode($new->getErrors()));
+        $this->testIds[] = (int) $new->id;
+
+        $ended = $tests->getTestById((int) $ended->id);
+        $ended->learnings = 'Shorter forms win';
+        $this->assertTrue($tests->saveSettings($ended), json_encode($ended->getErrors()));
+        $this->assertTrue($tests->deleteTest($ended));
+        $this->assertTrue($tests->restoreTest($tests->getTestById((int) $ended->id)));
+        $ended = $tests->getTestById((int) $ended->id);
+        $this->assertSame(['Shorter forms win', false], [$ended->learnings, $ended->isTrashed()]);
+
+        // The new test holds the draft: the ended one can't show it, and no third test can take it
+        $this->assertStringContainsString($new->name, (string) $tests->setServeWinner($ended, true));
+        $this->assertFalse($tests->getTestById((int) $ended->id)->serveWinner);
+        $third = $withItsDraft();
+        $this->assertFalse($tests->saveTest($third));
+        $this->assertStringContainsString($new->name, implode(' ', $third->getFirstErrors()));
+    }
+
+    /**
      * What was changed on a page while ABTestCraft was off never reached its variant before the page's next save.
      * Switched back on (in the control panel, or by a deploy, which the next check notices), it does at once: in every
      * test that holds a draft, and a block saved by itself too, which before Craft 5.12 didn't change its page's date.

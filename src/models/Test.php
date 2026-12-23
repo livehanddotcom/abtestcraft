@@ -232,7 +232,7 @@ class Test extends Model
 
     /**
      * A chosen variant draft must be a draft of this test's original page, and
-     * not the variant of another test
+     * while the test holds it, not the variant of another test
      */
     public function validateVariantDraft(string $attribute): void
     {
@@ -261,6 +261,11 @@ class Test extends Model
                 return;
             }
             $seen[] = $variant->draftId;
+            if (!$this->locksDraft($variant->draftId)) {
+                // An ended test's, a regular draft since: a new test may be using it, which is no reason to refuse
+                // what's still changed in this one (its learnings, or bringing it back from the trash)
+                continue;
+            }
             $other = $drafts->getTestUsingDraft($variant->draftId, $this->id);
             if ($other && $other->locksDraft($variant->draftId)) {
                 $this->addError($attribute, "That draft is already the variant of the test \"{$other->name}\".");

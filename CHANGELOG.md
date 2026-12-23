@@ -17,6 +17,7 @@ No database changes.
 - Settings saved while the scheduled check, the safety guardrail or **When a winner is found** is working on the same test are kept. They could put the old name, hypothesis, traffic split and end time back, or end a test that had just been given a later end time.
 - No other test can start on a child page of a **Use a different entry** test that has only just started. With more than 50 child pages, ABTestCraft lists them in Craft's queue, and until that had run a second test was let through and both covered the same page.
 - What was edited on a tested page while ABTestCraft was switched off reaches its variants as soon as it's switched back on. Visitors who get the variant saw the old content until the page's next save.
+- An ended test whose variant draft a new test uses can be saved again: its learnings, or bringing it back from the trash. It was refused with "That draft is already the variant of the test …".
 
 ## [1.11.0] - 2026-12-21
 
