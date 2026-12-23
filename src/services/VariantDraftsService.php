@@ -26,6 +26,7 @@ use craft\events\RevisionEvent;
 use craft\fields\Addresses;
 use craft\fields\Matrix;
 use craft\db\Query;
+use craft\helpers\App;
 use craft\helpers\Db;
 use craft\helpers\ElementHelper;
 use craft\services\Drafts;
@@ -1073,11 +1074,47 @@ class VariantDraftsService extends Component
         $this->pagesWithSavedBlocks = [];
         foreach ($pageIds as $pageId) {
             // (each on its own: one that fails doesn't keep the rest from their variants)
-            $what = "Updating page {$pageId}'s variant drafts after its block was saved";
-            FailOpen::run($what, function () use ($pageId) {
-                $page = Entry::find()->id($pageId)->site('*')->unique()->status(null)->one();
-                if ($page) {
-                    $this->mergeIntoVariantDrafts($page);
+            FailOpen::run(
+                "Updating page {$pageId}'s variant drafts after its block was saved",
+                fn() => $this->mergePage($pageId)
+            );
+        }
+    }
+
+    private function mergePage(int $pageId): void
+    {
+        $page = Entry::find()->id($pageId)->site('*')->unique()->status(null)->one();
+        if ($page) {
+            $this->mergeIntoVariantDrafts($page);
+        }
+    }
+
+    /**
+     * Switched back on: while ABTestCraft was off, nothing brought what changed on the tested pages into their
+     * variants, and variant visitors would see the old content until each page's next save. This does what that save
+     * would. For every page, whatever its date says: before Craft 5.12, a block saved by itself didn't change it.
+     */
+    public function catchUpWithPages(): void
+    {
+        if (!$this->hasDraftTests()) {
+            return;
+        }
+        App::maxPowerCaptain();
+        $pageIds = TestRecord::find()->select(['controlEntryId'])->distinct()
+            ->where(['variantType' => Test::VARIANT_TYPE_DRAFT])
+            ->column();
+        foreach (array_filter(array_map('intval', $pageIds)) as $pageId) {
+            FailOpen::run("Updating page {$pageId}'s variant drafts after ABTestCraft was off", function () use ($pageId) {
+                // After a save of the page that's under way (it may have begun while the plugin was off)
+                $mutex = Craft::$app->getMutex();
+                $lock = "element:{$pageId}";
+                $isMine = !$mutex->isAcquired($lock) && $mutex->acquire($lock, $this->pageWaitSeconds);
+                try {
+                    $this->mergePage($pageId);
+                } finally {
+                    if ($isMine) {
+                        $mutex->release($lock);
+                    }
                 }
             });
         }

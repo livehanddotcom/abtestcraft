@@ -172,6 +172,7 @@ class TestRulesService extends Component
         // running test's page in Blitz (R16-D1)
         ABTestCraft::getInstance()->pageCache->markSwitchedOffIfTestPagesCached();
         if (ABTestCraft::getInstance()->pageCache->clearIfSwitchedBackOn()) {
+            ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
             $log[] = 'ABTestCraft was switched back on, so its tests\' cached pages were cleared.';
         }
 

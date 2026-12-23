@@ -16,6 +16,7 @@ No database changes.
 - Publishing a variant waits for a save of the page that's under way, as applying a draft in Craft does. That save could put the old content back while the plugin said the variant was published.
 - Settings saved while the scheduled check, the safety guardrail or **When a winner is found** is working on the same test are kept. They could put the old name, hypothesis, traffic split and end time back, or end a test that had just been given a later end time.
 - No other test can start on a child page of a **Use a different entry** test that has only just started. With more than 50 child pages, ABTestCraft lists them in Craft's queue, and until that had run a second test was let through and both covered the same page.
+- What was edited on a tested page while ABTestCraft was switched off reaches its variants as soon as it's switched back on. Visitors who get the variant saw the old content until the page's next save.
 
 ## [1.11.0] - 2026-12-21
 

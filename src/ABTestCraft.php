@@ -404,6 +404,7 @@ class ABTestCraft extends BasePlugin
         Event::on(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, function (PluginEvent $event): void {
             if ($event->plugin === $this) {
                 // Craft has switched it on already: a failure here mustn't show the admin an error (R14-F6)
+                FailOpen::run('Updating variant drafts', fn() => $this->variantDrafts->catchUpWithPages());
                 FailOpen::run(
                     'Clearing tested pages',
                     fn() => $this->pageCache->clearIfSwitchedBackOn() || $this->pageCache->clearLiveTestPages()

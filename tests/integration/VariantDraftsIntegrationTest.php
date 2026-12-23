@@ -9,8 +9,10 @@ use Craft;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\db\Query;
+use craft\events\PluginEvent;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
+use craft\services\Plugins;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\migrations\Install;
@@ -19,6 +21,8 @@ use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\VariantDraftsService;
+use livehand\abtestcraft\tests\Support\SwitchedOff;
+use yii\base\Event;
 
 /**
  * Same-page tests: the variant is a draft of the original page
@@ -2322,6 +2326,25 @@ class VariantDraftsIntegrationTest extends Unit
         return compact('page', 'test', 'matrix', 'inner', 'revision', 'group', 'item', 'blocks');
     }
 
+    /** The variant changes Y1, so it has its own X and Y1. (Blocks it hasn't changed are the page's own.) */
+    private function giveTheVariantItsOwnBlock(array $on): void
+    {
+        ['test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'blocks' => $blocks] = $on;
+        $draft = $test->getVariantEntry();
+        $x = $draft->getFieldValue($matrix)->status(null)->one();
+        $ys = $x->getFieldValue($inner)->status(null)->all();
+        $type = $ys[0]->getType()->handle;
+        $draft->setFieldValue($matrix, ['sortOrder' => array_map(fn(Entry $b) => (string) $b->id, $draft->getFieldValue($matrix)->status(null)->all()), 'entries' => [
+            (string) $x->id => ['type' => $x->getType()->handle, 'enabled' => true, 'fields' => [$inner => [
+                'sortOrder' => array_map(fn(Entry $y) => (string) $y->id, $ys),
+                'entries' => [(string) $ys[0]->id => ['type' => $type, 'enabled' => true, 'title' => 'Y1 (variant)', 'fields' => []]],
+            ]]],
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+        $this->assertSame(['Y1 (variant)', 'Y2', 'Y3'], $blocks($test->getVariantEntry())['X']);
+        sleep(1);
+    }
+
     /** Save an entry's blocks: those of $keep (by title), with the changes in $changes (title => block data) */
     private function saveBlocks(Entry $entry, string $matrix, array $keep, array $changes = []): void
     {
@@ -2409,21 +2432,8 @@ class VariantDraftsIntegrationTest extends Unit
      */
     public function testAPagesBlockSavedByItselfReachesTheVariant(): void
     {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'blocks' => $blocks] = $this->testOnAPageWithAGroup();
-        $draft = $test->getVariantEntry();
-        $x = $draft->getFieldValue($matrix)->status(null)->one();
-        $ys = $x->getFieldValue($inner)->status(null)->all();
-        // The variant has its own X and Y1
-        $type = $ys[0]->getType()->handle;
-        $draft->setFieldValue($matrix, ['sortOrder' => array_map(fn(Entry $b) => (string) $b->id, $draft->getFieldValue($matrix)->status(null)->all()), 'entries' => [
-            (string) $x->id => ['type' => $x->getType()->handle, 'enabled' => true, 'fields' => [$inner => [
-                'sortOrder' => array_map(fn(Entry $y) => (string) $y->id, $ys),
-                'entries' => [(string) $ys[0]->id => ['type' => $type, 'enabled' => true, 'title' => 'Y1 (variant)', 'fields' => []]],
-            ]]],
-        ]]);
-        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
-        $this->assertSame(['Y1 (variant)', 'Y2', 'Y3'], $blocks($test->getVariantEntry())['X']);
-        sleep(1);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'blocks' => $blocks] = $on = $this->testOnAPageWithAGroup();
+        $this->giveTheVariantItsOwnBlock($on);
 
         $block = $page->getFieldValue($matrix)->status(null)->one();
         $block->title = 'X, new title';
@@ -2437,6 +2447,95 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertTrue(Craft::$app->getElements()->deleteElement($y3));
         Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
         $this->assertSame(['Y1 (variant)', 'Y2'], $blocks($test->getVariantEntry())['X, new title']);
+    }
+
+    /**
+     * What was changed on a page while ABTestCraft was off never reached its variant before the page's next save.
+     * Switched back on (in the control panel, or by a deploy, which the next check notices), it does at once: in every
+     * test that holds a draft, and a block saved by itself too, which before Craft 5.12 didn't change its page's date.
+     */
+    public function testEditsMadeWhileThePluginWasOffReachTheVariants(): void
+    {
+        ['test' => $test, 'matrix' => $matrix, 'blocks' => $blocks] = $on = $this->testOnAPageWithAGroup();
+        $this->giveTheVariantItsOwnBlock($on);
+        $plugin = ABTestCraft::getInstance();
+        $elements = Craft::$app->getElements();
+        $shown = $this->createTest($this->makeVersionedPage()[0], Test::STATUS_RUNNING);
+        $this->assertTrue($plugin->tests->completeTest($shown, Test::VARIANT_VARIANT, true));
+        $paused = $this->createTest($this->makeVersionedPage()[0], Test::STATUS_RUNNING);
+        $this->assertTrue($plugin->tests->pauseTest($paused));
+        $tests = [$test, $shown, $paused, $this->createTest($this->makeVersionedPage()[0])];
+        $pageOf = fn(Test $on): Entry => Entry::find()->id($on->controlEntryId)->siteId($on->siteId)->status(null)->one();
+        $dates = fn(): array => array_map(
+            fn(Test $on) => $plugin->tests->getTestById((int) $on->id)->getVariantEntry()->postDate->getTimestamp(),
+            $tests
+        );
+
+        $state = $plugin->state;
+        foreach ([
+            'control panel' => fn() => Event::trigger(
+                Plugins::class,
+                Plugins::EVENT_AFTER_ENABLE_PLUGIN,
+                new PluginEvent(['plugin' => $plugin])
+            ),
+            'deploy' => function () use ($plugin): void {
+                $plugin->pageCache->markSwitchedOff();
+                $plugin->rules->tick();
+            },
+        ] as $how => $switchOn) {
+            sleep(1);
+            $before = $dates();
+            $postDate = $before[0] - 86400;
+            SwitchedOff::during(function () use ($tests, $pageOf, $postDate, $elements, $matrix, $how): void {
+                foreach ($tests as $on) {
+                    $edited = $pageOf($on);
+                    $edited->postDate = new \DateTime('@' . $postDate);
+                    $this->assertTrue($elements->saveElement($edited), json_encode($edited->getErrors()));
+                }
+                sleep(1);
+                $block = $pageOf($tests[0])->getFieldValue($matrix)->status(null)->one();
+                $block->title = "X, edited ($how)";
+                $this->assertTrue($elements->saveElement($block), json_encode($block->getErrors()));
+                Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            });
+            $this->assertSame($before, $dates(), 'Off: the variants stay as they were');
+
+            try {
+                $switchOn();
+            } finally {
+                $state->set(\livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY, '');
+            }
+
+            $this->assertSame(array_fill(0, 4, $postDate), $dates(), $how);
+            $variant = $plugin->tests->getTestById((int) $test->id)->getVariantEntry();
+            $this->assertSame(["X, edited ($how)" => ['Y1 (variant)', 'Y2', 'Y3'], 'K' => []], $blocks($variant), $how);
+        }
+    }
+
+    /**
+     * Before Craft 5.12 that block doesn't change its page's date
+     */
+    public function testABlockSavedWhileThePluginWasOffReachesTheVariantWhateverThePagesDate(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'blocks' => $blocks] = $on = $this->testOnAPageWithAGroup();
+        $this->giveTheVariantItsOwnBlock($on);
+        SwitchedOff::during(function () use ($page, $matrix): void {
+            $block = $page->getFieldValue($matrix)->status(null)->one();
+            $block->title = 'X, edited';
+            $this->assertTrue(Craft::$app->getElements()->saveElement($block), json_encode($block->getErrors()));
+        });
+        Db::update(
+            '{{%elements}}',
+            ['dateUpdated' => Db::prepareDateForDb($page->dateUpdated)],
+            ['id' => $page->id],
+            updateTimestamp: false
+        );
+        $this->assertSame(['X', 'K'], array_keys($blocks($test->getVariantEntry())));
+
+        $switchedOn = new PluginEvent(['plugin' => ABTestCraft::getInstance()]);
+        Event::trigger(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, $switchedOn);
+
+        $this->assertSame(['X, edited', 'K'], array_keys($blocks($test->getVariantEntry())));
     }
 
     /**
