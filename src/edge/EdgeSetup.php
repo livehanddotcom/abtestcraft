@@ -53,7 +53,7 @@ final class EdgeSetup
         [['id' => $id, 'name' => $name], $phases] = $this->read($host);
         $changes = [];
         foreach ($phases as $phase => [$set, $rules]) {
-            $ours = array_values(array_filter($rules, self::isOurs(...)));
+            $ours = self::ours($phase, $rules);
             // Another site in the zone can have its own name for the session cookie
             $cookies = EdgeRules::cookiesIn(implode(' ', array_column($ours, 'expression')));
             $rule = $phase === self::CACHE ? EdgeRules::cache() : EdgeRules::rewrite($cookies);
@@ -78,8 +78,8 @@ final class EdgeSetup
     {
         [['id' => $id, 'name' => $name], $phases] = $this->read($host);
         $changes = [];
-        foreach ($phases as [$set, $rules]) {
-            foreach (array_filter($rules, self::isOurs(...)) as $rule) {
+        foreach ($phases as $phase => [$set, $rules]) {
+            foreach (self::ours($phase, $rules) as $rule) {
                 $changes[] = static fn(CloudflareApi $api) => $api->deleteRule($id, (string) $set, $rule['id']);
             }
         }
@@ -121,12 +121,24 @@ final class EdgeSetup
         ]];
     }
 
-    /** One of the two rules, whoever added it: only they name a copy in the address */
-    private static function isOurs(array $rule): bool
+    /**
+     * Our rules among a phase's, whoever added them. By what they do: an owner's rule can name our copies too, to
+     * leave them alone.
+     *
+     * @param list<array> $rules
+     * @return list<array>
+     */
+    private static function ours(string $phase, array $rules): array
     {
-        $texts = [$rule['expression'] ?? '', $rule['action_parameters']['uri']['query']['expression'] ?? ''];
+        // Cloudflare's own form can add brackets and spaces
+        $plain = static fn(string $expression) => preg_replace('/[\s()]+/', '', $expression);
+        $cache = EdgeRules::cache();
 
-        return str_contains(implode(' ', $texts), EdgeRules::PARAM . '=');
+        return array_values(array_filter($rules, static fn(array $rule) => $phase === self::REWRITE
+            // Nobody else puts a copy's name in the address
+            ? str_contains($rule['action_parameters']['uri']['query']['expression'] ?? '', EdgeRules::PARAM . '=')
+            : ($rule['description'] ?? '') === $cache['description']
+                || $plain($rule['expression'] ?? '') === $plain($cache['expression'])));
     }
 
     private static function isSame(array $theirs, array $ours): bool

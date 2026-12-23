@@ -10,6 +10,14 @@ if ($file !== false && is_file($file) && str_starts_with($file, realpath("{$root
     readfile($file);
     return;
 }
+// A site that greets a visitor it knows, in the finished page, as a module or another plugin can
+if (isset($_COOKIE['fixture_name'])) {
+    require_once "{$root}/vendor/autoload.php";
+    yii\base\Event::on(yii\web\Response::class, 'afterPrepare', static function (yii\base\Event $event) {
+        $hello = '<p>Hello ' . htmlspecialchars($_COOKIE['fixture_name']) . '</p>';
+        $event->sender->content = str_replace('</body>', "{$hello}</body>", (string) $event->sender->content);
+    });
+}
 $_SERVER['SCRIPT_FILENAME'] = "{$root}/web/index.php";
 $_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = '/index.php';
 chdir("{$root}/web");

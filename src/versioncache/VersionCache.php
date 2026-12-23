@@ -407,7 +407,10 @@ final class VersionCache
         }
         $this->isStored = false;
         $copies = $this->plugin->edgeCopies;
-        $isGood = $this->reason === null && VersionGuard::refusal($this->response) === null;
+        // A listener of the site's can add something to the finished page for this visitor. Then it isn't the stored
+        // version any more: nobody else may get it, and Cloudflare's copies wouldn't have it for them.
+        $isGood = $this->reason === null && VersionGuard::refusal($this->response) === null
+            && ($this->hit === null || $this->response->content === $this->hit);
         if ($this->isShared) {
             if ($isGood && $this->offer(fn(VersionKey $key) => $copies->share($this->response, $key))) {
                 $this->plugin->routing->leaveViewUncounted();

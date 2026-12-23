@@ -156,6 +156,47 @@ class EdgeSetupIntegrationTest extends Unit
         self::assertSame([], $this->cloudflare->changes);
     }
 
+    /** An owner whose rule would mix up our copies can leave them out of it, by the same names our rules use */
+    public function testARuleThatLeavesOurCopiesAloneIsTheOwners(): void
+    {
+        $not = 'not starts_with(http.request.uri.query, "__abtc=") and not http.cookie contains "_abtestcraft_copy="';
+        $own = [
+            EdgeSetup::REWRITE => ['expression' => $not] + self::OWN_REWRITE,
+            EdgeSetup::CACHE => ['expression' => "http.host eq \"example.com\" and $not"] + self::OWN_CACHE,
+        ];
+        foreach ($own as $phase => $rule) {
+            $first = $this->cloudflare->add($phase, $rule);
+            $this->edge()->connect('example.com');
+            $last = $this->cloudflare->add($phase, $rule);
+            $before = $this->cloudflare->rules[$phase];
+
+            $this->edge()->connect('example.com');
+            self::assertCount(3, $this->cloudflare->rules[$phase]);
+            $this->assertHasBothRules();
+            $this->edge()->disconnect('example.com');
+
+            self::assertSame([$first, $last], $this->cloudflare->ids($phase));
+            self::assertSame([$before[0], $before[2]], $this->cloudflare->rules[$phase]);
+        }
+    }
+
+    /** Pasted into Cloudflare's own form, which has its own ideas about spaces and brackets, and no description */
+    public function testRulesAddedByHandAreOurs(): void
+    {
+        $rewrite = ['description' => 'Rule 1', 'expression' => EdgeRules::rewriteWhen()] + EdgeRules::rewrite();
+        $cache = ['description' => 'Rule 2', 'expression' => str_replace([' and ', '('], ["\n  and ", '(('], EdgeRules::cacheWhen())];
+        $ids = [
+            $this->cloudflare->add(EdgeSetup::REWRITE, $rewrite),
+            $this->cloudflare->add(EdgeSetup::CACHE, $cache + EdgeRules::cache()),
+        ];
+
+        $this->edge()->connect('example.com');
+        self::assertSame($ids, [...$this->cloudflare->ids(EdgeSetup::REWRITE), ...$this->cloudflare->ids(EdgeSetup::CACHE)]);
+        $this->edge()->disconnect('example.com');
+
+        self::assertSame([], [...$this->cloudflare->ids(EdgeSetup::REWRITE), ...$this->cloudflare->ids(EdgeSetup::CACHE)]);
+    }
+
     public function testATokenThatCanOnlySeeOnePhaseChangesNothing(): void
     {
         $this->cloudflare->hidden = [EdgeSetup::CACHE];

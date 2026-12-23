@@ -58,6 +58,26 @@ test('a copy has nothing of the visitor who asked for it', async () => {
   assert.deepEqual([...page.headers.keys()].filter(name => !allowed.test(name)), []);
 });
 
+test('what the site adds to the finished page for one visitor is never shared', ofStandIn, async () => {
+  const { control: ann } = await warm(site.tested);
+  const views = async () => (await fixture('count', site.tested.id)).control.impressions;
+  const before = await views();
+  ann.set('fixture_name', 'Ann'); // router.php: from now on the site greets them
+  await zone({ clear: true });
+  const theirs = await ann.open(site.tested.path);
+  assert.match(theirs.html, /Hello Ann/);
+  assert.ok(!theirs.isCopy, 'Cloudflare was given their page');
+  assert.equal(theirs.copy, undefined, 'their page isn\'t the stored version');
+  assert.equal(ann.pointer(site.tested.path), undefined);
+  assert.equal(await views(), before + 1);
+  assert.match((await ann.open(site.tested.path)).html, /Hello Ann/);
+
+  const { control: other } = await warm(site.tested);
+  const page = await other.open(site.tested.path, { isReported: false });
+  assert.ok(page.isCopy);
+  assert.ok(!page.html.includes('Ann'));
+});
+
 test('everyone keeps their version, and every view and visitor is counted once', async () => {
   await warm(site.tested);
   const before = await fixture('count', site.tested.id);
