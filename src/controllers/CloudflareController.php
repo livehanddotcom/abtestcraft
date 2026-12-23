@@ -13,6 +13,7 @@ use livehand\abtestcraft\edge\CloudflareApi;
 use livehand\abtestcraft\edge\CloudflareException;
 use livehand\abtestcraft\edge\CloudflareLogin;
 use livehand\abtestcraft\edge\EdgeSetup;
+use yii\log\Target;
 use yii\web\Response;
 
 /**
@@ -25,6 +26,11 @@ final class CloudflareController extends Controller
 {
     public function beforeAction($action): bool
     {
+        // The debug toolbar, for an administrator who has it on, would write the request to disk with the token in it
+        $debug = Craft::$app->getLog()->targets['debug'] ?? null;
+        if ($debug instanceof Target) {
+            $debug->setEnabled(false);
+        }
         if (!parent::beforeAction($action)) {
             return false;
         }

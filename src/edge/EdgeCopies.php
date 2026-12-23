@@ -17,6 +17,8 @@ use livehand\abtestcraft\versioncache\Generations;
 use livehand\abtestcraft\versioncache\VersionDiagnostics;
 use livehand\abtestcraft\versioncache\VersionKey;
 use livehand\abtestcraft\versioncache\VersionSupport;
+use putyourlightson\blitz\Blitz;
+use putyourlightson\blitz\drivers\purgers\CloudflarePurger;
 use putyourlightson\blitz\models\SiteUriModel;
 use yii\base\Component;
 
@@ -33,9 +35,10 @@ final class EdgeCopies extends Component
     public const HEADER = 'Cloudflare-CDN-Cache-Control';
     /**
      * For a minute a copy is handed out as it is. For ten more, one visitor gets it at once while Cloudflare asks the
-     * server for the current one.
+     * server for the current one. Then it's over, also when the server answers with an error (maintenance): left to
+     * itself, Cloudflare goes on with the old one.
      */
-    private const LIFETIME = 'public, max-age=60, stale-while-revalidate=600';
+    private const LIFETIME = 'public, max-age=60, stale-while-revalidate=600, stale-if-error=0';
     /** The visitor's browser forgets a copy's name after a day without a visit */
     private const REMEMBERED = 86400;
 
@@ -137,6 +140,12 @@ final class EdgeCopies extends Component
             }
         }
         self::letCloudflareKeep($response);
+        // Blitz can clear a whole site there by its tag, which Cloudflare takes off
+        $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
+        $purger = $blitz instanceof Blitz ? $blitz->cachePurger : null;
+        if ($purger instanceof CloudflarePurger && ($purger->purgeBySiteTag ?? false)) {
+            $headers->set('Cache-Tag', (string) $purger->getSiteCacheTag($key->siteId));
+        }
 
         return true;
     }
@@ -312,25 +321,36 @@ final class EdgeCopies extends Component
     }
 
     /**
-     * What a purger of Cloudflare has to clear for stored versions: the address Cloudflare keeps each one at, instead
-     * of the one Blitz does, which nobody can open
+     * What a purger of Cloudflare has to clear for stored versions: the addresses Cloudflare keeps each one at,
+     * instead of the one Blitz does, which nobody can open
      *
      * @param array<object|array{siteId: int, uri: string}> $siteUris
      * @return array<object|array{siteId: int, uri: string}>
      */
     public static function purged(array $siteUris): array
     {
-        return array_map(static function (object|array $siteUri) {
+        $purged = [];
+        foreach ($siteUris as $siteUri) {
             [$siteId, $uri] = is_array($siteUri)
                 ? [(int) $siteUri['siteId'], (string) $siteUri['uri']]
                 : [(int) $siteUri->siteId, (string) $siteUri->uri];
             $page = VersionKey::pageOf($uri);
+            $address = $page === null ? null : self::address($siteId, $page);
+            if ($address === null) {
+                $purged[] = $siteUri;
+                continue;
+            }
+            // Visitors can be at either. As whole addresses: Craft would give a path the site's own form.
+            $bare = rtrim($address, '/');
+            foreach (self::pathOf($address) === '/' ? ["$bare/"] : [$bare, "$bare/"] as $visited) {
+                $purged[] = new SiteUriModel([
+                    'siteId' => $siteId,
+                    'uri' => "$visited?" . EdgeRules::PARAM . '=' . self::nameOf($siteId, $uri),
+                ]);
+            }
+        }
 
-            return $page === null ? $siteUri : new SiteUriModel([
-                'siteId' => $siteId,
-                'uri' => $page . '?' . EdgeRules::PARAM . '=' . self::nameOf($siteId, $uri),
-            ]);
-        }, $siteUris);
+        return $purged;
     }
 
     /** Signed with the site's own key, so that signed() knows it again */
@@ -366,7 +386,9 @@ final class EdgeCopies extends Component
             }
         }
 
-        return !$response->getCookies()->getCount() && !$response->getRawCookies()->getCount()
+        // What a listener has printed goes out in front of the page
+        return !headers_sent() && trim((string) ob_get_contents()) === ''
+            && !$response->getCookies()->getCount() && !$response->getRawCookies()->getCount()
             && !$headers->has('Set-Cookie') && !$headers->has('Content-Encoding') && !isset($sent['content-encoding'])
             && str_starts_with(strtolower((string) $headers->get('Content-Type')), 'text/html');
     }

@@ -896,20 +896,23 @@ For sites behind Cloudflare, on any plan. Once Blitz keeps [a copy of each versi
 
 ABTestCraft adds its rules after the domain's own, which it doesn't change. Cloudflare checks both first: if it wouldn't accept one of them, neither is added. One pair serves every site on the domain, so removing them (**Remove them** on the settings page, or `./craft abtestcraft/cloudflare/disconnect`) stops this for all of those sites.
 
-**It's proven before a visitor gets a copy.** ABTestCraft asks for each tested page through Cloudflare, the way a browser would. It checks that copies are kept, that versions are never mixed up, and that a page meant for one visitor isn't kept. It does this again every day, and when a browser reports a version that isn't its visitor's. Until a page passes, and whenever it doesn't, visitors get it from your server as before. The settings page and `./craft abtestcraft/cloudflare/check` say what's wrong and what to change. Two things to know:
+**It's proven before a visitor gets a copy.** ABTestCraft asks for each tested page through Cloudflare, the way a browser would. It checks that copies are kept, that versions are never mixed up, and that a page meant for one visitor isn't kept. It does this again every day, and when a browser reports a version that isn't its visitor's. Until a page passes, and whenever it doesn't, visitors get it from your server as before. The settings page and `./craft abtestcraft/cloudflare/check` say what's wrong and what to change. Three things to know:
 - Cloudflare's **Bot Fight Mode** can stop the check. Add an IP Access Rule that allows your server's IP address.
 - With **Rocket Loader** on, pages come from your server, as it changes the page's scripts.
+- With **Always Online** on, Cloudflare keeps each copy for one minute only. The first visitor after that waits for your server.
 
 **Always from your server:**
 - a visitor's first view of a page, and visitors who aren't in the test;
 - logged-in users and visitors with a session;
 - addresses with a query string, such as `?utm_source=…` or `?page=2`;
 - pages more than six levels deep;
-- visitors who've declined or withdrawn consent;
+- visitors who've declined or withdrawn consent. When only a banner's own cookie records it, Cloudflare can't tell, so the next view can still be a copy. It isn't counted, and it removes ABTestCraft's cookies;
 - visitors whose browser blocks the small script on each page, which reports their views;
 - everything that isn't stored with [a copy of each version](#caching-each-version-of-a-tested-page).
 
-**How soon a change shows.** New visitors always get the current page. Someone who comes back within 11 minutes of a change can see the copy from before it, once. With a Blitz purger for Cloudflare, changes show at once.
+As with any full-page cache, use JavaScript for what differs per visitor. If a module adds something to the finished page for some visitors only, Cloudflare's copies don't have it.
+
+**How soon a change shows.** New visitors always get the current page. For returning visitors, Cloudflare hands out a copy for a minute. In the ten minutes after that, one more visitor gets the old copy while Cloudflare fetches the current page for everyone after them. So a returning visitor can see the page as it was up to 11 minutes earlier. With Blitz's purger for Cloudflare, a change shows as soon as Blitz has purged the page.
 
 **Page views** of copies are reported by the page's script. When you change a page or a test, Cloudflare can ask for a page on a visitor's behalf that they don't see, which adds a page view (at most one for each version, at each Cloudflare location). Visitors, conversions and results don't depend on page views.
 

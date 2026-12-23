@@ -21,6 +21,7 @@ use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\VisitorFilterService;
 use putyourlightson\blitz\services\CacheRequestService;
+use yii\base\Configurable;
 use yii\base\Event;
 use yii\web\NotFoundHttpException;
 
@@ -45,8 +46,8 @@ final class VersionCache
     private ?string $rendered = null;
     private ?string $revision = null;
     private bool $reported = false;
-    /** This version is in storage: read from there, or saved by this request */
-    private bool $isStored = false;
+    /** This version's HTML as it's in storage: read from there, or saved by this request */
+    private ?string $stored = null;
     /** The response may become the copy that Cloudflare keeps, whose own script counts its views */
     private bool $isShared = false;
     public bool $formatting = false;
@@ -390,27 +391,30 @@ final class VersionCache
         if (VersionGuard::refusal($response)) {
             $this->failed();
         } elseif ($this->decision?->counted) {
-            $this->isStored = true;
+            $this->stored = $this->hit;
             $this->isShared = $this->offer(fn(VersionKey $key) => $this->plugin->edgeCopies->mayShare($key));
             if (!$this->isShared) {
                 FailOpen::run('Counting a cached view', fn() => $this->plugin->routing->countView());
             }
-            Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'deliver']);
+            Event::on(Configurable::class, Response::EVENT_AFTER_PREPARE, [$this, 'deliver']);
         }
     }
 
-    /** After every other listener: tell the page, or Cloudflare, which stored version this is */
+    /**
+     * Tell the page, or Cloudflare, which stored version this is. Listens to an interface of the response's, as Yii
+     * asks those after every class: what a listener of the site's does to the page has been done.
+     */
     public function deliver(Event $event): void
     {
-        if (!$this->isStored || $event->sender !== $this->response) {
+        if ($this->stored === null || $event->sender !== $this->response) {
             return;
         }
-        $this->isStored = false;
         $copies = $this->plugin->edgeCopies;
-        // A listener of the site's can add something to the finished page for this visitor. Then it isn't the stored
-        // version any more: nobody else may get it, and Cloudflare's copies wouldn't have it for them.
+        // With something added for this visitor it isn't the stored version any more: nobody else may get it, and
+        // Cloudflare's copies wouldn't have it for them.
         $isGood = $this->reason === null && VersionGuard::refusal($this->response) === null
-            && ($this->hit === null || $this->response->content === $this->hit);
+            && $this->response->content === $this->stored;
+        $this->stored = null;
         if ($this->isShared) {
             if ($isGood && $this->offer(fn(VersionKey $key) => $copies->share($this->response, $key))) {
                 $this->plugin->routing->leaveViewUncounted();
@@ -449,7 +453,7 @@ final class VersionCache
             Event::off(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'report']);
             Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'afterPrepare']);
             Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'report']);
-            Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'deliver']);
+            Event::on(Configurable::class, Response::EVENT_AFTER_PREPARE, [$this, 'deliver']);
         }
     }
 
@@ -468,7 +472,7 @@ final class VersionCache
                 $this->cancel('changed');
             } elseif ($this->allowsCopy()) {
                 $isSaved = $this->copies->save($this->key, $this->response, $this->allowsCopy(...));
-                $this->isStored = $isSaved && (bool) $this->decision?->counted;
+                $this->stored = $isSaved && $this->decision?->counted ? $output : null;
                 if (!$isSaved) {
                     $this->cancel(VersionGuard::refusal($this->response) ?? 'storage');
                 }

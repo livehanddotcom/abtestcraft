@@ -15,6 +15,8 @@ final class EdgeOutput
     public static array $headers = [];
     /** @var list<array{name: string, value: string, options: array}> */
     public static array $cookies = [];
+    /** What has been printed so far */
+    public static string $printed = '';
     /** Seconds the clock is ahead */
     public static int $later = 0;
 
@@ -22,6 +24,7 @@ final class EdgeOutput
     {
         self::$isOn = true;
         self::$headers = self::$cookies = [];
+        self::$printed = '';
         self::$later = 0;
     }
 
@@ -40,6 +43,11 @@ function time(): int
 function headers_sent(): bool
 {
     return EdgeOutput::$isOn ? false : \headers_sent();
+}
+
+function ob_get_contents(): string|false
+{
+    return EdgeOutput::$isOn ? EdgeOutput::$printed : \ob_get_contents();
 }
 
 function headers_list(): array

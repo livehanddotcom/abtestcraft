@@ -17,7 +17,7 @@ const DEFAULTS = {
   ignoreQuery: false, forceTtl: 0,
   // The zone's Browser Cache TTL, unless a rule says to respect the site's header
   browserTtl: 14400, respectBrowser: true,
-  // The site's server can't be reached
+  // The site's server can't be reached (true), or answers with this error
   isDown: false, challenge: false, isCloudflare: true,
 };
 let zone, does, kept, log, shift = 0;
@@ -37,7 +37,7 @@ const directives = value => Object.fromEntries((value ?? '').toLowerCase().split
 
 /** The site's answer to the visitor's own request (cookies and all) */
 function ask(req, url, body) {
-  if (zone.isDown) return Promise.resolve({ status: 521, headers: {}, body: Buffer.from('Web server is down') });
+  if (zone.isDown) return Promise.resolve({ status: zone.isDown === true ? 521 : zone.isDown, headers: {}, body: Buffer.from('Down') });
   return new Promise((done, failed) => {
     const headers = { ...req.headers, 'cf-ray': 'test', 'cf-connecting-ip': '203.0.113.7', 'accept-encoding': 'identity' };
     const up = http.request({ host: '127.0.0.1', port: site, method: req.method, path: url, headers, agent: false }, res => {
@@ -53,12 +53,14 @@ function ask(req, url, body) {
 /** How long to keep an answer: null for not at all */
 function lifetime(answer) {
   if (answer.status !== 200 || answer.headers['set-cookie']) return null;
-  if (zone.forceTtl) return { fresh: zone.forceTtl, stale: 0 };
+  if (zone.forceTtl) return { fresh: zone.forceTtl, stale: 0, onError: Infinity };
   const own = answer.headers['cloudflare-cdn-cache-control'] ?? answer.headers['cdn-cache-control'];
   const d = directives(own ?? answer.headers['cache-control']);
   if (d['no-store'] || d.private || d['no-cache']) return null;
   const fresh = +(d['s-maxage'] ?? d['max-age'] ?? 0);
-  return fresh > 0 ? { fresh, stale: d['s-maxage'] === undefined ? +(d['stale-while-revalidate'] ?? 0) : 0 } : null;
+  // Unless it's told how long, it goes on with an old copy for as long as the site answers with errors
+  const onError = +(d['stale-if-error'] ?? Infinity);
+  return fresh > 0 ? { fresh, stale: d['s-maxage'] === undefined ? +(d['stale-while-revalidate'] ?? 0) : 0, onError } : null;
 }
 
 const waiting = new Map();
@@ -69,7 +71,8 @@ async function fill(key, req, url) {
       const life = lifetime(answer);
       // Cloudflare says when it got the copy, so a browser that still has it can ask whether there's a newer one
       if (life) answer.headers['last-modified'] ??= new Date(now() * 1000).toUTCString();
-      if (life) kept.set(key, { answer, until: now() + life.fresh, stale: now() + life.fresh + life.stale });
+      const until = now() + life?.fresh;
+      if (life) kept.set(key, { answer, until, stale: until + life.stale, onError: until + life.onError });
       // An error leaves the old copy; an answer that says it can't be kept drops it
       else if (answer.status < 500) kept.delete(key);
       return { answer, isKept: !!life };
@@ -98,7 +101,7 @@ async function handle(req, body) {
       // A private answer was the first visitor's: the others get their own
       answer = got.isOwn || got.isKept ? got.answer : await ask(req, url);
       status = got.isKept ? (copy ? 'EXPIRED' : 'MISS') : 'BYPASS';
-      if (answer.status >= 500 && copy) [status, answer] = ['STALE', copy.answer];
+      if (answer.status >= 500 && copy?.onError > now()) [status, answer] = ['STALE', copy.answer];
     }
   } else answer = await ask(req, url, body);
 

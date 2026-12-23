@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-No database changes. The new setting is off by default, so nothing changes until you switch it on.
+No database changes. The new setting is off by default. The small script that ABTestCraft adds to every page is new, so ABTestCraft refreshes Blitz's cache once by itself. Purge other full-page caches and CDNs after updating.
 
 ### Added
 - **Serve returning visitors from Cloudflare (beta).** For sites behind Cloudflare, on any plan, with **Cache each version of tested pages** working. When a visitor comes back to a tested page, Cloudflare sends them their version, and your server isn't asked for the page. A visitor's first view still comes from your server, which picks their version and counts them, so visitors and conversions are the same with the setting on or off. It needs two rules in Cloudflare that are the same for every site and test. ABTestCraft can add them with an API token that it uses once and doesn't keep, or show you what to enter. It tests each page through Cloudflare before any visitor gets a copy, and every day after that. When something is wrong, visitors get the page from your server, and the settings page says what to change. Also from the console: `./craft abtestcraft/cloudflare/check`, `connect`, `disconnect` and `rules`. See [Serving returning visitors from Cloudflare](README.md#serving-returning-visitors-from-cloudflare-beta).
