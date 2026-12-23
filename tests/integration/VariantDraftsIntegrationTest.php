@@ -949,7 +949,7 @@ class VariantDraftsIntegrationTest extends Unit
             'typeId' => $section->getEntryTypes()[0]->id,
             'siteId' => (int) Craft::$app->getSites()->getPrimarySite()->id,
         ]);
-        [$old, $new, $page] = [$this->makePageIn($sample), $this->makePageIn($sample), $this->makePageIn($sample)];
+        [$old, $new, $third, $page] = array_map(fn() => $this->makePageIn($sample), range(1, 4));
         $structures = Craft::$app->getStructures();
         $structures->append((int) $section->structureId, $page, $old);
         $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
@@ -963,7 +963,7 @@ class VariantDraftsIntegrationTest extends Unit
         $draft = $test->getVariantEntry();
         $this->assertSame($new->id, $draft->getParentId(), 'Craft moves the draft along');
         $this->assertSame([], OpenDraftForm::withoutStaleValues($posted, $opened, $draft));
-        $other = ['parentId' => [(string) $test->id]];
+        $other = ['parentId' => [(string) $third->id]];
         $this->assertSame($other, OpenDraftForm::withoutStaleValues($other, $opened, $draft), 'Chosen in the form');
     }
 
