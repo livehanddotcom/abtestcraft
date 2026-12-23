@@ -1742,6 +1742,78 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * Someone presses Save on the page while its variant is being published, and Craft keeps them waiting. It had read
+     * the page before that, took their draft for up to date, and put the page's old content back. And it lets the next
+     * one at a page before it has recorded what changed on it, which the save goes by to keep it.
+     */
+    public function testASaveThatWaitedForAPublishKeepsWhatWasPublished(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $this->saveAs($test->getVariantEntry(), ['title' => 'Published']);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $drafts = Craft::$app->getDrafts();
+        $edit = $drafts->createDraft($page, (int) $this->admin->id, null, null, [], true);
+        $this->saveAs($edit, ['postDate' => new \DateTime('2020-01-02 03:04:00')]);
+        sleep(1);
+
+        $this->duringTwoRequests(function (callable $publisher, callable $editor) use ($page, $test, $drafts, $edit): void {
+            $mutex = fn() => Craft::$app->getMutex();
+            $lock = "element:{$page->id}";
+            // As far as Craft's Save has come by the time it asks for the lock
+            $saving = Entry::find()->draftId($edit->draftId)->provisionalDrafts()->siteId($page->siteId)->status(null)->one();
+            $this->assertSame($page->title, $saving->getCanonical()->title);
+            $saving->getCanonical(true);
+
+            $this->assertTrue($publisher(fn() => ABTestCraft::getInstance()->variantDrafts->publish($test)));
+            $this->assertFalse($editor(fn() => $mutex()->acquire($lock)), 'Not before Craft has recorded what was published');
+            $publisher(fn() => Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST));
+
+            $editor(function () use ($mutex, $lock, $drafts, $saving): void {
+                $this->assertTrue($mutex()->acquire($lock));
+                $drafts->applyDraft($saving);
+                $mutex()->release($lock);
+                Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            });
+        });
+
+        $saved = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $this->assertSame('2020-01-02 03:04', $saved->postDate->format('Y-m-d H:i'), 'What they changed');
+        $this->assertSame('Published', $saved->title, 'What was published');
+    }
+
+    /**
+     * The other way round: the variant is published just as someone's save of the page is done. Craft had let go of the
+     * page, but not recorded yet what changed on it, so the variant didn't have it, and put the old content back.
+     */
+    public function testAPublishThatWaitedForASaveKeepsWhatWasSaved(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $this->saveAs($test->getVariantEntry(), ['title' => 'Published']);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $drafts = Craft::$app->getDrafts();
+        $edit = $drafts->createDraft($page, (int) $this->admin->id, null, null, [], true);
+        $this->saveAs($edit, ['postDate' => new \DateTime('2020-01-02 03:04:00')]);
+        sleep(1);
+
+        $this->duringTwoRequests(function (callable $publisher, callable $editor) use ($test, $drafts, $edit): void {
+            $publish = fn() => ABTestCraft::getInstance()->variantDrafts->publish($test);
+            // (Craft has let go of the page's lock by now)
+            $editor(fn() => $drafts->applyDraft($edit));
+            $this->assertStringContainsString('Someone is saving the page right now', (string) $publisher($publish));
+            $editor(fn() => Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST));
+
+            $this->assertTrue($publisher($publish));
+            $publisher(fn() => Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST));
+        });
+
+        $published = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $this->assertSame('Published', $published->title);
+        $this->assertSame('2020-01-02 03:04', $published->postDate->format('Y-m-d H:i'), 'What they had changed');
+    }
+
+    /**
      * Published by code that holds the page's lock itself: it isn't waited for, and stays held
      */
     public function testPublishingFromCodeThatHoldsThePagesLock(): void
@@ -3460,6 +3532,50 @@ class VariantDraftsIntegrationTest extends Unit
             $queue->trigger(\yii\queue\Queue::EVENT_AFTER_EXEC, $event);
             $request->setIsConsoleRequest($isConsole);
         }
+    }
+
+    /**
+     * Two requests at the same time, with locks as a real site has them (Craft gives its test app a mutex that never
+     * locks). $do gets a function for each, which does something as that request.
+     */
+    private function duringTwoRequests(callable $do): void
+    {
+        $testMutex = Craft::$app->getMutex();
+        $otherDb = Craft::createObject(\craft\helpers\App::dbConfig());
+        $as = function (\craft\db\Connection $db): \Closure {
+            $mutex = new \craft\mutex\Mutex([
+                'mutex' => array_merge(\craft\helpers\App::dbMutexConfig(), ['db' => $db]),
+            ]);
+
+            return function (callable $work) use ($mutex): mixed {
+                Craft::$app->set('mutex', $mutex);
+
+                return $work();
+            };
+        };
+        $request = Craft::$app->getRequest();
+        $isConsole = $request->getIsConsoleRequest();
+        $request->setIsConsoleRequest(false);
+        $service = ABTestCraft::getInstance()->variantDrafts;
+        $service->forgetDraftTests();
+        $wait = $service->pageWaitSeconds;
+        $service->pageWaitSeconds = 1;
+        try {
+            $do($as(Craft::$app->getDb()), $as($otherDb));
+        } finally {
+            $service->pageWaitSeconds = $wait;
+            $service->forgetDraftTests();
+            $request->setIsConsoleRequest($isConsole);
+            Craft::$app->set('mutex', $testMutex);
+            $otherDb->close();
+        }
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private function saveAs(Entry $entry, array $attributes): void
+    {
+        Craft::configure($entry, $attributes);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($entry), json_encode($entry->getErrors()));
     }
 
     private function makePage(?int $alsoOnSiteId = null): Entry

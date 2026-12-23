@@ -62,6 +62,9 @@ class VariantDraftsService extends Component
 {
     public const LOCKED_NOTES = 'Used by an A/B test. Don’t apply or delete this draft: end the test to publish it.';
 
+    /** Then the page's ID: held from when a draft is applied to a tested page until its variants have the change */
+    private const SAVED_LOCK = 'abtestcraft:saved:';
+
     /** How long a publish waits for another publish of the same test to finish */
     public int $publishWaitSeconds = 30;
 
@@ -620,24 +623,82 @@ class VariantDraftsService extends Component
             return 'The variant is being published in another request. Reload the page in a moment.';
         }
         try {
-            // The lock Craft holds while it saves a page or applies a draft to it. Without it, a save under way that
-            // had read the page before this put the old content back over the variant's.
-            $pageLock = "element:{$test->controlEntryId}";
-            // (held already when this is called from code that has it)
-            $isMine = !$mutex->isAcquired($pageLock);
-            if ($isMine && !$mutex->acquire($pageLock, $this->pageWaitSeconds)) {
+            // Without it, a save under way that had read the page before this put the old content back over the
+            // variant's
+            $unlockPage = $this->lockPage((int) $test->controlEntryId);
+            if ($unlockPage === null) {
                 return 'Someone is saving the page right now, so the variant isn’t published yet. '
                     . 'Try again in a moment.';
             }
+            $result = null;
             try {
-                return $this->publishLocked($test, $user, $key, $warnings);
+                return $result = $this->publishLocked($test, $user, $key, $warnings);
             } finally {
-                if ($isMine) {
-                    $mutex->release($pageLock);
-                }
+                // Craft records what this changed on the page at the end of the request, and a save goes by that record
+                // to keep it: one that got its turn before then put the old content back after all. (A queue worker's
+                // request can end hours later.)
+                $result === true && !self::isLongRunning()
+                    ? Craft::$app->onAfterRequest($unlockPage)
+                    : $unlockPage();
             }
         } finally {
             $mutex->release($lockName);
+        }
+    }
+
+    /**
+     * Wait for a save of the page that's under way, and keep others waiting until the returned function is called: with
+     * the lock Craft holds while it saves a page or applies a draft to it. Null if the save takes too long.
+     */
+    private function lockPage(int $pageId): ?\Closure
+    {
+        $mutex = Craft::$app->getMutex();
+        $pageLock = "element:{$pageId}";
+        if ($mutex->isAcquired($pageLock)) {
+            // Called from code that holds it
+            return static fn() => null;
+        }
+        if (!$mutex->acquire($pageLock, $this->pageWaitSeconds)) {
+            return null;
+        }
+        // Craft lets go of it a moment before that save has reached the variants (see beforeDraftApplied())
+        $savedLock = self::SAVED_LOCK . $pageId;
+        if (!$mutex->isAcquired($savedLock)) {
+            if (!$mutex->acquire($savedLock, $this->pageWaitSeconds)) {
+                $mutex->release($pageLock);
+
+                return null;
+            }
+            $mutex->release($savedLock);
+        }
+
+        return static fn() => $mutex->release($pageLock);
+    }
+
+    /**
+     * A draft is about to be applied to a page, as the entry editor's Save does, and Craft holds the page's lock. On a
+     * page with a variant that's published around the same time, each used to undo the other's change:
+     *
+     * - Craft read the page before it waited for the lock. A variant published since then didn't make the draft out of
+     *   date, so nothing was merged into it, and the page's old content came back. So the page is read again.
+     * - Craft lets go of the page once the draft is applied, but records what changed on it at the end of the request.
+     *   A variant published in between didn't have the change. So this holds a lock of its own until then, which
+     *   lockPage() waits for.
+     */
+    private function beforeDraftApplied(Entry $draft): void
+    {
+        $pageId = (int) $draft->getCanonicalId();
+        // (also one whose variant has just been published: its test has no draft any more)
+        $isTested = TestRecord::find()
+            ->where(['controlEntryId' => $pageId, 'variantType' => Test::VARIANT_TYPE_DRAFT])
+            ->exists();
+        if (!$isTested) {
+            return;
+        }
+        // Craft forgets the page it had read
+        $draft->setCanonicalId($pageId);
+        if (!self::isLongRunning()) {
+            Craft::$app->getMutex()->acquire(self::SAVED_LOCK . $pageId);
         }
     }
 
@@ -842,10 +903,17 @@ class VariantDraftsService extends Component
             $canonical = $event->canonical;
             // (its blocks were saved with it)
             unset($this->pagesWithSavedBlocks[(int) $canonical->id]);
-            Craft::$app->onAfterRequest(fn() => FailOpen::run(
-                'Updating variant drafts after applying a draft',
-                fn() => $this->handleEntrySaved($canonical, false)
-            ));
+            Craft::$app->onAfterRequest(function () use ($canonical) {
+                FailOpen::run(
+                    'Updating variant drafts after applying a draft',
+                    fn() => $this->handleEntrySaved($canonical, false)
+                );
+                $savedLock = self::SAVED_LOCK . $canonical->id;
+                $mutex = Craft::$app->getMutex();
+                if ($mutex->isAcquired($savedLock)) {
+                    $mutex->release($savedLock);
+                }
+            });
         });
         Event::on(Revisions::class, Revisions::EVENT_AFTER_REVERT_TO_REVISION, function (RevisionEvent $event) {
             $canonical = $event->canonical;
@@ -948,6 +1016,10 @@ class VariantDraftsService extends Component
                         $this->endedDraftsApplied[$draftId] = [$test, $variant->key];
                     }
                 });
+            }
+            // (publish() has done both already. A page that's published for the first time isn't in a test yet.)
+            if (!$this->pluginChange && $draft instanceof Entry && !$draft->getIsCanonical()) {
+                FailOpen::run('Taking turns with a publish', fn() => $this->beforeDraftApplied($draft));
             }
         });
         Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function (DraftEvent $event) {
