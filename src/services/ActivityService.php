@@ -593,20 +593,28 @@ class ActivityService extends Component
     // ========================================
 
     /**
+     * Whether an entry's save can go in a test's history at all: someone changed a published entry
+     */
+    public static function isPageEdit(ModelEvent $event): bool
+    {
+        $entry = $event->sender;
+
+        return $entry instanceof Entry
+            && !$event->isNew
+            && !$entry->getIsDraft()
+            && !$entry->getIsRevision()
+            && !$entry->propagating
+            && !$entry->resaving;
+    }
+
+    /**
      * An entry was saved: if it's the original or variant page of a running or
      * paused test (or content inside one), record the edit in that test's history
      */
     public function handleEntrySaved(ModelEvent $event): void
     {
         $entry = $event->sender;
-        if (
-            !$entry instanceof Entry
-            || $event->isNew
-            || $entry->getIsDraft()
-            || $entry->getIsRevision()
-            || $entry->propagating
-            || $entry->resaving
-        ) {
+        if (!$entry instanceof Entry || !self::isPageEdit($event)) {
             return;
         }
 

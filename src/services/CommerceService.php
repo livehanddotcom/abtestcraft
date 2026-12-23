@@ -148,6 +148,15 @@ class CommerceService extends Component
     }
 
     /**
+     * Whether this is the request of a visitor who has been in a test: their cookie says so. For anyone else there's
+     * nothing to note about a cart, so the database isn't asked (updating a cart saves it, and adds every line again).
+     */
+    private function isTestVisitor(): bool
+    {
+        return VisitorRequest::isOwn() && ABTestCraft::getInstance()->assignment->getVisitorId() !== null;
+    }
+
+    /**
      * Listen for Commerce's events (when Commerce exists)
      */
     public function registerEventHandlers(): void
@@ -170,7 +179,7 @@ class CommerceService extends Component
                     return;
                 }
                 $this->guardCount((int) $order->id, 'Recording an order edit', $this->recordOrderEdit(...));
-            } else {
+            } elseif ($this->isTestVisitor()) {
                 $this->guard($order->id, 'Linking a cart', fn() => $this->linkCart($order));
             }
         });
@@ -200,7 +209,7 @@ class CommerceService extends Component
         // out of stock say, never is)
         Event::on(self::ORDER, Order::EVENT_AFTER_ADD_LINE_ITEM, function (Event $event) {
             $order = $event->sender;
-            if ($order instanceof Order) {
+            if ($order instanceof Order && $this->isTestVisitor()) {
                 $this->guard($order->id, 'Recording an add to cart', function () use ($order, $event) {
                     if ($this->isAnAdd($event)) {
                         $this->pendingAdds[spl_object_id($order)][] = $event->lineItem ?? null;
@@ -1508,7 +1517,7 @@ class CommerceService extends Component
         if (
             $this->getOrderRows($orderId) === []
             && $this->getCartVisitorId($orderId) === null
-            && (!VisitorRequest::isOwn() || ABTestCraft::getInstance()->assignment->getVisitorId() === null)
+            && !$this->isTestVisitor()
         ) {
             return;
         }

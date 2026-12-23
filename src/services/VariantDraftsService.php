@@ -71,25 +71,44 @@ class VariantDraftsService extends Component
     /** Set while the plugin itself applies or deletes a variant draft */
     private bool $pluginChange = false;
 
-    /** Whether any test has a variant draft (memoized; most saves on most sites then cost nothing) */
-    private ?bool $hasDraftTests = null;
+    /**
+     * @var array<int, int>|null Every draft that's a variant in a test, as keys (memoized; most saves on most sites
+     *      then cost nothing)
+     */
+    private ?array $variantDraftIds = null;
 
     public function hasDraftTests(): bool
     {
-        // (A queue job doesn't use what's remembered either: a browser running a long queue does all its jobs in one
-        // request, R19-Q3)
-        $longRunning = Craft::$app->getRequest()->getIsConsoleRequest() || VisitorRequest::inJob();
-        if ($this->hasDraftTests !== null && !$longRunning) {
-            return $this->hasDraftTests;
+        return $this->variantDraftIds() !== [];
+    }
+
+    /**
+     * @return array<int, int> The drafts that are variants in tests, as keys
+     */
+    private function variantDraftIds(): array
+    {
+        if ($this->variantDraftIds !== null && !self::isLongRunning()) {
+            return $this->variantDraftIds;
         }
-        $exists = (new Query())->from(VariantsService::TABLE)->where(['not', ['draftId' => null]])->exists();
+        $ids = (new Query())->select(['draftId'])->from(VariantsService::TABLE)
+            ->where(['not', ['draftId' => null]])->column();
+        $ids = array_flip(array_map('intval', $ids));
         // Remembered for one web request only: console commands and queue workers run for long enough
         // that a test created meanwhile (in the control panel) must be noticed
-        if (!$longRunning) {
-            $this->hasDraftTests = $exists;
+        if (!self::isLongRunning()) {
+            $this->variantDraftIds = $ids;
         }
 
-        return $exists;
+        return $ids;
+    }
+
+    /**
+     * (A queue job doesn't use what's remembered either: a browser running a long queue does all its jobs in one
+     * request, R19-Q3)
+     */
+    private static function isLongRunning(): bool
+    {
+        return Craft::$app->getRequest()->getIsConsoleRequest() || VisitorRequest::inJob();
     }
 
     /**
@@ -97,7 +116,7 @@ class VariantDraftsService extends Component
      */
     public function forgetDraftTests(): void
     {
-        $this->hasDraftTests = null;
+        $this->variantDraftIds = null;
     }
 
     /**
@@ -803,7 +822,7 @@ class VariantDraftsService extends Component
         // Craft writes it at the end of the request, so the merge waits until then too (it runs
         // after Craft's, which was registered first).
         Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, function (ElementEvent $event) {
-            if (!$event->element->updatingFromDerivative) {
+            if (!$event->element->updatingFromDerivative && self::isEdit($event->element, $event->isNew)) {
                 FailOpen::run(
                     'Updating variant drafts after a save',
                     fn() => $this->handleEntrySaved($event->element, $event->isNew)
@@ -889,18 +908,14 @@ class VariantDraftsService extends Component
         );
 
         // Safeguards: a variant draft can't be deleted or applied while its test holds it
-        Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE, function (AuthorizationCheckEvent $event) {
-            if (!$this->pluginChange && $event->element instanceof Entry && $this->lockingTestOrNone($event->element)) {
-                $event->authorized = false;
-                $event->handled = true;
-            }
-        });
         $refuse = function (AuthorizationCheckEvent $event) {
-            if (!$this->pluginChange && $event->element instanceof Entry && $this->lockingTestOrNone($event->element)) {
+            $entry = $event->element;
+            if (!$this->pluginChange && $entry instanceof Entry && $this->lockingTestOrNone($entry, true)) {
                 $event->authorized = false;
                 $event->handled = true;
             }
         };
+        Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE, $refuse);
         // ("Delete for site": refused here, which hides it. Not also thrown from beforeDeleteForSite, which
         // would turn Craft's bulk actions and console commands into errors.)
         Event::on(Elements::class, Elements::EVENT_AUTHORIZE_DELETE_FOR_SITE, $refuse);
@@ -955,9 +970,21 @@ class VariantDraftsService extends Component
     /**
      * The test holding a variant draft, for the safeguards on every entry save, delete and draft apply. If the plugin
      * can't tell (its tables unreadable), none: editors' work isn't stopped by the plugin failing (R10).
+     *
+     * Craft asks twice for every row of its lists. Those are answered without the database: published entries can't be
+     * held, and drafts are looked up only when they're among the variants, read once ($isForList; deleting or applying
+     * one is checked as it's stored then).
      */
-    private function lockingTestOrNone(Entry $entry): ?Test
+    private function lockingTestOrNone(Entry $entry, bool $isForList = false): ?Test
     {
+        if (!$entry->getIsDraft() || !$entry->draftId) {
+            return null;
+        }
+        $isNoVariant = $this->variantDraftIds !== null && !isset($this->variantDraftIds[(int) $entry->draftId]);
+        if ($isForList && $isNoVariant && !self::isLongRunning()) {
+            return null;
+        }
+
         return FailOpen::run('Checking whether a test holds this entry', fn() => $this->getLockingTest($entry));
     }
 
@@ -968,6 +995,22 @@ class VariantDraftsService extends Component
     }
 
     /**
+     * Whether an entry's save is an edit. Not Craft merging the original into a draft (that's this class's doing), nor
+     * resaves: Craft records no changes during them (ElementHelper::shouldTrackChanges()), so there's nothing to
+     * merge, and a resaved draft isn't someone editing the variant. (So, as for any Craft draft, `resave/entries
+     * --set` on the original doesn't reach the variant.) Nor a new page: it can't be in a test yet.
+     */
+    private static function isEdit(mixed $entry, bool $isNew): bool
+    {
+        return $entry instanceof Entry
+            && !$entry->propagating
+            && !$entry->resaving
+            && !$entry->mergingCanonicalChanges
+            && !$entry->getIsRevision()
+            && (!$isNew || $entry->getIsDraft() || $entry->getPrimaryOwnerId() !== null);
+    }
+
+    /**
      * An entry was saved. The original page of a test with a variant draft:
      * merge its changes into the draft. A variant draft: note it in the test's
      * history (variant visitors see it at once), and refresh a page showing it
@@ -975,17 +1018,7 @@ class VariantDraftsService extends Component
      */
     private function handleEntrySaved(mixed $entry, bool $isNew): void
     {
-        // Not Craft merging the original into a draft (that's this class's doing, not an edit), nor
-        // resaves: Craft records no changes during them (ElementHelper::shouldTrackChanges()), so there's
-        // nothing to merge, and a resaved draft isn't someone editing the variant. (So, as for any
-        // Craft draft, `resave/entries --set` on the original doesn't reach the variant.)
-        if (
-            !$entry instanceof Entry
-            || $entry->propagating
-            || $entry->resaving
-            || $entry->mergingCanonicalChanges
-            || $entry->getIsRevision()
-        ) {
+        if (!$entry instanceof Entry || !self::isEdit($entry, $isNew)) {
             return;
         }
 
@@ -994,7 +1027,7 @@ class VariantDraftsService extends Component
                 $this->handleVariantDraftSaved($entry);
             } elseif ($entry->getPrimaryOwnerId() !== null) {
                 $this->handleBlockChanged($entry);
-            } elseif (!$isNew) {
+            } else {
                 unset($this->pagesWithSavedBlocks[(int) $entry->id]);
                 $this->mergeIntoVariantDrafts($entry);
                 $this->refreshWinnerEntryPages($entry);

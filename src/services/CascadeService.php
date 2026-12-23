@@ -328,23 +328,41 @@ class CascadeService extends Component
             ->where(['descendantEntryId' => $entry->id])
             ->column());
 
-        foreach ($tests as $test) {
-            // A "Change this page" test's child pages aren't in it: a page added below it changes nothing (R14-P8)
-            if (!$test->controlEntryId || $test->isDraftVariant() || in_array((int) $test->id, $affected, true)) {
-                continue;
-            }
-            $isDescendant = Entry::find()
-                ->descendantOf($test->controlEntryId)
-                ->id($entry->id)
-                ->siteId($test->siteId)
-                ->status(null)
-                ->exists();
-            if ($isDescendant) {
-                $affected[] = (int) $test->id;
-            }
+        // A "Change this page" test's child pages aren't in it: a page added below it changes nothing (R14-P8)
+        $tests = array_filter($tests, fn(Test $test) => $test->controlEntryId && !$test->isDraftVariant()
+            && !in_array((int) $test->id, $affected, true));
+        foreach ($this->testsAbove($entry, $tests) as $test) {
+            $affected[] = (int) $test->id;
         }
 
         $this->rebuildLive($affected);
+    }
+
+    /**
+     * Those of the tests whose page is above this one, at any level: one query for each site they're on, not one for
+     * each test
+     *
+     * @param Test[] $tests
+     * @return Test[]
+     */
+    private function testsAbove(Entry $entry, array $tests): array
+    {
+        $above = [];
+        foreach (array_unique(array_map(fn(Test $test) => (int) $test->siteId, $tests)) as $siteId) {
+            $onSite = array_filter($tests, fn(Test $test) => (int) $test->siteId === $siteId);
+            $ids = array_map('intval', Entry::find()
+                ->ancestorOf($entry->id)
+                ->id(array_map(fn(Test $test) => (int) $test->controlEntryId, $onSite))
+                ->siteId($siteId)
+                ->status(null)
+                ->ids());
+            array_push($above, ...array_filter(
+                $onSite,
+                fn(Test $test) => in_array((int) $test->controlEntryId, $ids, true)
+            ));
+        }
+
+        return $above;
     }
 
     /**
@@ -374,19 +392,11 @@ class CascadeService extends Component
             ->column());
 
         $affected = [];
-        foreach ($tests as $test) {
+        $tests = array_filter($tests, fn(Test $test) => !in_array((int) $test->id, $mapped, true));
+        foreach ($this->testsAbove($entry, $tests) as $test) {
             // (the test's own variant entries are never mapped: see replaceDescendants)
             $variantIds = array_map(fn($variant) => (int) $variant->entryId, $test->getVariants());
-            if (in_array((int) $test->id, $mapped, true) || in_array((int) $entry->id, $variantIds, true)) {
-                continue;
-            }
-            $isDescendant = Entry::find()
-                ->descendantOf($test->controlEntryId)
-                ->id($entry->id)
-                ->siteId($test->siteId)
-                ->status(null)
-                ->exists();
-            if ($isDescendant) {
+            if (!in_array((int) $entry->id, $variantIds, true)) {
                 $affected[] = (int) $test->id;
             }
         }

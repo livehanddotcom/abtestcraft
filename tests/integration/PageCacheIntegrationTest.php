@@ -20,6 +20,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\PageCacheService;
+use livehand\abtestcraft\tests\Support\Statements;
 use yii\base\Event;
 use yii\caching\TagDependency;
 
@@ -1679,6 +1680,30 @@ class PageCacheIntegrationTest extends Unit
             ['id' => $test->id],
         );
         $this->assertNull($overlapping($child));
+    }
+
+    /**
+     * Saving a page asked for each running test whether the page is below its page
+     */
+    public function testSavingAPageAsksOnceHoweverManyTestsRun(): void
+    {
+        [$page] = $this->makeParentAndChild();
+        $start = function (): void {
+            [$parent] = $this->makeParentAndChild();
+            $test = $this->createTest($parent, $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId));
+            $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        };
+        $save = function () use ($page): void {
+            $entry = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $this->assertTrue(Craft::$app->getElements()->saveElement($entry));
+        };
+        $start();
+        $one = Statements::ofThePlugin($save);
+        $this->assertNotSame([], $one);
+        $start();
+        $start();
+
+        $this->assertCount(count($one), Statements::ofThePlugin($save));
     }
 
     /**

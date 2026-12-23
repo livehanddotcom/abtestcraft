@@ -21,6 +21,7 @@ use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\VariantDraftsService;
+use livehand\abtestcraft\tests\Support\Statements;
 use livehand\abtestcraft\tests\Support\SwitchedOff;
 use yii\base\Event;
 
@@ -3384,13 +3385,67 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * Craft asks twice for every row of a list whether it may be deleted. The plugin got the database ready each time
+     * (four statements on MySQL), and only then saw that it was a published entry, or a draft no test uses: a list of
+     * 100 entries sent 800 statements more, and took twice as long.
+     */
+    public function testTheRowsOfAListCostNothing(): void
+    {
+        $held = $this->createTest($this->makePage(), Test::STATUS_RUNNING)->getVariantEntry();
+        $page = $this->makePage();
+        $drafts = array_map(
+            fn(int $i) => Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id, "Draft $i"),
+            [1, 2, 3]
+        );
+        $elements = Craft::$app->getElements();
+        $ask = fn(array $rows) => fn() => array_map(
+            fn(Entry $row) => [$elements->canDelete($row, $this->admin), $elements->canDeleteForSite($row, $this->admin)],
+            $rows
+        );
+        $ask([$page, $held, ...$drafts])(); // (what Craft remembers for the rest of the request)
+
+        $request = Craft::$app->getRequest();
+        $isConsole = $request->getIsConsoleRequest();
+        $request->setIsConsoleRequest(false);
+        $variantDrafts = ABTestCraft::getInstance()->variantDrafts;
+        $variantDrafts->forgetDraftTests();
+        try {
+            $this->assertSame([], Statements::ofThePlugin($ask([$page, $page])), 'Published entries');
+            $this->assertNotSame([], Statements::ofThePlugin($ask([$drafts[0]])), 'Which drafts are variants, once');
+            $this->assertSame([], Statements::ofThePlugin($ask($drafts)), 'Drafts no test uses');
+            $this->assertSame([[false, false]], $ask([$held])(), 'The variant itself is still held');
+        } finally {
+            $request->setIsConsoleRequest($isConsole);
+            $variantDrafts->forgetDraftTests();
+        }
+        $this->assertNotSame([], Statements::ofThePlugin($ask($drafts)), 'A queue worker looks each time');
+    }
+
+    /**
+     * Likewise a save that can't change anything for a test: a resave (`resave/entries` does every entry), a new page
+     */
+    public function testSavesThatArentEditsCostNothing(): void
+    {
+        $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        [$page] = $this->makeVersionedPage();
+        $save = fn(bool $isResave) => function () use ($page, $isResave): void {
+            $entry = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $entry->resaving = $isResave;
+            $this->assertTrue(Craft::$app->getElements()->saveElement($entry));
+        };
+        $this->assertSame([], Statements::ofThePlugin($save(true)), 'A resave');
+        $this->assertNotSame([], Statements::ofThePlugin($save(false)), 'An edit: the page may be in a test');
+        $this->assertSame([], Statements::ofThePlugin(fn() => $this->makeVersionedPage()), 'A new page');
+    }
+
+    /**
      * R19-Q3: a browser that runs the queue does all its jobs in one request, so a test made meanwhile wasn't noticed
      */
     public function testAQueueJobNoticesATestMadeSinceTheRequestStarted(): void
     {
         $drafts = new \livehand\abtestcraft\services\VariantDraftsService();
-        $memo = new \ReflectionProperty($drafts, 'hasDraftTests');
-        $memo->setValue($drafts, false);
+        $memo = new \ReflectionProperty($drafts, 'variantDraftIds');
+        $memo->setValue($drafts, []);
         $this->createTest($this->makePage(), Test::STATUS_RUNNING);
         $queue = Craft::$app->getQueue();
         $event = new \yii\queue\ExecEvent(['id' => 'r19', 'ttr' => 300, 'attempt' => 1]);

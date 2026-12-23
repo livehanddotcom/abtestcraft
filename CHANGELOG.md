@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 No database changes.
 
+### Changed
+- Craft's lists of entries, saving an entry and updating a cart are faster with the plugin installed, also on sites without tests. ABTestCraft now checks whether an entry, a cart or a visitor can be in a test before it prepares the database for its own work. A list of 100 entries takes 27 database statements instead of 827 on MySQL (22 without the plugin), and 22 instead of 422 on PostgreSQL (19 without). Saving a page while 56 tests run takes 37 instead of 235 on PostgreSQL (22 without). For someone who has never been in a test, updating a cart costs nothing extra, instead of 62 statements for 10 lines on MySQL.
+
 ### Fixed
 - A test scheduled to start at the moment another test on the same page ends now starts. The check started tests before it ended others, so the second test was refused and lost its start time, the first one ended, and no test ran.
 - A paused test can't be ended with **Variant wins, show it to everyone** while another test runs on its page. It said the variant was shown, but visitors got the other test. The message names that test, and nothing changes. A test that ends by itself still ends: its email says why its winner isn't shown. The same goes when the variant's page or draft is gone.

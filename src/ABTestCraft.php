@@ -609,6 +609,9 @@ class ABTestCraft extends BasePlugin
 
         // Edits to a running or paused test's pages go in its history
         Event::on(Entry::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
+            if (!ActivityService::isPageEdit($event)) {
+                return;
+            }
             // After the save: inside it, a colleague saving the test at that moment could undo it (R18-D1)
             FailOpen::afterCommit(
                 'Recording an edit in a test\'s history',
@@ -724,7 +727,12 @@ class ABTestCraft extends BasePlugin
             Elements::EVENT_AFTER_SAVE_ELEMENT,
             function (ElementEvent $event) {
                 $entry = $event->element;
-                if (!$entry instanceof Entry || $entry->propagating || !$entry->structureId) {
+                if (
+                    !$entry instanceof Entry
+                    || $entry->propagating
+                    || !$entry->structureId
+                    || !$entry->getIsCanonical()
+                ) {
                     return;
                 }
                 FailOpen::run('Updating a test\'s pages below', fn() => $entry->firstSave

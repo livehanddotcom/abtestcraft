@@ -17,7 +17,7 @@ final class SwitchedOff
         $events = $property->getValue();
         $property->setValue(null, array_map(
             fn(array $classes) => array_map(
-                fn(array $handlers) => array_values(array_filter($handlers, fn(array $h) => !self::isOurs($h[0]))),
+                fn(array $handlers) => array_values(array_filter($handlers, fn(array $h) => !self::isOurs(self::classOf($h[0])))),
                 $classes
             ),
             $events
@@ -29,16 +29,21 @@ final class SwitchedOff
         }
     }
 
-    private static function isOurs(mixed $handler): bool
+    private static function classOf(mixed $handler): string
     {
-        $class = match (true) {
+        return (string) match (true) {
             $handler instanceof \Closure => (new \ReflectionFunction($handler))->getClosureScopeClass()?->getName(),
             is_array($handler) => is_object($handler[0]) ? $handler[0]::class : $handler[0],
             default => $handler,
         };
+    }
 
-        return is_string($class)
-            && str_starts_with($class, 'livehand\abtestcraft\\')
+    /**
+     * Whether a class is the plugin's own (and not one of its tests)
+     */
+    public static function isOurs(string $class): bool
+    {
+        return str_starts_with($class, 'livehand\abtestcraft\\')
             && !str_starts_with($class, 'livehand\abtestcraft\tests\\');
     }
 }
