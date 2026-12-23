@@ -1,0 +1,87 @@
+// A real Chrome for tests, over its DevTools protocol: each visitor has their own cookies. No packages (Node 22+).
+import { spawn } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+export const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+export async function startChrome(flags = []) {
+  const port = 9300 + Math.floor(Math.random() * 600);
+  const child = spawn(process.env.CHROME_BIN ?? 'google-chrome', [
+    '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'abtestcraft-chrome-'))}`,
+    '--no-first-run', '--no-default-browser-check', '--no-sandbox', '--disable-gpu', ...flags, 'about:blank',
+  ], { stdio: 'ignore' });
+  let info;
+  for (let i = 0; i < 150 && !info; i++) {
+    info = await fetch(`http://127.0.0.1:${port}/json/version`).then(r => r.json(), () => sleep(200));
+  }
+  const socket = new WebSocket(info.webSocketDebuggerUrl);
+  await new Promise((done, failed) => { socket.onopen = done; socket.onerror = failed; });
+  const waiting = new Map(), tabs = new Map();
+  let id = 0;
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data), call = waiting.get(message.id);
+    waiting.delete(message.id);
+    if (call) message.error ? call.failed(new Error(message.error.message)) : call.done(message.result);
+    else tabs.get(message.sessionId)?.(message.method, message.params);
+  };
+  const send = (method, params = {}, sessionId) => new Promise((done, failed) => {
+    waiting.set(++id, { done, failed });
+    socket.send(JSON.stringify({ id, method, params, sessionId }));
+  });
+  const stop = () => { socket.close(); child.kill(); };
+
+  return { stop, visitor: base => newVisitor(send, tabs, base, info['User-Agent'].replace('HeadlessChrome', 'Chrome')) };
+}
+
+async function newVisitor(send, tabs, base, userAgent) {
+  const { browserContextId } = await send('Target.createBrowserContext');
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  const tab = (method, params) => send(method, params, sessionId);
+  let loads = [], reports = 0;
+  const pages = [];
+  tabs.set(sessionId, (method, params) => {
+    if (method === 'Page.loadEventFired') loads.splice(0).forEach(done => done());
+    if (method !== 'Network.responseReceived') return;
+    const { url, status, headers, protocol } = params.response;
+    if (params.type === 'Document') pages.push({ url, status, protocol, cache: headers['cf-cache-status'] ?? headers['CF-Cache-Status'] });
+    if (url.includes('track/page') || url.includes('track%2Fpage')) reports++;
+  });
+  for (const part of ['Page', 'Runtime', 'Network']) await tab(`${part}.enable`);
+  await tab('Emulation.setUserAgentOverride', { userAgent });
+  const during = (act, most = 5000) => new Promise(done => { loads.push(done); act(); setTimeout(done, most); });
+  const visitor = {
+    /** Answers to page requests so far */
+    pages,
+    async js(code) {
+      const { result, exceptionDetails } = await tab('Runtime.evaluate', {
+        expression: `(async () => { ${code} })()`, awaitPromise: true, returnByValue: true,
+      });
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+      return result.value;
+    },
+    /** Wait for the page's script to have reported it (or not to, for a second) */
+    async reported(work) {
+      const before = reports;
+      await work();
+      for (let i = 0; i < 20 && reports === before; i++) await sleep(50);
+      await sleep(100);
+      return reports > before;
+    },
+    go: path => visitor.reported(() => during(() => tab('Page.navigate', { url: base + path }))),
+    reload: () => visitor.reported(() => during(() => tab('Page.reload'))),
+    async back() {
+      const { entries, currentIndex } = await tab('Page.getNavigationHistory');
+      // Restored from the back/forward cache, a page doesn't load again
+      return visitor.reported(() => during(() => tab('Page.navigateToHistoryEntry', { entryId: entries[currentIndex - 1].id }), 1000));
+    },
+    /** Follow a link, as a person would */
+    follow: path => visitor.reported(() => during(() => visitor.js(
+      `const a = document.createElement('a'); a.href = ${JSON.stringify(path)}; document.body.append(a); setTimeout(() => a.click());`))),
+    cookies: async () => (await tab('Network.getCookies', { urls: [base + new URL(await visitor.js('return location.href')).pathname] })).cookies,
+    close: () => send('Target.disposeBrowserContext', { browserContextId }),
+  };
+  return visitor;
+}

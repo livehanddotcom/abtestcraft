@@ -44,6 +44,12 @@ final readonly class VersionKey
             return null;
         }
 
+        return self::forVersion($test, $label, $uri, $generation);
+    }
+
+    /** Where a version of one of a running test's pages is stored, as the test was last saved */
+    public static function forVersion(Test $test, string $label, string $uri, string $generation): ?self
+    {
         // AssignmentService::getTestCode(), including the code length of existing cookies.
         $code = substr(str_replace('-', '', strtolower((string)$test->uid)), 0, 12);
         // Every save of a test or of its variants, split or goals moves its update time, hooks or not: a test
@@ -55,7 +61,15 @@ final readonly class VersionKey
         [$path, $query] = array_pad(explode('?', $uri, 2), 2, '');
         $prefix = $path === '' ? '' : rtrim($path, '/') . '/';
         $address = $prefix . self::PREFIX . "{$test->id}-$label-$code-g$generation-" . dechex($saved);
-        return new self($siteId, $test->id, $address . ($query === '' ? '' : '?' . $query), $label);
+        return new self((int)$test->siteId, (int)$test->id, $address . ($query === '' ? '' : '?' . $query), $label);
+    }
+
+    /** The page's own URI, from where a version of it is stored ('' for the home page). Null for any other URI. */
+    public static function pageOf(string $uri): ?string
+    {
+        $isStored = preg_match('~^(?:([^?]*)/)?' . self::PREFIX . '\d+-[^/?]+$~D', $uri, $match) === 1;
+
+        return $isStored ? $match[1] ?? '' : null;
     }
 
     public static function reserved(string $uri): bool

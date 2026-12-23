@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\versioncache;
 use Craft;
 use craft\web\Response;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\edge\EdgeCopies;
 
 /** Small best-effort counters. No addresses, test identities or visitor data. */
 final class VersionDiagnostics
@@ -45,6 +46,35 @@ final class VersionDiagnostics
         }
     }
 
+    /** A returning visitor was shown the copy Cloudflare keeps, as their browser reported */
+    public static function copyShown(int $siteId): void
+    {
+        try {
+            $stats = self::today($siteId);
+            $stats['cloudflare'] = ($stats['cloudflare'] ?? 0) + 1;
+            Craft::$app->getCache()->set(self::PREFIX . $siteId, $stats, 7 * 86400);
+        } catch (\Throwable) {
+        }
+    }
+
+    /** Without the site's address, as Diagnostics can be shown with those hidden */
+    private static function cloudflare(int $siteId, int $shown): string
+    {
+        $plugin = ABTestCraft::getInstance();
+        if (!$plugin->edgeCopies->isOn()) {
+            return '';
+        }
+        $address = EdgeCopies::address($siteId, '');
+        $last = $address === null ? null : $plugin->edgeCheck->last($address);
+        $check = match (true) {
+            $address === null => 'the site has no fixed base URL',
+            $last === null => 'not checked yet',
+            default => "$last[reason] on " . gmdate('Y-m-d H:i:s', $last['time']) . ' UTC',
+        };
+
+        return "\nCloudflare copies on, check: $check. Today (approx.) $shown views from Cloudflare";
+    }
+
     public static function summary(int $siteId): string
     {
         $enabled = VersionSupport::enabled(ABTestCraft::getInstance()->getSettings());
@@ -68,6 +98,7 @@ final class VersionDiagnostics
                 foreach ($stats['recent'] as $item) {
                     $summary .= "\n  " . $item;
                 }
+                $summary .= self::cloudflare($siteId, (int) ($stats['cloudflare'] ?? 0));
             } catch (\Throwable) {
                 $summary .= "\nCache statistics unavailable";
             }

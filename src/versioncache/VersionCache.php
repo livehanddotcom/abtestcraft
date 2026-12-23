@@ -45,6 +45,10 @@ final class VersionCache
     private ?string $rendered = null;
     private ?string $revision = null;
     private bool $reported = false;
+    /** This version is in storage: read from there, or saved by this request */
+    private bool $isStored = false;
+    /** The response may become the copy that Cloudflare keeps, whose own script counts its views */
+    private bool $isShared = false;
     public bool $formatting = false;
     public ?string $hit = null;
 
@@ -386,8 +390,41 @@ final class VersionCache
         if (VersionGuard::refusal($response)) {
             $this->failed();
         } elseif ($this->decision?->counted) {
+            $this->isStored = true;
+            $this->isShared = $this->offer(fn(VersionKey $key) => $this->plugin->edgeCopies->mayShare($key));
+            if (!$this->isShared) {
+                FailOpen::run('Counting a cached view', fn() => $this->plugin->routing->countView());
+            }
+            Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'deliver']);
+        }
+    }
+
+    /** After every other listener: tell the page, or Cloudflare, which stored version this is */
+    public function deliver(Event $event): void
+    {
+        if (!$this->isStored || $event->sender !== $this->response) {
+            return;
+        }
+        $this->isStored = false;
+        $copies = $this->plugin->edgeCopies;
+        $isGood = $this->reason === null && VersionGuard::refusal($this->response) === null;
+        if ($this->isShared) {
+            if ($isGood && $this->offer(fn(VersionKey $key) => $copies->share($this->response, $key))) {
+                $this->plugin->routing->leaveViewUncounted();
+                return;
+            }
             FailOpen::run('Counting a cached view', fn() => $this->plugin->routing->countView());
         }
+        if ($isGood) {
+            $this->offer(fn(VersionKey $key) => $copies->mark($this->response, $key));
+        }
+    }
+
+    /** @param callable(VersionKey): bool $work A failure leaves the visitor with their own page, as without it */
+    private function offer(callable $work): bool
+    {
+        $key = $this->key;
+        return $key !== null && FailOpen::run('Offering Cloudflare a version copy', static fn() => $work($key), false);
     }
 
     public function rendered(TemplateEvent $event): void
@@ -409,6 +446,7 @@ final class VersionCache
             Event::off(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'report']);
             Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'afterPrepare']);
             Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'report']);
+            Event::on(\yii\web\Response::class, Response::EVENT_AFTER_PREPARE, [$this, 'deliver']);
         }
     }
 
@@ -425,10 +463,12 @@ final class VersionCache
         try {
             if ($this->response->content !== $output || $this->generation !== Generations::read($this->key->testId)) {
                 $this->cancel('changed');
-            } elseif (
-                $this->allowsCopy() && !$this->copies->save($this->key, $this->response, $this->allowsCopy(...))
-            ) {
-                $this->cancel(VersionGuard::refusal($this->response) ?? 'storage');
+            } elseif ($this->allowsCopy()) {
+                $isSaved = $this->copies->save($this->key, $this->response, $this->allowsCopy(...));
+                $this->isStored = $isSaved && (bool) $this->decision?->counted;
+                if (!$isSaved) {
+                    $this->cancel(VersionGuard::refusal($this->response) ?? 'storage');
+                }
             }
         } catch (\Throwable $e) {
             $this->cancel('storage');

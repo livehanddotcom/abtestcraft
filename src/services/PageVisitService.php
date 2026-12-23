@@ -457,6 +457,10 @@ class PageVisitService extends Component
      *   their custom events are its own, not the last page's (R20-R2). Turbo and htmx say so before they swap pages,
      *   and once swapped, the last page's beacon is out of the document.
      * - A whole page's HTML put inside this one (a popup) isn't a new page (R20-R8).
+     * - A stored version of a tested page has its name on this script's tag (EdgeCopies::mark()). One that Cloudflare
+     *   handed out also has `data-abtc-view`: the server doesn't know of the view until this reports it. Once: not
+     *   when Turbo or htmx puts the page back, or the browser shows its own copy on "Back", which asks no server
+     *   either way.
      * - Turbo changes the address after the page's scripts when a link was redirected: the address is sent once it
      *   says the page has loaded (R20-L5), or after a second (it doesn't for a form's error page).
      */
@@ -506,8 +510,12 @@ if(!A._leaveHook){A._leaveHook=1;var lv=function(){if(A._rememberFirst){A._remem
 document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden'){lv();}});
 window.addEventListener('pagehide',lv);}
 var F='abtestcraft_form_redirect',f=null;try{f=sessionStorage.getItem(F);sessionStorage.removeItem(F);}catch(e){}
-if(!/(?:^|;\\s*){$marker}=1(?:;|$)/.test(document.cookie)||!window.fetch)return;
+var c=me&&me.getAttribute('data-abtc-copy'),v=c&&me.hasAttribute('data-abtc-view'),
+n=v&&window.performance&&performance.getEntriesByType&&performance.getEntriesByType('navigation')[0];
+if((!v&&!/(?:^|;\\s*){$marker}=1(?:;|$)/.test(document.cookie))||!window.fetch)return;
 var d=new FormData();d.append('url',location.href);if(f){d.append('formRedirect',f);}
+if(c){d.append('copy',c);if(v){me.removeAttribute('data-abtc-view');
+if(!n||n.type!=='back_forward'||n.transferSize!==0){d.append('view','1');}}}
 fetch({$endpointJson},{method:'POST',body:d,credentials:'same-origin',keepalive:true})
 .then(function(r){return r.json();})
 .then(function(j){if(!j){return;}

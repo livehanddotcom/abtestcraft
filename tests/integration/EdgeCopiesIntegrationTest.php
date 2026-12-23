@@ -1,0 +1,541 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\integration;
+
+use Codeception\Test\Unit;
+use Craft;
+use craft\db\Query;
+use craft\helpers\Db;
+use craft\helpers\StringHelper;
+use craft\models\Site;
+use craft\web\Request;
+use craft\web\Response;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\edge\EdgeCheck;
+use livehand\abtestcraft\edge\EdgeCopies;
+use livehand\abtestcraft\edge\EdgeOutput;
+use livehand\abtestcraft\edge\EdgeRules;
+use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\DailyStatsRecord;
+use livehand\abtestcraft\records\TestRecord;
+use livehand\abtestcraft\records\VisitorRecord;
+use livehand\abtestcraft\tests\Support\TestVariants;
+use livehand\abtestcraft\versioncache\Generations;
+use livehand\abtestcraft\versioncache\VersionDiagnostics;
+use livehand\abtestcraft\versioncache\VersionKey;
+use livehand\abtestcraft\versioncache\VersionSupport;
+use yii\caching\ArrayCache;
+use yii\web\Cookie;
+
+require_once dirname(__DIR__) . '/_support/EdgeOutput.php';
+
+/**
+ * Copies of tested pages at Cloudflare, from the server's side: who's told of one, and what may become one.
+ * tests/cloudflare tests the whole way.
+ */
+class EdgeCopiesIntegrationTest extends Unit
+{
+    private const HOST = 'https://www.example.com';
+    private const PAGE = self::HOST . '/pricing';
+
+    private ABTestCraft $plugin;
+    private EdgeCopies $copies;
+    private Test $test;
+    private Site $site;
+    private string $visitorId;
+    /** @var \Closure[] */
+    private array $restore = [];
+
+    protected function _before(): void
+    {
+        $app = Craft::$app;
+        $this->plugin = ABTestCraft::getInstance();
+        foreach (['request', 'response', 'cache'] as $name) {
+            $was = $app->get($name);
+            $this->restore[] = static fn() => $app->set($name, $was);
+        }
+        foreach (['edgeCheck', 'assignment'] as $name) {
+            $was = $this->plugin->get($name);
+            $this->restore[] = fn() => $this->plugin->set($name, $was);
+        }
+        $this->configure($this->plugin->getSettings(), [
+            'cloudflareCopies' => true, 'versionCache' => true, 'requireConsent' => false,
+        ]);
+        $this->configure($app->getConfig()->getGeneral(), [
+            'omitScriptNameInUrls' => true, 'addTrailingSlashesToUrls' => false,
+        ]);
+        $globals = [$_COOKIE, $_GET, $_REQUEST, $_SERVER];
+        $this->restore[] = static function () use ($globals) {
+            [$_COOKIE, $_GET, $_REQUEST, $_SERVER] = $globals;
+        };
+        $this->site = $app->getSites()->getPrimarySite();
+        $base = $this->site->getBaseUrl(false);
+        $this->restore[] = fn() => $this->site->setBaseUrl($base);
+        $this->site->setBaseUrl(self::HOST . '/');
+        $app->set('cache', new ArrayCache());
+        $transaction = $app->getDb()->beginTransaction();
+        $this->restore[] = static fn() => $transaction->rollBack();
+
+        EdgeOutput::start();
+        $_COOKIE = [];
+        $this->visitorId = StringHelper::UUID();
+        $this->test = $this->createTest();
+        $this->plugin->set('edgeCheck', new EdgeCheck());
+        $this->plugin->set('assignment', $this->plugin->assignment::class);
+        $this->copies = new EdgeCopies();
+        $this->visit('/pricing');
+    }
+
+    protected function _after(): void
+    {
+        foreach (array_reverse($this->restore) as $undo) {
+            $undo();
+        }
+        $this->restore = [];
+        EdgeOutput::stop();
+    }
+
+    public function testAVisitorGetsTheNameOnceThePageHasPassed(): void
+    {
+        $this->joinAs('variant');
+        $this->copies->reported($this->marker('variant'), self::PAGE, false);
+        self::assertSame([['/pricing', '']], $this->pointers(), 'Nothing is known about the page yet');
+
+        $this->pass(self::PAGE);
+        $this->copies->reported($this->marker('variant'), self::PAGE . '?utm_source=x#top', false);
+
+        [[$path, $value]] = $this->pointers();
+        self::assertSame('/pricing', $path);
+        self::assertMatchesRegularExpression('/^1~c[a-f0-9]{19}~$/D', $value);
+        self::assertSame(0, $this->views('variant'), 'The server counted that view itself');
+
+        // With a slash at the end it's another address, with its own check
+        $this->copies->reported($this->marker('variant'), self::PAGE . '/', false);
+        self::assertSame([['/pricing/', '']], $this->pointers());
+        $this->pass(self::PAGE . '/');
+        $this->copies->reported($this->marker('variant'), self::PAGE . '/', false);
+        self::assertStringStartsWith('2-~c', $this->pointers()[0][1]);
+    }
+
+    public function testTheCookieIsOnlyForTheServer(): void
+    {
+        $this->joinAs('control');
+        $this->pass(self::PAGE);
+        $this->copies->reported($this->marker('control'), self::PAGE, false);
+
+        $cookie = EdgeOutput::$cookies[0];
+        self::assertSame(EdgeRules::COOKIE, $cookie['name']);
+        self::assertTrue($cookie['options']['httponly']);
+        self::assertTrue($cookie['options']['secure']);
+        self::assertSame('Lax', $cookie['options']['samesite']);
+        self::assertEqualsWithDelta(time() + 86400, $cookie['options']['expires'], 5);
+    }
+
+    public function testACopysViewIsCountedInTheVersionThatWasShown(): void
+    {
+        $this->joinAs('variant');
+        $this->pass(self::PAGE);
+
+        $this->copies->reported($this->marker('variant'), self::PAGE, true);
+
+        self::assertSame(1, $this->views('variant'));
+        self::assertSame(0, $this->views('control'));
+        self::assertStringContainsString('~c', $this->pointers()[0][1]);
+        self::assertSame(1, (int) VisitorRecord::find()->where(['testId' => $this->test->id])->count());
+    }
+
+    public function testACopyOfAnotherVersionIsNotCountedAndStopsThePagesCopies(): void
+    {
+        $this->joinAs('variant');
+        $this->pass(self::PAGE);
+
+        $this->copies->reported($this->marker('control'), self::PAGE, true);
+
+        self::assertSame(0, $this->views('control') + $this->views('variant'));
+        self::assertSame([['/pricing', '']], $this->pointers());
+        self::assertFalse($this->plugin->edgeCheck->passed(self::PAGE));
+    }
+
+    public function testSomeoneInNoVersionIsNotCountedAndNobodysFault(): void
+    {
+        $this->pass(self::PAGE);
+
+        $this->copies->reported($this->marker('variant'), self::PAGE, true);
+
+        self::assertSame(0, $this->views('variant'));
+        self::assertSame([['/pricing', '']], $this->pointers());
+        self::assertTrue($this->plugin->edgeCheck->passed(self::PAGE));
+        self::assertSame(0, (int) VisitorRecord::find()->where(['testId' => $this->test->id])->count());
+    }
+
+    /** @group needs-blitz */
+    public function testDiagnosticsSayWhetherCloudflareIsUsedAndHowMuch(): void
+    {
+        $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
+        if (!$blitz) {
+            self::markTestSkipped('Requires Blitz');
+        }
+        $this->configure($blitz->settings, [
+            'cachingEnabled' => true, 'includedUriPatterns' => [['siteId' => '', 'uriPattern' => '.*']],
+        ]);
+        self::assertNull(VersionSupport::reason($blitz));
+        $summary = fn() => VersionDiagnostics::summary((int) $this->site->id);
+        self::assertStringContainsString('check: not checked yet', $summary());
+        $this->joinAs('variant');
+        $this->pass(self::PAGE);
+        $this->copies->reported($this->marker('variant'), self::PAGE, true);
+
+        self::assertStringContainsString('Cloudflare copies on, check: passed on ', $summary());
+        self::assertStringContainsString('1 views from Cloudflare', $summary());
+        self::assertStringNotContainsString('example.com', $summary());
+        $this->plugin->getSettings()->cloudflareCopies = false;
+        self::assertStringNotContainsString('Cloudflare', $summary());
+    }
+
+    /** @dataProvider reasonsForNone */
+    public function testNoCopyFor(string $why): void
+    {
+        $this->joinAs('variant');
+        $this->pass(self::PAGE);
+        $marker = $this->marker('variant');
+        $url = self::PAGE;
+        $settings = $this->plugin->getSettings();
+        match ($why) {
+            'a marker nobody signed' => $marker = str_repeat('0', 64) . "{$this->test->id}.variant.pricing",
+            'an empty one' => $marker = '',
+            'a paused test' => $this->setTest(['status' => Test::STATUS_PAUSED]),
+            'a session' => $_COOKIE[EdgeRules::personalCookies()[0]] = 'x',
+            'a remembered login' => $_COOKIE[md5('x') . '_identity'] = 'x',
+            'the setting off' => $settings->cloudflareCopies = false,
+            'the copies themselves off' => $settings->versionCache = false,
+            'another page than the marker’s' => $url = self::HOST . '/contact',
+            'another spelling of the address' => $url = self::HOST . '/%70ricing',
+            'another host than the site’s' => $this->visit('/actions/track', 'https://other.example.com'),
+        };
+
+        $this->copies->reported($marker, $url, false);
+
+        $path = EdgeCopies::pathOf($url);
+        self::assertSame([[$path, '']], $this->pointers());
+    }
+
+    public static function reasonsForNone(): array
+    {
+        $reasons = [
+            'a marker nobody signed', 'an empty one', 'a paused test', 'a session', 'a remembered login',
+            'the setting off', 'the copies themselves off', 'another page than the marker’s',
+            'another spelling of the address', 'another host than the site’s',
+        ];
+
+        return array_combine($reasons, array_map(static fn(string $why) => [$why], $reasons));
+    }
+
+    public function testTheServerOnlyEverNamesTheCurrentCopy(): void
+    {
+        $this->joinAs('variant');
+        $this->pass(self::PAGE);
+        $marker = $this->marker('variant');
+        $names = [];
+        foreach ([null, 'cleared', 'saved'] as $change) {
+            if ($change === 'cleared') {
+                Generations::rotate((int) $this->test->id);
+            } elseif ($change === 'saved') {
+                $this->setTest(['dateUpdated' => Db::prepareDateForDb(new \DateTime('+1 minute'))]);
+            }
+            // From a page that was shown before the change, too
+            $this->copies->reported($marker, self::PAGE, false);
+            $name = explode('~', $this->pointers()[0][1])[1];
+            $names[] = $name;
+            self::assertSame($change === null, $this->mayShare($names[0]), 'The first name, after: ' . $change);
+            self::assertTrue($this->mayShare($name));
+        }
+        self::assertCount(3, array_unique($names));
+    }
+
+    public function testTheNameIsTakenOutOfTheAddressBeforeAnyoneReadsIt(): void
+    {
+        $name = 'c' . str_repeat('a', 19);
+        $this->visit("/pricing?__abtc=$name");
+
+        $this->copies->begin();
+
+        $request = Craft::$app->getRequest();
+        self::assertSame('/pricing', $request->getUrl());
+        self::assertSame(['/pricing', ''], [$_SERVER['REQUEST_URI'], $_SERVER['QUERY_STRING']]);
+        self::assertSame([[], [], []], [$request->getQueryParams(), $_GET, $_REQUEST]);
+        self::assertTrue($this->copies->isAsked());
+        self::assertSame([EdgeCopies::HEADER . ': no-store'], EdgeOutput::$headers, 'Unless it becomes a copy');
+        self::assertSame([['/pricing', '']], $this->pointers());
+
+        // The rest of a query string stays, for a link someone made to a copy
+        $this->visit("/pricing?a=1&__abtc=$name&b[]=2");
+        $this->copies->begin();
+        self::assertSame('/pricing?a=1&b[]=2', $request = Craft::$app->getRequest()->getUrl());
+        self::assertSame(['a' => '1', 'b' => ['2']], $_GET);
+    }
+
+    public function testAnOrdinaryRequestIsLeftAlone(): void
+    {
+        $this->visit('/pricing?utm_source=x');
+
+        $this->copies->begin();
+
+        self::assertFalse($this->copies->isAsked());
+        self::assertSame([[], []], [EdgeOutput::$headers, EdgeOutput::$cookies]);
+        self::assertSame(['utm_source' => 'x'], $_GET);
+    }
+
+    public function testACopyHasNothingOfTheVisitorWhoAskedForIt(): void
+    {
+        $response = $this->page();
+        $headers = $response->getHeaders();
+        $headers->set('Content-Language', 'en')->set('X-Visitor', 'Ann')->set('ETag', 'x')->set('X-Robots-Tag', 'none');
+        EdgeOutput::$headers = ['Set-Cookie: _abtestcraft_vid=1; path=/', 'X-Debug: Ann', 'Link: </a.css>; rel=preload'];
+
+        self::assertTrue($this->copies->share($response, $this->key('variant')));
+
+        self::assertEqualsCanonicalizing(
+            ['content-type', 'content-language', 'x-robots-tag', 'cache-control', strtolower(EdgeCopies::HEADER)],
+            array_keys($headers->toArray()),
+        );
+        self::assertSame(['Link: </a.css>; rel=preload'], EdgeOutput::$headers);
+        self::assertSame('private, no-cache', $headers->get('Cache-Control'));
+        self::assertStringStartsWith('public, max-age=60', $headers->get(EdgeCopies::HEADER));
+        self::assertSame(1, preg_match('/<script data-abtc-copy="([^"]+)" data-abtc-view>/', $response->content, $match));
+        self::assertSame("{$this->test->id}.variant.pricing", EdgeCopies::signed(htmlspecialchars_decode($match[1])));
+    }
+
+    /** @dataProvider privateResponses */
+    public function testWhatNeverBecomesACopy(\Closure $change): void
+    {
+        $response = $this->page();
+        $change($response);
+        $before = [$response->content, $response->getHeaders()->toArray(), EdgeOutput::$headers];
+
+        self::assertFalse($this->copies->share($response, $this->key('variant')));
+
+        self::assertSame($before, [$response->content, $response->getHeaders()->toArray(), EdgeOutput::$headers]);
+    }
+
+    public static function privateResponses(): array
+    {
+        return [
+            'another cookie' => [static fn(Response $r) => $r->getCookies()->add(new Cookie(['name' => 'cart']))],
+            'a raw cookie' => [static fn(Response $r) => $r->getRawCookies()->add(new Cookie(['name' => 'cart']))],
+            'a cookie header' => [static fn(Response $r) => $r->getHeaders()->set('Set-Cookie', 'cart=1')],
+            'a cookie sent by PHP' => [static fn() => EdgeOutput::$headers = ['Set-Cookie: cart=1; path=/']],
+            'compressed' => [static fn(Response $r) => $r->getHeaders()->set('Content-Encoding', 'gzip')],
+            'compressed by PHP' => [static fn() => EdgeOutput::$headers = ['Content-Encoding: gzip']],
+            'not a page' => [static fn(Response $r) => $r->getHeaders()->set('Content-Type', 'application/json')],
+            'without the script' => [static fn(Response $r) => $r->content = '<html><body>No script</body></html>'],
+        ];
+    }
+
+    /** @dataProvider addresses */
+    public function testTheAddressOfAPage(?string $expected, string $base, string $page): void
+    {
+        $this->site->setBaseUrl($base);
+
+        self::assertSame($expected, EdgeCopies::address((int) $this->site->id, $page));
+    }
+
+    public static function addresses(): array
+    {
+        return [
+            ['https://www.example.com/pricing', 'https://www.example.com/', 'pricing'],
+            ['https://www.example.com/', 'https://www.example.com/', ''],
+            ['https://www.example.com/', 'https://WWW.Example.com', ''],
+            ['https://www.example.com:8443/nl/prijzen/zakelijk', 'https://www.example.com:8443/nl/', 'prijzen/zakelijk'],
+            ['https://www.example.com/caf%C3%A9', 'https://www.example.com/', 'café'],
+            'six levels' => ['https://www.example.com/a/b/c/d/e/f', 'https://www.example.com/', 'a/b/c/d/e/f'],
+            'seven' => [null, 'https://www.example.com/', 'a/b/c/d/e/f/g'],
+            'a host only the request knows' => [null, '/', 'pricing'],
+            'no scheme' => [null, '//www.example.com/', 'pricing'],
+            'an address the rule can’t hold' => [null, 'https://www.example.com/', 'a;b'],
+        ];
+    }
+
+    public function testAHostThatOnlyTheRequestKnowsGetsNone(): void
+    {
+        Craft::$app->getRequest()->isWebAliasSetDynamically = true;
+        $general = Craft::$app->getConfig()->getGeneral();
+        $this->configure($general, ['aliases' => ['@abtcTest' => '@web', '@abtcFixed' => self::HOST] + $general->aliases]);
+        Craft::setAlias('@abtcTest', self::HOST);
+        Craft::setAlias('@abtcFixed', self::HOST);
+        putenv('ABTC_TEST_URL=@web');
+        try {
+            foreach (['@web/', '$ABTC_TEST_URL/', '@abtcTest/'] as $base) {
+                $this->site->setBaseUrl($base);
+                self::assertNull(EdgeCopies::address((int) $this->site->id, 'pricing'), $base);
+            }
+            $this->site->setBaseUrl('@abtcFixed/');
+            self::assertSame(self::PAGE, EdgeCopies::address((int) $this->site->id, 'pricing'));
+        } finally {
+            putenv('ABTC_TEST_URL');
+            Craft::setAlias('@abtcTest', null);
+            Craft::setAlias('@abtcFixed', null);
+        }
+    }
+
+    public function testAPagesShape(): void
+    {
+        $shapes = [
+            '/' => '1-', '/a' => '1', '/a/' => '2-', '/a/b' => '2', '/a/b/' => '3-', '/a/b/c/d/e/f' => '6',
+            '/a/b/c/d/e/f/' => null, '' => null, 'a' => null, '//a' => null, '/a//b' => null, '/a/../b' => null,
+            '/a/.' => null, '/a;b' => null, '/a,b' => null, '/a b' => null, "/a\n" => null, '/%C3%A9' => '1',
+            '/' . str_repeat('a', 1000) => null,
+        ];
+        foreach ($shapes as $path => $shape) {
+            self::assertSame($shape, EdgeRules::shape((string) $path), (string) $path);
+        }
+    }
+
+    public function testTheRulesFitWhatCloudflareTakes(): void
+    {
+        foreach ([EdgeRules::rewriteWhen(['OneMore', 'AndAnother']), EdgeRules::rewriteTo(), EdgeRules::cacheWhen()] as $text) {
+            self::assertLessThan(4096, strlen($text));
+            self::assertSame(substr_count($text, '('), substr_count($text, ')'));
+        }
+        self::assertSame(
+            ['AndAnother', 'OneMore', '_identity'],
+            array_values(array_diff(
+                EdgeRules::cookiesIn(EdgeRules::rewriteWhen(['OneMore', 'AndAnother'])),
+                [Craft::$app->getConfig()->getGeneral()->phpSessionName],
+            )),
+        );
+    }
+
+    /** @group needs-blitz */
+    public function testAPurgerIsToldWhereCloudflareKeepsAStoredVersion(): void
+    {
+        if (!Craft::$app->getPlugins()->getPlugin('blitz')) {
+            self::markTestSkipped('Requires Blitz');
+        }
+        $key = $this->key('variant');
+        $plain = ['siteId' => (int) $this->site->id, 'uri' => 'contact'];
+
+        [$copy, $other] = EdgeCopies::purged([$key->model(), $plain]);
+
+        self::assertSame($plain, $other);
+        self::assertSame(1, preg_match('/^pricing\?__abtc=(c[a-f0-9]{19})$/D', $copy->uri, $match));
+        $this->pass(self::PAGE);
+        self::assertTrue($this->mayShare($match[1]));
+    }
+
+    private function configure(object $settings, array $values): void
+    {
+        foreach ($values as $name => $value) {
+            $was = $settings->$name;
+            $this->restore[] = static fn() => $settings->$name = $was;
+            $settings->$name = $value;
+        }
+    }
+
+    private function createTest(): Test
+    {
+        $ids = (new Query())->select(['id'])->from('{{%elements}}')->limit(2)->column();
+        $record = new TestRecord();
+        $record->siteId = $this->site->id;
+        $record->name = 'Copies';
+        $record->handle = 'copies' . StringHelper::randomString(8);
+        $record->status = Test::STATUS_RUNNING;
+        $record->controlEntryId = (int) $ids[0];
+        $record->goalType = Goal::TYPE_PHONE;
+        $record->save(false);
+        TestVariants::add($record->id, (int) $ids[1]);
+
+        return $this->plugin->tests->getTestById((int) $record->id);
+    }
+
+    private function setTest(array $values): void
+    {
+        Db::update('{{%abtestcraft_tests}}', $values, ['id' => $this->test->id], updateTimestamp: false);
+        $this->plugin->variants->forget((int) $this->test->id);
+        $this->test = $this->plugin->tests->getTestById((int) $this->test->id);
+    }
+
+    private function key(string $version): VersionKey
+    {
+        return VersionKey::forVersion($this->test, $version, 'pricing', Generations::read((int) $this->test->id));
+    }
+
+    private function marker(string $version): string
+    {
+        return EdgeCopies::sign("{$this->test->id}.$version.pricing");
+    }
+
+    private function joinAs(string $version): void
+    {
+        $record = new VisitorRecord();
+        $record->testId = $this->test->id;
+        $record->visitorId = $this->visitorId;
+        $record->variant = $version;
+        $record->converted = false;
+        $record->save(false);
+        $_COOKIE["_abtestcraft_{$this->site->id}_{$this->test->handle}"] = $version;
+        $_COOKIE['_abtestcraft_vid'] = $this->visitorId;
+        $_COOKIE['_abtestcraft_on'] = '1';
+    }
+
+    private function visit(string $url, string $host = self::HOST): void
+    {
+        $_SERVER = ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => $url, 'HTTPS' => 'on'] + $_SERVER;
+        $_SERVER['QUERY_STRING'] = (string) parse_url($url, PHP_URL_QUERY);
+        parse_str($_SERVER['QUERY_STRING'], $_GET);
+        $_REQUEST = $_GET;
+        $request = new Request(['cookieValidationKey' => 'x', 'isConsoleRequest' => false]);
+        $request->setHostInfo($host);
+        $request->setUrl($url);
+        $request->isWebAliasSetDynamically = false;
+        Craft::$app->set('request', $request);
+        Craft::$app->set('response', new Response());
+        EdgeOutput::$headers = EdgeOutput::$cookies = [];
+    }
+
+    private function page(): Response
+    {
+        $response = new Response();
+        $response->getHeaders()->set('Content-Type', 'text/html; charset=UTF-8');
+        $response->content = '<html><body>Prices' . $this->plugin->pageVisits->getBeaconScript() . '</body></html>';
+
+        return $response;
+    }
+
+    private function pass(string $address): void
+    {
+        (new \ReflectionMethod(EdgeCheck::class, 'save'))
+            ->invoke($this->plugin->edgeCheck, $address, EdgeCheck::PASSED, '');
+    }
+
+    private function mayShare(string $name): bool
+    {
+        $this->visit("/pricing?__abtc=$name");
+        $copies = new EdgeCopies();
+        $copies->begin();
+        $may = $copies->mayShare($this->key('variant'));
+        EdgeOutput::$cookies = [];
+
+        return $may;
+    }
+
+    private function views(string $version): int
+    {
+        return (int) DailyStatsRecord::find()->where(['testId' => $this->test->id, 'variant' => $version])
+            ->sum('impressions');
+    }
+
+    /** @return list<array{0: string, 1: string}> The path and value of each copy cookie sent since the last call */
+    private function pointers(): array
+    {
+        $sent = array_filter(EdgeOutput::$cookies, static fn(array $cookie) => $cookie['name'] === EdgeRules::COOKIE);
+        EdgeOutput::$cookies = [];
+
+        return array_values(array_map(
+            static fn(array $cookie) => [$cookie['options']['path'], $cookie['value']],
+            $sent,
+        ));
+    }
+}

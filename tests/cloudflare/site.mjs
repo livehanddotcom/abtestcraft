@@ -1,0 +1,43 @@
+// The site under test, for site.test.mjs and chrome.test.mjs: its pages and settings (fixture.php), and its zone
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { Visitor } from './visitor.mjs';
+
+export const BASE = process.env.BASE ?? 'http://127.0.0.1:8983';
+export const isReal = process.env.REAL === '1';
+const run = promisify(execFile);
+const quoted = value => `'${String(value).replaceAll("'", `'\\''`)}'`;
+export async function fixture(...args) {
+  const { stdout } = await run('sh', ['-c', `${process.env.FIXTURE} ${args.map(quoted).join(' ')}`], { maxBuffer: 1 << 26 });
+  return JSON.parse(/^fixture-result:(.*)$/m.exec(stdout)[1]);
+}
+
+const SETTINGS = { versionCache: true, cloudflareCopies: true, requireConsent: false, enableDataLayer: true };
+export const settings = more => fixture('settings', JSON.stringify({ ...SETTINGS, ...more }));
+/** New pages, a test each */
+export const setUp = () => fixture('setup');
+
+/** The stand-in's settings, and what it did */
+export const zone = async change => (await fetch(`${BASE}/__proxy`, change && { method: 'POST', body: JSON.stringify(change) })).json();
+/** No results of earlier checks, and nothing kept */
+export async function fresh(change) {
+  await fixture('forget');
+  if (!isReal) await zone({ clear: true, ...change });
+}
+
+export const total = (counts, what) => ['control', 'variant'].reduce((sum, version) => sum + (counts[version]?.[what] ?? 0), 0);
+
+/** Open a page until its check has passed and its copies are there, with a visitor of each version */
+export async function warm(page) {
+  const found = {};
+  for (let i = 0; i < 40 && Object.keys(found).length < 2; i++) {
+    const visitor = new Visitor(BASE);
+    const { version } = await visitor.open(page.path);
+    found[version] ??= visitor;
+  }
+  for (const visitor of Object.values(found)) {
+    for (let i = 0; i < 6 && !visitor.pointer(page.path); i++) await visitor.open(page.path);
+    await visitor.open(page.path);
+  }
+  return found;
+}

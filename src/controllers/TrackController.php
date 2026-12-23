@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\controllers;
 use Craft;
 use craft\web\Controller;
 use DateTime;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\RateLimitRecord;
 use livehand\abtestcraft\services\PageVisitService;
@@ -169,10 +170,16 @@ class TrackController extends Controller
 
         // Never create a visitor ID here: only assigned visitors can convert
         $visitorId = ABTestCraft::getInstance()->assignment->getVisitorId();
+        // The page and version this was, if that one is stored (see EdgeCopies)
+        $copy = $request->getBodyParam('copy');
+        $copy = is_string($copy) && strlen($copy) <= 4096 ? $copy : null;
         if ($visitorId === null || ABTestCraft::getInstance()->visitorFilter->shouldExcludeRequest()) {
             // A visitor who withdrew consent loses their cookies here: the
             // page script still calls in while the marker cookie exists
             ABTestCraft::getInstance()->consent->removeCookiesWithoutConsent();
+            if ($copy !== null) {
+                ABTestCraft::getInstance()->edgeCopies->take($url);
+            }
             return $this->asJson(['success' => false]);
         }
 
@@ -180,6 +187,13 @@ class TrackController extends Controller
             return $this->asJson(['success' => false, 'error' => 'Rate limited']);
         }
 
+        if ($copy !== null) {
+            $isView = $request->getBodyParam('view') === '1';
+            FailOpen::run(
+                'Recording a view of a stored version',
+                fn() => ABTestCraft::getInstance()->edgeCopies->reported($copy, $url, $isView)
+            );
+        }
         $counted = ['page' => ABTestCraft::getInstance()->pageVisits->recordPageVisit($url)];
         // Forms sent on the previous page, counted if this is their thank-you page
         $remembered = $request->getBodyParam('formRedirect');

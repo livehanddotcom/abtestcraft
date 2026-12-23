@@ -8,6 +8,8 @@ use Craft;
 use craft\base\Component;
 use craft\helpers\Json;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\edge\EdgeCopies;
+use livehand\abtestcraft\edge\EdgeRules;
 
 /**
  * Consent mode: when "Require consent" is on, only visitors who've given
@@ -150,7 +152,8 @@ class ConsentService extends Component
             ABTestCraft::getInstance()->commerce->forgetVisitor($visitorId);
         }
 
-        $secure = Craft::$app->getRequest()->getIsSecureConnection();
+        $request = Craft::$app->getRequest();
+        $secure = $request->getIsSecureConnection();
         foreach (array_keys($_COOKIE) as $name) {
             // The consent cookie stays when it records the "no". A "yes" a banner has since overruled goes, so the
             // page script agrees (R15-C2).
@@ -160,7 +163,9 @@ class ConsentService extends Component
             }
             setcookie($name, '', [
                 'expires' => time() - 3600,
-                'path' => '/',
+                // Each tested page has its own: this page's. The others end by themselves within a day, and do nothing
+                // without the marker cookie, which goes too (EdgeRules).
+                'path' => $name === EdgeRules::COOKIE ? EdgeCopies::pathOf($request->getUrl()) : '/',
                 'secure' => $secure,
                 'samesite' => 'Lax',
             ]);

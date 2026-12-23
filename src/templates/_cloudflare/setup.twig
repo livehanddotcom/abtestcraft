@@ -1,0 +1,123 @@
+{#
+ # "Serve returning visitors from Cloudflare": whether it works, and how to add the two rules
+ # data-abtc-usable: kept working on a read-only settings page (production, admin changes off)
+ # No field has a name: they aren't settings, so they aren't saved with the page.
+ #}
+{% set rules = create('livehand\\abtestcraft\\edge\\EdgeRules') %}
+{% set permissions = [
+    {key: 'zone_transform_rules', type: 'edit'},
+    {key: 'cache_settings', type: 'edit'},
+    {key: 'zone', type: 'read'},
+] %}
+{% set tokenUrl = 'https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=' ~ permissions|json_encode|url_encode
+    ~ '&accountId=*&zoneId=all&name=ABTestCraft' %}
+
+{% macro text(label, value, rows) %}
+    <p style="margin: 8px 0 2px;">{{ label }}</p>
+    <div class="flex flex-nowrap" style="align-items: flex-start;">
+        <textarea class="text fullwidth code" rows="{{ rows }}" readonly data-abtc-usable aria-label="{{ label }}" style="font-size: 11px;">{{ value }}</textarea>
+        <button type="button" class="btn small" data-abtc-usable data-abtc-do="copy">Copy</button>
+    </div>
+{% endmacro %}
+
+<div class="field" data-abtc-cloudflare>
+    <div class="heading"><span class="h4" style="margin: 0;">Cloudflare</span></div>
+    <div class="input">
+        <div data-abtc-status>{% include 'abtestcraft/_cloudflare/status' %}</div>
+        <button type="button" class="btn small" data-abtc-usable data-abtc-do="check">Check now</button>
+        <span role="status" data-abtc-said style="margin-left: 8px;"></span>
+
+        <p style="margin: 14px 0 6px;">Cloudflare needs two rules in the site’s zone. They’re the same for every site and test, so you add them once. Any plan will do.</p>
+
+        <details style="margin-bottom: 8px;">
+            <summary>Add them with an API token</summary>
+            <ol style="margin: 8px 0 8px 18px; list-style: decimal;">
+                <li><a href="{{ tokenUrl }}" target="_blank" rel="noopener">Create a token in Cloudflare</a>. Under Zone Resources, choose the site’s domain. It needs these permissions, so add any that aren’t there yet:
+                    <strong>Zone → Transform Rules → Edit</strong>, <strong>Zone → Cache Rules → Edit</strong> and <strong>Zone → Zone → Read</strong>.</li>
+                <li>Paste it here. ABTestCraft uses it for this and doesn’t keep it, so you can delete it in Cloudflare afterwards.</li>
+            </ol>
+            <div class="flex">
+                <input type="password" class="text" size="50" autocomplete="off" spellcheck="false" aria-label="Cloudflare API token" data-abtc-usable>
+                <button type="button" class="btn submit" data-abtc-usable data-abtc-do="connect">Add the rules</button>
+                <button type="button" class="btn" data-abtc-usable data-abtc-do="disconnect">Remove them</button>
+            </div>
+        </details>
+
+        <details>
+            <summary>Add them by hand</summary>
+            <p style="margin: 8px 0 0;"><strong>1.</strong> In Cloudflare, open the domain, then <a href="https://dash.cloudflare.com/?to=/:account/:zone/rules/overview" target="_blank" rel="noopener">Rules → Overview</a> → Create rule → <strong>URL Rewrite Rule</strong>. Choose <strong>Custom filter expression</strong> → <strong>Edit expression</strong>. Leave Path on <strong>Preserve</strong>, and set Query to <strong>Rewrite to</strong> → <strong>Dynamic</strong>.</p>
+            {{ _self.text('The filter expression', rules.rewriteWhen(), 4) }}
+            {{ _self.text('The query', rules.rewriteTo(), 1) }}
+            <p style="margin: 14px 0 0;"><strong>2.</strong> Then <a href="https://dash.cloudflare.com/?to=/:account/:zone/caching/cache-rules" target="_blank" rel="noopener">Caching → Cache Rules</a> → Create rule. Choose <strong>Custom filter expression</strong> → <strong>Edit expression</strong>, then:</p>
+            <ul style="margin: 4px 0 0 18px; list-style: disc;">
+                <li>Cache eligibility: <strong>Eligible for cache</strong></li>
+                <li>Edge TTL: <strong>Use cache control-header if present, bypass cache if not</strong></li>
+                <li>Browser TTL: <strong>Respect origin</strong></li>
+                <li>Place at: <strong>Last</strong></li>
+            </ul>
+            {{ _self.text('The filter expression', rules.cacheWhen(), 1) }}
+            <p style="margin: 8px 0 0;">For Terraform or the API: <code>php craft abtestcraft/cloudflare/rules --json</code></p>
+        </details>
+    </div>
+</div>
+
+{% js %}
+(() => {
+    const root = document.querySelector('[data-abtc-cloudflare]');
+    const token = root.querySelector('input[type=password]');
+    const said = root.querySelector('[data-abtc-said]');
+    const buttons = [...root.querySelectorAll('button')];
+
+    const copy = async (button) => {
+        const text = button.previousElementSibling;
+        text.select();
+        try {
+            await navigator.clipboard.writeText(text.value);
+        } catch {
+            document.execCommand('copy'); // Without HTTPS there's no clipboard API
+        }
+        button.textContent = 'Copied';
+        setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+    };
+
+    const ask = async (button, action) => {
+        buttons.forEach((one) => { one.disabled = true; });
+        button.classList.add('loading');
+        said.textContent = 'This can take half a minute…';
+        try {
+            const data = action === 'check' ? {} : {token: token.value};
+            const answer = (await Craft.sendActionRequest('POST', 'abtestcraft/cloudflare/' + action, {data})).data;
+            root.querySelector('[data-abtc-status]').innerHTML = answer.status;
+            said.textContent = answer.message;
+            if (answer.isDone && action !== 'check') {
+                token.value = '';
+            }
+        } catch (error) {
+            said.textContent = error?.response?.data?.message || 'That didn’t work. Reload the page and try again.';
+        }
+        button.classList.remove('loading');
+        buttons.forEach((one) => { one.disabled = false; });
+        button.focus();
+    };
+
+    root.addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-abtc-do]');
+        if (!button) {
+            return;
+        }
+        const action = button.dataset.abtcDo;
+        if (action === 'copy') {
+            copy(button);
+        } else if (action !== 'disconnect' || confirm('Remove the two rules from Cloudflare? Every site in the same zone uses them.')) {
+            ask(button, action);
+        }
+    });
+    // Not the settings form
+    token.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            root.querySelector('[data-abtc-do=connect]').click();
+        }
+    });
+})();
+{% endjs %}

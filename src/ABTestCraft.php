@@ -26,6 +26,8 @@ use craft\services\UserPermissions;
 use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
+use livehand\abtestcraft\edge\EdgeCheck;
+use livehand\abtestcraft\edge\EdgeCopies;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\FormAnswer;
 use livehand\abtestcraft\helpers\OpenDraftForm;
@@ -114,6 +116,8 @@ use yii\base\Event;
  * @property ActivityService $activity
  * @property VariantDraftsService $variantDrafts
  * @property RecipientsService $recipients
+ * @property EdgeCopies $edgeCopies
+ * @property EdgeCheck $edgeCheck
  */
 class ABTestCraft extends BasePlugin
 {
@@ -161,6 +165,8 @@ class ABTestCraft extends BasePlugin
                 'variantDrafts' => VariantDraftsService::class,
                 'diagnostics' => DiagnosticsService::class,
                 'recipients' => RecipientsService::class,
+                'edgeCopies' => EdgeCopies::class,
+                'edgeCheck' => EdgeCheck::class,
             ],
         ];
     }
@@ -190,6 +196,7 @@ class ABTestCraft extends BasePlugin
 
         // Before Blitz serves a cached page (it decides as the app starts)
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
+            $this->edgeCopies->begin();
             if (!VersionSupport::enabled($settings)) {
                 PageCacheService::registerBlitzRequestHandler();
             } else {

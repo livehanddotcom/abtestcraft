@@ -16,6 +16,9 @@ class Settings extends Model
     /** Let Blitz store public pages by test version. */
     public bool $versionCache = false;
 
+    /** @var bool Let Cloudflare hand returning visitors those copies. Needs $versionCache, and two rules there. */
+    public bool $cloudflareCopies = false;
+
     /** @var int Cookie duration in days */
     public int $cookieDuration = 30;
 
@@ -257,6 +260,7 @@ class Settings extends Model
                 [
                     'trackPhoneClicks',
                     'versionCache',
+                    'cloudflareCopies',
                     'trackEmailClicks',
                     'trackFormSubmissions',
                     'trackFileDownloads',

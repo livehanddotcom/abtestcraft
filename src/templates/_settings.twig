@@ -59,6 +59,17 @@
         disabled: settings.isSetInConfigFile('versionCache'),
         warning: versionCacheWarning ?: settings.settingWarning('versionCache'),
     }) }}
+    {{ forms.lightswitchField({
+        label: 'Serve returning visitors from Cloudflare (beta)'|t('abtestcraft'),
+        instructions: 'For sites behind Cloudflare. When a visitor comes back to a tested page, Cloudflare sends their version from a location near them, instead of this server. Needs the setting above.'|t('abtestcraft'),
+        id: 'cloudflareCopies',
+        name: 'cloudflareCopies',
+        on: settings.cloudflareCopies,
+        errors: settings.getErrors('cloudflareCopies'),
+        disabled: settings.isSetInConfigFile('cloudflareCopies'),
+        warning: settings.settingWarning('cloudflareCopies'),
+    }) }}
+    {% include 'abtestcraft/_cloudflare/setup' %}
     <hr>
 {% endif %}
 

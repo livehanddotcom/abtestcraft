@@ -1,0 +1,16 @@
+<?php
+
+// For `php -S 127.0.0.1:<port> <this file>` with SITE=<site root>: the site's files, and Craft for the rest
+$root = getenv('SITE');
+$path = rawurldecode((string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH));
+$file = realpath("{$root}/web{$path}");
+if ($file !== false && is_file($file) && str_starts_with($file, realpath("{$root}/web") . '/') && !str_ends_with($file, '.php')) {
+    header('Content-Type: ' . (['js' => 'text/javascript', 'css' => 'text/css', 'html' => 'text/html', 'svg' => 'image/svg+xml',
+        'json' => 'application/json'][pathinfo($file, PATHINFO_EXTENSION)] ?? 'application/octet-stream'));
+    readfile($file);
+    return;
+}
+$_SERVER['SCRIPT_FILENAME'] = "{$root}/web/index.php";
+$_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = '/index.php';
+chdir("{$root}/web");
+require "{$root}/web/index.php";

@@ -190,6 +190,12 @@ class AssignmentService extends Component
         }
     }
 
+    /** Whether this request recorded a visitor who's still to be counted */
+    public function hasUncountedVisitors(): bool
+    {
+        return $this->uncounted !== [];
+    }
+
     /**
      * Take back the visitors recorded for a page that wasn't shown to them after all. Their cookie keeps the
      * version: the next view links and counts them in it (checkCookieHasVisitor()).

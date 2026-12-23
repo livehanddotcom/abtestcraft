@@ -21,6 +21,7 @@ use DateTime;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\edge\EdgeCopies;
 use yii\base\Event;
 use yii\caching\TagDependency;
 use yii\db\Expression;
@@ -414,6 +415,10 @@ class PageCacheService extends Component
             if (str_ends_with(strtolower((string) $name), 'cdn-cache-control')) {
                 $headers->set((string) $name, 'private, no-cache');
             }
+        }
+        if (ABTestCraft::getInstance()->edgeCopies->isAsked()) {
+            // Cloudflare's rule for copies leaves it to this header
+            $headers->set(EdgeCopies::HEADER, 'no-store');
         }
         // Akamai, nginx, LiteSpeed: without them, they go by Cache-Control
         foreach (['Edge-Control', 'X-Accel-Expires', 'X-LiteSpeed-Cache-Control'] as $name) {

@@ -1,0 +1,16 @@
+{# Whether Cloudflare works for each host the sites are on #}
+{% set hosts = craft.app.plugins.getPlugin('abtestcraft').edgeCheck.hosts() %}
+{% for host, last in hosts %}
+    <p style="margin: 0 0 6px;">
+        <span class="status {{ last is null ? 'disabled' : (last.isPassed ? 'on' : 'off') }}" aria-hidden="true"></span>
+        <strong>{{ host }}</strong>
+        {% if last is null %}
+            Not checked yet.
+        {% else %}
+            {{ last.text }}
+            <span class="light">Checked {{ last.time|datetime('short') }} at {{ last.address }}</span>
+        {% endif %}
+    </p>
+{% else %}
+    <p style="margin: 0;">None of the sites has a base URL that starts with https:// and its host, so visitors of tested pages always get them from this server.</p>
+{% endfor %}

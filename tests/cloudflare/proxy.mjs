@@ -1,0 +1,136 @@
+// A stand-in for Cloudflare, for tests: the site's own two rules (rules.mjs) and a cache that does what Cloudflare's did
+// when measured on a real Free zone (December 2026). Not a model of everything: only of what the copies rely on.
+//
+//   node proxy.mjs <listen port> <site's port> <rules.json>
+//
+// POST /__proxy {"ignoreQuery": true, ...} changes the zone's settings, as an owner might, and keeps the copies.
+// {"clear": true} starts over, {"later": 61} moves its clock. GET /__proxy says what it did.
+import http from 'node:http';
+import { readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { rules } from './rules.mjs';
+
+const [listen, site, file] = process.argv.slice(2);
+const DEFAULTS = {
+  rewrite: true, cache: true,
+  // Another rule's "Cache Key: Ignore query string"; its "Edge TTL: ignore the header, use this"
+  ignoreQuery: false, forceTtl: 0,
+  // The zone's Browser Cache TTL, unless a rule says to respect the site's header
+  browserTtl: 14400, respectBrowser: true,
+  // The site's server can't be reached
+  isDown: false, challenge: false, isCloudflare: true,
+};
+let zone, does, kept, log, shift = 0;
+function change({ clear, later = 0, ...settings }) {
+  if (clear) [zone, kept, log] = [{ ...DEFAULTS }, new Map(), []];
+  zone = { ...zone, ...settings };
+  shift += later;
+  const own = JSON.parse(readFileSync(file, 'utf8'));
+  own.http_request_transform.enabled = zone.rewrite;
+  own.http_request_cache_settings.enabled = zone.cache;
+  does = rules(own);
+}
+change({ clear: true });
+
+const now = () => Date.now() / 1000 + shift;
+const directives = value => Object.fromEntries((value ?? '').toLowerCase().split(',').map(d => d.trim().split('=')).filter(d => d[0]).map(([k, v]) => [k, v ?? true]));
+
+/** The site's answer to the visitor's own request (cookies and all) */
+function ask(req, url, body) {
+  if (zone.isDown) return Promise.resolve({ status: 521, headers: {}, body: Buffer.from('Web server is down') });
+  return new Promise((done, failed) => {
+    const headers = { ...req.headers, 'cf-ray': 'test', 'cf-connecting-ip': '203.0.113.7', 'accept-encoding': 'identity' };
+    const up = http.request({ host: '127.0.0.1', port: site, method: req.method, path: url, headers, agent: false }, res => {
+      const parts = [];
+      res.on('data', d => parts.push(d));
+      res.on('end', () => done({ status: res.statusCode, headers: res.headers, body: Buffer.concat(parts) }));
+    });
+    up.on('error', failed);
+    up.end(body);
+  });
+}
+
+/** How long to keep an answer: null for not at all */
+function lifetime(answer) {
+  if (answer.status !== 200 || answer.headers['set-cookie']) return null;
+  if (zone.forceTtl) return { fresh: zone.forceTtl, stale: 0 };
+  const own = answer.headers['cloudflare-cdn-cache-control'] ?? answer.headers['cdn-cache-control'];
+  const d = directives(own ?? answer.headers['cache-control']);
+  if (d['no-store'] || d.private || d['no-cache']) return null;
+  const fresh = +(d['s-maxage'] ?? d['max-age'] ?? 0);
+  return fresh > 0 ? { fresh, stale: d['s-maxage'] === undefined ? +(d['stale-while-revalidate'] ?? 0) : 0 } : null;
+}
+
+const waiting = new Map();
+/** Ask the site once for everyone who's waiting for the same copy */
+async function fill(key, req, url) {
+  if (!waiting.has(key)) {
+    waiting.set(key, ask(req, url).then(answer => {
+      const life = lifetime(answer);
+      if (life) kept.set(key, { answer, until: now() + life.fresh, stale: now() + life.fresh + life.stale });
+      // An error leaves the old copy; an answer that says it can't be kept drops it
+      else if (answer.status < 500) kept.delete(key);
+      return { answer, isKept: !!life };
+    }).finally(() => waiting.delete(key)));
+    return { ...(await waiting.get(key)), isOwn: true };
+  }
+  return { ...(await waiting.get(key)), isOwn: false };
+}
+
+async function handle(req, body) {
+  const [path, query = ''] = req.url.split(/\?(.*)/s);
+  const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, [].concat(v)]));
+  const { request, settings } = does.apply({ method: req.method, path, query, headers });
+  const url = path + (request.query ? `?${request.query}` : '');
+  const isEligible = req.method === 'GET' && (settings !== null || zone.forceTtl > 0 || zone.ignoreQuery);
+  let status = 'DYNAMIC', answer;
+  if (isEligible) {
+    const key = req.headers.host + (zone.ignoreQuery ? path : url);
+    const copy = kept.get(key);
+    if (copy && copy.until > now()) [status, answer] = ['HIT', copy.answer];
+    else if (copy && copy.stale > now()) {
+      [status, answer] = ['UPDATING', copy.answer];
+      fill(key, req, url).catch(() => {});
+    } else {
+      const got = await fill(key, req, url);
+      // A private answer was the first visitor's: the others get their own
+      answer = got.isOwn || got.isKept ? got.answer : await ask(req, url);
+      status = got.isKept ? (copy ? 'EXPIRED' : 'MISS') : 'BYPASS';
+      if (answer.status >= 500 && copy) [status, answer] = ['STALE', copy.answer];
+    }
+  } else answer = await ask(req, url, body);
+
+  const out = { ...answer.headers };
+  // It reads these and doesn't pass them on
+  delete out['cloudflare-cdn-cache-control'];
+  delete out['transfer-encoding'];
+  delete out.connection;
+  if (isEligible && status !== 'BYPASS' && !(settings && zone.respectBrowser)) out['cache-control'] = `private, max-age=${zone.browserTtl}`;
+  if (zone.isCloudflare) Object.assign(out, { 'cf-ray': randomBytes(8).toString('hex') + '-SEA', 'cf-cache-status': status });
+  log.push({ time: now(), method: req.method, path: req.url, asked: request.query !== query ? request.query : null, status, code: answer.status });
+  return { status: answer.status, headers: out, body: answer.body };
+}
+
+http.createServer((req, res) => {
+  const parts = [];
+  req.on('data', d => parts.push(d));
+  req.on('end', async () => {
+    const body = Buffer.concat(parts);
+    try {
+      if (req.url === '/__proxy') {
+        if (req.method === 'POST') change(JSON.parse(body.toString() || '{}'));
+        res.end(JSON.stringify({ zone, log, kept: [...kept.keys()] }));
+        return;
+      }
+      const isStopped = zone.challenge && /check \(bot\)/.test(req.headers['user-agent'] ?? '');
+      const answer = isStopped
+        ? { status: 403, headers: { 'cf-ray': 'x', 'cf-mitigated': 'challenge' }, body: Buffer.from('Just a moment...') }
+        : await handle(req, body);
+      res.writeHead(answer.status, answer.headers);
+      res.end(answer.body);
+    } catch (e) {
+      res.writeHead(502);
+      res.end(String(e));
+    }
+  });
+}).listen(+listen, () => console.log(`Listening on ${listen}`));

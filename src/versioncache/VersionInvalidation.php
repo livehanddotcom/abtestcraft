@@ -16,11 +16,13 @@ use craft\services\Revisions;
 use craft\services\Sites;
 use craft\services\Structures;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\edge\EdgeCopies;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\jobs\RebuildCascadeJob;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestDescendantRecord;
 use livehand\abtestcraft\records\TestRecord;
+use putyourlightson\blitz\drivers\purgers\BaseCachePurger;
 use putyourlightson\blitz\helpers\SiteUriHelper;
 use yii\base\Event;
 use yii\queue\Queue;
@@ -93,6 +95,16 @@ final class VersionInvalidation
                 }
             });
         }
+        // With Blitz's Cloudflare purger, a change shows at once in the copies there too
+        Event::on(BaseCachePurger::class, 'beforePurgeCache', static function ($event) {
+            $event->siteUris = FailOpen::run(
+                'Clearing version copies at Cloudflare',
+                static fn() => ABTestCraft::getInstance()->edgeCopies->isOn()
+                    ? EdgeCopies::purged($event->siteUris)
+                    : $event->siteUris,
+                $event->siteUris,
+            );
+        });
         $project = Craft::$app->getProjectConfig();
         foreach (['abtestcraft', 'blitz'] as $plugin) {
             foreach (['', '.settings', '.enabled'] as $suffix) {
