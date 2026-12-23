@@ -2714,7 +2714,8 @@ class VariantDraftsIntegrationTest extends Unit
         $test = $this->createTest($page, Test::STATUS_RUNNING);
         $this->saveAs($test->getVariantEntry(), ['postDate' => new \DateTime('2020-01-02 03:04:00')]);
         sleep(1);
-        $this->saveAs($page, ['expiryDate' => new \DateTime('2040-01-02 03:04:00')]);
+        // (in the past: with one still to come, Blitz stumbles over the page's deletion after this test)
+        $this->saveAs($page, ['expiryDate' => new \DateTime('2022-01-02 03:04:00')]);
         sleep(1);
         $this->saveAs($page, ['title' => 'A later title', 'postDate' => new \DateTime('2021-01-02 03:04:00')]);
         // (merged a moment after it was changed, as when the entry editor saves it)
@@ -2725,7 +2726,7 @@ class VariantDraftsIntegrationTest extends Unit
 
         $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)
             ->orderBy(['elements.id' => SORT_DESC])->offset(1)->one();
-        $this->assertSame([$firstTitle, '2040'], [$revision->title, $revision->expiryDate?->format('Y')]);
+        $this->assertSame([$firstTitle, '2022'], [$revision->title, $revision->expiryDate?->format('Y')]);
         sleep(1);
         SwitchedOff::during(function () use ($revision): void {
             Craft::$app->getRevisions()->revertToRevision($revision, (int) $this->admin->id);
