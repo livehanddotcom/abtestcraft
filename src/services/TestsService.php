@@ -992,9 +992,18 @@ class TestsService extends Component
 
         // And a start time that passed in the trash isn't acted on now: the test would start by itself at
         // the next check, right after being restored. A start time still ahead stays.
-        $startPassed = $test->scheduledStartAt !== null && $test->scheduledStartAt <= new DateTime();
+        $now = new DateTime();
+        $startPassed = $test->scheduledStartAt !== null && $test->scheduledStartAt <= $now;
         if ($startPassed) {
             $record->scheduledStartAt = null;
+        }
+        // Nor is an end time: the next check would end the test for good. (A draft keeps its own: it doesn't end by
+        // itself, and starting it says that its end time has passed.)
+        $endPassed = $record->status === Test::STATUS_PAUSED
+            && $test->scheduledEndAt !== null
+            && $test->scheduledEndAt <= $now;
+        if ($endPassed) {
+            $record->scheduledEndAt = null;
         }
 
         if (!$record->save()) {
@@ -1006,6 +1015,9 @@ class TestsService extends Component
         $test->serveWinner = false;
         if ($startPassed) {
             $test->scheduledStartAt = null;
+        }
+        if ($endPassed) {
+            $test->scheduledEndAt = null;
         }
 
         // A winner that was shown comes back not shown: its variant draft is let go

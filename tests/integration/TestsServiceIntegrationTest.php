@@ -1290,4 +1290,38 @@ class TestsServiceIntegrationTest extends Unit
         $this->assertNull($this->service->getTestById($passed->id)?->scheduledStartAt);
         $this->assertNotNull($this->service->getTestById($ahead->id)?->scheduledStartAt);
     }
+
+    /**
+     * A test restored after its end time ended by itself at the next check, and an ended test can't be started again
+     */
+    public function testAnEndTimeThatPassedInTheTrashIsClearedOnRestore(): void
+    {
+        $restored = [];
+        foreach ([
+            'running' => [Test::STATUS_RUNNING, '-1 hour'],
+            'paused' => [Test::STATUS_PAUSED, '-1 hour'],
+            'ahead' => [Test::STATUS_RUNNING, '+1 day'],
+            'draft' => [Test::STATUS_DRAFT, '-1 hour'],
+        ] as $case => [$status, $end]) {
+            $record = $this->createTestRecord([
+                'status' => $status,
+                'dateDeleted' => (new DateTime())->format('Y-m-d H:i:s'),
+            ]);
+            TestRecord::updateAll(['scheduledEndAt' => Db::prepareDateForDb(new DateTime($end))], ['id' => $record->id]);
+            $test = $this->service->getTestById($record->id);
+            $this->assertTrue($this->service->restoreTest($test));
+            $restored[$case] = $test;
+        }
+
+        ABTestCraft::getInstance()->rules->runSchedules();
+
+        $stored = array_map(fn(Test $test) => $this->service->getTestById($test->id), $restored);
+        $this->assertSame(
+            ['running' => 'paused', 'paused' => 'paused', 'ahead' => 'paused', 'draft' => 'draft'],
+            array_map(fn(Test $test) => $test->status, $stored),
+        );
+        $hasEnd = ['running' => false, 'paused' => false, 'ahead' => true, 'draft' => true];
+        $this->assertSame($hasEnd, array_map(fn(Test $test) => $test->scheduledEndAt !== null, $stored));
+        $this->assertSame($hasEnd, array_map(fn(Test $test) => $test->scheduledEndAt !== null, $restored));
+    }
 }

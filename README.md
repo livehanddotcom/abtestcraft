@@ -477,7 +477,7 @@ Tests due to end are ended before others are started, so a test can be scheduled
 
 Times are in your own time zone (your account's, or the system's), as in Craft's other date fields. An end time is a moment, not a length: pausing the test doesn't move it, and paused time isn't counted towards the minimum duration.
 
-An end time must still be ahead when you save it; to end a test now, use **End test** on its results page. A start time in the past starts the test at the next check. A start time that passes while the test is in the trash is cleared when you restore it, so a restored test doesn't start by itself.
+An end time must still be ahead when you save it; to end a test now, use **End test** on its results page. A start time in the past starts the test at the next check. A start time that passes while the test is in the trash is cleared when you restore it, so a restored test doesn't start by itself. So is the end time of a test that comes back paused, or the next check would end it for good: give it a new one if it needs one.
 
 Only one change is made to a test at a time. If two people (or one person and the scheduled check, the safety guardrail or "When a winner is found") change a test at the same moment, the first change is made and the second is checked against it: ending a test that has just ended, pausing a test that has just been paused, or starting a test that has just started on the same page as another says so and changes nothing. A settings form opened before someone else saved the test isn't saved, so it can't undo their changes; reload it and make your changes again.
 
@@ -913,7 +913,7 @@ The plugin creates the following tables that should be included in your backup s
 - **Statistics**: Aggregated daily, raw impressions not stored
 - **Completed tests**: Remain in database for historical reference
 - **Deleted pages and sites**: A test belongs to its original page and that page's site. If the page (or the site) is deleted, the test stays but can't show anything until the page is restored. Deleting the page or the site for good deletes the test and all its results with it; Craft does this by itself once a deleted entry or site has been in its trash longer than the `softDeleteDuration` setting (30 days by default). The Tests list says when a page a test needs is gone, also for an ended test, and that its results go with it. Export a test's results first (`./craft abtestcraft/tests/export <testId>`) if you'll want them.
-- **Deleted tests**: **Delete test** (on a test's settings page) moves it to the **Trash** tab, where it stops running and its data is kept. If its winner is being shown to visitors, they go back to the original page: publish the variant first to keep it. From there you can **Restore** it (a test that was running comes back paused, and a start time that passed meanwhile is cleared) or **Delete permanently**, which removes the test and all its results and can't be undone.
+- **Deleted tests**: **Delete test** (on a test's settings page) moves it to the **Trash** tab, where it stops running and its data is kept. If its winner is being shown to visitors, they go back to the original page: publish the variant first to keep it. From there you can **Restore** it (a test that was running comes back paused, and a start or end time that passed meanwhile is cleared: see [Scheduling](#scheduling)) or **Delete permanently**, which removes the test and all its results and can't be undone.
 
 ### Archiving Old Data
 
