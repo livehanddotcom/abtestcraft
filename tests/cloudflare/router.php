@@ -10,10 +10,11 @@ if ($file !== false && is_file($file) && str_starts_with($file, realpath("{$root
     readfile($file);
     return;
 }
-// A site that greets a visitor it knows, in the finished page, as a module or another plugin can
+// A site that greets a visitor it knows, in the finished page, as a module or another plugin can. On a parent class,
+// which Yii asks after the response's own.
 if (isset($_COOKIE['fixture_name'])) {
     require_once "{$root}/vendor/autoload.php";
-    yii\base\Event::on(yii\web\Response::class, 'afterPrepare', static function (yii\base\Event $event) {
+    yii\base\Event::on(yii\base\Response::class, 'afterPrepare', static function (yii\base\Event $event) {
         $hello = '<p>Hello ' . htmlspecialchars($_COOKIE['fixture_name']) . '</p>';
         $event->sender->content = str_replace('</body>', "{$hello}</body>", (string) $event->sender->content);
     });

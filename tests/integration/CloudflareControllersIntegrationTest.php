@@ -21,9 +21,11 @@ use livehand\abtestcraft\edge\EdgeSetup;
 use livehand\abtestcraft\tests\Support\FakeCloudflare;
 use livehand\abtestcraft\versioncache\VersionDiagnostics;
 use Psr\Http\Message\RequestInterface;
+use yii\base\ExitException;
 use yii\caching\ArrayCache;
 use yii\caching\CacheInterface;
 use yii\console\ExitCode;
+use yii\log\Target;
 use yii\web\HttpException;
 
 /**
@@ -216,6 +218,29 @@ class CloudflareControllersIntegrationTest extends Unit
         [$code, $said] = $this->command('connect');
         self::assertSame(ExitCode::UNSPECIFIED_ERROR, $code);
         self::assertStringContainsString('Set ABTESTCRAFT_CLOUDFLARE_TOKEN', $said);
+    }
+
+    public function testTheDebugToolbarDoesntWriteTheTokenToDisk(): void
+    {
+        $log = Craft::$app->getLog();
+        $was = $log->targets;
+        $this->restore[] = static fn() => $log->targets = $was;
+        foreach ([$this->admin, null] as $user) {
+            $log->targets['debug'] = $toolbar = new class extends Target {
+                public function export(): void
+                {
+                }
+            };
+            Craft::$app->getUser()->setIdentity($user);
+
+            try {
+                $this->press('connect', FakeCloudflare::TOKEN);
+            } catch (HttpException | ExitException) {
+                // Refused, and not written either
+            }
+
+            self::assertFalse($toolbar->getEnabled());
+        }
     }
 
     private function press(string $action, ?string $token = null): array

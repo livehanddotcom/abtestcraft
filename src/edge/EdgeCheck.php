@@ -59,7 +59,9 @@ final class EdgeCheck extends Component
             return;
         }
         $cache = Craft::$app->getCache();
-        if (!$cache->get(self::key('pause', $address, true)) && $cache->add(self::key('queued', $address), 1, 300)) {
+        $isPaused = $cache->get(self::key('pause', $address, true));
+        // Not another while that one waits, for a queue that has stopped
+        if (!$isPaused && $cache->add(self::key('queued', $address), 1, self::RETRY)) {
             QueuedJobs::push(new CheckCloudflareJob(['address' => $address]));
         }
     }

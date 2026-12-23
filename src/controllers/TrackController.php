@@ -177,8 +177,10 @@ class TrackController extends Controller
             // A visitor who withdrew consent loses their cookies here: the
             // page script still calls in while the marker cookie exists
             ABTestCraft::getInstance()->consent->removeCookiesWithoutConsent();
-            if ($copy !== null) {
-                ABTestCraft::getInstance()->edgeCopies->take($url);
+            // Also the page's own, which the browser doesn't send to this address
+            $copies = ABTestCraft::getInstance()->edgeCopies;
+            if ($copy !== null || $copies->isOn()) {
+                $copies->take($url);
             }
             return $this->asJson(['success' => false]);
         }

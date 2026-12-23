@@ -227,14 +227,32 @@ test('a copy is renewed every minute, by one request', ofStandIn, async () => {
   assert.equal((await control.open(site.tested.path)).cache, 'EXPIRED');
 });
 
+test('while the site answers with errors, an old copy ends when it would have anyway', ofStandIn, async () => {
+  const { control } = await warm(site.tested);
+  const open = () => control.open(site.tested.path, { isReported: false });
+  try {
+    await zone({ isDown: 503, later: 61 });
+    assert.equal((await open()).cache, 'UPDATING');
+    await zone({ later: 540 });
+    assert.equal((await open()).cache, 'UPDATING');
+    await zone({ later: 60 });
+    assert.equal((await open()).status, 503);
+  } finally {
+    await zone({ isDown: false });
+  }
+  assert.equal((await open()).status, 200);
+});
+
 test('what a purger is told to clear is what Cloudflare keeps', ofStandIn, async () => {
   await warm(site.tested);
+  // The same page with a slash at the end, which has copies of its own
+  await warm({ path: `${site.tested.path}/` });
   const { kept } = await zone();
   const addresses = await fixture('purge', site.tested.id);
-  const own = kept.filter(key => key.includes(`${site.tested.path}?`) && !/__abtc=[ef]/.test(key)).map(key => `http://${key}`);
-  assert.ok(own.length >= 2, String(own));
+  const isOwn = new RegExp(`${site.tested.path}/?\\?__abtc=c`);
+  const own = kept.filter(key => isOwn.test(key)).map(key => `http://${key}`);
   const current = addresses.filter(address => own.includes(address));
-  assert.equal(current.length, 2, `${addresses} / ${own}`);
+  assert.equal(current.length, 4, `${addresses} / ${own}`);
 });
 
 test('a zone that keeps the wrong thing is found out before anyone gets a copy', ofStandIn, async () => {

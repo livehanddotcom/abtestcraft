@@ -13,6 +13,7 @@ use craft\models\Site;
 use craft\web\Request;
 use craft\web\Response;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\controllers\TrackController;
 use livehand\abtestcraft\edge\EdgeCheck;
 use livehand\abtestcraft\edge\EdgeCopies;
 use livehand\abtestcraft\edge\EdgeOutput;
@@ -22,12 +23,14 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
+use livehand\abtestcraft\services\AssignmentService;
 use livehand\abtestcraft\services\ConsentService;
 use livehand\abtestcraft\tests\Support\TestVariants;
 use livehand\abtestcraft\versioncache\Generations;
 use livehand\abtestcraft\versioncache\VersionDiagnostics;
 use livehand\abtestcraft\versioncache\VersionKey;
 use livehand\abtestcraft\versioncache\VersionSupport;
+use putyourlightson\blitz\drivers\purgers\CloudflarePurger;
 use yii\caching\ArrayCache;
 use yii\web\Cookie;
 
@@ -188,6 +191,25 @@ class EdgeCopiesIntegrationTest extends Unit
     }
 
     /** @group needs-blitz */
+    public function testTheWithdrawalAPageReportsTakesItsCopyAway(): void
+    {
+        $this->configure($this->plugin->getSettings(), ['requireConsent' => true]);
+        foreach ([[true, [['/pricing', '']]], [false, []]] as [$isOn, $expected]) {
+            $this->plugin->getSettings()->cloudflareCopies = $isOn;
+            $this->visit('/actions/abtestcraft/track/page');
+            // The browser doesn't send the page's own cookie here
+            $_COOKIE = [ConsentService::CONSENT_COOKIE => '0', AssignmentService::MARKER_COOKIE => '1'];
+            $_SERVER['REQUEST_METHOD'] = 'POST';
+            Craft::$app->getRequest()->setBodyParams(['url' => self::PAGE . '?utm_source=x']);
+
+            $answer = (new TrackController('track', $this->plugin))->runAction('page');
+
+            self::assertSame(['success' => false], $answer->data);
+            self::assertSame($expected, $this->pointers());
+            self::assertArrayNotHasKey(AssignmentService::MARKER_COOKIE, $_COOKIE);
+        }
+    }
+
     public function testDiagnosticsSayWhetherCloudflareIsUsedAndHowMuch(): void
     {
         $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
@@ -319,7 +341,11 @@ class EdgeCopiesIntegrationTest extends Unit
         );
         self::assertSame(['Link: </a.css>; rel=preload'], EdgeOutput::$headers);
         self::assertSame('private, no-cache', $headers->get('Cache-Control'));
-        self::assertStringStartsWith('public, max-age=60', $headers->get(EdgeCopies::HEADER));
+        // The last: or Cloudflare goes on with an old copy for as long as the site answers with errors
+        self::assertSame(
+            'public, max-age=60, stale-while-revalidate=600, stale-if-error=0',
+            $headers->get(EdgeCopies::HEADER),
+        );
         self::assertSame(1, preg_match('/<script data-abtc-copy="([^"]+)" data-abtc-view>/', $response->content, $match));
         self::assertSame("{$this->test->id}.variant.pricing", EdgeCopies::signed(htmlspecialchars_decode($match[1])));
     }
@@ -345,6 +371,7 @@ class EdgeCopiesIntegrationTest extends Unit
             'a cookie sent by PHP' => [static fn() => EdgeOutput::$headers = ['Set-Cookie: cart=1; path=/']],
             'compressed' => [static fn(Response $r) => $r->getHeaders()->set('Content-Encoding', 'gzip')],
             'compressed by PHP' => [static fn() => EdgeOutput::$headers = ['Content-Encoding: gzip']],
+            'printed by a listener' => [static fn() => EdgeOutput::$printed = 'Hello Ann'],
             'not a page' => [static fn(Response $r) => $r->getHeaders()->set('Content-Type', 'application/json')],
             'without the script' => [static fn(Response $r) => $r->content = '<html><body>No script</body></html>'],
         ];
@@ -433,12 +460,46 @@ class EdgeCopiesIntegrationTest extends Unit
         $key = $this->key('variant');
         $plain = ['siteId' => (int) $this->site->id, 'uri' => 'contact'];
 
-        [$copy, $other] = EdgeCopies::purged([$key->model(), $plain]);
+        // Visitors are at either address, whichever form the site's links have
+        foreach ([false, true] as $hasSlashes) {
+            Craft::$app->getConfig()->getGeneral()->addTrailingSlashesToUrls = $hasSlashes;
+            [$bare, $slash, $other] = EdgeCopies::purged([$key->model(), $plain]);
 
-        self::assertSame($plain, $other);
-        self::assertSame(1, preg_match('/^pricing\?__abtc=(c[a-f0-9]{19})$/D', $copy->uri, $match));
+            self::assertSame($plain, $other);
+            self::assertSame(1, preg_match('~^(.+)\?__abtc=(c[a-f0-9]{19})$~D', $bare->getUrl(), $match));
+            self::assertSame([self::PAGE, self::PAGE . "/?__abtc=$match[2]"], [$match[1], $slash->getUrl()]);
+        }
         $this->pass(self::PAGE);
-        self::assertTrue($this->mayShare($match[1]));
+        self::assertTrue($this->mayShare($match[2]));
+
+        $home = VersionKey::forVersion($this->test, 'variant', '', (string) Generations::read((int) $this->test->id));
+        $purged = EdgeCopies::purged([$home->model()]);
+        self::assertCount(1, $purged);
+        self::assertStringStartsWith(self::HOST . '/?__abtc=c', $purged[0]->getUrl());
+        // Where no copies are handed out, there's nothing else to clear
+        $this->site->setBaseUrl('/');
+        self::assertEquals([$home->model()], EdgeCopies::purged([$home->model()]));
+    }
+
+    public function testBlitzCanClearAWholeSiteByItsTag(): void
+    {
+        $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
+        if (!$blitz || !property_exists(CloudflarePurger::class, 'purgeBySiteTag')) {
+            self::markTestSkipped('Requires a Blitz that can');
+        }
+        $was = $blitz->get('cachePurger');
+        $this->restore[] = static fn() => $blitz->set('cachePurger', $was);
+        foreach ([true, false] as $isByTag) {
+            $blitz->set('cachePurger', $purger = new CloudflarePurger(['purgeBySiteTag' => $isByTag]));
+            $response = $this->page();
+
+            self::assertTrue($this->copies->share($response, $this->key('variant')));
+
+            self::assertSame(
+                $isByTag ? $purger->getSiteCacheTag((int) $this->site->id) : null,
+                $response->getHeaders()->get('Cache-Tag'),
+            );
+        }
     }
 
     private function configure(object $settings, array $values): void
