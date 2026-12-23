@@ -262,6 +262,7 @@ test('a zone that keeps the wrong thing is found out before anyone gets a copy',
     'not-kept': { cache: false },
     'mixed': { ignoreQuery: true },
     'private-kept': { forceTtl: 3600 },
+    'kept-for-all': { forceTtlBefore: 3600 },
     'browser-ttl': { respectBrowser: false },
     'not-cloudflare': { isCloudflare: false },
     'challenged': { challenge: true },
@@ -271,9 +272,13 @@ test('a zone that keeps the wrong thing is found out before anyone gets a copy',
     await fresh(change);
     const checked = await fixture('check', site.tested.address);
     assert.equal(checked.reason, reason);
+    // With what the first one left there too
+    assert.equal((await fixture('check', site.tested.address)).reason, reason, `${reason}, again`);
     if (reason === 'no-answer') continue;
     const visitor = new Visitor(BASE);
-    const { version } = await visitor.open(site.tested.path);
+    const { version, title } = await visitor.open(site.tested.path);
+    // Whatever such a zone has kept of the check is the page itself
+    assert.ok(Object.values(site.tested.titles).includes(title), `${reason}: a visitor sees "${title}"`);
     for (let i = 0; i < 3; i++) {
       const page = await visitor.open(site.tested.path);
       assert.ok(!page.isCopy, reason);
@@ -283,6 +288,25 @@ test('a zone that keeps the wrong thing is found out before anyone gets a copy',
   }
   await fresh();
   assert.equal((await fixture('check', site.tested.address)).reason, 'passed');
+});
+
+test('a page the web server has a file of can be checked too', ofStandIn, async () => {
+  const address = BASE + site.plain;
+  await fresh({ servesStored: true });
+  let page;
+  for (let i = 0; i < 3; i++) page = await new Visitor(BASE).open(site.plain);
+  assert.equal(page.headers.get('x-served-by'), 'file', 'Blitz has stored it');
+  assert.equal((await fixture('check', address)).reason, 'passed');
+  await fresh({ servesStored: true, rewrite: false });
+  assert.equal((await fixture('check', address)).reason, 'not-rewritten');
+  await fresh();
+});
+
+test('the check is nobody\'s visit', async () => {
+  await warm(site.tested);
+  const before = await fixture('count', site.tested.id);
+  assert.equal((await fixture('check', site.tested.address)).reason, 'passed');
+  assert.deepEqual(await fixture('count', site.tested.id), before);
 });
 
 test('a zone that starts mixing them up later: no more copies, and it\'s over within a minute', ofStandIn, async () => {

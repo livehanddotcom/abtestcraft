@@ -33,8 +33,8 @@
         <details style="margin-bottom: 8px;">
             <summary>Add them with an API token</summary>
             <ol style="margin: 8px 0 8px 18px; list-style: decimal;">
-                <li><a href="{{ tokenUrl }}" target="_blank" rel="noopener">Create a token in Cloudflare</a>. Under Zone Resources, choose the site’s domain. It needs these permissions, so add any that aren’t there yet:
-                    <strong>Zone → Transform Rules → Edit</strong>, <strong>Zone → Cache Rules → Edit</strong> and <strong>Zone → Zone → Read</strong>.</li>
+                <li><a href="{{ tokenUrl }}" target="_blank" rel="noopener">Create a token in Cloudflare</a> for the site’s domain. It needs these three permissions, so add any that aren’t there yet:
+                    <strong>Transform Rules: Edit</strong>, <strong>Cache Rules: Edit</strong> and <strong>Zone: Read</strong>.</li>
                 <li>Paste it here. ABTestCraft uses it for this and doesn’t keep it, so you can delete it in Cloudflare afterwards.</li>
             </ol>
             <div class="flex">

@@ -60,6 +60,7 @@ class EdgeCheckIntegrationTest extends Unit
         $this->zone($faults);
 
         self::assertSame($expected, $this->check->run(self::PAGE));
+        self::assertSame($expected, $this->check->run(self::PAGE), 'Also while Cloudflare still has the last one’s');
 
         self::assertSame($expected === EdgeCheck::PASSED, $this->check->passed(self::PAGE));
         $last = $this->check->last(self::OTHER_PAGE);
@@ -81,12 +82,19 @@ class EdgeCheckIntegrationTest extends Unit
             'a bot challenge' => ['challenged', ['status' => 403], 'HTTP 403'],
             'a challenge that says so' => ['challenged', ['status' => 200, 'mitigated' => true]],
             'a redirect' => ['no-answer', ['status' => 301], 'HTTP 301 https://example.com/pricing'],
+            'a page of someone else’s' => ['no-answer', ['status' => 200], 'HTTP 200'],
+            'a page that’s gone' => ['no-answer', ['site' => 404], 'HTTP 404'],
+            'a site that’s down for maintenance' => ['no-answer', ['site' => 503], 'HTTP 503'],
             'without the first rule' => ['not-rewritten', ['rewrite' => false]],
+            'the same, and the web server has a file of the page' => ['not-rewritten', ['rewrite' => false, 'file' => true]],
+            'healthy, and the web server has a file of the page' => [EdgeCheck::PASSED, ['file' => true]],
             'without the second rule' => ['not-kept', ['keep' => false]],
             'the query string ignored' => ['mixed', ['mixes' => true]],
             'browsers told to keep pages' => ['browser-ttl', ['browser' => 'max-age=14400'], 'max-age=14400'],
             'everything kept' => ['private-kept', ['keepsAll' => true]],
             'sessions not left alone' => ['session', ['sessions' => false]],
+            'the page itself kept for everyone' => ['kept-for-all', ['keepsPage' => true]],
+            'healthy, and everyone may get the same page' => [EdgeCheck::PASSED, ['keepsPage' => true, 'isPublic' => true]],
             'unreachable' => ['unreachable', ['down' => true], 'timed out'],
         ];
     }
@@ -175,20 +183,35 @@ class EdgeCheckIntegrationTest extends Unit
         $this->zone(['rewrite' => false]);
         self::assertSame(['a' => false], $this->check->runAll(['a' => self::PAGE]));
         self::assertSame(6, $this->asked, 'Five tries');
+
+        // A slow site: nobody waits for all five
+        $slow = $this->check = new EdgeCheck(['wait' => 1, 'most' => 0]);
+        $this->zone(['rewrite' => false]);
+        self::assertSame(['a' => false], $slow->runAll(['a' => self::PAGE]));
+        self::assertSame(8, $this->asked);
     }
 
     /** Cloudflare with both rules in front of the site, or with something wrong */
     private function zone(array $faults = []): void
     {
         $kept = [];
-        $answer = function (RequestInterface $request) use ($faults, &$kept) {
+        $visits = 0;
+        $answer = function (RequestInterface $request) use ($faults, &$kept, &$visits) {
             $this->asked++;
             if ($faults['down'] ?? false) {
                 throw new ConnectException('Connection timed out after 10001 milliseconds', $request);
             }
-            self::assertNotNull(EdgeCopies::signed($request->getHeaderLine('X-ABTestCraft-Check')));
             self::assertSame('document', $request->getHeaderLine('Sec-Fetch-Dest'));
+            self::assertStringContainsString('bot', $request->getHeaderLine('User-Agent'), 'Nobody’s visit');
             $sent = ($faults['direct'] ?? false) ? [] : ['CF-Ray' => '1-SEA'];
+            if (!$request->hasHeader('X-ABTestCraft-Check')) {
+                self::assertSame('', $request->getHeaderLine('Cookie'), 'Someone new');
+                $isKept = ($faults['keepsPage'] ?? false) && $visits++ > 0;
+
+                return new Response(200, $sent + ['CF-Cache-Status' => $isKept ? 'HIT' : 'DYNAMIC']);
+            }
+            $page = $request->getUri()->getHost() . $request->getUri()->getPath();
+            self::assertSame($page, EdgeCopies::signed($request->getHeaderLine('X-ABTestCraft-Check')));
             if (isset($faults['status'])) {
                 $sent += ($faults['mitigated'] ?? false) ? ['cf-mitigated' => 'challenge'] : [];
 
@@ -199,13 +222,16 @@ class EdgeCheckIntegrationTest extends Unit
             $hasRule = ($faults['rewrite'] ?? true) || $this->asked > ($faults['fixedAfter'] ?? PHP_INT_MAX);
             $isOwn = ($faults['sessions'] ?? true) && str_contains($cookies, EdgeRules::personalCookies()[0] . '=');
             $name = $hasRule && !$isOwn ? $match[1] : '';
+            if ($name === '' && ($faults['file'] ?? false)) {
+                return new Response(200, $sent, '<script>var A=window.ABTestCraft=window.ABTestCraft||{}</script>');
+            }
             $of = ($faults['mixes'] ?? false) ? 'one for all' : $name;
             $isKept = str_starts_with($name, 'e') && ($faults['keep'] ?? true) || ($faults['keepsAll'] ?? false);
             $isKept = $isKept && $name !== '' && $this->asked > ($faults['slow'] ?? 0) + 1;
-            $browser = $faults['browser'] ?? 'private, no-cache';
-            $new = ['X-ABTestCraft-Check' => "$name." . bin2hex(random_bytes(8)), 'Cache-Control' => $browser] + $sent;
+            $said = "$name." . bin2hex(random_bytes(8)) . (($faults['isPublic'] ?? false) ? '' : '.private');
+            $new = ['X-ABTestCraft-Check' => $said, 'Cache-Control' => $faults['browser'] ?? 'private, no-cache'] + $sent;
 
-            return new Response(200, $isKept ? $kept[$of] ??= $new : $new);
+            return new Response($faults['site'] ?? 200, $isKept ? $kept[$of] ??= $new : $new);
         };
         $this->check->setClient(new Client([
             'handler' => static fn(RequestInterface $request) => Create::promiseFor($answer($request)),
