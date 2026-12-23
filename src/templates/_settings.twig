@@ -521,7 +521,8 @@
     <div class="instructions">
         <p>Questions, or something not working as expected? Get help shows where to ask, with diagnostics to paste into your message (versions, related plugins and these settings, plus the plugin's recent errors). Each test's results page has the same button with that test's details too. The plugin also keeps its own log in <code>storage/logs/abtestcraft-*.log</code>.</p>
     </div>
-    <div class="input">{% include 'abtestcraft/_support/help' %}</div>
+    {# Not an `input` box, which Craft fades on a read-only settings page #}
+    <div>{% include 'abtestcraft/_support/help' %}</div>
 </div>
 
 {# Help Modal for Minimum Detectable Effect #}

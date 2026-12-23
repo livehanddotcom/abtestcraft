@@ -15,6 +15,9 @@ No database changes. The new setting is off by default, so nothing changes until
 ### Changed
 - README: a warning for shops that switch on **Cache each version of tested pages**. A cart count or total printed in the page's HTML is kept with the copy, so load it with JavaScript instead.
 
+### Fixed
+- Where admin changes are off, **Get help** at the bottom of the settings page worked but looked disabled.
+
 ## [1.11.0] - 2026-12-21
 
 No database changes. The new setting is off by default, so nothing changes until you switch it on.

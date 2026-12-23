@@ -1,6 +1,7 @@
 {#
  # "Serve returning visitors from Cloudflare": whether it works, and how to add the two rules
- # data-abtc-usable: kept working on a read-only settings page (production, admin changes off)
+ # data-abtc-usable: kept working on a read-only settings page (production, admin changes off). Not in an `input` box,
+ # which Craft fades there.
  # No field has a name: they aren't settings, so they aren't saved with the page.
  #}
 {% set rules = create('livehand\\abtestcraft\\edge\\EdgeRules') %}
@@ -22,7 +23,7 @@
 
 <div class="field" data-abtc-cloudflare>
     <div class="heading"><span class="h4" style="margin: 0;">Cloudflare</span></div>
-    <div class="input">
+    <div>
         <div data-abtc-status>{% include 'abtestcraft/_cloudflare/status' %}</div>
         <button type="button" class="btn small" data-abtc-usable data-abtc-do="check">Check now</button>
         <span role="status" data-abtc-said style="margin-left: 8px;"></span>

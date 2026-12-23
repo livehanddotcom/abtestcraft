@@ -1571,6 +1571,15 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertDoesNotMatchRegularExpression('/<button[^>]*data-abtc-usable[^>]*\sdisabled/', $html, 'Get help and Help can be used');
         $this->assertMatchesRegularExpression('/<button[^>]*abtc-help-copy[^>]*disabled/', $html, 'Copy waits for the diagnostics');
         $this->assertStringContainsString("$('#settings-mde-help-btn')", $html, 'The Help dialogs\' script is kept');
+
+        // Craft fades a setting's box and stops its text being selected: what can be used can't be in one
+        $page = new \DOMDocument();
+        @$page->loadHTML($html);
+        $faded = [];
+        foreach ((new \DOMXPath($page))->query('//*[contains(concat(" ", @class, " "), " disabled ")]//*[@data-abtc-usable]') as $one) {
+            $faded[] = trim($one->textContent) ?: $one->getAttribute('aria-label');
+        }
+        $this->assertSame([], $faded);
     }
 
     /**
