@@ -28,7 +28,7 @@
         <button type="button" class="btn small" data-abtc-usable data-abtc-do="check">Check now</button>
         <span role="status" data-abtc-said style="margin-left: 8px;"></span>
 
-        <p style="margin: 14px 0 6px;">Cloudflare needs two rules in the site’s zone. They’re the same for every site and test, so you add them once. Any plan will do.</p>
+        <p style="margin: 14px 0 6px;">Cloudflare needs two rules in the site’s zone. They’re the same for every site and test, so you add them once. Any plan will do. Visitors only get copies of pages that have passed the check.</p>
 
         {% if create('livehand\\abtestcraft\\edge\\CloudflareLogin').isOffered() %}
             {% set hosts = craft.app.plugins.getPlugin('abtestcraft').edgeCheck.hosts() %}

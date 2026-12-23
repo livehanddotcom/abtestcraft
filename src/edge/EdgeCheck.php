@@ -299,16 +299,16 @@ final class EdgeCheck extends Component
                 . 'its hosts file.',
             'challenged' => "Cloudflare or a firewall stopped the check$answer, most likely as a bot. In Cloudflare, "
                 . 'add an IP Access Rule that allows this server’s IP address.',
-            'no-answer' => "The page didn’t open$answer. The site’s base URL has to be the address visitors end up "
-                . 'at, with no redirect or login in front of it.',
+            'no-answer' => "The check didn’t get the page$answer. The site’s base URL has to be the address visitors "
+                . 'end up at, with no redirect or login in front of it.',
             'not-rewritten' => "Cloudflare doesn’t use the first rule. $again. If it’s there, another URL Rewrite Rule "
                 . 'after it changes the query string too: the last one wins.',
             'not-kept' => "The first rule works, but Cloudflare doesn’t keep the copies. $again, and make sure the "
                 . 'second is the last one under Cache Rules and Development Mode is off.',
-            'mixed' => 'Cloudflare gives visitors of one version the copy of another, because something there ignores '
-                . 'the query string. If it’s a cache rule, add this to its expression: and not '
-                . 'starts_with(http.request.uri.query, "' . EdgeRules::PARAM . '="). It can also be a page rule, or '
-                . 'the zone’s Caching Level, which has to be Standard.',
+            'mixed' => 'Cloudflare would give visitors of one version the copy of another, because something there '
+                . 'ignores the query string: a page rule, the zone’s Caching Level (it has to be Standard) or a cache '
+                . 'rule. To leave the copies out of a cache rule, put brackets around its expression and add: and not '
+                . 'starts_with(http.request.uri.query, "' . EdgeRules::PARAM . '=")',
             'browser-ttl' => "Cloudflare tells browsers to keep tested pages$answer. In the second rule, Browser TTL "
                 . 'has to be “Respect origin”, and the rule has to be the last one under Cache Rules.',
             'private-kept' => 'Cloudflare also keeps pages that are only for one visitor. The second rule has to be '
