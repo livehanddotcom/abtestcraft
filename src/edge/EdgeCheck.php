@@ -167,6 +167,10 @@ final class EdgeCheck extends Component
             if ($answer->hasHeader('cf-mitigated') || in_array($status, [403, 429, 503], true)) {
                 return 'challenged';
             }
+            if ($status === 200 && self::isFromCache($answer)) {
+                // No copy: the page itself, as Cloudflare has it for everyone
+                return self::isPrivate($answer->getHeaderLine('Cache-Control')) ? 'kept-for-all' : 'not-rewritten';
+            }
 
             // Where the web server hands out Blitz's files by itself, it only does for the page's own address
             return $status === 200 && str_contains((string) $answer->getBody(), 'window.ABTestCraft')
@@ -217,8 +221,7 @@ final class EdgeCheck extends Component
         // Someone new: does Cloudflare have the page for them, when the site says it's only for one visitor?
         if ($isPrivate) {
             $this->ask($address);
-            $status = strtoupper($this->ask($address)->getHeaderLine('cf-cache-status'));
-            if (in_array($status, ['HIT', 'EXPIRED', 'REVALIDATED', 'STALE', 'UPDATING'], true)) {
+            if (self::isFromCache($this->ask($address))) {
                 return 'kept-for-all';
             }
         }
@@ -253,8 +256,7 @@ final class EdgeCheck extends Component
     private static function answer(Response $response, string $asked): void
     {
         $headers = $response->getHeaders();
-        $caching = strtolower(implode(',', (array) $headers->get('Cache-Control', [], false)));
-        $isPrivate = preg_match('/\b(private|no-store)\b/', $caching) === 1;
+        $isPrivate = self::isPrivate(implode(',', (array) $headers->get('Cache-Control', [], false)));
         if (str_starts_with($asked, 'e') && $response->getStatusCode() === 200) {
             EdgeCopies::letCloudflareKeep($response, self::KEPT);
         } elseif ($asked !== '') {
@@ -389,6 +391,20 @@ final class EdgeCheck extends Component
         $said = explode('.', $response->getHeaderLine(self::HEADER));
 
         return isset($said[1]) ? [$said[0], $said[1], ($said[2] ?? '') === 'private'] : [null, '', false];
+    }
+
+    /** Whether Cloudflare had the page already */
+    private static function isFromCache(ResponseInterface $response): bool
+    {
+        $status = strtoupper($response->getHeaderLine('cf-cache-status'));
+
+        return in_array($status, ['HIT', 'EXPIRED', 'REVALIDATED', 'STALE', 'UPDATING'], true);
+    }
+
+    /** Whether a page's Cache-Control says it's only for one visitor */
+    private static function isPrivate(string $caching): bool
+    {
+        return preg_match('/\b(private|no-store)\b/i', $caching) === 1;
     }
 
     private ?Client $client = null;

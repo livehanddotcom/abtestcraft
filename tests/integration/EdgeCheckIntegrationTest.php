@@ -95,6 +95,9 @@ class EdgeCheckIntegrationTest extends Unit
             'sessions not left alone' => ['session', ['sessions' => false]],
             'the page itself kept for everyone' => ['kept-for-all', ['keepsPage' => true]],
             'healthy, and everyone may get the same page' => [EdgeCheck::PASSED, ['keepsPage' => true, 'isPublic' => true]],
+            // Whatever is asked for at the page's address, Cloudflare answers with the page it has
+            'nothing but the page kept for everyone' => ['kept-for-all', ['has' => 'private, max-age=14400']],
+            'without the first rule, and it has the page of a site that lets it' => ['not-rewritten', ['has' => 'public']],
             'unreachable' => ['unreachable', ['down' => true], 'timed out'],
         ];
     }
@@ -212,6 +215,9 @@ class EdgeCheckIntegrationTest extends Unit
             }
             $page = $request->getUri()->getHost() . $request->getUri()->getPath();
             self::assertSame($page, EdgeCopies::signed($request->getHeaderLine('X-ABTestCraft-Check')));
+            if (isset($faults['has'])) {
+                return new Response(200, $sent + ['CF-Cache-Status' => 'HIT', 'Cache-Control' => $faults['has']]);
+            }
             if (isset($faults['status'])) {
                 $sent += ($faults['mitigated'] ?? false) ? ['cf-mitigated' => 'challenge'] : [];
 
