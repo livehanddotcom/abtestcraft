@@ -274,13 +274,12 @@ class TestRulesService extends Component
                 return null;
             }
 
+            $rule = $test->whenWinnerFound;
             $notShown = $this->whyNotShown($test, $stats['winner']);
-            $serve = $test->whenWinnerFound === Test::WINNER_SERVE && $notShown === null;
-            $ended = ABTestCraft::getInstance()->activity->by(
-                Activity::BY_WINNER_RULE,
-                fn() => ABTestCraft::getInstance()->tests->completeTest($test, $stats['winner'], $serve),
-            );
-            if (!$ended) {
+            $serve = $rule === Test::WINNER_SERVE && $notShown === null;
+            // (unless someone paused it, or chose another rule, while its results were worked out)
+            $isStillSet = fn() => $test->isRunning() && $test->whenWinnerFound === $rule;
+            if (!$this->endByItself($test, Activity::BY_WINNER_RULE, $isStillSet, $stats['winner'], $serve)) {
                 return null;
             }
 
@@ -327,7 +326,13 @@ class TestRulesService extends Component
                 continue;
             }
 
-            $result = $activity->by(Activity::BY_SCHEDULE, fn() => $tests->startTest($test));
+            // Checked again when it's this check's turn: someone may just have started it, or given it a later time
+            $result = $tests->changeExclusively($test, fn(): bool|string => self::isDue($test->scheduledStartAt)
+                ? $activity->by(Activity::BY_SCHEDULE, fn() => $tests->startTest($test))
+                : false) ?? (string) $test->getFirstError('status');
+            if ($result === false) {
+                continue;
+            }
             if ($result !== true && $tests->didStartFailForNow() && $this->triesStartAgain((int) $test->id)) {
                 Craft::warning(
                     "Scheduled start of test '{$test->handle}' failed, trying again in a minute: {$result}",
@@ -381,11 +386,9 @@ class TestRulesService extends Component
             $notShown = $this->whyNotShown($test, $winner);
             $serve = $test->whenWinnerFound === Test::WINNER_SERVE && $notShown === null;
 
-            $ended = ABTestCraft::getInstance()->activity->by(
-                Activity::BY_SCHEDULE,
-                fn() => $tests->completeTest($test, $winner, $serve),
-            );
-            if ($ended) {
+            // (unless someone gave it a later end time while its results were worked out)
+            $isStillDue = fn() => self::isDue($test->scheduledEndAt);
+            if ($this->endByItself($test, Activity::BY_SCHEDULE, $isStillDue, $winner, $serve)) {
                 ABTestCraft::getInstance()->notifications->sendScheduledEnd($test, $stats, $notShown);
                 $log[] = "'{$test->name}' ended on schedule"
                     . ($winner ? ': ' . $test->getVersionLabel((string) $winner) . ' won.' : '.');
@@ -393,6 +396,25 @@ class TestRulesService extends Component
         }
 
         return $log;
+    }
+
+    private static function isDue(?DateTime $time): bool
+    {
+        return $time !== null && $time <= new DateTime();
+    }
+
+    /**
+     * End a test without anyone asking, if it's still set to: that's checked under its lock, on the test as it's
+     * stored then. An ended test can't be started again.
+     *
+     * @param callable(): bool $isStillSet
+     */
+    private function endByItself(Test $test, string $by, callable $isStillSet, ?string $winner, bool $serve): bool
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+
+        return (bool) $tests->changeExclusively($test, fn(): bool => $isStillSet()
+            && ABTestCraft::getInstance()->activity->by($by, fn() => $tests->completeTest($test, $winner, $serve)));
     }
 
     /**
@@ -429,29 +451,35 @@ class TestRulesService extends Component
      * Switch off the variants the guardrail caught (tests with several
      * variants): their visitors see the original from then on, their results
      * stay as they were, and the rest of the test carries on
+     *
+     * @return string|null What happened, if anything
      */
-    private function switchOffVariants(Test $test, array $stats): string
+    private function switchOffVariants(Test $test, array $stats): ?string
     {
-        $names = [];
-        foreach ($stats['guardrail']['triggered'] as $key) {
-            $variant = $test->getVariant($key);
-            if (!$variant || $variant->isDisabled()) {
-                continue;
+        $tests = ABTestCraft::getInstance()->tests;
+        $keys = [];
+        // Under the test's lock, on the test as it's stored now: someone may have saved its settings (another split),
+        // or ended it, while its results were worked out
+        $saved = $tests->changeExclusively($test, function () use ($test, $stats, $tests, &$keys): bool {
+            foreach (self::guards($test) ? $stats['guardrail']['triggered'] : [] as $key) {
+                $variant = $test->getVariant($key);
+                if (!$variant || $variant->isDisabled()) {
+                    continue;
+                }
+                $variant->disabledAt = new DateTime();
+                $variant->disabledReason = $this->describeDrop(
+                    $test->getVersionLabel($key),
+                    $stats['guardrail']['variants'][$key]
+                );
+                $keys[] = $key;
             }
-            $variant->disabledAt = new DateTime();
-            $label = $test->getVersionLabel($key);
-            $variant->disabledReason = $this->describeDrop($label, $stats['guardrail']['variants'][$key]);
-            $names[] = $test->getVersionLabel($key);
-        }
-        if ($names === []) {
-            return '';
-        }
 
-        $test->setVariants($test->getVariants());
-        $saved = ABTestCraft::getInstance()->activity->by(
-            Activity::BY_GUARDRAIL,
-            fn() => ABTestCraft::getInstance()->tests->saveSettings($test),
-        );
+            return $keys === [] || ABTestCraft::getInstance()->activity->by(
+                Activity::BY_GUARDRAIL,
+                fn() => $tests->saveSettings($test),
+            );
+        });
+        $labels = fn(array $keys) => array_map(fn(string $key) => $test->getVersionLabel($key), $keys);
         if (!$saved) {
             // Nothing changed: no history, emails or cache clearing (it's tried again next check)
             Craft::error(
@@ -459,34 +487,44 @@ class TestRulesService extends Component
                     . json_encode($test->getErrors()),
                 __METHOD__
             );
-            return "'{$test->name}': the guardrail triggered but couldn't switch off " . implode(' and ', $names) . '.';
+            return "'{$test->name}': the guardrail triggered but couldn't switch off "
+                . implode(' and ', $labels($stats['guardrail']['triggered'])) . '.';
         }
+        if ($keys === []) {
+            return null;
+        }
+
         // When no variant is left, the test pauses or ends next and that email covers every variant
         $carriesOn = $test->getActiveVersionKeys() !== [Test::VARIANT_CONTROL];
-        foreach ($stats['guardrail']['triggered'] as $key) {
-            $variant = $test->getVariant($key);
-            if ($variant && $variant->isDisabled()) {
-                ABTestCraft::getInstance()->activity->by(
-                    Activity::BY_GUARDRAIL,
-                    fn() => ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_VARIANT_SWITCHED_OFF, [
-                        'variant' => $test->getVersionLabel($key),
-                        'message' => $variant->disabledReason,
-                    ]),
-                );
-                if ($carriesOn) {
-                    ABTestCraft::getInstance()->notifications->sendVariantSwitchedOff($test, $key);
-                }
+        foreach ($keys as $key) {
+            ABTestCraft::getInstance()->activity->by(
+                Activity::BY_GUARDRAIL,
+                fn() => ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_VARIANT_SWITCHED_OFF, [
+                    'variant' => $test->getVersionLabel($key),
+                    'message' => $test->getVariant($key)?->disabledReason,
+                ]),
+            );
+            if ($carriesOn) {
+                ABTestCraft::getInstance()->notifications->sendVariantSwitchedOff($test, $key);
             }
         }
         // Its pages change for that variant's visitors
         ABTestCraft::getInstance()->pageCache->clearTestPages($test);
 
         Craft::warning(
-            'Safety guardrail switched off ' . implode(', ', $names) . " in test '{$test->handle}'",
+            'Safety guardrail switched off ' . implode(', ', $labels($keys)) . " in test '{$test->handle}'",
             __METHOD__
         );
 
-        return "'{$test->name}': the safety guardrail switched off " . implode(' and ', $names) . '.';
+        return "'{$test->name}': the safety guardrail switched off " . implode(' and ', $labels($keys)) . '.';
+    }
+
+    /**
+     * Whether the guardrail still watches a test: it's running, and nobody has just switched the guardrail off
+     */
+    private static function guards(Test $test): bool
+    {
+        return $test->isRunning() && $test->getGuardrail()['enabled'];
     }
 
     /**
@@ -524,7 +562,7 @@ class TestRulesService extends Component
         // Under the test's lock, on the test as it's stored now: paused or ended by someone meanwhile, there's
         // nothing left to stop (and their pause keeps its own history)
         $done = $tests->changeExclusively($test, function () use ($test, $guardrail, $tests): ?bool {
-            if (!$test->isRunning()) {
+            if (!self::guards($test)) {
                 return null;
             }
             $test->guardrailTriggeredAt = new DateTime();

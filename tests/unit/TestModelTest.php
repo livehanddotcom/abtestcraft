@@ -490,6 +490,72 @@ class TestModelTest extends Unit
     }
 
     /**
+     * A copy read earlier takes what others saved since, except the settings changed in it
+     */
+    public function testAnOlderCopyTakesTheSettingsItDidntChange(): void
+    {
+        $read = fn(array $settings = []): Test => new Test($settings + [
+            'name' => 'Old name',
+            'hypothesis' => 'Old hypothesis',
+            'scheduledEndAt' => new \DateTime('2026-01-01 12:00'),
+            'guardrail' => ['enabled' => true, 'drop' => 25],
+        ]);
+        $copy = $read();
+        $copy->rememberStored();
+        $copy->hypothesis = 'My hypothesis';
+        $copy->scheduledEndAt->modify('+1 day');
+
+        $copy->takeStoredSettings($read([
+            'name' => 'New name',
+            'hypothesis' => 'Their hypothesis',
+            'scheduledEndAt' => new \DateTime('2026-03-01 12:00'),
+            'guardrail' => ['enabled' => false, 'drop' => 25],
+        ]));
+
+        $this->assertSame(['New name', 'My hypothesis'], [$copy->name, $copy->hypothesis]);
+        $this->assertSame('2026-01-02', $copy->scheduledEndAt->format('Y-m-d'), 'A date moved in place is a change too');
+        $this->assertFalse($copy->guardrail['enabled']);
+
+        // Its own changes stay its own until they're saved
+        $copy->takeStoredSettings($read(['name' => 'Newest name', 'hypothesis' => 'Theirs again']));
+        $this->assertSame(['Newest name', 'My hypothesis'], [$copy->name, $copy->hypothesis]);
+
+        // Once saved, they're what's stored: others can change them again
+        $copy->rememberStored();
+        $copy->takeStoredSettings($read(['hypothesis' => 'Their newer hypothesis']));
+        $this->assertSame('Their newer hypothesis', $copy->hypothesis);
+    }
+
+    /**
+     * A test that wasn't read from the database is saved as it is
+     */
+    public function testATestNotReadFromTheDatabaseKeepsItsSettings(): void
+    {
+        $test = new Test(['name' => 'Mine']);
+        $test->takeStoredSettings(new Test(['name' => 'Stored', 'hypothesis' => 'Stored']));
+
+        $this->assertSame(['Mine', null], [$test->name, $test->hypothesis]);
+    }
+
+    public function testVariantsCountAsChangedOnceOneIs(): void
+    {
+        $test = new Test();
+        $this->assertFalse($test->hasChangedVariants(), 'Not read yet');
+
+        $test->setStoredVariants([new Variant(['key' => 'variant', 'trafficShare' => 50])]);
+        $this->assertFalse($test->hasChangedVariants());
+
+        $test->getVariant('variant')->trafficShare = 20;
+        $this->assertTrue($test->hasChangedVariants());
+
+        $test->rememberStored();
+        $this->assertFalse($test->hasChangedVariants());
+
+        $test->setVariants([new Variant(['key' => 'variant', 'trafficShare' => 20]), new Variant(['key' => 'variant2'])]);
+        $this->assertTrue($test->hasChangedVariants());
+    }
+
+    /**
      * Direction overrides would reverse the text after a test's name (the rest of an email's line);
      * right-to-left names themselves, and the marks they may use, are kept
      */

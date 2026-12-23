@@ -51,9 +51,10 @@ class TestsService extends Component
      * guardrail or "When a winner is found", acting on a test at once would each save it as they loaded it:
      * a pause loaded before the test ended un-ended it, and a resume restarted it. Inside the test's lock
      * its state (status, dates, winner, guardrail, trash) is read again, so the change is checked against
-     * what's stored now and keeps what others changed. So are its variants (one the guardrail switched off,
-     * a draft that was published), unless $withVariants is false: a settings save, whose variants are the
-     * ones edited. A change made inside another (the guardrail pausing) runs on what the outer one read.
+     * what's stored now and keeps what others changed. So are its settings, except the ones changed in $test
+     * since it was read, and its variants (one the guardrail switched off, a draft that was published), unless
+     * $withVariants is false and they were changed: a settings save, whose variants are the ones edited. A
+     * change made inside another (the guardrail pausing) runs on what the outer one read.
      *
      * Returns what $fn returns, or null, with the reason on the test's status, if the test is being changed
      * for longer than 10 seconds or no longer exists.
@@ -106,7 +107,8 @@ class TestsService extends Component
     }
 
     /**
-     * Read a test's state, and its variants, again from the database (false if it no longer exists)
+     * Read a test again from the database: its state, and the settings and variants that weren't changed in $test
+     * (false if it no longer exists)
      */
     private function refreshState(Test $test, bool $withVariants): bool
     {
@@ -126,11 +128,12 @@ class TestsService extends Component
         $test->guardrailMessage = $record->guardrailMessage;
         $test->dateDeleted = self::dbDate($record->dateDeleted);
         $test->dateUpdated = self::dbDate($record->dateUpdated);
-        if ($withVariants) {
+        $test->takeStoredSettings($this->createModelFromRecord($record));
+        if ($withVariants || !$test->hasChangedVariants()) {
             $variants = ABTestCraft::getInstance()->variants;
             $variants->forget((int) $test->id);
             if ($stored = $variants->getStoredVariants((int) $test->id)) {
-                $test->setVariants($stored);
+                $test->setStoredVariants($stored);
             }
         }
 
@@ -657,6 +660,7 @@ class TestsService extends Component
         $test->dateCreated = self::dbDate($record->dateCreated);
         $test->dateUpdated = self::dbDate($record->dateUpdated);
         $test->uid = $record->uid;
+        $test->rememberStored();
 
         if ($isNew) {
             ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_CREATED);
@@ -1546,6 +1550,7 @@ class TestsService extends Component
         $test->dateUpdated = self::dbDate($record->dateUpdated);
         $test->dateDeleted = self::dbDate($record->dateDeleted);
         $test->uid = $record->uid;
+        $test->rememberStored();
 
         return $test;
     }

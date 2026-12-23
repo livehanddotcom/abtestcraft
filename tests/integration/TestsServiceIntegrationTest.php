@@ -9,6 +9,7 @@ use Craft;
 use craft\db\Query;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
+use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
@@ -1230,6 +1231,85 @@ class TestsServiceIntegrationTest extends Unit
         $this->assertSame(Test::STATUS_PAUSED, $stored?->status);
         $this->assertNotNull($stored?->pausedAt);
         $this->assertSame('Renamed while paused', $stored?->name);
+    }
+
+    /**
+     * A check (or a person) that had read a test before someone saved its settings put all the old ones back
+     */
+    public function testPausingOnAPageOpenedBeforeSettingsWereSavedKeepsThem(): void
+    {
+        $record = $this->createTestRecord([
+            'status' => Test::STATUS_RUNNING,
+            'startedAt' => (new DateTime('-2 days'))->format('Y-m-d H:i:s'),
+            'name' => 'Old name',
+            'hypothesis' => 'Old hypothesis',
+        ]);
+        TestRecord::updateAll(['scheduledEndAt' => Db::prepareDateForDb(new DateTime('+2 days'))], ['id' => $record->id]);
+        [$editing, $stale] = $this->twoCopies($record->id);
+        $stale->getVariants();
+
+        $end = new DateTime('+14 days');
+        $editing->name = 'New name';
+        $editing->hypothesis = null;
+        $editing->scheduledEndAt = $end;
+        $editing->whenWinnerFound = Test::WINNER_END;
+        $editing->guardrail = ['enabled' => true, 'drop' => 30];
+        $editing->targeting = VisitorGroups::normalizeTargeting(['device' => VisitorGroups::DEVICE_MOBILE]);
+        $editing->getVariants()[0]->trafficShare = 20;
+        $this->assertTrue($this->service->saveSettings($editing), json_encode($editing->getErrors()));
+
+        $this->assertTrue($this->service->pauseTest($stale));
+
+        $stored = $this->service->getTestById($record->id);
+        foreach ([$stored, $stale] as $test) {
+            $this->assertSame(Test::STATUS_PAUSED, $test->status);
+            $this->assertSame(['New name', null], [$test->name, $test->hypothesis]);
+            $this->assertSame($end->getTimestamp(), $test->scheduledEndAt?->getTimestamp());
+            $this->assertSame(Test::WINNER_END, $test->whenWinnerFound);
+            $this->assertSame(30, $test->getGuardrail()['drop']);
+            $this->assertTrue($test->isTargeted());
+            $this->assertSame(20, $test->getVariants()[0]->trafficShare);
+        }
+    }
+
+    /**
+     * Two people save different settings of a test read at the same moment: both changes stay
+     */
+    public function testASaveWritesOnlyWhatWasChanged(): void
+    {
+        $record = $this->createTestRecord([
+            'status' => Test::STATUS_RUNNING,
+            'startedAt' => (new DateTime('-2 days'))->format('Y-m-d H:i:s'),
+            'hypothesis' => 'Old hypothesis',
+        ]);
+        [$first, $second] = $this->twoCopies($record->id);
+        // The guardrail switches the variant off, as someone writes down what the test taught them
+        $second->getVariants();
+        $first->getVariants()[0]->disabledAt = new DateTime();
+        $first->hypothesis = 'New hypothesis';
+        $this->assertTrue($this->service->saveSettings($first));
+
+        $second->learnings = 'Shorter forms win';
+        $second->scheduledEndAt = new DateTime('+3 days');
+        $second->scheduledEndAt->modify('+1 day');
+        $this->assertTrue($this->service->saveSettings($second));
+
+        $stored = $this->service->getTestById($record->id);
+        $this->assertSame(['New hypothesis', 'Shorter forms win'], [$stored?->hypothesis, $stored?->learnings]);
+        $this->assertGreaterThan(new DateTime('+3 days 12 hours'), $stored?->scheduledEndAt);
+        $this->assertNotNull($stored?->getVariants()[0]->disabledAt, 'Still switched off');
+
+        // A later save from the same copy: what it saved before isn't a change any more
+        $this->assertTrue($this->service->saveSettings($first));
+        $first->hypothesis = 'Newer hypothesis';
+        $this->assertTrue($this->service->saveSettings($first));
+        $second->name = 'Renamed';
+        $this->assertTrue($this->service->saveSettings($second));
+        $stored = $this->service->getTestById($record->id);
+        $this->assertSame(
+            ['Newer hypothesis', 'Shorter forms win', 'Renamed'],
+            [$stored?->hypothesis, $stored?->learnings, $stored?->name],
+        );
     }
 
     public function testSavingSettingsOpenedBeforeSomeoneElseSavedIsRefused(): void

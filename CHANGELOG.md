@@ -14,6 +14,7 @@ No database changes.
 - A paused test can't be ended with **Variant wins, show it to everyone** while another test runs on its page. It said the variant was shown, but visitors got the other test. The message names that test, and nothing changes. A test that ends by itself still ends: its email says why its winner isn't shown. The same goes when the variant's page or draft is gone.
 - A running or paused test restored from the trash after its end time stays paused, without an end time. It ended by itself a minute later, and an ended test can't be started again.
 - Publishing a variant waits for a save of the page that's under way, as applying a draft in Craft does. That save could put the old content back while the plugin said the variant was published.
+- Settings saved while the scheduled check, the safety guardrail or **When a winner is found** is working on the same test are kept. They could put the old name, hypothesis, traffic split and end time back, or end a test that had just been given a later end time.
 
 ## [1.11.0] - 2026-12-21
 

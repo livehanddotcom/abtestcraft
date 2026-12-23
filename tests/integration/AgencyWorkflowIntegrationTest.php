@@ -20,6 +20,7 @@ use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\ConsentService;
 use livehand\abtestcraft\services\TrackingService;
+use livehand\abtestcraft\tests\Support\SlowResults;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -387,6 +388,107 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertSame(["'{$test->name}' ended on schedule."], $log);
         $this->assertCount(1, $this->sentBodies);
         $this->assertStringContainsString('ended on schedule', $this->sentBodies[0]);
+    }
+
+    /**
+     * Someone gives a test a later end time just as it's due: the check had read the old one and ended it for good
+     */
+    public function testATestGivenALaterEndTimeMeanwhileIsntEnded(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['scheduledEndAt' => '-1 minute']);
+
+        $log = SlowResults::during(fn() => $plugin->rules->runSchedules(), function () use ($test, $plugin): void {
+            $edited = $plugin->tests->getTestById($test->id);
+            $edited->scheduledEndAt = new DateTime('+7 days');
+            $this->assertTrue($plugin->tests->saveSettings($edited));
+        });
+
+        $this->assertSame([], $log);
+        $stored = $plugin->tests->getTestById($test->id);
+        $this->assertSame(Test::STATUS_RUNNING, $stored->status);
+        $this->assertGreaterThan(new DateTime('+6 days'), $stored->scheduledEndAt);
+    }
+
+    /**
+     * Likewise "When a winner is found", changed (or the test paused) while its results are worked out
+     */
+    public function testAWinnerRuleChangedMeanwhileDoesntEndTheTest(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        foreach ([
+            Test::STATUS_RUNNING => function (Test $edited) use ($plugin): bool {
+                $edited->whenWinnerFound = Test::WINNER_NOTIFY;
+                return $plugin->tests->saveSettings($edited);
+            },
+            Test::STATUS_PAUSED => fn(Test $edited) => $plugin->tests->pauseTest($edited),
+        ] as $status => $change) {
+            $test = $this->createTest(['whenWinnerFound' => Test::WINNER_END]);
+            $this->addStats($test, 3000, 300, 3000, 390);
+
+            $result = SlowResults::during(
+                fn() => $plugin->rules->checkTest($test),
+                fn() => $this->assertTrue($change($plugin->tests->getTestById($test->id))),
+            );
+
+            $this->assertNull($result);
+            $this->assertSame($status, $plugin->tests->getTestById($test->id)->status);
+        }
+    }
+
+    /**
+     * Someone saving a later start time, or starting the test by hand, as its start is due: the check waits for them,
+     * then has nothing left to do (it started the test now, or emailed that it couldn't start)
+     */
+    public function testATestGivenALaterStartTimeMeanwhileIsntStarted(): void
+    {
+        $this->captureEmails();
+        $plugin = ABTestCraft::getInstance();
+        $mutexBefore = Craft::$app->getMutex();
+        $draft = ['status' => Test::STATUS_DRAFT, 'startedAt' => null, 'scheduledStartAt' => '-1 minute'];
+        foreach ([
+            Test::STATUS_DRAFT => fn(int $id) => TestRecord::updateAll(
+                ['scheduledStartAt' => Db::prepareDateForDb(new DateTime('+1 day'))],
+                ['id' => $id],
+            ),
+            Test::STATUS_RUNNING => fn(int $id) => TestRecord::updateAll(
+                ['status' => Test::STATUS_RUNNING, 'scheduledStartAt' => null],
+                ['id' => $id],
+            ),
+        ] as $status => $change) {
+            $test = $this->createTest($draft);
+            // (what the request that held the lock did, seen once it's let go)
+            $mutex = new class extends \yii\mutex\Mutex {
+                public ?\Closure $holder = null;
+
+                protected function acquireLock($name, $timeout = 0): bool
+                {
+                    $holder = $this->holder;
+                    $this->holder = null;
+                    $holder && $holder();
+
+                    return true;
+                }
+
+                protected function releaseLock($name): bool
+                {
+                    return true;
+                }
+            };
+            $mutex->holder = fn() => $change((int) $test->id);
+            Craft::$app->set('mutex', $mutex);
+            try {
+                $log = $plugin->rules->runSchedules();
+            } finally {
+                Craft::$app->set('mutex', $mutexBefore);
+            }
+
+            $this->assertSame([], $log);
+            $stored = $plugin->tests->getTestById($test->id);
+            $this->assertSame($status, $stored->status);
+            $this->assertSame($status === Test::STATUS_DRAFT, $stored->scheduledStartAt !== null);
+        }
+        $this->assertSame([], $this->sentBodies);
     }
 
     public function testScheduledEndRecordsAWinnerAndServesIt(): void
