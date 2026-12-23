@@ -63,7 +63,7 @@ class VariantDraftsService extends Component
 {
     public const LOCKED_NOTES = 'Used by an A/B test. Don’t apply or delete this draft: end the test to publish it.';
 
-    /** Then the page's ID: held from when a draft is applied to a tested page until its variants have the change */
+    /** Then the page's ID: held while a change of a tested page is on its way into its variants */
     private const SAVED_LOCK = 'abtestcraft:saved:';
 
     /** How long a publish waits for another publish of the same test to finish */
@@ -636,8 +636,8 @@ class VariantDraftsService extends Component
                 return $result = $this->publishLocked($test, $user, $key, $warnings);
             } finally {
                 // Craft records what this changed on the page at the end of the request, and a save goes by that record
-                // to keep it: one that got its turn before then put the old content back after all. (A queue worker's
-                // request can end hours later.)
+                // to keep it: one that got its turn before then put the old content back after all. (Except in a
+                // queue worker, whose request can end hours later.)
                 $result === true && !self::isLongRunning()
                     ? Craft::$app->onAfterRequest($unlockPage)
                     : $unlockPage();
@@ -648,43 +648,62 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * Wait for a save of the page that's under way, and keep others waiting until the returned function is called: with
-     * the lock Craft holds while it saves a page or applies a draft to it. Null if the save takes too long.
+     * Wait for a save of the page that's under way, and keep others waiting until the returned function is called. Null
+     * if the save takes too long.
      */
     private function lockPage(int $pageId): ?\Closure
     {
-        $mutex = Craft::$app->getMutex();
-        $pageLock = "element:{$pageId}";
-        if ($mutex->isAcquired($pageLock)) {
-            // Called from code that holds it
-            return static fn() => null;
-        }
-        if (!$mutex->acquire($pageLock, $this->pageWaitSeconds)) {
+        // The lock Craft holds while it saves a page or applies a draft to it
+        $unlockPage = $this->takeLock("element:{$pageId}");
+        if ($unlockPage === null) {
             return null;
         }
         // Craft lets go of it a moment before that save has reached the variants (see beforeDraftApplied())
-        $savedLock = self::SAVED_LOCK . $pageId;
-        if (!$mutex->isAcquired($savedLock)) {
-            if (!$mutex->acquire($savedLock, $this->pageWaitSeconds)) {
-                $mutex->release($pageLock);
+        $unlockSaved = $this->takeLock(self::SAVED_LOCK . $pageId);
+        if ($unlockSaved === null) {
+            $unlockPage();
 
-                return null;
-            }
-            $mutex->release($savedLock);
+            return null;
         }
 
-        return static fn() => $mutex->release($pageLock);
+        return static function () use ($unlockSaved, $unlockPage): void {
+            $unlockSaved();
+            $unlockPage();
+        };
+    }
+
+    /**
+     * Take a lock, once whoever has it lets go of it. Returns what lets go of it again, or null if that takes too long.
+     */
+    private function takeLock(string $name): ?\Closure
+    {
+        $mutex = Craft::$app->getMutex();
+        if ($mutex->isAcquired($name)) {
+            // This request has it already, and whatever took it lets go of it
+            return static fn() => null;
+        }
+
+        return $mutex->acquire($name, $this->pageWaitSeconds) ? static fn() => self::letGoOf($name) : null;
+    }
+
+    private static function letGoOf(string $lock): void
+    {
+        $mutex = Craft::$app->getMutex();
+        if ($mutex->isAcquired($lock)) {
+            $mutex->release($lock);
+        }
     }
 
     /**
      * A draft is about to be applied to a page, as the entry editor's Save does, and Craft holds the page's lock. On a
-     * page with a variant that's published around the same time, each used to undo the other's change:
+     * tested page, two of these at the same time, or one and a publish of its variant, each used to undo the other's
+     * change, on the page or in the variants:
      *
      * - Craft read the page before it waited for the lock. A variant published since then didn't make the draft out of
      *   date, so nothing was merged into it, and the page's old content came back. So the page is read again.
      * - Craft lets go of the page once the draft is applied, but records what changed on it at the end of the request.
-     *   A variant published in between didn't have the change. So this holds a lock of its own until then, which
-     *   lockPage() waits for.
+     *   What was applied, published or merged into the variants in between didn't have the change. So this holds a lock
+     *   of its own until then, which all of those wait for.
      */
     private function beforeDraftApplied(Entry $draft): void
     {
@@ -696,11 +715,13 @@ class VariantDraftsService extends Component
         if (!$isTested) {
             return;
         }
+        $unlock = $this->takeLock(self::SAVED_LOCK . $pageId);
+        if ($unlock !== null && self::isLongRunning()) {
+            // (a queue worker's request can end hours later)
+            $unlock();
+        }
         // Craft forgets the page it had read
         $draft->setCanonicalId($pageId);
-        if (!self::isLongRunning()) {
-            Craft::$app->getMutex()->acquire(self::SAVED_LOCK . $pageId);
-        }
     }
 
     private function publishLocked(Test $test, ?User $user, ?string $key, ?array $warnings): bool|string
@@ -909,11 +930,7 @@ class VariantDraftsService extends Component
                     'Updating variant drafts after applying a draft',
                     fn() => $this->handleEntrySaved($canonical, false)
                 );
-                $savedLock = self::SAVED_LOCK . $canonical->id;
-                $mutex = Craft::$app->getMutex();
-                if ($mutex->isAcquired($savedLock)) {
-                    $mutex->release($savedLock);
-                }
+                self::letGoOf(self::SAVED_LOCK . $canonical->id);
             });
         });
         Event::on(Revisions::class, Revisions::EVENT_AFTER_REVERT_TO_REVISION, function (RevisionEvent $event) {
@@ -1266,26 +1283,40 @@ class VariantDraftsService extends Component
             return;
         }
 
-        // (Merging again is harmless: Craft only merges what changed since the last merge)
-        foreach ($tests as $test) {
-            $merged = false;
-            $heldIds = $test->getHeldDraftIds();
-            foreach ($test->getVariantDraftIds() as $draftId) {
-                $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
-                if ($draft && !in_array($draftId, $heldIds, true)) {
-                    // An ended test's, a regular draft now: not merged, but what the page removed and it still uses
-                    // is kept for it, or Craft deletes that for good a month later, before it's published (R19-V5)
-                    $this->settleRemovedBlocks($draft);
-                } elseif ($draft) {
-                    // Covers every site; Craft only does this itself when someone opens the draft
-                    $this->mergePageInto($draft);
-                    $merged = true;
-                }
+        // Not while someone else's save of the page isn't recorded yet: older than this merge once it is, it would
+        // never reach the variants (see beforeDraftApplied())
+        $unlock = $this->takeLock(self::SAVED_LOCK . (int) $original->id);
+        try {
+            // (Merging again is harmless: Craft only merges what changed since the last merge)
+            foreach ($tests as $test) {
+                $this->mergeIntoVariantDraftsOf($test);
             }
+        } finally {
+            if ($unlock !== null) {
+                $unlock();
+            }
+        }
+    }
 
-            if ($merged && $test->isServingWinner()) {
-                ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+    private function mergeIntoVariantDraftsOf(Test $test): void
+    {
+        $merged = false;
+        $heldIds = $test->getHeldDraftIds();
+        foreach ($test->getVariantDraftIds() as $draftId) {
+            $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
+            if ($draft && !in_array($draftId, $heldIds, true)) {
+                // An ended test's, a regular draft now: not merged, but what the page removed and it still uses
+                // is kept for it, or Craft deletes that for good a month later, before it's published (R19-V5)
+                $this->settleRemovedBlocks($draft);
+            } elseif ($draft) {
+                // Covers every site; Craft only does this itself when someone opens the draft
+                $this->mergePageInto($draft);
+                $merged = true;
             }
+        }
+
+        if ($merged && $test->isServingWinner()) {
+            ABTestCraft::getInstance()->pageCache->clearTestPages($test);
         }
     }
 

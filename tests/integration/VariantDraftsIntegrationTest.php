@@ -1815,6 +1815,80 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * A draft can be applied without asking for Craft's lock on the page: by GraphQL's `publishDraft`, say. One applied
+     * while the variant is being published put the page's old content back.
+     */
+    public function testADraftAppliedByCodeWaitsForAPublishToo(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $this->saveAs($test->getVariantEntry(), ['title' => 'Published']);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $drafts = Craft::$app->getDrafts();
+        $edit = $drafts->createDraft($page, (int) $this->admin->id);
+        $this->saveAs($edit, ['postDate' => new \DateTime('2020-01-02 03:04:00')]);
+        sleep(1);
+
+        $this->duringTwoRequests(function (callable $publisher, callable $code) use ($test, $drafts, $edit): void {
+            $endRequest = fn() => Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            $this->assertTrue($publisher(fn() => ABTestCraft::getInstance()->variantDrafts->publish($test)));
+            $code(fn() => $drafts->applyDraft($edit), fn() => $publisher($endRequest));
+            $code($endRequest);
+        });
+
+        $saved = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $this->assertSame(['Published', '2020-01-02 03:04'], [$saved->title, $saved->postDate->format('Y-m-d H:i')]);
+    }
+
+    /**
+     * Two people save the page right after each other. Craft lets go of it before it has recorded what the first one
+     * changed. What the other saved then reached the variants before that: once recorded, with the time of its save,
+     * the first change was older than the variants and never reached them, and publishing one undid it on the page.
+     */
+    public function testTwoSavesAtTheSameTimeBothReachTheVariant(): void
+    {
+        $drafts = Craft::$app->getDrafts();
+        $endRequest = fn() => Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+        $read = fn(Entry $page): Entry => Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $date = ['postDate' => new \DateTime('2020-01-02 03:04:00')];
+        $secondSaves = [
+            'as the entry editor does' => function (Entry $page) use ($drafts, $date): \Closure {
+                $edit = $drafts->createDraft($page, (int) $this->admin->id);
+                $this->saveAs($edit, $date);
+
+                return fn() => $drafts->applyDraft($edit);
+            },
+            'the page itself' => fn(Entry $page) => fn() => $this->saveAs($read($page), $date),
+        ];
+        foreach ($secondSaves as $how => $prepare) {
+            $page = $this->makePage();
+            $test = $this->createTest($page, Test::STATUS_RUNNING);
+            $first = $drafts->createDraft($page, (int) $this->admin->id);
+            $this->saveAs($first, ['title' => 'Changed by the first']);
+            $second = $prepare($page);
+            sleep(1);
+
+            $this->duringTwoRequests(function (callable $one, callable $other) use ($drafts, $first, $second, $endRequest): void {
+                $one(fn() => $drafts->applyDraft($first));
+                sleep(1);
+                $other($second, function () use ($one, $endRequest): void {
+                    sleep(1);
+                    $one($endRequest);
+                });
+                $other($endRequest);
+            });
+
+            foreach (['page' => $read($page), 'variant' => $test->getVariantEntry()] as $where => $entry) {
+                $this->assertSame(
+                    ['Changed by the first', '2020-01-02 03:04'],
+                    [$entry->title, $entry->postDate->format('Y-m-d H:i')],
+                    "The $where, after a save $how"
+                );
+            }
+        }
+    }
+
+    /**
      * Published by code that holds the page's lock itself: it isn't waited for, and stays held
      */
     public function testPublishingFromCodeThatHoldsThePagesLock(): void
@@ -3610,21 +3684,46 @@ class VariantDraftsIntegrationTest extends Unit
 
     /**
      * Two requests at the same time, with locks as a real site has them (Craft gives its test app a mutex that never
-     * locks). $do gets a function for each, which does something as that request.
+     * locks). $do gets a function for each, which does something as that request. Its second argument is what happens
+     * meanwhile: when that request first has to wait for a lock, or else once it's done.
      */
     private function duringTwoRequests(callable $do): void
     {
         $testMutex = Craft::$app->getMutex();
         $otherDb = Craft::createObject(\craft\helpers\App::dbConfig());
         $as = function (\craft\db\Connection $db): \Closure {
-            $mutex = new \craft\mutex\Mutex([
-                'mutex' => array_merge(\craft\helpers\App::dbMutexConfig(), ['db' => $db]),
-            ]);
+            $mutex = new class (['mutex' => array_merge(\craft\helpers\App::dbMutexConfig(), ['db' => $db])]) extends \craft\mutex\Mutex {
+                public ?\Closure $meanwhile = null;
 
-            return function (callable $work) use ($mutex): mixed {
+                public function acquire($name, $timeout = 0): bool
+                {
+                    if (parent::acquire($name)) {
+                        return true;
+                    }
+                    if ($timeout > 0) {
+                        $this->runMeanwhile();
+                    }
+
+                    return parent::acquire($name, $timeout);
+                }
+
+                public function runMeanwhile(): void
+                {
+                    [$meanwhile, $this->meanwhile] = [$this->meanwhile, null];
+                    if ($meanwhile !== null) {
+                        $meanwhile();
+                        Craft::$app->set('mutex', $this);
+                    }
+                }
+            };
+
+            return function (callable $work, ?\Closure $meanwhile = null) use ($mutex): mixed {
                 Craft::$app->set('mutex', $mutex);
+                $mutex->meanwhile = $meanwhile;
+                $result = $work();
+                $mutex->runMeanwhile();
 
-                return $work();
+                return $result;
             };
         };
         $request = Craft::$app->getRequest();
