@@ -1245,8 +1245,9 @@ class TestsService extends Component
      * Complete a test with a winner. A winning variant can be shown to
      * everyone, or (for a targeted test) only to the visitors it was tested on.
      * A test that has already ended is left as it is (someone clicked End test
-     * as its scheduled end came, or on a page opened before it ended): false,
-     * with the reason on the test's status.
+     * as its scheduled end came, or on a page opened before it ended), and so
+     * is one whose winner can't be shown (see getServeProblem()): false, with
+     * the reason on the test's status.
      */
     public function completeTest(
         Test $test,
@@ -1272,8 +1273,26 @@ class TestsService extends Component
                 $test->addError('status', Craft::t('abtestcraft', $problem));
                 return false;
             }
+            if (!$serveWinner || !Variant::isVariantKey($winner)) {
+                return $this->endTest($test, $winner, false, false);
+            }
 
-            return $this->endTest($test, $winner, $serveWinner, $toGroup);
+            // Showing its winner is checked like showing it later: a test paused for long may find another one
+            // running on its page
+            $ended = $this->exclusively(self::PAGES_LOCK, function () use ($test, $winner, $toGroup): bool {
+                $problem = $this->getServeProblem($test, (string) $winner);
+                if ($problem !== null) {
+                    $test->addError('status', $problem . ' Or end this test without showing its winner.');
+                    return false;
+                }
+
+                return $this->endTest($test, $winner, true, $toGroup);
+            });
+            if ($ended === null) {
+                $test->addError('status', Craft::t('abtestcraft', 'Another test is starting. Try again in a moment.'));
+            }
+
+            return (bool) $ended;
         });
     }
 
@@ -1360,6 +1379,25 @@ class TestsService extends Component
     }
 
     /**
+     * Why a test's winning variant can't be shown in place of its page now, or null: the variant is gone, or
+     * another test has its draft or runs on (or shows its winner on) the page
+     */
+    public function getServeProblem(Test $test, string $winner): ?string
+    {
+        if (!$test->getVariantEntry($winner)) {
+            return $test->isDraftVariant()
+                ? 'The variant draft no longer exists (it may have been published), so there\'s nothing to show.'
+                : 'The variant\'s page was deleted or is in the trash. Restore it to show it.';
+        }
+        if ($other = $test->getOtherTestHoldingDraft($winner)) {
+            return "The test \"{$other->name}\" uses this variant draft now.";
+        }
+        $overlapping = $this->getOverlappingRunningTest($test);
+
+        return $overlapping ? $this->overlapMessage($overlapping) : null;
+    }
+
+    /**
      * Showing or hiding the winner itself (see setServeWinner)
      */
     private function serve(Test $test, bool $serve, bool $toGroup): bool|string
@@ -1373,18 +1411,9 @@ class TestsService extends Component
             if (!$test->isCompleted() || !Variant::isVariantKey($test->winnerVariant)) {
                 return 'Only a completed test whose variant won can show the variant to everyone.';
             }
-            $winner = (string) $test->winnerVariant;
-            if ($test->isDraftVariant() && !$test->getVariantEntry($winner)) {
-                return 'The variant draft no longer exists (it may have been published), so there\'s nothing to show.';
-            }
-            if (!$test->getVariantEntry($winner)) {
-                return 'The variant\'s page was deleted or is in the trash. Restore it to show it.';
-            }
-            if ($other = $test->getOtherTestHoldingDraft($winner)) {
-                return "The test \"{$other->name}\" uses this variant draft now.";
-            }
-            if ($overlapping = $this->getOverlappingRunningTest($test)) {
-                return $this->overlapMessage($overlapping);
+            $problem = $this->getServeProblem($test, (string) $test->winnerVariant);
+            if ($problem !== null) {
+                return $problem;
             }
         }
 

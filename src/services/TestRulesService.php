@@ -12,6 +12,7 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestRecord;
 
 /**
@@ -273,7 +274,8 @@ class TestRulesService extends Component
                 return null;
             }
 
-            $serve = $test->whenWinnerFound === Test::WINNER_SERVE;
+            $notShown = $this->whyNotShown($test, $stats['winner']);
+            $serve = $test->whenWinnerFound === Test::WINNER_SERVE && $notShown === null;
             $ended = ABTestCraft::getInstance()->activity->by(
                 Activity::BY_WINNER_RULE,
                 fn() => ABTestCraft::getInstance()->tests->completeTest($test, $stats['winner'], $serve),
@@ -282,7 +284,7 @@ class TestRulesService extends Component
                 return null;
             }
 
-            ABTestCraft::getInstance()->notifications->sendWinnerApplied($test, $stats);
+            ABTestCraft::getInstance()->notifications->sendWinnerApplied($test, $stats, $notShown);
 
             return "'{$test->name}' ended automatically: " . $test->getVersionLabel((string) $stats['winner']) . ' won'
                 . ($test->isServingWinner() ? ', variant shown to everyone.' : '.');
@@ -376,20 +378,32 @@ class TestRulesService extends Component
             // A winner only if the result can be called and trusted; serve it if the test is set to
             $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
             $winner = $stats['isSignificant'] && $stats['doubt'] === null ? $stats['winner'] : null;
-            $serve = $test->whenWinnerFound === Test::WINNER_SERVE;
+            $notShown = $this->whyNotShown($test, $winner);
+            $serve = $test->whenWinnerFound === Test::WINNER_SERVE && $notShown === null;
 
             $ended = ABTestCraft::getInstance()->activity->by(
                 Activity::BY_SCHEDULE,
                 fn() => $tests->completeTest($test, $winner, $serve),
             );
             if ($ended) {
-                ABTestCraft::getInstance()->notifications->sendScheduledEnd($test, $stats);
+                ABTestCraft::getInstance()->notifications->sendScheduledEnd($test, $stats, $notShown);
                 $log[] = "'{$test->name}' ended on schedule"
                     . ($winner ? ': ' . $test->getVersionLabel((string) $winner) . ' won.' : '.');
             }
         }
 
         return $log;
+    }
+
+    /**
+     * Why the winner of a test that's set to show it can't be shown now, or null. A test that ends by itself ends
+     * all the same, and its email says so.
+     */
+    private function whyNotShown(Test $test, ?string $winner): ?string
+    {
+        return $test->whenWinnerFound === Test::WINNER_SERVE && Variant::isVariantKey($winner)
+            ? ABTestCraft::getInstance()->tests->getServeProblem($test, (string) $winner)
+            : null;
     }
 
     /**

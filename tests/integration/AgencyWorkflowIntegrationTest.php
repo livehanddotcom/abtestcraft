@@ -440,6 +440,65 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($next));
     }
 
+    /**
+     * A paused test ended with "show it to everyone" while another test runs on its page: it was said to be shown, and
+     * visitors got the other test. Refused like showing it later, and nothing changes.
+     */
+    public function testAWinnerIsntShownOnAPageInAnotherRunningTest(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $paused = $this->createTest(['name' => 'Paused one', 'status' => Test::STATUS_PAUSED]);
+        $running = $this->createTest(['name' => 'Running one']);
+
+        $this->assertFalse($tests->completeTest($paused, Test::VARIANT_VARIANT, true));
+        $this->assertStringContainsString('the running test "Running one"', (string) $paused->getFirstError('status'));
+        $this->assertStringContainsString('without showing its winner', (string) $paused->getFirstError('status'));
+        $this->assertSame(Test::STATUS_PAUSED, $tests->getTestById($paused->id)->status);
+
+        // Without showing it, or once the page is free
+        $other = $this->createTest(['status' => Test::STATUS_PAUSED]);
+        $this->assertTrue($tests->completeTest($other, Test::VARIANT_VARIANT));
+        $this->assertTrue($tests->pauseTest($running));
+        $paused = $tests->getTestById($paused->id);
+        $this->assertTrue($tests->completeTest($paused, Test::VARIANT_VARIANT, true));
+        $this->assertTrue($tests->getTestById($paused->id)->isServingWinner());
+    }
+
+    /**
+     * A test that ends by itself ends all the same, and its email says why its winner isn't shown
+     */
+    public function testATestEndsByItselfWhenItsWinnerCantBeShown(): void
+    {
+        $this->captureEmails();
+        $plugin = ABTestCraft::getInstance();
+        $this->createTest(['name' => 'Running one']);
+        $why = "The test is set to show its winner to everyone, but that wasn't possible. This page or a page above or "
+            . 'below it is already part of the running test "Running one".';
+
+        // On schedule, while paused
+        $scheduled = $this->createTest([
+            'status' => Test::STATUS_PAUSED,
+            'scheduledEndAt' => '-1 minute',
+            'whenWinnerFound' => Test::WINNER_SERVE,
+        ]);
+        $this->addStats($scheduled, 3000, 300, 3000, 390);
+        $plugin->rules->runSchedules();
+
+        // By "When a winner is found" (its page was moved below the other test's since it started, say)
+        $found = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
+        $this->addStats($found, 3000, 300, 3000, 390);
+        $plugin->rules->checkTest($found);
+
+        $this->assertCount(2, $this->sentBodies);
+        foreach ([$scheduled, $found] as $i => $test) {
+            $stored = $plugin->tests->getTestById($test->id);
+            $this->assertSame(Test::STATUS_COMPLETED, $stored->status);
+            $this->assertSame(Test::VARIANT_VARIANT, $stored->winnerVariant);
+            $this->assertFalse($stored->isServingWinner());
+            $this->assertStringContainsString($why, $this->sentBodies[$i]);
+        }
+    }
+
     public function testOnlyAWinningVariantCanBeServed(): void
     {
         $test = $this->createTest(['status' => Test::STATUS_COMPLETED, 'winnerVariant' => Test::VARIANT_CONTROL]);
