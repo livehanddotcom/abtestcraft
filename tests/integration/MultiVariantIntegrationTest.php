@@ -612,6 +612,21 @@ class MultiVariantIntegrationTest extends Unit
         $checkWhileChanging($two, ['drop' => 80]);
         $plugin->rules->checkTest($two);
         $this->assertFalse($stored($two)->getVariant('variant2')->isDisabled());
+
+        // Once it has switched off the last variant there's nothing left to test, whatever is changed then: the test
+        // ran on with the original only, and nobody was told
+        $both = $this->createDraftTest($this->makePage(), 2, null, Test::STATUS_RUNNING);
+        $both->guardrail = $guardrail;
+        $this->assertTrue($plugin->tests->saveTest($both));
+        $this->addDailyStats($both, ['control' => [3000, 300], 'variant' => [3000, 120], 'variant2' => [3000, 110]]);
+        SlowResults::during(fn() => $plugin->rules->checkTest($both), function () use ($both, $guardrail, $plugin, $stored): void {
+            $edited = $stored($both);
+            $this->assertSame([Test::VARIANT_CONTROL], $edited->getActiveVersionKeys());
+            $edited->guardrail = ['drop' => 80, 'action' => Test::GUARDRAIL_PAUSE] + $guardrail;
+            $this->assertTrue($plugin->tests->saveSettings($edited));
+        }, 2);
+        $this->assertSame(Test::STATUS_PAUSED, $stored($both)->status, 'As it was set to by then');
+        $this->assertNotNull($stored($both)->guardrailTriggeredAt);
     }
 
     /**

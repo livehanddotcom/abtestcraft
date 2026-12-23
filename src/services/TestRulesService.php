@@ -255,10 +255,10 @@ class TestRulesService extends Component
                 if ($test->getActiveVersionKeys() !== [Test::VARIANT_CONTROL]) {
                     return $switchedOff;
                 }
-                // The last variant went: stop the test as the guardrail is set to
-                $choices = self::choices($test);
+                // The last variant went: stop the test as the guardrail is set to. (Whatever is changed from here
+                // on: there's nothing left to test.)
                 $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
-                return $this->triggerGuardrail($test, $stats, $choices, $switchedOff);
+                return $this->triggerGuardrail($test, $stats, null, $switchedOff);
             }
             if ($stats['guardrail']['shouldTrigger']) {
                 return $this->triggerGuardrail($test, $stats, $choices);
@@ -574,9 +574,10 @@ class TestRulesService extends Component
      * Pause or end a test whose variant is clearly doing much worse (with
      * several variants, once every one has been switched off)
      *
-     * @param array<int, mixed> $choices choices() from before the results were worked out
+     * @param array<int, mixed>|null $choices choices() from before the results were worked out. Null: whatever they
+     *                                        are by now.
      */
-    private function triggerGuardrail(Test $test, array $stats, array $choices, ?string $switchedOff = null): ?string
+    private function triggerGuardrail(Test $test, array $stats, ?array $choices, ?string $switchedOff = null): ?string
     {
         $guardrail = $stats['guardrail'];
         $tests = ABTestCraft::getInstance()->tests;
@@ -585,7 +586,7 @@ class TestRulesService extends Component
         // nothing left to stop (and their pause keeps its own history)
         $isLeft = false;
         $done = $tests->changeExclusively($test, function () use ($test, $guardrail, $choices, $tests, &$isLeft): bool {
-            if (!self::guards($test, $choices)) {
+            if ($choices === null ? !$test->isRunning() : !self::guards($test, $choices)) {
                 return $isLeft = true;
             }
             $test->guardrailTriggeredAt = new DateTime();
@@ -596,7 +597,7 @@ class TestRulesService extends Component
 
             return ABTestCraft::getInstance()->activity->by(
                 Activity::BY_GUARDRAIL,
-                fn() => $guardrail['action'] === Test::GUARDRAIL_END
+                fn() => $test->getGuardrail()['action'] === Test::GUARDRAIL_END
                     ? $tests->completeTest($test, Test::VARIANT_CONTROL)
                     : $tests->pauseTest($test),
             );
