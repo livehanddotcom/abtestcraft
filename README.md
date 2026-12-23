@@ -473,7 +473,7 @@ On Craft Cloud, add `abtestcraft/tests/run-scheduled` as a Scheduled Command on 
 
 The same check applies each running test's safety guardrail and "When a winner is found". During a page view it spends at most about 0.3 seconds on them and carries on from where it stopped the next minute, so with many running tests (or a large store) each test is looked at every few minutes rather than every minute. The cron command checks every test each time. A test's rules are also checked after a conversion, at most once a minute per test.
 
-If a scheduled test can't start (for example, its page is already in another running test), its schedule is cleared and you're emailed why.
+Tests due to end are ended before others are started, so a test can be scheduled to start at the moment another one on the same page ends. If a scheduled test can't start (for example, its page is already in another running test), its schedule is cleared and you're emailed why.
 
 Times are in your own time zone (your account's, or the system's), as in Craft's other date fields. An end time is a moment, not a length: pausing the test doesn't move it, and paused time isn't counted towards the minimum duration.
 

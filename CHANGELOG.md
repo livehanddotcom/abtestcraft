@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+No database changes.
+
+### Fixed
+- A test scheduled to start at the moment another test on the same page ends now starts. The check started tests before it ended others, so the second test was refused and lost its start time, the first one ended, and no test ran.
+
 ## [1.11.0] - 2026-12-21
 
 No database changes. The new setting is off by default, so nothing changes until you switch it on.

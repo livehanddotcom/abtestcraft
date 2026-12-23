@@ -35,8 +35,9 @@ class TestsService extends Component
     private array $heldLocks = [];
 
     /**
-     * Whether the last start failed for a reason that passes by itself: someone else was changing the test, or the
-     * database was busy (a locked table, a deadlock). The schedule tries those again (R19-Q5).
+     * Whether the last start failed for a reason that passes by itself: someone else was changing the test, the
+     * database was busy (a locked table, a deadlock), or a test on its page is about to end. The schedule tries
+     * those again (R19-Q5).
      */
     private bool $failedForNow = false;
 
@@ -1152,6 +1153,11 @@ class TestsService extends Component
         }
 
         if ($overlapping = $this->getOverlappingRunningTest($test)) {
+            // One whose own end has come (someone was changing it at that moment) ends at the next check
+            $this->failedForNow = $overlapping->isRunning()
+                && $overlapping->scheduledEndAt !== null
+                && $overlapping->scheduledEndAt <= new DateTime();
+
             return $this->overlapMessage($overlapping);
         }
 

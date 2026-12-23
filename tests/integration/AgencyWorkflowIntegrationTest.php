@@ -326,6 +326,69 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertSame(Test::STATUS_DRAFT, ABTestCraft::getInstance()->tests->getTestById($test->id)->status);
     }
 
+    /**
+     * A test planned to start the moment another one on its page ends: starts were made before ends, so its page was
+     * still in a running test. It lost its start time, the other one ended, and nothing ran.
+     */
+    public function testATestCanStartTheMomentAnotherOnItsPageEnds(): void
+    {
+        $next = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null, 'scheduledStartAt' => '-1 minute']);
+        $ending = $this->createTest(['scheduledEndAt' => '-1 minute']);
+
+        ABTestCraft::getInstance()->rules->runSchedules();
+
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertSame(Test::STATUS_COMPLETED, $tests->getTestById($ending->id)->status);
+        $this->assertSame(Test::STATUS_RUNNING, $tests->getTestById($next->id)->status);
+    }
+
+    /**
+     * The test that has to end first is being changed by someone at that moment: the start waits for it, and isn't
+     * given up as it is for a page in a test that goes on
+     */
+    public function testAStartWaitsForAnEndOnItsPageThatCouldntBeMadeYet(): void
+    {
+        $next = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null, 'scheduledStartAt' => '-1 minute']);
+        $ending = $this->createTest(['scheduledEndAt' => '-1 minute']);
+        $rules = ABTestCraft::getInstance()->rules;
+        $tests = ABTestCraft::getInstance()->tests;
+
+        $lock = "abtestcraft-test-{$ending->id}";
+        $this->assertTrue(Craft::$app->getMutex()->acquire($lock));
+        try {
+            $rules->runSchedules();
+        } finally {
+            Craft::$app->getMutex()->release($lock);
+        }
+        $this->assertSame(Test::STATUS_RUNNING, $tests->getTestById($ending->id)->status);
+        $this->assertNotNull($tests->getTestById($next->id)->scheduledStartAt, 'Still to start');
+
+        $rules->runSchedules();
+        $this->assertSame(Test::STATUS_COMPLETED, $tests->getTestById($ending->id)->status);
+        $this->assertSame(Test::STATUS_RUNNING, $tests->getTestById($next->id)->status);
+    }
+
+    /**
+     * A paused test whose planned resume and end have both passed (the checks had stopped for a while) just ends,
+     * without an email first that it couldn't start
+     */
+    public function testAPausedTestWhoseResumeAndEndHavePassedJustEnds(): void
+    {
+        $this->captureEmails();
+        $test = $this->createTest([
+            'status' => Test::STATUS_PAUSED,
+            'scheduledStartAt' => '-2 hours',
+            'scheduledEndAt' => '-1 hour',
+        ]);
+
+        $log = ABTestCraft::getInstance()->rules->runSchedules();
+
+        $this->assertSame(Test::STATUS_COMPLETED, ABTestCraft::getInstance()->tests->getTestById($test->id)->status);
+        $this->assertSame(["'{$test->name}' ended on schedule."], $log);
+        $this->assertCount(1, $this->sentBodies);
+        $this->assertStringContainsString('ended on schedule', $this->sentBodies[0]);
+    }
+
     public function testScheduledEndRecordsAWinnerAndServesIt(): void
     {
         $test = $this->createTest(['scheduledEndAt' => '-1 minute', 'whenWinnerFound' => Test::WINNER_SERVE]);

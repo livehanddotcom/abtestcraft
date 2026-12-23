@@ -292,11 +292,20 @@ class TestRulesService extends Component
     }
 
     /**
-     * Start and end tests whose scheduled time has come
+     * End and start tests whose scheduled time has come. Ends first: a test can be planned to start the moment
+     * another one on its page ends.
      *
      * @return string[]
      */
     public function runSchedules(): array
+    {
+        return [...$this->endDueTests(), ...$this->startDueTests()];
+    }
+
+    /**
+     * @return string[]
+     */
+    private function startDueTests(): array
     {
         $log = [];
         $tests = ABTestCraft::getInstance()->tests;
@@ -340,6 +349,18 @@ class TestRulesService extends Component
             $log[] = "'{$test->name}' couldn't start: {$result}";
         }
 
+        return $log;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function endDueTests(): array
+    {
+        $log = [];
+        $tests = ABTestCraft::getInstance()->tests;
+        $now = Db::prepareDateForDb(new DateTime());
+
         $dueEnds = TestRecord::find()
             ->where(['status' => [Test::STATUS_RUNNING, Test::STATUS_PAUSED], 'dateDeleted' => null])
             ->andWhere(['not', ['scheduledEndAt' => null]])
@@ -357,8 +378,12 @@ class TestRulesService extends Component
             $winner = $stats['isSignificant'] && $stats['doubt'] === null ? $stats['winner'] : null;
             $serve = $test->whenWinnerFound === Test::WINNER_SERVE;
 
-            if ($activity->by(Activity::BY_SCHEDULE, fn() => $tests->completeTest($test, $winner, $serve))) {
-                $notifications->sendScheduledEnd($test, $stats);
+            $ended = ABTestCraft::getInstance()->activity->by(
+                Activity::BY_SCHEDULE,
+                fn() => $tests->completeTest($test, $winner, $serve),
+            );
+            if ($ended) {
+                ABTestCraft::getInstance()->notifications->sendScheduledEnd($test, $stats);
                 $log[] = "'{$test->name}' ended on schedule"
                     . ($winner ? ': ' . $test->getVersionLabel((string) $winner) . ' won.' : '.');
             }
