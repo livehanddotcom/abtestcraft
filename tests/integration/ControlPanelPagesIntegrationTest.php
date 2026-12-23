@@ -509,8 +509,8 @@ class ControlPanelPagesIntegrationTest extends Unit
      */
     public function testFirstDayAndProvisionalWording(): void
     {
-        // (not an hour ago: run just after midnight, that's yesterday)
-        $test = $this->createTest(['startedAt' => '-1 minute']);
+        // (at midnight: run just after it, a minute ago is yesterday)
+        $test = $this->createTest(['startedAt' => 'today']);
         $this->addStats($test, 50, 5, 50, 6);
         $html = $this->results($test);
         $this->assertStringContainsString('Started today (runs at least', $html);
@@ -1369,29 +1369,30 @@ class ControlPanelPagesIntegrationTest extends Unit
      */
     public function testAnotherPageOrVariantMidTestIsSaid(): void
     {
-        $test = $this->createTest(['startedAt' => '-20 days']);
+        // At fixed times: run just before midnight, a minute later is the next day
+        $test = $this->createTest(['startedAt' => '-20 days 12:00']);
         $this->addStats($test, 30000, 3000, 30000, 3900);
         $doubt = fn() => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest())['doubt'] ?? null;
         $this->assertNull($doubt());
         $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Variant', 'from' => 'One page', 'to' => 'Another']]]);
         $at = fn(string $when) => Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime($when))], ['id' => $item->id]);
-        $at('-8 days');
+        $at('-8 days 12:00');
         $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
         // On its first day: nearly everyone saw the new one
-        $at('-20 days +1 minute');
+        $at('-20 days 12:01');
         $this->assertNull($doubt());
 
         // R23-R-F2: the wrong variant, put right the same day: everyone saw what it has now
         $change = fn(int $from, int $to) => ['changes' => [['label' => 'Variant', 'from' => "Page {$from}", 'to' => "Page {$to}",
             'fromEntries' => [['id' => $from, 'name' => "Page {$from}"]], 'toEntries' => [['id' => $to, 'name' => "Page {$to}"]]]]];
         Db::update('{{%abtestcraft_activity}}', ['data' => $change(1, 2)], ['id' => $item->id]);
-        $at('-8 days');
+        $at('-8 days 12:00');
         $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
         $back = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, $change(2, 1));
-        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-8 days +1 second'))], ['id' => $back->id]);
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-8 days 12:00:01'))], ['id' => $back->id]);
         $this->assertNull($doubt());
         // Put right days later: those days' visitors saw another
-        $at('-15 days');
+        $at('-15 days 12:00');
         $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
 
         // R25-R-1: hours of one day, with many of the visitors in them (5% of the 60,000 is 3,000)
@@ -2499,7 +2500,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertNotNull($draft->id);
 
         // A test started today: the widget counts its days as the results page does
-        $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => '-1 minute']);
+        $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => 'today']);
         $widget = (string) (new TestsWidget())->getBodyHtml();
         $this->assertMatchesRegularExpression('/000 Widget today[\s\S]*?Started today/', $widget);
         $this->assertStringContainsString('<span>Started today', $this->results($today), 'As the results page says');
