@@ -5,9 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.11.1] - 2026-12-23
 
-No database changes.
+No database changes and no new settings.
 
 ### Changed
 - Craft's lists of entries, saving an entry and updating a cart are faster with the plugin installed, also on sites without tests. ABTestCraft now checks whether an entry, a cart or a visitor can be in a test before it prepares the database for its own work. A list of 100 entries takes 27 database statements instead of 827 on MySQL (22 without the plugin), and 22 instead of 422 on PostgreSQL (19 without). Saving a page while 56 tests run takes 37 instead of 235 on PostgreSQL (22 without). For someone who has never been in a test, updating a cart costs nothing extra, instead of 62 statements for 10 lines on MySQL.
@@ -19,7 +19,7 @@ No database changes.
 - Publishing a variant waits for a save of the page that's under way, as applying a draft in Craft does. That save could put the old content back while the plugin said the variant was published.
 - Settings saved while the scheduled check, the safety guardrail or **When a winner is found** is working on the same test are kept. They could put the old name, hypothesis, traffic split and end time back, or end a test that had just been given a later end time.
 - No other test can start on a child page of a **Use a different entry** test that has only just started. With more than 50 child pages, ABTestCraft lists them in Craft's queue, and until that had run a second test was let through and both covered the same page.
-- What was edited on a tested page while ABTestCraft was switched off reaches its variants as soon as it's switched back on. Visitors who get the variant saw the old content until the page's next save.
+- What was edited on a tested page while ABTestCraft was switched off reaches its variants as soon as it's switched back on. Visitors who get the variant saw the old content until the page's next save. If that has happened to a running test before this update, save its page once.
 - An ended test whose variant draft a new test uses can be saved again: its learnings, or bringing it back from the trash. It was refused with "That draft is already the variant of the test …".
 
 ## [1.11.0] - 2026-12-21

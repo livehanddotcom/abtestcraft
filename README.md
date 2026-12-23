@@ -62,7 +62,7 @@ Install it locally as above, then commit `composer.json`, `composer.lock` and `c
 ## Updating
 
 1. **Back up the database** (`./craft db/backup`), and keep your current `composer.lock`. Going back to an earlier version means restoring both: the plugin's database updates can't be undone on their own. Visitors who first joined a test after that backup aren't in it, so some get the other version.
-2. **Update the plugin**: from **Utilities → Updates**, or `composer require livehand/abtestcraft:^1.11.0` (the Plugin Store writes an exact version in `composer.json`, which `composer update` alone keeps).
+2. **Update the plugin**: from **Utilities → Updates**, or `composer require livehand/abtestcraft:^1.11.1` (the Plugin Store writes an exact version in `composer.json`, which `composer update` alone keeps).
 3. **Run `./craft up`** in the same deploy (Craft Cloud and most deploy scripts already do). It applies the plugin's database updates and project config. When a version has database updates (1.10.0 does), Craft answers every front-end page and tracking request with a "503 Service Unavailable" until `./craft up` has run, and the control panel asks to finish the update, so run it straight after the code is in place: conversions sent in that window aren't counted.
 4. **Restart long-running queue workers** (`./craft queue/listen`, or one run by Supervisor or systemd): they keep the old code in memory.
 5. **Caches**: when an update changes the small script on every page, the plugin clears Blitz's cached pages once by itself. Other full-page caches and CDNs (Cloudflare, Varnish, nginx) keep serving pages with the old script until they expire: purge them after deploying.
