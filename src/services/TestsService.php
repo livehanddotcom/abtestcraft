@@ -760,6 +760,27 @@ class TestsService extends Component
             }
         }
 
+        // More than 50 child pages are mapped by a queue job: until it has run, only Craft's structure knows them. (A
+        // "Change this page" test doesn't cover its child pages, and a test's own variant entry below its page isn't
+        // one of them: see CascadeService::replaceDescendants())
+        $covering = array_filter(
+            $byControl,
+            fn(TestRecord $record) => $record->variantType !== Test::VARIANT_TYPE_DRAFT
+        );
+        $parentIds = $covering === [] ? [] : Entry::find()
+            ->ancestorOf($test->controlEntryId)
+            ->id(array_keys($covering))
+            ->siteId($test->siteId)
+            ->status(null)
+            ->ids();
+        foreach ($parentIds as $parentId) {
+            $parentTest = $this->createModelFromRecord($covering[(int) $parentId]);
+            $variantIds = array_map(fn(Variant $variant) => (int) $variant->entryId, $parentTest->getVariants());
+            if (!in_array((int) $test->controlEntryId, $variantIds, true)) {
+                return $parentTest;
+            }
+        }
+
         // Another running test's page is a child page of this one. Not for a "Change this page" test: its child
         // pages aren't in it (R14-P8), so a test below it doesn't overlap, whichever starts first (R15-P2)
         if ($test->isDraftVariant()) {

@@ -1594,7 +1594,7 @@ class PageCacheIntegrationTest extends Unit
      */
     public function testPagesAddedBelowABigTestedPageShareOneQueuedRebuild(): void
     {
-        [$parent] = $this->makeParentAndChild();
+        [$parent, $child] = $this->makeParentAndChild();
         for ($i = 0; $i < 50; $i++) {
             $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $parent->id);
         }
@@ -1617,6 +1617,12 @@ class PageCacheIntegrationTest extends Unit
             $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
             $this->assertCount(1, $rebuilds(), 'Starting the test queues the rebuild');
 
+            // No other test starts on a child page in the meantime: it ran on the same page once they were mapped
+            $childTest = $this->createTest($child, $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId));
+            $message = ABTestCraft::getInstance()->tests->startTest($childTest);
+            $this->assertIsString($message);
+            $this->assertStringContainsString($test->name, $message);
+
             $this->invalidatedTags = [];
             for ($i = 0; $i < 3; $i++) {
                 $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $parent->id);
@@ -1636,6 +1642,43 @@ class PageCacheIntegrationTest extends Unit
             \craft\helpers\Db::delete('{{%queue}}', ['id' => $rebuilds()]);
             ABTestCraft::getInstance()->state->set(\livehand\abtestcraft\services\CascadeService::QUEUED_REBUILD_KEY . $test->id, '');
         }
+    }
+
+    /**
+     * Child pages that aren't mapped yet (a queue job does it for a big tested page) overlap the test above them just
+     * as mapped ones do: at every level, but not its own variant entries, or the pages below a "Change this page" test
+     */
+    public function testChildPagesOverlapBeforeTheyAreMapped(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $below = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $child->id);
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue($plugin->tests->startTest($test));
+        $variant->setParentId((int) $parent->id);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($variant));
+
+        $overlapping = function(Entry $page): ?int {
+            $new = new Test();
+            $new->siteId = (int) $page->siteId;
+            $new->controlEntryId = (int) $page->id;
+            $new->variantType = Test::VARIANT_TYPE_ENTRY;
+            return ABTestCraft::getInstance()->tests->getOverlappingRunningTest($new)?->id;
+        };
+        $mapped = array_map($overlapping, [$child, $below, $variant]);
+        $plugin->cascade->clearDescendants((int) $test->id);
+        $this->assertSame([], $this->mappedIds((int) $test->id));
+
+        $this->assertSame([(int) $test->id, (int) $test->id, null], array_map($overlapping, [$child, $below, $variant]));
+        $this->assertSame($mapped, array_map($overlapping, [$child, $below, $variant]), 'As once they are');
+
+        // A "Change this page" test doesn't cover the pages below its own
+        \livehand\abtestcraft\records\TestRecord::updateAll(
+            ['variantType' => Test::VARIANT_TYPE_DRAFT],
+            ['id' => $test->id],
+        );
+        $this->assertNull($overlapping($child));
     }
 
     /**
