@@ -491,7 +491,7 @@ The original entry still supplies anything that SEO plugins build from the page'
 
 **Publish it or show it?**
 
-- **Variant wins, publish it** (**Change this page** tests): the variant draft is applied to the page, so the page itself changes, as when an editor applies a draft. You can restore earlier content from a revision. Check the byline afterwards.
+- **Variant wins, publish it** (**Change this page** tests): the variant draft is applied to the page, so the page itself changes, as when an editor applies a draft. If someone's save of the page is under way, publishing waits for it to finish. You can restore earlier content from a revision. Check the byline afterwards.
 - **Variant wins, show it to everyone**: the page itself is unchanged, and ABTestCraft shows the variant in its place on every view. **Stop showing the variant** on the results page undoes it at once, but anything built from the page's own entry (SEO titles, feeds, search) still has the original. Use it to roll a win out while you decide, or for **Use a different entry** tests, whose variant can't be published onto the page.
 
 **When a Winner Is Found** can also just end the test, or (the default) only email you. Like the results page, it only acts once a winner can be called: the test has reached its planned sample size and minimum duration, and the result is significant and can be relied on (see [How Results Are Calculated](#how-results-are-calculated)).

@@ -64,6 +64,9 @@ class VariantDraftsService extends Component
     /** How long a publish waits for another publish of the same test to finish */
     public int $publishWaitSeconds = 30;
 
+    /** How long a publish waits for someone's save of the page to finish (as long as Craft's own "Apply draft") */
+    public int $pageWaitSeconds = 15;
+
     /** Set while the plugin itself applies or deletes a variant draft */
     private bool $pluginChange = false;
 
@@ -597,7 +600,21 @@ class VariantDraftsService extends Component
             return 'The variant is being published in another request. Reload the page in a moment.';
         }
         try {
-            return $this->publishLocked($test, $user, $key, $warnings);
+            // The lock Craft holds while it saves a page or applies a draft to it. Without it, a save under way that
+            // had read the page before this put the old content back over the variant's.
+            $pageLock = "element:{$test->controlEntryId}";
+            // (held already when this is called from code that has it)
+            $isMine = !$mutex->isAcquired($pageLock);
+            if ($isMine && !$mutex->acquire($pageLock, $this->pageWaitSeconds)) {
+                return 'Someone is saving the page right now, so the variant isn’t published yet. Try again in a moment.';
+            }
+            try {
+                return $this->publishLocked($test, $user, $key, $warnings);
+            } finally {
+                if ($isMine) {
+                    $mutex->release($pageLock);
+                }
+            }
         } finally {
             $mutex->release($lockName);
         }

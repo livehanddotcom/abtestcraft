@@ -13,6 +13,7 @@ No database changes.
 - A test scheduled to start at the moment another test on the same page ends now starts. The check started tests before it ended others, so the second test was refused and lost its start time, the first one ended, and no test ran.
 - A paused test can't be ended with **Variant wins, show it to everyone** while another test runs on its page. It said the variant was shown, but visitors got the other test. The message names that test, and nothing changes. A test that ends by itself still ends: its email says why its winner isn't shown. The same goes when the variant's page or draft is gone.
 - A running or paused test restored from the trash after its end time stays paused, without an end time. It ended by itself a minute later, and an ended test can't be started again.
+- Publishing a variant waits for a save of the page that's under way, as applying a draft in Craft does. That save could put the old content back while the plugin said the variant was published.
 
 ## [1.11.0] - 2026-12-21
 

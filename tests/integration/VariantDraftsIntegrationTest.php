@@ -1685,6 +1685,75 @@ class VariantDraftsIntegrationTest extends Unit
         }
     }
 
+    /**
+     * Someone's save of the page was under way when the variant was published: it had read the page before, and put
+     * the old content back. Craft holds a lock while it saves a page; publishing waits for it now, and holds it too.
+     */
+    public function testPublishingTakesTurnsWithSavesOfThePage(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $draft->title = 'Published after the save';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft));
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $title = fn() => Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one()->title;
+
+        $testMutex = Craft::$app->getMutex();
+        $realMutex = fn(\craft\db\Connection $db) => new \craft\mutex\Mutex([
+            'mutex' => array_merge(\craft\helpers\App::dbMutexConfig(), ['db' => $db]),
+        ]);
+        Craft::$app->set('mutex', $realMutex(Craft::$app->getDb()));
+        $otherDb = Craft::createObject(\craft\helpers\App::dbConfig());
+        $otherRequest = $realMutex($otherDb);
+        $service = ABTestCraft::getInstance()->variantDrafts;
+        $wait = $service->pageWaitSeconds;
+        $service->pageWaitSeconds = 1;
+        $pageLock = "element:{$page->id}";
+        $freeWhilePublishing = null;
+        $look = function () use ($otherRequest, $pageLock, &$freeWhilePublishing): void {
+            $freeWhilePublishing = $otherRequest->acquire($pageLock);
+        };
+        \yii\base\Event::on(\craft\services\Drafts::class, \craft\services\Drafts::EVENT_BEFORE_APPLY_DRAFT, $look);
+        try {
+            // As Craft's Save button holds it
+            $this->assertTrue($otherRequest->acquire($pageLock));
+            $this->assertStringContainsString('Someone is saving the page right now', (string) $service->publish($test));
+            $this->assertNull($freeWhilePublishing, 'Nothing was applied');
+            $this->assertNotSame('Published after the save', $title());
+            $otherRequest->release($pageLock);
+
+            $this->assertTrue($service->publish($test));
+            $this->assertFalse($freeWhilePublishing, 'A save waits while the variant is being published');
+            $this->assertSame('Published after the save', $title());
+            $this->assertTrue($otherRequest->acquire($pageLock), 'Let go afterwards');
+        } finally {
+            \yii\base\Event::off(\craft\services\Drafts::class, \craft\services\Drafts::EVENT_BEFORE_APPLY_DRAFT, $look);
+            $otherRequest->release($pageLock);
+            $service->pageWaitSeconds = $wait;
+            Craft::$app->set('mutex', $testMutex);
+            $otherDb->close();
+        }
+    }
+
+    /**
+     * Published by code that holds the page's lock itself: it isn't waited for, and stays held
+     */
+    public function testPublishingFromCodeThatHoldsThePagesLock(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $mutex = Craft::$app->getMutex();
+        $this->assertTrue($mutex->acquire("element:{$page->id}"));
+        try {
+            $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+            $this->assertTrue($mutex->isAcquired("element:{$page->id}"));
+        } finally {
+            $mutex->release("element:{$page->id}");
+        }
+    }
+
     public function testAVariantShownToEveryoneCanThenBePublished(): void
     {
         $tests = ABTestCraft::getInstance()->tests;
