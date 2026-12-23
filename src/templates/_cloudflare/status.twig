@@ -1,5 +1,6 @@
-{# Whether Cloudflare works for each host the sites are on #}
-{% set hosts = craft.app.plugins.getPlugin('abtestcraft').edgeCheck.hosts() %}
+{# Whether Cloudflare works for each host the sites are on, and whether visitors get anything from it #}
+{% set plugin = craft.app.plugins.getPlugin('abtestcraft') %}
+{% set hosts = plugin.edgeCheck.hosts() %}
 {% for host, last in hosts %}
     <p style="margin: 0 0 6px;">
         <span class="status {{ last is null ? 'disabled' : (last.isPassed ? 'on' : 'off') }}" aria-hidden="true"></span>
@@ -14,3 +15,7 @@
 {% else %}
     <p style="margin: 0;">None of the sites has a base URL that starts with https:// and its host, so visitors of tested pages always get them from this server.</p>
 {% endfor %}
+{% if hosts and plugin.edgeCopies.isOn() %}
+    {% set shown = create('livehand\\abtestcraft\\versioncache\\VersionDiagnostics').copiesShownToday() %}
+    <p style="margin: 0 0 6px;">Page views from Cloudflare today: {{ shown ? 'about ' ~ shown|number : 'none yet' }}.</p>
+{% endif %}

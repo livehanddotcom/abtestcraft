@@ -913,7 +913,7 @@ ABTestCraft adds its rules after the domain's own, which it doesn't change. Clou
 
 **Page views** of copies are reported by the page's script. When you change a page or a test, Cloudflare can ask for a page on a visitor's behalf that they don't see, which adds a page view (at most one for each version, at each Cloudflare location). Visitors, conversions and results don't depend on page views.
 
-**Checking it:** Diagnostics shows the last check and how many views came from Cloudflare today.
+**Checking it:** the settings page and Diagnostics show the last check and about how many page views came from Cloudflare today.
 
 **Turning it off:** switch the setting off. A returning visitor can get one more copy, and then every view comes from your server again. The rules do nothing without the setting, so you can remove them whenever you like.
 

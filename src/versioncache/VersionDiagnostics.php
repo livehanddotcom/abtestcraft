@@ -57,6 +57,15 @@ final class VersionDiagnostics
         }
     }
 
+    /** Of all sites: whether Cloudflare does anything for real visitors, which a passed check can't say */
+    public static function copiesShownToday(): int
+    {
+        return array_sum(array_map(
+            static fn(int $siteId) => (int) (self::today($siteId)['cloudflare'] ?? 0),
+            Craft::$app->getSites()->getAllSiteIds(true),
+        ));
+    }
+
     /** Without the site's address, as Diagnostics can be shown with those hidden */
     private static function cloudflare(int $siteId, int $shown): string
     {

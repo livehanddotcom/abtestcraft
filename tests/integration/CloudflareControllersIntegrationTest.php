@@ -19,6 +19,7 @@ use livehand\abtestcraft\edge\CloudflareApi;
 use livehand\abtestcraft\edge\EdgeCheck;
 use livehand\abtestcraft\edge\EdgeSetup;
 use livehand\abtestcraft\tests\Support\FakeCloudflare;
+use livehand\abtestcraft\versioncache\VersionDiagnostics;
 use Psr\Http\Message\RequestInterface;
 use yii\caching\ArrayCache;
 use yii\caching\CacheInterface;
@@ -155,6 +156,27 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertSame('The rules are gone from example.com.', $answer['message']);
         self::assertSame([], $this->cloudflare->ids(EdgeSetup::REWRITE));
         self::assertStringContainsString('Not checked yet', $answer['status']);
+    }
+
+    /** A check can pass while real browsers get nothing */
+    public function testTheStatusSaysWhetherVisitorsGetPagesFromCloudflare(): void
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $before = [$settings->versionCache, $settings->cloudflareCopies];
+        try {
+            [$settings->versionCache, $settings->cloudflareCopies] = [true, true];
+            self::assertStringContainsString('Page views from Cloudflare today: none yet.', $this->press('check')['status']);
+
+            $siteIds = Craft::$app->getSites()->getAllSiteIds(true);
+            VersionDiagnostics::copyShown($siteIds[0]);
+            VersionDiagnostics::copyShown(end($siteIds));
+            self::assertStringContainsString('Page views from Cloudflare today: about 2.', $this->press('check')['status']);
+
+            $settings->cloudflareCopies = false;
+            self::assertStringNotContainsString('Page views from Cloudflare', $this->press('check')['status']);
+        } finally {
+            [$settings->versionCache, $settings->cloudflareCopies] = $before;
+        }
     }
 
     public function testWhatIsntATokenIsntSentToCloudflare(): void
