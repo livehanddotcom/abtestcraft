@@ -16,11 +16,11 @@ No database changes and no new settings.
 - A test scheduled to start at the moment another test on the same page ends now starts. The check started tests before it ended others, so the second test was refused and lost its start time, the first one ended, and no test ran.
 - A paused test can't be ended with **Variant wins, show it to everyone** while another test runs on its page. It said the variant was shown, but visitors got the other test. The message names that test, and nothing changes. A test that ends by itself still ends: its email says why its winner isn't shown. The same goes when the variant's page or draft is gone.
 - A running or paused test restored from the trash after its end time stays paused, without an end time. It ended by itself a minute later, and an ended test can't be started again.
-- Publishing a variant waits for a save of the page that's under way, as applying a draft in Craft does. That save could put the old content back while the plugin said the variant was published.
-- Settings saved while the scheduled check, the safety guardrail or **When a winner is found** is working on the same test are kept. They could put the old name, hypothesis, traffic split and end time back, or end a test that had just been given a later end time.
+- Publishing a variant while someone saves the same page keeps what each of them changed. The two now wait for each other. The save could put the page's old content back although the plugin said the variant was published, or the variant could put it back over what had just been saved.
+- Settings saved while the scheduled check, the safety guardrail or **When a winner is found** is working on the same test are kept. They could put the old name, hypothesis, traffic split and end time back, or end a test by what had just been changed: its end time, **When a winner is found**, or what the guardrail does.
 - No other test can start on a child page of a **Use a different entry** test that has only just started. With more than 50 child pages, ABTestCraft lists them in Craft's queue, and until that had run a second test was let through and both covered the same page.
-- What was edited on a tested page while ABTestCraft was switched off reaches its variants as soon as it's switched back on. Visitors who get the variant saw the old content until the page's next save. If that has happened to a running test before this update, save its page once.
-- An ended test whose variant draft a new test uses can be saved again: its learnings, or bringing it back from the trash. It was refused with "That draft is already the variant of the test …".
+- What was edited on a tested page while ABTestCraft was switched off reaches its variants once it's switched back on, through Craft's queue. Visitors who get the variant saw the old content until the page's next save. If that has happened to a running test before this update, save its page once.
+- An ended test whose variant draft a new test uses can be saved again, to add its learnings for example. It was refused with "That draft is already the variant of the test …".
 
 ## [1.11.0] - 2026-12-21
 

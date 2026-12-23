@@ -263,7 +263,7 @@ class Test extends Model
             $seen[] = $variant->draftId;
             if (!$this->locksDraft($variant->draftId)) {
                 // An ended test's, a regular draft since: a new test may be using it, which is no reason to refuse
-                // what's still changed in this one (its learnings, or bringing it back from the trash)
+                // what's still changed in this one (its learnings)
                 continue;
             }
             $other = $drafts->getTestUsingDraft($variant->draftId, $this->id);
