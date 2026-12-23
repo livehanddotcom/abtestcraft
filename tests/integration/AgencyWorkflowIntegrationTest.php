@@ -437,6 +437,35 @@ class AgencyWorkflowIntegrationTest extends Unit
     }
 
     /**
+     * Or as the test is due to end: it was ended by the old rule, its winner shown to everyone after someone had just
+     * chosen that it shouldn't be. The next check ends it, by the new one.
+     */
+    public function testAScheduledEndGoesByARuleChangedMeanwhile(): void
+    {
+        $this->captureEmails();
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE, 'scheduledEndAt' => '-1 minute']);
+        $this->addStats($test, 3000, 300, 3000, 390);
+        $stored = fn(): Test => $plugin->tests->getTestById($test->id);
+
+        $log = SlowResults::during(fn() => $plugin->rules->runSchedules(), function () use ($stored, $plugin): void {
+            $edited = $stored();
+            $edited->whenWinnerFound = Test::WINNER_NOTIFY;
+            $this->assertTrue($plugin->tests->saveSettings($edited));
+        });
+        $this->assertSame([], $log);
+        $this->assertSame(Test::STATUS_RUNNING, $stored()->status);
+        $this->assertCount(0, $this->sentBodies);
+
+        $plugin->rules->runSchedules();
+        $this->assertSame(
+            [Test::STATUS_COMPLETED, Test::VARIANT_VARIANT, false],
+            [$stored()->status, $stored()->winnerVariant, $stored()->serveWinner]
+        );
+        $this->assertCount(1, $this->sentBodies);
+    }
+
+    /**
      * Someone saving a later start time, or starting the test by hand, as its start is due: the check waits for them,
      * then has nothing left to do (it started the test now, or emailed that it couldn't start)
      */

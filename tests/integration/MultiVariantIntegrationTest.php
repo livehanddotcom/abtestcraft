@@ -533,11 +533,12 @@ class MultiVariantIntegrationTest extends Unit
     {
         $guardrail = ['enabled' => true, 'drop' => 25, 'confidence' => 0.99, 'minVisitors' => 100, 'minConversions' => 10, 'action' => Test::GUARDRAIL_PAUSE];
         $plugin = ABTestCraft::getInstance();
-        $make = function () use ($guardrail, $plugin): Test {
-            $test = $this->createDraftTest($this->makePage(), 2, null, Test::STATUS_RUNNING);
+        $make = function (string $losing = 'variant2') use ($guardrail, $plugin): Test {
+            $variants = $losing === 'variant2' ? 2 : 1;
+            $test = $this->createDraftTest($this->makePage(), $variants, null, Test::STATUS_RUNNING);
             $test->guardrail = $guardrail;
             $this->assertTrue($plugin->tests->saveTest($test));
-            $this->addDailyStats($test, ['control' => [3000, 300], 'variant' => [3000, 310], 'variant2' => [3000, 120]]);
+            $this->addDailyStats($test, [$losing => [3000, 120]] + ['control' => [3000, 300], 'variant' => [3000, 310]]);
 
             return $test;
         };
@@ -564,16 +565,53 @@ class MultiVariantIntegrationTest extends Unit
                 return $plugin->tests->saveSettings($other);
             },
         ] as $change) {
-            $test = $make();
-            $result = SlowResults::during(
-                fn() => $plugin->rules->checkTest($test),
-                fn() => $this->assertTrue($change($stored($test))),
-            );
-            $this->assertNull($result);
-            $this->assertFalse($stored($test)->getVariant('variant2')->isDisabled());
-            $history = array_map(fn($item) => $item->type, $plugin->activity->getForTest((int) $test->id));
-            $this->assertNotContains(\livehand\abtestcraft\models\Activity::TYPE_VARIANT_SWITCHED_OFF, $history);
+            foreach (['variant', 'variant2'] as $losing) {
+                $test = $make($losing);
+                $result = SlowResults::during(
+                    fn() => $plugin->rules->checkTest($test),
+                    fn() => $this->assertTrue($change($stored($test))),
+                );
+                $this->assertNull($result);
+                $this->assertFalse($stored($test)->getVariant($losing)->isDisabled());
+                $this->assertNull($stored($test)->guardrailTriggeredAt);
+                $history = array_map(fn($item) => $item->type, $plugin->activity->getForTest((int) $test->id));
+                $this->assertNotContains(\livehand\abtestcraft\models\Activity::TYPE_VARIANT_SWITCHED_OFF, $history);
+            }
         }
+    }
+
+    /**
+     * And by what the guardrail is set to by then: "Pause the test", chosen just before, still ended it for good, and
+     * a variant within a wider limit was still switched off. The next check goes by the new settings.
+     */
+    public function testTheGuardrailGoesByItsSettingsChangedMeanwhile(): void
+    {
+        $guardrail = ['enabled' => true, 'drop' => 25, 'confidence' => 0.99, 'minVisitors' => 100, 'minConversions' => 10, 'action' => Test::GUARDRAIL_END];
+        $plugin = ABTestCraft::getInstance();
+        $stored = fn(Test $test): Test => $plugin->tests->getTestById((int) $test->id);
+        $checkWhileChanging = function (Test $test, array $to) use ($guardrail, $plugin, $stored): void {
+            $test->guardrail = $guardrail;
+            $this->assertTrue($plugin->tests->saveTest($test));
+            $result = SlowResults::during(fn() => $plugin->rules->checkTest($test), function () use ($test, $to, $guardrail, $plugin, $stored): void {
+                $edited = $stored($test);
+                $edited->guardrail = array_merge($guardrail, $to);
+                $this->assertTrue($plugin->tests->saveSettings($edited));
+            });
+            $this->assertNull($result);
+            $this->assertSame(Test::STATUS_RUNNING, $stored($test)->status);
+        };
+
+        $one = $this->createDraftTest($this->makePage(), 1, null, Test::STATUS_RUNNING);
+        $this->addDailyStats($one, ['control' => [3000, 300], 'variant' => [3000, 120]]);
+        $checkWhileChanging($one, ['action' => Test::GUARDRAIL_PAUSE]);
+        $plugin->rules->checkTest($one);
+        $this->assertSame(Test::STATUS_PAUSED, $stored($one)->status);
+
+        $two = $this->createDraftTest($this->makePage(), 2, null, Test::STATUS_RUNNING);
+        $this->addDailyStats($two, ['control' => [3000, 300], 'variant' => [3000, 310], 'variant2' => [3000, 120]]);
+        $checkWhileChanging($two, ['drop' => 80]);
+        $plugin->rules->checkTest($two);
+        $this->assertFalse($stored($two)->getVariant('variant2')->isDisabled());
     }
 
     /**
