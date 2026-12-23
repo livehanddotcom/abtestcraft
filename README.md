@@ -266,6 +266,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Revenue Counts (Commerce) | `revenueCounts` | Products after discounts (`net`) | Or the order total (`total`); see [What counts as revenue](#what-counts-as-revenue) |
 | Don't count orders with these statuses (Commerce) | `excludedOrderStatuses` | None | Order statuses (their UIDs, as a list or separated by commas) whose orders don't count, such as Cancelled |
 | Cache each version of tested pages (Blitz, admins only) | `versionCache` | Off | Let Blitz keep a copy of each version of a tested page (see [Caching each version of a tested page](#caching-each-version-of-a-tested-page)) |
+| Serve returning visitors from Cloudflare (beta; Blitz, admins only) | `cloudflareCopies` | Off | Let Cloudflare keep those copies too, for visitors who come back to a page (see [Serving returning visitors from Cloudflare](#serving-returning-visitors-from-cloudflare-beta)) |
 
 ### Settings in `config/abtestcraft.php`
 
@@ -564,7 +565,7 @@ Changing these settings changes the small script on every page; saving them in t
 
 ### Cookies
 
-ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS. "Cookie Duration" is the setting (30 days by default). The first three are renewed each time the visitor sees a tested page while its test runs, so for them it runs from the visitor's last view of one, not their first: someone who comes back every week keeps their version for the whole test. If your privacy policy says how long cookies last, word it that way. With **Require Consent** on, none is set before consent, and withdrawing consent removes them all except the record of the choice: about half a second after Google Consent Mode or `ABTestCraft.setConsent(false)` says so, or, when only the banner's own cookie records it, on the visitor's next page view that reaches Craft. One exception is the short-lived form cookie. If the visitor withdraws before their first test assignment, that cookie can remain until the next page view that reaches Craft or the minute runs out. It contains no visitor ID.
+ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS. "Cookie Duration" is the setting (30 days by default). The first three are renewed each time the visitor sees a tested page while its test runs, so for them it runs from the visitor's last view of one, not their first: someone who comes back every week keeps their version for the whole test. If your privacy policy says how long cookies last, word it that way. With **Require Consent** on, none is set before consent, and withdrawing consent removes them all except the record of the choice: about half a second after Google Consent Mode or `ABTestCraft.setConsent(false)` says so, or, when only the banner's own cookie records it, on the visitor's next page view that reaches Craft. One exception is the short-lived form cookie. If the visitor withdraws before their first test assignment, that cookie can remain until the next page view that reaches Craft or the minute runs out. It contains no visitor ID. The other is `_abtestcraft_copy` on tested pages other than the one they were on: it isn't used any more, and expires within a day.
 
 | Cookie | Holds | Lasts | Set |
 |--------|-------|-------|-----|
@@ -574,6 +575,7 @@ ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS
 | `_abtestcraft_first` | The time of the visitor's first page view (no ID) | Cookie Duration | On every front-end page, for "New vs returning". Set by JavaScript |
 | `_abtestcraft_consent` | `1` or `0`: the visitor's choice | Cookie Duration | With Require Consent on, when Google Consent Mode or `ABTestCraft.setConsent()` reports a choice. Kept when consent is withdrawn (as `0`), so the refusal is remembered. A `1` is removed when a banner's cookie later records a "no" |
 | `_abtestcraft_form` | The ID of the test, or tests, the form's page is in | 1 minute | When a visitor who isn't in a test yet sends a form from one of its pages, so they don't join on the page that answers it. Before the first assignment it can outlast withdrawal by up to a minute. `HttpOnly` |
+| `_abtestcraft_copy` | Which stored copy of the page the visitor's version is (no ID) | 1 day | On a tested page's own address, when [Cloudflare serves returning visitors](#serving-returning-visitors-from-cloudflare-beta). Withdrawing consent removes it on that page. Any on other tested pages are no longer used, and expire within the day. `HttpOnly` |
 
 **Opening two tabs at once.** Two requests can leave the browser before either receives its first visitor cookie. When Craft has already verified the same form cookie and the first-visit times match, ABTestCraft uses a five-second cache entry to give both requests the same random visitor ID. The cache key uses a hash of the host and form cookie. ABTestCraft neither creates nor stores the form cookie for this check. Withdrawing consent clears the pending match. Without those cookies or a working shared cache and lock, simultaneous first requests can count as separate visitors and a later submission can count for the version whose cookie arrived last. If two first visits overlap and one template redirects after the other tab has shown the test, the visitor and a conversion on that page can be missed. When possible, handle redirects before rendering the tested page.
 
@@ -749,6 +751,12 @@ Sent by the page-visit beacon. Records page-visit goals for the requesting visit
 # Run scheduled starts and ends, safety guardrails, "When a winner is found" and the weekly summary now
 # (they also run during site traffic; run this from cron on quiet sites)
 ./craft abtestcraft/tests/run-scheduled
+
+# Cloudflare for returning visitors: check it, add or remove its two rules, or show them (--json for the API)
+./craft abtestcraft/cloudflare/check
+./craft abtestcraft/cloudflare/connect
+./craft abtestcraft/cloudflare/disconnect
+./craft abtestcraft/cloudflare/rules
 ```
 
 Test IDs are shown by `abtestcraft/tests/list`. Before 1.0.2 the commands were `./craft abtestcraft/a-b-test-craft/<command>`; that form still works. Child-page (cascade) mappings don't need a command: they're rebuilt automatically when a test starts, when its pages change, when its winner is shown, and when entries under a tested page are moved or added.
@@ -822,6 +830,8 @@ By default, a tested page is rendered fresh for every visitor while its test run
 
 **Before switching it on**, check that every version and the original give the same HTML to everyone who will share that copy. For example, some consent banners leave out their script when a visitor has already declined. If that visitor fills the original, a new visitor could miss the prompt. Put the banner decision in the browser or exclude the page's ordinary address in Blitz. Clear existing copies after changing the page.
 
+**Shops:** a copy keeps whatever the template printed. If a tested page prints a cart count or total in its HTML, visitors can see an old number, or another visitor's. Load it with JavaScript after the page instead, or exclude the page in Blitz. The add-to-cart form needs an uncached CSRF token too: see [Cached product pages](#cached-product-pages).
+
 **What changes:**
 - ABTestCraft still runs on every request to a tested page. It decides the visitor's version, sets their cookie and counts them exactly as before, so results are the same with the setting on or off.
 - Only the page's templates are skipped. The first visitor to get a version renders it and Blitz stores the result. Later visitors who get the same version are sent that copy.
@@ -869,6 +879,43 @@ If Diagnostics keeps reporting `session`, check the layout as well as the page t
 If Diagnostics reports `private`, check whether a layout, module or plugin sets its own `Cache-Control: private`. ABTestCraft's usual `private, no-cache` response still allows a version copy. Replacing that line with exactly the same value looks unchanged. To keep a page out of Blitz, exclude its URI or disable caching for that page in Blitz. Clear existing copies after changing a template, since a hit skips the template.
 
 **Turning it off** takes effect at once: copies stop being used. If you later switch it back on in `config/abtestcraft.php` rather than on the settings page, clear Blitz's cache when you do. Changes made to a variant draft while the setting was off aren't noticed otherwise.
+
+### Serving returning visitors from Cloudflare (beta)
+
+For sites behind Cloudflare, on any plan. Once Blitz keeps [a copy of each version](#caching-each-version-of-a-tested-page), Cloudflare can keep those copies too. When a visitor comes back to a tested page, Cloudflare sends them their version from a location near them, and your server isn't asked for the page.
+
+**Which views it speeds up.** A visitor's first view of a page always comes from your server. That's where they get a version and are counted, so visitors and conversions are the same with this on or off. Their next views of that page can come from Cloudflare, until they've stayed away from it for a day. So it helps most on pages people come back to, such as a home page, a category or pricing, and least on a landing page that most people see once.
+
+**Setting it up**, once for each domain in Cloudflare:
+
+1. In **ABTestCraft > Settings**, switch on **Serve returning visitors from Cloudflare** below **Cache each version of tested pages**. In `config/abtestcraft.php` the key is `cloudflareCopies`.
+2. Add two rules to the domain in Cloudflare: a URL Rewrite Rule and a Cache Rule. They're the same for every site and every test, so nothing has to change there when a test starts or ends. Choose one way:
+   - **With an API token.** The settings page links to the page in Cloudflare where you create one. It needs **Zone → Transform Rules → Edit**, **Zone → Cache Rules → Edit** and **Zone → Zone → Read** for the domain. Paste it and select **Add the rules**. ABTestCraft uses the token for that and doesn't keep it, so you can delete it afterwards.
+   - **From the command line, or in a deploy**, with the same token: `ABTESTCRAFT_CLOUDFLARE_TOKEN=… ./craft abtestcraft/cloudflare/connect`.
+   - **By hand, or with Terraform.** The settings page and `./craft abtestcraft/cloudflare/rules` show what to enter (`--json` for the API and Terraform).
+
+ABTestCraft adds its rules after the domain's own, which it doesn't change. Cloudflare checks both first: if it wouldn't accept one of them, neither is added. One pair serves every site on the domain, so removing them (**Remove them** on the settings page, or `./craft abtestcraft/cloudflare/disconnect`) stops this for all of those sites.
+
+**It's proven before a visitor gets a copy.** ABTestCraft asks for each tested page through Cloudflare, the way a browser would. It checks that copies are kept, that versions are never mixed up, and that a page meant for one visitor isn't kept. It does this again every day, and when a browser reports a version that isn't its visitor's. Until a page passes, and whenever it doesn't, visitors get it from your server as before. The settings page and `./craft abtestcraft/cloudflare/check` say what's wrong and what to change. Two things to know:
+- Cloudflare's **Bot Fight Mode** can stop the check. Add an IP Access Rule that allows your server's IP address.
+- With **Rocket Loader** on, pages come from your server, as it changes the page's scripts.
+
+**Always from your server:**
+- a visitor's first view of a page, and visitors who aren't in the test;
+- logged-in users and visitors with a session;
+- addresses with a query string, such as `?utm_source=…` or `?page=2`;
+- pages more than six levels deep;
+- visitors who've declined or withdrawn consent;
+- visitors whose browser blocks the small script on each page, which reports their views;
+- everything that isn't stored with [a copy of each version](#caching-each-version-of-a-tested-page).
+
+**How soon a change shows.** New visitors always get the current page. Someone who comes back within 11 minutes of a change can see the copy from before it, once. With a Blitz purger for Cloudflare, changes show at once.
+
+**Page views** of copies are reported by the page's script. When you change a page or a test, Cloudflare can ask for a page on a visitor's behalf that they don't see, which adds a page view (at most one for each version, at each Cloudflare location). Visitors, conversions and results don't depend on page views.
+
+**Checking it:** Diagnostics shows the last check and how many views came from Cloudflare today.
+
+**Turning it off:** switch the setting off. A returning visitor can get one more copy, and then every view comes from your server again. The rules do nothing without the setting, so you can remove them whenever you like.
 
 ## Several Servers
 

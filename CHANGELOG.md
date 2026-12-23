@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+No database changes. The new setting is off by default, so nothing changes until you switch it on.
+
+### Added
+- **Serve returning visitors from Cloudflare (beta).** For sites behind Cloudflare, on any plan, with **Cache each version of tested pages** working. When a visitor comes back to a tested page, Cloudflare sends them their version, and your server isn't asked for the page. A visitor's first view still comes from your server, which picks their version and counts them, so visitors and conversions are the same with the setting on or off. It needs two rules in Cloudflare that are the same for every site and test. ABTestCraft can add them with an API token that it uses once and doesn't keep, or show you what to enter. It tests each page through Cloudflare before any visitor gets a copy, and every day after that. When something is wrong, visitors get the page from your server, and the settings page says what to change. Also from the console: `./craft abtestcraft/cloudflare/check`, `connect`, `disconnect` and `rules`. See [Serving returning visitors from Cloudflare](README.md#serving-returning-visitors-from-cloudflare-beta).
+
+### Changed
+- README: a warning for shops that switch on **Cache each version of tested pages**. A cart count or total printed in the page's HTML is kept with the copy, so load it with JavaScript instead.
+
 ## [1.11.0] - 2026-12-21
 
 No database changes. The new setting is off by default, so nothing changes until you switch it on.

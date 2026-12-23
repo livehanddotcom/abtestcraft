@@ -50,38 +50,57 @@ final class EdgeSetup
     /** Add both rules to the host's zone, or put right the ones that are there. Returns the zone's name. */
     public function connect(string $host): string
     {
-        [$zone, $phases] = $this->read($host);
-        foreach ($phases as $phase => [$ruleset, $rules]) {
+        [['id' => $id, 'name' => $name], $phases] = $this->read($host);
+        $changes = [];
+        foreach ($phases as $phase => [$set, $rules]) {
             $ours = array_values(array_filter($rules, self::isOurs(...)));
             // Another site in the zone can have its own name for the session cookie
             $cookies = EdgeRules::cookiesIn(implode(' ', array_column($ours, 'expression')));
             $rule = $phase === self::CACHE ? EdgeRules::cache() : EdgeRules::rewrite($cookies);
             $kept = array_pop($ours);
             foreach ($ours as $extra) {
-                $this->api->deleteRule($zone['id'], (string) $ruleset, (string) $extra['id']);
+                $changes[] = static fn(CloudflareApi $api) => $api->deleteRule($id, (string) $set, $extra['id']);
             }
             if ($kept === null) {
-                $this->api->addRule($zone['id'], $phase, $ruleset, $rule);
+                $changes[] = static fn(CloudflareApi $api) => $api->addRule($id, $phase, $set, $rule);
             } elseif ($kept !== end($rules) || !self::isSame($kept, $rule)) {
                 // Last, as a later rule about the same thing would win
-                $this->api->replaceRule($zone['id'], (string) $ruleset, (string) $kept['id'], $rule);
+                $changes[] = static fn(CloudflareApi $api) => $api->replaceRule($id, (string) $set, $kept['id'], $rule);
             }
         }
+        $this->make($changes);
 
-        return $zone['name'];
+        return $name;
     }
 
     /** Take both rules out of the host's zone, for every site in it. Returns the zone's name. */
     public function disconnect(string $host): string
     {
-        [$zone, $phases] = $this->read($host);
-        foreach ($phases as [$ruleset, $rules]) {
+        [['id' => $id, 'name' => $name], $phases] = $this->read($host);
+        $changes = [];
+        foreach ($phases as [$set, $rules]) {
             foreach (array_filter($rules, self::isOurs(...)) as $rule) {
-                $this->api->deleteRule($zone['id'], (string) $ruleset, (string) $rule['id']);
+                $changes[] = static fn(CloudflareApi $api) => $api->deleteRule($id, (string) $set, $rule['id']);
             }
         }
+        $this->make($changes);
 
-        return $zone['name'];
+        return $name;
+    }
+
+    /**
+     * All of the changes or none: one that Cloudflare would refuse (no permission, no room for another rule) comes out
+     * in the trial, before the first is made
+     *
+     * @param list<\Closure(CloudflareApi): void> $changes
+     */
+    private function make(array $changes): void
+    {
+        foreach ([$this->api->trial(), $this->api] as $api) {
+            foreach ($changes as $change) {
+                $change($api);
+            }
+        }
     }
 
     /**

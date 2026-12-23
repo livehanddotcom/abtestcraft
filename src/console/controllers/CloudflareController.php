@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\console\controllers;
 
+use Craft;
 use craft\console\Controller;
 use craft\helpers\App;
 use craft\helpers\Console;
@@ -121,7 +122,7 @@ class CloudflareController extends Controller
 
             return false;
         }
-        $setup = new EdgeSetup(new CloudflareApi($token));
+        $setup = new EdgeSetup(Craft::createObject(CloudflareApi::class, [$token]));
         $isDone = true;
         foreach (array_keys(EdgeSetup::hosts()) as $host) {
             $this->stdout("$host: ", Console::BOLD);

@@ -18,8 +18,14 @@ final class FakeCloudflare
     public array $rules = [];
     /** @var list<string> "METHOD path" of each change */
     public array $changes = [];
+    /** @var string[] The same for changes that were only tried (`dry_run=true`) */
+    public array $trials = [];
     /** @var string[] Phases the token has no permission for */
     public array $hidden = [];
+    /** @var string[] Phases it can read, but not change */
+    public array $readOnly = [];
+    /** Rules a phase has room for on this zone's plan */
+    public int $most = 10;
     /** @var \Closure(RequestInterface): ?Response|null Answers instead when it returns something */
     public ?\Closure $before = null;
     private int $next = 1;
@@ -67,23 +73,43 @@ final class FakeCloudflare
             return self::ok($status ? [['id' => "zone-{$query['name']}", 'name' => $query['name'], 'status' => $status]] : []);
         }
         $body = (array) json_decode((string) $request->getBody(), true);
-        if ($method !== 'GET') {
+        $isTrial = ($query['dry_run'] ?? 'false') === 'true';
+        if ($method !== 'GET' && $isTrial) {
+            $this->trials[] = "$method $path";
+        } elseif ($method !== 'GET') {
             $this->changes[] = "$method $path";
         }
         if (preg_match('~^/zones/[^/]+/rulesets(?:/phases/(\w+)/entrypoint|/set-(\w+)/rules(?:/(\w+))?)?$~', $path, $match) !== 1) {
             return self::error(404, 7003, 'Could not route to that path');
         }
         $phase = ($match[1] ?? '') ?: ($match[2] ?? '') ?: ($body['phase'] ?? '');
-        if (in_array($phase, $this->hidden, true)) {
+        if (in_array($phase, [...$this->hidden, ...($method === 'GET' ? [] : $this->readOnly)], true)) {
             return self::error(403, 10000, 'Authentication error');
         }
         $id = $match[3] ?? '';
         $at = array_search($id, $this->ids($phase), true);
+        if ($method === 'POST' && count($this->ids($phase)) >= $this->most) {
+            $message = sprintf('exceeded maximum number of rules in the phase %s: %d out of %d', $phase, $this->most + 1, $this->most);
 
+            return self::error(400, 20217, $message);
+        }
+        [$rules, $next] = [$this->rules, $this->next];
+        $response = $this->run($method, $phase, ($match[2] ?? '') !== '', $id, $at, $body);
+        if ($isTrial && $response->getStatusCode() === 200) {
+            [$this->rules, $this->next] = [$rules, $next];
+
+            return self::ok(null);
+        }
+
+        return $response;
+    }
+
+    private function run(string $method, string $phase, bool $isRule, string $id, int|false $at, array $body): Response
+    {
         return match (true) {
             $method === 'GET' && !isset($this->rules[$phase]) => self::error(404, 10003, 'could not find entrypoint ruleset'),
             $method === 'GET' => $this->ruleset($phase),
-            $method === 'POST' && ($match[2] ?? '') === '' => $this->create($phase, $body),
+            $method === 'POST' && !$isRule => $this->create($phase, $body),
             !isset($this->rules[$phase]) || ($id !== '' && $at === false) => self::error(404, 10014, 'could not find rule'),
             $method === 'POST' => $this->append($phase, $body),
             $method === 'PATCH' => $this->change($phase, (int) $at, $body),

@@ -78,7 +78,7 @@ final class CloudflareController extends Controller
                 if (preg_match('/^[\w.-]{20,}$/D', $token) !== 1) {
                     throw new CloudflareException('Paste the token from Cloudflare first.');
                 }
-                $zones[] = $work(new EdgeSetup(new CloudflareApi($token)), $host);
+                $zones[] = $work(new EdgeSetup(Craft::createObject(CloudflareApi::class, [$token])), $host);
             } catch (CloudflareException $e) {
                 $problems[$host] = $e->getMessage();
             }

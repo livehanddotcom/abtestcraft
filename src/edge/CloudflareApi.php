@@ -15,10 +15,20 @@ final class CloudflareApi
     private const MALFORMED = [6003, 6111];
 
     private ClientInterface $http;
+    private bool $isTrial = false;
 
     public function __construct(#[\SensitiveParameter] private readonly string $token, ?ClientInterface $http = null)
     {
         $this->http = $http ?? Craft::createGuzzleClient();
+    }
+
+    /** The same calls as a trial: Cloudflare checks each change (permission, limits, the rule) and doesn't make it */
+    public function trial(): self
+    {
+        $trial = clone $this;
+        $trial->isTrial = true;
+
+        return $trial;
     }
 
     /**
@@ -77,6 +87,7 @@ final class CloudflareApi
 
     private function call(string $method, string $path, ?array $body = null, bool $isMissingFine = false): array
     {
+        $path .= $this->isTrial && $method !== 'GET' ? '?dry_run=true' : '';
         try {
             $response = $this->http->request($method, self::URL . $path, [
                 'headers' => ['Authorization' => 'Bearer ' . $this->token],

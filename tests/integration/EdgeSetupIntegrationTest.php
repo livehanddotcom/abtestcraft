@@ -167,6 +167,63 @@ class EdgeSetupIntegrationTest extends Unit
         self::assertSame([], $this->cloudflare->rules);
     }
 
+    /** @dataProvider refusals */
+    public function testBothRulesAreAddedOrNeither(\Closure $prepare, string $expected): void
+    {
+        $prepare($this->cloudflare);
+        $before = $this->cloudflare->rules;
+
+        $message = $this->problem(fn() => $this->edge()->connect('example.com'));
+
+        self::assertStringContainsString($expected, $message);
+        self::assertSame([], $this->cloudflare->changes);
+        self::assertSame($before, $this->cloudflare->rules);
+    }
+
+    public static function refusals(): array
+    {
+        return [
+            'no room for the second' => [
+                static function (FakeCloudflare $cloudflare) {
+                    $cloudflare->most = 2;
+                    $cloudflare->add(EdgeSetup::CACHE, self::OWN_CACHE);
+                    $cloudflare->add(EdgeSetup::CACHE, self::OWN_CACHE);
+                },
+                'exceeded maximum number of rules in the phase http_request_cache_settings: 3 out of 2',
+            ],
+            'the second can only be read' => [
+                static fn(FakeCloudflare $cloudflare) => $cloudflare->readOnly = [EdgeSetup::CACHE],
+                'three permissions',
+            ],
+        ];
+    }
+
+    public function testEachChangeIsTriedFirst(): void
+    {
+        $expected = [];
+        foreach (['connect', 'disconnect'] as $action) {
+            $this->edge()->$action('example.com');
+            self::assertCount(2, $this->cloudflare->changes);
+            self::assertSame($this->cloudflare->changes, $this->cloudflare->trials);
+            $expected[] = $this->cloudflare->changes;
+            [$this->cloudflare->changes, $this->cloudflare->trials] = [[], []];
+        }
+        self::assertStringStartsWith('POST ', $expected[0][0]);
+        self::assertStringStartsWith('DELETE ', $expected[1][0]);
+    }
+
+    public function testBothRulesAreRemovedOrNeither(): void
+    {
+        $this->edge()->connect('example.com');
+        $this->cloudflare->changes = [];
+        $this->cloudflare->readOnly = [EdgeSetup::CACHE];
+
+        $this->problem(fn() => $this->edge()->disconnect('example.com'));
+
+        self::assertSame([], $this->cloudflare->changes);
+        $this->assertHasBothRules();
+    }
+
     public function testTheNearestDomainThatIsAZone(): void
     {
         $this->cloudflare = new FakeCloudflare(['example.co.uk' => 'active', 'shop.example.co.uk' => 'pending']);
