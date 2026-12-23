@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\controllers\ElementsController;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\db\Query;
@@ -24,7 +25,10 @@ use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\VariantDraftsService;
 use livehand\abtestcraft\tests\Support\Statements;
 use livehand\abtestcraft\tests\Support\SwitchedOff;
+use yii\base\ActionEvent;
+use yii\base\Controller;
 use yii\base\Event;
+use yii\base\InlineAction;
 
 /**
  * Same-page tests: the variant is a draft of the original page
@@ -1886,6 +1890,108 @@ class VariantDraftsIntegrationTest extends Unit
                 );
             }
         }
+    }
+
+    /**
+     * Someone types in the variant while the page is saved. Craft saves a draft without a lock: what it had read before the
+     * page was merged into it was written over what that merge had just brought.
+     */
+    public function testTypingInAVariantWaitsForThePagesChange(): void
+    {
+        $page = $this->makePage();
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $drafts = Craft::$app->getDrafts();
+        $edit = $drafts->createDraft($page, (int) $this->admin->id);
+        $this->saveAs($edit, ['postDate' => new \DateTime('2020-01-02 03:04:00')]);
+        $own = $drafts->createDraft($page, (int) $this->admin->id);
+        sleep(1);
+        $mustWait = function () use ($page): bool {
+            $lock = "abtestcraft:saved:{$page->id}";
+            $isFree = Craft::$app->getMutex()->acquire($lock);
+
+            return !($isFree && Craft::$app->getMutex()->release($lock));
+        };
+
+        $this->duringTwoRequests(function (callable $typist, callable $editor) use ($test, $drafts, $edit, $own, $mustWait): void {
+            $endRequest = fn() => Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            $isEditDone = false;
+            $endEdit = function () use (&$isEditDone, $editor, $endRequest): void {
+                if (!$isEditDone) {
+                    $isEditDone = true;
+                    $mutex = Craft::$app->getMutex();
+                    $editor($endRequest);
+                    Craft::$app->set('mutex', $mutex);
+                }
+            };
+
+            $editor(fn() => $drafts->applyDraft($edit));
+            $typist(function () use ($test, $endEdit): void {
+                $this->startAutosave($test->getVariantEntry());
+                $draft = $test->getVariantEntry();
+                // (at the latest now: the page is merged into the draft that has just been read)
+                $endEdit();
+                $this->saveAs($draft, ['title' => 'Typed']);
+            }, $endEdit);
+            $isHeld = $editor($mustWait);
+            $typist($endRequest);
+
+            $variant = $test->getVariantEntry();
+            $this->assertSame(['Typed', '2020-01-02 03:04'], [$variant->title, $variant->postDate->format('Y-m-d H:i')]);
+            $this->assertTrue($isHeld, 'Nor is the page merged into a draft while that is being saved');
+            $this->assertFalse($editor($mustWait), 'It has let go of it');
+            $typist(fn() => $this->startAutosave($own));
+            $this->assertFalse($editor($mustWait), 'Someone\'s own draft of the page is left to Craft');
+        });
+    }
+
+    /**
+     * Someone starts typing in the page while it's saved, or its variant published. The draft Craft makes for them had the
+     * content from before that, and was made after it: Craft took it for up to date, and saving it undid the change.
+     */
+    public function testADraftStartedDuringASaveGetsItsChange(): void
+    {
+        $page = $this->makePage();
+        $this->createTest($page, Test::STATUS_RUNNING);
+        $drafts = Craft::$app->getDrafts();
+        $edit = $drafts->createDraft($page, (int) $this->admin->id);
+        $this->saveAs($edit, ['title' => 'Saved meanwhile']);
+        $read = fn(): Entry => Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        sleep(1);
+
+        $own = null;
+        $this->duringTwoRequests(function (callable $typist, callable $editor) use ($drafts, $edit, $read, &$own): void {
+            $endRequest = fn() => Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+            $readPage = $typist(function () use ($read): Entry {
+                $this->startAutosave($read());
+
+                return $read();
+            });
+            $editor(fn() => $drafts->applyDraft($edit), function () use ($typist, $drafts, $readPage, $endRequest, &$own): void {
+                sleep(1);
+                $own = $typist(fn() => $drafts->createDraft($readPage, (int) $this->admin->id));
+                $typist($endRequest);
+            });
+            $editor($endRequest);
+        });
+        $this->assertSame('Saved meanwhile', $read()->title);
+        sleep(1);
+        $this->saveAs($own, ['postDate' => new \DateTime('2020-01-02 03:04:00')]);
+        $drafts->applyDraft($own);
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+
+        $saved = $read();
+        $this->assertSame(['Saved meanwhile', '2020'], [$saved->title, $saved->postDate->format('Y')]);
+    }
+
+    /** Craft's autosave of a draft, or the first one of a page, up to where Craft reads it */
+    private function startAutosave(Entry $entry): void
+    {
+        Craft::$app->getRequest()->setBodyParams(array_filter([
+            'elementId' => (string) $entry->getCanonicalId(),
+            'draftId' => (string) $entry->draftId,
+        ]));
+        $action = new InlineAction('save-draft', new ElementsController('elements', Craft::$app), 'actionSaveDraft');
+        Event::trigger(ElementsController::class, Controller::EVENT_BEFORE_ACTION, new ActionEvent($action));
     }
 
     /**

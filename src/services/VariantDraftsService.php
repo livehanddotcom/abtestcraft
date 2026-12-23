@@ -10,6 +10,7 @@ use craft\base\Element;
 use craft\base\ElementInterface;
 use craft\base\NestedElementInterface;
 use craft\behaviors\DraftBehavior;
+use craft\controllers\ElementsController;
 use craft\db\Table;
 use craft\elements\Address;
 use craft\elements\Entry;
@@ -43,7 +44,9 @@ use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestRecord;
+use yii\base\ActionEvent;
 use yii\base\Application;
+use yii\base\Controller;
 use yii\base\Event;
 
 /**
@@ -64,7 +67,7 @@ class VariantDraftsService extends Component
 {
     public const LOCKED_NOTES = 'Used by an A/B test. Don’t apply or delete this draft: end the test to publish it.';
 
-    /** Then the page's ID: held while a change of a tested page is on its way into its variants */
+    /** Then the page's ID: held while a change of a tested page is on its way into its variants, or a draft is saved */
     private const SAVED_LOCK = 'abtestcraft:saved:';
 
     /** How long a publish waits for another publish of the same test to finish */
@@ -725,6 +728,41 @@ class VariantDraftsService extends Component
         $draft->setCanonicalId($pageId);
     }
 
+    /**
+     * Someone is typing in a variant, or starts typing in its page, which gives them a draft of it. Craft does both
+     * without a lock, and took the result for up to date: a variant that was saved while the page was being merged into
+     * it had the title, dates and authors from before that, and a draft made while the page was being saved had its old
+     * content. Publishing the one, or saving the other, then undid the change on the page. So they wait for their turn,
+     * before Craft reads the draft or the page.
+     */
+    private function beforeDraftSaved(): void
+    {
+        if (!$this->hasDraftTests()) {
+            return;
+        }
+        $request = Craft::$app->getRequest();
+        $draftId = (int) $request->getBodyParam('draftId');
+        // (someone's own draft that's there already is left to Craft, which merges the page into it when it's applied)
+        $pageId = (new Query())
+            ->select(['t.controlEntryId'])
+            ->from(['t' => TestRecord::tableName()])
+            ->innerJoin(['v' => VariantsService::TABLE], '[[v.testId]] = [[t.id]]')
+            ->where(['not', ['v.draftId' => null]])
+            ->andWhere($draftId
+                ? ['v.draftId' => $draftId]
+                : ['t.controlEntryId' => (int) $request->getBodyParam('elementId')])
+            ->scalar();
+        if (!$pageId) {
+            return;
+        }
+        $unlock = $this->takeLock(self::SAVED_LOCK . (int) $pageId);
+        if ($unlock !== null) {
+            Craft::$app->onAfterRequest($unlock);
+        }
+        // (whoever had it may have published the variant)
+        $this->forgetDraftTests();
+    }
+
     private function publishLocked(Test $test, ?User $user, ?string $key, ?array $warnings): bool|string
     {
         // (publishProblem() looks the draft up again, so one published while this request waited is gone)
@@ -945,6 +983,13 @@ class VariantDraftsService extends Component
                     $this->handleEntrySaved($canonical, false);
                 }
             ));
+        });
+
+        // (before OpenDraftForm's, which compares the post with the draft)
+        Event::on(ElementsController::class, Controller::EVENT_BEFORE_ACTION, function (ActionEvent $event) {
+            if ($event->action->id === 'save-draft') {
+                FailOpen::run('Waiting for a tested page to be saved', fn() => $this->beforeDraftSaved());
+            }
         });
 
         // Saving a variant draft: keep its name and notes

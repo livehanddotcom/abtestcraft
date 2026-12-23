@@ -139,6 +139,8 @@ Drafts exist in every site of their page, and fields that aren't translatable ar
 
 The variant draft can stay open in the entry editor while someone edits the page. What you changed in it is kept, and what you didn't change follows the page.
 
+When several people work on a tested page at the same moment, saving it, editing it or its variant and publishing the variant wait for each other, normally for less than a second and at most 15. A form of the page that was open before the variant was published still has the page's old title, slug and dates, and saving it puts those back, as Craft does when two people edit any entry. Reload the page before editing it.
+
 For bigger changes to the page, end the test first, or make the same change in the variant draft.
 
 Uninstalling ABTestCraft leaves variant drafts as regular drafts. It deletes every test and its results, and leaves `config/abtestcraft.php` where it is. To stop tests but keep them, switch the plugin off in **Settings → Plugins** instead.
