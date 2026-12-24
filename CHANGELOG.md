@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.11.1] - 2026-12-23
+## [1.11.1] - 2026-12-24
 
 No database changes and no new settings.
 
@@ -13,6 +13,7 @@ No database changes and no new settings.
 - Craft's lists of entries, saving an entry and updating a cart are faster with the plugin installed, also on sites without tests. ABTestCraft now checks whether an entry, a cart or a visitor can be in a test before it prepares the database for its own work. A list of 100 entries takes 27 database statements instead of 827 on MySQL (22 without the plugin), and 22 instead of 422 on PostgreSQL (19 without). Saving a page while 56 tests run takes 37 instead of 235 on PostgreSQL (22 without). For someone who has never been in a test, updating a cart costs nothing extra, instead of 62 statements for 10 lines on MySQL.
 
 ### Fixed
+- A block no longer shows twice on a tested page. With Craft 5.5 to 5.9.6 and blocks shown as cards, that happened when someone added a block to the page during a test and later corrected it in its slideout. The page's next edit then took the block away from the variant, and publishing the variant removed it from the page. On newer versions of Craft it could still happen after reverting a page that had been edited on one of those and, up to 5.12.5, when a script had changed the variant's blocks. Soon after the update, ABTestCraft repairs the tests this has happened to, through Craft's queue. It doesn't give the block back to a variant that has got another new block since: check those yourself. If a page still shows a block twice, its variant has been published or deleted: delete one of the two. A block that's gone from a page is still in the page's revisions.
 - A test scheduled to start at the moment another test on the same page ends now starts. The check started tests before it ended others, so the second test was refused and lost its start time, the first one ended, and no test ran.
 - A paused test can't be ended with **Variant wins, show it to everyone** while another test runs on its page. It said the variant was shown, but visitors got the other test. The message names that test, and nothing changes. A test that ends by itself still ends: its email says why its winner isn't shown. The same goes when the variant's page or draft is gone.
 - A running or paused test restored from the trash after its end time stays paused, without an end time. It ended by itself a minute later, and an ended test can't be started again.

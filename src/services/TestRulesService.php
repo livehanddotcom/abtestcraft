@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\helpers\Db;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
@@ -167,6 +168,12 @@ class TestRulesService extends Component
         if (ABTestCraft::getInstance()->pageCache->clearIfBlitzIsBackOn()) {
             $log[] = 'Blitz was switched back on, so the tests\' cached pages were cleared.';
         }
+
+        // Once after an update: what 1.11.0 and earlier may have done to variants (R43-1)
+        FailOpen::run(
+            'Looking for variants to repair',
+            fn() => ABTestCraft::getInstance()->variantDrafts->repairVariantsOnce()
+        );
 
         // Switched back on by a deploy: pages cached while it was off. Or off without any event, which shows as a
         // running test's page in Blitz (R16-D1)
