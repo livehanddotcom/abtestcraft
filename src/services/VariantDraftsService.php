@@ -472,7 +472,8 @@ class VariantDraftsService extends Component
         $this->dropFalseChanges($copies[0]);
         // (before the rest: that changes when blocks were last merged, which this goes by, R22-R-2)
         $this->noteRemovedBlocks((int) $draft->id);
-        $this->markChangedInFull($this->settleRemovedBlocks($draft));
+        [$changedIds, $copiesInside] = $this->settleRemovedBlocks($draft);
+        $this->markChangedInFull($changedIds);
         $this->shareChangedNestedFields((int) $draft->id);
         $before = $this->blockOrder((int) $draft->id);
         try {
@@ -480,9 +481,29 @@ class VariantDraftsService extends Component
         } finally {
             unset($this->removedBlocks[(int) $draft->id]);
         }
+        $this->mergeSkippedBlocks($copiesInside);
         $this->untieBlockOrder((int) $draft->id, $before);
 
         return $isRepaired;
+    }
+
+    /**
+     * Craft's merge takes the draft's copy of a block as up to date, with everything in it, unless the page's block was
+     * saved since. Before Craft 5.12, saving a block by itself (opened in a browser tab of its own, or by a script)
+     * didn't touch the block it's in: the change didn't reach a variant that had changed something else in the same
+     * block, and publishing it undid the change (R43-L-6). Those are merged here.
+     *
+     * @param int[] $copyIds The draft's copies of blocks that are inside others, and that changed on the page
+     */
+    private function mergeSkippedBlocks(array $copyIds): void
+    {
+        $elements = Craft::$app->getElements();
+        foreach ($copyIds as $id) {
+            $copy = $elements->getElementById($id, null, '*', ['status' => null, 'unique' => true]);
+            if ($copy !== null && $copy::trackChanges() && ElementHelper::isOutdated($copy)) {
+                $elements->mergeCanonicalChanges($copy);
+            }
+        }
     }
 
     /**
@@ -2005,13 +2026,13 @@ class VariantDraftsService extends Component
      * edited it, removed when it didn't (as the README says). Also lets a copy merged in the same second as the
      * page's block was saved get that save.
      *
-     * @return int[] The page's blocks that changed since they were merged into the draft's copies, and the blocks
-     *     they're in
+     * @return array{0: int[], 1: int[]} The page's blocks that changed since they were merged into the draft's copies,
+     *     and the blocks they're in; and the draft's copies of those inside another block that are still on the page
      */
     private function settleRemovedBlocks(Entry $draft): array
     {
         if (!$draft->id) {
-            return [];
+            return [[], []];
         }
         // The draft's own blocks, and the blocks inside those, at any depth (R14-M1: a block inside a block the
         // variant edited is the copy's, not the draft's)
@@ -2021,6 +2042,7 @@ class VariantDraftsService extends Component
         $seen = [];
         $ownerOf = [];
         $changed = [];
+        $changedInside = [];
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $rows = (new Query())
                 ->select([
@@ -2046,6 +2068,9 @@ class VariantDraftsService extends Component
                     $ownerOf[$id] = (int) $row['ownerId'];
                     if ($row['canonicalUpdated'] >= ($row['dateLastMerged'] ?? $row['dateCreated'])) {
                         $changed[] = $id;
+                        if ($depth > 0 && $row['canonicalDeleted'] === null) {
+                            $changedInside[] = $id;
+                        }
                     }
                 }
                 if ($row['hasCanonical'] !== null && $row['canonicalDeleted'] !== null) {
@@ -2092,7 +2117,7 @@ class VariantDraftsService extends Component
             }
         }
 
-        return array_keys($changedCanonicalIds);
+        return [array_keys($changedCanonicalIds), $changedInside];
     }
 
     /**

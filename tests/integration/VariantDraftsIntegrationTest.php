@@ -3456,6 +3456,43 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * R43-L-6: a block inside a block, opened in a browser tab of its own and saved there. Before Craft 5.12 that didn't
+     * touch the block it's in, so Craft's merge skipped both: a variant that had changed something else in it never got
+     * the edit, and publishing it undid the edit
+     */
+    public function testABlockInAGroupSavedByItselfReachesTheVariant(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $this->testOnAPageWithAGroup();
+        $x = $this->blocksOf($page, $matrix)[0];
+        $ys = $this->blocksOf($x, $inner);
+        $text = $this->textField($inner, $ys[0]->getType()->handle);
+        $ids = array_map(fn(Entry $y) => (string) $y->id, $ys);
+        $variants = array_replace($item('Y1'), ['fields' => [$text => 'As the variant has it']]);
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], [
+            'X' => $group('X', ['sortOrder' => $ids, 'entries' => [$ids[0] => $variants]]),
+        ]);
+
+        $dates = [(int) $x->id => $x->dateUpdated, (int) $page->id => $page->dateUpdated];
+        $this->saveAs($ys[0], ['title' => 'Y1, corrected in its own tab']);
+        foreach ($dates as $id => $date) {
+            // (what it's in, as Craft before 5.12 leaves it)
+            Db::update('{{%elements}}', ['dateUpdated' => Db::prepareDateForDb($date)], ['id' => $id], updateTimestamp: false);
+        }
+        Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+
+        $y1 = function (Entry $owner) use ($matrix, $inner, $text): array {
+            $y = $this->blocksOf($this->blocksOf($owner, $matrix)[0], $inner)[0];
+
+            return [$y->title, $y->getFieldValue($text)];
+        };
+        $expected = ['Y1, corrected in its own tab', 'As the variant has it'];
+        $this->assertSame($expected, $y1($test->getVariantEntry()));
+        sleep(1);
+        $this->publishWinner($test);
+        $this->assertSame($expected, $y1($page));
+    }
+
+    /**
      * R18-V5: the same tie as in the page's own blocks (R16-N4), between the blocks in a group: the page removes a
      * block the variant edited, and the next block got its place
      */

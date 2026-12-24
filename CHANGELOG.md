@@ -22,6 +22,7 @@ No database changes and no new settings.
 - No other test can start on a child page of a **Use a different entry** test that has only just started. With more than 50 child pages, ABTestCraft lists them in Craft's queue, and until that had run a second test was let through and both covered the same page.
 - What was edited on a tested page while ABTestCraft was switched off reaches its variants once it's switched back on, through Craft's queue. Visitors who get the variant saw the old content until the page's next save. If that has happened to a running test before this update, save its page once.
 - An ended test whose variant draft a new test uses can be saved again, to add its learnings for example. It was refused with "That draft is already the variant of the test …".
+- On Craft before 5.12, a block inside another block that's opened in a browser tab of its own and saved there reaches the variant, also when the variant has changed something else in the outer block. Visitors who get the variant didn't see the change, and publishing the variant undid it.
 
 ## [1.11.0] - 2026-12-21
 
