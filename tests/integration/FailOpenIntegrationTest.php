@@ -13,6 +13,11 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\helpers\VisitorRequest;
+use livehand\abtestcraft\jobs\CheckTestRulesJob;
+use livehand\abtestcraft\jobs\RebuildCascadeJob;
+use livehand\abtestcraft\jobs\RecheckExcludedStatusesJob;
+use livehand\abtestcraft\jobs\SendEmailJob;
+use livehand\abtestcraft\jobs\UpdateVariantDraftsJob;
 use livehand\abtestcraft\services\CascadeService;
 use livehand\abtestcraft\services\ConsentService;
 use livehand\abtestcraft\services\StateService;
@@ -748,6 +753,40 @@ class FailOpenIntegrationTest extends Unit
             $db->slaves = $saved[0];
             $slave($saved[1]);
         }
+    }
+
+    /**
+     * R43-J-1: a job that waited in Craft's queue until the plugin was switched off failed, with an error in PHP's
+     * words. Switching it on again does what most of them were for; an email isn't decided on twice, so its job still
+     * fails, and says why.
+     */
+    public function testJobsStillWaitingWhenThePluginIsSwitchedOff(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $plugins = Craft::$app->getPlugins();
+        $queue = Craft::$app->getQueue();
+        $this->assertTrue($plugins->isPluginEnabled('abtestcraft'));
+        $info = new \ReflectionProperty($plugins, '_storedPluginInfo');
+        $stored = $info->getValue($plugins);
+        $info->setValue($plugins, array_replace_recursive($stored, ['abtestcraft' => ['enabled' => false]]));
+        ABTestCraft::setInstance(null);
+        $message = null;
+        try {
+            (new CheckTestRulesJob(['testId' => 1]))->execute($queue);
+            (new RebuildCascadeJob(['testId' => 1]))->execute($queue);
+            (new RecheckExcludedStatusesJob())->execute($queue);
+            (new UpdateVariantDraftsJob(['pageId' => 1]))->execute($queue);
+            (new SendEmailJob(['subject' => 'A winner', 'body' => 'Text', 'context' => 'winner']))->execute($queue);
+        } catch (\RuntimeException $e) {
+            $message = $e->getMessage();
+        } finally {
+            ABTestCraft::setInstance($plugin);
+            $info->setValue($plugins, $stored);
+        }
+        $this->assertSame(
+            'ABTestCraft is switched off, so this email wasn’t sent. Switch it on, then retry this job.',
+            $message
+        );
     }
 
     public function testWithoutAFailureItsResultAndWorkStand(): void

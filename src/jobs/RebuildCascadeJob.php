@@ -32,6 +32,10 @@ class RebuildCascadeJob extends BaseJob
      */
     public function execute($queue): void
     {
+        if (!Craft::$app->getPlugins()->isPluginEnabled('abtestcraft')) {
+            // Switched off while this waited (R43-J-1): switching it on maps every test's child pages again
+            return;
+        }
         // Started: pages saved from now on may come after this run reads the structure, so they queue another
         ABTestCraft::getInstance()->state->set(CascadeService::QUEUED_REBUILD_KEY . $this->testId, '');
         $test = ABTestCraft::getInstance()->tests->getTestById($this->testId);
