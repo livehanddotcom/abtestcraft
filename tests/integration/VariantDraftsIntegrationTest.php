@@ -3155,6 +3155,8 @@ class VariantDraftsIntegrationTest extends Unit
                     $other = $this->testOnAPageWithAGroup();
                     $this->giveTheVariantItsOwnBlock($other);
                     $plugin->state->delete(VariantDraftsService::REPAIRED_KEY);
+                    // (nor just switched back on: then the check itself does it, from the console at once)
+                    $plugin->state->set(\livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY, '');
                     $jobs = [];
                     $plugin->rules->tick();
                     $this->assertArrayHasKey((int) $page->id, $jobs);

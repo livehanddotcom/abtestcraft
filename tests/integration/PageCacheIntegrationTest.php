@@ -408,12 +408,17 @@ class PageCacheIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($wonTest));
         $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($wonTest, Test::VARIANT_VARIANT, true));
 
-        foreach ([Plugins::EVENT_AFTER_ENABLE_PLUGIN, Plugins::EVENT_BEFORE_DISABLE_PLUGIN] as $eventName) {
-            $this->invalidatedTags = [];
-            Event::trigger(Plugins::class, $eventName, new PluginEvent(['plugin' => ABTestCraft::getInstance()]));
+        try {
+            foreach ([Plugins::EVENT_AFTER_ENABLE_PLUGIN, Plugins::EVENT_BEFORE_DISABLE_PLUGIN] as $eventName) {
+                $this->invalidatedTags = [];
+                Event::trigger(Plugins::class, $eventName, new PluginEvent(['plugin' => ABTestCraft::getInstance()]));
 
-            $this->assertContains("element::{$running->id}", $this->invalidatedTags, $eventName);
-            $this->assertContains("element::{$won->id}", $this->invalidatedTags, $eventName);
+                $this->assertContains("element::{$running->id}", $this->invalidatedTags, $eventName);
+                $this->assertContains("element::{$won->id}", $this->invalidatedTags, $eventName);
+            }
+        } finally {
+            // (or the next check, in some other test, takes the plugin for just switched back on)
+            ABTestCraft::getInstance()->state->set(\livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY, '');
         }
 
         // Another plugin switched on: nothing to do
