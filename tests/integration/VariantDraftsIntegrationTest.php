@@ -3440,9 +3440,14 @@ class VariantDraftsIntegrationTest extends Unit
                         $elements->mergeCanonicalChanges($draft);
                     }
                     if ($isVariantSaved) {
+                        // (after the gap two have the same place, and Postgres gives those in any order: the older
+                        // one first, as the plugin does)
+                        $blocks = $this->blocksOf($draft, $matrix);
+                        usort($blocks, fn(Entry $a, Entry $b) => [$a->getSortOrder(), $a->id]
+                            <=> [$b->getSortOrder(), $b->id]);
                         $draft->setFieldValue($matrix, ['entries' => [], 'sortOrder' => array_map(
                             fn(Entry $block) => (string) $block->id,
-                            $this->blocksOf($draft, $matrix)
+                            $blocks
                         )]);
                         $this->saveAs($draft, []);
                     }
