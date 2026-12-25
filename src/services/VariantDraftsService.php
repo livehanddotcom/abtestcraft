@@ -2097,7 +2097,7 @@ class VariantDraftsService extends Component
      * Otherwise Craft deleted them with the copy for good, and with them their place in the page's revisions: a
      * revision from before the test came back with an empty group (R16-N1).
      */
-    public function giveBackKeptBlocks(int $copyId): void
+    private function giveBackKeptBlocks(int $copyId): void
     {
         $entry = null;
         $this->updateKeptBlocks(function (array $kept) use ($copyId, &$entry) {

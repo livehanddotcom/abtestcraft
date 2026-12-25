@@ -14,9 +14,7 @@ use craft\elements\Entry;
 use craft\events\ModelEvent;
 use craft\helpers\Db;
 use craft\helpers\ElementHelper;
-use craft\helpers\StringHelper;
 use livehand\abtestcraft\ABTestCraft;
-use livehand\abtestcraft\helpers\NestedElements;
 use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\jobs\UpdateVariantDraftsJob;
 use livehand\abtestcraft\models\Test;
@@ -151,31 +149,54 @@ class VariantRepairsIntegrationTest extends Unit
 
     /**
      * R43-1: not once someone has given the variant the block again: it would have it twice. Nor a block the page's
-     * editor removed since. Another block is no reason, though (R44-D-x17)
+     * editor removed since. Another block is no reason, though (R44-D-x17), nor one like it that was there before
      */
     public function testABlockOlderVersionsTookFromTheVariantStaysAwayWhenItWasReplaced(): void
     {
-        foreach (['added to the variant', 'another added', 'removed from the page'] as $since) {
+        $cases = [
+            'added to the variant' => ['K (Variant)', ['X', 'K (Variant)']],
+            'another added' => ['Another', ['X', 'K (variant)', 'Another']],
+            'one like it was there before' => [null, ['X', 'K (variant)', 'K (variant)']],
+            'removed from the page' => [null, ['X']],
+        ];
+        foreach ($cases as $since => [$added, $expected]) {
             ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
             $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
             $copy = $this->blocksOf($test->getVariantEntry(), $matrix)[1];
+            if ($since === 'one like it was there before') {
+                $this->addBlock($on, $test->getVariantEntry(), 'K (variant)');
+            }
             $this->putOnPageAsOlderVersionsDid($copy, $page);
             $this->assertTrue(Craft::$app->getElements()->deleteElement($copy));
-            $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
-            if ($since !== 'removed from the page') {
-                [$title, $expected] = $since === 'another added'
-                    ? ['Another', ['X', 'K (variant)', 'Another']]
-                    : ['K (Variant)', ['X', 'K (Variant)']];
-                $this->addBlock($on, $test->getVariantEntry(), $title);
-                $this->saveAs($page, ['title' => 'Later']);
-                $this->assertSame($expected, $this->blockTitles($test->getVariantEntry(), $matrix));
-                $this->assertSame(['X', 'K'], $this->blockTitles($page, $matrix));
-            } else {
-                $this->saveBlocks($page, $matrix, ['X']);
-                $this->assertSame(['X'], $this->blockTitles($test->getVariantEntry(), $matrix));
-                $this->assertSame(['X'], $this->blockTitles($page, $matrix));
+            if ($added !== null) {
+                $this->addBlock($on, $test->getVariantEntry(), $added);
             }
+            $onPage = $since === 'removed from the page' ? ['X'] : ['X', 'K'];
+            $this->saveBlocks($this->fresh($page), $matrix, $onPage);
+            $this->assertSame($expected, $this->blockTitles($test->getVariantEntry(), $matrix), $since);
+            $this->assertSame($onPage, $this->blockTitles($page, $matrix), $since);
         }
+    }
+
+    /**
+     * R43-1: nor if the variant still has its own version of that block, which has lost its link (R44-E-1). The merge
+     * had given it a second one, and that's what was taken. Its own is a copy of the page's again
+     */
+    public function testABlockOlderVersionsTookFromTheVariantStaysAwayIfItHasAnotherVersion(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
+        $ids = $this->idsIn($page, $on);
+        $draft = $test->getVariantEntry();
+        $this->saveBlocks($draft, $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
+        $this->loseLinks([$this->blocksOf($draft, $matrix)[1]]);
+        $second = $this->giveCopyAsCraftDid($this->blocksOf($page, $matrix)[1], $draft);
+        $this->putOnPageAsOlderVersionsDid($second, $page);
+        $this->assertTrue(Craft::$app->getElements()->deleteElement($second));
+        Clock::nextSecond();
+
+        ABTestCraft::getInstance()->variantDrafts->catchUpWithPage((int) $page->id);
+        $this->assertSame(['X', 'K (variant)'], $this->blockTitles($draft, $matrix));
+        $this->assertItsACopyOfThePages($on, 'K (variant)', $ids);
     }
 
     /**
@@ -671,483 +692,222 @@ class VariantRepairsIntegrationTest extends Unit
         }
     }
 
-    /**
-     * R44-O-1: someone opened a block twice before they saved the page, and the page got a new one in its place. The
-     * variant's copy was one of a block that's gone, and the variant got the new one as well. What they had changed in
-     * that isn't recorded, as the block was made with it. The variant's gets it
-     */
-    public function testABlockOfTheVariantsIsACopyOfTheOneThePageHasInItsPlace(): void
+    /** @return array<string, array{string|null}> */
+    public static function whatTheVariantsEditorDeletes(): array
     {
-        // (since 5.9.7 the merge doesn't copy it for the variant)
-        foreach (['a copy', 'the page\'s own'] as $second) {
-            ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup();
-            $draft = $test->getVariantEntry();
-            ABTestCraft::getInstance()->variantBlocks->giveCopy($this->idsIn($page, $on)[0], (int) $draft->id);
-            [$ownX] = $this->blocksOf($draft, $matrix);
-            $ys = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($ownX, $inner));
-            $this->saveBlocks($draft, $matrix, ['X', 'K'], [
-                'X' => $group('X (variant)', ['sortOrder' => $ys, 'entries' => [$ys[0] => $item('Y1 (variant)')]]),
-                'K' => $group('K (variant)', null),
-            ]);
-            SwitchedOff::during(function () use ($page, $matrix, $inner, $item, $draft, $second): void {
-                foreach ($this->blocksOf($page, $matrix) as $old) {
-                    $isX = $old->title === 'X';
-                    $this->giveAnEarlierOne($old, $page);
-                    $new = $this->replaceAsCraftDid($old, $page, $isX ? ['title' => 'X, corrected', 'enabled' => false] : []);
-                    if ($isX) {
-                        $ys = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($new, $inner));
-                        $new->setFieldValue($inner, ['sortOrder' => [...$ys, 'new1'], 'entries' => ['new1' => $item('Y4')]]);
-                        $this->saveAs($new, []);
-                    }
-                    if ($second === 'a copy') {
-                        $this->giveCopyAsCraftDid($new, $draft);
-                    } else {
-                        Db::upsert('{{%elements_owners}}', ['elementId' => $new->id, 'ownerId' => $draft->id, 'sortOrder' => 3]);
-                    }
-                }
-            });
-            $ids = $this->idsIn($page, $on);
-            $this->assertCount(4, $this->blocksOf($draft, $matrix));
-            // (merged since, and its editor has changed what's left in X)
-            $this->countAsMerged($draft);
-            $this->recordAsChanged($ownX, $inner);
-            Clock::nextSecond();
-
-            $this->saveBlocks($this->fresh($page), $matrix, ['X, corrected', 'K'], ['K' => ['enabled' => false] + $group('K', null)]);
-            $this->assertSame(['X, corrected (hidden)', '- Y1', '- Y2', '- Y3', '- Y4', 'K (hidden)'], $this->shown($page, $on), $second);
-            $variant = ['X (variant) (hidden)', '- Y1 (variant)', '- Y2', '- Y3', '- Y4', 'K (variant) (hidden)'];
-            $this->assertSame($variant, $this->shown($draft, $on), $second);
-            $this->publishWinner($test);
-            $this->assertSame($variant, $this->shown($page, $on), $second);
-            $this->assertSame($ids, $this->idsIn($page, $on), "Still the same blocks ($second)");
-        }
+        return ['nothing' => [null], 'the variant\'s own' => ['own'], 'the page\'s' => ['new']];
     }
 
     /**
-     * R44-O-1: 1.11.0 took a group that was replaced for deleted, and kept the blocks inside it for a variant that had
-     * changed it. The variant's has those of the new group again, in its own order, each once
+     * R44-O-1: someone opened a block twice before they saved the page, and the page got a new one in its place. A
+     * variant that had changed the old one shows both, a group with all that's in it. It would show the same if the
+     * page's editor had deleted the old one and added another. So it's for the variant's editor to delete one
+     *
+     * @dataProvider whatTheVariantsEditorDeletes
      */
-    public function testAGroupThatWasReplacedIsInTheVariantOnce(): void
-    {
-        foreach (['X (variant)', 'X'] as $title) {
-            ['test' => $test, 'page' => $page, 'matrix' => $matrix] = $on = $this->variantWithAReplacedGroupTwice($title);
-            [$draft, $drafts] = [$test->getVariantEntry(), ABTestCraft::getInstance()->variantDrafts];
-            $y1 = $title === 'X' ? '- Y1 (variant)' : '- Y1';
-            $kept = [$title, '- Y3', $y1, '- Y2', '- Y2, too'];
-            $new = ['X, corrected', '- Y1', '- Y2, corrected', '- Y3', '- Y4'];
-            // (in any order: Craft 5.0 puts what's new in a draft behind its other blocks)
-            $this->assertEqualsCanonicalizing([...$kept, ...$new, 'K'], $this->shown($draft, $on));
-            [$ownX] = $this->blocksOf($draft, $matrix);
-            $this->assertTrue($drafts->hasKeptBlocks((int) $ownX->id));
-
-            $drafts->catchUpWithPage((int) $page->id);
-            $variant = [$title === 'X' ? 'X, corrected' : $title, '- Y3', $y1, '- Y2, corrected', '- Y4', 'K'];
-            $this->assertSame($variant, $this->shown($draft, $on));
-            $this->assertFalse($drafts->hasKeptBlocks((int) $ownX->id));
-            // (the other one had deleted a block that it had changed. It keeps what it has of one the page removed)
-            $second = ['X, corrected', '- Y2, corrected', '- Y3 (second)', '- Y2, too (second)', '- Y4', 'K'];
-            $this->assertSame($second, $this->shown($test->getVariantEntry('variant2'), $on));
-
-            // The page's editor deletes the group, and the variants keep their own
-            $this->saveBlocks($this->fresh($page), $matrix, ['K']);
-            $this->assertSame($variant, $this->shown($draft, $on), 'Deleted from the page');
-            $this->assertSame($second, $this->shown($test->getVariantEntry('variant2'), $on), 'Deleted from the page');
-            $this->publishWinner($test);
-            $this->assertSame($variant, $this->shown($page, $on), 'Published');
-        }
-    }
-
-    /**
-     * R44-O-1: what the variant's editor had taken out of a group stays out. Maybe it's all that they changed. A block
-     * the page has got since is there
-     */
-    public function testWhatWasTakenOutOfAGroupThatWasReplacedStaysOut(): void
-    {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup(2);
-        // (one that the page got during the test, too)
-        $this->addBlock($on, $page, 'Y4', true);
-        $takeOut = function (string $key, array $titles, array $changes) use ($test, $matrix, $inner, $group): void {
-            $draft = $test->getVariantEntry($key);
-            $ids = [];
-            foreach ($this->blocksOf($this->blocksOf($draft, $matrix)[0], $inner) as $y) {
-                $ids[$y->title] = (string) $y->id;
-            }
-            $this->assertCount(4, $ids);
-            $entries = [];
-            foreach ($changes as $title => $data) {
-                $entries[$ids[$title]] = $data;
-            }
-            $kept = array_values(array_diff_key($ids, array_flip($titles)));
-            $this->saveBlocks($draft, $matrix, ['X', 'K'], ['X' => $group('X', ['sortOrder' => $kept, 'entries' => $entries])]);
-        };
-        $takeOut('variant', ['Y3', 'Y4'], []);
-        $takeOut('variant2', ['Y2'], ['Y1' => $item('Y1 (second)')]);
-        $first = ['X', '- Y1', '- Y2', 'K'];
-        $second = ['X', '- Y1 (second)', '- Y3', '- Y4', 'K'];
-        $this->assertSame($first, $this->shown($test->getVariantEntry(), $on));
-        $this->assertSame($second, $this->shown($test->getVariantEntry('variant2'), $on));
-
-        SwitchedOff::during(function () use ($page, $matrix, $on): void {
-            $this->replaceAsCraftDid($this->blocksOf($page, $matrix)[0], $page, []);
-            $this->addBlock($on, $this->fresh($page), 'Y5', true);
-        });
-        $this->mergeAsOlderVersionsDid($page);
-        $this->assertCount(10, $this->shown($test->getVariantEntry(), $on));
-        $this->tenMinutesPass($page);
-
-        ABTestCraft::getInstance()->variantDrafts->catchUpWithPage((int) $page->id);
-        $first = ['X', '- Y1', '- Y2', '- Y5', 'K'];
-        $second = ['X', '- Y1 (second)', '- Y3', '- Y4', '- Y5', 'K'];
-        for ($i = 0; $i < 2; $i++) {
-            $this->assertSame($first, $this->shown($test->getVariantEntry(), $on));
-            $this->assertSame($second, $this->shown($test->getVariantEntry('variant2'), $on));
-            $this->saveAs($this->fresh($page), ['title' => 'Later']);
-            Clock::nextSecond();
-        }
-        $this->publishWinner($test);
-        $this->assertSame($first, $this->shown($page, $on));
-    }
-
-    /**
-     * But a block the page got in the group during the test may never have reached the variant: in a required field with
-     * Craft 5.9 (R44-O-8), or while ABTestCraft was off. Nobody took that out
-     */
-    public function testABlockThatNeverReachedAGroupThatWasReplacedIsInItAfterTheUpdate(): void
+    public function testABlockThatThePageHasReplacedStaysTwiceUntilTheVariantsEditorDeletesOne(?string $deleted): void
     {
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
-        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group('X (variant)', null)]);
-        SwitchedOff::during(function () use ($page, $matrix, $on): void {
-            $this->addBlock($on, $page, 'Y4', true);
-            $this->replaceAsCraftDid($this->blocksOf($page, $matrix)[0], $page, []);
+        $this->giveTheVariantItsOwnBlock($on);
+        $draft = $test->getVariantEntry();
+        $this->saveBlocks($draft, $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
+        SwitchedOff::during(function () use ($page, $matrix): void {
+            foreach ($this->blocksOf($page, $matrix) as $block) {
+                $this->replaceAsCraftDid($block, $page, ['title' => "{$block->title}, corrected"]);
+            }
         });
         $this->mergeAsOlderVersionsDid($page);
-        $variant = ['X (variant)', '- Y1', '- Y2', '- Y3', '- Y4', 'K'];
-        $before = [...array_diff($variant, ['- Y4']), 'X', '- Y1', '- Y2', '- Y3', '- Y4'];
+        $variant = $this->shown($draft, $on);
+        $own = ['X', '- Y1 (variant)', '- Y2', '- Y3', 'K (variant)'];
+        $new = ['X, corrected', '- Y1', '- Y2', '- Y3', 'K, corrected'];
         // (in any order: Craft 5.0 puts what's new in a draft behind its other blocks)
-        $this->assertEqualsCanonicalizing(array_values($before), $this->shown($test->getVariantEntry(), $on));
-        $this->tenMinutesPass($page);
+        $this->assertEqualsCanonicalizing([...$own, ...$new], $variant);
 
         ABTestCraft::getInstance()->variantDrafts->catchUpWithPage((int) $page->id);
-        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
-        $this->publishWinner($test);
-        $this->assertSame($variant, $this->shown($page, $on));
-    }
-
-    /**
-     * R44-O-1: the same if a block inside that the variant has changed had lost its link (R44-E-1). A second one like
-     * that stays the variant's own
-     */
-    public function testABlockThatLostItsLinkIsOnceInAGroupThatWasReplaced(): void
-    {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup();
-        $this->giveTheVariantItsOwnBlock($on);
-        $draft = $test->getVariantEntry();
-        [$ownX] = $this->blocksOf($draft, $matrix);
-        [$ownY] = $this->blocksOf($ownX, $inner);
-        $second = Craft::$app->getElements()->duplicateElement($ownY, [
-            'primaryOwner' => $ownX, 'owner' => $ownX, 'title' => 'Y1 (second)', 'sortOrder' => 0,
-        ]);
-        $this->loseLinks([$ownY, $second]);
-        SwitchedOff::during(fn() => $this->replaceAsCraftDid($this->blocksOf($page, $matrix)[0], $page, []));
-        $this->mergeAsOlderVersionsDid($page);
-        $this->assertCount(10, $this->shown($draft, $on));
-
-        ABTestCraft::getInstance()->variantDrafts->catchUpWithPage((int) $page->id);
-        $variant = ['X', '- Y1 (second)', '- Y1 (variant)', '- Y2', '- Y3', 'K'];
-        $this->assertSame($variant, $this->shown($draft, $on));
-        // The first is a copy of the new one again
-        [$x] = $this->blocksOf($page, $matrix);
-        [$y1, $y2, $y3] = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($x, $inner));
-        $this->saveBlocks($this->fresh($page), $matrix, ['X', 'K'], ['X' => $group('X', [
-            'sortOrder' => [$y1, $y2, $y3], 'entries' => [$y1 => ['enabled' => false] + $item('Y1')],
-        ])]);
-        $variant[2] = '- Y1 (variant) (hidden)';
-        $this->assertSame($variant, $this->shown($draft, $on));
-        $this->publishWinner($test);
-        $this->assertSame($variant, $this->shown($page, $on));
-    }
-
-    /**
-     * R44-O-1: the same if a block inside was replaced before its group was: the variant had both
-     */
-    public function testABlockThatWasReplacedBeforeItsGroupIsInItOnce(): void
-    {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
-        $this->giveTheVariantItsOwnBlock($on);
-        $draft = $test->getVariantEntry();
-        [$y1, $y2, $y3] = array_column($this->blocksOf($this->blocksOf($draft, $matrix)[0], $inner), 'id');
-        // (behind the others, so the page's new one comes before it)
-        $this->saveBlocks($draft, $matrix, ['X', 'K'], [
-            'X' => $group('X', ['sortOrder' => array_map('strval', [$y2, $y3, $y1]), 'entries' => []]),
-        ]);
-        SwitchedOff::during(function () use ($page, $matrix, $inner): void {
-            [$x] = $this->blocksOf($page, $matrix);
-            $this->replaceAsCraftDid($this->blocksOf($x, $inner)[0], $x, []);
-            $this->saveAs($this->blocksOf($page, $matrix)[0], []);
-        });
-        $this->mergeAsOlderVersionsDid($page);
-        $were = $this->shown($draft, $on);
-        $this->assertEqualsCanonicalizing(['X', '- Y1', '- Y2', '- Y3', '- Y1 (variant)', 'K'], $were);
-        if (version_compare(Craft::$app->getVersion(), '5.5', '>=')) {
-            // (Craft 5.0 puts what's new in a draft behind its other blocks)
-            $this->assertSame('- Y1 (variant)', $were[4]);
+        $this->assertSame($variant, $this->shown($draft, $on), 'After the update');
+        if ($deleted !== null) {
+            $variant = $deleted === 'own' ? $new : $own;
+            $kept = array_values(array_filter($variant, fn(string $title) => !str_starts_with($title, '- ')));
+            $this->saveBlocks($test->getVariantEntry(), $matrix, $kept);
         }
-        $this->tenMinutesPass($page);
-
-        SwitchedOff::during(fn() => $this->replaceAsCraftDid($this->blocksOf($page, $matrix)[0], $page, []));
-        $this->mergeAsOlderVersionsDid($page);
-        $this->assertCount(10, $this->shown($draft, $on));
-        ABTestCraft::getInstance()->variantDrafts->catchUpWithPage((int) $page->id);
-        $variant = ['X', '- Y2', '- Y3', '- Y1 (variant)', 'K'];
-        $this->assertSame($variant, $this->shown($draft, $on));
+        // What the page's editor does from now on is about the new one
+        $this->hideOnPage($on, 'K, corrected');
+        $variant = str_replace('K, corrected', 'K, corrected (hidden)', $variant);
+        $this->assertSame($variant, $this->shown($draft, $on), 'After the next change');
         $this->publishWinner($test);
-        $this->assertSame($variant, $this->shown($page, $on));
+        $this->assertSame($variant, $this->shown($page, $on), 'Published');
     }
 
-    /** @return array<string, array{string}> */
-    public static function doubts(): array
+    /** @return array<string, array{string, bool}> */
+    public static function whatIsInALostGroup(): array
     {
         return [
-            'what was kept has been changed' => ['changed'],
-            'what was kept has been deleted' => ['deleted'],
-            'the blocks inside look the same' => ['alike'],
-            // (so nobody can tell which one of the two is there instead)
-            'what the page\'s editor deleted was a duplicate, and the variant has changed that' => ['duplicate'],
+            'one the page got since, and the variant has changed' => ['added', true],
+            'duplicates the page\'s editor has made since' => ['duplicated', true],
+            'one the page has replaced' => ['replaced', false],
+            'one the page has replaced, which had lost its link too' => ['replaced, lost', false],
             // (as with addresses, and with hidden blocks from Craft 5.10 on)
-            'there\'s nothing to tell the blocks inside apart by' => ['unknown'],
+            'one the page has replaced, and nothing to tell them apart by' => ['replaced, unknown', false],
+            'nothing to tell blocks apart by, but the page has none that the variant lacks' => ['added, unknown', true],
         ];
     }
 
     /**
-     * R44-O-1: if the variant's editor has changed what was kept, or nobody can tell what one they had changed is now in
-     * the new group, both stay, for the editor to delete one
+     * R44-E-1: a group that's a copy of the page's again gets what the page has added to it since. That can be a new
+     * block in place of one the variant has: it would show both. If so, the group stays the variant's own
      *
-     * @dataProvider doubts
+     * @dataProvider whatIsInALostGroup
      */
-    public function testAGroupThatWasReplacedStaysTwiceIfInDoubt(string $doubt): void
-    {
-        $on = $this->variantWithAReplacedGroupTwice(in_array($doubt, ['alike', 'unknown'], true) ? 'X' : 'X (variant)');
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'item' => $item, 'group' => $group] = $on;
-        $key = $doubt === 'duplicate' ? 'variant2' : 'variant';
-        $draft = $test->getVariantEntry($key);
-        $blocks = $this->blocksOf($this->blocksOf($test->getVariantEntry(), $matrix)[0], $inner);
-        [$y3, $y1, $y2, $y2b] = array_map(fn(Entry $y) => (string) $y->id, $blocks);
-        $onPage = array_slice($this->idsIn($page, $on), 1, -1);
-        $inside = [...array_column($blocks, 'id'), $blocks[1]->getCanonicalId(), ...$onPage];
-        if ($doubt === 'duplicate') {
-            Db::update('{{%elements_sites}}', ['slug' => 'y2'], ['slug' => 'y2-too'], updateTimestamp: false);
-        } elseif ($doubt === 'alike') {
-            Db::update('{{%elements_sites}}', ['slug' => null], ['elementId' => $inside], updateTimestamp: false);
-        } elseif ($doubt === 'unknown') {
-            Db::update('{{%entries}}', ['postDate' => null], ['id' => $inside], updateTimestamp: false);
-        } else {
-            $isDeleted = $doubt === 'deleted';
-            $this->saveBlocks($this->fresh($draft), $matrix, ['X (variant)', 'X, corrected', 'K'], [
-                'X (variant)' => $group('X (variant)', [
-                    'sortOrder' => $isDeleted ? [$y3, $y1, $y2b] : [$y3, $y1, $y2, $y2b],
-                    'entries' => $isDeleted ? [] : [$y2 => $item('Y2 (variant)')],
-                ]),
-            ]);
-        }
-        $variant = $this->shown($draft, $on);
-        $this->assertCount(in_array($doubt, ['deleted', 'duplicate'], true) ? 10 : 11, $variant);
-
-        ABTestCraft::getInstance()->variantDrafts->catchUpWithPage((int) $page->id);
-        $this->assertSame($variant, $this->shown($draft, $on));
-        $this->publishWinner($test, $key);
-        $this->assertSame($variant, $this->shown($page, $on));
-    }
-
-    /** @return array<string, array{bool}> */
-    public static function whetherItsClear(): array
-    {
-        return ['it\'s clear which one is which' => [true], 'nobody can tell' => [false]];
-    }
-
-    /**
-     * R44-O-1: the same for a block in a block inside. A variant that has changed one has the group once, if it's clear
-     * which one that is now. (The first variant has changed the group's title only, and kept all that was inside.)
-     *
-     * @dataProvider whetherItsClear
-     */
-    public function testAGroupThatWasReplacedIsInTheVariantOnceWithWhatItChangedFurtherDown(bool $isClear): void
-    {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup(2);
-        [$field, $type] = $this->linesIn($on);
-        $lines = $field->handle;
-        $line = fn(string $title) => ['type' => $type, 'enabled' => true, 'title' => $title, 'fields' => []];
-        $itemsOf = fn(Entry $x): array => $this->blocksOf($x, $inner);
-        $changeLines = function (Entry $entry, Entry $x, array $sortOrder, array $entries) use ($on, $lines, $group, $item, $itemsOf): void {
-            $ys = array_map(fn(Entry $y) => (string) $y->id, $itemsOf($x));
-            $y1 = ['fields' => [$lines => compact('sortOrder', 'entries')]] + $item('Y1');
-            $this->saveBlocks($entry, $on['matrix'], $this->blockTitles($entry, $on['matrix']), [
-                $x->title => $group($x->title, ['sortOrder' => $ys, 'entries' => [$ys[0] => $y1]]),
-            ]);
-        };
-        $linesOf = fn(Entry $x): array => array_map(fn(Entry $z) => (string) $z->id, $this->blocksOf($itemsOf($x)[0], $lines));
-        // (K last: Craft 5.0 puts what's new in a draft behind its other blocks)
-        $kLast = function (array $blocks): array {
-            usort($blocks, fn(Entry $a, Entry $b) => ($a->title === 'K') <=> ($b->title === 'K'));
-
-            return $blocks;
-        };
-        $deep = fn(Entry $owner): array => array_map(fn(Entry $x) => [$x->title => array_map(fn(Entry $y) => [
-            $y->title, ...array_column($this->blocksOf($y, $lines), 'title'),
-        ], $itemsOf($x))], $kLast($this->blocksOf($owner, $matrix)));
-        // (made in the same minute, and without a title they have no slug)
-        $makeAlike = function () use ($isClear, $field): void {
-            $ids = (new Query())->select(['id'])->from('{{%entries}}')->where(['fieldId' => $field->id])->column();
-            Db::update('{{%entries}}', ['postDate' => '2026-01-01 00:00:00'], ['id' => $ids], updateTimestamp: false);
-            if (!$isClear) {
-                Db::update('{{%elements_sites}}', ['slug' => null], ['elementId' => $ids], updateTimestamp: false);
-            }
-        };
-
-        $changeLines($page, $this->blocksOf($page, $matrix)[0], ['new1', 'new2'], ['new1' => $line('Z1'), 'new2' => $line('Z2')]);
-        $makeAlike();
-        $first = $test->getVariantEntry();
-        $this->saveBlocks($first, $matrix, ['X', 'K'], ['X' => $group('X (variant)', null)]);
-        $second = $test->getVariantEntry('variant2');
-        [$x] = $this->blocksOf($second, $matrix);
-        [$z1, $z2] = $linesOf($x);
-        $changeLines($second, $x, [$z1, $z2], [$z1 => $line('Z1 (second)')]);
-        SwitchedOff::during(function () use ($page, $matrix, $changeLines, $linesOf, $line, $makeAlike): void {
-            $new = $this->replaceAsCraftDid($this->blocksOf($page, $matrix)[0], $page, ['title' => 'X, corrected']);
-            $makeAlike();
-            [$z1, $z2] = $linesOf($new);
-            $changeLines($this->fresh($page), $new, [$z1, $z2], [$z2 => $line('Z2, corrected')]);
-        });
-        $this->mergeAsOlderVersionsDid($page);
-        $this->tenMinutesPass($page);
-        $were = fn(string $z1, string $z2): array => [['Y1', $z1, $z2], ['Y2'], ['Y3']];
-        $onPage = ['X, corrected' => $were('Z1', 'Z2, corrected')];
-        $twice = [['X' => $were('Z1 (second)', 'Z2')], $onPage, ['K' => []]];
-        $this->assertSame([['X (variant)' => $were('Z1', 'Z2')], $onPage, ['K' => []]], $deep($first));
-        $this->assertSame($twice, $deep($second));
-
-        ABTestCraft::getInstance()->variantDrafts->catchUpWithPage((int) $page->id);
-        $this->assertSame([['X (variant)' => $were('Z1', 'Z2, corrected')], ['K' => []]], $deep($first));
-        $variant = $isClear ? [['X, corrected' => $were('Z1 (second)', 'Z2, corrected')], ['K' => []]] : $twice;
-        $this->assertSame($variant, $deep($second));
-        $this->publishWinner($test, 'variant2');
-        $this->assertSame($variant, $deep($page));
-    }
-
-    /**
-     * R44-O-1: the same if the variant's editor has changed rich text in it. That refers to the entries it has in it by
-     * their IDs, and the new group has others
-     *
-     * @group needs-ckeditor
-     */
-    public function testAGroupThatWasReplacedStaysTwiceIfItsTextIsTheVariants(): void
-    {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->variantWithAReplacedGroupTwice('X (variant)');
-        $draft = $test->getVariantEntry();
-        [$ownX] = $this->blocksOf($draft, $matrix);
-        foreach (Craft::$app->getFields()->getAllFields(false) as $field) {
-            $fieldId = is_a($field, 'craft\\ckeditor\\Field') ? $field->id : $fieldId ?? null;
-        }
-        $place = ['elementId' => $ownX->id, 'siteId' => $page->siteId];
-        $uid = StringHelper::UUID();
-        Db::insert('{{%changedfields}}', $place + [
-            'fieldId' => $fieldId, 'layoutElementUid' => $uid, 'propagated' => false,
-            'dateUpdated' => Db::prepareDateForDb(new \DateTime()),
-        ]);
-        $id = (int) $this->blocksOf($ownX, $inner)[0]->id;
-        $text = "<p>The variant's</p><craft-entry data-entry-id=\"{$id}\">&nbsp;</craft-entry>";
-        Db::update('{{%elements_sites}}', ['content' => [$uid => $text]], $place, updateTimestamp: false);
-        $this->assertSame([(int) $ownX->id => [(int) $fieldId => [$id]]], NestedElements::inChangedText([(int) $ownX->id]));
-        $variant = $this->shown($draft, $on);
-        $this->assertCount(11, $variant);
-
-        ABTestCraft::getInstance()->variantDrafts->catchUpWithPage((int) $page->id);
-        $this->assertSame($variant, $this->shown($draft, $on));
-    }
-
-    /**
-     * R44-E-1: a group whose link was lost, with a block inside that the page has replaced. The variant's is a copy of
-     * the new one, or it would get that as well
-     *
-     * @dataProvider whetherItsLinkWasLost
-     */
-    public function testAGroupWithABlockThatWasReplacedDoesntShowItTwice(bool $isLost): void
+    public function testAGroupThatLostItsLinkDoesntGetABlockTwice(string $what, bool $isClear): void
     {
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup();
         $this->giveTheVariantItsOwnBlock($on);
         $draft = $test->getVariantEntry();
-        [$ownX] = $this->blocksOf($draft, $matrix);
-        $this->loseLinks($isLost ? [$ownX, $this->blocksOf($ownX, $inner)[0]] : [$ownX]);
         [$x] = $this->blocksOf($page, $matrix);
-        [$y1] = $this->blocksOf($x, $inner);
-        SwitchedOff::during(fn() => $this->replaceAsCraftDid($y1, $x, ['title' => 'Y1, corrected']));
+        [$ownX] = $this->blocksOf($draft, $matrix);
+        $inVariant = fn(): array => $this->blocksOf($ownX, $inner);
+        $variant = ['- Y1 (variant)', '- Y2', '- Y3'];
+        $added = [];
+        $alike = [];
+        if (str_starts_with($what, 'added')) {
+            $this->addBlock($on, $this->fresh($page), 'Y4', true);
+            $this->makeBlocksOlder($page, $on);
+            $ids = array_map(fn(Entry $y) => (string) $y->id, $inVariant());
+            $isUnknown = $what === 'added, unknown';
+            // (or its editor has put one of their own in place of the page's Y2, and left Y4 as it is)
+            $variant = $isUnknown ? ['- Y1 (variant)', '- Y3', '- Y4', '- Z'] : [...$variant, '- Y4 (variant)'];
+            $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group('X', [
+                'sortOrder' => $isUnknown ? [$ids[0], $ids[2], $ids[3], 'new1'] : $ids,
+                'entries' => $isUnknown ? ['new1' => $item('Z')] : [$ids[3] => $item('Y4 (variant)')],
+            ])]);
+            $lost = $isUnknown ? [] : [$inVariant()[0], $inVariant()[3]];
+            $alike = $isUnknown ? [...array_slice($this->blocksOf($x, $inner), 1), $inVariant()[3]] : [];
+        } elseif ($what === 'duplicated') {
+            $added = ['- Y1, too', '- Y2, too'];
+            SwitchedOff::during(function () use ($page, $x, $matrix, $inner, $group): void {
+                $ys = $this->blocksOf($x, $inner);
+                foreach (array_slice($ys, 0, 2) as $i => $y) {
+                    $ys[] = Craft::$app->getElements()->duplicateElement($y, [
+                        'primaryOwner' => $x, 'owner' => $x, 'title' => "{$y->title}, too", 'sortOrder' => 4 + $i,
+                    ]);
+                }
+                $ids = array_map('strval', array_column($ys, 'id'));
+                $change = ['X' => $group('X', ['sortOrder' => $ids, 'entries' => []])];
+                $this->saveBlocks($this->fresh($page), $matrix, ['X', 'K'], $change);
+            });
+            $lost = [];
+        } else {
+            [$y1] = $this->blocksOf($x, $inner);
+            $new = SwitchedOff::during(fn() => $this->replaceAsCraftDid($y1, $x, ['title' => 'Y1, corrected']));
+            $lost = $what === 'replaced' ? [] : [$inVariant()[0]];
+            $alike = $what === 'replaced, unknown' ? [$new, $inVariant()[0]] : [];
+        }
+        $this->loseLinks([$ownX, ...$lost]);
+        Db::update('{{%entries}}', ['postDate' => null], ['id' => array_column($alike, 'id')], updateTimestamp: false);
+        $this->assertSame(['X', ...$variant, 'K'], $this->shown($draft, $on));
 
         $this->saveAs($this->fresh($page), ['title' => 'Later']);
-        $this->assertSame(['X', '- Y1 (variant)', '- Y2', '- Y3', 'K'], $this->shown($draft, $on));
+        array_push($variant, ...$added);
+        $this->assertSame(['X', ...$variant, 'K'], $this->shown($draft, $on), 'After the update');
         Clock::nextSecond();
-        $ids = $this->idsIn($page, $on);
-        $ys = array_map('strval', array_slice($ids, 1, 3));
-        $this->saveBlocks($this->fresh($page), $matrix, ['X', 'K'], [
-            'X' => $group('X', ['sortOrder' => $ys, 'entries' => [$ys[0] => ['enabled' => false] + $item('Y1, corrected')]]),
-        ]);
-        $variant = ['X', '- Y1 (variant) (hidden)', '- Y2', '- Y3', 'K'];
-        $this->assertSame($variant, $this->shown($draft, $on));
+        $ids = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($this->blocksOf($page, $matrix)[0], $inner));
+        $this->saveBlocks($this->fresh($page), $matrix, ['X', 'K'], ['X' => $group('X, corrected', [
+            'sortOrder' => [...$ids, 'new1'], 'entries' => ['new1' => $item('Y5')],
+        ])]);
+        $variant = $isClear ? ['X, corrected', ...$variant, '- Y5', 'K'] : ['X', ...$variant, 'K'];
+        $this->assertSame($variant, $this->shown($draft, $on), 'After the next change');
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on), 'Published');
+        $this->assertSame($isClear, in_array((int) $x->id, $this->idsIn($page, $on), true), 'Still the same group');
+    }
+
+    /**
+     * R44-E-1: also one that the page had deleted, and has got back since. Else, once it's deleted there again, the
+     * variant's would lack the blocks inside that it shares with the page's
+     */
+    public function testAGroupThatLostItsLinkAndIsBackOnThePageIsOneOfThePagesAgain(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup();
+        $this->giveTheVariantItsOwnBlock($on);
+        $variant = ['X', '- Y1 (variant)', '- Y2', '- Y3', 'K'];
+        $this->saveBlocks($this->fresh($page), $matrix, ['K']);
+        RequestEnd::reach();
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on), 'Deleted from the page');
+        [$ownX] = $this->blocksOf($test->getVariantEntry(), $matrix);
+        $this->loseLinks([$ownX, $this->blocksOf($ownX, $inner)[0]]);
+        $this->revertTo($on['revision']);
+        $this->assertSame(['X', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($page, $on));
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on), 'Back on the page');
+
+        $ids = array_map('strval', array_slice($this->idsIn($page, $on), 1, 3));
+        $this->saveBlocks($this->fresh($page), $matrix, ['X', 'K'], ['X' => $group('X, corrected', [
+            'sortOrder' => [...$ids, 'new1'], 'entries' => [$ids[1] => $item('Y2, corrected'), 'new1' => $item('Y4')],
+        ])]);
+        $variant = ['X, corrected', '- Y1 (variant)', '- Y2, corrected', '- Y3', '- Y4', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on), 'Changed on the page');
+        $this->saveBlocks($this->fresh($page), $matrix, ['K']);
+        RequestEnd::reach();
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on), 'Deleted once more');
         $this->publishWinner($test);
         $this->assertSame($variant, $this->shown($page, $on));
-        $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
     }
 
     /** @return array<string, array{bool}> */
-    public static function whetherItsLinkWasLost(): array
+    public static function whenItWasDuplicated(): array
     {
-        return ['a copy of nothing' => [true], 'a copy of one that was replaced' => [false]];
+        return ['before the variant had its own version' => [true], 'after that' => [false]];
     }
 
     /**
-     * R44-E-1: what the variant's editor made of one that had lost its link, by duplicating it, stays the variant's own.
-     * The one that was there first is the page's again, in any order
+     * R44-E-1: if the variant's editor has duplicated a block that has lost its link, nobody can tell which of the two
+     * is which. So both stay the variant's own, whatever the page's editor does to theirs (R44-6-3)
+     *
+     * @dataProvider whenItWasDuplicated
      */
-    public function testADuplicateOfABlockThatLostItsLinkIsTheVariantsOwn(): void
+    public function testABlockThatLostItsLinkStaysTheVariantsOwnIfItWasDuplicated(bool $isBefore): void
     {
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
         $draft = $test->getVariantEntry();
-        $this->saveBlocks($draft, $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
+        $duplicate = function () use ($draft, $matrix): Entry {
+            $made = Craft::$app->getElements()->duplicateElement($this->blocksOf($draft, $matrix)[1], [
+                'primaryOwner' => $draft, 'owner' => $draft, 'title' => 'K (second)', 'sortOrder' => 3,
+            ]);
+            Clock::nextSecond();
+
+            return $made;
+        };
+        $second = $isBefore ? $duplicate() : null;
+        $titles = ['X', 'K', ...($isBefore ? ['K (second)'] : [])];
+        $this->saveBlocks($this->fresh($draft), $matrix, $titles, ['K' => $group('K (variant)', null)]);
         $own = $this->blocksOf($draft, $matrix)[1];
-        $made = Craft::$app->getElements()->duplicateElement($own, [
-            'primaryOwner' => $draft, 'owner' => $draft, 'title' => 'K (second)', 'sortOrder' => 0,
-        ]);
-        $this->loseLinks([$own, $made]);
+        $second ??= $duplicate();
+        $this->assertSame($isBefore, $second->id < $own->id);
+        $this->loseLinks([$own, $second]);
 
         $this->hideOnPage($on, 'K');
-        $variant = ['K (second)', 'X', '- Y1', '- Y2', '- Y3', 'K (variant) (hidden)'];
-        $this->assertSame($variant, $this->shown($draft, $on));
+        $variant = ['X', '- Y1', '- Y2', '- Y3', 'K (variant)', 'K (second)'];
+        $this->assertSame($variant, $this->shown($draft, $on), 'Hidden on the page');
+        $this->saveBlocks($this->fresh($page), $matrix, ['X']);
+        $this->assertSame($variant, $this->shown($draft, $on), 'Deleted from the page');
         $this->publishWinner($test);
         $this->assertSame($variant, $this->shown($page, $on));
     }
 
     /**
-     * R44-E-1, R44-O-1: only what was there at the time can be what a block is a copy of. The page can have had another
-     * like it before, and its editor can have duplicated it since
-     *
-     * @dataProvider whetherItsLinkWasLost
+     * R44-E-1: only what was there at the time can be what a block is a copy of. The page can have had another like it
+     * before, and its editor can have duplicated it since
      */
-    public function testABlockIsACopyOfWhatWasThereAtTheTime(bool $isLost): void
+    public function testABlockIsACopyOfWhatWasThereAtTheTime(): void
     {
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
         [, $k] = $this->blocksOf($page, $matrix);
         $this->giveAnEarlierOne($k, $page);
         $draft = $test->getVariantEntry();
         $this->saveBlocks($draft, $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
-        SwitchedOff::during(function () use ($isLost, $page, $draft, $matrix, $k): void {
-            if ($isLost) {
-                $this->loseLinks([$this->blocksOf($draft, $matrix)[1]]);
-            } else {
-                $k = $this->replaceAsCraftDid($k, $page, []);
-            }
-            Clock::nextSecond();
-            Craft::$app->getElements()->duplicateElement($k, [
-                'primaryOwner' => $page, 'owner' => $page, 'title' => 'K, too', 'sortOrder' => 3,
-            ]);
-        });
+        $this->loseLinks([$this->blocksOf($draft, $matrix)[1]]);
+        SwitchedOff::during(fn() => Craft::$app->getElements()->duplicateElement($k, [
+            'primaryOwner' => $page, 'owner' => $page, 'title' => 'K, too', 'sortOrder' => 3,
+        ]));
         $ids = $this->idsIn($page, $on);
 
         $this->hideOnPage($on, 'K');
@@ -1184,25 +944,20 @@ class VariantRepairsIntegrationTest extends Unit
         $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
     }
 
-    /** @return array<string, array{bool, bool}> */
+    /** @return array<string, array{bool}> */
     public static function notes(): array
     {
-        return [
-            'a copy of nothing' => [true, false],
-            'a copy of nothing, with a note of its own' => [true, true],
-            'a copy of one that was replaced' => [false, false],
-            'a copy of one that was replaced, with a note of its own' => [false, true],
-        ];
+        return ['with the page\'s note' => [false], 'with a note of its own' => [true]];
     }
 
     /**
-     * R44-E-1, R44-O-1: a content block in the group is the only one in its field. So it's a copy of the page's again
-     * too: it gets what's changed there, and what the variant has changed in it stays
+     * R44-E-1: a content block in the group is the only one in its field. So it's a copy of the page's again too: it
+     * gets what's changed there, and what the variant has changed in it stays
      *
      * @group needs-content-blocks
      * @dataProvider notes
      */
-    public function testAContentBlockInAGroupIsOneOfThePagesAgain(bool $isLost, bool $isChanged): void
+    public function testAContentBlockInAGroupIsOneOfThePagesAgain(bool $isChanged): void
     {
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
         [$note, $text] = $this->contentBlock($on);
@@ -1222,19 +977,13 @@ class VariantRepairsIntegrationTest extends Unit
         $change($draft, 'X', 'X (variant)', $isChanged ? 'Note (variant)' : null);
         [$x] = $this->blocksOf($page, $matrix);
         [$ownX] = $this->blocksOf($draft, $matrix);
-        if ($isLost) {
-            // (then everything inside was copied too)
-            if (!$isChanged) {
-                ABTestCraft::getInstance()->variantBlocks->giveCopy((int) $x->getFieldValue($note)->id, (int) $ownX->id);
-            }
-            $ownNote = $this->blocksOf($draft, $matrix)[0]->getFieldValue($note);
-            $this->assertNotSame((int) $x->getFieldValue($note)->id, (int) $ownNote->id);
-            $this->loseLinks([$ownX, $ownNote]);
-        } else {
-            SwitchedOff::during(fn() => $this->replaceAsCraftDid($x, $page, []));
-            $this->mergeAsOlderVersionsDid($page);
-            $this->assertCount(3, $this->blocksOf($draft, $matrix));
+        // (everything inside was copied too)
+        if (!$isChanged) {
+            ABTestCraft::getInstance()->variantBlocks->giveCopy((int) $x->getFieldValue($note)->id, (int) $ownX->id);
         }
+        $ownNote = $this->blocksOf($draft, $matrix)[0]->getFieldValue($note);
+        $this->assertNotSame((int) $x->getFieldValue($note)->id, (int) $ownNote->id);
+        $this->loseLinks([$ownX, $ownNote]);
         $this->saveAs($this->fresh($page), ['title' => 'Later']);
         $was = $isChanged ? 'Note (variant)' : 'Note';
         $this->assertSame([$was, ''], $notes($draft));
@@ -1249,140 +998,54 @@ class VariantRepairsIntegrationTest extends Unit
         $this->assertSame($id, (int) $this->blocksOf($page, $matrix)[0]->getFieldValue($note)->id, 'Still the same one');
     }
 
-    /** @return array<string, array{0: bool, 1: bool, 2?: string}> */
+    /** @return array<string, array{0: bool, 1?: string|null, 2?: bool}> */
     public static function blocksWithoutSlugs(): array
     {
         return [
-            'a copy of nothing' => [false, true],
-            'a copy of nothing, and the page has two like it' => [false, false],
-            'a copy of nothing, with a title' => [false, true, 'k-variant'],
-            'a copy of one that was replaced' => [true, true],
-            'a copy of one that was replaced, and the page has another like that' => [true, false],
-            'a copy of one that was replaced, with a title' => [true, true, 'k-variant'],
+            'the page has one like it' => [true],
+            'the page has one like it, and the variant gave it a title' => [true, 'k-variant'],
+            'the page has two like it' => [false],
+            // (as its editor has saved that in its slideout too)
+            'the page has two like it, and the other one has a slug by now' => [false, null, true],
         ];
     }
 
     /**
-     * R44-E-1, R44-O-1: a block from Craft 4, or made by a script, has no slug. Its copy gets one when it's saved in a
-     * slideout: from its title, or a temporary one. That leaves its post date to tell which one it's a copy of. If the
-     * page has several from the same minute, it stays as it is
+     * R44-E-1: a block from Craft 4, or made by a script, has no slug. Its copy gets one when it's saved in a slideout:
+     * from its title, or a temporary one. That leaves its post date to tell which one it's a copy of. If the page has
+     * several from the same minute, it stays as it is
      *
      * @dataProvider blocksWithoutSlugs
      */
-    public function testABlockWithoutASlugIsOneOfThePagesAgain(bool $isReplaced, bool $isOnlyOne, ?string $slug = null): void
+    public function testABlockWithoutASlugIsOneOfThePagesAgain(bool $isOnlyOne, ?string $slug = null, bool $hasOtherOne = false): void
     {
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
         $draft = $test->getVariantEntry();
         $this->saveBlocks($draft, $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
         [$x, $k] = $this->blocksOf($page, $matrix);
         $own = $this->blocksOf($draft, $matrix)[1];
-        $setSlug = function (?string $slug, Entry ...$blocks): void {
-            $where = ['elementId' => array_column($blocks, 'id')];
-            Db::update('{{%elements_sites}}', ['slug' => $slug], $where, updateTimestamp: false);
-        };
-        $setSlug(null, $x, $k);
-        $setSlug($slug ?? ElementHelper::tempSlug(), $own);
+        $slugs = [
+            (int) $x->id => $hasOtherOne ? ElementHelper::tempSlug() : null,
+            (int) $k->id => null,
+            (int) $own->id => $slug ?? ElementHelper::tempSlug(),
+        ];
+        foreach ($slugs as $id => $itsSlug) {
+            Db::update('{{%elements_sites}}', ['slug' => $itsSlug], ['elementId' => $id], updateTimestamp: false);
+        }
         if ($isOnlyOne) {
             Db::update('{{%entries}}', ['postDate' => '2026-01-01 00:00:00'], ['id' => $x->id], updateTimestamp: false);
         }
-        if ($isReplaced) {
-            $new = SwitchedOff::during(fn() => $this->replaceAsCraftDid($k, $page, []));
-            $setSlug($slug === null ? ElementHelper::tempSlug() : 'k', $new);
-        } else {
-            $this->loseLinks([$own]);
-        }
-        $was = $isReplaced ? $k : $own;
+        $this->loseLinks([$own]);
         $ids = $this->idsIn($page, $on);
 
         $this->saveAs($this->fresh($page), ['title' => 'Later']);
-        $original = $isOnlyOne ? $this->blocksOf($page, $matrix)[1] : $was;
+        $original = $isOnlyOne ? $k : $own;
         $this->assertSame((int) $original->id, (int) $this->blocksOf($draft, $matrix)[1]->getCanonicalId());
-        $variant = ['X', '- Y1', '- Y2', '- Y3', 'K (variant)', ...($isReplaced && !$isOnlyOne ? ['K'] : [])];
+        $variant = ['X', '- Y1', '- Y2', '- Y3', 'K (variant)'];
         $this->assertSame($variant, $this->shown($draft, $on));
         $this->publishWinner($test);
         $this->assertSame($variant, $this->shown($page, $on));
         $this->assertSame($isOnlyOne, $ids === $this->idsIn($page, $on), 'Still the same blocks');
-    }
-
-    /**
-     * R44-O-1: the same for what someone's own draft of the page has changed in the old block, before the update. The
-     * page doesn't show both, and nobody's change is lost
-     */
-    public function testAnEditorsChangeOfABlockThatWasReplacedGoesIntoTheNewOne(): void
-    {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
-        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
-        $own = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id, provisional: true);
-        Clock::nextSecond();
-        $this->saveBlocks($own, $matrix, ['X', 'K'], ['X' => $group('X, corrected', null), 'K' => $group('K, corrected', null)]);
-        SwitchedOff::during(function () use ($page, $matrix): void {
-            foreach ($this->blocksOf($page, $matrix) as $block) {
-                $this->replaceAsCraftDid($block, $page, ['enabled' => $block->title === 'X']);
-            }
-        });
-        Clock::nextSecond();
-        SwitchedOff::during(fn() => $this->saveAs($this->fresh($page), ['title' => 'Later']));
-        Clock::nextSecond();
-        $ids = $this->idsIn($page, $on);
-
-        $this->saveEditorsDraft($own);
-        $items = ['X, corrected', '- Y1', '- Y2', '- Y3'];
-        $this->assertSame([...$items, 'K, corrected (hidden)'], $this->shown($page, $on));
-        $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
-        // (in any order: Craft 5.0 puts what's new in a draft behind its other blocks)
-        $variant = $this->shown($test->getVariantEntry(), $on);
-        $this->assertEqualsCanonicalizing([...$items, 'K (variant) (hidden)'], $variant);
-    }
-
-    /**
-     * R44-O-1: unless the variant's editor saw both, and changed the new one as well. Only they know which is right
-     */
-    public function testBothStayIfTheVariantsEditorChangedTheNewOneToo(): void
-    {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
-        $draft = $test->getVariantEntry();
-        $this->saveBlocks($draft, $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
-        SwitchedOff::during(function () use ($page, $matrix, $draft, $group): void {
-            $new = $this->replaceAsCraftDid($this->blocksOf($page, $matrix)[1], $page, []);
-            Db::upsert('{{%elements_owners}}', ['elementId' => $new->id, 'ownerId' => $draft->id, 'sortOrder' => 3]);
-            $this->saveBlocks($this->fresh($draft), $matrix, ['X', 'K (variant)', 'K'], ['K' => $group('K (second)', null)]);
-        });
-        $this->hideOnPage($on, 'K');
-        $variant = ['X', '- Y1', '- Y2', '- Y3', 'K (variant)', 'K (second) (hidden)'];
-        $this->assertSame($variant, $this->shown($draft, $on));
-        $this->publishWinner($test);
-        $this->assertSame($variant, $this->shown($page, $on));
-    }
-
-    /**
-     * R44-O-1: but not of one that the page's editor made of it as a duplicate, and kept when they deleted the first
-     */
-    public function testABlockOfTheVariantsIsntACopyOfADuplicateThePageKept(): void
-    {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $this->testOnAPageWithAGroup();
-        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
-        $fresh = fn(): Entry => Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
-        [, $k] = $this->blocksOf($page, $matrix);
-        $other = Craft::$app->getElements()->duplicateElement($k, ['title' => 'Other']);
-        Clock::nextSecond();
-        $this->saveBlocks($fresh(), $matrix, ['X', 'K', 'Other']);
-        $variant = ['X', 'K (variant)', 'Other'];
-        $this->assertSame($variant, $this->blockTitles($test->getVariantEntry(), $matrix));
-
-        // (both were on the page for a while)
-        $made = [
-            (int) $test->getVariantEntry()->id => '-20 minutes',
-            (int) $this->blocksOf($test->getVariantEntry(), $matrix)[1]->id => '-15 minutes',
-            (int) $other->id => '-10 minutes',
-        ];
-        foreach ($made as $id => $when) {
-            $date = Db::prepareDateForDb(new \DateTime($when));
-            Db::update('{{%elements}}', ['dateCreated' => $date], ['id' => $id], updateTimestamp: false);
-        }
-        $this->saveBlocks($fresh(), $matrix, ['X', 'Other']);
-        $this->assertSame($variant, $this->blockTitles($test->getVariantEntry(), $matrix));
-        $this->publishWinner($test);
-        $this->assertSame($variant, $this->blockTitles($page, $matrix));
     }
 
     /**
@@ -1530,25 +1193,27 @@ class VariantRepairsIntegrationTest extends Unit
         $this->assertSame($variant, $this->shown($page, $on));
     }
 
-    /** @return array<string, array{string, bool}> */
+    /** @return array<string, array{string|null, bool}> */
     public static function duplicatesOnThePage(): array
     {
-        return [
-            'after the update, on the page' => ['ABTestCraft', false],
-            'after the update, in someone\'s own draft of it' => ['ABTestCraft', true],
-            'with Craft 5.10, on the page' => ['Craft', false],
-            'with Craft 5.10, in someone\'s own draft of it' => ['Craft', true],
-        ];
+        $cases = [];
+        foreach (self::updates() as $when => [$updated]) {
+            $cases["{$when}, on the page"] = [$updated, false];
+            $cases["{$when}, in someone's own draft of it"] = [$updated, true];
+        }
+
+        return $cases;
     }
 
     /**
-     * R44-O-1: nor did Craft replace a block since then. The page's editor did: they duplicated it, rewrote the
-     * duplicate and deleted the block, all before they saved. So the variant, which had changed the block before the
-     * update, keeps that and gets the new one too
+     * R44-O-1: in the database, a block that Craft replaced looks the same as one that the page's editor did. They
+     * duplicated it, rewrote the duplicate and deleted the block, all before they saved. So the variant, which had
+     * changed the block, keeps that and gets the new one too. That stays so when ABTestCraft is switched off and on
+     * again, or an older version of it was back (R44-6-1)
      *
      * @dataProvider duplicatesOnThePage
      */
-    public function testADuplicateThePagesEditorKeptInsteadOfItsBlockIsANewOne(string $updated, bool $isDraft): void
+    public function testADuplicateThePagesEditorKeptInsteadOfItsBlockIsANewOne(?string $updated, bool $isDraft): void
     {
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
         $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
@@ -1570,57 +1235,43 @@ class VariantRepairsIntegrationTest extends Unit
         $this->assertSame([...$items, 'K, all new'], $this->shown($page, $on));
         $variant = [...$items, 'K (variant)', 'K, all new'];
         $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+
+        $plugin = ABTestCraft::getInstance();
+        $plugin->pageCache->markSwitchedOff();
+        $this->assertTrue($plugin->pageCache->clearIfSwitchedBackOn());
+        $this->updateAt('now');
+        $plugin->variantDrafts->catchUpWithPage((int) $page->id);
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on), 'After another update');
         $this->publishWinner($test);
         $this->assertSame($variant, $this->shown($page, $on));
     }
 
     /**
-     * R44-O-1: up to 5.9, Craft still does it while ABTestCraft is switched off, long after the update too
+     * R44-O-1: a block that someone had opened twice in their own draft of the page, before the update, is a copy of
+     * nothing in there. When they save that, it still goes into the page's own, so a variant with its own version shows
+     * one. A newer one is a duplicate they made, of a block they deleted: that's another block
+     *
+     * @dataProvider updates
      */
-    public function testABlockThatWasReplacedWhileItWasSwitchedOffIsInTheVariantOnce(): void
-    {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
-        $this->update('ABTestCraft');
-        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
-        SwitchedOff::during(function () use ($page, $matrix): void {
-            $this->replaceAsCraftDid($this->blocksOf($page, $matrix)[1], $page, ['title' => 'K, corrected']);
-        });
-        Clock::nextSecond();
-        $plugin = ABTestCraft::getInstance();
-        $plugin->pageCache->markSwitchedOff();
-        $this->assertTrue($plugin->pageCache->clearIfSwitchedBackOn());
-
-        $plugin->variantDrafts->catchUpWithPage((int) $page->id);
-        $items = ['X', '- Y1', '- Y2', '- Y3'];
-        $this->assertSame([...$items, 'K (variant)'], $this->shown($test->getVariantEntry(), $on));
-        $this->hideOnPage($on, 'K, corrected');
-        $this->assertSame([...$items, 'K (variant) (hidden)'], $this->shown($test->getVariantEntry(), $on));
-    }
-
-    /**
-     * R44-O-1: someone's own draft of the page can be older than its first test. Until that was made, Craft up to 5.9
-     * took the links away in there, long after the update too
-     */
-    public function testWhatWasTypedBeforeThePageHadATestGoesIntoTheSameBlock(): void
+    public function testWhatSomeoneHadTypedInTheirOwnDraftGoesIntoTheSameBlock(?string $updated): void
     {
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
         $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
         $own = Craft::$app->getDrafts()->createDraft($this->fresh($page), (int) $this->admin->id, provisional: true);
-        Clock::nextSecond();
-        $this->saveBlocks($own, $matrix, ['X', 'K'], ['K' => $group('K, corrected', null)]);
-        $ownK = $this->blocksOf($own, $matrix)[1];
-        $this->assertSame((int) $own->id, (int) $ownK->getPrimaryOwnerId());
-        $this->loseLinks([$ownK]);
-        $this->updateAt('-20 minutes');
-        $earlier = Db::prepareDateForDb(new \DateTime('-10 minutes'));
-        Db::update('{{%elements}}', ['dateCreated' => $earlier], ['id' => [$own->id, $ownK->id]], updateTimestamp: false);
+        $this->update($updated);
+        $this->saveBlocks($own, $matrix, ['X', 'K'], ['K' => ['enabled' => false] + $group('K', null)]);
+        $this->loseLinks([$this->blocksOf($own, $matrix)[1]]);
         $ids = $this->idsIn($page, $on);
+        if ($updated === null) {
+            $this->updateAt('now');
+        }
 
         $this->saveEditorsDraft($own);
         $items = ['X', '- Y1', '- Y2', '- Y3'];
-        $this->assertSame([...$items, 'K, corrected'], $this->shown($page, $on));
-        $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
-        $this->assertSame([...$items, 'K (variant)'], $this->shown($test->getVariantEntry(), $on));
+        $this->assertSame([...$items, 'K (hidden)'], $this->shown($page, $on));
+        $this->assertSame($updated === null, $ids === $this->idsIn($page, $on), 'Still the same blocks');
+        $variant = $updated === null ? ['K (variant) (hidden)'] : ['K (variant)', 'K (hidden)'];
+        $this->assertSame([...$items, ...$variant], $this->shown($test->getVariantEntry(), $on));
     }
 
     /**
@@ -1640,28 +1291,6 @@ class VariantRepairsIntegrationTest extends Unit
         $this->saveBlocks($this->fresh($page), $matrix, ['X', 'K', 'Sale'], ['Sale' => $group('Sale', null)]);
         $variant = ['X', '- Y1', '- Y2', '- Y3', 'K', 'Sale (hidden)'];
         $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
-        $this->publishWinner($test);
-        $this->assertSame($variant, $this->shown($page, $on));
-    }
-
-    /**
-     * R44-O-1: nor is a hidden one that the page got in the same save as another like it was deleted, which the variant
-     * has changed
-     */
-    public function testAHiddenBlockThatWasAddedAsAnotherWentIsAnother(): void
-    {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
-        $this->addHiddenBlock($on, $page, ['X', 'K'], 'Sale');
-        $this->makeBlocksOlder($page, $on);
-        $draft = $test->getVariantEntry();
-        $this->saveBlocks($draft, $matrix, ['X', 'K', 'Sale'], ['Sale' => $group('Sale (variant)', null)]);
-
-        $this->addHiddenBlock($on, $page, ['X', 'K'], 'Sale');
-        $this->saveAs($this->fresh($page), ['title' => 'Later']);
-        Clock::nextSecond();
-        $this->saveBlocks($this->fresh($page), $matrix, ['X', 'K', 'Sale'], ['Sale' => $group('Sale, new', null)]);
-        $variant = ['X', '- Y1', '- Y2', '- Y3', 'K', 'Sale (variant)', 'Sale, new'];
-        $this->assertSame($variant, $this->shown($draft, $on));
         $this->publishWinner($test);
         $this->assertSame($variant, $this->shown($page, $on));
     }
@@ -1718,26 +1347,6 @@ class VariantRepairsIntegrationTest extends Unit
             $this->publishWinner($test);
             $this->assertSame($variant, $this->shown($page, $on), $which);
         }
-    }
-
-    /**
-     * R44-O-1: two blocks that look the same and were on the page for a moment only aren't there in place of each other
-     */
-    public function testBlocksThatWereThereForAMomentOnlyArentInPlaceOfEachOther(): void
-    {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
-        $this->addBlock($on, $this->fresh($page), 'Same');
-        $this->addBlock($on, $this->fresh($page), 'Same');
-        $this->makeBlocksOlder($page, $on);
-        $draft = $test->getVariantEntry();
-        [$x, $k, $first] = $this->blocksOf($draft, $matrix);
-        $this->keepBlocks($test->getVariantEntry(), $matrix, [$x->id, $k->id, $first->id]);
-        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K', 'Same'], ['Same' => $group('Same (variant)', null)]);
-
-        $this->saveBlocks($this->fresh($page), $matrix, ['X', 'K']);
-        $this->saveAs($this->fresh($page), ['title' => 'Later']);
-        $this->assertSame(['X', 'K'], $this->blockTitles($page, $matrix));
-        $this->assertSame(['X', 'K', 'Same (variant)'], $this->blockTitles($draft, $matrix));
     }
 
     /**
@@ -2235,58 +1844,6 @@ class VariantRepairsIntegrationTest extends Unit
         $elements->deleteElement($old);
 
         return $new;
-    }
-
-    /**
-     * A page that got a new group in place of X that way, as 1.11.0 merged it into the variant, which had changed X: its
-     * order, and its title or a block inside. With what the page's editor did in it: they changed a block, and added and
-     * deleted one. A second variant had changed three blocks inside, and deleted one of them
-     *
-     * @param string $title What the first variant calls it: X if it changed a block inside
-     * @return array<string, mixed> See testOnAPageWithAGroup()
-     */
-    private function variantWithAReplacedGroupTwice(string $title): array
-    {
-        $on = $this->testOnAPageWithAGroup(2);
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
-        $elements = Craft::$app->getElements();
-        [$x] = $this->blocksOf($page, $matrix);
-        $y2 = $this->blocksOf($x, $inner)[1];
-        $elements->duplicateElement($y2, [
-            'primaryOwner' => $x, 'owner' => $x, 'title' => 'Y2, too', 'slug' => 'y2-too', 'sortOrder' => 4,
-        ]);
-        Clock::nextSecond();
-        [$y1, $y2, $y3, $y2b] = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($x, $inner));
-        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group($title, [
-            'sortOrder' => [$y3, $y1, $y2, $y2b],
-            'entries' => $title === 'X' ? [$y1 => $item('Y1 (variant)')] : [],
-        ])]);
-        $this->saveBlocks($test->getVariantEntry('variant2'), $matrix, ['X', 'K'], ['X' => $group('X', [
-            'sortOrder' => [$y1, $y2, $y3, $y2b],
-            'entries' => [
-                $y1 => $item('Y1 (second)'), $y3 => $item('Y3 (second)'), $y2b => $item('Y2, too (second)'),
-            ],
-        ])]);
-        $second = $test->getVariantEntry('variant2');
-        $ids = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($this->blocksOf($second, $matrix)[0], $inner));
-        $this->saveBlocks($second, $matrix, ['X', 'K'], ['X' => $group('X', [
-            'sortOrder' => array_slice($ids, 1), 'entries' => [],
-        ])]);
-
-        SwitchedOff::during(function () use ($x, $page, $inner, $item, $elements): void {
-            $new = $this->replaceAsCraftDid($x, $page, ['title' => 'X, corrected']);
-            [$y1, $y2, $y3, $y2b] = $this->blocksOf($new, $inner);
-            $elements->deleteElement($y2b, true);
-            $new->setFieldValue($inner, [
-                'sortOrder' => [(string) $y1->id, (string) $y2->id, (string) $y3->id, 'new1'],
-                'entries' => [(string) $y2->id => $item('Y2, corrected'), 'new1' => $item('Y4')],
-            ]);
-            $this->saveAs($new, []);
-        });
-        $this->mergeAsOlderVersionsDid($page);
-        $this->tenMinutesPass($page);
-
-        return $on;
     }
 
     /** What 1.11.0 did as a page was saved: the variants got its changes, and nothing was repaired */

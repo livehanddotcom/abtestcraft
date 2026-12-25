@@ -8,7 +8,6 @@ use craft\db\MigrationManager;
 use craft\db\Query;
 use craft\db\Table;
 use livehand\abtestcraft\ABTestCraft;
-use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\services\VariantRepairsService;
 
 /**
@@ -61,13 +60,5 @@ final class UpdateTime
     public static function of1111(): ?string
     {
         return ABTestCraft::getInstance()->state->get(VariantRepairsService::REPAIRED_KEY);
-    }
-
-    /**
-     * When ABTestCraft was last switched back on, after it had been off for a while
-     */
-    public static function switchedBackOn(): ?string
-    {
-        return ABTestCraft::getInstance()->state->get(PageCacheService::SWITCHED_BACK_ON_KEY);
     }
 }

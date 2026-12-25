@@ -18,7 +18,6 @@ use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
-use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\services\VariantRepairsService;
 use yii\base\ActionEvent;
 use yii\base\Controller;
@@ -180,12 +179,10 @@ trait TestedPages
     private function beforeTheUpdate(): void
     {
         $this->get110At('-1 day');
-        $state = ABTestCraft::getInstance()->state;
-        foreach ([VariantRepairsService::REPAIRED_KEY, PageCacheService::SWITCHED_BACK_ON_KEY] as $key) {
-            $value = $state->get($key);
-            $state->delete($key);
-            $this->undo[] = fn() => $value === null ? $state->delete($key) : $state->set($key, $value);
-        }
+        [$state, $key] = [ABTestCraft::getInstance()->state, VariantRepairsService::REPAIRED_KEY];
+        $value = $state->get($key);
+        $state->delete($key);
+        $this->undo[] = fn() => $value === null ? $state->delete($key) : $state->set($key, $value);
         if (UpdateTime::ofCraft510() !== null) {
             $this->getCraft510At('+1 day');
         }

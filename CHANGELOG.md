@@ -29,13 +29,13 @@ No database changes and no new settings.
   - A block that was added to the page during the test and then removed from the variant came back in the variant with the page's next change. That happened if it was inside another block (Craft 5.9.7 and later), or if someone had typed in it before without saving.
   - When a block with other blocks inside was deleted from the page, the variant lost it too, even if one of the blocks inside had been changed in the variant (up to Craft 5.9.6). It keeps what was changed in it.
 - A block that was deleted from the page and is back, because someone reverted the page or saved their own draft with changes to that block, is back in the variants as well, in its place. A variant that had its own copy of the block lost it for good, and publishing the variant deleted it from the page again.
-- Soon after the update, ABTestCraft repairs the tests this has happened to, through Craft's queue. Some things only you can decide or put right:
-  - A page or a variant can still show a block twice where ABTestCraft can't tell which one is right. Delete the one you don't want.
+- Soon after the update, ABTestCraft repairs the tests this has happened to, through Craft's queue. It leaves alone what someone may have done on purpose, so some things only you can decide or put right:
+  - A variant that shows a block twice keeps both, and so does a page where someone has corrected the second one. Delete the one you don't want.
   - Where a block in the variant had lost its link with the page's, ABTestCraft can't tell whether a difference was made in the variant or on the page, so the variant keeps its own version. Compare the two before you publish the variant.
-  - A variant that lost a block doesn't get it back if it has been given a new one of the same type and title since.
+  - Such a block stays without a link if ABTestCraft can't tell which block of the page it belongs to: if it was duplicated in the variant, for example. The page's later changes to that block don't reach the variant, and publishing the variant undoes them.
+  - A variant that lost a block doesn't get it back if it has another one like it.
   - A variant still lacks a block that was deleted from the page and is back there since before the update. ABTestCraft can't tell whether someone removed it from the variant. To keep it on the page, add it to the variant before you publish that.
   - A block that was removed from the variant can be back in it (up to Craft 5.9.12, and in required fields on Craft 5.9 and later). Remove it again.
-  - If someone duplicated a block on the page, rewrote the copy and deleted the original before they saved (up to Craft 5.9), a variant that had changed the original can lack the new one. ABTestCraft can't tell that from what Craft did itself. Add it to the variant before you publish that.
   - Text that was replaced on a page stays as it is. The page's revisions still have the old text, and blocks that are gone.
 - A test scheduled to start at the moment another test on the same page ends now starts. The check started tests before it ended others, so the second test was refused and lost its start time, the first one ended, and no test ran.
 - A paused test can't be ended with **Variant wins, show it to everyone** while another test runs on its page. It said the variant was shown, but visitors got the other test. The message names that test, and nothing changes. A test that ends by itself still ends: its email says why its winner isn't shown. The same goes when the variant's page or draft is gone.
