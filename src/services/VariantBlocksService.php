@@ -14,7 +14,6 @@ use craft\db\Query;
 use craft\db\Table;
 use craft\elements\db\ElementQueryInterface;
 use craft\elements\ElementCollection;
-use craft\elements\Entry;
 use craft\events\DraftEvent;
 use craft\events\ElementEvent;
 use craft\events\ModelEvent;
@@ -412,9 +411,8 @@ class VariantBlocksService extends Component
     }
 
     /**
-     * A draft is about to be applied: someone's own to a tested page, or a slideout's to a block. If that's a copy in a
-     * draft of a tested page, the blocks inside are to be applied to that draft's own copies too, and all of them stay
-     * copies of the page's.
+     * A draft is about to be applied. If that's a slideout's, to a copy in a draft of a tested page, the blocks inside
+     * are to be applied to that draft's own copies too, and all of them stay copies of the page's.
      *
      * @return array<int, int|null> See $links
      */
@@ -425,15 +423,13 @@ class VariantBlocksService extends Component
         if ($page === null) {
             return [];
         }
-        if ((int) $page['id'] === $id) {
-            if ($draft instanceof Entry && ABTestCraft::getInstance()->variantRepairs->repairDraft($draft)) {
-                self::readBlocksAgain($draft);
-            }
-
-            return [];
+        if ($canonical instanceof NestedElementInterface && $draft instanceof NestedElementInterface) {
+            // (the slideout's draft says what it belonged to as it was opened. That can have changed since, see
+            // VariantRepairsService)
+            $draft->setPrimaryOwnerId($canonical->getPrimaryOwnerId());
         }
         if (!$page['isInDraft']) {
-            return []; // The page's own block
+            return []; // The page, or its own block
         }
         if ($this->isBehind((int) $draft->id)) {
             $this->bringUpToDate($draft);
@@ -683,7 +679,8 @@ class VariantBlocksService extends Component
     /**
      * A variant is about to be published. Craft takes over a draft's own copies of the page's blocks where it has
      * recorded a change to the field they're in, in the draft or in the copy that they're inside of. So that's recorded
-     * wherever one of them was changed.
+     * wherever one of them was changed, or is the only one left: the page has deleted its own since, with the group
+     * they're in, which the variant had changed (R44-O-12).
      */
     private function recordChangedFields(ElementInterface $draft): void
     {
@@ -699,8 +696,15 @@ class VariantBlocksService extends Component
                 }
             }
         }
+        $onlyOnes = (new Query())
+            ->select(['copy.id'])
+            ->from(['copy' => Table::ELEMENTS])
+            ->innerJoin(['original' => Table::ELEMENTS], '[[original.id]] = [[copy.canonicalId]]')
+            ->where(['copy.id' => array_keys($ownerOf)])
+            ->andWhere(['not', ['original.dateDeleted' => null]])
+            ->column();
         $isChanged = [];
-        foreach (NestedElements::changedAmong(array_keys($ownerOf)) as $id) {
+        foreach ([...NestedElements::changedAmong(array_keys($ownerOf)), ...$onlyOnes] as $id) {
             for (; isset($ownerOf[$id]) && !isset($isChanged[$id]); $id = $ownerOf[$id]) {
                 $isChanged[$id] = true;
             }
@@ -784,11 +788,12 @@ class VariantBlocksService extends Component
 
     /**
      * @return array{id: int|string, canonicalId: int|string|null, draftId: int|string|null, isInDraft: bool}|null The
-     *     page with variants that an element is, or is in, at any depth, or that page's draft. See outermost()
+     *     page with variants that an element is, or is in, at any depth, or that page's draft. See
+     *     NestedElements::outermost()
      */
     private function testedPageOf(int $id): ?array
     {
-        $page = $this->isAnyTested() ? self::outermost($id) : null;
+        $page = $this->isAnyTested() ? NestedElements::outermost($id) : null;
         $pageIds = $page === null ? [] : ABTestCraft::getInstance()->variantDrafts->pagesWithVariants();
 
         return in_array((int) ($page['canonicalId'] ?? $page['id'] ?? 0), $pageIds, true) ? $page : null;
@@ -797,34 +802,5 @@ class VariantBlocksService extends Component
     private function isAnyTested(): bool
     {
         return ABTestCraft::getInstance()->variantDrafts->hasDraftTests();
-    }
-
-    /**
-     * @return array{id: int|string, canonicalId: int|string|null, draftId: int|string|null, isInDraft: bool}|null The
-     *     page an element is in, or the draft of one, or that element itself. In between can be a slideout's draft that
-     *     isn't saved yet: it belongs to the page until then, but what's in it is as much a draft's as what's in a
-     *     draft of the page
-     */
-    private static function outermost(int $id): ?array
-    {
-        $ids = [$id];
-        for ($depth = 0; $depth <= NestedElements::MAX_DEPTH; $depth++) {
-            $ownerId = NestedElements::primaryOwners([$id])[$id][1] ?? null;
-            if ($ownerId === null) {
-                break;
-            }
-            $ids[] = $id = $ownerId;
-        }
-        $rows = (new Query())
-            ->select(['id', 'canonicalId', 'draftId'])
-            ->from(Table::ELEMENTS)
-            ->where(['id' => $ids])
-            ->indexBy('id')
-            ->all();
-        if (!isset($rows[$id])) {
-            return null;
-        }
-
-        return $rows[$id] + ['isInDraft' => array_filter(array_column($rows, 'draftId')) !== []];
     }
 }

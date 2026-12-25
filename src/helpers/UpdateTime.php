@@ -4,48 +4,28 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\helpers;
 
-use craft\db\MigrationManager;
 use craft\db\Query;
 use craft\db\Table;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\services\VariantRepairsService;
 
 /**
- * When this site got some versions of ABTestCraft and Craft, for what earlier ones left behind. As the database has it
- * (UTC)
+ * When this site got some versions of ABTestCraft, for what earlier ones left behind. As the database has it (UTC)
  */
 final class UpdateTime
 {
     /** One of 1.10.0's migrations: Craft records when it ran, also on a new install */
     private const MIGRATION = 'm261210_000001_orders_revenue_index';
 
-    /** One of Craft 5.10.0's */
-    public const CRAFT_510_MIGRATION = 'm260401_155236_min_authors_setting';
-
     /**
      * @return string|null Null when it's not known
      */
     public static function of110(): ?string
     {
-        return self::ofMigration('plugin:abtestcraft', self::MIGRATION);
-    }
-
-    /**
-     * Craft 5.10, or a later version if the site went to that at once
-     *
-     * @return string|null Null when the site doesn't have it yet
-     */
-    public static function ofCraft510(): ?string
-    {
-        return self::ofMigration(MigrationManager::TRACK_CRAFT, self::CRAFT_510_MIGRATION);
-    }
-
-    private static function ofMigration(string $track, string $name): ?string
-    {
         $applied = (new Query())
             ->select(['applyTime'])
             ->from(Table::MIGRATIONS)
-            ->where(['track' => $track, 'name' => $name])
+            ->where(['track' => 'plugin:abtestcraft', 'name' => self::MIGRATION])
             ->scalar();
 
         return is_string($applied) && $applied !== '' ? $applied : null;

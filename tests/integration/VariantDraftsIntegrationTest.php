@@ -1395,6 +1395,28 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * R44-O-12: before Craft 5.9.7, the variant had its own copy of a block the page's editor had added to that group.
+     * Publishing left it out, as Craft has no record of a change to it. And the page's own was deleted with its group
+     */
+    public function testAGroupTheVariantKeptIsPublishedWithABlockThePageHadAddedToIt(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group('X (variant)', null)]);
+        $this->addBlock($on, $page, 'N', true);
+        RequestEnd::reach();
+        $this->giveTheVariantTheLast($on, true, 1);
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $this->saveBlocks($page, $matrix, ['K']);
+        RequestEnd::reach();
+        $this->assertSame(['K'], $this->shown($page, $on));
+        $variant = ['X (variant)', '- Y1', '- Y2', '- Y3', '- N', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+    }
+
+    /**
      * R16-N1: the R15-M1 fix made the variant's copy of the group the owner of the page's blocks inside it. Craft
      * deletes a draft for good when it's published or deleted, and the blocks went with it: a revision of the page
      * from before the test came back with an empty group. R16-N4: the copy kept the removed group's place, and so
@@ -1588,6 +1610,9 @@ class VariantDraftsIntegrationTest extends Unit
         [$y1, , $y3] = $this->blocksOf($x, $inner);
         $this->saveAs($y1, ['title' => 'Y1 (variant)']);
         $this->saveAs($k, ['title' => 'K (variant)']);
+        // (made and saved within a second, it's one nobody has changed to Craft: it's deleted again with the page's)
+        $made = Db::prepareDateForDb($y3->dateCreated);
+        Db::update('{{%elements}}', ['dateUpdated' => $made], ['id' => $y3->id], updateTimestamp: false);
         $this->assertTrue(Craft::$app->getElements()->deleteElement($y3));
         $this->recordAsChanged($x, $inner);
         $this->assertSame(['X', '- Y1 (variant)', '- Y2', 'K (variant)'], $this->shown($test->getVariantEntry(), $on));
@@ -2753,6 +2778,87 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * R44-O-11: also where a group has blocks of its own in each language. Craft publishes the group's one language after
+     * the other then
+     */
+    public function testPublishingGivesEachLanguageOfThePageTheVariantsOrder(): void
+    {
+        $this->useLanguages(2);
+        [, $matrix] = $this->makeVersionedPage(true);
+        $this->giveEachLanguageItsOwnBlocks([$this->nestedMatrix($matrix)[1]]);
+        // (so is the group's title)
+        foreach (['X (variant)', 'X'] as $i => $x) {
+            $on = $this->testOnAPageWithAGroup();
+            ['page' => $page, 'test' => $test, 'group' => $group] = $on;
+            $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group('X (variant)', null)]);
+            $siteId = Entry::find()->id($page->id)->site('*')->status(null)->orderBy(['siteId' => SORT_ASC])->all()[$i]->siteId;
+            $on['page'] = $page = Entry::find()->id($page->id)->siteId($siteId)->status(null)->one();
+            $this->addBlock($on, $page, 'N', true);
+            RequestEnd::reach();
+            $this->moveLastToTheFront($on, true, 1);
+
+            $variant = Entry::find()->id($test->getVariantEntry()->id)->drafts()->siteId($siteId)->status(null)->one();
+            $shown = $this->shown($variant, $on);
+            $order = self::pagesOrderReachesVariants() ? ['- N', '- Y1', '- Y2', '- Y3'] : ['- Y1', '- Y2', '- Y3', '- N'];
+            $this->assertSame([$x, ...$order, 'K'], $shown);
+            $this->publishWinner($test);
+            $this->assertSame($shown, $this->shown($page, $on), "Published (language {$i})");
+        }
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function fieldsOfEachLanguage(): array
+    {
+        return ['the page has its own in each language' => [false], 'its groups do' => [true]];
+    }
+
+    /**
+     * R44-O-13: where each language has its own blocks, Craft 5.9.0 to 5.12 looked for the variant's in the wrong
+     * language. When the page got a block in another one than the test's, the variant had one more of it after each save
+     * of the page up to 5.9.6. From 5.9.7 to 5.9.17 it got nothing any more, and couldn't be published
+     *
+     * @dataProvider fieldsOfEachLanguage
+     */
+    public function testAVariantGoesOnAfterThePageGotABlockInAnotherLanguage(bool $inX): void
+    {
+        $this->useLanguages(2);
+        [, $matrix] = $this->makeVersionedPage(true);
+        $inner = $this->nestedMatrix($matrix)[1];
+        $this->giveEachLanguageItsOwnBlocks($inX ? [$inner] : [$matrix, $inner]);
+        $on = $this->testOnAPageWithAGroup();
+        ['page' => $page, 'test' => $test, 'group' => $group, 'item' => $item] = $on;
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group('X (variant)', null)]);
+        $draftId = $test->getVariantEntry()->id;
+        $otherId = Entry::find()->id($page->id)->siteId(['not', $page->siteId])->status(null)->one()->siteId;
+        $other = ['page' => Entry::find()->id($page->id)->siteId($otherId)->status(null)->one()] + $on;
+        $shown = fn(int $id) => $this->shown(Entry::find()->id($id)->drafts(null)->siteId($otherId)->status(null)->one(), $on);
+        // (the page's own had none in this language yet)
+        $with = fn(string ...$titles) => $inX ? ['X', '- Y1', '- Y2', '- Y3', ...array_map(fn(string $t) => "- $t", $titles), 'K'] : $titles;
+        $renamed = fn(string $title) => fn(array $ids) => ['sortOrder' => $ids, 'entries' => [end($ids) => $inX ? $item($title) : $group($title, null)]];
+
+        $this->addBlock($other, $other['page'], 'N', $inX);
+        $this->addBlock($other, Entry::find()->id($page->id)->siteId($otherId)->status(null)->one(), 'M', $inX);
+        RequestEnd::reach();
+        foreach (['First', 'Second'] as $title) {
+            $this->saveAs(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), ['title' => $title]);
+            RequestEnd::reach();
+            Clock::nextSecond();
+            $this->assertSame($title, $test->getVariantEntry()->title);
+            $this->assertSame($with('N', 'M'), $shown($draftId));
+        }
+        // What the page changes in one that the variant has its own copy of
+        $this->giveTheVariantTheLast($other, $inX, 1);
+        $this->savePagesBlocks($other, $inX, $renamed('M (later)'));
+        $this->assertSame($with('N', 'M (later)'), $shown($draftId));
+        $this->savePagesBlocks($other, $inX, fn(array $ids) => ['sortOrder' => array_slice($ids, 0, -1), 'entries' => []]);
+        $this->assertSame($with('N'), $shown($draftId));
+
+        $this->publishWinner($test);
+        $this->assertSame($with('N'), $shown($page->id));
+        $this->assertSame(['X (variant)', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($page, $on));
+    }
+
+    /**
      * R44-O-11: where the variant has its own copies of all of them (in a group the page got during the test, before
      * Craft 5.9.7), Craft leaves out every place, so they stay in the order the page's editor gave them
      */
@@ -2796,33 +2902,92 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * For the rest of the test, each language has its own blocks in these fields. Changed in memory only, wherever Craft
+     * has read them already
+     *
+     * @param string[] $handles Matrix fields of pages, or of blocks in them
+     */
+    private function giveEachLanguageItsOwnBlocks(array $handles): void
+    {
+        $own = \craft\enums\PropagationMethod::None;
+        $change = function (\craft\fields\Matrix $field) use ($own): void {
+            $manager = (new \ReflectionMethod($field, 'entryManager'))->invoke($field);
+            $before = [$field->propagationMethod, $manager->propagationMethod];
+            [$field->propagationMethod, $manager->propagationMethod] = [$own, $own];
+            $this->undo[] = function () use ($field, $manager, $before): void {
+                [$field->propagationMethod, $manager->propagationMethod] = $before;
+            };
+        };
+        $types = Craft::$app->getEntries()->getAllEntryTypes();
+        foreach (Craft::$app->getEntries()->getAllSections() as $section) {
+            array_push($types, ...$section->getEntryTypes());
+        }
+        // (Craft has a field once for itself and once for each layout it's in)
+        $fields = array_map(fn(string $handle) => Craft::$app->getFields()->getFieldByHandle($handle), $handles);
+        for ($depth = 0; $depth < 3; $depth++) {
+            $inside = [];
+            foreach ($types as $type) {
+                foreach ($type->getFieldLayout()->getCustomFields() as $field) {
+                    if ($field instanceof \craft\fields\Matrix) {
+                        array_push($inside, ...$field->getEntryTypes());
+                        $fields[] = $field;
+                    }
+                }
+            }
+            $types = $inside;
+        }
+        foreach ($fields as $field) {
+            if (in_array($field->handle, $handles, true) && $field->propagationMethod !== $own) {
+                $change($field);
+            }
+        }
+    }
+
+    /**
+     * The variant gets its own copies of the last blocks (of the page, or of group X), as on a site that had Craft 5.9.6
+     * or earlier as the page got them
+     *
+     * @param array<string, mixed> $on See testOnAPageWithAGroup()
+     */
+    private function giveTheVariantTheLast(array $on, bool $inX, int $copies): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on;
+        $own = Entry::find()->id($test->getVariantEntry()->id)->drafts()->siteId($page->siteId)->status(null)->one();
+        $own = $inX ? $this->blocksOf($own, $matrix)[0] : $own;
+        foreach (array_slice($this->blocksOf($own, $inX ? $inner : $matrix), -$copies) as $block) {
+            if ((int) $block->getPrimaryOwnerId() !== (int) $own->id) {
+                $this->assertNotNull(ABTestCraft::getInstance()->variantBlocks->giveCopy((int) $block->id, (int) $own->id));
+            }
+        }
+    }
+
+    /**
      * The page's editor moves the last block (of the page, or of group X) to the front. The variant has its own copies
-     * of the last ones, as on a site that had Craft 5.9.6 or earlier
+     * of the last ones
      *
      * @param array<string, mixed> $on See testOnAPageWithAGroup()
      */
     private function moveLastToTheFront(array $on, bool $inX, int $copies): void
     {
-        ['test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group] = $on;
-        $page = Entry::find()->id($on['page']->id)->siteId($on['page']->siteId)->status(null)->one();
-        $field = $inX ? $inner : $matrix;
-        $owner = fn(Entry $entry): Entry => $inX ? $this->blocksOf($entry, $matrix)[0] : $entry;
-        $own = $owner($test->getVariantEntry());
-        foreach (array_slice($this->blocksOf($own, $field), -$copies) as $block) {
-            if ((int) $block->getPrimaryOwnerId() !== (int) $own->id) {
-                $this->assertNotNull(ABTestCraft::getInstance()->variantBlocks->giveCopy((int) $block->id, (int) $own->id));
-            }
-        }
+        $this->giveTheVariantTheLast($on, $inX, $copies);
+        $this->savePagesBlocks($on, $inX, fn(array $ids) => ['sortOrder' => [array_pop($ids), ...$ids], 'entries' => []]);
+    }
 
+    /**
+     * The page's editor saves its blocks (or those of group X)
+     *
+     * @param array<string, mixed> $on See testOnAPageWithAGroup()
+     * @param \Closure(string[]): array{sortOrder: string[], entries: array<string, mixed>} $change What they make of the
+     *     blocks with these IDs
+     */
+    private function savePagesBlocks(array $on, bool $inX, \Closure $change): void
+    {
+        ['matrix' => $matrix, 'inner' => $inner, 'group' => $group] = $on;
+        $page = Entry::find()->id($on['page']->id)->siteId($on['page']->siteId)->status(null)->one();
         $ids = fn(Entry $of, string $in): array => array_map(fn(Entry $b) => (string) $b->id, $this->blocksOf($of, $in));
-        $order = $ids($owner($page), $field);
-        array_unshift($order, array_pop($order));
-        $value = ['sortOrder' => $order, 'entries' => []];
-        if ($inX) {
-            $all = $ids($page, $matrix);
-            $value = ['sortOrder' => $all, 'entries' => [$all[0] => $group('X', $value)]];
-        }
-        $page->setFieldValue($matrix, $value);
+        $all = $ids($page, $matrix);
+        $value = $change($inX ? $ids($this->blocksOf($page, $matrix)[0], $inner) : $all);
+        $page->setFieldValue($matrix, $inX ? ['sortOrder' => $all, 'entries' => [$all[0] => $group('X', $value)]] : $value);
         $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
         RequestEnd::reach();
         Clock::nextSecond();
@@ -3821,6 +3986,53 @@ class VariantDraftsIntegrationTest extends Unit
             $this->publishWinner($test);
             $this->assertSame($expected, $blocks($fresh()));
         }
+    }
+
+    /**
+     * A block inside a block is merged by itself if the page's was saved by itself, before Craft 5.12 (R43-L-6). That
+     * brought back what the variant had removed from it, also on the page when the variant was published
+     */
+    public function testALineTheVariantRemovedStaysRemovedWhenItsBlockIsSavedByItself(): void
+    {
+        $on = $this->testOnAPageWithAGroup();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        [$field, $lineType] = $this->linesIn($on);
+        $y1 = fn(Entry $owner): Entry => $this->blocksOf($this->blocksOf($owner, $matrix)[0], $inner)[0];
+        $lines = fn(Entry $owner): array => array_map(fn(Entry $line) => $line->title, $this->blocksOf($y1($owner), $field->handle));
+        // Y1 in the variant or on the page, with these new lines and no others
+        $saveLines = function (Entry $owner, string $title, array $titles) use ($matrix, $inner, $group, $item, $field, $lineType): void {
+            $new = [];
+            foreach ($titles as $i => $name) {
+                $new['new' . ($i + 1)] = ['type' => $lineType, 'enabled' => true, 'title' => $name, 'fields' => []];
+            }
+            $ids = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($this->blocksOf($owner, $matrix)[0], $inner));
+            $changed = array_replace($item($title), ['fields' => [
+                $field->handle => ['sortOrder' => array_keys($new), 'entries' => $new],
+            ]]);
+            $this->saveBlocks($owner, $matrix, ['X', 'K'], [
+                'X' => $group('X', ['sortOrder' => $ids, 'entries' => [$ids[0] => $changed]]),
+            ]);
+        };
+        $saveLines($test->getVariantEntry(), 'Y1 (variant)', []);
+        $saveLines($page, 'Y1', ['Z']);
+        $this->assertSame(['Z'], $lines($test->getVariantEntry()));
+        $saveLines($test->getVariantEntry(), 'Y1 (variant)', []);
+
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $x = $this->blocksOf($page, $matrix)[0];
+        $dates = [(int) $x->id => $x->dateUpdated, (int) $page->id => $page->dateUpdated];
+        $this->saveAs($y1($page), ['slug' => 'corrected-in-its-own-tab']);
+        foreach ($dates as $id => $date) {
+            // (what it's in, as Craft before 5.12 leaves it)
+            Db::update('{{%elements}}', ['dateUpdated' => Db::prepareDateForDb($date)], ['id' => $id], updateTimestamp: false);
+        }
+        RequestEnd::reach();
+        $variants = $y1($test->getVariantEntry());
+        $this->assertSame(['Y1 (variant)', 'corrected-in-its-own-tab'], [$variants->title, $variants->slug]);
+        $this->assertSame([], $lines($test->getVariantEntry()));
+        Clock::nextSecond();
+        $this->publishWinner($test);
+        $this->assertSame([], $lines($page));
     }
 
     /**

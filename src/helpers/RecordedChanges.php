@@ -10,10 +10,8 @@ use craft\base\FieldInterface;
 use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Address;
-use craft\elements\db\ElementQueryInterface;
 use craft\elements\Entry;
 use craft\helpers\Db;
-use craft\helpers\Json;
 
 /**
  * Craft's records of what was changed in an element, and when. Its merge goes by them: a draft gets what's recorded for
@@ -43,29 +41,13 @@ final class RecordedChanges
      */
     public static function addAll(array $ids): void
     {
+        $elements = Craft::$app->getElements();
         foreach (array_unique($ids) as $id) {
-            foreach (self::onEachSite($id) as $element) {
+            $type = $elements->getElementTypeById($id) ?? Entry::class;
+            // (on each site)
+            foreach ($elements->createElementQuery($type)->id($id)->site('*')->status(null)->all() as $element) {
                 self::add($element, self::attributesOf($element), self::fieldsOf($element));
             }
-        }
-    }
-
-    /**
-     * Whatever is different in one element than in another counts as changed in it
-     */
-    public static function addDifferences(int $id, int $otherId): void
-    {
-        $others = self::onEachSite($otherId);
-        foreach (array_intersect_key(self::onEachSite($id), $others) as $siteId => $element) {
-            $other = $others[$siteId];
-            self::add(
-                $element,
-                array_filter(self::attributesOf($element), fn(string $name) => $element->$name != $other->$name),
-                array_filter(
-                    self::fieldsOf($element),
-                    fn(FieldInterface $field) => self::valueIn($element, $field) !== self::valueIn($other, $field)
-                )
-            );
         }
     }
 
@@ -79,15 +61,6 @@ final class RecordedChanges
                 Db::upsert($table, ['elementId' => $toId] + $row, false, [], false);
             }
         }
-    }
-
-    /** @return array<int, ElementInterface> By site */
-    private static function onEachSite(int $id): array
-    {
-        $elements = Craft::$app->getElements();
-        $type = $elements->getElementTypeById($id) ?? Entry::class;
-
-        return $elements->createElementQuery($type)->id($id)->site('*')->status(null)->indexBy('siteId')->all();
     }
 
     /** @return string[] */
@@ -105,18 +78,6 @@ final class RecordedChanges
     private static function fieldsOf(ElementInterface $element): array
     {
         return $element->getFieldLayout()?->getCustomFields() ?? [];
-    }
-
-    /** Of a list of blocks, which ones are in it: what's in those is recorded for each of them */
-    private static function valueIn(ElementInterface $element, FieldInterface $field): string
-    {
-        $value = $element->getFieldValue($field->handle);
-
-        return Json::encode(
-            $value instanceof ElementQueryInterface && NestedElements::managerOf($field) !== null
-                ? (clone $value)->status(null)->ids()
-                : $field->serializeValue($value, $element)
-        );
     }
 
     /**

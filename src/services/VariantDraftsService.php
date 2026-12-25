@@ -12,6 +12,7 @@ use craft\base\NestedElementInterface;
 use craft\behaviors\DraftBehavior;
 use craft\controllers\ElementsController;
 use craft\db\Table;
+use craft\elements\db\ElementQuery;
 use craft\elements\Entry;
 use craft\elements\NestedElementManager;
 use craft\elements\User;
@@ -474,16 +475,35 @@ class VariantDraftsService extends Component
      */
     private function bringHeldDraftsUpToDate(Test $test): void
     {
-        if (!$test->isDraftVariant()) {
-            return;
+        foreach ($this->draftsBehind($test) as $draft) {
+            ABTestCraft::getInstance()->variantRepairs->repairPage((int) $draft->getCanonicalId());
+            $this->mergePageInto($draft);
         }
-        foreach ($test->getHeldDraftIds() as $draftId) {
-            $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
-            if ($draft && ElementHelper::isOutdated($draft)) {
-                ABTestCraft::getInstance()->variantRepairs->repairPage((int) $draft->getCanonicalId());
-                $this->mergePageInto($draft);
+    }
+
+    /**
+     * Whether a test holds a draft of this page that hasn't got the page's last changes: merging them failed
+     */
+    public function isAnyBehind(int $pageId): bool
+    {
+        foreach ($this->testsUsingDraftsOf($pageId) as $test) {
+            if ($this->draftsBehind($test) !== []) {
+                return true;
             }
         }
+
+        return false;
+    }
+
+    /** @return Entry[] The drafts the test holds that are behind their page */
+    private function draftsBehind(Test $test): array
+    {
+        $drafts = array_map(
+            fn(int $draftId) => Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one(),
+            $test->getHeldDraftIds()
+        );
+
+        return array_filter($drafts, fn(?Entry $draft) => $draft !== null && ElementHelper::isOutdated($draft));
     }
 
     /**
@@ -503,12 +523,15 @@ class VariantDraftsService extends Component
         RecordedChanges::addAll($changedIds);
         $this->shareChangedNestedFields((int) $draft->id);
         $before = $this->blockOrder((int) $draft->id);
+        $removed = $this->removedBlocks[(int) $draft->id];
         try {
             Craft::$app->getElements()->mergeCanonicalChanges($draft);
         } finally {
             unset($this->removedBlocks[(int) $draft->id]);
         }
         $this->mergeSkippedBlocks($copiesInside);
+        // (once more: that can have brought back one inside those)
+        $this->takeOut($removed);
         $this->untieBlockOrder((int) $draft->id, $before);
     }
 
@@ -603,6 +626,10 @@ class VariantDraftsService extends Component
                 if (!$isPrepared && $this->getTestUsingDraft((int) $draft->draftId) !== null) {
                     $this->prepareCopies($draft);
                     $this->noteRemovedBlocks((int) $draft->id);
+                    $isPrepared = true;
+                }
+                if ($isPrepared) {
+                    $this->compareOnTheSameSite();
                 }
             })
         );
@@ -612,16 +639,68 @@ class VariantDraftsService extends Component
             $onDraft('Keeping removed blocks out of', function (Entry $draft) {
                 $removed = $this->removedBlocks[(int) $draft->id] ?? [];
                 unset($this->removedBlocks[(int) $draft->id]);
-                $copies = NestedElements::belongingTo(array_keys($removed), false);
-                foreach ($removed as $ownerId => $ids) {
-                    Db::delete(Table::ELEMENTS_OWNERS, ['ownerId' => $ownerId, 'elementId' => $ids]);
-                    // (before Craft 5.9.7, the merge gave the draft its own copy instead, R44-D-4)
-                    foreach (array_keys(array_intersect($copies[$ownerId], $ids)) as $copyId) {
-                        Craft::$app->getElements()->deleteElementById($copyId);
-                    }
-                }
+                $this->takeOut($removed);
             })
         );
+    }
+
+    /** @param array<int, int[]> $removed See blocksDraftRemoved() */
+    private function takeOut(array $removed): void
+    {
+        $copies = NestedElements::belongingTo(array_keys($removed), false);
+        foreach ($removed as $ownerId => $ids) {
+            Db::delete(Table::ELEMENTS_OWNERS, ['ownerId' => $ownerId, 'elementId' => $ids]);
+            // (before Craft 5.9.7, the merge gave the draft its own copy instead, R44-D-4)
+            foreach (array_keys(array_intersect($copies[$ownerId], $ids)) as $copyId) {
+                Craft::$app->getElements()->deleteElementById($copyId);
+            }
+        }
+    }
+
+    /** Whether compareOnTheSameSite() has been called */
+    private bool $isComparedOnTheSameSite = false;
+
+    /**
+     * To merge a page into a draft, Craft compares the blocks of the two on one site after the other. From 5.9.0 to
+     * 5.12.5 it read the draft's on the same site each time. Where each site has blocks of its own, those the page had
+     * got on another site since the draft was made always looked new. Up to 5.9.6, every merge gave the draft one more
+     * copy of each. From 5.9.7 to 5.9.17 the second merge failed: the variant got nothing more of what the page
+     * changed, and couldn't be published (R44-O-13).
+     *
+     * From now on, in this request, Craft reads the draft's on the site it has just read the page's on.
+     */
+    private function compareOnTheSameSite(): void
+    {
+        if ($this->isComparedOnTheSameSite) {
+            return;
+        }
+        $this->isComparedOnTheSameSite = true;
+        $page = null;
+        $setSite = function (Event $event) use (&$page): void {
+            $query = $event->sender;
+            $owner = $query->eagerLoadSourceElement;
+            // (only a merge asks for deleted ones too)
+            if ($owner === null || $query->trashed !== null) {
+                return;
+            }
+            $list = fn(?int $ownerId) => [$ownerId, $query->fieldId ?? null];
+            if (!$owner->mergingCanonicalChanges) {
+                $page = [$list($owner->id), $query->siteId];
+            } elseif ($page !== null && $page[0] === $list($owner->getCanonicalId()) && $page[1] !== $query->siteId) {
+                $draft = $owner::find()
+                    ->id($owner->id)
+                    ->siteId($page[1])
+                    ->drafts($owner->getIsDraft())
+                    ->provisionalDrafts($owner->isProvisionalDraft)
+                    ->status(null)
+                    ->ignorePlaceholders()
+                    ->one();
+                if ($draft !== null) {
+                    $query->owner($draft);
+                }
+            }
+        };
+        Event::on(ElementQuery::class, ElementQuery::EVENT_BEFORE_PREPARE, $setSite);
     }
 
     /**
@@ -1132,16 +1211,16 @@ class VariantDraftsService extends Component
             NestedElementManager::class,
             NestedElementManager::EVENT_AFTER_DUPLICATE_NESTED_ELEMENTS,
             function (DuplicateNestedElementsEvent $event) {
+                $page = self::pageOf($event->target);
+                if ($page !== null) {
+                    FailOpen::run(
+                        "Putting the page's blocks in the order of the published variant",
+                        fn() => $this->placeAsInVariant($event->newElementIds, $event->source, $event->target)
+                    );
+                }
                 // Only for what's published onto the page: copying the kept group to another page (Save as a new
                 // entry, paste) pointed this page's revisions at that page's blocks (R18-V1)
-                if (!self::isBeingUpdated($event->target)) {
-                    return;
-                }
-                FailOpen::run(
-                    "Putting the page's blocks in the order of the published variant",
-                    fn() => $this->placeAsInVariant($event->newElementIds, $event->source, $event->target)
-                );
-                if ($this->keptBlocks() === []) {
+                if (!$page?->updatingFromDerivative || $this->keptBlocks() === []) {
                     return;
                 }
                 FailOpen::run(
@@ -1919,7 +1998,8 @@ class VariantDraftsService extends Component
                 }
             }
         }
-        foreach ($this->settleDates(array_keys($ownerOf)) as $id) {
+        $lostIds = $this->emptiedGroups(array_keys(array_diff_key($seen, $ownerOf)));
+        foreach ([...$this->settleDates(array_keys($ownerOf)), ...$lostIds] as $id) {
             $this->keepBlocksInsideCopy($id);
         }
         $this->keepEntriesInText($canonicalIds);
@@ -1933,6 +2013,30 @@ class VariantDraftsService extends Component
         }
 
         return [array_keys($changedCanonicalIds), $changedInside];
+    }
+
+    /**
+     * A variant's own group can have lost its link with the page's (R44-E-1), and still share the blocks inside that
+     * the variant hasn't changed. Craft deletes those with the page's group, but the variant keeps its own
+     *
+     * @param int[] $ids Blocks in a draft that are copies of nothing: its own, and those it shares with the page
+     * @return int[] The draft's own that lack blocks because of that
+     */
+    private function emptiedGroups(array $ids): array
+    {
+        $emptied = $ids === [] ? [] : (new Query())
+            ->select(['o.ownerId'])
+            ->distinct()
+            ->from(['o' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+            ->where(['o.ownerId' => $ids, 'e.deletedWithOwner' => true])
+            ->andWhere(['not', ['e.dateDeleted' => null]])
+            ->column();
+
+        return array_values(array_filter(
+            array_map('intval', $emptied),
+            fn(int $id) => NestedElements::outermost($id)['isInDraft'] ?? false
+        ));
     }
 
     /**
@@ -2216,22 +2320,19 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * Whether an element, or the page it's in, is a page a draft is being applied to (not a copy of one)
+     * The page that an element is in, or that it is itself. Null if that's a draft or a copy, or in one
      */
-    private static function isBeingUpdated(ElementInterface $element): bool
+    private static function pageOf(ElementInterface $element): ?ElementInterface
     {
-        for ($depth = 0; $depth < 10; $depth++) {
-            if ($element->getIsDerivative()) {
-                return false;
-            }
+        for ($depth = 0; $depth < 10 && !$element->getIsDerivative(); $depth++) {
             $owner = $element instanceof NestedElementInterface ? $element->getOwner() : null;
             if ($owner === null) {
-                break;
+                return $element;
             }
             $element = $owner;
         }
 
-        return $element->updatingFromDerivative;
+        return null;
     }
 
     /**

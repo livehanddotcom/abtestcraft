@@ -157,7 +157,7 @@ trait TestedPages
     }
 
     /** @return array<string, mixed> See testOnAPageWithAGroup() */
-    private function testWithSlideouts(int $languages = 1): array
+    private function testWithSlideouts(int $languages = 1, int $variants = 1): array
     {
         if (!method_exists(ElementsController::class, 'actionSaveNestedElementForDerivative')) {
             $this->markTestSkipped('Craft 5.5 and later have this');
@@ -169,12 +169,12 @@ trait TestedPages
         }
         $this->useLanguages($languages);
 
-        return $this->testOnAPageWithAGroup();
+        return $this->testOnAPageWithAGroup($variants);
     }
 
     /**
      * For the rest of the test, as if the site is still to be updated from 1.11.0, and has had that for a day (it may
-     * have been made a minute ago). What Craft did up to 5.9 can have happened until now, on newer versions too
+     * have been made a minute ago)
      */
     private function beforeTheUpdate(): void
     {
@@ -183,9 +183,6 @@ trait TestedPages
         $value = $state->get($key);
         $state->delete($key);
         $this->undo[] = fn() => $value === null ? $state->delete($key) : $state->set($key, $value);
-        if (UpdateTime::ofCraft510() !== null) {
-            $this->getCraft510At('+1 day');
-        }
     }
 
     /** For the rest of the test, as if the site was updated to 1.11.1 at some time */
@@ -198,18 +195,7 @@ trait TestedPages
     /** For the rest of the test, as if the site got ABTestCraft 1.10.0 at some time */
     private function get110At(string $time): void
     {
-        $this->recordMigration('plugin:abtestcraft', 'm261210_000001_orders_revenue_index', $time);
-    }
-
-    /** For the rest of the test, as if the site got Craft 5.10 at some time */
-    private function getCraft510At(string $time): void
-    {
-        $this->recordMigration('craft', UpdateTime::CRAFT_510_MIGRATION, $time);
-    }
-
-    private function recordMigration(string $track, string $name, string $time): void
-    {
-        $row = ['track' => $track, 'name' => $name];
+        $row = ['track' => 'plugin:abtestcraft', 'name' => 'm261210_000001_orders_revenue_index'];
         $before = (new Query())->select(['applyTime'])->from('{{%migrations}}')->where($row)->scalar();
         $record = function (string $date) use ($row): void {
             Db::upsert('{{%migrations}}', $row + ['applyTime' => $date], ['applyTime' => $date]);

@@ -74,6 +74,35 @@ final class NestedElements
     }
 
     /**
+     * @return array{id: int|string, canonicalId: int|string|null, draftId: int|string|null, isInDraft: bool}|null The
+     *     page an element is in, or the draft of one, or that element itself. In between can be a slideout's draft that
+     *     isn't saved yet: it belongs to the page until then, but what's in it is as much a draft's as what's in a
+     *     draft of the page
+     */
+    public static function outermost(int $id): ?array
+    {
+        $ids = [$id];
+        for ($depth = 0; $depth <= self::MAX_DEPTH; $depth++) {
+            $ownerId = self::primaryOwners([$id])[$id][1] ?? null;
+            if ($ownerId === null) {
+                break;
+            }
+            $ids[] = $id = $ownerId;
+        }
+        $rows = (new Query())
+            ->select(['id', 'canonicalId', 'draftId'])
+            ->from(Table::ELEMENTS)
+            ->where(['id' => $ids])
+            ->indexBy('id')
+            ->all();
+        if (!isset($rows[$id])) {
+            return null;
+        }
+
+        return $rows[$id] + ['isInDraft' => array_filter(array_column($rows, 'draftId')) !== []];
+    }
+
+    /**
      * The blocks that belong to elements, not those they share: by element, each block's ID => what it's a copy of, if
      * anything
      *
@@ -109,7 +138,8 @@ final class NestedElements
      * have in it, deleted ones too: each one's ID => what it's a copy of
      *
      * Also the draft of a page's block that someone has typed in, in its slideout: once that's saved, it's the draft's
-     * own copy.
+     * own copy. And a copy that has lost its link (R44-E-1), if it still shares a block inside with the page's: nothing
+     * else does that.
      *
      * @return array<int, int>
      */
@@ -128,17 +158,37 @@ final class NestedElements
                 ->andWhere(self::NOT_OF_A_COPY)
                 ->orderBy(['o.sortOrder' => SORT_ASC])
                 ->all();
-            $owners = [];
-            foreach ($rows as $row) {
-                $id = (int) $row['id'];
-                if (!isset($canonicalIds[$id])) {
-                    $canonicalIds[$id] = (int) $row['canonicalId'];
-                    $owners[] = $id;
-                }
-            }
+            $copies = array_map('intval', array_column($rows, 'canonicalId', 'id'));
+            // (it can have copies inside too, whether it's one itself or not)
+            $unlinkedIds = array_merge(...array_map(
+                fn(array $blocks) => array_keys($blocks, null, true),
+                array_values(self::belongingTo($owners))
+            ));
+            $owners = array_values(array_diff([...array_keys($copies), ...$unlinkedIds], array_keys($canonicalIds)));
+            $canonicalIds += $copies + self::originalsByWhatsInside($unlinkedIds, $canonicalIds);
         }
 
         return $canonicalIds;
+    }
+
+    /**
+     * @param int[] $unlinkedIds A draft's own blocks that are copies of nothing
+     * @param int[] $ownerIds The page, and its blocks that others in the draft are copies of
+     * @return array<int, int> The page's block that shares one inside with each, if there's one
+     */
+    private static function originalsByWhatsInside(array $unlinkedIds, array $ownerIds): array
+    {
+        return $unlinkedIds === [] ? [] : array_map('intval', (new Query())
+            ->select(['copy.ownerId', 'original.id'])
+            ->distinct()
+            ->from(['copy' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(
+                ['page' => Table::ELEMENTS_OWNERS],
+                '[[page.elementId]] = [[copy.elementId]] and [[page.ownerId]] <> [[copy.ownerId]]'
+            )
+            ->innerJoin(['original' => Table::ENTRIES], '[[original.id]] = [[page.ownerId]]')
+            ->where(['copy.ownerId' => $unlinkedIds, 'original.primaryOwnerId' => array_values($ownerIds)])
+            ->pairs());
     }
 
     /**

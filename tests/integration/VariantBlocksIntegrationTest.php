@@ -80,30 +80,35 @@ class VariantBlocksIntegrationTest extends Unit
     }
 
     /**
-     * R43-1: and for a block inside a block: the page's group had it twice, and publishing left an empty group
+     * R43-1: and for a block inside a block: the page's group had it twice, and publishing left an empty group. Also
+     * if the variant's group has lost its link with the page's (R44-E-1)
      */
     public function testABlockInAGroupTheVariantChangedIsOnThePageOnce(): void
     {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup();
-        $this->giveTheVariantItsOwnBlock($on);
-        $titles = fn(Entry $owner): array => array_map(
-            fn(Entry $block) => [$block->title, $this->blockTitles($block, $inner)],
-            $this->blocksOf($owner, $matrix)
-        );
-        $x = $this->blocksOf($page, $matrix)[0];
-        $ys = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($x, $inner));
-        foreach ([(int) $x->id, (int) $ys[0]] as $id) {
-            $this->recordAsMoved($id, (int) $page->siteId);
-        }
-        $this->saveBlocks($page, $matrix, ['X', 'K'], [
-            'X' => $group('X, corrected', ['sortOrder' => $ys, 'entries' => [$ys[0] => $item('Y1, corrected')]]),
-        ]);
+        foreach (['X, corrected', 'X (on its own)'] as $title) {
+            ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup();
+            $this->giveTheVariantItsOwnBlock($on);
+            if ($title === 'X (on its own)') {
+                [$ownX] = $this->blocksOf($test->getVariantEntry(), $matrix);
+                $this->saveAs($ownX, ['title' => $title]);
+                Db::update('{{%elements}}', ['canonicalId' => null], ['id' => $ownX->id], updateTimestamp: false);
+            }
+            $x = $this->blocksOf($page, $matrix)[0];
+            $ys = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($x, $inner));
+            foreach ([(int) $x->id, (int) $ys[0]] as $id) {
+                $this->recordAsMoved($id, (int) $page->siteId);
+            }
+            $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X, corrected', [
+                'sortOrder' => $ys,
+                'entries' => [$ys[0] => ['enabled' => false] + $item('Y1, corrected')],
+            ])]);
 
-        $this->assertSame([['X, corrected', ['Y1, corrected', 'Y2', 'Y3']], ['K', []]], $titles($page));
-        $variant = [['X, corrected', ['Y1 (variant)', 'Y2', 'Y3']], ['K', []]];
-        $this->assertSame($variant, $titles($test->getVariantEntry()));
-        $this->publishWinner($test);
-        $this->assertSame($variant, $titles($page));
+            $this->assertSame(['X, corrected', '- Y1, corrected (hidden)', '- Y2', '- Y3', 'K'], $this->shown($page, $on));
+            $variant = [$title, '- Y1 (variant) (hidden)', '- Y2', '- Y3', 'K'];
+            $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+            $this->publishWinner($test);
+            $this->assertSame($variant, $this->shown($page, $on));
+        }
     }
 
     /**
@@ -926,56 +931,40 @@ class VariantBlocksIntegrationTest extends Unit
      */
     public function testABlockOpenedTwiceInAnEditorsDraftStaysThePagesBlock(int $languages): void
     {
-        foreach (['typed with ABTestCraft', 'typed before the update'] as $when) {
-            ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testWithSlideouts($languages);
-            $text = $this->textField($inner, $this->nestedMatrix($matrix)[2]);
-            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
-            $form->open($matrix, 'K')->type('K (variant)')->save();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testWithSlideouts($languages);
+        $text = $this->textField($inner, $this->nestedMatrix($matrix)[2]);
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'K')->type('K (variant)')->save();
+        $x = $form->open($matrix, 'X');
+        $x->open($inner, 'Y1')->type('Y1 (variant)')->save();
+        $x->save();
+        $form->save();
+
+        $ids = $this->idsIn($page, $on);
+        $form = EntryForm::of($page, $this->admin);
+        foreach ([['K', 'New'], ['K, corrected', 'Newer']] as [$was, $typed]) {
+            $form->open($matrix, $was)->type('K, corrected')->save();
             $x = $form->open($matrix, 'X');
-            $x->open($inner, 'Y1')->type('Y1 (variant)')->save();
+            $x->open($inner, 'Y1')->type(null, [$text => $typed])->save();
             $x->save();
-            $form->save();
-
-            $ids = $this->idsIn($page, $on);
-            $form = EntryForm::of($page, $this->admin);
-            $isWith = $when === 'typed with ABTestCraft';
-            // (one from before the update with another title can be a duplicate, made instead of the block: see
-            // VariantRepairsService::repairDraft())
-            $title = $isWith ? 'K, corrected' : 'K';
-            $type = function () use ($form, $matrix, $inner, $text, $title): void {
-                foreach ([['K', 'New'], [$title, 'Newer']] as [$was, $say]) {
-                    $form->open($matrix, $was)->type($title)->save();
-                    $x = $form->open($matrix, 'X');
-                    $x->open($inner, 'Y1')->type(null, [$text => $say])->save();
-                    $x->save();
-                }
-            };
-            $isWith ? $type() : SwitchedOff::during($type);
-            $copies = NestedElements::belongingTo([$form->elementId])[$form->elementId];
-            $copies += array_replace(...NestedElements::belongingTo(array_keys($copies)));
-            // (Craft can have copied a content block in them as well)
-            $elements = Craft::$app->getElements();
-            $isBlock = fn(int $id): bool => $elements->getElementTypeById($id) === Entry::class;
-            $blocks = array_filter($copies, $isBlock, ARRAY_FILTER_USE_KEY);
-            if ($isWith) {
-                $this->assertEqualsCanonicalizing([$ids[0], $ids[1], $ids[4]], array_values($blocks));
-            } else {
-                $this->assertCount(3, $blocks);
-                $this->beforeTheUpdate();
-                $copyIds = array_keys($copies);
-                Db::update('{{%elements}}', ['canonicalId' => null], ['id' => $copyIds], updateTimestamp: false);
-            }
-            $form->save();
-
-            $this->assertSame(['X', '- Y1: Newer', '- Y2', '- Y3', $title], $this->shown($page, $on), $when);
-            $this->assertSame($ids, $this->idsIn($page, $on), "Still the same blocks ($when)");
-            // (Craft doesn't bring a changed field into any draft's own copy of a block before 5.6.2)
-            $newer = version_compare(Craft::$app->getVersion(), '5.6.2', '<') ? '' : ': Newer';
-            $variant = ['X', "- Y1 (variant){$newer}", '- Y2', '- Y3', 'K (variant)'];
-            $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on), $when);
-            $this->publishWinner($test);
-            $this->assertSame($variant, $this->shown($page, $on), "Published ($when)");
         }
+        $copies = NestedElements::belongingTo([$form->elementId])[$form->elementId];
+        $copies += array_replace(...NestedElements::belongingTo(array_keys($copies)));
+        // (Craft can have copied a content block in them as well)
+        $elements = Craft::$app->getElements();
+        $isBlock = fn(int $id): bool => $elements->getElementTypeById($id) === Entry::class;
+        $blocks = array_filter($copies, $isBlock, ARRAY_FILTER_USE_KEY);
+        $this->assertEqualsCanonicalizing([$ids[0], $ids[1], $ids[4]], array_values($blocks));
+        $form->save();
+
+        $this->assertSame(['X', '- Y1: Newer', '- Y2', '- Y3', 'K, corrected'], $this->shown($page, $on));
+        $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
+        // (Craft doesn't bring a changed field into any draft's own copy of a block before 5.6.2)
+        $newer = version_compare(Craft::$app->getVersion(), '5.6.2', '<') ? '' : ': Newer';
+        $variant = ['X', "- Y1 (variant){$newer}", '- Y2', '- Y3', 'K (variant)'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on), 'Published');
     }
 
     /**
