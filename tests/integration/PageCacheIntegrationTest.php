@@ -20,6 +20,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\PageCacheService;
+use livehand\abtestcraft\tests\Support\RequestEnd;
 use livehand\abtestcraft\tests\Support\Statements;
 use yii\base\Event;
 use yii\caching\TagDependency;
@@ -293,6 +294,63 @@ class PageCacheIntegrationTest extends Unit
                 $state->set('pageScriptFingerprint', $fingerprint);
             }
         }
+    }
+
+    /**
+     * R44-J-B: a page whose blocks are repaired isn't saved, which is what Blitz goes by. Other pages that show it (a
+     * list of pages with their blocks, say) kept a block twice in their cached copies
+     */
+    public function testARepairedPageIsRefreshedWhereverBlitzHasIt(): void
+    {
+        $blitz = new class {
+            public array $calls = [];
+
+            public bool $isFailing = false;
+
+            public object $refreshCache;
+
+            public function __construct()
+            {
+                $this->refreshCache = new class ($this) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function addElementIds(string $elementType, array $elementIds): void
+                    {
+                        $this->owner->calls[] = [$elementType, $elementIds];
+                    }
+
+                    public function refresh(bool $forceClear = false, bool $forceGenerate = false): void
+                    {
+                        $this->owner->calls[] = 'refresh';
+                        if ($this->owner->isFailing) {
+                            throw new \RuntimeException('No');
+                        }
+                    }
+                };
+            }
+        };
+        $service = new class ($blitz) extends \livehand\abtestcraft\services\PageCacheService {
+            public function __construct(public ?object $fakeBlitz)
+            {
+                parent::__construct();
+            }
+
+            protected function getBlitz(): ?object
+            {
+                return $this->fakeBlitz;
+            }
+        };
+
+        $service->refreshPagesShowing(123);
+        $this->assertSame([[Entry::class, [123]], 'refresh'], $blitz->calls);
+        $blitz->isFailing = true;
+        $service->refreshPagesShowing(124);
+        $this->assertCount(4, $blitz->calls, 'Failing, it keeps nothing from being repaired');
+        $service->fakeBlitz = null;
+        $service->refreshPagesShowing(125);
+        $this->assertCount(4, $blitz->calls);
     }
 
     /**
@@ -975,7 +1033,7 @@ class PageCacheIntegrationTest extends Unit
                     \craft\services\Plugins::EVENT_AFTER_ENABLE_PLUGIN,
                     new \craft\events\PluginEvent(['plugin' => new \craft\base\Plugin($handle, Craft::$app)])
                 );
-                Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+                RequestEnd::reach();
                 $this->assertSame($expected, $recorder->cleared, $handle);
             }
         } finally {

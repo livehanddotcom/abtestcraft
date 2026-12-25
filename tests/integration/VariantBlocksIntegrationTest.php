@@ -1,0 +1,1274 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\integration;
+
+use Codeception\Test\Unit;
+use Craft;
+use craft\db\Query;
+use craft\elements\Entry;
+use craft\fields\Matrix;
+use craft\helpers\Db;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\NestedElements;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\tests\Support\Clock;
+use livehand\abtestcraft\tests\Support\EntryForm;
+use livehand\abtestcraft\tests\Support\RequestEnd;
+use livehand\abtestcraft\tests\Support\SwitchedOff;
+use livehand\abtestcraft\tests\Support\TestedPages;
+
+/**
+ * Blocks of tested pages and their variants that are opened in a slideout and saved there, as with fields shown as cards
+ *
+ * @group variant-drafts
+ */
+class VariantBlocksIntegrationTest extends Unit
+{
+    use TestedPages;
+
+    /**
+     * R43-1: with blocks shown as cards, an editor adds one to the tested page, and corrects it later in its slideout.
+     * Before Craft 5.9.7 the variant had its own copy of it by then, which became the page's: visitors saw the card
+     * twice, also after the variant was published
+     *
+     * @group needs-slideouts
+     */
+    public function testABlockAddedDuringTheTestAndCorrectedInItsSlideoutIsOnThePageOnce(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on = $this->testOnAPageWithAGroup();
+        Clock::nextSecond();
+        $this->addBlock($on, $page, 'New');
+        $this->assertSame(['X', 'K', 'New'], $this->blockTitles($test->getVariantEntry(), $matrix));
+
+        $this->saveInSlideout($page, 'New', $matrix, 'New, corrected');
+        $this->assertSame(['X', 'K', 'New, corrected'], $this->blockTitles($page, $matrix));
+        $this->assertSame(['X', 'K', 'New, corrected'], $this->blockTitles($test->getVariantEntry(), $matrix));
+
+        // Corrected again, and taken over by the variant once more
+        $this->saveInSlideout($page, 'New, corrected', $matrix, 'New, corrected twice');
+        $this->assertSame(['X', 'K', 'New, corrected twice'], $this->blockTitles($page, $matrix));
+        $this->publishWinner($test);
+        $this->assertSame(['X', 'K', 'New, corrected twice'], $this->blockTitles($page, $matrix));
+    }
+
+    /**
+     * R43-1: the same for a block the variant changed itself. On every version of Craft, as the record it left before
+     * 5.12.6 is still there after an update
+     *
+     * @group needs-slideouts
+     */
+    public function testABlockTheVariantChangedStaysTheVariantsWhenThePagesIsSavedInItsSlideout(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $this->testOnAPageWithAGroup();
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
+
+        $this->saveInSlideout($page, 'K', $matrix, 'K, corrected');
+        $this->assertSame(['X', 'K, corrected'], $this->blockTitles($page, $matrix));
+        $this->assertSame(['X', 'K (variant)'], $this->blockTitles($test->getVariantEntry(), $matrix));
+
+        // Nor by Craft's own merge, of the draft of a test that has ended
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $this->saveInSlideout($page, 'K, corrected', $matrix, 'K, corrected twice');
+        Craft::$app->getElements()->mergeCanonicalChanges($test->getVariantEntry());
+        $this->assertSame(['X', 'K, corrected twice'], $this->blockTitles($page, $matrix));
+
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        RequestEnd::reach();
+        $this->assertSame(['X', 'K (variant)'], $this->blockTitles($page, $matrix));
+    }
+
+    /**
+     * R43-1: and for a block inside a block: the page's group had it twice, and publishing left an empty group
+     */
+    public function testABlockInAGroupTheVariantChangedIsOnThePageOnce(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup();
+        $this->giveTheVariantItsOwnBlock($on);
+        $titles = fn(Entry $owner): array => array_map(
+            fn(Entry $block) => [$block->title, $this->blockTitles($block, $inner)],
+            $this->blocksOf($owner, $matrix)
+        );
+        $x = $this->blocksOf($page, $matrix)[0];
+        $ys = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($x, $inner));
+        foreach ([(int) $x->id, (int) $ys[0]] as $id) {
+            $this->recordAsMoved($id, (int) $page->siteId);
+        }
+        $this->saveBlocks($page, $matrix, ['X', 'K'], [
+            'X' => $group('X, corrected', ['sortOrder' => $ys, 'entries' => [$ys[0] => $item('Y1, corrected')]]),
+        ]);
+
+        $this->assertSame([['X, corrected', ['Y1, corrected', 'Y2', 'Y3']], ['K', []]], $titles($page));
+        $variant = [['X, corrected', ['Y1 (variant)', 'Y2', 'Y3']], ['K', []]];
+        $this->assertSame($variant, $titles($test->getVariantEntry()));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $titles($page));
+    }
+
+    /**
+     * R43-1: that record is still there once Craft is updated to a version that doesn't write it. A revert of the page,
+     * and switching the plugin back on, count everything that was ever recorded as new, that too.
+     */
+    public function testAnOldRecordOfAMovedBlockDoesntPutTheVariantsBlockOnThePage(): void
+    {
+        foreach (['reverted', 'switched on'] as $how) {
+            ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'revision' => $revision, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup();
+            [$x, $k] = $this->blocksOf($page, $matrix);
+            $ys = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($x, $inner));
+            foreach ([(int) $x->id, (int) $k->id, (int) $ys[0]] as $id) {
+                $this->recordAsMoved($id, (int) $page->siteId, '-1 month');
+            }
+            $this->giveTheVariantItsOwnBlock($on);
+            $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
+            $titles = fn(Entry $owner): array => array_map(
+                fn(Entry $block) => [$block->title, $this->blockTitles($block, $inner)],
+                $this->blocksOf($owner, $matrix)
+            );
+            $edit = fn() => $this->saveBlocks($page, $matrix, ['X', 'K'], [
+                'X' => $group('X, later', ['sortOrder' => $ys, 'entries' => [$ys[1] => $item('Y2, later')]]),
+            ]);
+            if ($how === 'reverted') {
+                $edit();
+                $revision = Entry::find()->id($revision->id)->revisions()->siteId($page->siteId)->status(null)->one();
+                Craft::$app->getRevisions()->revertToRevision($revision, (int) $this->admin->id);
+                RequestEnd::reach();
+                $onPage = [['X', ['Y1', 'Y2', 'Y3']], ['K', []]];
+                $inVariant = [['X', ['Y1 (variant)', 'Y2', 'Y3']], ['K (variant)', []]];
+            } else {
+                SwitchedOff::during($edit);
+                ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
+                $onPage = [['X, later', ['Y1', 'Y2, later', 'Y3']], ['K', []]];
+                $inVariant = [['X, later', ['Y1 (variant)', 'Y2, later', 'Y3']], ['K (variant)', []]];
+            }
+            $this->assertSame($onPage, $titles($page), "The page ($how)");
+            $this->assertSame($inVariant, $titles($test->getVariantEntry()), "The variant ($how)");
+            Clock::nextSecond();
+            $this->publishWinner($test);
+            $this->assertSame($inVariant, $titles($page), "Published ($how)");
+        }
+    }
+
+    /**
+     * R44-E-1: the variant's own copy of a block is opened in its slideout again. Up to Craft 5.9.12 that made it a copy
+     * of nothing: it didn't get what the page changed in the block, publishing undid that change, and a block the page
+     * got during the test showed twice in the variant
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testABlockCorrectedInTheVariantsSlideoutStaysACopyOfThePages(int $languages): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testWithSlideouts($languages);
+        $this->addBlock($on, $page, 'New');
+        $ids = $this->idsIn($page, $on);
+        foreach (['', ' (variant)'] as $before) {
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $form->open($matrix, "K{$before}")->type("K{$before} (variant)")->save();
+            $form->open($matrix, "New{$before}")->type("New{$before} (variant)")->save();
+            $form->save();
+        }
+        $draftId = (int) $test->getVariantEntry()->id;
+        $this->assertEqualsCanonicalizing([$ids[4], $ids[5]], NestedElements::belongingTo([$draftId])[$draftId]);
+        $this->saveBlocks($page, $matrix, ['X', 'K', 'New'], [
+            'K' => ['enabled' => false] + $group('K', null),
+            'New' => ['enabled' => false] + $group('New', null),
+        ]);
+
+        $items = ['X', '- Y1', '- Y2', '- Y3'];
+        $this->assertSame([...$items, 'K (hidden)', 'New (hidden)'], $this->shown($page, $on));
+        $variant = [...$items, 'K (variant) (variant) (hidden)', 'New (variant) (variant) (hidden)'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+        $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
+    }
+
+    /**
+     * R44-S6: a block inside a block that the variant has its own copy of. From Craft 5.8.16 the change showed on the
+     * page, next to the page's own block; up to 5.9.21 the page's own blocks got the variant's text with the next one
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testABlockChangedInsideTheVariantsOwnStaysOutOfThePage(int $languages): void
+    {
+        if (version_compare(Craft::$app->getVersion(), '5.8.16', '<')) {
+            $this->markTestSkipped('Craft refuses this in any draft before 5.8.16');
+        }
+        $on = $this->testWithSlideouts($languages);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $ids = $this->idsIn($page, $on);
+        $onPage = $this->shown($page, $on);
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        foreach (['Y1', 'Y2', 'Y1 (variant)'] as $title) {
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $x = $form->open($matrix, 'X (variant)');
+            $x->open($inner, $title)->type("{$title} (variant)")->save();
+            $this->assertSame($onPage, $this->shown($page, $on), "The page, while X is still open ({$title})");
+            $x->save();
+            $form->save();
+            $this->assertSame($onPage, $this->shown($page, $on), "The page ({$title})");
+        }
+        $variant = ['X (variant)', '- Y1 (variant) (variant)', '- Y2 (variant)', '- Y3', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+
+        // X itself again, and one inside before that's saved. Then a block taken out of it: before 5.10, Craft takes
+        // every block in it for a changed one
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $x = $form->open($matrix, 'X (variant)')->type('X (changed)');
+        $x->open($inner, 'Y2 (variant)')->type('Y2 (changed)')->save();
+        $x->save();
+        $form->open($matrix, 'X (changed)')->remove($inner, 'Y3')->save();
+        $form->save();
+        $this->assertSame($onPage, $this->shown($page, $on), 'The page, once X was changed again');
+        $variant = ['X (changed)', '- Y1 (variant) (variant)', '- Y2 (changed)', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', [
+            'sortOrder' => array_map('strval', array_slice($ids, 1, 3)),
+            'entries' => [(string) $ids[1] => ['enabled' => false] + $item('Y1')],
+        ])]);
+        $this->assertSame(['X', '- Y1 (hidden)', '- Y2', '- Y3', 'K'], $this->shown($page, $on));
+        $variant[1] .= ' (hidden)';
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+        unset($ids[3]);
+        $this->assertSame(array_values($ids), $this->idsIn($page, $on), 'Still the same blocks');
+    }
+
+    /**
+     * R44-O-2: where the slideout shows the blocks inside as they are, not as cards, they're sent and saved with it.
+     * Before 5.10, Craft wrote what was typed there into the page's own block, at once
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testWhatIsTypedInABlockInsideTheVariantsOwnStaysOutOfThePage(int $languages): void
+    {
+        $on = $this->testWithSlideouts($languages);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $ids = $this->idsIn($page, $on);
+        $onPage = $this->shown($page, $on);
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $inner);
+        // (from here on the variant has its own X, with the page's Y1 to Y3 in it)
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        foreach (['Y1', 'Y2', 'Y1 (variant)'] as $title) {
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $x = $form->open($matrix, 'X (variant)');
+            $shown = $x->blocks($inner);
+            $change = fn(string $more): array => [$inner => [
+                'sortOrder' => array_values($shown),
+                'entries' => ["uid:{$shown[$title]}" => $item("{$title} (variant){$more}")],
+            ]];
+            $x->type(null, $change('?'));
+            $this->assertSame($onPage, $this->shown($page, $on), "The page, not even saved yet ({$title})");
+            $x->type(null, $change('!'))->save($change(''));
+            $form->save();
+            $this->assertSame($onPage, $this->shown($page, $on), "The page ({$title})");
+        }
+        $variant = ['X (variant)', '- Y1 (variant) (variant)', '- Y2 (variant)', '- Y3', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', [
+            'sortOrder' => array_map('strval', array_slice($ids, 1, 3)),
+            'entries' => [(string) $ids[1] => ['enabled' => false] + $item('Y1')],
+        ])]);
+        $variant[1] .= ' (hidden)';
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+        $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
+    }
+
+    /**
+     * R44-O-2: the variant's own block gets its own copies of the blocks inside as it's saved, in the places those have
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testABlockAddedInsideTheVariantsOwnStaysBehindThePages(int $languages): void
+    {
+        $on = $this->testWithSlideouts($languages);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'item' => $item] = $on;
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $inner);
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $x = $form->open($matrix, 'X');
+        $x->type('X (new)')->save([$inner => [
+            'sortOrder' => [...array_values($x->blocks($inner)), 'new1'],
+            'entries' => ['new1' => $item('N')],
+        ]]);
+        // (nothing but the title: the form doesn't send the blocks then, which would put them in order)
+        $form->open($matrix, 'X (new)')->type('X (variant)')->save();
+        $form->save();
+        $variant = ['X (variant)', '- Y1', '- Y2', '- Y3', '- N', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+    }
+
+    /**
+     * A block that's added in a slideout and taken out again before that's saved. It's in what Craft keeps of the
+     * slideout until then, and isn't one the page got meanwhile
+     *
+     * @group needs-slideouts
+     */
+    public function testABlockAddedAndTakenOutInASlideoutIsGone(): void
+    {
+        $on = $this->testWithSlideouts();
+        ['test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'item' => $item] = $on;
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $inner);
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $x = $form->open($matrix, 'X');
+        $before = array_values($x->blocks($inner));
+        $x->type(null, [$inner => ['sortOrder' => [...$before, 'new1'], 'entries' => ['new1' => $item('N')]]]);
+        $this->assertArrayHasKey('N', $x->blocks($inner));
+        $x->type(null, [$inner => ['sortOrder' => $before, 'entries' => []]])->save();
+        $form->save();
+        $this->assertSame(['X', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($test->getVariantEntry(), $on));
+    }
+
+    /**
+     * R44-O-2: someone types in the slideout of the variant's own block, and closes it without saving. A block the page
+     * gets after that is the page's own in there too, until it's typed in
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testABlockThePageGetsWhileASlideoutIsLeftStaysThePages(int $languages): void
+    {
+        $on = $this->testWithSlideouts($languages);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'item' => $item] = $on;
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $inner);
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        EntryForm::of($test->getVariantEntry(), $this->admin)->open($matrix, 'X (variant)')->type('X (changed)');
+        Clock::nextSecond();
+        $this->addBlock($on, $page, 'N', true);
+        $onPage = $this->shown($page, $on);
+
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $x = $form->open($matrix, 'X (variant)');
+        $shown = $x->blocks($inner);
+        $change = [$inner => [
+            'sortOrder' => array_values($shown),
+            'entries' => ["uid:{$shown['N']}" => $item('N (variant)')],
+        ]];
+        $x->type(null, $change);
+        $this->assertSame($onPage, $this->shown($page, $on), 'Not even saved yet');
+        $x->save($change);
+        $form->save();
+        $this->assertSame($onPage, $this->shown($page, $on));
+        $variant = ['X (changed)', '- Y1', '- Y2', '- Y3', '- N (variant)', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $ids = $this->idsIn($page, $on);
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+        $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
+    }
+
+    /**
+     * R44-O-2: the slideout has its own copies of the blocks it shows. One that nobody has typed in still goes when the
+     * page removes it. One they have typed in stays, as it does in a variant
+     *
+     * @group needs-slideouts
+     */
+    public function testABlockASlideoutOnlyShowsGoesWithThePages(): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $inner);
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        $x = EntryForm::of($test->getVariantEntry(), $this->admin)->open($matrix, 'X (variant)')->type('X (changed)');
+        $shown = $x->blocks($inner);
+        $x->type(null, [$inner => [
+            'sortOrder' => array_values($shown),
+            'entries' => ["uid:{$shown['Y3']}" => $item('Y3 (changed)')],
+        ]]);
+        // (Craft goes by whether a copy was saved again after the second it was made in, which says nothing)
+        foreach (Entry::find()->primaryOwnerId($x->elementId)->status(null)->all() as $copy) {
+            $date = $copy->dateCreated->modify($copy->title === 'Y3 (changed)' ? '+0 seconds' : '+1 second');
+            $row = ['dateUpdated' => Db::prepareDateForDb($date)];
+            Db::update('{{%elements}}', $row, ['id' => $copy->id], updateTimestamp: false);
+        }
+        Clock::nextSecond();
+
+        $y1 = (string) $this->idsIn($page, $on)[1];
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', ['sortOrder' => [$y1], 'entries' => []])]);
+        $this->assertSame(['X', '- Y1', 'K'], $this->shown($page, $on));
+        $this->assertSame(['X (variant)', '- Y1', 'K'], $this->shown($test->getVariantEntry(), $on));
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $x = $form->open($matrix, 'X (variant)');
+        $this->assertSame(['Y1', 'Y3 (changed)'], $x->shown($inner));
+        $x->save();
+        $form->save();
+        $this->assertSame(['X (changed)', '- Y1', '- Y3 (changed)', 'K'], $this->shown($test->getVariantEntry(), $on));
+        $this->assertSame(['X', '- Y1', 'K'], $this->shown($page, $on));
+    }
+
+    /**
+     * R44-O-2: the page got a block while the slideout was left. It's in there then. Once it was changed and taken out
+     * there, it stays out, also when the page's block is changed again before the slideout is saved
+     *
+     * @group needs-slideouts
+     */
+    public function testABlockTakenOutOfASlideoutThatWasLeftStaysOut(): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'item' => $item] = $on;
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $inner);
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        $openAgain = fn() => EntryForm::of($test->getVariantEntry(), $this->admin)->open($matrix, 'X (variant)');
+        $openAgain()->type('X (changed)');
+        Clock::nextSecond();
+        $this->addBlock($on, $page, 'N', true);
+
+        $x = $openAgain();
+        $shown = $x->blocks($inner);
+        $this->assertSame(['Y1', 'Y2', 'Y3', 'N'], array_keys($shown));
+        $x->type(null, [$inner => ['sortOrder' => array_values($shown), 'entries' => ["uid:{$shown['N']}" => $item('N (mine)')]]]);
+        $shown = $x->blocks($inner);
+        unset($shown['N (mine)']);
+        $x->type(null, [$inner => ['sortOrder' => array_values($shown), 'entries' => []]]);
+        $this->assertSame(['Y1', 'Y2', 'Y3'], $x->shown($inner));
+        Clock::nextSecond();
+        $this->addBlock($on, $page, 'M', true);
+
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $x = $form->open($matrix, 'X (variant)');
+        $this->assertSame(['Y1', 'Y2', 'Y3', 'M'], $x->shown($inner));
+        $x->save();
+        $form->save();
+        $variant = ['X (changed)', '- Y1', '- Y2', '- Y3', '- M', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->assertSame(['X', '- Y1', '- Y2', '- Y3', '- N', '- M', 'K'], $this->shown($page, $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+    }
+
+    /**
+     * R44-O-9: it's opened again while a block inside is gone from the page. Once someone has reverted the page, the
+     * slideout has the block again as the variant has, and saving it doesn't take it out there.
+     *
+     * @group needs-slideouts
+     */
+    public function testABlockThatIsBackOnThePageIsBackInASlideoutThatWasLeft(): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group] = $on;
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $inner);
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        $openAgain = fn() => EntryForm::of($test->getVariantEntry(), $this->admin)->open($matrix, 'X (variant)');
+        $openAgain()->type('X (changed)');
+        Clock::nextSecond();
+
+        [, $y1, , $y3] = array_map('strval', $this->idsIn($page, $on));
+        $this->saveBlocks($page, $matrix, ['X', 'K'], [
+            'X' => $group('X', ['sortOrder' => [$y1, $y3], 'entries' => []]),
+        ]);
+        $this->assertSame(['Y1', 'Y3'], $openAgain()->shown($inner));
+        Clock::nextSecond();
+        $this->revertTo($on['revision']);
+
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $left = $form->open($matrix, 'X (variant)');
+        $this->assertSame(['Y1', 'Y2', 'Y3'], $left->shown($inner));
+        $left->save();
+        $form->save();
+        $this->assertSame(['X (changed)', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($test->getVariantEntry(), $on));
+    }
+
+    /**
+     * R44-O-9: the page removes a block that someone has changed in a slideout, before they save that. It stays in the
+     * variant, as the variant's version of it: once someone has reverted the page, it isn't there twice.
+     *
+     * @group needs-slideouts
+     */
+    public function testABlockChangedInASlideoutIsThereOnceWhenItsBackOnThePage(): void
+    {
+        // (cards that far in: Craft refuses to save them in any draft before 5.8.16)
+        $views = version_compare(Craft::$app->getVersion(), '5.8.16', '<') ? ['blocks'] : ['blocks', 'cards'];
+        foreach ($views as $view) {
+            $on = $this->testWithSlideouts();
+            ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on;
+            $this->showAs($view === 'blocks' ? Matrix::VIEW_MODE_BLOCKS : Matrix::VIEW_MODE_CARDS, $inner);
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $form->open($matrix, 'X')->type('X (variant)')->save();
+            $form->save();
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $x = $form->open($matrix, 'X (variant)')->type('X (changed)');
+            if ($view === 'cards') {
+                $x->open($inner, 'Y2')->type('Y2 (variant)')->save();
+            } else {
+                $shown = $x->blocks($inner);
+                $x->type(null, [$inner => [
+                    'sortOrder' => array_values($shown),
+                    'entries' => ["uid:{$shown['Y2']}" => ($on['item'])('Y2 (variant)')],
+                ]]);
+            }
+            Clock::nextSecond();
+
+            [, $y1, , $y3] = array_map('strval', $this->idsIn($page, $on));
+            $this->saveBlocks($page, $matrix, ['X', 'K'], [
+                'X' => ($on['group'])('X', ['sortOrder' => [$y1, $y3], 'entries' => []]),
+            ]);
+            RequestEnd::reach();
+            $x->save();
+            $form->save();
+            $variant = ['X (changed)', '- Y1', '- Y2 (variant)', '- Y3', 'K'];
+            $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on), $view);
+
+            $this->revertTo($on['revision']);
+            $this->assertSame(['X', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($page, $on), $view);
+            $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on), $view);
+            $this->publishWinner($test);
+            $this->assertSame($variant, $this->shown($page, $on), $view);
+        }
+    }
+
+    /** @return array<string, array{string, bool, int}> */
+    public static function leftSlideouts(): array
+    {
+        return [
+            'blocks, two languages' => ['blocks', false, 2],
+            'blocks, one taken out in it' => ['blocks', true, 1],
+            'cards' => ['cards', false, 1],
+            'cards, one taken out in it, two languages' => ['cards', true, 2],
+        ];
+    }
+
+    /**
+     * R44-O-2: and someone else saves the same block meanwhile: they change a block inside it, take one out and move
+     * one. The page gets one, too. Once the slideout is opened again, it has all of that, each block once. Craft up to
+     * 5.9.6 showed them twice then, up to 5.9.17 it couldn't open the slideout any more, and what was taken out in the
+     * slideout came back.
+     *
+     * @dataProvider leftSlideouts
+     * @group needs-slideouts
+     */
+    public function testASlideoutThatWasLeftHasWhatSomeoneElseSavedSince(string $view, bool $isChanged, int $languages): void
+    {
+        if ($view === 'cards' && version_compare(Craft::$app->getVersion(), '5.8.16', '<')) {
+            $this->markTestSkipped('Craft 5.8.16 and later save a card that\'s in a draft\'s own copy of a block');
+        }
+        $on = $this->testWithSlideouts($languages);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'item' => $item] = $on;
+        $this->showAs($view === 'blocks' ? Matrix::VIEW_MODE_BLOCKS : Matrix::VIEW_MODE_CARDS, $inner);
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        $left = EntryForm::of($test->getVariantEntry(), $this->admin)->open($matrix, 'X (variant)')->type('X (changed)');
+        if ($isChanged && $view === 'cards') {
+            $left->remove($inner, 'Y3');
+        } elseif ($isChanged) {
+            $shown = $left->blocks($inner);
+            $left->type(null, [$inner => ['sortOrder' => [$shown['Y1'], $shown['Y2']], 'entries' => []]]);
+        }
+        Clock::nextSecond();
+        $this->addBlock($on, $page, 'N', true);
+
+        $colleague = $this->anotherAdmin();
+        $items = [];
+        foreach (['Y1' => 'Y1 (theirs)', 'Y1 (theirs)' => 'Y1 (theirs, too)'] as $from => $to) {
+            $theirs = EntryForm::of($test->getVariantEntry(), $colleague);
+            $x = $theirs->open($matrix, 'X (variant)');
+            if ($view === 'cards') {
+                $x->open($inner, $from)->type($to)->save();
+                if ($from === 'Y1') {
+                    $x->remove($inner, 'Y2')->sort($inner, ['Y3', $to, 'N']);
+                }
+                $x->save();
+            } else {
+                $shown = $x->blocks($inner);
+                $x->save([$inner => [
+                    'sortOrder' => [$shown['Y3'], $shown[$from], $shown['N']],
+                    'entries' => ["uid:{$shown[$from]}" => $item($to)],
+                ]]);
+            }
+            $theirs->save();
+            $this->assertSame(['X (variant)', '- Y3', "- {$to}", '- N', 'K'], $this->shown($test->getVariantEntry(), $on));
+
+            $items = $isChanged ? [$to, 'N'] : ['Y3', $to, 'N'];
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $left = $form->open($matrix, 'X (variant)');
+            $this->assertSame($items, $left->shown($inner));
+            Clock::nextSecond();
+        }
+        $left->save();
+        $form->save();
+        $expected = ['X (changed)', ...array_map(fn(string $title) => "- {$title}", $items), 'K'];
+        $this->assertSame($expected, $this->shown($test->getVariantEntry(), $on));
+        $this->assertSame(['X', '- Y1', '- Y2', '- Y3', '- N', 'K'], $this->shown($page, $on));
+        $this->publishWinner($test);
+        $this->assertSame($expected, $this->shown($page, $on));
+    }
+
+    /**
+     * R44-O-2: and what's typed in a content block, which is always shown as it is. Craft wrote that into the page's own
+     * in every version so far
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testWhatIsTypedInAContentBlockOfTheVariantsOwnStaysOutOfThePage(int $languages): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on = $this->testWithSlideouts($languages);
+        [$note, $text] = $this->contentBlock($on);
+        $say = fn(string $what): array => [$note => ['fields' => [$text => $what]]];
+        $read = fn(Entry $owner): array => array_map(
+            fn(Entry $block) => $block->title . rtrim(': ' . $block->getFieldValue($note)->getFieldValue($text), ': '),
+            $this->blocksOf($owner, $matrix)
+        );
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => ['fields' => $say('the page\'s')] + ($on['group'])('X', null)]);
+        $noteId = $this->blocksOf($page, $matrix)[0]->getFieldValue($note)->id;
+        $this->assertSame(['X: the page\'s', 'K'], $read($test->getVariantEntry()));
+
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        foreach (['the variant\'s', 'the variant\'s, corrected'] as $what) {
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $x = $form->open($matrix, 'X (variant)')->type(null, $say('?'));
+            $this->assertSame(['X: the page\'s', 'K'], $read($page), "The page, not even saved yet ({$what})");
+            $x->type(null, $say('!'))->save($say($what));
+            $form->save();
+            $this->assertSame(['X: the page\'s', 'K'], $read($page), "The page ({$what})");
+            $this->assertSame(["X (variant): {$what}", 'K'], $read($test->getVariantEntry()));
+        }
+        // (it's still there when only the block around it is changed)
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X (variant)')->type('X (changed)')->save();
+        $form->save();
+        $variant = ['X (changed): the variant\'s, corrected', 'K'];
+        $this->assertSame($variant, $read($test->getVariantEntry()));
+
+        $form = EntryForm::of(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), $this->admin);
+        $form->open($matrix, 'X')->type(null, $say('the page\'s, corrected'))->save();
+        $form->save();
+        $this->assertSame(['X: the page\'s, corrected', 'K'], $read($page));
+        $this->assertSame($variant, $read($test->getVariantEntry()));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $read($page));
+        $this->assertSame($noteId, $this->blocksOf($page, $matrix)[0]->getFieldValue($note)->id, 'Still the same one');
+    }
+
+    /**
+     * R44-S6, R44-O-2: and that further in, while the slideout around it isn't saved yet. What's typed in that one
+     * belongs to the page's block until then, but the blocks changed inside are the variant's already. Craft also
+     * deleted what was changed in there, up to 5.9.21, once the block around it was opened again
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testWhatIsChangedInASlideoutThatIsntSavedStaysOutOfThePage(int $languages): void
+    {
+        $modes = [Matrix::VIEW_MODE_BLOCKS];
+        // (cards that far in: Craft refuses to save them in any draft before 5.8.16)
+        if (version_compare(Craft::$app->getVersion(), '5.8.16', '>=')) {
+            $modes[] = Matrix::VIEW_MODE_CARDS;
+        }
+        foreach ($modes as $mode) {
+            $on = $this->testWithSlideouts($languages);
+            ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+            [$field, $lineType] = $this->linesIn($on);
+            $lines = $field->handle;
+            $line = fn(string $title): array => ['type' => $lineType, 'enabled' => true, 'title' => $title, 'fields' => []];
+            $inX = fn(array $changes): array => ['X' => $group('X', [
+                'sortOrder' => array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($this->blocksOf($page, $matrix)[0], $inner)),
+                'entries' => $changes,
+            ])];
+            $y1 = $this->idsIn($page, $on)[1];
+            $this->saveBlocks($page, $matrix, ['X', 'K'], $inX([$y1 => ['fields' => [$lines => [
+                'sortOrder' => ['new1', 'new2', 'new3'],
+                'entries' => ['new1' => $line('Z1'), 'new2' => $line('Z2'), 'new3' => $line('Z3')],
+            ]]] + $item('Y1')]));
+            $see = fn(Entry $block): string => $block->title . ($block->enabled ? '' : ' (hidden)');
+            $show = fn(Entry $owner): array => array_map(
+                fn(Entry $y) => $see($y) . rtrim(': ' . implode(', ', array_map($see, $this->blocksOf($y, $lines))), ': '),
+                $this->blocksOf($this->blocksOf($owner, $matrix)[0], $inner)
+            );
+            $onPage = ['Y1: Z1, Z2, Z3', 'Y2', 'Y3'];
+            $this->assertSame([$onPage, $onPage], [$show($page), $show($test->getVariantEntry())]);
+
+            $viewMode = $field->viewMode;
+            $field->viewMode = $mode;
+            try {
+                $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+                $x = $form->open($matrix, 'X')->type('X (variant)');
+                $x->open($inner, 'Y1')->type('Y1 (variant)')->save();
+                foreach (['Z1', 'Z2', 'Z1 (variant)'] as $title) {
+                    $y = $x->open($inner, 'Y1 (variant)');
+                    if ($mode === Matrix::VIEW_MODE_CARDS) {
+                        $y->open($lines, $title)->type("{$title} (variant)")->save();
+                    } else {
+                        $shown = $y->blocks($lines);
+                        $y->type(null, [$lines => [
+                            'sortOrder' => array_values($shown),
+                            'entries' => ["uid:{$shown[$title]}" => $line("{$title} (variant)")],
+                        ]]);
+                    }
+                    $this->assertSame($onPage, $show($page), "The page, with nothing saved yet ({$mode}, {$title})");
+                    $y->save();
+                }
+                // (nothing but the title of what's around them)
+                $x->open($inner, 'Y1 (variant)')->type('Y1 (changed)')->save();
+                $x->save();
+                $form->save();
+            } finally {
+                $field->viewMode = $viewMode;
+            }
+            $this->assertSame($onPage, $show($page), "The page ({$mode})");
+            $variant = ['Y1 (changed): Z1 (variant) (variant), Z2 (variant), Z3', 'Y2', 'Y3'];
+            $this->assertSame($variant, $show($test->getVariantEntry()), "The variant ({$mode})");
+
+            // All of them are still copies of the page's
+            $lineIds = array_map(fn(Entry $z) => (int) $z->id, $this->blocksOf($this->blocksOf($this->blocksOf($page, $matrix)[0], $inner)[0], $lines));
+            $this->saveBlocks($page, $matrix, ['X', 'K'], $inX([$y1 => ['enabled' => false, 'fields' => [$lines => [
+                'sortOrder' => array_map('strval', $lineIds),
+                'entries' => [$lineIds[0] => ['enabled' => false] + $line('Z1'), $lineIds[2] => ['enabled' => false] + $line('Z3')],
+            ]]] + $item('Y1')]));
+            $variant[0] = 'Y1 (changed) (hidden): Z1 (variant) (variant) (hidden), Z2 (variant), Z3 (hidden)';
+            $this->assertSame($variant, $show($test->getVariantEntry()), "The variant, once the page was changed ({$mode})");
+            $ids = $this->idsIn($page, $on);
+            $this->publishWinner($test);
+            $this->assertSame($variant, $show($page), "Published ({$mode})");
+            $this->assertSame($ids, $this->idsIn($page, $on), "Still the same blocks ({$mode})");
+        }
+    }
+
+    /**
+     * R44-E-3: Craft notes what's typed in a slideout as one of the page's blocks until it's saved, and gives it to
+     * every new draft of the page. The page showed the variant's block next to its own once that was saved
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testWhatIsTypedInASlideoutIsntInADraftSomeoneElseStarts(int $languages): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on = $this->testWithSlideouts($languages);
+        $slideout = EntryForm::of($test->getVariantEntry(), $this->admin)->open($matrix, 'K')->type('K (variant)');
+        $form = EntryForm::of($page, $this->admin)->type('Edited meanwhile');
+        $slideout->save();
+        $form->save();
+        $items = ['X', '- Y1', '- Y2', '- Y3'];
+        $this->assertSame([...$items, 'K'], $this->shown($page, $on));
+        $this->assertSame([...$items, 'K (variant)'], $this->shown($test->getVariantEntry(), $on));
+
+        // Nor in the variant of a test that's made while someone has a block of the page open
+        $form = EntryForm::of($page, $this->admin);
+        $slideout = $form->open($matrix, 'X')->type('X, corrected');
+        $later = $this->createTest($page);
+        $slideout->save();
+        $this->assertSame([...$items, 'K'], $this->shown($later->getVariantEntry(), $on), 'Before the page is saved');
+        $form->save();
+        $items[0] = 'X, corrected';
+        $this->assertSame([...$items, 'K'], $this->shown($page, $on));
+        $this->assertSame([...$items, 'K'], $this->shown($later->getVariantEntry(), $on));
+        $this->assertSame([...$items, 'K (variant)'], $this->shown($test->getVariantEntry(), $on));
+    }
+
+    /**
+     * R44-O-4: someone leaves a block's slideout in the variant, and saves it another day. What's typed in it has a
+     * place of its own until then, which the block gets. If the blocks have other places by then (the plugin numbered
+     * them anew when the page was saved meanwhile), it ended up behind the next one, for visitors too
+     *
+     * @dataProvider changesMeanwhile
+     * @group needs-slideouts
+     * @param string[] $expected
+     */
+    public function testABlockSavedInItsSlideoutLaterStaysInItsPlace(string $meanwhile, array $expected): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testWithSlideouts();
+        $this->addBlock($on, $page, 'L');
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        if ($meanwhile === 'it is moved') {
+            // (the variant's own copy: that's saved in another way)
+            $form->open($matrix, 'K')->save();
+        }
+        $form->open($matrix, 'K')->type('K (variant)');
+        match ($meanwhile) {
+            'the page is saved' => $this->saveBlocks($page, $matrix, ['X', 'K', 'L'], ['L' => $group('L, corrected', null)]),
+            'a block is removed' => $form->remove($matrix, 'X'),
+            'it is moved' => $this->saveBlocks($test->getVariantEntry(), $matrix, ['K', 'X', 'L']),
+        };
+
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'K')->save();
+        $form->save();
+        $variant = $test->getVariantEntry();
+        $this->assertSame($expected, $this->blockTitles($variant, $matrix));
+        $this->assertSame(range(1, count($expected)), $this->placesIn($variant));
+        $this->publishWinner($test);
+        $this->assertSame($expected, $this->blockTitles($page, $matrix));
+    }
+
+    /**
+     * R44-O-4: the same after a block before it was taken out, which leaves a gap. The draft that the block becomes part
+     * of (of the page, or of the block around it) has numbered its blocks anew by then
+     *
+     * @group needs-slideouts
+     */
+    public function testABlockSavedInItsSlideoutStaysInItsPlaceBehindAGap(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testWithSlideouts();
+        $this->addBlock($on, $page, 'L');
+        // (cards in a draft's own copy of a block: Craft refuses to save them in any draft before 5.8.16)
+        if (version_compare(Craft::$app->getVersion(), '5.8.16', '>=')) {
+            $this->showAs(Matrix::VIEW_MODE_CARDS, $inner);
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $form->open($matrix, 'X')->remove($inner, 'Y1')->save();
+            $form->save();
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $x = $form->open($matrix, 'X');
+            $x->open($inner, 'Y2')->type('Y2 (variant)')->save();
+            $x->save();
+            $form->save();
+            $variant = ['X', '- Y2 (variant)', '- Y3', 'K', 'L'];
+            $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+            $this->assertSame([1, 2], $this->placesIn($this->blocksOf($test->getVariantEntry(), $matrix)[0]));
+        }
+
+        $form = EntryForm::of($page, $this->admin);
+        $form->remove($matrix, 'X')->save();
+        $form = EntryForm::of(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), $this->admin);
+        $form->open($matrix, 'K')->type('K, corrected')->save();
+        $form->save();
+        $this->assertSame(['K, corrected', 'L'], $this->blockTitles($page, $matrix));
+        $this->assertSame([1, 2], $this->placesIn($page));
+    }
+
+    /**
+     * Craft tells of a request to save a slideout before it has checked whether it comes from anyone who's logged in
+     *
+     * @group needs-slideouts
+     */
+    public function testARequestFromAnyoneElseMovesNothing(): void
+    {
+        ['test' => $test, 'matrix' => $matrix] = $this->testWithSlideouts();
+        $variant = $test->getVariantEntry();
+        EntryForm::of($variant, $this->admin)->open($matrix, 'K')->type('K (variant)');
+        $slideout = (new Query())
+            ->select(['e.id', 'e.draftId'])
+            ->from(['o' => '{{%elements_owners}}'])
+            ->innerJoin(['e' => '{{%elements}}'], '[[e.id]] = [[o.elementId]]')
+            ->where(['o.ownerId' => $variant->id])
+            ->andWhere(['not', ['e.draftId' => null]])
+            ->one();
+        $row = ['elementId' => $slideout['id'], 'ownerId' => $variant->id];
+        Db::update('{{%elements_owners}}', ['sortOrder' => 9], $row, [], false);
+
+        $params = ['draftId' => $slideout['draftId'], 'ownerId' => $variant->id];
+        $this->startRequest('apply-draft', $params, null);
+        $this->assertSame([1, 2, 9], $this->placesIn($variant));
+        $this->startRequest('apply-draft', $params, $this->admin);
+        $this->assertSame([1, 2, 2], $this->placesIn($variant));
+    }
+
+    /** @return array<string, array{string, string[]}> */
+    public static function changesMeanwhile(): array
+    {
+        return array_column([
+            ['the page is saved', ['X', 'K (variant)', 'L, corrected']],
+            ['a block is removed', ['K (variant)', 'L']],
+            ['it is moved', ['K (variant)', 'X', 'L']],
+        ], null, 0);
+    }
+
+    /**
+     * R44-J-E: a copy of its own that the variant has although nobody changed it (Craft made one of every block the page
+     * got during the test, before 5.9.7). Craft doesn't record a change of the field when that's changed in its
+     * slideout, so publishing left the change out
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testAChangedCopyOfTheVariantsOwnIsPublished(int $languages): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testWithSlideouts($languages);
+        $blocks = ABTestCraft::getInstance()->variantBlocks;
+        $ids = $this->idsIn($page, $on);
+        $draftId = (int) $test->getVariantEntry()->id;
+        $blocks->giveCopy($ids[0], $draftId);
+        $blocks->giveCopy($ids[4], $draftId);
+
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'K')->type('K (variant)')->save();
+        $x = $form->open($matrix, 'X');
+        $x->open($inner, 'Y1')->type('Y1 (variant)')->save();
+        $x->save();
+        $form->save();
+        $variant = ['X', '- Y1 (variant)', '- Y2', '- Y3', 'K (variant)'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+        $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
+    }
+
+    /**
+     * R44-O-1: someone opens a block of the page twice before they save the page. Up to Craft 5.9.12 the page got a new
+     * block in its place, and a variant with its own copy of the old one showed both
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testABlockOpenedTwiceInAnEditorsDraftStaysThePagesBlock(int $languages): void
+    {
+        foreach (['typed with ABTestCraft', 'typed before the update'] as $when) {
+            ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testWithSlideouts($languages);
+            $text = $this->textField($inner, $this->nestedMatrix($matrix)[2]);
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $form->open($matrix, 'K')->type('K (variant)')->save();
+            $x = $form->open($matrix, 'X');
+            $x->open($inner, 'Y1')->type('Y1 (variant)')->save();
+            $x->save();
+            $form->save();
+
+            $ids = $this->idsIn($page, $on);
+            $form = EntryForm::of($page, $this->admin);
+            $type = function () use ($form, $matrix, $inner, $text): void {
+                foreach (['K' => 'New', 'K, corrected' => 'Newer'] as $title => $say) {
+                    $form->open($matrix, $title)->type('K, corrected')->save();
+                    $x = $form->open($matrix, 'X');
+                    $x->open($inner, 'Y1')->type(null, [$text => $say])->save();
+                    $x->save();
+                }
+            };
+            $isWith = $when === 'typed with ABTestCraft';
+            $isWith ? $type() : SwitchedOff::during($type);
+            $copies = NestedElements::belongingTo([$form->elementId])[$form->elementId];
+            $copies += array_replace(...NestedElements::belongingTo(array_keys($copies)));
+            // (Craft can have copied a content block in them as well)
+            $elements = Craft::$app->getElements();
+            $isBlock = fn(int $id): bool => $elements->getElementTypeById($id) === Entry::class;
+            $blocks = array_filter($copies, $isBlock, ARRAY_FILTER_USE_KEY);
+            if ($isWith) {
+                $this->assertEqualsCanonicalizing([$ids[0], $ids[1], $ids[4]], $blocks);
+            } else {
+                $this->assertCount(3, $blocks);
+                $copyIds = array_keys($copies);
+                Db::update('{{%elements}}', ['canonicalId' => null], ['id' => $copyIds], updateTimestamp: false);
+            }
+            $form->save();
+
+            $this->assertSame(['X', '- Y1: Newer', '- Y2', '- Y3', 'K, corrected'], $this->shown($page, $on), $when);
+            $this->assertSame($ids, $this->idsIn($page, $on), "Still the same blocks ($when)");
+            // (Craft doesn't bring a changed field into any draft's own copy of a block before 5.6.2)
+            $newer = version_compare(Craft::$app->getVersion(), '5.6.2', '<') ? '' : ': Newer';
+            $variant = ['X', "- Y1 (variant){$newer}", '- Y2', '- Y3', 'K (variant)'];
+            $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on), $when);
+            $this->publishWinner($test);
+            $this->assertSame($variant, $this->shown($page, $on), "Published ($when)");
+        }
+    }
+
+    /**
+     * R44-D-4: a block the page got during the test, that the variant's editor took out. Before Craft 5.9.7, the page's
+     * next save gave the variant a copy of it. In every version, the block came back if something had been typed in its
+     * slideout before, which Craft keeps as a draft (R44-O-7)
+     *
+     * @dataProvider blocksTakenOut
+     * @group needs-slideouts
+     */
+    public function testABlockOfThePagesTakenOutOfTheVariantDoesntComeBack(int $languages, bool $isTypedIn): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on = $this->testWithSlideouts($languages);
+        $this->addBlock($on, $page, 'New');
+        $new = $this->blocksOf($page, $matrix)[2];
+        $draft = $test->getVariantEntry();
+        // (the page's own: a copy of the variant's own would be deleted, which Craft goes by)
+        foreach (array_keys(NestedElements::belongingTo([$draft->id])[$draft->id], (int) $new->id, true) as $copyId) {
+            Craft::$app->getElements()->deleteElementById($copyId, hardDelete: true);
+        }
+        Db::upsert('{{%elements_owners}}', ['elementId' => $new->id, 'ownerId' => $draft->id, 'sortOrder' => 3]);
+        $this->assertSame(['X', 'K', 'New'], $this->blockTitles($draft, $matrix));
+
+        $form = EntryForm::of($draft, $this->admin);
+        if ($isTypedIn) {
+            $form->open($matrix, 'New')->type('New (variant)');
+        }
+        $form->remove($matrix, 'New')->save();
+        $this->assertSame(['X', 'K'], $this->blockTitles($draft, $matrix));
+        $this->saveAs(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), ['title' => 'Later']);
+        $this->assertSame(['X', 'K'], $this->blockTitles($draft, $matrix));
+        $this->assertSame(['X', 'K', 'New'], $this->blockTitles($page, $matrix));
+        $this->publishWinner($test);
+        $this->assertSame(['X', 'K'], $this->blockTitles($page, $matrix));
+    }
+
+    /**
+     * R44-O-7: what's typed in a block's slideout is listed among the page's blocks, too, until it's saved. It isn't one
+     * that the variant's editor took out: with that, the slideout couldn't be saved any more once the page was
+     *
+     * @group needs-slideouts
+     */
+    public function testASlideoutThatWasLeftCanBeSavedAfterThePageWas(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on = $this->testWithSlideouts();
+        $savePage = function (string $title) use ($page): void {
+            $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $this->saveAs($page, ['title' => $title]);
+            Clock::nextSecond();
+        };
+        EntryForm::of($test->getVariantEntry(), $this->admin)->open($matrix, 'X')->type('X (variant)');
+        $savePage('Later');
+        EntryForm::of($test->getVariantEntry(), $this->anotherAdmin())->remove($matrix, 'K')->save();
+        $savePage('Later still');
+
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (changed)')->save();
+        $form->save();
+        $items = ['- Y1', '- Y2', '- Y3'];
+        $this->assertSame(['X (changed)', ...$items], $this->shown($test->getVariantEntry(), $on));
+        $this->assertSame(['X', ...$items, 'K'], $this->shown($page, $on));
+    }
+
+    /** @return array<string, array{int, bool}> */
+    public static function blocksTakenOut(): array
+    {
+        return ['one language' => [1, false], 'two languages' => [2, false], 'typed in first' => [1, true]];
+    }
+
+    /**
+     * R44-O-5: the same inside a block that the variant has its own copy of, taken out in the slideout of that. Craft
+     * forgets when the page was last merged into the copy as that's saved, so the block was taken for a new one and came
+     * back with the page's next change, or as the variant was published
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testABlockInsideTheVariantsOwnTakenOutDoesntComeBack(int $languages): void
+    {
+        $on = $this->testWithSlideouts($languages);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        $add = fn(string $title): mixed => $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', [
+            'sortOrder' => [
+                ...array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($this->blocksOf($page, $matrix)[0], $inner)),
+                'new1',
+            ],
+            'entries' => ['new1' => $item($title)],
+        ])]);
+        $add('Y4');
+        $this->assertSame(['X (variant)', '- Y1', '- Y2', '- Y3', '- Y4', 'K'], $this->shown($test->getVariantEntry(), $on));
+
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X (variant)')->remove($inner, 'Y4')->save();
+        $form->save();
+        $variant = ['X (variant)', '- Y1', '- Y2', '- Y3', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->saveAs(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), ['title' => 'Later']);
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on), 'After the page\'s next change');
+        // (another one the page gets still reaches it)
+        $add('Y5');
+        array_splice($variant, 4, 0, ['- Y5']);
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->assertSame(['X', '- Y1', '- Y2', '- Y3', '- Y4', '- Y5', 'K'], $this->shown($page, $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+    }
+
+    /**
+     * Rename the page's block $title in its slideout, as with blocks shown as cards, and save the page. Craft makes a
+     * draft of the block, moves it into the editor's own draft of the page (its `save-nested-element-for-derivative`
+     * action), and applies that.
+     */
+    private function saveInSlideout(Entry $page, string $title, string $matrix, string $newTitle): void
+    {
+        $drafts = Craft::$app->getDrafts();
+        $adminId = (int) $this->admin->id;
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $block = array_values(array_filter($this->blocksOf($page, $matrix), fn(Entry $b) => $b->title === $title))[0];
+        $edit = $drafts->createDraft($block, $adminId, provisional: true);
+        $this->saveAs($edit, ['title' => $newTitle]);
+        $own = $drafts->createDraft($page, $adminId, provisional: true);
+        $this->recordAsChanged($own, $matrix);
+
+        $edit->setSortOrder($block->getSortOrder());
+        Db::delete('{{%elements_owners}}', ['or',
+            ['elementId' => $edit->id, 'ownerId' => $page->id],
+            ['elementId' => $block->id, 'ownerId' => $own->id],
+        ]);
+        $edit->setPrimaryOwner($own);
+        $edit->setOwner($own);
+        $this->saveAs($edit, []);
+        $drafts->removeDraftData($edit);
+        $this->recordAsMoved((int) $edit->id, (int) $edit->siteId);
+        $this->saveEditorsDraft($own);
+    }
+
+    /**
+     * R44-O-3: a slideout that's open while the page changes still has the block's old title, status and list of the
+     * blocks inside, and sends them with what's typed after that. What was typed before is in a draft, and Craft doesn't
+     * bring that up to date: closed without saving, a slideout can be opened again days later.
+     *
+     * R44-O-7: while there was such a draft of the variant's own copy, everything in that counted as changed by the
+     * variant as soon as the page changed what was typed in, or anything for the second time: none of it reached the
+     * variant any more
+     *
+     * @dataProvider slideoutsLeftOpen
+     * @group needs-slideouts
+     * @param string|null $own The block inside the group that the variant has changed before, if it has its own copy
+     * @param string $typed When something was typed before the page changed, if at all
+     */
+    public function testASlideoutLeftOpenKeepsWhatThePageChanged(?string $own, string $typed, int $languages): void
+    {
+        $on = $this->testWithSlideouts($languages);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $text = $this->textField($inner, $this->nestedMatrix($matrix)[2]);
+        // (before 5.6.2, Craft never brings the page's text into a draft's own copy of a block)
+        $new = version_compare(Craft::$app->getVersion(), '5.6.2', '>=') ? 'new' : '';
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $inner);
+        $titles = ['Y1' => 'Y1', 'Y2' => 'Y2', 'Y3' => 'Y3'];
+        $change = function (array $shown, string ...$names) use (&$titles, $inner, $item): array {
+            $entries = [];
+            foreach ($names as $name) {
+                $uid = $shown[$titles[$name]];
+                $titles[$name] .= ' (variant)';
+                // (with the status the form had as it opened, as Craft sends it)
+                $entries["uid:{$uid}"] = $item($titles[$name]);
+            }
+
+            return [$inner => ['sortOrder' => array_values($shown), 'entries' => $entries]];
+        };
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        if ($own !== null) {
+            $x = $form->open($matrix, 'X');
+            $x->save($change($x->blocks($inner), $own));
+            $form->save();
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        }
+        $x = $form->open($matrix, 'X');
+        $shown = $x->blocks($inner);
+        if ($typed !== '') {
+            $x->type(null, $change($shown, 'Y1'));
+            $shown = $x->blocks($inner);
+            Clock::nextSecond();
+        }
+
+        $ids = $this->idsIn($page, $on);
+        $list = array_map('strval', array_slice($ids, 1, 3));
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', ['sortOrder' => $list, 'entries' => [
+            $list[0] => ['enabled' => false, 'fields' => [$text => $new]] + $item('Y1'),
+        ]])]);
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => ['enabled' => false] + $group('X (new)', [
+            'sortOrder' => [...$list, 'new1'],
+            'entries' => ['new1' => $item('N')],
+        ])]);
+        if ($typed === 'closed') {
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $x = $form->open($matrix, 'X (new)');
+            $last = $change($x->blocks($inner), 'Y3');
+        } else {
+            $last = $change($shown, 'Y1', 'Y3');
+        }
+        $x->type(null, $last)->save($last);
+        $form->save();
+        $y1 = '- ' . rtrim("{$titles['Y1']}: {$new}", ': ') . ' (hidden)';
+        $variant = ['X (new) (hidden)', $y1, "- {$titles['Y2']}", "- {$titles['Y3']}", '- N', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        // (and none of what the page changed counts as the variant's now)
+        $this->saveBlocks($page, $matrix, ['X (new)', 'K'], ['X (new)' => $group('X (newer)', null)]);
+        $variant[0] = 'X (newer)';
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+    }
+
+    /**
+     * R44-O-3: and what it changed further in, in a block that was saved by itself, as in a browser tab of its own. Before
+     * Craft 5.12, nothing around that says that it has changed
+     *
+     * @group needs-slideouts
+     */
+    public function testASlideoutLeftOpenKeepsWhatThePageChangedFurtherIn(): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        [$field, $lineType] = $this->linesIn($on);
+        $lines = $field->handle;
+        $line = fn(string $title): array => ['type' => $lineType, 'enabled' => true, 'title' => $title, 'fields' => []];
+        $ids = $this->idsIn($page, $on);
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', [
+            'sortOrder' => array_map('strval', array_slice($ids, 1, 3)),
+            'entries' => [(string) $ids[1] => ['fields' => [$lines => [
+                'sortOrder' => ['new1', 'new2'],
+                'entries' => ['new1' => $line('Z1'), 'new2' => $line('Z2')],
+            ]]] + $item('Y1')],
+        ])]);
+        $inX = function (Entry $x) use ($inner, $lines): array {
+            [$y] = $this->blocksOf($x, $inner);
+
+            return [$x, $y, ...$this->blocksOf($y, $lines)];
+        };
+        $see = fn(Entry $owner): array => array_map(
+            fn(Entry $block): string => $block->title . ($block->enabled ? '' : ' (hidden)'),
+            $inX($this->blocksOf($owner, $matrix)[0])
+        );
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $inner);
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $lines);
+        $change = function (EntryForm $slideout, string $title) use ($inX, $inner, $lines, $item, $line): array {
+            $x = Entry::find()->id($slideout->elementId)->drafts(null)->provisionalDrafts(null)->status(null)->one();
+            [, $y, $z1, $z2] = $inX($x);
+
+            return [$inner => ['sortOrder' => array_values($slideout->blocks($inner)), 'entries' => ["uid:{$y->uid}" => [
+                'fields' => [$lines => ['sortOrder' => [$z1->uid, $z2->uid], 'entries' => ["uid:{$z1->uid}" => $line($title)]]],
+            ] + $item('Y1')]]];
+        };
+        // (the variant has its own of each, and then something is typed that isn't saved yet)
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $x = $form->open($matrix, 'X');
+        $x->save($change($x, 'Z1 (variant)'));
+        $form->save();
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $x = $form->open($matrix, 'X');
+        $x->type(null, $change($x, 'Z1 (changed)'));
+        Clock::nextSecond();
+
+        [$onPage, $y, $z] = $inX($this->blocksOf($page, $matrix)[0]);
+        $this->saveAs($z, ['enabled' => false]);
+        foreach ([$onPage, $y] as $around) {
+            // (as Craft before 5.12 leaves them)
+            $date = Db::prepareDateForDb($around->dateUpdated);
+            Db::update('{{%elements}}', ['dateUpdated' => $date], ['id' => $around->id], updateTimestamp: false);
+        }
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $this->assertSame(['X', 'Y1', 'Z1 (variant) (hidden)', 'Z2'], $see($test->getVariantEntry()));
+        $x->save();
+        $form->save();
+        $variant = ['X', 'Y1', 'Z1 (changed) (hidden)', 'Z2'];
+        $this->assertSame($variant, $see($test->getVariantEntry()));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $see($page));
+    }
+
+    /** @return array<string, array{string|null, string, int}> */
+    public static function slideoutsLeftOpen(): array
+    {
+        return [
+            'the page\'s block, one language' => [null, '', 1],
+            'the page\'s block, two languages' => [null, '', 2],
+            'the page\'s block, typed in before' => [null, 'open', 1],
+            'the variant\'s own, one language' => ['Y1', '', 1],
+            'the variant\'s own, two languages' => ['Y1', '', 2],
+            'the variant\'s own, typed in before' => ['Y1', 'open', 1],
+            'the variant\'s own, typed in the page\'s before' => ['Y2', 'open', 1],
+            'the variant\'s own, closed without saving' => ['Y1', 'closed', 2],
+            'the variant\'s own, the page\'s typed in and closed' => ['Y2', 'closed', 1],
+        ];
+    }
+}

@@ -172,7 +172,7 @@ class TestRulesService extends Component
         // Once after an update: what 1.11.0 and earlier may have done to variants (R43-1)
         FailOpen::run(
             'Looking for variants to repair',
-            fn() => ABTestCraft::getInstance()->variantDrafts->repairVariantsOnce()
+            fn() => ABTestCraft::getInstance()->variantRepairs->repairOnce()
         );
 
         // Switched back on by a deploy: pages cached while it was off. Or off without any event, which shows as a

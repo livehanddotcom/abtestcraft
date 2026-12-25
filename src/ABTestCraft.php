@@ -29,6 +29,7 @@ use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsCont
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\FormAnswer;
 use livehand\abtestcraft\helpers\OpenDraftForm;
+use livehand\abtestcraft\helpers\RequiredBlocks;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Settings;
 use craft\elements\Entry;
@@ -56,7 +57,9 @@ use livehand\abtestcraft\services\StateService;
 use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\VersionDecider;
 use livehand\abtestcraft\services\SeoService;
+use livehand\abtestcraft\services\VariantBlocksService;
 use livehand\abtestcraft\services\VariantDraftsService;
+use livehand\abtestcraft\services\VariantRepairsService;
 use livehand\abtestcraft\services\DiagnosticsService;
 use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\log\RecentProblemsTarget;
@@ -113,6 +116,8 @@ use yii\base\Event;
  * @property ShareLinksService $shareLinks
  * @property ActivityService $activity
  * @property VariantDraftsService $variantDrafts
+ * @property VariantBlocksService $variantBlocks
+ * @property VariantRepairsService $variantRepairs
  * @property RecipientsService $recipients
  */
 class ABTestCraft extends BasePlugin
@@ -159,6 +164,8 @@ class ABTestCraft extends BasePlugin
                 'shareLinks' => ShareLinksService::class,
                 'activity' => ActivityService::class,
                 'variantDrafts' => VariantDraftsService::class,
+                'variantBlocks' => VariantBlocksService::class,
+                'variantRepairs' => VariantRepairsService::class,
                 'diagnostics' => DiagnosticsService::class,
                 'recipients' => RecipientsService::class,
             ],
@@ -627,6 +634,8 @@ class ABTestCraft extends BasePlugin
 
         // Variant drafts: merging, safeguards, and what the entry editor says about tests
         $this->variantDrafts->registerEvents();
+        $this->variantBlocks->registerEvents();
+        RequiredBlocks::registerEvents();
 
         // Variant entries of running tests stay out of SEOmatic's sitemaps (built by queue jobs and console too)
         $this->seo->registerSitemapEvents();

@@ -1,0 +1,605 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\Support;
+
+use Craft;
+use craft\controllers\ElementsController;
+use craft\db\Query;
+use craft\elements\Entry;
+use craft\elements\User;
+use craft\helpers\Db;
+use craft\helpers\StringHelper;
+use craft\models\Site;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\OpenDraftForm;
+use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\TestRecord;
+use yii\base\ActionEvent;
+use yii\base\Controller;
+use yii\base\Event;
+use yii\base\InlineAction;
+
+/**
+ * Pages with blocks, tests whose variant is a draft of such a page, and what editors do to them. All of it is deleted
+ * after each test
+ */
+trait TestedPages
+{
+    /** @var int[] */
+    private array $testIds = [];
+
+    /** @var int[] Pages made for these tests (their drafts go with them) */
+    private array $pageIds = [];
+
+    private ?User $admin = null;
+
+    /** @var \Closure[] What a test changed besides, put back after it */
+    private array $undo = [];
+
+    private bool $hasFormEvents = false;
+
+    protected function _before(): void
+    {
+        $this->admin = User::find()->admin()->status(null)->one();
+        if (!$this->admin) {
+            $this->markTestSkipped('Needs an admin user');
+        }
+    }
+
+    protected function _after(): void
+    {
+        foreach ($this->testIds as $id) {
+            TestRecord::deleteAll(['id' => $id]);
+        }
+        foreach ($this->pageIds as $id) {
+            foreach (Entry::find()->draftOf($id)->site('*')->status(null)->unique()->all() as $draft) {
+                Craft::$app->getElements()->deleteElement($draft, true);
+            }
+            $page = Entry::find()->id($id)->site('*')->status(null)->one();
+            if ($page) {
+                Craft::$app->getElements()->deleteElement($page, true);
+            }
+        }
+        while ($this->undo) {
+            array_pop($this->undo)();
+        }
+    }
+
+    /** @return array<string, array{int}> For tests of what Craft does once for each language of a page */
+    public static function languages(): array
+    {
+        return ['one language' => [1], 'two languages' => [2]];
+    }
+
+    /** With two, the pages this test makes from here on are on a second site too, and so is all that's in them */
+    private function useLanguages(int $languages): void
+    {
+        if ($languages === 1) {
+            return;
+        }
+        $sites = Craft::$app->getSites();
+        $primary = $sites->getPrimarySite();
+        $secondId = current(array_diff($sites->getAllSiteIds(), [$primary->id]));
+        if (!$secondId) {
+            // A single-site install (CI's, say): a temporary second site
+            $made = new Site([
+                'groupId' => $primary->groupId,
+                'name' => 'Second site',
+                'handle' => 'abtcSecond' . StringHelper::randomString(6),
+                'language' => 'de',
+                'hasUrls' => true,
+                'baseUrl' => 'https://second-site.example.test/',
+                'primary' => false,
+            ]);
+            $this->assertTrue($sites->saveSite($made), 'Second site: ' . json_encode($made->getErrors()));
+            $this->undo[] = fn() => $sites->deleteSite($made);
+            $secondId = $made->id;
+        }
+        // (Craft remembers that the install had one site, and then leaves the site out of its entry queries)
+        Craft::$app->getIsMultiSite(true, true);
+        // Craft asks the section which sites an entry is on. Changed in memory only
+        foreach (Craft::$app->getEntries()->getAllSections() as $section) {
+            $settings = $section->getSiteSettings();
+            if (isset($settings[$primary->id]) && !isset($settings[$secondId])) {
+                $second = clone $settings[$primary->id];
+                [$second->id, $second->siteId] = [null, (int) $secondId];
+                $section->setSiteSettings([...array_values($settings), $second]);
+                $this->undo[] = fn() => $section->setSiteSettings(array_values($settings));
+            }
+        }
+    }
+
+    /**
+     * A page with a group (X: Y1, Y2, Y3) and a block after it (K), and a running test on it
+     *
+     * @return array{page: Entry, test: Test, matrix: string, inner: string, revision: Entry, group: \Closure, item: \Closure, blocks: \Closure}
+     */
+    private function testOnAPageWithAGroup(int $variants = 1): array
+    {
+        [$page, $matrix] = $this->makeVersionedPage(true);
+        [$groupType, $inner, $itemType] = $this->nestedMatrix($matrix);
+        $item = fn(string $title) => ['type' => $itemType, 'enabled' => true, 'title' => $title, 'fields' => []];
+        $group = fn(string $title, ?array $items) => ['type' => $groupType, 'enabled' => true, 'title' => $title, 'fields' => $items === null ? [] : [$inner => $items]];
+        $blocks = function(Entry $owner) use ($matrix, $inner): array {
+            $out = [];
+            foreach ($owner->getFieldValue($matrix)->status(null)->all() as $b) {
+                $out[$b->title] = array_map(fn(Entry $y) => $y->title, $b->getFieldValue($inner)->status(null)->all());
+            }
+            return $out;
+        };
+        Clock::nextSecond();
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1', 'new2'], 'entries' => [
+            'new1' => $group('X', ['sortOrder' => ['new1', 'new2', 'new3'], 'entries' => ['new1' => $item('Y1'), 'new2' => $item('Y2'), 'new3' => $item('Y3')]]),
+            'new2' => $group('K', null),
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)->orderBy(['elements.id' => SORT_DESC])->one();
+        Clock::nextSecond();
+        $test = $this->newTest($page);
+        if ($variants === 2) {
+            $test->setVariants([...$test->getVariants(), new \livehand\abtestcraft\models\Variant([
+                'key' => 'variant2', 'sortOrder' => 1, 'createDraft' => true, 'trafficShare' => 33,
+            ])]);
+        }
+        $test->status = Test::STATUS_RUNNING;
+        $test->startedAt = new \DateTime('-1 day');
+        $this->assertTrue(ABTestCraft::getInstance()->tests->saveTest($test), json_encode($test->getErrors()));
+        $this->testIds[] = (int) $test->id;
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+
+        return compact('page', 'test', 'matrix', 'inner', 'revision', 'group', 'item', 'blocks');
+    }
+
+    /** @return array<string, mixed> See testOnAPageWithAGroup() */
+    private function testWithSlideouts(int $languages = 1): array
+    {
+        if (!method_exists(ElementsController::class, 'actionSaveNestedElementForDerivative')) {
+            $this->markTestSkipped('Craft 5.5 and later have this');
+        }
+        if (!$this->hasFormEvents) {
+            $this->hasFormEvents = true;
+            // (the plugin does this for requests of the control panel only)
+            OpenDraftForm::registerEvents();
+        }
+        $this->useLanguages($languages);
+
+        return $this->testOnAPageWithAGroup();
+    }
+
+    /** Someone else who edits pages and variants */
+    private function anotherAdmin(): User
+    {
+        $name = 'abtc' . StringHelper::randomString(8);
+        $user = new User(['username' => $name, 'email' => "{$name}@example.test", 'admin' => true, 'active' => true]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($user), json_encode($user->getErrors()));
+        $this->undo[] = fn() => Craft::$app->getElements()->deleteElement($user, true);
+
+        return $user;
+    }
+
+    /**
+     * For the rest of the test, there have to be blocks in a field. Changed in memory only
+     *
+     * @return \Closure What puts it back sooner
+     */
+    private function makeRequired(Entry $owner, string $field): \Closure
+    {
+        $layoutElement = $owner->getFieldLayout()->getFieldByHandle($field)->layoutElement;
+        $isRequired = $layoutElement->required;
+        $layoutElement->required = true;
+
+        return $this->undo[] = function () use ($layoutElement, $isRequired): void {
+            $layoutElement->required = $isRequired;
+        };
+    }
+
+    /** For the rest of the test, a field's blocks are shown as they are, or as cards. Changed in memory only */
+    private function showAs(string $newMode, string $handle): void
+    {
+        $field = Craft::$app->getFields()->getFieldByHandle($handle);
+        $viewMode = $field->viewMode;
+        $field->viewMode = $newMode;
+        $this->undo[] = function () use ($field, $viewMode): void {
+            $field->viewMode = $viewMode;
+        };
+    }
+
+    /**
+     * @param array<string, mixed> $on See testOnAPageWithAGroup()
+     * @return string[] What an entry shows: its blocks, and with a dash those inside them, with their text if any
+     */
+    private function shown(Entry $owner, array $on): array
+    {
+        ['matrix' => $matrix, 'inner' => $inner] = $on;
+        $text = $this->textField($inner, $this->nestedMatrix($matrix)[2]);
+        $status = fn(Entry $block) => $block->enabled ? '' : ' (hidden)';
+        $shown = [];
+        foreach ($this->blocksOf($owner, $matrix) as $block) {
+            $shown[] = $block->title . $status($block);
+            foreach ($this->blocksOf($block, $inner) as $item) {
+                $shown[] = "- {$item->title}" . rtrim(": {$item->getFieldValue($text)}", ': ') . $status($item);
+            }
+        }
+
+        return $shown;
+    }
+
+    /**
+     * @param array<string, mixed> $on See testOnAPageWithAGroup()
+     * @return int[] The blocks shown() tells about
+     */
+    private function idsIn(Entry $owner, array $on): array
+    {
+        $ids = [];
+        foreach ($this->blocksOf($owner, $on['matrix']) as $block) {
+            $ids[] = (int) $block->id;
+            array_push($ids, ...array_map(fn(Entry $item) => (int) $item->id, $this->blocksOf($block, $on['inner'])));
+        }
+
+        return $ids;
+    }
+
+    /** The variant changes Y1, so it has its own X and Y1. (Blocks it hasn't changed are the page's own.) */
+    private function giveTheVariantItsOwnBlock(array $on): void
+    {
+        ['test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'blocks' => $blocks] = $on;
+        $draft = $test->getVariantEntry();
+        $x = $draft->getFieldValue($matrix)->status(null)->one();
+        $ys = $x->getFieldValue($inner)->status(null)->all();
+        $type = $ys[0]->getType()->handle;
+        $draft->setFieldValue($matrix, ['sortOrder' => array_map(fn(Entry $b) => (string) $b->id, $draft->getFieldValue($matrix)->status(null)->all()), 'entries' => [
+            (string) $x->id => ['type' => $x->getType()->handle, 'enabled' => true, 'fields' => [$inner => [
+                'sortOrder' => array_map(fn(Entry $y) => (string) $y->id, $ys),
+                'entries' => [(string) $ys[0]->id => ['type' => $type, 'enabled' => true, 'title' => 'Y1 (variant)', 'fields' => []]],
+            ]]],
+        ]]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($draft), json_encode($draft->getErrors()));
+        $this->assertSame(['Y1 (variant)', 'Y2', 'Y3'], $blocks($test->getVariantEntry())['X']);
+        Clock::nextSecond();
+    }
+
+    /** Save an entry's blocks: those of $keep (by title), with the changes in $changes (title => block data) */
+    private function saveBlocks(Entry $entry, string $matrix, array $keep, array $changes = []): void
+    {
+        $ids = [];
+        foreach ($entry->getFieldValue($matrix)->status(null)->all() as $block) {
+            $ids[$block->title] = (string) $block->id;
+        }
+        $entries = [];
+        foreach ($changes as $title => $data) {
+            $entries[$ids[$title]] = $data;
+        }
+        $entry->setFieldValue($matrix, ['sortOrder' => array_map(fn($title) => $ids[$title], $keep), 'entries' => $entries]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($entry), json_encode($entry->getErrors()));
+        Clock::nextSecond();
+    }
+
+    /** @return Entry[] An entry's blocks as they are in the database, every one */
+    private function blocksOf(Entry $owner, string $field): array
+    {
+        $owner = Entry::find()->id($owner->id)->siteId($owner->siteId)->status(null)
+            ->drafts(null)->provisionalDrafts(null)->revisions(null)->one();
+
+        return $owner->getFieldValue($field)->status(null)->all();
+    }
+
+    /** @return string[] */
+    private function blockTitles(Entry $owner, string $field): array
+    {
+        return array_map(fn(Entry $block) => (string) $block->title, $this->blocksOf($owner, $field));
+    }
+
+    /**
+     * A request of the entry editor, up to where Craft reads what it's about. It hasn't checked by then whether anyone's
+     * logged in
+     *
+     * @param array<string, int|string|null> $params
+     * @param User|null $user Who it's from, or null for anyone who isn't logged in
+     */
+    private function startRequest(string $action, array $params, ?User $user): void
+    {
+        $session = Craft::$app->getUser();
+        $before = $session->getIdentity();
+        $session->setIdentity($user);
+        Craft::$app->getRequest()->setBodyParams(array_filter($params));
+        try {
+            $event = new ActionEvent(new InlineAction($action, new ElementsController('elements', Craft::$app), ''));
+            Event::trigger(ElementsController::class, Controller::EVENT_BEFORE_ACTION, $event);
+        } finally {
+            $session->setIdentity($before);
+            Craft::$app->getRequest()->setBodyParams([]);
+        }
+    }
+
+    /** @return int[] The places of an entry's blocks (not of a content block) */
+    private function placesIn(Entry $owner): array
+    {
+        return array_map('intval', (new Query())
+            ->select(['o.sortOrder'])
+            ->from(['o' => '{{%elements_owners}}'])
+            ->innerJoin(['n' => '{{%entries}}'], '[[n.id]] = [[o.elementId]]')
+            ->innerJoin(['e' => '{{%elements}}'], '[[e.id]] = [[n.id]]')
+            ->where(['o.ownerId' => $owner->id, 'e.dateDeleted' => null])
+            ->orderBy(['o.sortOrder' => SORT_ASC])
+            ->column());
+    }
+
+    /** What an editor changed in the entry form, saved */
+    private function saveEditorsDraft(Entry $own): void
+    {
+        $own = Entry::find()->draftId($own->draftId)->provisionalDrafts()->siteId($own->siteId)->status(null)->one();
+        Craft::$app->getDrafts()->applyDraft($own);
+        RequestEnd::reach();
+        Clock::nextSecond();
+    }
+
+    /** That a draft has changed its blocks, as the entry form records it when a card is saved or deleted */
+    private function recordAsChanged(Entry $own, string $matrix): void
+    {
+        $field = $own->getFieldLayout()->getFieldByHandle($matrix);
+        Db::upsert('{{%changedfields}}', [
+            'elementId' => $own->id,
+            'siteId' => $own->siteId,
+            'fieldId' => $field->id,
+            'layoutElementUid' => $field->layoutElement->uid,
+            'dateUpdated' => Db::prepareDateForDb(new \DateTime()),
+            'propagated' => false,
+        ], false, updateTimestamp: false);
+    }
+
+    /** What Craft 5.5 to 5.12.5 records when a block's draft moves into the editor's draft of the page */
+    private function recordAsMoved(int $blockId, int $siteId, string $when = 'now'): void
+    {
+        Db::upsert('{{%changedattributes}}', [
+            'elementId' => $blockId,
+            'siteId' => $siteId,
+            'attribute' => 'primaryOwnerId',
+            'dateUpdated' => Db::prepareDateForDb(new \DateTime($when)),
+            'propagated' => false,
+        ], updateTimestamp: false);
+    }
+
+    /** The page, or its variant, with block $title added at the end of the Matrix field (or in group X's own) */
+    private function addBlock(array $on, Entry $entry, string $title, bool $inX = false): void
+    {
+        ['matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $ids = fn(array $blocks) => array_map(fn(Entry $b) => (string) $b->id, $blocks);
+        $all = $entry->getFieldValue($matrix)->status(null)->all();
+        if ($inX) {
+            $x = array_values(array_filter($all, fn(Entry $b) => str_starts_with((string) $b->title, 'X')))[0];
+            $entry->setFieldValue($matrix, ['sortOrder' => $ids($all), 'entries' => [(string) $x->id => $group($x->title, [
+                'sortOrder' => [...$ids($x->getFieldValue($inner)->status(null)->all()), 'new1'],
+                'entries' => ['new1' => $item($title)],
+            ])]]);
+        } else {
+            $entry->setFieldValue($matrix, ['sortOrder' => [...$ids($all), 'new1'], 'entries' => ['new1' => $group($title, null)]]);
+        }
+        $this->assertTrue(Craft::$app->getElements()->saveElement($entry), json_encode($entry->getErrors()));
+        Clock::nextSecond();
+    }
+
+    /** The page gets back what it had in a revision */
+    private function revertTo(Entry $revision): void
+    {
+        // (read again, or Craft goes by the blocks it has read already)
+        $revision = Entry::find()->id($revision->id)->revisions()->siteId($revision->siteId)->status(null)->one();
+        Craft::$app->getRevisions()->revertToRevision($revision, (int) $this->admin->id);
+        RequestEnd::reach();
+        Clock::nextSecond();
+    }
+
+    private function publishWinner(Test $test): void
+    {
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        RequestEnd::reach();
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private function saveAs(Entry $entry, array $attributes): void
+    {
+        Craft::configure($entry, $attributes);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($entry), json_encode($entry->getErrors()));
+    }
+
+    private function makePage(?int $alsoOnSiteId = null): Entry
+    {
+        return $this->makePageIn($this->samplePage($alsoOnSiteId));
+    }
+
+    /**
+     * A page in a section that keeps revisions, optionally of an entry type with a Matrix field (the CI site's
+     * Articles; on other sites, the first that fits). Returns the page and the Matrix field's handle and block type.
+     *
+     * @return array{0: Entry, 1: string|null, 2: string|null}
+     */
+    private function makeVersionedPage(bool $withMatrix = false): array
+    {
+        $siteId = (int) Craft::$app->getSites()->getPrimarySite()->id;
+        foreach (Craft::$app->getEntries()->getAllSections() as $section) {
+            $settings = $section->getSiteSettings()[$siteId] ?? null;
+            if (!$section->enableVersioning || $section->type === \craft\models\Section::TYPE_SINGLE || !$settings?->hasUrls) {
+                continue;
+            }
+            foreach ($section->getEntryTypes() as $type) {
+                if (!$type->hasTitleField) {
+                    continue;
+                }
+                $matrix = null;
+                $blockType = null;
+                foreach ($type->getFieldLayout()->getCustomFields() as $field) {
+                    if ($field instanceof \craft\fields\Matrix) {
+                        foreach ($field->getEntryTypes() as $candidate) {
+                            if ($candidate->hasTitleField) {
+                                [$matrix, $blockType] = [$field->handle, $candidate->handle];
+                                break 2;
+                            }
+                        }
+                    }
+                }
+                if ($withMatrix && !$matrix) {
+                    continue;
+                }
+                $sample = new Entry(['sectionId' => $section->id, 'typeId' => $type->id, 'siteId' => $siteId]);
+                try {
+                    return [$this->makePageIn($sample), $matrix, $blockType];
+                } catch (\PHPUnit\Framework\AssertionFailedError) {
+                    // (required fields: try the next one)
+                }
+            }
+        }
+        $this->markTestSkipped($withMatrix
+            ? 'Needs a section with revisions and an entry type with a Matrix field'
+            : 'Needs a section that keeps revisions');
+    }
+
+    /**
+     * A block type of the Matrix field with a Matrix field of its own, and that field's block type (the CI site's
+     * Group block)
+     *
+     * @return array{0: string, 1: string, 2: string}
+     */
+    private function nestedMatrix(string $matrix): array
+    {
+        $field = Craft::$app->getFields()->getFieldByHandle($matrix);
+        foreach ($field instanceof \craft\fields\Matrix ? $field->getEntryTypes() : [] as $type) {
+            foreach ($type->getFieldLayout()->getCustomFields() as $inner) {
+                if ($inner instanceof \craft\fields\Matrix && $type->hasTitleField) {
+                    foreach ($inner->getEntryTypes() as $itemType) {
+                        if ($itemType->hasTitleField) {
+                            return [$type->handle, $inner->handle, $itemType->handle];
+                        }
+                    }
+                }
+            }
+        }
+        $this->markTestSkipped('Needs a block type with a Matrix field of its own (the CI site\'s Group block)');
+    }
+
+    /**
+     * @param array<string, mixed> $on See testOnAPageWithAGroup()
+     * @return array{0: \craft\fields\Matrix, 1: string} The Matrix field in the blocks inside the group, and its block
+     *     type (the CI site's Lines)
+     */
+    private function linesIn(array $on): array
+    {
+        $item = $this->blocksOf($this->blocksOf($on['page'], $on['matrix'])[0], $on['inner'])[0];
+        foreach ($item->getFieldLayout()->getCustomFields() as $field) {
+            foreach ($field instanceof \craft\fields\Matrix ? $field->getEntryTypes() : [] as $type) {
+                if ($type->hasTitleField) {
+                    return [Craft::$app->getFields()->getFieldById($field->id), $type->handle];
+                }
+            }
+        }
+        $this->markTestSkipped('Needs a third level of blocks (the CI site\'s Lines)');
+    }
+
+    /** A plain text field of the block type (the CI site's Summary) */
+    private function textField(string $matrix, string $blockType): string
+    {
+        $field = Craft::$app->getFields()->getFieldByHandle($matrix);
+        foreach ($field instanceof \craft\fields\Matrix ? $field->getEntryTypes() : [] as $type) {
+            if ($type->handle !== $blockType) {
+                continue;
+            }
+            foreach ($type->getFieldLayout()->getCustomFields() as $candidate) {
+                if ($candidate instanceof \craft\fields\PlainText) {
+                    return $candidate->handle;
+                }
+            }
+        }
+        $this->markTestSkipped('Needs a block type with a plain text field (the CI site\'s Summary)');
+    }
+
+    /**
+     * @param array<string, mixed> $on See testOnAPageWithAGroup()
+     * @return array{0: string, 1: string} A content block of the group's, and a plain text field in it (the CI site's
+     *     Note and Summary)
+     */
+    private function contentBlock(array $on): array
+    {
+        $group = $this->blocksOf($on['page'], $on['matrix'])[0];
+        foreach ($group->getFieldLayout()->getCustomFields() as $field) {
+            foreach ($field instanceof \craft\fields\ContentBlock ? $field->getFieldLayout()->getCustomFields() : [] as $inner) {
+                if ($inner instanceof \craft\fields\PlainText) {
+                    return [$field->handle, $inner->handle];
+                }
+            }
+        }
+        $this->markTestSkipped('Needs a group with a content block in it (Craft 5.8 and later, the CI site\'s Note)');
+    }
+
+    private function samplePage(?int $alsoOnSiteId): Entry
+    {
+        $sample = null;
+        $query = Entry::find()->uri(':notempty:')->status(null)->limit(50);
+        if ($alsoOnSiteId) {
+            $query->siteId($alsoOnSiteId);
+        }
+        foreach ($query->all() as $entry) {
+            $section = $entry->getSection();
+            if ($section && $section->type !== \craft\models\Section::TYPE_SINGLE && $entry->getType()->hasTitleField) {
+                $sample = $entry;
+                break;
+            }
+        }
+        if (!$sample) {
+            $this->markTestSkipped('Needs a channel or structure entry type with a title field and URLs');
+        }
+
+        return $sample;
+    }
+
+    /**
+     * A new page in the same section, entry type and site as $sample
+     */
+    private function makePageIn(Entry $sample): Entry
+    {
+        $page = new Entry();
+        $page->sectionId = $sample->sectionId;
+        $page->typeId = $sample->typeId;
+        $page->siteId = $sample->siteId;
+        $page->title = 'Variant drafts page ' . StringHelper::randomString(6);
+        $page->slug = 'variant-drafts-' . strtolower(StringHelper::randomString(8));
+        $page->setAuthorIds([(int) $this->admin->id]);
+        $page->enabled = true;
+        if (!Craft::$app->getElements()->saveElement($page)) {
+            $this->fail('Couldn\'t save a page: ' . json_encode($page->getErrors()));
+        }
+        $this->pageIds[] = (int) $page->id;
+
+        return Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+    }
+
+    private function newTest(Entry $page): Test
+    {
+        $test = new Test();
+        $test->siteId = (int) $page->siteId;
+        $test->name = 'Same-page test ' . StringHelper::randomString(6);
+        $test->handle = 'samePage' . StringHelper::randomString(8);
+        $test->controlEntryId = (int) $page->id;
+        $test->variantType = Test::VARIANT_TYPE_DRAFT;
+        $test->createVariantDraft = true;
+        $test->goalType = Goal::TYPE_PHONE;
+
+        return $test;
+    }
+
+    private function createTest(Entry $page, string $status = Test::STATUS_DRAFT): Test
+    {
+        $test = $this->newTest($page);
+        $test->status = $status;
+        if ($status === Test::STATUS_RUNNING) {
+            $test->startedAt = new \DateTime('-1 day');
+        }
+        if (!ABTestCraft::getInstance()->tests->saveTest($test)) {
+            $this->fail('Couldn\'t save the test: ' . json_encode($test->getErrors()));
+        }
+        $this->testIds[] = (int) $test->id;
+
+        return $test;
+    }
+}

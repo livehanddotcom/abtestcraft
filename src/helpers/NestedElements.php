@@ -1,0 +1,239 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\helpers;
+
+use Craft;
+use craft\db\Query;
+use craft\db\Table;
+use craft\elements\Entry;
+use craft\elements\NestedElementManager;
+
+/**
+ * What Craft has stored about nested elements ("blocks" here: the entries in Matrix and CKEditor fields, addresses and
+ * content blocks), read from its tables where no element query gives it.
+ *
+ * A block belongs to one element, its primary owner. Drafts share the page's blocks until they change one: then they
+ * get their own copy, which has the page's block as its canonical element.
+ */
+final class NestedElements
+{
+    /** How deep blocks in blocks are followed */
+    public const MAX_DEPTH = 10;
+
+    /**
+     * For a query of a draft's blocks (`e`) with what each is a copy of (`c`): not the draft of a copy. That holds what
+     * someone typed in the slideout of a block that the draft has its own copy of, and Craft stores it among the
+     * draft's blocks. It isn't one of them: saving the slideout applies it to the copy. Taken for one, it made
+     * everything in that copy count as changed by the variant, and nothing the page changed in it reached the variant
+     * any more (R44-O-7).
+     */
+    public const NOT_OF_A_COPY = ['or', ['e.draftId' => null], ['c.canonicalId' => null]];
+
+    /**
+     * The tables of elements that can be nested: entries, addresses and (Craft 5.8+) content blocks
+     *
+     * @return string[]
+     */
+    public static function tables(): array
+    {
+        $schema = Craft::$app->getDb()->getSchema();
+
+        return array_values(array_filter(
+            [Table::ENTRIES, Table::ADDRESSES, '{{%contentblocks}}'],
+            fn(string $table) => $schema->getTableSchema($table) !== null
+        ));
+    }
+
+    /**
+     * Each nested element's table and primary owner
+     *
+     * @param int[] $ids
+     * @return array<int, array{string, int|null}>
+     */
+    public static function primaryOwners(array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+        $found = [];
+        foreach (self::tables() as $table) {
+            $rows = (new Query())->select(['id', 'primaryOwnerId'])->from($table)->where(['id' => $ids])->all();
+            foreach ($rows as $row) {
+                $owner = $row['primaryOwnerId'];
+                $found[(int) $row['id']] = [$table, $owner === null ? null : (int) $owner];
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * The blocks that belong to elements, not those they share: by element, each block's ID => what it's a copy of, if
+     * anything
+     *
+     * @param int[] $ownerIds
+     * @return array<int, array<int, int|null>>
+     */
+    public static function belongingTo(array $ownerIds, bool $withDeleted = true): array
+    {
+        $found = array_fill_keys($ownerIds, []);
+        foreach ($ownerIds === [] ? [] : self::tables() as $table) {
+            $query = (new Query())
+                ->select(['e.id', 'e.canonicalId', 'n.primaryOwnerId'])
+                ->from(['n' => $table])
+                ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[n.id]]')
+                ->where(['n.primaryOwnerId' => $ownerIds, 'e.draftId' => null, 'e.revisionId' => null])
+                ->orderBy(['e.id' => SORT_ASC]);
+            if (!$withDeleted) {
+                $query->andWhere(['e.dateDeleted' => null]);
+            }
+            foreach ($query->all() as $row) {
+                $canonicalId = $row['canonicalId'];
+                $found[(int) $row['primaryOwnerId']][(int) $row['id']] = $canonicalId === null
+                    ? null
+                    : (int) $canonicalId;
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * A draft and its own copies of the page's blocks, and of the blocks inside those, at any depth, in the order they
+     * have in it, deleted ones too: each one's ID => what it's a copy of
+     *
+     * Also the draft of a page's block that someone has typed in, in its slideout: once that's saved, it's the draft's
+     * own copy.
+     *
+     * @return array<int, int>
+     */
+    public static function copiesIn(Entry $draft): array
+    {
+        $canonicalIds = [(int) $draft->id => (int) $draft->getCanonicalId()];
+        $owners = [(int) $draft->id];
+        for ($depth = 0; $owners !== [] && $depth < self::MAX_DEPTH; $depth++) {
+            $rows = (new Query())
+                ->select(['e.id', 'e.canonicalId'])
+                ->from(['o' => Table::ELEMENTS_OWNERS])
+                ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+                ->leftJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[e.canonicalId]]')
+                ->where(['o.ownerId' => $owners])
+                ->andWhere(['not', ['e.canonicalId' => null]])
+                ->andWhere(self::NOT_OF_A_COPY)
+                ->orderBy(['o.sortOrder' => SORT_ASC])
+                ->all();
+            $owners = [];
+            foreach ($rows as $row) {
+                $id = (int) $row['id'];
+                if (!isset($canonicalIds[$id])) {
+                    $canonicalIds[$id] = (int) $row['canonicalId'];
+                    $owners[] = $id;
+                }
+            }
+        }
+
+        return $canonicalIds;
+    }
+
+    /**
+     * Elements and what each is a copy of, up to the page's own, which is last: by ID, their UIDs. (A block in the
+     * slideout's draft of a variant's own copy is a copy of the variant's, and that's a copy of the page's.)
+     *
+     * @param int[] $ids
+     * @return array<int, array<int, string>>
+     */
+    public static function originals(array $ids): array
+    {
+        $found = [];
+        $next = array_combine($ids, $ids);
+        for ($depth = 0; $next !== [] && $depth < self::MAX_DEPTH; $depth++) {
+            $rows = (new Query())
+                ->select(['id', 'uid', 'canonicalId'])
+                ->from(Table::ELEMENTS)
+                ->where(['id' => array_values(array_unique($next))])
+                ->indexBy('id')
+                ->all();
+            foreach ($next as $id => $originalId) {
+                $found[$id][$originalId] = (string) ($rows[$originalId]['uid'] ?? '');
+                $next[$id] = (int) ($rows[$originalId]['canonicalId'] ?? 0);
+            }
+            $next = array_filter($next);
+        }
+
+        return $found;
+    }
+
+    /**
+     * Whether a draft's own copy of a block has been edited in the draft, or anything inside it. A card inside is saved
+     * by itself, so Craft doesn't always record that the block it's in has changed too.
+     */
+    public static function isChanged(int $copyId): bool
+    {
+        $ids = [$copyId];
+        for ($depth = 0; $ids !== [] && $depth < self::MAX_DEPTH; $depth++) {
+            if (self::changedAmong($ids) !== []) {
+                return true;
+            }
+            $inside = array_replace(...self::belongingTo($ids));
+            if (in_array(null, $inside, true)) {
+                return true; // (a copy of nothing: it was added in the draft)
+            }
+            $ids = array_keys($inside);
+        }
+
+        return false;
+    }
+
+    /**
+     * @param int[] $copyIds
+     * @return int[] Those Craft has recorded a change to: they've been edited in the draft themselves
+     */
+    public static function changedAmong(array $copyIds): array
+    {
+        $changedIds = [];
+        foreach ($copyIds === [] ? [] : [Table::CHANGEDFIELDS, Table::CHANGEDATTRIBUTES] as $table) {
+            $ids = (new Query())->select(['elementId'])->distinct()->from($table)->where(['elementId' => $copyIds]);
+            $changedIds += array_fill_keys(array_map('intval', $ids->column()), true);
+        }
+
+        return array_keys($changedIds);
+    }
+
+    /**
+     * The field each nested element is in
+     *
+     * @param int[] $ids
+     * @return array<int, int>
+     */
+    public static function fieldIds(array $ids): array
+    {
+        $found = [];
+        foreach ($ids === [] ? [] : self::tables() as $table) {
+            $found += (new Query())->select(['id', 'fieldId'])->from($table)->where(['id' => $ids])->pairs();
+        }
+
+        return array_map('intval', $found);
+    }
+
+    /** What a field of nested elements (Matrix, Addresses, CKEditor, a plugin's) saves them with, if it's one */
+    public static function managerOf(object $field): ?NestedElementManager
+    {
+        foreach ((new \ReflectionObject($field))->getMethods() as $method) {
+            $type = $method->getReturnType();
+            if (
+                $method->getNumberOfRequiredParameters() === 0
+                && $type instanceof \ReflectionNamedType
+                && $type->getName() === NestedElementManager::class
+            ) {
+                $method->setAccessible(true);
+                $manager = $method->invoke($field);
+
+                return $manager instanceof NestedElementManager ? $manager : null;
+            }
+        }
+
+        return null;
+    }
+}

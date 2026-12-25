@@ -35,8 +35,10 @@ use craft\services\Elements;
 use craft\services\Revisions;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\NestedElements;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\helpers\QueuedJobs;
+use livehand\abtestcraft\helpers\RequiredBlocks;
 use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\jobs\UpdateVariantDraftsJob;
@@ -89,6 +91,31 @@ class VariantDraftsService extends Component
     public function hasDraftTests(): bool
     {
         return $this->variantDraftIds() !== [];
+    }
+
+    /**
+     * Whether a draft is a variant in a test, also in one that has ended
+     */
+    public function isVariantDraft(int $draftId): bool
+    {
+        return isset($this->variantDraftIds()[$draftId]);
+    }
+
+    /**
+     * @return int[] The pages (entry IDs) with tests whose variants are drafts of them
+     */
+    public function pagesWithVariants(): array
+    {
+        return array_map('intval', (new Query())
+            ->select(['t.controlEntryId'])
+            ->distinct()
+            ->from(['t' => TestRecord::tableName()])
+            ->innerJoin(['v' => VariantsService::TABLE], '[[v.testId]] = [[t.id]]')
+            ->where(['t.variantType' => Test::VARIANT_TYPE_DRAFT])
+            ->andWhere(['not', ['v.draftId' => null]])
+            ->andWhere(['not', ['t.controlEntryId' => null]])
+            ->orderBy(['t.controlEntryId' => SORT_ASC])
+            ->column());
     }
 
     /**
@@ -453,6 +480,7 @@ class VariantDraftsService extends Component
         foreach ($test->getHeldDraftIds() as $draftId) {
             $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
             if ($draft && ElementHelper::isOutdated($draft)) {
+                ABTestCraft::getInstance()->variantRepairs->repairPage((int) $draft->getCanonicalId());
                 $this->mergePageInto($draft);
             }
         }
@@ -462,14 +490,10 @@ class VariantDraftsService extends Component
      * Merge the page's changes into one variant draft, on every site: Craft's merge, with what it gets wrong for
      * blocks settled before and after it. Every merge of a variant draft goes through here: one that didn't lost
      * the variant's block order (R18-V2).
-     *
-     * @return bool Whether a block was repaired, see repairCopies()
      */
-    private function mergePageInto(Entry $draft): bool
+    private function mergePageInto(Entry $draft): void
     {
-        $copies = $this->ownCopies($draft);
-        $isRepaired = $this->repairCopies($draft, ...$copies);
-        $this->dropFalseChanges($copies[0]);
+        $this->prepareCopies($draft);
         // (before the rest: that changes when blocks were last merged, which this goes by, R22-R-2)
         $this->noteRemovedBlocks((int) $draft->id);
         [$changedIds, $copiesInside] = $this->settleRemovedBlocks($draft);
@@ -483,8 +507,13 @@ class VariantDraftsService extends Component
         }
         $this->mergeSkippedBlocks($copiesInside);
         $this->untieBlockOrder((int) $draft->id, $before);
+    }
 
-        return $isRepaired;
+    private function prepareCopies(Entry $draft): void
+    {
+        $canonicalIds = NestedElements::copiesIn($draft);
+        $this->dropFalseChanges($canonicalIds);
+        $this->bringBackCopies(array_keys($canonicalIds));
     }
 
     /**
@@ -495,7 +524,7 @@ class VariantDraftsService extends Component
      *
      * @param int[] $copyIds The draft's copies of blocks that are inside others, and that changed on the page
      */
-    private function mergeSkippedBlocks(array $copyIds): void
+    public function mergeSkippedBlocks(array $copyIds): void
     {
         $elements = Craft::$app->getElements();
         foreach ($copyIds as $id) {
@@ -532,7 +561,7 @@ class VariantDraftsService extends Component
      *
      * Plain Craft does both to any draft that's opened after such a save.
      *
-     * @param array<int, int> $canonicalIds See ownCopies()
+     * @param array<int, int> $canonicalIds See NestedElements::copiesIn()
      */
     private function dropFalseChanges(array $canonicalIds): void
     {
@@ -549,276 +578,6 @@ class VariantDraftsService extends Component
         foreach ($records as $record) {
             Db::delete(Table::CHANGEDATTRIBUTES, $record);
         }
-    }
-
-    /**
-     * A draft's own copies of the page's blocks, and of the blocks inside those, at any depth, in the order they have
-     * in it. Deleted ones too
-     *
-     * @return array{0: array<int, int>, 1: array<int, int>} The draft and its copies => what each is a copy of; and the
-     *     copies => the draft or copy each is in
-     */
-    private function ownCopies(Entry $draft): array
-    {
-        $canonicalIds = [(int) $draft->id => (int) $draft->getCanonicalId()];
-        $ownerOf = [];
-        $owners = [(int) $draft->id];
-        for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
-            $rows = (new Query())
-                ->select(['e.id', 'e.canonicalId', 'o.ownerId'])
-                ->from(['o' => Table::ELEMENTS_OWNERS])
-                ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
-                ->where(['o.ownerId' => $owners])
-                ->andWhere(['not', ['e.canonicalId' => null]])
-                ->orderBy(['o.sortOrder' => SORT_ASC])
-                ->all();
-            $owners = [];
-            foreach ($rows as $row) {
-                $id = (int) $row['id'];
-                if (!isset($canonicalIds[$id])) {
-                    $canonicalIds[$id] = (int) $row['canonicalId'];
-                    $ownerOf[$id] = (int) $row['ownerId'];
-                    $owners[] = $id;
-                }
-            }
-        }
-
-        return [$canonicalIds, $ownerOf];
-    }
-
-    /**
-     * What 1.11.0 and earlier did to a variant's copy of a block (R43-1, see dropFalseChanges()): it was the page's
-     * too, next to the block it's a copy of. Nothing else does that.
-     *
-     * @param array<int, int> $canonicalIds See ownCopies()
-     * @param array<int, int> $ownerOf
-     * @return array<int, string|null> Those copies => when each was deleted, or null
-     */
-    private static function copiesOnPage(array $canonicalIds, array $ownerOf): array
-    {
-        if ($ownerOf === []) {
-            return [];
-        }
-        $rows = (new Query())
-            ->select(['o.ownerId', 'o.elementId', 'e.dateDeleted'])
-            ->from(['o' => Table::ELEMENTS_OWNERS])
-            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
-            ->where([
-                'o.elementId' => array_values(array_unique([...array_keys($ownerOf), ...array_values($canonicalIds)])),
-                'o.ownerId' => array_values(array_unique([...array_values($ownerOf), ...array_values($canonicalIds)])),
-                'e.draftId' => null,
-                'e.revisionId' => null,
-            ])
-            ->all();
-        $blocksIn = [];
-        foreach ($rows as $row) {
-            $blocksIn[(int) $row['ownerId']][(int) $row['elementId']] = $row['dateDeleted'] ?? '';
-        }
-        $found = [];
-        foreach ($ownerOf as $copyId => $ownerId) {
-            $blockId = $canonicalIds[$copyId];
-            $onPage = $blocksIn[$canonicalIds[$ownerId]] ?? [];
-            // (the block itself deleted: whoever did that meant both)
-            if (!isset($onPage[$copyId]) || ($onPage[$blockId] ?? null) !== '') {
-                continue;
-            }
-            // Every other variant of the page got it with the page's blocks, next to its own: it isn't theirs
-            foreach ($blocksIn[$ownerId] ?? [] as $id => $dateDeleted) {
-                $isSame = $id === $blockId || ($canonicalIds[$id] ?? null) === $blockId;
-                if ($isSame && $id !== $copyId && $dateDeleted === '') {
-                    continue 2;
-                }
-            }
-            $found[$copyId] = $onPage[$copyId] === '' ? null : $onPage[$copyId];
-        }
-
-        return $found;
-    }
-
-    /**
-     * Repair what R43-1 left behind: the page showed the block twice until it was edited again. Then Craft kept the
-     * page's own and deleted the other, which was the variant's: its visitors didn't see the block any more, and
-     * publishing the variant removed it from the page. The copy is only the variant's again, and brought back if it
-     * was deleted, unless the variant has another in its place by now.
-     *
-     * @param array<int, int> $canonicalIds See ownCopies()
-     * @param array<int, int> $ownerOf
-     * @return bool Whether there was something to repair, on the page too: copies of it in page caches are out of date
-     */
-    private function repairCopies(Entry $draft, array $canonicalIds, array $ownerOf): bool
-    {
-        $repair = function () use ($draft, $canonicalIds, $ownerOf): bool {
-            $isRepaired = false;
-            foreach (self::copiesOnPage($canonicalIds, $ownerOf) as $id => $dateDeleted) {
-                // Saved without a change while it had both, the page gave its drafts a copy of this copy: they had
-                // both too
-                $seconds = array_map('intval', (new Query())
-                    ->select(['id'])
-                    ->from(Table::ELEMENTS)
-                    ->where(['canonicalId' => $id, 'draftId' => null, 'revisionId' => null, 'dateDeleted' => null])
-                    ->column());
-                $unchanged = array_filter($seconds, fn(int $second) => !self::isChanged($second));
-                if (
-                    $dateDeleted !== null
-                    && (array_intersect(array_diff($seconds, $unchanged), array_keys($ownerOf)) !== []
-                        || self::hasBlockAddedSince($ownerOf[$id], $dateDeleted))
-                ) {
-                    continue;
-                }
-                [$blockId, $ownerId] = [$canonicalIds[$id], $ownerOf[$id]];
-                Craft::$app->getDb()->transaction(
-                    fn() => $this->returnToVariant($draft, $id, $blockId, $ownerId, $dateDeleted, $unchanged)
-                );
-                $isRepaired = true;
-            }
-
-            return $isRepaired;
-        };
-
-        // (failing, it doesn't keep the page's changes from the variant, or the variant from being published)
-        return FailOpen::run("Repairing the blocks in draft {$draft->id}", $repair, false);
-    }
-
-    /**
-     * An editor who saw the block twice may have deleted the page's own in the entry form, and not have saved the page
-     * yet. That draft of the page has only the copy, which is about to go: saving it would take the block off the page.
-     * The page's own takes its place there.
-     *
-     * @param int[] $copyIds The variant's copy, and unchanged copies of that
-     */
-    private function keepInEditorsDrafts(Entry $variant, int $blockId, array $copyIds): void
-    {
-        $places = (new Query())
-            ->select(['ownerId', 'sortOrder'])
-            ->from(Table::ELEMENTS_OWNERS)
-            ->where(['elementId' => $copyIds])
-            ->pairs();
-        $have = (new Query())
-            ->select(['o.ownerId'])
-            ->from(['o' => Table::ELEMENTS_OWNERS])
-            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
-            ->where(['o.ownerId' => array_keys($places), 'e.dateDeleted' => null])
-            ->andWhere(['or', ['e.id' => $blockId], ['e.canonicalId' => $blockId]])
-            ->andWhere(['not', ['e.id' => $copyIds]])
-            ->column();
-        $places = array_diff_key($places, array_flip($have));
-        if ($places === []) {
-            return;
-        }
-        // (a variant without the block never had it, or its editor removed it)
-        $draftIds = $this->variantDraftIds();
-        $drafts = Entry::find()->draftOf($variant->getCanonicalId())->site('*')->unique()->status(null)->all();
-        foreach ($drafts as $draft) {
-            if (isset($draftIds[(int) $draft->draftId])) {
-                $places = array_diff_key($places, $this->ownCopies($draft)[0]);
-            }
-        }
-        foreach ($places as $ownerId => $place) {
-            Db::insert(Table::ELEMENTS_OWNERS, [
-                'elementId' => $blockId,
-                'ownerId' => $ownerId,
-                'sortOrder' => $place,
-            ]);
-        }
-    }
-
-    /**
-     * @param int $id The variant's copy
-     * @param int $blockId The page's block, which it's a copy of
-     * @param int $ownerId The draft, or its copy of a block, that the copy is in
-     * @param string|null $dateDeleted When it was deleted, if it was
-     * @param int[] $copies Copies of the copy, to delete
-     */
-    private function returnToVariant(
-        Entry $variant,
-        int $id,
-        int $blockId,
-        int $ownerId,
-        ?string $dateDeleted,
-        array $copies
-    ): void {
-        $elements = Craft::$app->getElements();
-        $this->keepInEditorsDrafts($variant, $blockId, $dateDeleted === null ? [$id, ...$copies] : $copies);
-        foreach (self::primaryOwners([$id]) as [$table]) {
-            Db::update($table, ['primaryOwnerId' => $ownerId], ['id' => $id], [], false);
-        }
-        // (off the page, and out of other drafts of it, which share the page's blocks)
-        Db::delete(Table::ELEMENTS_OWNERS, ['and', ['elementId' => $id], ['not', ['ownerId' => $ownerId]]]);
-        if ($dateDeleted !== null) {
-            $this->makeRoomFor($id, $ownerId, $dateDeleted);
-            $criteria = ['status' => null, 'trashed' => null, 'unique' => true];
-            $copy = $elements->getElementById($id, null, '*', $criteria);
-            if ($copy === null || !$elements->restoreElement($copy)) {
-                throw new \RuntimeException("Block {$id} couldn't be restored.");
-            }
-        }
-        foreach ($copies as $copyId) {
-            $elements->deleteElementById($copyId);
-        }
-        $elements->invalidateCachesForElementType(Entry::class);
-        Craft::info("ABTestCraft: Block {$id} is only the variant's again (in {$ownerId})", __METHOD__);
-    }
-
-    /**
-     * A copy that's brought back goes where it was. If the variant was saved without it since, its blocks were numbered
-     * anew: the next one has its place, and comes after it again. So does what was added since.
-     */
-    private function makeRoomFor(int $copyId, int $ownerId, string $dateDeleted): void
-    {
-        foreach ($this->blockOrder($ownerId)[$ownerId] ?? [] as $places) {
-            if (!isset($places[$copyId])) {
-                continue;
-            }
-            $created = (new Query())
-                ->select(['id', 'dateCreated'])
-                ->from(Table::ELEMENTS)
-                ->where(['id' => array_keys($places), 'dateDeleted' => null])
-                ->pairs();
-            $others = array_intersect_key($places, $created);
-            $then = array_filter($others, fn(int $id) => $created[$id] < $dateDeleted, ARRAY_FILTER_USE_KEY);
-            $place = min($places[$copyId], max([0, ...$then]) + 1);
-            if (in_array($place, $others, true)) {
-                Db::update(Table::ELEMENTS_OWNERS, ['sortOrder' => new Expression('[[sortOrder]] + 1')], [
-                    'ownerId' => $ownerId,
-                    'elementId' => array_keys(array_filter($others, fn(int $other) => $other >= $place)),
-                ], [], false);
-            }
-            Db::update(Table::ELEMENTS_OWNERS, ['sortOrder' => $place], [
-                'elementId' => $copyId,
-                'ownerId' => $ownerId,
-            ], [], false);
-        }
-    }
-
-    /**
-     * Whether Craft has recorded a change to a draft's own copy of a block: then it's been edited in the draft
-     */
-    private static function isChanged(int $copyId): bool
-    {
-        return (new Query())->from(Table::CHANGEDFIELDS)->where(['elementId' => $copyId])->exists()
-            || (new Query())->from(Table::CHANGEDATTRIBUTES)->where(['elementId' => $copyId])->exists();
-    }
-
-    /**
-     * Whether a variant (or a block in it) was given a block of its own after a time
-     */
-    private static function hasBlockAddedSince(int $ownerId, string $date): bool
-    {
-        $ids = (new Query())
-            ->select(['e.id'])
-            ->from(['o' => Table::ELEMENTS_OWNERS])
-            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
-            ->where(['o.ownerId' => $ownerId, 'e.canonicalId' => null, 'e.dateDeleted' => null])
-            ->andWhere(['>=', 'e.dateCreated', $date])
-            ->column();
-        foreach (self::primaryOwners(array_map('intval', $ids)) as [, $primaryOwnerId]) {
-            // (not one the page was given, which its drafts share)
-            if ($primaryOwnerId === $ownerId) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**
@@ -839,8 +598,7 @@ class VariantDraftsService extends Component
                 // (mergePageInto() has done this already)
                 $isPrepared = isset($this->removedBlocks[(int) $draft->id]);
                 if (!$isPrepared && $this->getTestUsingDraft((int) $draft->draftId) !== null) {
-                    $copies = $this->ownCopies($draft);
-                    $this->dropFalseChanges($copies[0]);
+                    $this->prepareCopies($draft);
                     $this->noteRemovedBlocks((int) $draft->id);
                 }
             })
@@ -851,8 +609,13 @@ class VariantDraftsService extends Component
             $onDraft('Keeping removed blocks out of', function (Entry $draft) {
                 $removed = $this->removedBlocks[(int) $draft->id] ?? [];
                 unset($this->removedBlocks[(int) $draft->id]);
+                $copies = NestedElements::belongingTo(array_keys($removed), false);
                 foreach ($removed as $ownerId => $ids) {
                     Db::delete(Table::ELEMENTS_OWNERS, ['ownerId' => $ownerId, 'elementId' => $ids]);
+                    // (before Craft 5.9.7, the merge gave the draft its own copy instead, R44-D-4)
+                    foreach (array_keys(array_intersect($copies[$ownerId], $ids)) as $copyId) {
+                        Craft::$app->getElements()->deleteElementById($copyId);
+                    }
                 }
             })
         );
@@ -1068,7 +831,8 @@ class VariantDraftsService extends Component
      */
     private function beforeDraftSaved(): void
     {
-        if (!$this->hasDraftTests()) {
+        // (Craft hasn't checked yet whether this comes from anyone who's logged in: nobody else is waited for)
+        if (!$this->hasDraftTests() || Craft::$app->getUser()->getIsGuest()) {
             return;
         }
         $request = Craft::$app->getRequest();
@@ -1116,6 +880,7 @@ class VariantDraftsService extends Component
             // Craft merges an out-of-date draft as it applies it, but a released draft (an ended test's) isn't kept
             // up to date by the page's saves: a block the variant edited and the page removed would go (R14-M4), and
             // the variant's block order (R18-V2). So it's brought up to date here first, then read again.
+            ABTestCraft::getInstance()->variantRepairs->repairPage((int) $draft->getCanonicalId());
             $this->mergePageInto($draft);
             $draft = $test->getVariantEntry($key) ?? $draft;
             if ($problem = $this->missingPublishWarning($test, $draft, $warnings)) {
@@ -1283,11 +1048,13 @@ class VariantDraftsService extends Component
             }
         });
         Event::on(Elements::class, Elements::EVENT_AFTER_DELETE_ELEMENT, function (ElementEvent $event) {
-            if ($event->element instanceof Entry && $event->element->getPrimaryOwnerId() !== null) {
-                FailOpen::run(
-                    'Updating variant drafts after a block was deleted',
-                    fn() => $this->handleBlockChanged($event->element)
-                );
+            $block = $event->element;
+            $isNested = $block instanceof NestedElementInterface && $block->getPrimaryOwnerId() !== null;
+            if ($isNested && ($block instanceof Entry || !$block->getIsCanonical())) {
+                FailOpen::run('Updating variant drafts after a block was deleted', function () use ($block): void {
+                    $this->handleBlockChanged($block);
+                    $this->noteDeletedCopy($block);
+                });
             }
         });
         $this->settleMerges();
@@ -1307,12 +1074,7 @@ class VariantDraftsService extends Component
             $canonical = $event->canonical;
             Craft::$app->onAfterRequest(fn() => FailOpen::run(
                 'Updating variant drafts after a revert',
-                function () use ($canonical) {
-                    if ($canonical instanceof Entry) {
-                        $this->markAllAsNewChanges($canonical);
-                    }
-                    $this->handleEntrySaved($canonical, false);
-                }
+                fn() => $this->handleEntrySaved($canonical, false, true)
             ));
         });
 
@@ -1344,6 +1106,18 @@ class VariantDraftsService extends Component
                     'Giving the page back its blocks before a variant copy is deleted',
                     fn() => $this->giveBackKeptBlocks((int) $element->id)
                 );
+            }
+        });
+
+        // A variant's own copy that's deleted already: Craft's merge deletes it once more, each time, if the page has
+        // deleted the block. When it was deleted has to stay as it is, see bringBackCopies()
+        Event::on(Element::class, Element::EVENT_BEFORE_DELETE, function (ModelEvent $event) {
+            $copy = $event->sender;
+            if (
+                $copy->trashed && !$copy->hardDelete
+                && FailOpen::run('Checking a deleted block', fn() => $this->isCopyInVariant($copy), false)
+            ) {
+                $event->isValid = false;
             }
         });
 
@@ -1482,8 +1256,10 @@ class VariantDraftsService extends Component
      * merge its changes into the draft. A variant draft: note it in the test's
      * history (variant visitors see it at once), and refresh a page showing it
      * to everyone.
+     *
+     * @param bool $isReverted Whether it's a page that was reverted to an earlier revision
      */
-    private function handleEntrySaved(mixed $entry, bool $isNew): void
+    private function handleEntrySaved(mixed $entry, bool $isNew, bool $isReverted = false): void
     {
         if (!$entry instanceof Entry || !self::isEdit($entry, $isNew)) {
             return;
@@ -1496,7 +1272,7 @@ class VariantDraftsService extends Component
                 $this->handleBlockChanged($entry);
             } else {
                 unset($this->pagesWithSavedBlocks[(int) $entry->id]);
-                $this->mergeIntoVariantDrafts($entry);
+                $this->mergeIntoVariantDrafts($entry, $isReverted);
                 $this->refreshWinnerEntryPages($entry);
             }
         } catch (\Throwable $e) {
@@ -1535,8 +1311,21 @@ class VariantDraftsService extends Component
             }
             $page = $owner;
         }
-        $pageId = (int) $page->id;
-        if (!$page instanceof Entry || !$page->getIsCanonical() || isset($this->pagesWithSavedBlocks[$pageId])) {
+        if ($page instanceof Entry && $page->getIsCanonical()) {
+            $this->mergeAfterRequest((int) $page->id);
+        }
+    }
+
+    /** @var array<int, true> Pages whose changes are being merged into their variants */
+    private array $pagesBeingMerged = [];
+
+    /**
+     * Merge a page's changes into its variants once this request is done
+     */
+    public function mergeAfterRequest(int $pageId): void
+    {
+        // (Craft can save blocks of the page while it merges. That's not a change, and merging it went on without end)
+        if (isset($this->pagesWithSavedBlocks[$pageId]) || isset($this->pagesBeingMerged[$pageId])) {
             return;
         }
         $this->pagesWithSavedBlocks[$pageId] = true;
@@ -1583,16 +1372,13 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * @param bool $isInFull Whatever Craft has recorded about what changed on it, and when
+     * @param bool $isInFull See mergeIntoVariantDrafts()
      */
     private function mergePage(int $pageId, bool $isInFull = false): void
     {
         $page = Entry::find()->id($pageId)->site('*')->unique()->status(null)->one();
         if ($page) {
-            if ($isInFull) {
-                $this->markAllAsNewChanges($page);
-            }
-            $this->mergeIntoVariantDrafts($page);
+            $this->mergeIntoVariantDrafts($page, $isInFull);
         }
     }
 
@@ -1609,21 +1395,11 @@ class VariantDraftsService extends Component
         if (!$this->hasDraftTests()) {
             return;
         }
-        $pageIds = (new Query())
-            ->select(['t.controlEntryId'])
-            ->distinct()
-            ->from(['t' => TestRecord::tableName()])
-            ->innerJoin(['v' => VariantsService::TABLE], '[[v.testId]] = [[t.id]]')
-            ->where(['t.variantType' => Test::VARIANT_TYPE_DRAFT])
-            ->andWhere(['not', ['v.draftId' => null]])
-            ->andWhere(['not', ['t.controlEntryId' => null]])
-            ->orderBy(['t.controlEntryId' => SORT_ASC])
-            ->column();
         $isConsole = Craft::$app->getRequest()->getIsConsoleRequest();
         if ($isConsole) {
             App::maxPowerCaptain();
         }
-        foreach (array_map('intval', $pageIds) as $pageId) {
+        foreach ($this->pagesWithVariants() as $pageId) {
             $isDone = $isConsole && FailOpen::run(
                 "Updating page {$pageId}'s variants after ABTestCraft was off",
                 function () use ($pageId): bool {
@@ -1637,41 +1413,6 @@ class VariantDraftsService extends Component
                 QueuedJobs::push(new UpdateVariantDraftsJob(['pageId' => $pageId]));
             }
         }
-    }
-
-    /** State key: set once variants have been checked for what 1.11.0 and earlier did to them */
-    public const REPAIRED_KEY = 'variantsRepaired';
-
-    /**
-     * Once, in the first check after updating from 1.11.0 or earlier: a job for each page with something to repair in
-     * its tests' variants (see repairCopies()), instead of waiting for the page's next save
-     */
-    public function repairVariantsOnce(): void
-    {
-        $state = ABTestCraft::getInstance()->state;
-        if (!$this->hasDraftTests() || $state->get(self::REPAIRED_KEY) !== null) {
-            return;
-        }
-        // (a block and a copy of it in one place: on most sites there's none, and that's all this takes)
-        $isBeside = '[[b.elementId]] = [[c.canonicalId]] AND [[b.ownerId]] = [[o.ownerId]]';
-        $isAnywhere = (new Query())
-            ->from(['c' => Table::ELEMENTS])
-            ->innerJoin(['o' => Table::ELEMENTS_OWNERS], '[[o.elementId]] = [[c.id]]')
-            ->innerJoin(['b' => Table::ELEMENTS_OWNERS], $isBeside)
-            ->where(['c.draftId' => null, 'c.revisionId' => null])
-            ->andWhere(['not', ['c.canonicalId' => null]])
-            ->exists();
-        $pageIds = [];
-        foreach ($isAnywhere ? array_keys($this->variantDraftIds()) : [] as $draftId) {
-            $draft = Entry::find()->draftId($draftId)->site('*')->unique()->status(null)->one();
-            if ($draft && self::copiesOnPage(...$this->ownCopies($draft)) !== []) {
-                $pageIds[(int) $draft->getCanonicalId()] = true;
-            }
-        }
-        foreach (array_keys($pageIds) as $pageId) {
-            QueuedJobs::push(new UpdateVariantDraftsJob(['pageId' => $pageId]));
-        }
-        $state->set(self::REPAIRED_KEY, '1');
     }
 
     /**
@@ -1697,8 +1438,10 @@ class VariantDraftsService extends Component
     /**
      * Merge an original page's changes into the drafts of the tests it's in,
      * so variant visitors see them too (except in the parts the draft changed)
+     *
+     * @param bool $isInFull Whatever Craft has recorded about when it changed, see markAllAsNewChanges()
      */
-    public function mergeIntoVariantDrafts(Entry $original): void
+    public function mergeIntoVariantDrafts(Entry $original, bool $isInFull = false): void
     {
         $tests = $this->testsUsingDraftsOf((int) $original->id);
         if ($tests === []) {
@@ -1708,41 +1451,54 @@ class VariantDraftsService extends Component
         // Not while someone else's save of the page isn't recorded yet: older than this merge once it is, it would
         // never reach the variants (see beforeDraftApplied())
         $unlock = $this->takeLock(self::SAVED_LOCK . (int) $original->id);
+        $this->pagesBeingMerged[(int) $original->id] = true;
         try {
+            $plugin = ABTestCraft::getInstance();
+            // (before anything goes by which of the page's blocks the variants have)
+            $isRepaired = $plugin->variantRepairs->repairPage((int) $original->id);
+            if ($isRepaired) {
+                $plugin->pageCache->refreshPagesShowing((int) $original->id);
+            }
+            if ($isInFull) {
+                $this->markAllAsNewChanges($original);
+            }
             // (Merging again is harmless: Craft only merges what changed since the last merge)
             foreach ($tests as $test) {
-                $this->mergeIntoVariantDraftsOf($test);
+                $isMerged = $this->mergeIntoVariantDraftsOf($test);
+                // (repaired: the page may have shown a block twice, and wasn't saved)
+                if ($isRepaired || ($isMerged && $test->isServingWinner())) {
+                    $plugin->pageCache->clearTestPages($test);
+                }
             }
         } finally {
+            unset($this->pagesBeingMerged[(int) $original->id]);
             if ($unlock !== null) {
                 $unlock();
             }
         }
     }
 
-    private function mergeIntoVariantDraftsOf(Test $test): void
+    /**
+     * @return bool Whether the test holds a draft
+     */
+    private function mergeIntoVariantDraftsOf(Test $test): bool
     {
-        $merged = false;
-        $isRepaired = false;
+        $isMerged = false;
         $heldIds = $test->getHeldDraftIds();
         foreach ($test->getVariantDraftIds() as $draftId) {
             $draft = Entry::find()->draftId($draftId)->siteId($test->siteId)->status(null)->one();
             if ($draft && !in_array($draftId, $heldIds, true)) {
                 // An ended test's, a regular draft now: not merged, but what the page removed and it still uses
                 // is kept for it, or Craft deletes that for good a month later, before it's published (R19-V5)
-                $isRepaired = $this->repairCopies($draft, ...$this->ownCopies($draft)) || $isRepaired;
                 $this->settleRemovedBlocks($draft);
             } elseif ($draft) {
                 // Covers every site; Craft only does this itself when someone opens the draft
-                $isRepaired = $this->mergePageInto($draft) || $isRepaired;
-                $merged = true;
+                $this->mergePageInto($draft);
+                $isMerged = true;
             }
         }
 
-        // (repaired: the page showed a block twice, and wasn't saved)
-        if ($isRepaired || ($merged && $test->isServingWinner())) {
-            ABTestCraft::getInstance()->pageCache->clearTestPages($test);
-        }
+        return $isMerged;
     }
 
     /**
@@ -1762,7 +1518,7 @@ class VariantDraftsService extends Component
         $fields = Craft::$app->getFields();
         foreach ($rows as $row) {
             $field = $fields->getFieldById((int) $row['fieldId']);
-            $manager = $field ? self::nestedElementManager($field) : null;
+            $manager = $field ? NestedElements::managerOf($field) : null;
             if ($manager === null) {
                 continue;
             }
@@ -1846,7 +1602,7 @@ class VariantDraftsService extends Component
         $owners = [$draftId];
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $rows = [];
-            foreach (self::nestedElementTables() as $table) {
+            foreach (NestedElements::tables() as $table) {
                 array_push($rows, ...(new Query())
                     ->select(['o.ownerId', 'o.elementId', 'o.sortOrder', 'e.fieldId', 'e.primaryOwnerId'])
                     ->from(['o' => Table::ELEMENTS_OWNERS])
@@ -1876,6 +1632,7 @@ class VariantDraftsService extends Component
      *
      * Not what a variant last changed on 1.9.0 or earlier lacks: there, a block the page got while the draft was open
      * in a tab was dropped by the tab's next save, and nobody removed it (R22-JU-1). Those come back, as they did then.
+     * Nor what it may never have got at all, see RequiredBlocks::wereSkipped().
      *
      * @return array<int, int[]> Block IDs by the ID of the draft, or of the draft's copy of a block they were in
      */
@@ -1884,6 +1641,7 @@ class VariantDraftsService extends Component
         $updatedAt = UpdateTime::of110();
         $removed = [];
         $owners = [$draftId];
+        $mergedAt = [];
         $seen = [];
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $seen += array_flip($owners);
@@ -1896,21 +1654,26 @@ class VariantDraftsService extends Component
             $next = [];
             foreach ($rows as $owner) {
                 $ownerId = (int) $owner['id'];
-                // What the draft has, as the page's own block or as its copy of it
+                // (Craft forgets when the page was last merged into the draft's copy of a block once that's saved in
+                // its slideout. It's merged along with what it's in, R44-O-5)
+                $merged = $owner['dateLastMerged'] ?? $mergedAt[$ownerId] ?? null;
+                // What the draft has, as the page's own block or as its copy of it. (Not what was typed in a block's
+                // slideout and never saved: Craft keeps that when the block is taken out, R44-O-7)
                 $has = [];
                 $own = (new Query())
                     ->select(['e.id', 'e.canonicalId'])
                     ->from(['o' => Table::ELEMENTS_OWNERS])
                     ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
-                    ->where(['o.ownerId' => $ownerId])
+                    ->where(['o.ownerId' => $ownerId, 'e.draftId' => null])
                     ->all();
                 foreach ($own as $row) {
                     $has[(int) $row['id']] = $has[(int) ($row['canonicalId'] ?? $row['id'])] = true;
                     if ($row['canonicalId'] !== null && !isset($seen[(int) $row['id']])) {
                         $next[] = (int) $row['id'];
+                        $mergedAt[(int) $row['id']] = $merged;
                     }
                 }
-                if ($owner['dateLastMerged'] === null) {
+                if ($merged === null) {
                     continue; // It never got any of the page's later blocks
                 }
                 // When the draft last changed each field's blocks itself: one added after that isn't one it removed
@@ -1921,7 +1684,7 @@ class VariantDraftsService extends Component
                     ->groupBy(['fieldId'])
                     ->pairs();
                 $changedAt = array_filter($changedAt, fn(string $at) => $updatedAt === null || $at >= $updatedAt);
-                foreach ($changedAt === [] ? [] : self::nestedElementTables() as $table) {
+                foreach ($changedAt === [] ? [] : NestedElements::tables() as $table) {
                     $blocks = (new Query())
                         ->select(['e.id', 'n.fieldId', 'e.dateCreated'])
                         ->from(['o' => Table::ELEMENTS_OWNERS])
@@ -1929,15 +1692,18 @@ class VariantDraftsService extends Component
                         ->innerJoin(['n' => $table], '[[n.id]] = [[e.id]]')
                         ->where([
                             'o.ownerId' => (int) $owner['canonicalId'],
+                            'e.draftId' => null,
                             'e.dateDeleted' => null,
                             'n.fieldId' => array_keys($changedAt),
                         ])
                         ->andWhere(['>', 'e.dateCreated', $owner['dateCreated']])
-                        ->andWhere(['<=', 'e.dateCreated', $owner['dateLastMerged']])
+                        ->andWhere(['<=', 'e.dateCreated', $merged])
                         ->all();
                     foreach ($blocks as $block) {
-                        $id = (int) $block['id'];
-                        if (!isset($has[$id]) && $changedAt[$block['fieldId']] >= $block['dateCreated']) {
+                        [$id, $fieldId] = [(int) $block['id'], (int) $block['fieldId']];
+                        $isMissing = !isset($has[$id]) && $changedAt[$fieldId] >= $block['dateCreated'];
+                        $since = min($changedAt[$fieldId], $merged);
+                        if ($isMissing && !RequiredBlocks::wereSkipped($ownerId, $fieldId, $since)) {
                             $removed[$ownerId][] = $id;
                         }
                     }
@@ -2023,8 +1789,107 @@ class VariantDraftsService extends Component
      * copy was saved more than once (its dates differ). A draft gets its own copy of a page's block when it edits
      * it, in one save, so a block the variant edited was removed from it (R13 J3). Whether the draft changed the
      * block is what Craft records against the copy, so the copy's dates are set from that: kept when the variant
-     * edited it, removed when it didn't (as the README says). Also lets a copy merged in the same second as the
-     * page's block was saved get that save.
+     * edited it or anything in it, removed when it didn't (as the README says).
+     *
+     * @param int[] $copyIds
+     * @return int[] The copies of removed blocks that are kept
+     */
+    public function settleDates(array $copyIds): array
+    {
+        $copies = $copyIds === [] ? [] : (new Query())
+            ->select(['e.id', 'e.dateCreated', 'e.dateUpdated'])
+            ->from(['e' => Table::ELEMENTS])
+            ->innerJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[e.canonicalId]]')
+            ->where(['e.id' => $copyIds, 'e.dateDeleted' => null])
+            ->andWhere(['not', ['c.dateDeleted' => null]])
+            ->all();
+        $keptIds = [];
+        foreach ($copies as $copy) {
+            $id = (int) $copy['id'];
+            $edited = NestedElements::isChanged($id);
+            $created = new \DateTime((string) $copy['dateCreated'], new \DateTimeZone('UTC'));
+            $updated = new \DateTime((string) $copy['dateUpdated'], new \DateTimeZone('UTC'));
+            if ($edited !== ($updated != $created)) {
+                $date = $edited ? (clone $created)->modify('+1 second') : $created;
+                Db::update(Table::ELEMENTS, ['dateUpdated' => $date->format('Y-m-d H:i:s')], ['id' => $id], [], false);
+            }
+            if ($edited) {
+                $keptIds[] = $id;
+            }
+        }
+
+        return $keptIds;
+    }
+
+    /** Whether an element is a variant's own copy of a block, or of one inside it */
+    private function isCopyInVariant(ElementInterface $element): bool
+    {
+        return $element instanceof NestedElementInterface
+            && !$element->getIsCanonical()
+            && !$element->getIsDraft()
+            && !$element->getIsRevision()
+            && ABTestCraft::getInstance()->variantBlocks->pageOfVariantWith((int) $element->id) !== null;
+    }
+
+    /**
+     * A variant's own copy of a block was deleted. If the page had deleted the block before, and nobody has changed the
+     * copy in the variant, it went with the page's: that was merged into it last, after everything else. The date of
+     * the copy's last merge says so from now on.
+     */
+    private function noteDeletedCopy(ElementInterface $copy): void
+    {
+        if ($copy->hardDelete || $copy->getIsCanonical() || !$this->hasDraftTests()) {
+            return;
+        }
+        $id = (int) $copy->id;
+        $isBlockDeleted = (new Query())
+            ->from(Table::ELEMENTS)
+            ->where(['id' => $copy->getCanonicalId()])
+            ->andWhere(['not', ['dateDeleted' => null]])
+            ->exists();
+        if ($isBlockDeleted && !NestedElements::isChanged($id) && $this->isCopyInVariant($copy)) {
+            $date = Db::prepareDateForDb(new \DateTime('+1 second'));
+            Db::update(Table::ELEMENTS, ['dateLastMerged' => $date], ['id' => $id], [], false);
+        }
+    }
+
+    /**
+     * A block the page had deleted can come back: someone reverts the page, or saves their own draft of it, in which
+     * they've changed the block. A variant's own copy, which had been deleted along with it, stayed deleted, as if the
+     * variant had removed it. Publishing the variant deleted the block from the page again (R44-O-9).
+     *
+     * @param int[] $copyIds The variant's, in their order, a block before those inside it
+     */
+    public function bringBackCopies(array $copyIds): void
+    {
+        $deletedAt = (new Query())
+            ->select(['copy.id', 'copy.dateDeleted'])
+            ->from(['copy' => Table::ELEMENTS])
+            ->innerJoin(['block' => Table::ELEMENTS], '[[block.id]] = [[copy.canonicalId]]')
+            ->where(['copy.id' => $copyIds, 'block.dateDeleted' => null])
+            ->andWhere('[[copy.dateLastMerged]] > [[copy.dateDeleted]]')
+            ->pairs();
+        if ($deletedAt === []) {
+            return;
+        }
+        $ownerIds = [];
+        $rows = (new Query())->from(Table::ELEMENTS_OWNERS)->where(['elementId' => array_keys($deletedAt)])->all();
+        foreach ($rows as $row) {
+            $ownerIds[(int) $row['elementId']][] = (int) $row['ownerId'];
+        }
+        // (the last one that was deleted comes first: the others were gone already when it had its place)
+        $ids = array_intersect($copyIds, array_keys($deletedAt));
+        usort($ids, fn(int $a, int $b) => $deletedAt[$b] <=> $deletedAt[$a]);
+        $repairs = ABTestCraft::getInstance()->variantRepairs;
+        foreach ($ids as $id) {
+            // (one that can't be brought back doesn't keep the page's other changes from the variant)
+            FailOpen::run("Bringing back block {$id}", fn() => $repairs->bringBack($id, $ownerIds[$id] ?? []));
+        }
+    }
+
+    /**
+     * Before a merge, for every block of the draft's: see settleDates(). Also lets a copy merged in the same second as
+     * the page's block was saved get that save.
      *
      * @return array{0: int[], 1: int[]} The page's blocks that changed since they were merged into the draft's copies,
      *     and the blocks they're in; and the draft's copies of those inside another block that are still on the page
@@ -2036,7 +1901,6 @@ class VariantDraftsService extends Component
         }
         // The draft's own blocks, and the blocks inside those, at any depth (R14-M1: a block inside a block the
         // variant edited is the copy's, not the draft's)
-        $copies = [];
         $canonicalIds = [(int) $draft->id => (int) $draft->getCanonicalId()];
         $owners = [(int) $draft->id];
         $seen = [];
@@ -2046,14 +1910,15 @@ class VariantDraftsService extends Component
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $rows = (new Query())
                 ->select([
-                    'd.id', 'o.ownerId', 'd.dateCreated', 'd.dateUpdated', 'd.dateLastMerged',
+                    'e.id', 'o.ownerId', 'e.dateCreated', 'e.dateLastMerged',
                     'canonicalDeleted' => 'c.dateDeleted', 'hasCanonical' => 'c.id',
-                    'canonicalUpdated' => 'c.dateUpdated', 'd.canonicalId',
+                    'canonicalUpdated' => 'c.dateUpdated', 'e.canonicalId',
                 ])
                 ->from(['o' => Table::ELEMENTS_OWNERS])
-                ->innerJoin(['d' => Table::ELEMENTS], '[[d.id]] = [[o.elementId]]')
-                ->leftJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[d.canonicalId]]')
-                ->where(['o.ownerId' => $owners, 'd.dateDeleted' => null])
+                ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+                ->leftJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[e.canonicalId]]')
+                ->where(['o.ownerId' => $owners, 'e.dateDeleted' => null])
+                ->andWhere(NestedElements::NOT_OF_A_COPY)
                 ->all();
             $owners = [];
             foreach ($rows as $row) {
@@ -2073,11 +1938,9 @@ class VariantDraftsService extends Component
                         }
                     }
                 }
-                if ($row['hasCanonical'] !== null && $row['canonicalDeleted'] !== null) {
-                    $copies[] = $row;
-                } elseif (
-                    $row['hasCanonical'] !== null && $row['dateLastMerged'] !== null
-                    && $row['dateLastMerged'] === $row['canonicalUpdated']
+                if (
+                    $row['hasCanonical'] !== null && $row['canonicalDeleted'] === null
+                    && $row['dateLastMerged'] !== null && $row['dateLastMerged'] === $row['canonicalUpdated']
                 ) {
                     // Merged in the same second as the page's block was last saved: Craft takes it as up to date,
                     // and a second save of the page in that second never reached the copy (R15-M2). Merging again
@@ -2094,18 +1957,8 @@ class VariantDraftsService extends Component
                 }
             }
         }
-        foreach ($copies as $copy) {
-            $id = (int) $copy['id'];
-            $edited = self::isChanged($id);
-            $created = new \DateTime((string) $copy['dateCreated'], new \DateTimeZone('UTC'));
-            $updated = new \DateTime((string) $copy['dateUpdated'], new \DateTimeZone('UTC'));
-            if ($edited !== ($updated != $created)) {
-                $date = $edited ? (clone $created)->modify('+1 second') : $created;
-                Db::update(Table::ELEMENTS, ['dateUpdated' => $date->format('Y-m-d H:i:s')], ['id' => $id], [], false);
-            }
-            if ($edited) {
-                $this->keepBlocksInsideCopy($id);
-            }
+        foreach ($this->settleDates(array_keys($ownerOf)) as $id) {
+            $this->keepBlocksInsideCopy($id);
         }
         $this->keepEntriesInText($canonicalIds);
 
@@ -2181,7 +2034,7 @@ class VariantDraftsService extends Component
         $owners = [$id];
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $inside = [];
-            foreach (self::nestedElementTables() as $table) {
+            foreach (NestedElements::tables() as $table) {
                 array_push($inside, ...(new Query())
                     ->select(['n.id'])
                     ->from(['n' => $table])
@@ -2269,7 +2122,7 @@ class VariantDraftsService extends Component
                 break;
             }
             $ownerOf = array_column($rows, 'ownerId', 'elementId');
-            $found = self::primaryOwners(array_map('intval', array_keys($ownerOf)));
+            $found = NestedElements::primaryOwners(array_map('intval', array_keys($ownerOf)));
             foreach ($found as $id => [$table, $primaryOwnerId]) {
                 // Its owner was the page's deleted block: the copy (or a block brought back inside it) owns it now
                 $primaryDeleted = $primaryOwnerId === null || (new Query())
@@ -2325,7 +2178,7 @@ class VariantDraftsService extends Component
             ->from(Table::ELEMENTS)
             ->where(['id' => array_values($owners)])
             ->column());
-        foreach (self::primaryOwners(array_map('intval', array_keys($owners))) as $id => [$table]) {
+        foreach (NestedElements::primaryOwners(array_map('intval', array_keys($owners))) as $id => [$table]) {
             if (in_array($owners[(string) $id], $existing, true)) {
                 Db::update($table, ['primaryOwnerId' => $owners[(string) $id]], ['id' => $id], [], false);
             }
@@ -2335,7 +2188,7 @@ class VariantDraftsService extends Component
         $othersCopies = [];
         $handedOver = [];
         foreach (array_map('intval', $entry['restored']) as $id) {
-            $primary = self::primaryOwners([$id])[$id][1] ?? null;
+            $primary = NestedElements::primaryOwners([$id])[$id][1] ?? null;
             if ($primary === null) {
                 continue;
             }
@@ -2416,7 +2269,7 @@ class VariantDraftsService extends Component
      */
     private function handOver(int $blockId, int $copyId, ?int $previousOwner = null): void
     {
-        $table = self::primaryOwners([$blockId])[$blockId][0] ?? null;
+        $table = NestedElements::primaryOwners([$blockId])[$blockId][0] ?? null;
         if ($table === null) {
             return;
         }
@@ -2548,44 +2401,6 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * The tables of elements that can be nested: entries, addresses and (Craft 5.8+) content blocks
-     *
-     * @return string[]
-     */
-    private static function nestedElementTables(): array
-    {
-        $schema = Craft::$app->getDb()->getSchema();
-
-        return array_values(array_filter(
-            [Table::ENTRIES, Table::ADDRESSES, '{{%contentblocks}}'],
-            fn(string $table) => $schema->getTableSchema($table) !== null
-        ));
-    }
-
-    /**
-     * Each nested element's table and primary owner
-     *
-     * @param int[] $ids
-     * @return array<int, array{string, int|null}>
-     */
-    private static function primaryOwners(array $ids): array
-    {
-        if ($ids === []) {
-            return [];
-        }
-        $found = [];
-        foreach (self::nestedElementTables() as $table) {
-            $rows = (new Query())->select(['id', 'primaryOwnerId'])->from($table)->where(['id' => $ids])->all();
-            foreach ($rows as $row) {
-                $owner = $row['primaryOwnerId'];
-                $found[(int) $row['id']] = [$table, $owner === null ? null : (int) $owner];
-            }
-        }
-
-        return $found;
-    }
-
-    /**
      * After a page is reverted, or may have been. Craft doesn't record a revert's changes as new (it keeps the times
      * of the edits that were undone), so Craft's merge, which copies only what changed since a draft's last merge, can
      * leave a variant draft with the content the page was reverted away from. Every change the page has recorded is
@@ -2594,9 +2409,6 @@ class VariantDraftsService extends Component
      */
     private function markAllAsNewChanges(Entry $page): void
     {
-        if (!$page->id || $this->testsUsingDraftsOf((int) $page->id) === []) {
-            return;
-        }
         // The page's blocks too, at any depth: Craft's revert records only what each block's revision recorded, so a
         // block's text changed after the revision kept its old time, and the merge skipped it for a variant that has
         // its own copy of the block (R14-M2). Every Craft version.
@@ -2748,7 +2560,7 @@ class VariantDraftsService extends Component
                 continue;
             }
             try {
-                $manager = self::nestedElementManager($field);
+                $manager = NestedElements::managerOf($field);
                 $shared = $manager !== null
                     ? in_array($siteId, $manager->getSupportedSiteIds($entry), true)
                     : $field->getTranslationKey($entry) === $field->getTranslationKey($there);
@@ -2761,28 +2573,6 @@ class VariantDraftsService extends Component
         }
 
         return array_values(array_unique($names));
-    }
-
-    /**
-     * A field's manager of its nested elements (Matrix's entries, CKEditor's, Addresses'), which Craft keeps private
-     */
-    private static function nestedElementManager(object $field): ?NestedElementManager
-    {
-        foreach ((new \ReflectionObject($field))->getMethods() as $method) {
-            $type = $method->getReturnType();
-            if (
-                $method->getNumberOfRequiredParameters() === 0
-                && $type instanceof \ReflectionNamedType
-                && $type->getName() === NestedElementManager::class
-            ) {
-                $method->setAccessible(true);
-                $manager = $method->invoke($field);
-
-                return $manager instanceof NestedElementManager ? $manager : null;
-            }
-        }
-
-        return null;
     }
 
     // ========================================

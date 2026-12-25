@@ -6,9 +6,11 @@ namespace livehand\abtestcraft\helpers;
 
 use craft\db\Query;
 use craft\db\Table;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\services\VariantRepairsService;
 
 /**
- * When this site got ABTestCraft 1.10.0, for what earlier versions left behind
+ * When this site got some versions of ABTestCraft, for what earlier ones left behind
  */
 final class UpdateTime
 {
@@ -27,5 +29,16 @@ final class UpdateTime
             ->scalar();
 
         return is_string($applied) && $applied !== '' ? $applied : null;
+    }
+
+    /**
+     * 1.11.1 has no migrations. It's when its first check ran, which comes within a minute and looks at the pages that
+     * are tested
+     *
+     * @return string|null As the database has it (UTC), or null when it hasn't run yet
+     */
+    public static function of1111(): ?string
+    {
+        return ABTestCraft::getInstance()->state->get(VariantRepairsService::REPAIRED_KEY);
     }
 }

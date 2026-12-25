@@ -519,6 +519,28 @@ class PageCacheService extends Component
     }
 
     /**
+     * What a page shows has changed without it being saved: its blocks were repaired. Blitz refreshes the other pages
+     * that show it too, as after a save (it learns of a change only when an element is saved or deleted).
+     */
+    public function refreshPagesShowing(int $entryId): void
+    {
+        $blitz = $this->getBlitz();
+        if ($blitz === null) {
+            return;
+        }
+
+        try {
+            $blitz->refreshCache->addElementIds(Entry::class, [$entryId]);
+            $blitz->refreshCache->refresh();
+        } catch (\Throwable $e) {
+            Craft::warning(
+                "ABTestCraft: Could not refresh Blitz's pages with entry {$entryId}: " . $e->getMessage(),
+                __METHOD__
+            );
+        }
+    }
+
+    /**
      * Clear the cached copies of every running test's pages and every winner shown to everyone. Run when
      * ABTestCraft is switched on, and just before it's switched off: while it's off, its pages are cached as
      * the original (and a cached winner would keep showing), and a cached copy is served without running

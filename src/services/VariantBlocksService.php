@@ -1,0 +1,830 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\services;
+
+use Craft;
+use craft\base\Component;
+use craft\base\Element;
+use craft\base\ElementInterface;
+use craft\base\NestedElementInterface;
+use craft\controllers\ElementsController;
+use craft\db\Query;
+use craft\db\Table;
+use craft\elements\db\ElementQueryInterface;
+use craft\elements\ElementCollection;
+use craft\elements\Entry;
+use craft\events\DraftEvent;
+use craft\events\ElementEvent;
+use craft\events\ModelEvent;
+use craft\fields\Addresses;
+use craft\fields\ContentBlock;
+use craft\fields\Matrix;
+use craft\helpers\Db;
+use craft\services\Drafts;
+use craft\services\Elements;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\NestedElements;
+use yii\base\ActionEvent;
+use yii\base\Controller;
+use yii\base\Event;
+
+/**
+ * Blocks (nested entries) of a tested page that are opened in a slideout and saved there, as with a field shown as
+ * cards: in a variant, or in someone's own draft of the page.
+ *
+ * Craft keeps what's typed in a slideout as a draft of the block. Saving the slideout makes that draft the variant's
+ * own copy of the page's block or, if the variant has its own copy already, applies it to that copy. It goes wrong in
+ * seven ways, for any draft in Craft. In a variant, visitors get to see it, so it's put right as it happens:
+ *
+ * - Up to Craft 5.9.12, applying a draft to the copy makes that a copy of nothing. The variant no longer got what the
+ *   page changed in the block, publishing put the page's old text back, and a block the page got during the test showed
+ *   twice (R44-E-1). From someone's own draft, the page got a new block instead of the one they had changed: a variant
+ *   with its own copy of that showed both (R44-O-1).
+ * - From Craft 5.8.16, a block inside a block the variant has its own copy of, but not of the inner one yet: the change
+ *   showed on the page next to the page's own block. Up to 5.9.21, what the variant had already changed in there was
+ *   written over the page's own blocks once the outer slideout was saved too (R44-S6).
+ * - Until the slideout is saved, its draft is noted as one of the page's blocks. Someone who starts editing the page
+ *   meanwhile gets it in their own draft of the page, and saving that put the variant's block on the page (R44-E-3).
+ * - Craft records a change to the field when it's the page's block that was opened in the variant, but not when it's a
+ *   copy the variant has already, though nobody has edited that one yet: before 5.9.7, Craft made a copy of every block
+ *   the page got during the test. Publishing left the change out (R44-J-E).
+ * - A block the variant has its own copy of can still share the blocks inside with the page's. Where its slideout shows
+ *   those as they are, not as cards, Craft wrote what was typed in them into the page's, at once (R44-O-2): in Matrix
+ *   fields up to 5.9.23, in content blocks in every version.
+ * - The slideout's draft has a place of its own among the blocks, which the block gets when it's saved. If the blocks
+ *   were moved, removed or numbered anew before that, it ended up elsewhere (R44-O-4).
+ * - What the page changes in the block meanwhile reaches the variant, but not the slideout's draft: that's as the block
+ *   was when the first word was typed. Saving it put the old text, title and status back (R44-O-3). The form of a
+ *   slideout that's still open has them too, see OpenDraftForm. The blocks inside were mixed up if someone else had
+ *   saved the block, see updateList().
+ *
+ * A slideout can be opened from another one that isn't saved yet either: what's in there is the variant's as well.
+ */
+class VariantBlocksService extends Component
+{
+    /**
+     * @var array<int, int|null> While a slideout's draft is applied to a draft's own copy of a block: that copy, and
+     *     the blocks that belong to it => what each is a copy of
+     */
+    private array $links = [];
+
+    /** Whether Craft sees those blocks as copies of nothing at the moment, see hideLinks() */
+    private bool $areLinksHidden = false;
+
+    /** Whether a slideout's draft is being merged, see bringUpToDate() */
+    private bool $isMerging = false;
+
+    /**
+     * @var array<int, \DateTime|null> The slideouts' drafts whose lists of blocks have been updated, and those of the
+     *     blocks inside them, see updateList() => when each was made, while Craft merges it
+     */
+    private array $listed = [];
+
+    public function registerEvents(): void
+    {
+        // (before Craft reads the slideout's draft)
+        Event::on(ElementsController::class, Controller::EVENT_BEFORE_ACTION, function (ActionEvent $event) {
+            if (in_array($event->action->id, ['apply-draft', 'save-nested-element-for-derivative'], true)) {
+                FailOpen::run('Keeping a block in its place', fn() => $this->keepInPlace());
+            }
+        });
+        Event::on(Drafts::class, Drafts::EVENT_AFTER_CREATE_DRAFT, function (DraftEvent $event) {
+            [$canonical, $draft] = [$event->canonical, $event->draft];
+            FailOpen::run('Keeping a slideout and the page apart', function () use ($canonical, $draft): void {
+                if ($draft !== null && ($this->testedPageOf((int) $canonical->id)['isInDraft'] ?? false)) {
+                    $this->giveWhatItShows([(int) $draft->id => (int) $canonical->id], (int) $draft->siteId);
+                }
+            });
+        });
+        Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, function (ElementEvent $event) {
+            $block = $event->element;
+            if ($block instanceof NestedElementInterface && $block->getIsDraft() && !$block->getIsCanonical()) {
+                FailOpen::run('Keeping a draft\'s block out of the page', fn() => $this->keepInDraft($block));
+            }
+        });
+
+        // (as a slideout that was closed without saving is opened again)
+        Event::on(Elements::class, Elements::EVENT_BEFORE_MERGE_CANONICAL_CHANGES, function (ElementEvent $event) {
+            $draft = $event->element;
+            if (!$this->isMerging && $draft instanceof NestedElementInterface && $draft->getIsDraft()) {
+                FailOpen::run('Bringing a slideout up to date', fn() => $this->bringUpToDate($draft, true));
+            }
+        });
+        // While Craft merges one of $listed, it isn't older than anything, so Craft doesn't add any blocks to it
+        Event::on(Element::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
+            [$element, $id] = [$event->sender, (int) $event->sender->id];
+            if ($element->mergingCanonicalChanges && array_key_exists($id, $this->listed)) {
+                $this->listed[$id] ??= $element->dateCreated;
+                $element->dateCreated = new \DateTime();
+            }
+        });
+        Event::on(Element::class, Element::EVENT_AFTER_PROPAGATE, function (ModelEvent $event) {
+            $element = $event->sender;
+            $element->dateCreated = $this->listed[(int) $element->id] ?? $element->dateCreated;
+        });
+        Event::on(Elements::class, Elements::EVENT_AFTER_MERGE_CANONICAL_CHANGES, function (ElementEvent $event) {
+            if (!$this->isMerging) {
+                unset($this->listed[(int) $event->element->id]);
+            }
+        });
+
+        Event::on(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, function (DraftEvent $event) {
+            [$this->links, $this->areLinksHidden] = [[], false];
+            [$canonical, $draft] = [$event->canonical, $event->draft];
+            if ($draft === null || $canonical === $draft) {
+                return;
+            }
+            if (ABTestCraft::getInstance()->variantDrafts->isVariantDraft((int) $draft->draftId)) {
+                FailOpen::run('Recording what changed in a variant', fn() => $this->recordChangedFields($draft));
+            } else {
+                $prepare = fn() => $this->beforeApply($canonical, $draft);
+                $this->links = FailOpen::run('Preparing the change of a tested page\'s block', $prepare, []);
+            }
+        });
+        // Before Craft stores it, as Craft itself does from 5.9.13 (and from 5.10 for the blocks inside)
+        Event::on(Elements::class, Elements::EVENT_BEFORE_SAVE_ELEMENT, function (ElementEvent $event) {
+            $element = $event->element;
+            $id = (int) $element->id;
+            if ($this->links !== [] && $element->updatingFromDerivative && array_key_exists($id, $this->links)) {
+                $element->setCanonicalId($this->links[$id]);
+                $this->hideLinks($element->duplicateOf);
+            }
+        });
+        // (once the blocks inside have been saved too, and before Craft's transaction ends)
+        Event::on(Element::class, Element::EVENT_AFTER_PROPAGATE, function (ModelEvent $event) {
+            if ($this->areLinksHidden && (int) $event->sender->id === array_key_first($this->links)) {
+                $this->showLinks();
+            }
+        });
+        Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function () {
+            [$this->links, $this->areLinksHidden] = [[], false];
+        });
+    }
+
+    /**
+     * A slideout is being saved: its draft gets the place that its block has now, in the draft that it's about to
+     * become part of. If a block before it was taken out, that draft has numbered its blocks anew already
+     */
+    private function keepInPlace(): void
+    {
+        $request = Craft::$app->getRequest();
+        [$draftId, $ownerId] = [(int) $request->getBodyParam('draftId'), (int) $request->getBodyParam('ownerId')];
+        // (Craft hasn't checked yet whether this comes from anyone who's logged in)
+        $isGuest = Craft::$app->getUser()->getIsGuest();
+        if (!$draftId || $isGuest || $this->testedPageOf($ownerId) === null) {
+            return;
+        }
+        $newOwnerId = (int) $request->getBodyParam('newOwnerId');
+        $places = (new Query())
+            ->select(['block.ownerId', 'e.id', 'block.sortOrder'])
+            ->from(['e' => Table::ELEMENTS])
+            ->innerJoin(['block' => Table::ELEMENTS_OWNERS], '[[block.elementId]] = [[e.canonicalId]]')
+            ->where(['e.draftId' => $draftId, 'block.ownerId' => [$newOwnerId, $ownerId]])
+            ->indexBy('ownerId')
+            ->all();
+        $draft = $places[$newOwnerId] ?? $places[$ownerId] ?? null;
+        if ($draft !== null) {
+            $row = ['elementId' => $draft['id'], 'ownerId' => $ownerId];
+            Db::update(Table::ELEMENTS_OWNERS, ['sortOrder' => $draft['sortOrder']], $row, [], false);
+        }
+    }
+
+    /**
+     * Someone starts typing in the slideout of a block that the page's draft has its own copy of. The slideout's draft
+     * gets its own copies of the blocks in there that the copy still shares with the page's, as Craft does it where it
+     * notices that: when they're typed in, from 5.10, and only in Matrix fields. Also of those the page got before the
+     * slideout is opened again, and of other sites' blocks: it can be opened there next.
+     *
+     * @param array<int, int|null> $copies The slideout's draft, or its own copies of blocks inside => what each is a
+     *     draft or a copy of
+     * @param int $siteId The slideout's
+     */
+    private function giveWhatItShows(array $copies, int $siteId): void
+    {
+        $shared = [];
+        $rows = (new Query())
+            ->select(['o.elementId', 'o.ownerId'])
+            ->from(['o' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+            ->where(['o.ownerId' => array_keys($copies)])
+            ->andWhere(['e.draftId' => null, 'e.revisionId' => null, 'e.dateDeleted' => null])
+            ->all();
+        $ids = array_map('intval', array_column($rows, 'elementId'));
+        $primaryOwners = NestedElements::primaryOwners($ids);
+        $fieldIds = NestedElements::fieldIds($ids);
+        foreach ($rows as $row) {
+            [$id, $ownerId] = [(int) $row['elementId'], (int) $row['ownerId']];
+            $isShared = !in_array($primaryOwners[$id][1] ?? null, [null, $ownerId, $copies[$ownerId]], true);
+            if ($isShared && self::isShownInside($fieldIds[$id] ?? 0)) {
+                $shared[] = [$id, $ownerId];
+            }
+        }
+        if ($shared === []) {
+            return;
+        }
+
+        $drafts = Craft::$app->getDrafts();
+        $elements = Craft::$app->getElements();
+        Craft::$app->getDb()->transaction(function () use ($shared, $siteId, $drafts, $elements): void {
+            $criteria = ['status' => null, 'unique' => true, 'preferSites' => [$siteId]];
+            foreach ($shared as [$id, $ownerId]) {
+                $block = $elements->getElementById($id, null, '*', ['ownerId' => $ownerId] + $criteria);
+                $owner = $block === null
+                    ? null
+                    : $elements->getElementById($ownerId, null, $block->siteId, ['status' => null]);
+                if ($block === null || $owner === null) {
+                    continue;
+                }
+                // (as a draft first: that's how Craft's form hears of it, for cards inside the block)
+                $own = $drafts->createDraft($block, null, null, null, [
+                    'canonicalId' => $id,
+                    'primaryOwnerId' => $ownerId,
+                    'owner' => $owner,
+                    'siteId' => $block->siteId,
+                    'propagating' => false,
+                    'markAsSaved' => false,
+                ]);
+                $drafts->removeDraftData($own);
+                Db::delete(Table::ELEMENTS_OWNERS, ['elementId' => $id, 'ownerId' => $ownerId]);
+            }
+        });
+    }
+
+    /** Whether a form shows a field's blocks as they are, and Craft doesn't tell whose they are */
+    private static function isShownInside(int $fieldId): bool
+    {
+        $field = Craft::$app->getFields()->getFieldById($fieldId);
+
+        return $field instanceof ContentBlock || (
+            $field instanceof Matrix
+            && $field->viewMode === Matrix::VIEW_MODE_BLOCKS
+            && version_compare(Craft::$app->getVersion(), '5.10', '<')
+        );
+    }
+
+    /**
+     * A slideout's draft that has become the variant's, or that of someone's own draft: it isn't in the page any more,
+     * or in anyone else's draft of the page
+     */
+    private function keepInDraft(NestedElementInterface $block): void
+    {
+        if (!$this->isAnyTested()) {
+            return;
+        }
+        [$ownerId, $canonicalId] = [(int) $block->getPrimaryOwnerId(), (int) $block->getCanonicalId()];
+        // (until then it still belongs to what the block itself does: the page, or the draft's own copy of another)
+        $isMoved = $ownerId !== (NestedElements::primaryOwners([$canonicalId])[$canonicalId][1] ?? null);
+        $page = $isMoved ? $this->testedPageOf($ownerId) : null;
+        if (!($page['isInDraft'] ?? false)) {
+            return;
+        }
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        if ($page['draftId'] !== null && $drafts->isVariantDraft((int) $page['draftId'])) {
+            // It's as the page was when it was opened. The page's changes since are in the variant already, so it would
+            // be taken to have them too: a block it lacks for one that was removed (R44-O-3)
+            $block->dateLastMerged ??= $block->dateCreated;
+            if ($this->isBehind((int) $block->id)) {
+                $drafts->mergeAfterRequest((int) $page['canonicalId']);
+            }
+        }
+        // (looked up first: on MySQL, deleting what isn't there locks the gap where it would be)
+        $otherIds = (new Query())
+            ->select(['ownerId'])
+            ->from(Table::ELEMENTS_OWNERS)
+            ->where(['elementId' => $block->id])
+            ->andWhere(['not', ['ownerId' => $ownerId]])
+            ->column();
+        foreach ($otherIds as $otherId) {
+            Db::delete(Table::ELEMENTS_OWNERS, ['elementId' => $block->id, 'ownerId' => (int) $otherId]);
+        }
+    }
+
+    /** Whether a block, or one inside it, has changed since a slideout's draft of it was made */
+    private function isBehind(int $draftId): bool
+    {
+        return (new Query())
+            ->from(['copy' => Table::ELEMENTS])
+            ->innerJoin(['original' => Table::ELEMENTS], '[[original.id]] = [[copy.canonicalId]]')
+            ->where(['copy.id' => array_keys($this->linksOf($draftId))])
+            ->andWhere(['or',
+                '[[original.dateUpdated]] >= COALESCE([[copy.dateLastMerged]], [[copy.dateCreated]])',
+                ['not', ['original.dateDeleted' => null]],
+            ])
+            ->exists();
+    }
+
+    /**
+     * Someone typed in the slideout of a block that the page's draft has its own copy of, and the page changed that
+     * block before it was saved. The change was merged into the copy, but isn't recorded there: it's not one of the
+     * draft's own. So Craft's merge left it out of the slideout's draft, and saving that put the old text and title
+     * back, on the page too once the variant was published (R44-O-3). While it's merged, what the page has recorded
+     * counts as recorded there.
+     *
+     * @param ElementInterface $draft The slideout's
+     * @param bool $isOpened Whether the slideout is being opened again, not saved
+     */
+    private function bringUpToDate(ElementInterface $draft, bool $isOpened = false): void
+    {
+        [$draftId, $copyId] = [(int) $draft->id, (int) $draft->getCanonicalId()];
+        if (!($this->testedPageOf($copyId)['isInDraft'] ?? false)) {
+            return;
+        }
+        [$this->isMerging, $this->listed] = [true, []];
+        try {
+            Craft::$app->getDb()->transaction(function () use ($draft, $draftId, $copyId, $isOpened): void {
+                $drafts = ABTestCraft::getInstance()->variantDrafts;
+                $drafts->bringBackCopies(array_keys($this->linksOf($draftId)));
+                // (someone else may have saved the same block meanwhile. Then the copy has its own of those inside)
+                $this->linkToCopies($draftId, $copyId, false);
+                $drafts->settleDates(array_slice(array_keys($this->linksOf($draftId)), 1));
+                $lent = self::lendRecords(array_keys($this->linksOf($copyId)));
+                Craft::$app->getElements()->mergeCanonicalChanges($draft);
+                // (Craft's merge doesn't look inside a block that wasn't saved since, as before 5.12)
+                $drafts->mergeSkippedBlocks(array_slice(array_keys($this->linksOf($draftId)), 1));
+                self::takeBackRecords($lent);
+                if ($isOpened) {
+                    $this->giveWhatItShows($this->linksOf($draftId), (int) $draft->siteId);
+                }
+            });
+        } catch (\Throwable $e) {
+            $this->listed = [];
+            throw $e;
+        } finally {
+            $this->isMerging = false;
+        }
+    }
+
+    /**
+     * @param int[] $copyIds
+     * @return array<string, list<array<string, mixed>>> By table, the keys of the records of changes the copies got,
+     *     from what each is a copy of
+     */
+    private static function lendRecords(array $copyIds): array
+    {
+        $originals = NestedElements::originals($copyIds);
+        $ids = array_keys(array_replace(...array_values($originals)));
+        $now = Db::prepareDateForDb(new \DateTime());
+        $lent = [];
+        $keysOf = [
+            Table::CHANGEDATTRIBUTES => ['siteId', 'attribute'],
+            Table::CHANGEDFIELDS => ['siteId', 'fieldId', 'layoutElementUid'],
+        ];
+        foreach ($keysOf as $table => $columns) {
+            $records = [];
+            $rows = (new Query())
+                ->select(['elementId', ...$columns])
+                ->from($table)
+                ->where(['elementId' => $ids])
+                ->all();
+            foreach ($rows as $row) {
+                $records[(int) $row['elementId']][implode(' ', array_slice($row, 1))] = $row;
+            }
+            foreach ($originals as $copyId => $uids) {
+                $own = $records[$copyId] ?? [];
+                foreach (array_keys($uids) as $originalId) {
+                    $own += $records[$originalId] ?? [];
+                }
+                foreach (array_diff_key($own, $records[$copyId] ?? []) as $row) {
+                    // (these two aren't changes, see VariantDraftsService::dropFalseChanges())
+                    if (!in_array($row['attribute'] ?? null, ['id', 'primaryOwnerId'], true)) {
+                        $row['elementId'] = $copyId;
+                        Db::insert($table, $row + ['dateUpdated' => $now, 'propagated' => false]);
+                        $lent[$table][] = $row;
+                    }
+                }
+            }
+        }
+
+        return $lent;
+    }
+
+    /** @param array<string, list<array<string, mixed>>> $lent See lendRecords() */
+    private static function takeBackRecords(array $lent): void
+    {
+        foreach ($lent as $table => $rows) {
+            foreach ($rows as $row) {
+                Db::delete($table, $row);
+            }
+        }
+    }
+
+    /**
+     * A draft is about to be applied: someone's own to a tested page, or a slideout's to a block. If that's a copy in a
+     * draft of a tested page, the blocks inside are to be applied to that draft's own copies too, and all of them stay
+     * copies of the page's.
+     *
+     * @return array<int, int|null> See $links
+     */
+    private function beforeApply(ElementInterface $canonical, ElementInterface $draft): array
+    {
+        $id = (int) $canonical->id;
+        $page = $this->testedPageOf($id);
+        if ($page === null) {
+            return [];
+        }
+        if ((int) $page['id'] === $id) {
+            if ($draft instanceof Entry && ABTestCraft::getInstance()->variantRepairs->repairDraft($draft)) {
+                self::readBlocksAgain($draft);
+            }
+
+            return [];
+        }
+        if (!$page['isInDraft']) {
+            return []; // The page's own block
+        }
+        if ($this->isBehind((int) $draft->id)) {
+            $this->bringUpToDate($draft);
+        }
+        Craft::$app->getDb()->transaction(fn() => $this->linkToCopies((int) $draft->id, $id));
+        self::readBlocksAgain($draft);
+
+        return $this->linksOf($id);
+    }
+
+    /**
+     * Blocks changed in a slideout, inside a block the page's draft has its own copy of, that are still copies of the
+     * page's: they become copies of the draft's own, which it gets if it doesn't have them yet. Craft applies them to
+     * those.
+     *
+     * @param int $draftId The slideout's draft
+     * @param int $copyId The page draft's copy, which that's applied to
+     * @param bool $isApplied Or else it isn't yet: no copies are made, and the slideout's draft gets the copy's list of
+     *     blocks
+     */
+    private function linkToCopies(int $draftId, int $copyId, bool $isApplied = true): void
+    {
+        $targets = [$draftId => $copyId];
+        for ($depth = 0; $targets !== [] && $depth < NestedElements::MAX_DEPTH; $depth++) {
+            $changed = array_map('array_filter', NestedElements::belongingTo(array_keys($targets), false));
+            $blockIds = array_merge(...array_map('array_values', array_values($changed)));
+            $primaryOwners = NestedElements::primaryOwners($blockIds);
+            $own = NestedElements::belongingTo(array_values($targets));
+            $inside = [];
+            foreach ($targets as $changedId => $ownerId) {
+                self::shareInstead($changedId, array_flip(array_filter($own[$ownerId])));
+            }
+            foreach ($changed as $changedId => $blocks) {
+                $ownerId = $targets[$changedId];
+                foreach ($blocks as $id => $blockId) {
+                    if (($primaryOwners[$blockId][1] ?? null) !== $ownerId) {
+                        $ownId = array_search($blockId, $own[$ownerId], true);
+                        if ($ownId === false && !$isApplied) {
+                            $inside[$id] = $blockId;
+                            continue;
+                        }
+                        $blockId = $ownId !== false ? $ownId : $this->giveCopy($blockId, $ownerId);
+                        Db::update(Table::ELEMENTS, ['canonicalId' => $blockId], ['id' => $id], [], false);
+                    }
+                    if ($blockId !== null) {
+                        $inside[$id] = $blockId;
+                    }
+                }
+            }
+            foreach ($isApplied ? [] : $targets as $changedId => $ownerId) {
+                $this->updateList($changedId, $ownerId);
+            }
+            $targets = $inside;
+        }
+    }
+
+    /**
+     * A slideout that was left is opened again, or saved after someone else saved the same block: the slideout's draft
+     * gets the blocks the copy has got since, and loses those that were taken out of it. If nobody has changed this
+     * list in the slideout, it's in the copy's order too.
+     *
+     * Craft's merge only adds blocks. It finds those that are there already by what each is a copy of, which for the
+     * copy's own copies is the page's block. So it took them for new ones: the slideout had each of them twice up to
+     * Craft 5.9.6, it couldn't be opened any more up to 5.9.17, and cards that were taken out in it came back.
+     *
+     * @param int $changedId The slideout's draft, or its copy of a block inside
+     * @param int $ownerId The page draft's copy, or the block that one's a copy of
+     */
+    private function updateList(int $changedId, int $ownerId): void
+    {
+        $madeAt = (new Query())
+            ->select(['id', 'dateCreated'])
+            ->from(Table::ELEMENTS)
+            ->where(['id' => [$changedId, $ownerId], 'dateDeleted' => null])
+            ->pairs();
+        if (count($madeAt) < 2) {
+            return; // (what was changed in a block that's gone is kept as it is)
+        }
+        $this->listed[$changedId] = null;
+        $blocks = [$changedId => [], $ownerId => []];
+        $rows = (new Query())
+            ->select(['o.ownerId', 'e.id', 'o.sortOrder', 'e.dateCreated', 'originalDate' => 'c.dateCreated'])
+            ->from(['o' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+            ->leftJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[e.canonicalId]]')
+            ->where(['o.ownerId' => [$changedId, $ownerId]])
+            ->andWhere(['e.draftId' => null, 'e.revisionId' => null, 'e.dateDeleted' => null])
+            ->all();
+        foreach ($rows as $row) {
+            $blocks[(int) $row['ownerId']][(int) $row['id']] = $row;
+        }
+        [$shown, $now] = [$blocks[$changedId], $blocks[$ownerId]];
+        // (deleted ones too: those were taken out in the slideout)
+        $own = NestedElements::belongingTo([$changedId])[$changedId];
+        $ownIds = array_flip(array_filter(array_intersect_key($own, $shown))) + array_flip(array_filter($own));
+        $fieldIds = NestedElements::fieldIds(array_keys($shown + $now));
+        $changedFieldIds = array_flip((new Query())
+            ->select(['fieldId'])
+            ->distinct()
+            ->from(Table::CHANGEDFIELDS)
+            ->where(['elementId' => $changedId])
+            ->column());
+
+        foreach ($now as $id => $block) {
+            [$fieldId, $shownId] = [$fieldIds[$id] ?? 0, $ownIds[$id] ?? $id];
+            [$isList, $isChanged] = [self::isList($fieldId), isset($changedFieldIds[$fieldId])];
+            $date = $isList ? $block['originalDate'] ?? $block['dateCreated'] : $block['dateCreated'];
+            $row = ['elementId' => $shownId, 'ownerId' => $changedId];
+            if (isset($shown[$shownId])) {
+                if ($isList && !$isChanged && $shown[$shownId]['sortOrder'] !== $block['sortOrder']) {
+                    Db::update(Table::ELEMENTS_OWNERS, ['sortOrder' => $block['sortOrder']], $row, [], false);
+                }
+            } elseif ($shownId === $id && (($isList && !$isChanged) || $date > $madeAt[$changedId])) {
+                Db::insert(Table::ELEMENTS_OWNERS, $row + ['sortOrder' => $block['sortOrder']]);
+            }
+        }
+        foreach (array_keys($shown) as $id) {
+            $originalId = array_key_exists($id, $own) ? $own[$id] : $id;
+            // (made in the slideout, or still there. And what's in a text is up to that text)
+            if ($originalId === null || isset($now[$originalId]) || !self::isList($fieldIds[$id] ?? 0)) {
+                continue;
+            }
+            if ($originalId === $id) {
+                Db::delete(Table::ELEMENTS_OWNERS, ['elementId' => $id, 'ownerId' => $changedId]);
+            } elseif (!NestedElements::isChanged($id)) {
+                Craft::$app->getElements()->deleteElementById($id);
+            }
+        }
+    }
+
+    /** Whether a field is a list of blocks, not a text with blocks in it */
+    private static function isList(int $fieldId): bool
+    {
+        $field = Craft::$app->getFields()->getFieldById($fieldId);
+
+        return $field instanceof Matrix || $field instanceof Addresses || $field instanceof ContentBlock;
+    }
+
+    /**
+     * Where a slideout's draft has a block of the page that the page draft's copy had too when it was made, but has its
+     * own copy of by now, it gets that one
+     *
+     * @param int $changedId The slideout's draft, or its copy of a block inside
+     * @param array<int, int> $copyIds By the page's block, what the page draft has instead
+     */
+    private static function shareInstead(int $changedId, array $copyIds): void
+    {
+        $places = $copyIds === [] ? [] : (new Query())
+            ->select(['elementId', 'sortOrder'])
+            ->from(Table::ELEMENTS_OWNERS)
+            ->where(['ownerId' => $changedId, 'elementId' => array_keys($copyIds)])
+            ->pairs();
+        $fieldIds = NestedElements::fieldIds(array_keys($places));
+        foreach ($places as $blockId => $place) {
+            if (!self::isList($fieldIds[$blockId] ?? 0)) {
+                continue; // (the text says which)
+            }
+            Db::delete(Table::ELEMENTS_OWNERS, ['elementId' => $blockId, 'ownerId' => $changedId]);
+            $row = ['elementId' => $copyIds[$blockId], 'ownerId' => $changedId, 'sortOrder' => $place];
+            Db::upsert(Table::ELEMENTS_OWNERS, $row, false, [], false);
+        }
+    }
+
+    /**
+     * Give a variant (or another draft of the page) its own copy of a block it shares with the page, as Craft does.
+     * Also if the page has removed the block since. Then the copy counts as removed too, until Craft applies to it what
+     * was changed in the block
+     *
+     * @param int $ownerId The variant, or its copy of the block that one is in
+     * @return int|null The copy, or null if there's no such block any more
+     */
+    public function giveCopy(int $blockId, int $ownerId): ?int
+    {
+        $elements = Craft::$app->getElements();
+        $criteria = ['status' => null, 'trashed' => null, 'unique' => true];
+        // (as it is in the variant's: that has its place there)
+        $block = $elements->getElementById($blockId, null, '*', $criteria + ['ownerId' => $ownerId])
+            ?? $elements->getElementById($blockId, null, '*', $criteria);
+        $owner = $block === null ? null : $elements->getElementById($ownerId, null, $block->siteId, ['status' => null]);
+        if ($block === null || $owner === null) {
+            return null;
+        }
+        $copy = $elements->duplicateElement($block, [
+            'canonicalId' => $blockId,
+            'primaryOwner' => $owner,
+            'owner' => $owner,
+            'siteId' => $block->siteId,
+            'propagating' => false,
+            // (Craft saves the copy for each other language too, and would put it last there)
+            'sortOrder' => $block->getSortOrder(),
+        ]);
+        Db::delete(Table::ELEMENTS_OWNERS, ['elementId' => $blockId, 'ownerId' => $ownerId]);
+
+        return (int) $copy->id;
+    }
+
+    /**
+     * In a slideout's draft of a copy are the copies of the blocks inside, too. Before 5.10, Craft takes each for a
+     * change made in the slideout and applies it to what it's a copy of, so the page's own block got the variant's
+     * content and belonged to the variant from then on. It leaves a copy of nothing where it is.
+     *
+     * This is done within the transaction in which Craft applies the draft: if that fails, nothing has changed.
+     *
+     * @param ElementInterface|null $draft The slideout's. Craft has read its content blocks already, with their links
+     */
+    private function hideLinks(?ElementInterface $draft): void
+    {
+        $ids = array_slice(array_keys($this->links), 1);
+        if ($ids !== [] && !$this->areLinksHidden && version_compare(Craft::$app->getVersion(), '5.10', '<')) {
+            $this->areLinksHidden = true;
+            Db::update(Table::ELEMENTS, ['canonicalId' => null], ['id' => $ids], [], false);
+            if ($draft !== null) {
+                self::readBlocksAgain($draft);
+            }
+        }
+    }
+
+    private function showLinks(): void
+    {
+        $this->areLinksHidden = false;
+        foreach (array_slice($this->links, 1, null, true) as $id => $canonicalId) {
+            Db::update(Table::ELEMENTS, ['canonicalId' => $canonicalId], ['id' => $id], [], false);
+        }
+    }
+
+    /**
+     * @return array<int, int|null> A block and those that belong to it, at any depth => what each is a copy of
+     */
+    private function linksOf(int $copyId): array
+    {
+        $canonicalId = (new Query())
+            ->select(['canonicalId'])
+            ->from(Table::ELEMENTS)
+            ->where(['id' => $copyId])
+            ->scalar();
+        $links = [$copyId => $canonicalId ? (int) $canonicalId : null];
+        $owners = [$copyId];
+        for ($depth = 0; $owners !== [] && $depth < NestedElements::MAX_DEPTH; $depth++) {
+            $inside = array_diff_key(array_replace(...NestedElements::belongingTo($owners)), $links);
+            $links += $inside;
+            $owners = array_keys($inside);
+        }
+
+        return $links;
+    }
+
+    /**
+     * A variant is about to be published. Craft takes over a draft's own copies of the page's blocks where it has
+     * recorded a change to the field they're in, in the draft or in the copy that they're inside of. So that's recorded
+     * wherever one of them was changed.
+     */
+    private function recordChangedFields(ElementInterface $draft): void
+    {
+        $ownerOf = [];
+        $owners = [(int) $draft->id];
+        for ($depth = 0; $owners !== [] && $depth < NestedElements::MAX_DEPTH; $depth++) {
+            $inside = NestedElements::belongingTo($owners, false);
+            $owners = [];
+            foreach ($inside as $ownerId => $blocks) {
+                foreach (array_keys(array_filter($blocks)) as $id) {
+                    $ownerOf[$id] = $ownerId;
+                    $owners[] = $id;
+                }
+            }
+        }
+        $isChanged = [];
+        foreach (NestedElements::changedAmong(array_keys($ownerOf)) as $id) {
+            for (; isset($ownerOf[$id]) && !isset($isChanged[$id]); $id = $ownerOf[$id]) {
+                $isChanged[$id] = true;
+            }
+        }
+        $fieldIds = [];
+        foreach (NestedElements::fieldIds(array_keys($isChanged)) as $id => $fieldId) {
+            $fieldIds[$ownerOf[$id]][$fieldId] = true;
+        }
+
+        $elements = Craft::$app->getElements();
+        $now = Db::prepareDateForDb(new \DateTime());
+        foreach ($fieldIds as $ownerId => $changed) {
+            $owner = $ownerId === (int) $draft->id
+                ? $draft
+                : $elements->getElementById($ownerId, null, '*', ['status' => null, 'unique' => true]);
+            foreach ($owner?->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+                if (isset($changed[(int) $field->id])) {
+                    // (what Craft has recorded itself stays as it is)
+                    Db::upsert(Table::CHANGEDFIELDS, [
+                        'elementId' => $ownerId,
+                        'siteId' => $owner->siteId,
+                        'fieldId' => $field->id,
+                        'layoutElementUid' => $field->layoutElement->uid,
+                        'dateUpdated' => $now,
+                        'propagated' => false,
+                    ], false, [], false);
+                }
+            }
+        }
+    }
+
+    /** Craft has read the draft's blocks already, as they were, if they came with the request that applies it */
+    private static function readBlocksAgain(ElementInterface $draft): void
+    {
+        $dirtyFields = $draft->getDirtyFields();
+        foreach ($draft->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+            $value = $draft->getFieldValue($field->handle);
+            $hasBlocks = $value instanceof ElementQueryInterface
+                || $value instanceof ElementCollection
+                || $value instanceof ElementInterface;
+            // (the entries in a CKEditor field aren't kept with its text)
+            if ($hasBlocks && NestedElements::managerOf($field) !== null) {
+                $draft->setFieldValue($field->handle, null);
+            }
+        }
+        $draft->setDirtyFields($dirtyFields, false);
+    }
+
+    /**
+     * The tested page, if what's opened in a slideout is in a variant of it.
+     *
+     * @param int $ownerId What it's opened from: the variant, or another block in it. That can be the page's own, which
+     *     the variant shares, or a slideout's draft that isn't saved yet and belongs to the page until then
+     */
+    public function pageOfVariantWith(int $ownerId): ?int
+    {
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        $ids = $this->isAnyTested() ? [$ownerId] : [];
+        for ($depth = 0; $ids !== [] && $depth <= NestedElements::MAX_DEPTH; $depth++) {
+            $pages = (new Query())
+                ->select(['draftId', 'canonicalId'])
+                ->from(Table::ELEMENTS)
+                ->where(['id' => $ids])
+                ->andWhere(['not', ['draftId' => null]])
+                ->pairs();
+            foreach ($pages as $draftId => $pageId) {
+                if ($drafts->isVariantDraft((int) $draftId)) {
+                    return (int) $pageId;
+                }
+            }
+            $ids = (new Query())
+                ->select(['ownerId'])
+                ->distinct()
+                ->from(Table::ELEMENTS_OWNERS)
+                ->where(['elementId' => $ids])
+                ->column();
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{id: int|string, canonicalId: int|string|null, draftId: int|string|null, isInDraft: bool}|null The
+     *     page with variants that an element is, or is in, at any depth, or that page's draft. See outermost()
+     */
+    private function testedPageOf(int $id): ?array
+    {
+        $page = $this->isAnyTested() ? self::outermost($id) : null;
+        $pageIds = $page === null ? [] : ABTestCraft::getInstance()->variantDrafts->pagesWithVariants();
+
+        return in_array((int) ($page['canonicalId'] ?? $page['id'] ?? 0), $pageIds, true) ? $page : null;
+    }
+
+    private function isAnyTested(): bool
+    {
+        return ABTestCraft::getInstance()->variantDrafts->hasDraftTests();
+    }
+
+    /**
+     * @return array{id: int|string, canonicalId: int|string|null, draftId: int|string|null, isInDraft: bool}|null The
+     *     page an element is in, or the draft of one, or that element itself. In between can be a slideout's draft that
+     *     isn't saved yet: it belongs to the page until then, but what's in it is as much a draft's as what's in a
+     *     draft of the page
+     */
+    private static function outermost(int $id): ?array
+    {
+        $ids = [$id];
+        for ($depth = 0; $depth <= NestedElements::MAX_DEPTH; $depth++) {
+            $ownerId = NestedElements::primaryOwners([$id])[$id][1] ?? null;
+            if ($ownerId === null) {
+                break;
+            }
+            $ids[] = $id = $ownerId;
+        }
+        $rows = (new Query())
+            ->select(['id', 'canonicalId', 'draftId'])
+            ->from(Table::ELEMENTS)
+            ->where(['id' => $ids])
+            ->indexBy('id')
+            ->all();
+        if (!isset($rows[$id])) {
+            return null;
+        }
+
+        return $rows[$id] + ['isInDraft' => array_filter(array_column($rows, 'draftId')) !== []];
+    }
+}
