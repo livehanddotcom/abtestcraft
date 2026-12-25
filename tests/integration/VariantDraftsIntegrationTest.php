@@ -24,7 +24,9 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\VariantDraftsService;
 use livehand\abtestcraft\tests\Support\Clock;
+use livehand\abtestcraft\tests\Support\EntryForm;
 use livehand\abtestcraft\tests\Support\RequestEnd;
+use livehand\abtestcraft\tests\Support\Slideout;
 use livehand\abtestcraft\tests\Support\Statements;
 use livehand\abtestcraft\tests\Support\SwitchedOff;
 use livehand\abtestcraft\tests\Support\TestedPages;
@@ -3365,13 +3367,7 @@ class VariantDraftsIntegrationTest extends Unit
             'X' => $group('X', ['sortOrder' => $ids, 'entries' => [$ids[0] => $variants]]),
         ]);
 
-        $dates = [(int) $x->id => $x->dateUpdated, (int) $page->id => $page->dateUpdated];
-        $this->saveAs($ys[0], ['title' => 'Y1, corrected in its own tab']);
-        foreach ($dates as $id => $date) {
-            // (what it's in, as Craft before 5.12 leaves it)
-            Db::update('{{%elements}}', ['dateUpdated' => Db::prepareDateForDb($date)], ['id' => $id], updateTimestamp: false);
-        }
-        RequestEnd::reach();
+        $this->saveByItself($ys[0], ['title' => 'Y1, corrected in its own tab']);
 
         $y1 = function (Entry $owner) use ($matrix, $inner, $text): array {
             $y = $this->blocksOf($this->blocksOf($owner, $matrix)[0], $inner)[0];
@@ -4018,21 +4014,69 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame(['Z'], $lines($test->getVariantEntry()));
         $saveLines($test->getVariantEntry(), 'Y1 (variant)', []);
 
-        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
-        $x = $this->blocksOf($page, $matrix)[0];
-        $dates = [(int) $x->id => $x->dateUpdated, (int) $page->id => $page->dateUpdated];
-        $this->saveAs($y1($page), ['slug' => 'corrected-in-its-own-tab']);
-        foreach ($dates as $id => $date) {
-            // (what it's in, as Craft before 5.12 leaves it)
-            Db::update('{{%elements}}', ['dateUpdated' => Db::prepareDateForDb($date)], ['id' => $id], updateTimestamp: false);
-        }
-        RequestEnd::reach();
+        $this->saveByItself($y1($page), ['slug' => 'corrected-in-its-own-tab']);
         $variants = $y1($test->getVariantEntry());
         $this->assertSame(['Y1 (variant)', 'corrected-in-its-own-tab'], [$variants->title, $variants->slug]);
         $this->assertSame([], $lines($test->getVariantEntry()));
         Clock::nextSecond();
         $this->publishWinner($test);
         $this->assertSame([], $lines($page));
+    }
+
+    /**
+     * And a line that got into the variant that way: the variant's editor removed it in the block's slideout, and the
+     * page's next save brought it back (Craft 5.9.13 to 5.11)
+     *
+     * @group needs-slideouts
+     */
+    public function testALineRemovedInItsBlocksSlideoutStaysRemoved(): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on;
+        [$field, $lineType] = $this->linesIn($on);
+        $y1 = fn(Entry $owner): Entry => $this->blocksOf($this->blocksOf($owner, $matrix)[0], $inner)[0];
+        $editInVariant = function (string $title, callable $edit) use ($test, $matrix, $inner): void {
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $x = $form->open($matrix, 'X');
+            $edit($x->open($inner, $title))->save();
+            $x->save();
+            $form->save();
+        };
+        $editInVariant('Y1', fn(Slideout $slideout) => $slideout->type('Y1 (variant)'));
+        $block = $y1($page);
+        $block->setFieldValue($field->handle, ['sortOrder' => ['new1', 'new2'], 'entries' => [
+            'new1' => ['type' => $lineType, 'enabled' => true, 'title' => 'Z1', 'fields' => []],
+            'new2' => ['type' => $lineType, 'enabled' => true, 'title' => 'Z2', 'fields' => []],
+        ]]);
+        $this->saveByItself($block, []);
+        $this->assertSame(['Z1', 'Z2'], $this->blockTitles($y1($test->getVariantEntry()), $field->handle));
+        Clock::nextSecond();
+        $editInVariant('Y1 (variant)', fn(Slideout $slideout) => $slideout->remove($field->handle, 'Z1'));
+
+        $this->saveAs(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), ['title' => 'Changed']);
+        RequestEnd::reach();
+        $this->assertSame('Changed', $test->getVariantEntry()->title);
+        $this->assertSame(['Z2'], $this->blockTitles($y1($test->getVariantEntry()), $field->handle));
+        $this->publishWinner($test);
+        $this->assertSame(['Z2'], $this->blockTitles($y1($page), $field->handle));
+    }
+
+    /**
+     * A block inside a block of the page, saved in a browser tab of its own. Before Craft 5.12, that didn't touch what
+     * it's in
+     *
+     * @param array<string, mixed> $attributes
+     */
+    private function saveByItself(Entry $block, array $attributes): void
+    {
+        $outer = $block->getOwner();
+        $page = $outer->getOwner();
+        $dates = [(int) $outer->id => $outer->dateUpdated, (int) $page->id => $page->dateUpdated];
+        $this->saveAs($block, $attributes);
+        foreach ($dates as $id => $date) {
+            Db::update('{{%elements}}', ['dateUpdated' => Db::prepareDateForDb($date)], ['id' => $id], updateTimestamp: false);
+        }
+        RequestEnd::reach();
     }
 
     /**

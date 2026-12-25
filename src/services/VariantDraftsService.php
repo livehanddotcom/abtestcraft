@@ -553,11 +553,22 @@ class VariantDraftsService extends Component
     public function mergeSkippedBlocks(array $copyIds): void
     {
         $elements = Craft::$app->getElements();
+        $mergedIds = [];
         foreach ($copyIds as $id) {
             $copy = $elements->getElementById($id, null, '*', ['status' => null, 'unique' => true]);
             if ($copy !== null && $copy::trackChanges() && ElementHelper::isOutdated($copy)) {
                 $elements->mergeCanonicalChanges($copy);
+                $mergedIds[] = $id;
             }
+        }
+        // What those are in is up to date now, too. blocksDraftRemoved() goes by its date once one of them is saved in
+        // its slideout: with the old one, a line that the variant's editor had removed there came back. (A copy without
+        // a date goes by what it's in as well. In the end that's the draft, which has just been merged itself)
+        $date = Db::prepareDateForDb(new \DateTime());
+        for ($depth = 0; $mergedIds !== [] && $depth < NestedElements::MAX_DEPTH; $depth++) {
+            $mergedIds = array_filter(array_column(NestedElements::primaryOwners($mergedIds), 1));
+            $copies = ['and', ['id' => $mergedIds, 'draftId' => null], ['not', ['dateLastMerged' => null]]];
+            Db::update(Table::ELEMENTS, ['dateLastMerged' => $date], $copies, [], false);
         }
     }
 
