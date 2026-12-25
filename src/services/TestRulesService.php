@@ -35,6 +35,8 @@ class TestRulesService extends Component
     private const TICK_CACHE_KEY = 'abtestcraft_rules_tick';
     /** The same time in the plugin's state table, for a cache that keeps nothing */
     public const TICK_STATE_KEY = 'rulesTickAt';
+    /** Follows that time from 1.11.1 on. (Older versions still read it as that time, see recordTick()) */
+    public const TICK_MARK = '.1';
     private const TICK_INTERVAL = 60;
     /**
      * Seconds of test checks a page view's check spends (at least one test):
@@ -81,8 +83,7 @@ class TestRulesService extends Component
                 if ($this->ranRecently()) {
                     return; // It ran while this request waited
                 }
-                Craft::$app->getCache()->set(self::TICK_CACHE_KEY, time(), self::TICK_INTERVAL);
-                ABTestCraft::getInstance()->state->set(self::TICK_STATE_KEY, (string) time());
+                $this->recordTick();
                 $this->tick(self::REQUEST_BUDGET);
             } finally {
                 $mutex->release(self::TICK_CACHE_KEY);
@@ -105,12 +106,26 @@ class TestRulesService extends Component
             return null;
         }
         try {
-            Craft::$app->getCache()->set(self::TICK_CACHE_KEY, time(), self::TICK_INTERVAL);
-            ABTestCraft::getInstance()->state->set(self::TICK_STATE_KEY, (string) time());
+            $this->recordTick();
             return $this->tick();
         } finally {
             $mutex->release(self::TICK_CACHE_KEY);
         }
+    }
+
+    /**
+     * Store that the check runs now. If the last one was run by a version before 1.11.1, the site was on that until a
+     * moment ago: for the first time, or once more because the update was undone for a while. What it did to variants
+     * is repaired then
+     */
+    private function recordTick(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        if (!str_ends_with((string) $state->get(self::TICK_STATE_KEY), self::TICK_MARK)) {
+            $state->delete(VariantRepairsService::REPAIRED_KEY);
+        }
+        Craft::$app->getCache()->set(self::TICK_CACHE_KEY, time(), self::TICK_INTERVAL);
+        $state->set(self::TICK_STATE_KEY, time() . self::TICK_MARK);
     }
 
     /**

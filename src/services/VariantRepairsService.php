@@ -770,7 +770,7 @@ class VariantRepairsService extends Component
      * The blocks inside a draft's copy of a group that was replaced. Those it hasn't changed it shared with the one
      * that's gone, or kept as that went (see VariantDraftsService::keepBlocksInsideCopy()): it gets the new group's
      * instead, in the same places, but for what the page's editor has removed. Its own copies become copies of those.
-     * What its editor had taken out stays out.
+     * What it had from the start and its editor has taken out stays out.
      *
      * @param Block $block The draft's copy
      */
@@ -820,12 +820,17 @@ class VariantRepairsService extends Component
             }
         }
         // What it shared, and its editor took out, has left nothing behind. So the merge would take the new one for one
-        // that was added, unless there's a deleted copy of it. (Only from a list of blocks: a text says which it has)
-        $had = array_flip(array_filter([...array_keys($theirs), ...array_column($theirs, 'originalId')]));
+        // that was added, unless there's a deleted copy of it. (Only what was there as its copy of the group was made:
+        // what the page got later may never have reached it. And only from a list of blocks: a text says which it has)
+        $has = array_flip(array_filter([...array_keys($theirs), ...array_column($theirs, 'originalId')]));
         $fieldIds = NestedElements::fieldIds(array_keys($wereThere));
-        foreach (array_diff_key($wereThere, $had) as $id => $gone) {
-            $isInList = Craft::$app->getFields()->getFieldById($fieldIds[$id] ?? 0) instanceof Matrix;
-            $new = $isInList ? self::nowInPlaceOf($gone, $onPage, $marks) : null;
+        $takenOut = array_filter(
+            array_diff_key($wereThere, $has),
+            fn(array $gone) => $gone['created'] <= $block['created']
+                && Craft::$app->getFields()->getFieldById($fieldIds[$gone['id']] ?? 0) instanceof Matrix
+        );
+        foreach ($takenOut as $gone) {
+            $new = self::nowInPlaceOf($gone, $onPage, $marks);
             if ($new !== null && !isset($given[$new['id']])) {
                 $given[$new['id']] = true;
                 $ownId = ABTestCraft::getInstance()->variantBlocks->giveCopy($new['id'], $copyId);

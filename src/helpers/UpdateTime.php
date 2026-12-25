@@ -54,7 +54,7 @@ final class UpdateTime
 
     /**
      * 1.11.1 has no migrations. It's when its first check ran, which comes within a minute and looks at the pages that
-     * are tested
+     * are tested. If the site went back to an older version for a while: its first one after that
      *
      * @return string|null Null when it hasn't run yet
      */

@@ -21,6 +21,7 @@ use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\jobs\UpdateVariantDraftsJob;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\services\PageCacheService;
+use livehand\abtestcraft\services\TestRulesService;
 use livehand\abtestcraft\services\VariantDraftsService;
 use livehand\abtestcraft\services\VariantRepairsService;
 use livehand\abtestcraft\tests\Support\Clock;
@@ -805,6 +806,31 @@ class VariantRepairsIntegrationTest extends Unit
         }
         $this->publishWinner($test);
         $this->assertSame($first, $this->shown($page, $on));
+    }
+
+    /**
+     * But a block the page got in the group during the test may never have reached the variant: in a required field with
+     * Craft 5.9 (R44-O-8), or while ABTestCraft was off. Nobody took that out
+     */
+    public function testABlockThatNeverReachedAGroupThatWasReplacedIsInItAfterTheUpdate(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group('X (variant)', null)]);
+        SwitchedOff::during(function () use ($page, $matrix, $on): void {
+            $this->addBlock($on, $page, 'Y4', true);
+            $this->replaceAsCraftDid($this->blocksOf($page, $matrix)[0], $page, []);
+        });
+        $this->mergeAsOlderVersionsDid($page);
+        $variant = ['X (variant)', '- Y1', '- Y2', '- Y3', '- Y4', 'K'];
+        $before = [...array_diff($variant, ['- Y4']), 'X', '- Y1', '- Y2', '- Y3', '- Y4'];
+        // (in any order: Craft 5.0 puts what's new in a draft behind its other blocks)
+        $this->assertEqualsCanonicalizing(array_values($before), $this->shown($test->getVariantEntry(), $on));
+        $this->tenMinutesPass($page);
+
+        ABTestCraft::getInstance()->variantDrafts->catchUpWithPage((int) $page->id);
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
     }
 
     /**
@@ -1978,6 +2004,40 @@ class VariantRepairsIntegrationTest extends Unit
                 $plugin->state->set(VariantRepairsService::REPAIRED_KEY, $before);
             }
         }
+    }
+
+    /**
+     * The update was undone for a while: what 1.11.0 did to variants then is repaired as well, once the site has 1.11.1
+     * again. Versions before that wrote down only the time as their check ran, that's how it's known
+     */
+    public function testWhatHappenedWhileAnOlderVersionWasBackIsRepaired(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
+        [$plugin, $aMinuteAgo] = [ABTestCraft::getInstance(), time() - 61];
+        $lastRun = $plugin->state->get(TestRulesService::TICK_STATE_KEY);
+        $this->undo[] = fn() => $plugin->state->set(TestRulesService::TICK_STATE_KEY, (string) $lastRun);
+        $this->updateAt('-1 day');
+        $updatedAt = UpdateTime::of1111();
+        $ids = $this->idsIn($page, $on);
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
+        $this->loseLinks([$this->blocksOf($test->getVariantEntry(), $matrix)[1]]);
+
+        // The last check was one of 1.11.1's: the site has had that since yesterday
+        $plugin->state->set(TestRulesService::TICK_STATE_KEY, $aMinuteAgo . TestRulesService::TICK_MARK);
+        $this->assertArrayNotHasKey((int) $page->id, $this->jobsOf(fn() => $plugin->rules->tickNow()));
+        $this->assertSame($updatedAt, UpdateTime::of1111());
+
+        // It was one of 1.11.0's
+        $plugin->state->set(TestRulesService::TICK_STATE_KEY, (string) $aMinuteAgo);
+        $jobs = $this->jobsOf(fn() => $plugin->rules->tickNow());
+        $this->assertGreaterThan($updatedAt, UpdateTime::of1111());
+        $jobs[(int) $page->id]->execute(Craft::$app->getQueue());
+        $this->assertItsACopyOfThePages($on, 'K (variant)', $ids);
+        // (once)
+        $updatedAt = UpdateTime::of1111();
+        Clock::nextSecond();
+        $plugin->rules->tickNow();
+        $this->assertSame($updatedAt, UpdateTime::of1111());
     }
 
     /**
