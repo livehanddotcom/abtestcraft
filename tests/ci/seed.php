@@ -12,6 +12,7 @@
 
 declare(strict_types=1);
 
+use craft\base\FieldInterface;
 use craft\elements\Entry;
 use craft\fieldlayoutelements\CustomField;
 use craft\fieldlayoutelements\entries\EntryTitleField;
@@ -42,20 +43,31 @@ $fail = function(string $what, array $errors): never {
     exit(1);
 };
 
-$entryType = new EntryType([
-    'name' => 'Page',
-    'handle' => 'page',
-    'hasTitleField' => true,
-]);
-// The title is only saved when the field layout has a Title field
-$layout = new FieldLayout(['type' => Entry::class]);
-$tab = new FieldLayoutTab(['layout' => $layout, 'name' => 'Content']);
-$tab->setElements([new EntryTitleField()]);
-$layout->setTabs([$tab]);
-$entryType->setFieldLayout($layout);
-if (!$entriesService->saveEntryType($entryType)) {
-    $fail('the entry type', $entryType->getErrors());
-}
+$makeEntryType = function (string $name, FieldInterface ...$fields) use ($entriesService, $fail): EntryType {
+    $entryType = new EntryType(['name' => $name, 'handle' => strtolower($name), 'hasTitleField' => true]);
+    // The title is only saved when the field layout has a Title field
+    $layout = new FieldLayout(['type' => Entry::class]);
+    $tab = new FieldLayoutTab(['layout' => $layout, 'name' => 'Content']);
+    $tab->setElements([new EntryTitleField(), ...array_map(fn(FieldInterface $field) => new CustomField($field), $fields)]);
+    $layout->setTabs([$tab]);
+    $entryType->setFieldLayout($layout);
+    if (!$entriesService->saveEntryType($entryType)) {
+        $fail("the {$name} entry type", $entryType->getErrors());
+    }
+
+    return $entryType;
+};
+$makeMatrix = function (string $name, EntryType ...$entryTypes) use ($fail): Matrix {
+    $matrix = new Matrix(['name' => $name, 'handle' => strtolower($name)]);
+    $matrix->setEntryTypes($entryTypes);
+    if (!Craft::$app->getFields()->saveField($matrix)) {
+        $fail("the {$name} field", $matrix->getErrors());
+    }
+
+    return $matrix;
+};
+
+$entryType = $makeEntryType('Page');
 
 $section = new Section([
     'name' => 'Pages',
@@ -125,61 +137,34 @@ $summary = new PlainText(['name' => 'Summary', 'handle' => 'summary']);
 if (!Craft::$app->getFields()->saveField($summary)) {
     $fail('the Summary field', $summary->getErrors());
 }
-$blockType = new EntryType(['name' => 'Block', 'handle' => 'block', 'hasTitleField' => true]);
-$blockLayout = new FieldLayout(['type' => Entry::class]);
-$blockTab = new FieldLayoutTab(['layout' => $blockLayout, 'name' => 'Content']);
-$blockTab->setElements([new EntryTitleField(), new CustomField($summary)]);
-$blockLayout->setTabs([$blockTab]);
-$blockType->setFieldLayout($blockLayout);
-if (!$entriesService->saveEntryType($blockType)) {
-    $fail('the block entry type', $blockType->getErrors());
-}
-// Blocks inside a block: a Group block with its own Matrix field of blocks (R14-M1)
-$items = new Matrix(['name' => 'Items', 'handle' => 'items']);
-$items->setEntryTypes([$blockType]);
-if (!Craft::$app->getFields()->saveField($items)) {
-    $fail('the Items field', $items->getErrors());
-}
-$groupType = new EntryType(['name' => 'Group', 'handle' => 'group', 'hasTitleField' => true]);
-$groupLayout = new FieldLayout(['type' => Entry::class]);
-$groupTab = new FieldLayoutTab(['layout' => $groupLayout, 'name' => 'Content']);
-$groupTab->setElements([new EntryTitleField(), new CustomField($items)]);
-$groupLayout->setTabs([$groupTab]);
-$groupType->setFieldLayout($groupLayout);
-if (!$entriesService->saveEntryType($groupType)) {
-    $fail('the group entry type', $groupType->getErrors());
-}
-$matrix = new Matrix(['name' => 'Blocks', 'handle' => 'blocks']);
-$matrix->setEntryTypes([$blockType, $groupType]);
-if (!Craft::$app->getFields()->saveField($matrix)) {
-    $fail('the Blocks field', $matrix->getErrors());
-}
-// A list of blocks inside a Content Block field, which Craft has from 5.8 (R23-R-F1)
-$panel = null;
-if (class_exists('craft\\fields\\ContentBlock')) {
-    $panel = new \craft\fields\ContentBlock(['name' => 'Panel', 'handle' => 'panel']);
-    $panelLayout = new FieldLayout(['type' => \craft\elements\ContentBlock::class]);
-    $panelTab = new FieldLayoutTab(['layout' => $panelLayout, 'name' => 'Content']);
-    $panelTab->setElements([new CustomField($items)]);
-    $panelLayout->setTabs([$panelTab]);
-    $panel->setFieldLayout($panelLayout);
-    if (!Craft::$app->getFields()->saveField($panel)) {
-        $fail('the Panel field', $panel->getErrors());
+$blockType = $makeEntryType('Block', $summary);
+// Blocks inside a block: a Group block with its own Matrix field of blocks (R14-M1), and in those a third level (R44)
+$lines = $makeMatrix('Lines', $makeEntryType('Line'));
+$items = $makeMatrix('Items', $makeEntryType('Item', $summary, $lines));
+// Content Block fields, which Craft has from 5.8
+$contentBlock = function (string $name, string $handle, FieldInterface $inside) use ($fail): ?FieldInterface {
+    if (!class_exists('craft\\fields\\ContentBlock')) {
+        return null;
     }
-}
-$articleType = new EntryType(['name' => 'Article', 'handle' => 'article', 'hasTitleField' => true]);
-$articleLayout = new FieldLayout(['type' => Entry::class]);
-$articleTab = new FieldLayoutTab(['layout' => $articleLayout, 'name' => 'Content']);
-$articleTab->setElements([
-    new EntryTitleField(),
-    new CustomField($matrix),
-    ...($panel ? [new CustomField($panel)] : []),
-]);
-$articleLayout->setTabs([$articleTab]);
-$articleType->setFieldLayout($articleLayout);
-if (!$entriesService->saveEntryType($articleType)) {
-    $fail('the article entry type', $articleType->getErrors());
-}
+    $layout = new FieldLayout(['type' => \craft\elements\ContentBlock::class]);
+    $tab = new FieldLayoutTab(['layout' => $layout, 'name' => 'Content']);
+    $tab->setElements([new CustomField($inside)]);
+    $layout->setTabs([$tab]);
+    $field = new \craft\fields\ContentBlock(['name' => $name, 'handle' => $handle]);
+    $field->setFieldLayout($layout);
+    if (!Craft::$app->getFields()->saveField($field)) {
+        $fail("the {$name} field", $field->getErrors());
+    }
+
+    return $field;
+};
+// A text in the group that's sent and saved with it (R44-O-2)
+$note = $contentBlock('Note', 'note', $summary);
+$groupType = $makeEntryType('Group', $items, ...($note ? [$note] : []));
+$matrix = $makeMatrix('Blocks', $blockType, $groupType);
+// A list of blocks inside a Content Block field (R23-R-F1)
+$panel = $contentBlock('Panel', 'panel', $items);
+$articleType = $makeEntryType('Article', $matrix, ...($panel ? [$panel] : []));
 $articles = new Section([
     'name' => 'Articles',
     'handle' => 'articles',

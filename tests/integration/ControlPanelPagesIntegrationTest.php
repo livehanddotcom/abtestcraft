@@ -2820,7 +2820,7 @@ class ControlPanelPagesIntegrationTest extends Unit
     private function missingElementId(): int
     {
         $id = (new Query())->select(['id'])->from('{{%elements}}')
-            ->where(['not in', 'id', (new Query())->select(['id'])->from('{{%entries}}')])
+            ->where(['not', ['type' => Entry::class]])
             ->scalar();
         if (!$id) {
             $this->markTestSkipped('Needs an element that is not an entry');

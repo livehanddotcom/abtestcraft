@@ -82,7 +82,7 @@ jobs:
   integration:
     name: Integration (${{ matrix.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -222,6 +222,7 @@ jobs:
         env:
           COMMERCE: ${{ matrix.commerce }}
           DB: ${{ matrix.db }}
+          CRAFT: ${{ matrix.craft }}
         run: |
           cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
           # Tests needing several sites and revisions, or Blitz, run on such dev sites, not on this fresh one.
@@ -230,6 +231,8 @@ jobs:
           if [ -z "$COMMERCE" ]; then SKIP+=(--skip-group commerce); fi
           # (a deadlock undoes the whole transaction on MySQL and MariaDB only)
           if [ "$DB" = pgsql ]; then SKIP+=(--skip-group needs-mysql); fi
+          # (a block opened in a slideout is saved in another way since Craft 5.5)
+          if [ "$CRAFT" = 5.0.0 ]; then SKIP+=(--skip-group needs-slideouts); fi
           ../../vendor/bin/codecept run integration --no-colors "${SKIP[@]}" | tee integration-tests.log
           # Codeception can exit 0 when it fails before running anything, so
           # also require that tests actually ran
@@ -263,14 +266,15 @@ jobs:
           CHROME_BIN="$(command -v google-chrome || command -v chromium)" \
             node tests/browser/chrome-check.js http://127.0.0.1:8080 "$RUNNER_TEMP/site"
 
-      # A site that had Commerce and lost it: the plugin keeps working and keeps the revenue results
+      # A site that had Commerce and lost it: the plugin keeps working and keeps the revenue results. (The tests of
+      # variant drafts take the longest and have nothing to do with Commerce: once is enough)
       - name: Remove Commerce
         if: matrix.commerce
         shell: bash
         run: |
           php "$RUNNER_TEMP/site/local/craft-abtestcraft/tests/ci/commerce-uninstall-check.php" "$RUNNER_TEMP/site"
           cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
-          ../../vendor/bin/codecept run integration --no-colors --skip-group needs-sites-and-revisions --skip-group needs-blitz --skip-group needs-ckeditor --skip-group commerce | tee after-commerce.log
+          ../../vendor/bin/codecept run integration --no-colors --skip-group needs-sites-and-revisions --skip-group needs-blitz --skip-group needs-ckeditor --skip-group commerce --skip-group variant-drafts | tee after-commerce.log
           grep -qE '^(OK \([1-9][0-9]* tests|Tests: [1-9])' after-commerce.log
 
       - name: Uninstall and reinstall
