@@ -1003,6 +1003,31 @@ class VariantRepairsIntegrationTest extends Unit
     }
 
     /**
+     * R44-S6: and the page's editor has typed something in the slideout of that group, and left it. What they typed is a
+     * draft that shares the group's blocks. They still belong to the group: once the draft is discarded, they're there
+     *
+     * @group needs-slideouts
+     */
+    public function testAnUnsavedSlideoutOfThePagesGroupDoesntGetItsBlocks(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on = $this->testWithSlideouts();
+        $this->showAs('cards', $matrix);
+        $ids = $this->idsIn($page, $on);
+        $this->giveThePagesBlockToTheVariant($on);
+        $this->loseLinks([$this->blocksOf($test->getVariantEntry(), $matrix)[0]]);
+        SwitchedOff::during(fn() => EntryForm::of($page, $this->admin)->open($matrix, 'X')->type('X (typed)'));
+
+        ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
+        $typed = Entry::find()->draftOf($ids[0])->provisionalDrafts()->status(null)->one();
+        $this->assertSame('X (typed)', $typed->title);
+        Craft::$app->getElements()->deleteElement($typed, true);
+        $both = ['X', '- Y1 (variant)', '- Y2', '- Y3', 'K'];
+        $this->assertSame($both, $this->shown($page, $on));
+        $this->assertSame($ids, $this->idsIn($page, $on));
+        $this->assertSame($both, $this->shown($test->getVariantEntry(), $on));
+    }
+
+    /**
      * R44-S6: one that went with the group of an earlier variant, whose draft is gone too, stays gone. The page's editor
      * can have written it again since
      */

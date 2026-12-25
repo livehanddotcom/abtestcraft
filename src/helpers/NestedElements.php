@@ -174,7 +174,8 @@ final class NestedElements
     /**
      * @param int[] $unlinkedIds A draft's own blocks that are copies of nothing
      * @param int[] $ownerIds The page, and its blocks that others in the draft are copies of
-     * @return array<int, int> The page's block that shares one inside with each, if there's one
+     * @return array<int, int> The page's block that shares one inside with each, if there's one. (Not what someone has
+     *     typed in the slideout of that block: Craft keeps it as a draft, which shares them too)
      */
     private static function originalsByWhatsInside(array $unlinkedIds, array $ownerIds): array
     {
@@ -187,7 +188,9 @@ final class NestedElements
                 '[[page.elementId]] = [[copy.elementId]] and [[page.ownerId]] <> [[copy.ownerId]]'
             )
             ->innerJoin(['original' => Table::ENTRIES], '[[original.id]] = [[page.ownerId]]')
+            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[original.id]]')
             ->where(['copy.ownerId' => $unlinkedIds, 'original.primaryOwnerId' => array_values($ownerIds)])
+            ->andWhere(['e.draftId' => null])
             ->pairs());
     }
 
