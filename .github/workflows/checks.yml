@@ -239,10 +239,9 @@ jobs:
           grep -qE '^(OK \([1-9][0-9]* tests|Tests: [1-9])' integration-tests.log
           # The front-end and console command tests skip themselves without a
           # test site, so make sure they ran here
-          # (on this site every test should run, none skipped)
+          # (on this site every test should run, none skipped. Those that were are shown on the pull request itself)
           if grep -qE 'Skipped: [1-9]' integration-tests.log; then
-            echo "Some tests were skipped:"
-            grep -iE '^(- )?.*skipped|^S ' integration-tests.log || true
+            grep -aoE 'S [A-Za-z]+Test: .*' integration-tests.log | sed 's/^S /::error::Skipped, but every test has to run: /'
             exit 1
           fi
 
