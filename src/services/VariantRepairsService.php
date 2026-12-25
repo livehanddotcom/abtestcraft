@@ -9,8 +9,8 @@ use craft\base\Component;
 use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Entry;
+use craft\fields\Matrix;
 use craft\helpers\Db;
-use craft\helpers\ElementHelper;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\NestedElements;
@@ -111,8 +111,9 @@ class VariantRepairsService extends Component
         return $this->repairAll("draft {$draft->draftId}", function (array $tried) use ($draft): ?array {
             $originalIds = NestedElements::copiesIn($draft);
             $blocks = self::blocksIn([...array_keys($originalIds), ...array_values($originalIds)]);
+            $until = self::linksGotLostUntil((int) $draft->getCanonicalId());
             foreach ($originalIds as $copyId => $originalId) {
-                $repair = $this->nextLink($blocks[$originalId] ?? [], $copyId, $blocks[$copyId] ?? [], $tried);
+                $repair = $this->nextLink($blocks[$originalId] ?? [], $copyId, $blocks[$copyId] ?? [], $tried, $until);
                 if ($repair !== null) {
                     return $repair;
                 }
@@ -179,6 +180,7 @@ class VariantRepairsService extends Component
     {
         $places = $this->placesOf($pageId);
         $blocks = self::blocksIn(array_merge(array_keys($places), ...array_values($places)));
+        $until = self::linksGotLostUntil($pageId);
         $isThere = (new Query())
             ->select(['id'])
             ->from(Table::ELEMENTS)
@@ -202,7 +204,7 @@ class VariantRepairsService extends Component
                 }
             }
             foreach ($inVariants as $copyId => $theirs) {
-                $repair = $this->nextLink($onPage, $copyId, $theirs, $tried);
+                $repair = $this->nextLink($onPage, $copyId, $theirs, $tried, $until);
                 if ($repair !== null) {
                     return $repair;
                 }
@@ -217,11 +219,12 @@ class VariantRepairsService extends Component
      * @param int $copyId The draft, or its copy of the block these are in
      * @param array<int, Block> $theirs
      * @param array<int, true> $tried
+     * @param string|null $until See linksGotLostUntil()
      * @return array{int, \Closure}|null
      */
-    private function nextLink(array $onPage, int $copyId, array $theirs, array $tried): ?array
+    private function nextLink(array $onPage, int $copyId, array $theirs, array $tried, ?string $until): ?array
     {
-        foreach ($this->unlinkedCopies($onPage, $copyId, $theirs) as $id => $original) {
+        foreach ($this->unlinkedCopies($onPage, $copyId, $theirs, $until) as $id => $original) {
             if (!isset($tried[$id])) {
                 $goneAt = self::goneAt($theirs[$id], $onPage);
 
@@ -409,16 +412,17 @@ class VariantRepairsService extends Component
      * @param array<int, Block> $onPage
      * @param int $copyId The draft, or its copy of the block these are in
      * @param array<int, Block> $theirs
+     * @param string|null $until See linksGotLostUntil()
      * @return array<int, Block> Each one's ID => the page's block
      */
-    private function unlinkedCopies(array $onPage, int $copyId, array $theirs): array
+    private function unlinkedCopies(array $onPage, int $copyId, array $theirs, ?string $until): array
     {
         $isThere = fn(array $block): bool => $block['deleted'] === null;
         [$shown, $theirs] = [array_filter($onPage, $isThere), array_filter($theirs, $isThere)];
         $unlinked = array_filter(
             $theirs,
             fn(array $block) => $block['ownerId'] === $copyId && !isset($shown[$block['originalId'] ?? 0])
-                && self::canHaveLostLink($block)
+                && ($until === null || $block['created'] <= $until)
         );
         if ($unlinked === [] || $shown === []) {
             return [];
@@ -428,7 +432,7 @@ class VariantRepairsService extends Component
         $unlinked = array_diff_key($unlinked, array_flip($keptIds));
 
         $found = [];
-        foreach (self::originalsOf($unlinked, $onPage) as $id => $original) {
+        foreach (self::originalsOf($unlinked, $onPage, $until) as $id => $original) {
             // What the draft has of it besides
             $versions = array_filter(
                 $theirs,
@@ -453,19 +457,26 @@ class VariantRepairsService extends Component
     /**
      * @param array<int, Block> $unlinked A draft's own blocks that aren't copies of any the page shows
      * @param array<int, Block> $onPage
-     * @return array<int, Block> The one the page shows that each was made from, or that's there instead of that
+     * @param string|null $until See linksGotLostUntil()
+     * @return array<int, Block> The one the page shows that each was made from, or that's there instead of that. The
+     *     oldest first: a later copy of the same one is what the draft's editor made of that
      */
-    private static function originalsOf(array $unlinked, array $onPage): array
+    private static function originalsOf(array $unlinked, array $onPage, ?string $until = null): array
     {
         $marks = $unlinked === [] ? [] : self::marksOf([...array_keys($unlinked), ...array_keys($onPage)]);
+        ksort($unlinked);
         $found = [];
         foreach ($unlinked as $id => $block) {
-            $original = $block['originalId'] === null
-                ? self::originalOf($block, $onPage, $marks)
-                : $onPage[$block['originalId']] ?? null;
-            $original = $original === null ? null : self::nowInPlaceOf($original, $onPage, $marks);
-            if ($original !== null) {
-                $found[$id] = $original;
+            $originals = $block['originalId'] === null
+                ? self::canBeCopyOf($block, $onPage, $marks)
+                : array_intersect_key($onPage, [$block['originalId'] => true]);
+            $nowIds = array_unique(array_map(
+                fn(array $original): int => self::nowInPlaceOf($original, $onPage, $marks, $until)['id'] ?? 0,
+                $originals
+            ));
+            // (it can be a copy of several: then only if there's one now in place of them all)
+            if (count($nowIds) === 1 && isset($onPage[reset($nowIds)])) {
+                $found[$id] = $onPage[reset($nowIds)];
             }
         }
 
@@ -526,7 +537,7 @@ class VariantRepairsService extends Component
      * @param Block $block The draft's
      * @param int $originalId The page's
      * @param string|null $goneAt When the one went that it's a copy of
-     * @return array{array<int, Block>, array<int, Block>}
+     * @return array{array<int, Block>, array<int, Block>, array<int, Block>} The third: only what was in that one
      */
     private static function inside(array $block, int $originalId, ?string $goneAt): array
     {
@@ -537,7 +548,7 @@ class VariantRepairsService extends Component
             $inside[$goneId] ?? []
         );
 
-        return [$inside[$block['id']] ?? [], ($inside[$originalId] ?? []) + $gone];
+        return [$inside[$block['id']] ?? [], ($inside[$originalId] ?? []) + $gone, $gone];
     }
 
     /**
@@ -573,22 +584,34 @@ class VariantRepairsService extends Component
     }
 
     /**
-     * Whether it can be Craft that took a block's link with the page's away: it did up to 5.9
+     * Until when Craft can have taken the link between a draft's block and the page's away: it did up to 5.9, as long
+     * as the plugin didn't look after the page. What looks like that since was done by an editor. They duplicated a
+     * block, say, rewrote the duplicate and deleted the block, all before they saved
      *
-     * @param Block $block
+     * @return string|null As the database has it (UTC), or null if it still does
      */
-    private static function canHaveLostLink(array $block): bool
+    private static function linksGotLostUntil(int $pageId): ?string
     {
         $updatedAt = UpdateTime::of1111();
+        // (someone's draft of the page can be older than its first variant)
+        $testedSince = $updatedAt === null ? null : (new Query())
+            ->from(['e' => Table::ELEMENTS])
+            ->innerJoin(['v' => VariantsService::TABLE], '[[v.draftId]] = [[e.draftId]]')
+            ->where(['e.canonicalId' => $pageId])
+            ->min('[[e.dateCreated]]');
+        $lookedAfterSince = $updatedAt === null
+            ? null
+            : max($updatedAt, (string) UpdateTime::switchedBackOn(), (string) $testedSince);
+        $dates = array_filter([$lookedAfterSince, UpdateTime::ofCraft510()]);
 
-        return $updatedAt === null || $block['created'] <= $updatedAt
-            || version_compare(Craft::$app->getVersion(), '5.10.0', '<');
+        return $dates === [] ? null : min($dates);
     }
 
     /**
-     * The page's block that a draft's copy of nothing was made from: later than that, and not in the minute that it has
-     * as its post date. In that minute, an editor can have added the same block to both. And only if there was no other
-     * one then that it can be a copy of.
+     * The page's blocks that were there when a draft's copy of nothing was made, and that it can be a copy of. None if
+     * it was made in the minute that it has as its post date: in that minute, an editor can have added the same block
+     * to both. (Two: the page's was being replaced by a new one. Before Craft 5.9.7, the merge gave the draft its own
+     * copy of that in the same second.)
      *
      * (If the draft has the page's block as well, its editor may have duplicated that. Or Craft gave it to the draft
      * again, as one added to the page during the test (R44-E-1). Only they can tell which one is right.)
@@ -596,19 +619,18 @@ class VariantRepairsService extends Component
      * @param Block $block
      * @param array<int, Block> $onPage
      * @param array<int, array{string, string}> $marks
-     * @return Block|null
+     * @return array<int, Block>
      */
-    private static function originalOf(array $block, array $onPage, array $marks): ?array
+    private static function canBeCopyOf(array $block, array $onPage, array $marks): array
     {
-        $alike = array_filter(
-            $onPage,
-            fn(array $other) => $other['id'] < $block['id'] && self::isAlike($marks, $block['id'], $other['id'])
-                && ($other['deleted'] ?? $block['created']) >= $block['created']
-        );
         // (a content block has no post date)
         $isLater = $block['posted'] === null || self::secondsFrom($block['posted'], $block['created']) >= 60;
 
-        return $isLater && count($alike) === 1 ? reset($alike) : null;
+        return array_filter(
+            $isLater ? $onPage : [],
+            fn(array $other) => $other['id'] < $block['id'] && self::isAlike($marks, $block['id'], $other['id'])
+                && ($other['deleted'] ?? $block['created']) >= $block['created']
+        );
     }
 
     /**
@@ -619,12 +641,16 @@ class VariantRepairsService extends Component
      * @param Block $block
      * @param array<int, Block> $onPage
      * @param array<int, array{string, string}> $marks
+     * @param string|null $until See linksGotLostUntil(): one that went later was deleted
      * @return Block|null
      */
-    private static function nowInPlaceOf(array $block, array $onPage, array $marks): ?array
+    private static function nowInPlaceOf(array $block, array $onPage, array $marks, ?string $until = null): ?array
     {
         while ($block !== null && $block['deleted'] !== null) {
             [$id, $goneAt] = [$block['id'], $block['deleted']];
+            if ($until !== null && $goneAt > $until) {
+                return null;
+            }
             $alike = array_filter(
                 $onPage,
                 fn(array $other) => $other['id'] !== $id && self::isAlike($marks, $other['id'], $id)
@@ -655,8 +681,7 @@ class VariantRepairsService extends Component
 
     /**
      * Whether a block can be a copy of another: it has the same post date and slug, which an entry gets as it's made.
-     * One without a title has no slug if it's from Craft 4, or made by a script. Then its copy gets a temporary one as
-     * that's saved in a slideout
+     * One from Craft 4, or made by a script, has no slug. Then its copy gets one as that's saved in a slideout
      *
      * @param array<int, array{string, string}> $marks
      */
@@ -665,7 +690,7 @@ class VariantRepairsService extends Component
         [$copy, $original] = [$marks[$copyId] ?? null, $marks[$originalId] ?? null];
 
         return $copy !== null && $original !== null && $copy[0] === $original[0]
-            && ($copy[1] === $original[1] || ($original[1] === '' && ElementHelper::isTempSlug($copy[1])));
+            && ($copy[1] === $original[1] || $original[1] === '');
     }
 
     /**
@@ -745,6 +770,7 @@ class VariantRepairsService extends Component
      * The blocks inside a draft's copy of a group that was replaced. Those it hasn't changed it shared with the one
      * that's gone, or kept as that went (see VariantDraftsService::keepBlocksInsideCopy()): it gets the new group's
      * instead, in the same places, but for what the page's editor has removed. Its own copies become copies of those.
+     * What its editor had taken out stays out.
      *
      * @param Block $block The draft's copy
      */
@@ -752,7 +778,7 @@ class VariantRepairsService extends Component
     {
         $copyId = $block['id'];
         ABTestCraft::getInstance()->variantDrafts->giveBackKeptBlocks($copyId);
-        [$theirs, $onPage] = self::inside($block, $originalId, $goneAt);
+        [$theirs, $onPage, $wereThere] = self::inside($block, $originalId, $goneAt);
         // What it has changed first: if it had the page's as well, that goes. (Also what its editor has changed and
         // then deleted: or else the merge gives it the new one.)
         $isShared = array_map(fn(array $other) => $other['ownerId'] !== $copyId, $theirs);
@@ -779,6 +805,31 @@ class VariantRepairsService extends Component
                 Db::delete(Table::ELEMENTS_OWNERS, $place);
             } elseif (!$isChanged[$id]) {
                 Craft::$app->getElements()->deleteElementById($id);
+            }
+        }
+
+        // Then its copies that have lost their link (R44-E-1), if it has nothing else of the same block
+        $lost = array_filter(
+            $theirs,
+            fn(array $other) => $other['originalId'] === null && !$isShared[$other['id']] && $other['deleted'] === null
+        );
+        foreach (self::originalsOf($lost, $onPage) as $id => $new) {
+            if (!isset($given[$new['id']])) {
+                $given[$new['id']] = true;
+                $this->linkAgain($theirs[$id], $new, $copyId, $theirs, null);
+            }
+        }
+        // What it shared, and its editor took out, has left nothing behind. So the merge would take the new one for one
+        // that was added, unless there's a deleted copy of it. (Only from a list of blocks: a text says which it has)
+        $had = array_flip(array_filter([...array_keys($theirs), ...array_column($theirs, 'originalId')]));
+        $fieldIds = NestedElements::fieldIds(array_keys($wereThere));
+        foreach (array_diff_key($wereThere, $had) as $id => $gone) {
+            $isInList = Craft::$app->getFields()->getFieldById($fieldIds[$id] ?? 0) instanceof Matrix;
+            $new = $isInList ? self::nowInPlaceOf($gone, $onPage, $marks) : null;
+            if ($new !== null && !isset($given[$new['id']])) {
+                $given[$new['id']] = true;
+                $ownId = ABTestCraft::getInstance()->variantBlocks->giveCopy($new['id'], $copyId);
+                Craft::$app->getElements()->deleteElementById((int) $ownId);
             }
         }
     }

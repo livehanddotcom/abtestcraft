@@ -3221,18 +3221,11 @@ class VariantDraftsIntegrationTest extends Unit
         $copyDeleted = (new Query())->from('{{%elements}}')->where(['canonicalId' => $q])
             ->andWhere(['not', ['dateDeleted' => null]])->exists();
 
-        // The update came after that
-        $where = ['track' => 'plugin:abtestcraft', 'name' => 'm261210_000001_orders_revenue_index'];
-        $applied = (new Query())->select(['applyTime'])->from('{{%migrations}}')->where($where)->scalar();
-        Db::update('{{%migrations}}', ['applyTime' => Db::prepareDateForDb(new \DateTime('+1 minute'))], $where, [], false);
-        try {
-            $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
-            $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
-            RequestEnd::reach();
-            $this->assertSame($copyDeleted ? ['X', 'K'] : ['X', 'K', 'Q'], $names($fresh()));
-        } finally {
-            Db::update('{{%migrations}}', ['applyTime' => $applied], $where, [], false);
-        }
+        $this->get110At('+1 minute');
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        RequestEnd::reach();
+        $this->assertSame($copyDeleted ? ['X', 'K'] : ['X', 'K', 'Q'], $names($fresh()));
     }
 
     /**

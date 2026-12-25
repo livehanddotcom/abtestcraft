@@ -560,6 +560,9 @@ class PageCacheService extends Component
      */
     public const SWITCHED_OFF_KEY = 'switchedOff';
 
+    /** State key: when that check last ran (UTC), see UpdateTime::switchedBackOn() */
+    public const SWITCHED_BACK_ON_KEY = 'switchedBackOn';
+
     /**
      * The plugin is being switched off (in the control panel, or by a
      * project config deploy): clear now, and again once it's back
@@ -901,7 +904,9 @@ class PageCacheService extends Component
         if (!$this->wasSwitchedOff()) {
             return false;
         }
-        ABTestCraft::getInstance()->state->set(self::SWITCHED_OFF_KEY, '');
+        $state = ABTestCraft::getInstance()->state;
+        $state->set(self::SWITCHED_OFF_KEY, '');
+        $state->set(self::SWITCHED_BACK_ON_KEY, (string) Db::prepareDateForDb(new \DateTime()));
         $this->clearLiveTestPages();
         // Every page cached while it was off was cached without the page script, so goals counted on any page (a
         // thank-you page) and the first-visit cookie went missing there for good (R14-P3): all of them, as when

@@ -14,9 +14,11 @@ use craft\helpers\StringHelper;
 use craft\models\Site;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\OpenDraftForm;
+use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
+use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\services\VariantRepairsService;
 use yii\base\ActionEvent;
 use yii\base\Controller;
@@ -171,15 +173,52 @@ trait TestedPages
         return $this->testOnAPageWithAGroup();
     }
 
-    /** For the rest of the test, as if the site is still to be updated from 1.11.0 or earlier */
+    /**
+     * For the rest of the test, as if the site is still to be updated from 1.11.0, and has had that for a day (it may
+     * have been made a minute ago). What Craft did up to 5.9 can have happened until now, on newer versions too
+     */
     private function beforeTheUpdate(): void
     {
+        $this->get110At('-1 day');
         $state = ABTestCraft::getInstance()->state;
-        $updatedAt = $state->get(VariantRepairsService::REPAIRED_KEY);
-        $state->delete(VariantRepairsService::REPAIRED_KEY);
-        $this->undo[] = fn() => $updatedAt === null
-            ? $state->delete(VariantRepairsService::REPAIRED_KEY)
-            : $state->set(VariantRepairsService::REPAIRED_KEY, $updatedAt);
+        foreach ([VariantRepairsService::REPAIRED_KEY, PageCacheService::SWITCHED_BACK_ON_KEY] as $key) {
+            $value = $state->get($key);
+            $state->delete($key);
+            $this->undo[] = fn() => $value === null ? $state->delete($key) : $state->set($key, $value);
+        }
+        if (UpdateTime::ofCraft510() !== null) {
+            $this->getCraft510At('+1 day');
+        }
+    }
+
+    /** For the rest of the test, as if the site was updated to 1.11.1 at some time */
+    private function updateAt(string $time): void
+    {
+        $date = (string) Db::prepareDateForDb(new \DateTime($time));
+        ABTestCraft::getInstance()->state->set(VariantRepairsService::REPAIRED_KEY, $date);
+    }
+
+    /** For the rest of the test, as if the site got ABTestCraft 1.10.0 at some time */
+    private function get110At(string $time): void
+    {
+        $this->recordMigration('plugin:abtestcraft', 'm261210_000001_orders_revenue_index', $time);
+    }
+
+    /** For the rest of the test, as if the site got Craft 5.10 at some time */
+    private function getCraft510At(string $time): void
+    {
+        $this->recordMigration('craft', UpdateTime::CRAFT_510_MIGRATION, $time);
+    }
+
+    private function recordMigration(string $track, string $name, string $time): void
+    {
+        $row = ['track' => $track, 'name' => $name];
+        $before = (new Query())->select(['applyTime'])->from('{{%migrations}}')->where($row)->scalar();
+        $record = function (string $date) use ($row): void {
+            Db::upsert('{{%migrations}}', $row + ['applyTime' => $date], ['applyTime' => $date]);
+        };
+        $record((string) Db::prepareDateForDb(new \DateTime($time)));
+        $this->undo[] = fn() => $before === false ? Db::delete('{{%migrations}}', $row) : $record((string) $before);
     }
 
     /** Someone else who edits pages and variants */
