@@ -938,15 +938,18 @@ class VariantBlocksIntegrationTest extends Unit
 
             $ids = $this->idsIn($page, $on);
             $form = EntryForm::of($page, $this->admin);
-            $type = function () use ($form, $matrix, $inner, $text): void {
-                foreach (['K' => 'New', 'K, corrected' => 'Newer'] as $title => $say) {
-                    $form->open($matrix, $title)->type('K, corrected')->save();
+            $isWith = $when === 'typed with ABTestCraft';
+            // (one from before the update with another title can be a duplicate, made instead of the block: see
+            // VariantRepairsService::repairDraft())
+            $title = $isWith ? 'K, corrected' : 'K';
+            $type = function () use ($form, $matrix, $inner, $text, $title): void {
+                foreach ([['K', 'New'], [$title, 'Newer']] as [$was, $say]) {
+                    $form->open($matrix, $was)->type($title)->save();
                     $x = $form->open($matrix, 'X');
                     $x->open($inner, 'Y1')->type(null, [$text => $say])->save();
                     $x->save();
                 }
             };
-            $isWith = $when === 'typed with ABTestCraft';
             $isWith ? $type() : SwitchedOff::during($type);
             $copies = NestedElements::belongingTo([$form->elementId])[$form->elementId];
             $copies += array_replace(...NestedElements::belongingTo(array_keys($copies)));
@@ -964,7 +967,7 @@ class VariantBlocksIntegrationTest extends Unit
             }
             $form->save();
 
-            $this->assertSame(['X', '- Y1: Newer', '- Y2', '- Y3', 'K, corrected'], $this->shown($page, $on), $when);
+            $this->assertSame(['X', '- Y1: Newer', '- Y2', '- Y3', $title], $this->shown($page, $on), $when);
             $this->assertSame($ids, $this->idsIn($page, $on), "Still the same blocks ($when)");
             // (Craft doesn't bring a changed field into any draft's own copy of a block before 5.6.2)
             $newer = version_compare(Craft::$app->getVersion(), '5.6.2', '<') ? '' : ': Newer';
