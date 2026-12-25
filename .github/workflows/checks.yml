@@ -292,7 +292,7 @@ jobs:
         shell: bash
         run: |
           cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
-          grep -hE '^[0-9]+\) ' integration-tests.log after-commerce.log | sed 's/^/::error::/' || true
+          bash tests/ci/failed-tests.sh integration-tests.log after-commerce.log
 
   # Nightly (and on demand): the upgrade from every release the integration job doesn't start from, with
   # traffic recorded by that release (tests/ci/upgrade-check.php), then the integration tests. Each on one
@@ -407,4 +407,4 @@ jobs:
         shell: bash
         run: |
           cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
-          grep -hE '^[0-9]+\) ' integration-tests.log | sed 's/^/::error::/' || true
+          bash tests/ci/failed-tests.sh integration-tests.log
