@@ -2714,6 +2714,121 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * R44-O-11: the page gets a block during the test, and its editor moves it later. Publishing a variant that hasn't
+     * changed these blocks put the page's in an order that neither had shown: Craft leaves out the places of those the
+     * variant has its own copies of. Before 5.9.7, that's every block the page got during the test.
+     *
+     * @dataProvider languages
+     */
+    public function testPublishingGivesThePageTheVariantsOrder(int $languages): void
+    {
+        $this->useLanguages($languages);
+        $cases = [
+            'on the page' => ['X', '- Y1', '- Y2', '- Y3', 'K', 'N'],
+            'in a group' => ['X (variant)', '- Y1', '- Y2', '- Y3', '- N', 'K'],
+        ];
+        if (self::pagesOrderReachesVariants()) {
+            $cases = [
+                'on the page' => ['N', 'X', '- Y1', '- Y2', '- Y3', 'K'],
+                'in a group' => ['X (variant)', '- N', '- Y1', '- Y2', '- Y3', 'K'],
+            ];
+        }
+        foreach ($cases as $where => $shown) {
+            $on = $this->testOnAPageWithAGroup();
+            ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on;
+            $inX = $where === 'in a group';
+            // (of the group it changes only the title: it shares the blocks inside with the page)
+            $inX
+                ? $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group('X (variant)', null)])
+                : $this->saveAs($test->getVariantEntry(), ['title' => 'Variant']);
+            Clock::nextSecond();
+            $this->addBlock($on, $page, 'N', $inX);
+            RequestEnd::reach();
+            $this->moveLastToTheFront($on, $inX, 1);
+
+            $this->assertSame($shown, $this->shown($test->getVariantEntry(), $on), "The variant ($where)");
+            $this->publishWinner($test);
+            $this->assertSame($shown, $this->shown($page, $on), "Published ($where)");
+        }
+    }
+
+    /**
+     * R44-O-11: where the variant has its own copies of all of them (in a group the page got during the test, before
+     * Craft 5.9.7), Craft leaves out every place, so they stay in the order the page's editor gave them
+     */
+    public function testPublishingLeavesTheOrderOfBlocksOnlyThePageHasChanged(): void
+    {
+        $on = $this->testOnAPageWithAGroup();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on;
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group('X (variant)', null)]);
+        $this->moveLastToTheFront($on, true, 3);
+        if (!self::pagesOrderReachesVariants()) {
+            $this->assertSame(['X (variant)', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($test->getVariantEntry(), $on));
+        }
+        $this->publishWinner($test);
+        $this->assertSame(['X (variant)', '- Y3', '- Y1', '- Y2', 'K'], $this->shown($page, $on));
+    }
+
+    /**
+     * R44-O-11: where an editor's own draft of a page puts its blocks is up to Craft
+     */
+    public function testApplyingAnEditorsDraftMovesNoBlocks(): void
+    {
+        [$page, $matrix, $type] = $this->makeVersionedPage(true);
+        $block = fn(string $title) => ['type' => $type, 'enabled' => true, 'title' => $title, 'fields' => []];
+        $page->setFieldValue($matrix, ['sortOrder' => ['new1', 'new2'], 'entries' => [
+            'new1' => $block('One'), 'new2' => $block('Two'),
+        ]]);
+        $this->saveAs($page, []);
+        Clock::nextSecond();
+        $draft = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id);
+        $this->saveBlocks($draft, $matrix, ['One', 'Two'], ['Two' => $block('Two (own)')]);
+
+        $sent = Statements::ofThePlugin(fn() => Craft::$app->getDrafts()->applyDraft($draft));
+        $this->assertSame([], preg_grep('/^UPDATE .*elements_owners/', $sent));
+        $this->assertSame(['One', 'Two (own)'], $this->blockTitles($page, $matrix));
+    }
+
+    /** That a variant which hasn't changed a field's blocks gets the order the page's editor gives them */
+    private static function pagesOrderReachesVariants(): bool
+    {
+        return version_compare(Craft::$app->getVersion(), '5.12.6', '>=');
+    }
+
+    /**
+     * The page's editor moves the last block (of the page, or of group X) to the front. The variant has its own copies
+     * of the last ones, as on a site that had Craft 5.9.6 or earlier
+     *
+     * @param array<string, mixed> $on See testOnAPageWithAGroup()
+     */
+    private function moveLastToTheFront(array $on, bool $inX, int $copies): void
+    {
+        ['test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group] = $on;
+        $page = Entry::find()->id($on['page']->id)->siteId($on['page']->siteId)->status(null)->one();
+        $field = $inX ? $inner : $matrix;
+        $owner = fn(Entry $entry): Entry => $inX ? $this->blocksOf($entry, $matrix)[0] : $entry;
+        $own = $owner($test->getVariantEntry());
+        foreach (array_slice($this->blocksOf($own, $field), -$copies) as $block) {
+            if ((int) $block->getPrimaryOwnerId() !== (int) $own->id) {
+                $this->assertNotNull(ABTestCraft::getInstance()->variantBlocks->giveCopy((int) $block->id, (int) $own->id));
+            }
+        }
+
+        $ids = fn(Entry $of, string $in): array => array_map(fn(Entry $b) => (string) $b->id, $this->blocksOf($of, $in));
+        $order = $ids($owner($page), $field);
+        array_unshift($order, array_pop($order));
+        $value = ['sortOrder' => $order, 'entries' => []];
+        if ($inX) {
+            $all = $ids($page, $matrix);
+            $value = ['sortOrder' => $all, 'entries' => [$all[0] => $group('X', $value)]];
+        }
+        $page->setFieldValue($matrix, $value);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        RequestEnd::reach();
+        Clock::nextSecond();
+    }
+
+    /**
      * R18-V1: "Save as a new entry" on a variant draft that kept a group (or pasting the group into another page)
      * made the page's revisions from before the test copies of the new entry's blocks
      */

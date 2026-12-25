@@ -1134,7 +1134,14 @@ class VariantDraftsService extends Component
             function (DuplicateNestedElementsEvent $event) {
                 // Only for what's published onto the page: copying the kept group to another page (Save as a new
                 // entry, paste) pointed this page's revisions at that page's blocks (R18-V1)
-                if (!self::isBeingUpdated($event->target) || $this->keptBlocks() === []) {
+                if (!self::isBeingUpdated($event->target)) {
+                    return;
+                }
+                FailOpen::run(
+                    "Putting the page's blocks in the order of the published variant",
+                    fn() => $this->placeAsInVariant($event->newElementIds, $event->source, $event->target)
+                );
+                if ($this->keptBlocks() === []) {
                     return;
                 }
                 FailOpen::run(
@@ -2225,6 +2232,44 @@ class VariantDraftsService extends Component
         }
 
         return $element->updatingFromDerivative;
+    }
+
+    /**
+     * Publishing gives the page's blocks the places they have in the variant. Craft leaves out those the variant has
+     * its own copies of, unless it has recorded a change to the field in the variant: before 5.9.7, that's every block
+     * the page got during the test. If the page's editor had moved one of them since, the page ended up in an order
+     * that neither it nor the variant had shown (R44-O-11).
+     *
+     * @param array<int|string, int|string> $newElementIds Each of the variant's blocks => the page's
+     * @param ElementInterface $source The variant, or the block in it that these are inside of
+     * @param ElementInterface $target The same on the page
+     */
+    private function placeAsInVariant(array $newElementIds, ElementInterface $source, ElementInterface $target): void
+    {
+        $page = $source;
+        while ($page instanceof NestedElementInterface && ($owner = $page->getOwner()) !== null) {
+            $page = $owner;
+        }
+        if (!$this->isVariantDraft((int) $page->draftId)) {
+            return;
+        }
+        $blocks = (new Query())
+            ->select(['o.elementId', 'o.sortOrder', 'e.canonicalId'])
+            ->from(['o' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+            ->where(['o.ownerId' => $source->id, 'o.elementId' => array_keys($newElementIds)])
+            ->all();
+        $copies = array_filter(
+            $blocks,
+            fn(array $block) => (int) $block['canonicalId'] === (int) $newElementIds[$block['elementId']]
+        );
+        // (if it has left out all of them, they're in the page's order)
+        foreach (count($copies) < count($blocks) ? $copies : [] as $copy) {
+            Db::update(Table::ELEMENTS_OWNERS, ['sortOrder' => $copy['sortOrder']], [
+                'elementId' => $copy['canonicalId'],
+                'ownerId' => $target->id,
+            ], [], false);
+        }
     }
 
     /**
