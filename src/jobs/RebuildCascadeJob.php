@@ -73,6 +73,7 @@ class RebuildCascadeJob extends BaseJob
      */
     protected function defaultDescription(): ?string
     {
-        return Craft::t('abtestcraft', 'Rebuilding A/B test cascade mappings');
+        // (not translated: Craft's queue asks for it while ABTestCraft is switched off too, R44-R-1)
+        return 'Rebuilding A/B test cascade mappings';
     }
 }

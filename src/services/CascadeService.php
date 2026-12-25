@@ -421,10 +421,17 @@ class CascadeService extends Component
      */
     public function rebuildAllLive(): void
     {
-        $this->rebuildLive(array_map('intval', (new Query())
+        $testIds = array_map('intval', (new Query())
             ->select(['id'])
             ->from('{{%abtestcraft_tests}}')
-            ->column()));
+            ->column());
+        // (a rebuild that was queued then may have come up while it was off, and done nothing)
+        $state = ABTestCraft::getInstance()->state;
+        $marks = $state->getMany(array_map(fn(int $id) => self::QUEUED_REBUILD_KEY . $id, $testIds));
+        foreach (array_keys($marks) as $key) {
+            $state->delete($key);
+        }
+        $this->rebuildLive($testIds);
     }
 
     /**

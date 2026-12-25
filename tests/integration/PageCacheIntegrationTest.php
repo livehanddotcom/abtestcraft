@@ -1644,6 +1644,10 @@ class PageCacheIntegrationTest extends Unit
             $this->assertCount(2, $rebuilds());
             $this->assertContains("element::{$parent->id}", $this->invalidatedTags);
             $this->assertNull(ABTestCraft::getInstance()->cascade->getCascadeInfo((int) $added->id, (int) $parent->siteId), 'Mapped by the next run');
+
+            // Switched off since: one that came up then did nothing, so another is queued (R44-R-1)
+            ABTestCraft::getInstance()->cascade->rebuildAllLive();
+            $this->assertCount(3, $rebuilds());
         } finally {
             \craft\helpers\Db::delete('{{%queue}}', ['id' => $rebuilds()]);
             ABTestCraft::getInstance()->state->set(\livehand\abtestcraft\services\CascadeService::QUEUED_REBUILD_KEY . $test->id, '');

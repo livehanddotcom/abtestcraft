@@ -15,6 +15,7 @@ use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\jobs\CheckTestRulesJob;
 use livehand\abtestcraft\jobs\RebuildCascadeJob;
+use livehand\abtestcraft\jobs\RecordActivityJob;
 use livehand\abtestcraft\jobs\RecheckExcludedStatusesJob;
 use livehand\abtestcraft\jobs\SendEmailJob;
 use livehand\abtestcraft\jobs\UpdateVariantDraftsJob;
@@ -770,16 +771,28 @@ class FailOpenIntegrationTest extends Unit
         $stored = $info->getValue($plugins);
         $info->setValue($plugins, array_replace_recursive($stored, ['abtestcraft' => ['enabled' => false]]));
         ABTestCraft::setInstance(null);
+        $i18n = Craft::$app->getI18n();
+        $translations = $i18n->translations;
+        unset($i18n->translations['abtestcraft']);
         $message = null;
+        $jobs = [
+            new CheckTestRulesJob(['testId' => 1]),
+            new RebuildCascadeJob(['testId' => 1]),
+            new RecheckExcludedStatusesJob(),
+            new RecordActivityJob(),
+            new UpdateVariantDraftsJob(['pageId' => 1]),
+            new SendEmailJob(['subject' => 'A winner', 'body' => 'Text', 'context' => 'winner']),
+        ];
         try {
-            (new CheckTestRulesJob(['testId' => 1]))->execute($queue);
-            (new RebuildCascadeJob(['testId' => 1]))->execute($queue);
-            (new RecheckExcludedStatusesJob())->execute($queue);
-            (new UpdateVariantDraftsJob(['pageId' => 1]))->execute($queue);
-            (new SendEmailJob(['subject' => 'A winner', 'body' => 'Text', 'context' => 'winner']))->execute($queue);
+            foreach ($jobs as $job) {
+                // (as the queue does first, for its log: one that couldn't say what it is ended the run, R44-R-1)
+                $this->assertNotEmpty($job->getDescription());
+                $job->execute($queue);
+            }
         } catch (\RuntimeException $e) {
             $message = $e->getMessage();
         } finally {
+            $i18n->translations = $translations;
             ABTestCraft::setInstance($plugin);
             $info->setValue($plugins, $stored);
         }
