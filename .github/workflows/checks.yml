@@ -231,8 +231,8 @@ jobs:
           if [ -z "$COMMERCE" ]; then SKIP+=(--skip-group commerce); fi
           # (a deadlock undoes the whole transaction on MySQL and MariaDB only)
           if [ "$DB" = pgsql ]; then SKIP+=(--skip-group needs-mysql); fi
-          # (a block opened in a slideout is saved in another way since Craft 5.5)
-          if [ "$CRAFT" = 5.0.0 ]; then SKIP+=(--skip-group needs-slideouts); fi
+          # (a block opened in a slideout is saved in another way since Craft 5.5. Content blocks came with 5.8)
+          if [ "$CRAFT" = 5.0.0 ]; then SKIP+=(--skip-group needs-slideouts --skip-group needs-content-blocks); fi
           ../../vendor/bin/codecept run integration --no-colors "${SKIP[@]}" | tee integration-tests.log
           # Codeception can exit 0 when it fails before running anything, so
           # also require that tests actually ran
@@ -286,6 +286,14 @@ jobs:
         shell: bash
         run: tail -n 200 "$RUNNER_TEMP/server.log" || true
 
+      # (on the pull request itself: the log is long)
+      - name: Which tests failed
+        if: failure()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
+          grep -hE '^[0-9]+\) ' integration-tests.log after-commerce.log | sed 's/^/::error::/' || true
+
   # Nightly (and on demand): the upgrade from every release the integration job doesn't start from, with
   # traffic recorded by that release (tests/ci/upgrade-check.php), then the integration tests. Each on one
   # database, alternating; 1.9.0, the release most sites upgrade from, on both.
@@ -293,7 +301,7 @@ jobs:
     name: Upgrade from ${{ matrix.from }} (${{ matrix.db }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -392,3 +400,11 @@ jobs:
         if: failure()
         shell: bash
         run: tail -n 200 "$RUNNER_TEMP/server.log" || true
+
+      # (on the pull request itself: the log is long)
+      - name: Which tests failed
+        if: failure()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
+          grep -hE '^[0-9]+\) ' integration-tests.log | sed 's/^/::error::/' || true

@@ -9,6 +9,7 @@ use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Entry;
 use craft\elements\NestedElementManager;
+use craft\helpers\Json;
 
 /**
  * What Craft has stored about nested elements ("blocks" here: the entries in Matrix and CKEditor fields, addresses and
@@ -31,6 +32,9 @@ final class NestedElements
      */
     public const NOT_OF_A_COPY = ['or', ['e.draftId' => null], ['c.canonicalId' => null]];
 
+    /** Craft 5.8 and later (earlier versions don't have the constant for it either) */
+    public const CONTENT_BLOCKS = '{{%contentblocks}}';
+
     /**
      * The tables of elements that can be nested: entries, addresses and (Craft 5.8+) content blocks
      *
@@ -41,7 +45,7 @@ final class NestedElements
         $schema = Craft::$app->getDb()->getSchema();
 
         return array_values(array_filter(
-            [Table::ENTRIES, Table::ADDRESSES, '{{%contentblocks}}'],
+            [Table::ENTRIES, Table::ADDRESSES, self::CONTENT_BLOCKS],
             fn(string $table) => $schema->getTableSchema($table) !== null
         ));
     }
@@ -215,6 +219,46 @@ final class NestedElements
         }
 
         return array_map('intval', $found);
+    }
+
+    /**
+     * The entries in rich text (CKEditor) that drafts, or their own copies of blocks, have changed: it refers to them
+     * by ID. (Craft replaces text that a draft hasn't changed with the page's.)
+     *
+     * @param int[] $copyIds
+     * @return array<int, array<int, int[]>> By copy and field, IDs
+     */
+    public static function inChangedText(array $copyIds): array
+    {
+        $fieldIds = [];
+        foreach (Craft::$app->getFields()->getAllFields(false) as $field) {
+            $fieldId = (int) $field->id;
+            if (is_a($field, 'craft\\ckeditor\\Field')) {
+                $fieldIds[] = $fieldId;
+            }
+        }
+        $texts = $fieldIds === [] || $copyIds === [] ? [] : (new Query())
+            ->select(['f.elementId', 'f.fieldId', 'f.layoutElementUid', 's.content'])
+            ->from(['f' => Table::CHANGEDFIELDS])
+            ->innerJoin(
+                ['s' => Table::ELEMENTS_SITES],
+                '[[s.elementId]] = [[f.elementId]] and [[s.siteId]] = [[f.siteId]]'
+            )
+            ->where(['f.elementId' => $copyIds, 'f.fieldId' => $fieldIds])
+            ->all();
+        $found = [];
+        foreach ($texts as $text) {
+            $values = Json::decodeIfJson($text['content']);
+            $value = Json::encode(is_array($values) ? $values[$text['layoutElementUid']] ?? null : null);
+            // (the quotes have a backslash before them in JSON)
+            if (preg_match_all('/data-entry-id=\\\\*"(\d+)/', $value, $matches) > 0) {
+                [$copyId, $fieldId] = [(int) $text['elementId'], (int) $text['fieldId']];
+                $ids = [...$found[$copyId][$fieldId] ?? [], ...array_map('intval', $matches[1])];
+                $found[$copyId][$fieldId] = array_values(array_unique($ids));
+            }
+        }
+
+        return $found;
     }
 
     /** What a field of nested elements (Matrix, Addresses, CKEditor, a plugin's) saves them with, if it's one */

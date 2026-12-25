@@ -12,7 +12,6 @@ use craft\base\NestedElementInterface;
 use craft\behaviors\DraftBehavior;
 use craft\controllers\ElementsController;
 use craft\db\Table;
-use craft\elements\Address;
 use craft\elements\Entry;
 use craft\elements\NestedElementManager;
 use craft\elements\User;
@@ -38,6 +37,7 @@ use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\NestedElements;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\helpers\QueuedJobs;
+use livehand\abtestcraft\helpers\RecordedChanges;
 use livehand\abtestcraft\helpers\RequiredBlocks;
 use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\helpers\VisitorRequest;
@@ -497,7 +497,10 @@ class VariantDraftsService extends Component
         // (before the rest: that changes when blocks were last merged, which this goes by, R22-R-2)
         $this->noteRemovedBlocks((int) $draft->id);
         [$changedIds, $copiesInside] = $this->settleRemovedBlocks($draft);
-        $this->markChangedInFull($changedIds);
+        // The merge brings the draft's own copies everything they didn't change themselves, as it should. Going by
+        // what Craft still had recorded for the page's blocks, publishing put a block's old text back, and a revert
+        // didn't reach the variant (R20-V3)
+        RecordedChanges::addAll($changedIds);
         $this->shareChangedNestedFields((int) $draft->id);
         $before = $this->blockOrder((int) $draft->id);
         try {
@@ -1345,16 +1348,6 @@ class VariantDraftsService extends Component
         }
     }
 
-    /** An address's own values: Craft keeps track of each as an attribute, not as a field */
-    private const ADDRESS_ATTRIBUTES = [
-        'title', 'fullName', 'firstName', 'lastName', 'organization', 'organizationTaxId', 'countryCode',
-        'administrativeArea', 'locality', 'dependentLocality', 'postalCode', 'sortingCode', 'addressLine1',
-        'addressLine2', 'addressLine3', 'latitude', 'longitude',
-    ];
-
-    /** What a revert brings back on the page itself, beside its fields */
-    private const PAGE_ATTRIBUTES = ['title', 'slug', 'typeId', 'fieldLayoutId', 'postDate', 'expiryDate', 'authorIds'];
-
     /** Whether mergePagesWithSavedBlocks() runs at the end of this request */
     private bool $mergesAfterRequest = false;
 
@@ -1549,44 +1542,6 @@ class VariantDraftsService extends Component
             ->column();
         foreach ($copies as $copyId) {
             $this->shareChangedNestedFields((int) $copyId, $depth + 1);
-        }
-    }
-
-    /**
-     * Blocks the page changed since they were last merged into the draft's own copies of them count as changed in
-     * full: the merge brings the copy everything it didn't change itself, as it should. Craft's merge goes by its
-     * record of each change, which its clean-up (`gc`) deletes for a page's blocks, as it looks only for drafts of the
-     * block itself: publishing put a block's old text back, and a revert didn't reach the variant (R20-V3).
-     *
-     * @param int[] $canonicalIds The page's blocks, and the blocks they're in
-     */
-    private function markChangedInFull(array $canonicalIds): void
-    {
-        $now = Db::prepareDateForDb(new \DateTime());
-        foreach (array_unique($canonicalIds) as $id) {
-            $blocks = Craft::$app->getElements()->createElementQuery(
-                Craft::$app->getElements()->getElementTypeById($id) ?? Entry::class
-            )->id($id)->site('*')->status(null)->all();
-            foreach ($blocks as $block) {
-                $attributes = match (true) {
-                    // The page itself, when it's reverted
-                    $block instanceof Entry && $block->sectionId !== null => self::PAGE_ATTRIBUTES,
-                    $block instanceof Entry =>
-                        ['title', 'slug', 'enabled', 'enabledForSite', 'typeId', 'fieldLayoutId'],
-                    $block instanceof Address => ['enabled', ...self::ADDRESS_ATTRIBUTES],
-                    default => ['enabled'],
-                };
-                $key = ['elementId' => $id, 'siteId' => (int) $block->siteId];
-                $values = ['dateUpdated' => $now, 'propagated' => false];
-                foreach ($attributes as $attribute) {
-                    $row = $key + ['attribute' => $attribute];
-                    Db::upsert(Table::CHANGEDATTRIBUTES, $row + $values, $values, [], false);
-                }
-                foreach ($block->getFieldLayout()?->getCustomFields() ?? [] as $field) {
-                    $row = $key + ['fieldId' => $field->id, 'layoutElementUid' => $field->layoutElement->uid];
-                    Db::upsert(Table::CHANGEDFIELDS, $row + $values, $values, [], false);
-                }
-            }
         }
     }
 
@@ -1983,46 +1938,22 @@ class VariantDraftsService extends Component
      */
     private function keepEntriesInText(array $canonicalIds): void
     {
-        $textFields = [];
-        foreach (Craft::$app->getFields()->getAllFields(false) as $field) {
-            $id = (int) $field->id;
-            if (is_a($field, 'craft\\ckeditor\\Field')) {
-                $textFields[] = $id;
-            }
-        }
-        if ($textFields === []) {
-            return;
-        }
-
-        // Only text the variant changed: Craft replaces the rest with the page's
-        $texts = (new Query())
-            ->select(['f.elementId', 'f.fieldId', 's.content'])
-            ->from(['f' => Table::CHANGEDFIELDS])
-            ->innerJoin(
-                ['s' => Table::ELEMENTS_SITES],
-                '[[s.elementId]] = [[f.elementId]] and [[s.siteId]] = [[f.siteId]]'
-            )
-            ->where(['f.elementId' => array_keys($canonicalIds), 'f.fieldId' => $textFields])
-            ->all();
-        foreach ($texts as $text) {
-            $ownerId = (int) $text['elementId'];
-            // (in the stored JSON, the quotes have a backslash before them)
-            if (!preg_match_all('/data-entry-id=\\\\*"(\d+)/', (string) $text['content'], $matches)) {
-                continue;
-            }
-            $ids = (new Query())
-                ->select(['e.id'])
-                ->from(['e' => Table::ENTRIES])
-                ->innerJoin(['el' => Table::ELEMENTS], '[[el.id]] = [[e.id]]')
-                ->where([
-                    'e.id' => array_map('intval', array_unique($matches[1])),
-                    'e.fieldId' => (int) $text['fieldId'],
-                    'e.primaryOwnerId' => $canonicalIds[$ownerId],
-                ])
-                ->andWhere(['not', ['el.dateDeleted' => null]])
-                ->column();
-            foreach ($ids as $id) {
-                $this->keepEntryInText((int) $id, $ownerId, $canonicalIds[$ownerId]);
+        foreach (NestedElements::inChangedText(array_keys($canonicalIds)) as $ownerId => $idsByField) {
+            foreach ($idsByField as $fieldId => $idsInText) {
+                $ids = (new Query())
+                    ->select(['e.id'])
+                    ->from(['e' => Table::ENTRIES])
+                    ->innerJoin(['el' => Table::ELEMENTS], '[[el.id]] = [[e.id]]')
+                    ->where([
+                        'e.id' => $idsInText,
+                        'e.fieldId' => $fieldId,
+                        'e.primaryOwnerId' => $canonicalIds[$ownerId],
+                    ])
+                    ->andWhere(['not', ['el.dateDeleted' => null]])
+                    ->column();
+                foreach ($ids as $id) {
+                    $this->keepEntryInText((int) $id, $ownerId, $canonicalIds[$ownerId]);
+                }
             }
         }
     }
@@ -2351,6 +2282,14 @@ class VariantDraftsService extends Component
     }
 
     /**
+     * @return int[] The blocks brought back inside a copy the variant kept, at any depth
+     */
+    public function keptBlocksIn(int $copyId): array
+    {
+        return array_map('intval', $this->keptBlocks()[(string) $copyId]['restored'] ?? []);
+    }
+
+    /**
      * Read at most once a second (a delete asks about every element deleted), so a long-running process (a queue
      * worker) sees what other requests recorded since (R17-V3)
      *
@@ -2431,7 +2370,7 @@ class VariantDraftsService extends Component
 
         // Craft's clean-up (`gc`) deletes a page's records while it has no drafts. Changes from before the test that
         // the revert undoes had none left to mark: the variant kept them, and publishing put them back (R21-E-F2).
-        $this->markChangedInFull([(int) $page->id]);
+        RecordedChanges::addAll([(int) $page->id]);
 
         // The revert's own save of the page already merged into the drafts' copies of its blocks, so Craft sees them
         // as up to date and skips them: they're marked as not merged since they were made

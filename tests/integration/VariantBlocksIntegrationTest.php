@@ -169,7 +169,8 @@ class VariantBlocksIntegrationTest extends Unit
             $form->save();
         }
         $draftId = (int) $test->getVariantEntry()->id;
-        $this->assertEqualsCanonicalizing([$ids[4], $ids[5]], NestedElements::belongingTo([$draftId])[$draftId]);
+        $copies = NestedElements::belongingTo([$draftId])[$draftId];
+        $this->assertEqualsCanonicalizing([$ids[4], $ids[5]], array_values($copies));
         $this->saveBlocks($page, $matrix, ['X', 'K', 'New'], [
             'K' => ['enabled' => false] + $group('K', null),
             'New' => ['enabled' => false] + $group('New', null),
@@ -954,9 +955,10 @@ class VariantBlocksIntegrationTest extends Unit
             $isBlock = fn(int $id): bool => $elements->getElementTypeById($id) === Entry::class;
             $blocks = array_filter($copies, $isBlock, ARRAY_FILTER_USE_KEY);
             if ($isWith) {
-                $this->assertEqualsCanonicalizing([$ids[0], $ids[1], $ids[4]], $blocks);
+                $this->assertEqualsCanonicalizing([$ids[0], $ids[1], $ids[4]], array_values($blocks));
             } else {
                 $this->assertCount(3, $blocks);
+                $this->beforeTheUpdate();
                 $copyIds = array_keys($copies);
                 Db::update('{{%elements}}', ['canonicalId' => null], ['id' => $copyIds], updateTimestamp: false);
             }

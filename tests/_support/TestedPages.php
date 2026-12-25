@@ -17,6 +17,7 @@ use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
+use livehand\abtestcraft\services\VariantRepairsService;
 use yii\base\ActionEvent;
 use yii\base\Controller;
 use yii\base\Event;
@@ -137,6 +138,7 @@ trait TestedPages
         ]]);
         $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
         $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)->orderBy(['elements.id' => SORT_DESC])->one();
+        $this->makeBlocksOlder($page, compact('matrix', 'inner'));
         Clock::nextSecond();
         $test = $this->newTest($page);
         if ($variants === 2) {
@@ -167,6 +169,17 @@ trait TestedPages
         $this->useLanguages($languages);
 
         return $this->testOnAPageWithAGroup();
+    }
+
+    /** For the rest of the test, as if the site is still to be updated from 1.11.0 or earlier */
+    private function beforeTheUpdate(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $updatedAt = $state->get(VariantRepairsService::REPAIRED_KEY);
+        $state->delete(VariantRepairsService::REPAIRED_KEY);
+        $this->undo[] = fn() => $updatedAt === null
+            ? $state->delete(VariantRepairsService::REPAIRED_KEY)
+            : $state->set(VariantRepairsService::REPAIRED_KEY, $updatedAt);
     }
 
     /** Someone else who edits pages and variants */
@@ -240,6 +253,21 @@ trait TestedPages
         }
 
         return $ids;
+    }
+
+    /**
+     * As if an entry's blocks had been added an hour ago: nobody adds one, and changes it in a variant, in one minute
+     *
+     * @param array<string, mixed> $on See testOnAPageWithAGroup()
+     */
+    private function makeBlocksOlder(Entry $owner, array $on): void
+    {
+        $ids = $this->idsIn($owner, $on);
+        $copies = (new Query())->select(['id'])->from('{{%elements}}')->where(['canonicalId' => $ids])->column();
+        $date = Db::prepareDateForDb(new \DateTime('-1 hour'));
+        // (hidden ones have none from Craft 5.10 on)
+        $where = ['and', ['id' => [...$ids, ...$copies]], ['not', ['postDate' => null]]];
+        Db::update('{{%entries}}', ['postDate' => $date], $where, updateTimestamp: false);
     }
 
     /** The variant changes Y1, so it has its own X and Y1. (Blocks it hasn't changed are the page's own.) */
@@ -340,14 +368,14 @@ trait TestedPages
     private function recordAsChanged(Entry $own, string $matrix): void
     {
         $field = $own->getFieldLayout()->getFieldByHandle($matrix);
+        $now = ['dateUpdated' => Db::prepareDateForDb(new \DateTime())];
         Db::upsert('{{%changedfields}}', [
             'elementId' => $own->id,
             'siteId' => $own->siteId,
             'fieldId' => $field->id,
             'layoutElementUid' => $field->layoutElement->uid,
-            'dateUpdated' => Db::prepareDateForDb(new \DateTime()),
             'propagated' => false,
-        ], false, updateTimestamp: false);
+        ] + $now, $now, updateTimestamp: false);
     }
 
     /** What Craft 5.5 to 5.12.5 records when a block's draft moves into the editor's draft of the page */
@@ -391,9 +419,9 @@ trait TestedPages
         Clock::nextSecond();
     }
 
-    private function publishWinner(Test $test): void
+    private function publishWinner(Test $test, string $variant = Test::VARIANT_VARIANT): void
     {
-        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, $variant));
         $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
         RequestEnd::reach();
     }
