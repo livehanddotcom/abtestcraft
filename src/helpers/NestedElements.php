@@ -9,6 +9,7 @@ use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Entry;
 use craft\elements\NestedElementManager;
+use craft\helpers\Db;
 use craft\helpers\Json;
 
 /**
@@ -131,6 +132,24 @@ final class NestedElements
         }
 
         return $found;
+    }
+
+    /**
+     * What drafts have inside their own blocks is a copy of nothing from now on
+     *
+     * @param int[] $draftIds
+     */
+    public static function unlinkInsideBlocks(array $draftIds): void
+    {
+        $owners = $draftIds;
+        for ($depth = 0; $owners !== [] && $depth < self::MAX_DEPTH; $depth++) {
+            $blocks = array_replace(...self::belongingTo($owners));
+            $copyIds = array_keys(array_filter($blocks));
+            if ($depth > 0 && $copyIds !== []) {
+                Db::update(Table::ELEMENTS, ['canonicalId' => null], ['id' => $copyIds], [], false);
+            }
+            $owners = array_keys($blocks);
+        }
     }
 
     /**

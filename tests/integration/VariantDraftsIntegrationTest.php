@@ -2146,6 +2146,58 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * The slideout of a block in the variant is typed in or saved while the page is saved: what's in it is merged with
+     * the page's as well, and then applied to the variant's block. Slideouts of the page, and of someone's own draft,
+     * are left to Craft
+     *
+     * @group needs-slideouts
+     */
+    public function testASlideoutInAVariantWaitsForThePagesChange(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $this->testWithSlideouts();
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        $variant = $test->getVariantEntry();
+        $own = Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id);
+        [$x, $k] = $this->blocksOf($variant, $matrix);
+        $mustWait = function () use ($page): bool {
+            $lock = "abtestcraft:saved:{$page->id}";
+            $isFree = Craft::$app->getMutex()->acquire($lock);
+
+            return !($isFree && Craft::$app->getMutex()->release($lock));
+        };
+        $new = 'save-nested-element-for-derivative';
+        $requests = [
+            'typing in the variant\'s own' => ['save-draft', $x, $variant, null, true],
+            'saving it' => ['apply-draft', $x, $variant, null, true],
+            'saving it as it is' => ['save', $x, $variant, null, true],
+            'typing in one it shares' => ['save-draft', $k, $variant, null, true],
+            'saving that' => [$new, $k, $page, $variant, true],
+            'saving it on the page' => ['apply-draft', $k, $page, null, false],
+            'saving it in someone\'s own draft' => [$new, $k, $page, $own, false],
+            // (Craft locks the page first then, and only after that the plugin does. The other way round, two people who
+            // save it at the same moment would wait for each other)
+            'saving the page' => ['save', $page, null, null, false],
+            'saving what was typed in it' => ['apply-draft', $page, null, null, false],
+        ];
+        $this->duringTwoRequests(function (callable $one, callable $other) use ($requests, $mustWait): void {
+            foreach ($requests as $what => [$action, $block, $owner, $newOwner, $isHeld]) {
+                foreach ([[$this->admin, $isHeld], [null, false]] as [$user, $expected]) {
+                    $one(fn() => $this->startRequest($action, [
+                        'elementId' => $block->id,
+                        'ownerId' => $owner?->id,
+                        'newOwnerId' => $newOwner?->id,
+                    ], $user));
+                    $this->assertSame($expected, $other($mustWait), $what . ($user ? '' : ', not logged in'));
+                    $one(fn() => RequestEnd::reach());
+                    $this->assertFalse($other($mustWait), "{$what}: it has let go of it");
+                }
+            }
+        });
+    }
+
+    /**
      * Someone starts typing in the page while it's saved, or its variant published. The draft Craft makes for them had the
      * content from before that, and was made after it: Craft took it for up to date, and saving it undid the change.
      */

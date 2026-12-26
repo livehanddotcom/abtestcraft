@@ -982,9 +982,10 @@ class VariantDraftsService extends Component
      * without a lock, and took the result for up to date: a variant that was saved while the page was being merged into
      * it had the title, dates and authors from before that, and a draft made while the page was being saved had its old
      * content. Publishing the one, or saving the other, then undid the change on the page. So they wait for their turn,
-     * before Craft reads the draft or the page.
+     * before Craft reads the draft or the page. The same goes for the slideout of a block in a variant, also as it's
+     * saved.
      */
-    private function beforeDraftSaved(): void
+    private function beforeDraftSaved(bool $isTyping): void
     {
         // (Craft hasn't checked yet whether this comes from anyone who's logged in: nobody else is waited for)
         if (!$this->hasDraftTests() || Craft::$app->getUser()->getIsGuest()) {
@@ -992,20 +993,26 @@ class VariantDraftsService extends Component
         }
         $request = Craft::$app->getRequest();
         $draftId = (int) $request->getBodyParam('draftId');
-        // (someone's own draft that's there already is left to Craft, which merges the page into it when it's applied)
-        $pageId = (new Query())
-            ->select(['t.controlEntryId'])
-            ->from(['t' => TestRecord::tableName()])
-            ->innerJoin(['v' => VariantsService::TABLE], '[[v.testId]] = [[t.id]]')
-            ->where(['not', ['v.draftId' => null]])
-            ->andWhere($draftId
-                ? ['v.draftId' => $draftId]
-                : ['t.controlEntryId' => (int) $request->getBodyParam('elementId')])
-            ->scalar();
+        $ownerId = (int) ($request->getBodyParam('newOwnerId') ?: $request->getBodyParam('ownerId'));
+        $pageId = match (true) {
+            $ownerId > 0 => ABTestCraft::getInstance()->variantBlocks->pageOfVariantWith($ownerId),
+            // (someone's own draft that's there already is left to Craft, which merges the page into it when it's
+            // applied)
+            $isTyping => (int) (new Query())
+                ->select(['t.controlEntryId'])
+                ->from(['t' => TestRecord::tableName()])
+                ->innerJoin(['v' => VariantsService::TABLE], '[[v.testId]] = [[t.id]]')
+                ->where(['not', ['v.draftId' => null]])
+                ->andWhere($draftId
+                    ? ['v.draftId' => $draftId]
+                    : ['t.controlEntryId' => (int) $request->getBodyParam('elementId')])
+                ->scalar(),
+            default => null,
+        };
         if (!$pageId) {
             return;
         }
-        $unlock = $this->takeLock(self::SAVED_LOCK . (int) $pageId);
+        $unlock = $this->takeLock(self::SAVED_LOCK . $pageId);
         if ($unlock !== null) {
             Craft::$app->onAfterRequest($unlock);
         }
@@ -1235,8 +1242,10 @@ class VariantDraftsService extends Component
 
         // (before OpenDraftForm's, which compares the post with the draft)
         Event::on(ElementsController::class, Controller::EVENT_BEFORE_ACTION, function (ActionEvent $event) {
-            if ($event->action->id === 'save-draft') {
-                FailOpen::run('Waiting for a tested page to be saved', fn() => $this->beforeDraftSaved());
+            $id = $event->action->id;
+            if (in_array($id, ['save-draft', 'save', 'apply-draft', 'save-nested-element-for-derivative'], true)) {
+                $wait = fn() => $this->beforeDraftSaved($id === 'save-draft');
+                FailOpen::run('Waiting for a tested page to be saved', $wait);
             }
         });
 

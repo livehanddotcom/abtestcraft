@@ -7,12 +7,17 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\base\Element;
+use craft\db\Connection;
 use craft\db\Query;
 use craft\elements\Entry;
+use craft\events\ElementEvent;
 use craft\fields\Matrix;
 use craft\helpers\Db;
+use craft\services\Drafts;
+use craft\services\Elements;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\NestedElements;
+use livehand\abtestcraft\migrations\Install;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\tests\Support\Clock;
 use livehand\abtestcraft\tests\Support\EntryForm;
@@ -368,11 +373,19 @@ class VariantBlocksIntegrationTest extends Unit
             'sortOrder' => [...array_values($x->blocks($inner)), 'new1'],
             'entries' => ['new1' => $item('N')],
         ]]);
-        // (nothing but the title: the form doesn't send the blocks then, which would put them in order)
+        // (nothing but the title: the form doesn't send the blocks then, which would put them in order. From 5.9.18 to
+        // 5.9.23, Craft deleted the variant's for those the slideout had of its own)
+        $strays = fn(): int => (int) (new Query())
+            ->from(['e' => '{{%elements}}'])
+            ->leftJoin(['entry' => '{{%entries}}'], '[[entry.id]] = [[e.id]]')
+            ->where(['e.type' => Entry::class, 'entry.id' => null])
+            ->count();
+        $before = $strays();
         $form->open($matrix, 'X (new)')->type('X (variant)')->save();
         $form->save();
         $variant = ['X (variant)', '- Y1', '- Y2', '- Y3', '- N', 'K'];
         $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->assertSame($before, $strays(), 'What the slideout had of its own is gone');
         $this->publishWinner($test);
         $this->assertSame($variant, $this->shown($page, $on));
     }
@@ -781,8 +794,12 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame(['X: the page\'s', 'K'], $read($test->getVariantEntry()));
 
         $form = EntryForm::of($test->getVariantEntry(), $this->admin);
-        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->open($matrix, 'X')->type('X (new)')->save();
         $form->save();
+        // (only the block around it, again: the variant still shares the content block with the page then)
+        $form->open($matrix, 'X (new)')->type('X (variant)')->save();
+        $form->save();
+        $this->assertSame(['X (variant): the page\'s', 'K'], $read($test->getVariantEntry()));
         foreach (['the variant\'s', 'the variant\'s, corrected'] as $what) {
             $form = EntryForm::of($test->getVariantEntry(), $this->admin);
             $x = $form->open($matrix, 'X (variant)')->type(null, $say('?'));
@@ -1383,6 +1400,283 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($variant, $see($test->getVariantEntry()));
         $this->publishWinner($test);
         $this->assertSame($variant, $see($page));
+    }
+
+    /** @return array<string, array{int}> */
+    public static function placesToFail(): array
+    {
+        return ['with the block itself' => [1], 'with one inside it' => [2]];
+    }
+
+    /**
+     * As a slideout is saved, what the page has changed in the block since is merged into its draft first. If that fails
+     * (another plugin can stop it), it's tried once more as Craft merges it, and the blocks inside are there in any
+     * case. It waits for a lock as long as Craft does, which writes the same next: with a limit of two seconds, a busy
+     * database cost the variant's block everything inside it, up to Craft 5.9.17
+     *
+     * @dataProvider placesToFail
+     * @group needs-slideouts
+     */
+    public function testASlideoutKeepsItsBlocksIfThePagesChangeCantBeMergedIntoIt(int $place): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $inner);
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $slideout = $form->open($matrix, 'X (variant)')->type('X (typed)');
+        $y1 = $slideout->blocks($inner)['Y1'];
+        $slideout->type(null, [$inner => [
+            'sortOrder' => array_values($slideout->blocks($inner)),
+            'entries' => ["uid:{$y1}" => $item('Y1 (typed)')],
+        ]]);
+        Clock::nextSecond();
+        $ids = array_map('strval', array_slice($this->idsIn($page, $on), 1, 3));
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', [
+            'sortOrder' => [...$ids, 'new1'],
+            'entries' => [
+                $ids[0] => ['enabled' => false] + $item('Y1'),
+                $ids[1] => $item('Y2 (new)'),
+                'new1' => $item('N'),
+            ],
+        ])]);
+        Clock::nextSecond();
+
+        $db = Craft::$app->getDb();
+        $limit = fn(): string => (string) $db->createCommand(
+            $db->getIsPgsql() ? 'SHOW lock_timeout' : 'SELECT @@SESSION.innodb_lock_wait_timeout'
+        )->queryScalar();
+        $limits = [];
+        $fail = function (ElementEvent $event) use (&$limits, $limit, $place): void {
+            if (count($limits) < $place && $event->element->mergingCanonicalChanges) {
+                $limits[] = $limit();
+                if (count($limits) === $place) {
+                    throw new \RuntimeException('It fails');
+                }
+            }
+        };
+        Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, $fail);
+        try {
+            $slideout->save();
+        } finally {
+            Event::off(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, $fail);
+        }
+        $form->save();
+        $this->assertSame(array_fill(0, $place, $limit()), $limits);
+        $variant = ['X (typed)', '- Y1 (typed) (hidden)', '- Y2 (new)', '- Y3', '- N', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->assertSame(['X', '- Y1 (hidden)', '- Y2 (new)', '- Y3', '- N', 'K'], $this->shown($page, $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+    }
+
+    /**
+     * What the plugin does before Craft saves the slideout of the variant's own block fails, as with a deadlock. Craft
+     * would go on without it: up to 5.9.17, the block lost everything inside it. So it isn't saved, and its editor can
+     * do that again
+     *
+     * @group needs-slideouts
+     */
+    public function testASlideoutThatCantBePreparedIsntSaved(): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on;
+        $this->changeTwice($on, fn(): Entry => $test->getVariantEntry());
+        [$onPage, $before] = [$this->shown($page, $on), $this->shown($test->getVariantEntry(), $on)];
+
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $slideout = $form->open($matrix, 'X (2)')->type('X (3)');
+        [$isNext, $isDone] = [false, false];
+        $arm = function () use (&$isNext, &$isDone): void {
+            $isNext = !$isDone;
+        };
+        $fail = function () use (&$isNext, &$isDone): void {
+            if ($isNext) {
+                [$isNext, $isDone] = [false, true];
+                throw new \RuntimeException('It fails');
+            }
+        };
+        // (it comes before the plugin's own)
+        Event::on(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, $arm, append: false);
+        Event::on(Connection::class, Connection::EVENT_BEGIN_TRANSACTION, $fail);
+        try {
+            $slideout->save();
+            $this->fail('It was saved');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('It fails', $e->getMessage());
+        } finally {
+            Event::off(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, $arm);
+            Event::off(Connection::class, Connection::EVENT_BEGIN_TRANSACTION, $fail);
+        }
+        $this->assertSame($before, $this->shown($test->getVariantEntry(), $on));
+        $this->assertSame($onPage, $this->shown($page, $on));
+
+        $slideout->save();
+        $form->save();
+        $this->assertSame(['X (3)', ...array_slice($before, 1)], $this->shown($test->getVariantEntry(), $on));
+        $this->assertSame($onPage, $this->shown($page, $on));
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function draftsOfATestedPage(): array
+    {
+        return ['the variant' => [false], 'someone\'s own' => [true]];
+    }
+
+    /**
+     * A test is deleted for good, but drafts of its page stay. What they have inside their own blocks is still linked
+     * with the page's, thanks to the plugin. Up to Craft 5.9.17, Craft deleted it as the outer one was saved again then,
+     * and up to 5.9.23 it wrote what was changed into the page's own blocks
+     *
+     * @dataProvider draftsOfATestedPage
+     * @group needs-slideouts
+     */
+    public function testADraftKeepsItsBlocksOnceItsTestIsGone(bool $isSomeonesOwn): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on;
+        $onPage = $this->shown($page, $on);
+        $draftId = (int) ($isSomeonesOwn
+            ? Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id)
+            : $test->getVariantEntry())->draftId;
+        $read = fn(): Entry => Entry::find()->draftId($draftId)->siteId($page->siteId)->status(null)->one();
+        $this->changeTwice($on, $read);
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertTrue($tests->deleteTest($test));
+        $this->assertTrue($tests->hardDeleteTest($tests->getTestById((int) $test->id)));
+        $this->assertFalse(ABTestCraft::getInstance()->variantDrafts->isVariantDraft($draftId));
+
+        $form = EntryForm::of($read(), $this->admin);
+        $form->open($matrix, 'X (2)')->type('X (3)')->save();
+        $form->save();
+        $this->assertSame(['X (3)', ...array_slice($onPage, 1)], $this->shown($read(), $on));
+
+        $form = EntryForm::of($read(), $this->admin);
+        $x = $form->open($matrix, 'X (3)');
+        $x->open($inner, 'Y2')->type('Y2 (draft)')->save();
+        $x->sort($inner, ['Y3', 'Y1', 'Y2 (draft)'])->save();
+        $form->save();
+        $changed = ['X (3)', '- Y3', '- Y1', '- Y2 (draft)', 'K'];
+        $this->assertSame($changed, $this->shown($read(), $on));
+        $this->assertSame($onPage, $this->shown($page, $on));
+        Craft::$app->getDrafts()->applyDraft($read());
+        RequestEnd::reach();
+        $this->assertSame($changed, $this->shown($page, $on));
+    }
+
+    /**
+     * The same, once the plugin is uninstalled: nobody looks after those drafts any more
+     *
+     * @group needs-slideouts
+     */
+    public function testADraftKeepsItsBlocksOnceThePluginIsUninstalled(): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on;
+        $onPage = $this->shown($page, $on);
+        $this->changeTwice($on, fn(): Entry => $test->getVariantEntry());
+        $ids = $this->idsIn($test->getVariantEntry(), $on);
+        $isLinked = fn(): array => array_map(
+            fn(?int $canonicalId) => $canonicalId !== null,
+            array_values(array_replace(array_flip($ids), array_map(
+                fn(?string $canonicalId) => $canonicalId === null ? null : (int) $canonicalId,
+                (new Query())->select(['id', 'canonicalId'])->from('{{%elements}}')->where(['id' => $ids])->pairs()
+            )))
+        );
+        // (from 5.10 on, Craft looks after them itself)
+        $isSafe = version_compare(Craft::$app->getVersion(), '5.10', '>=');
+        $this->assertSame([true, true, true, true, false], $isLinked());
+
+        // (undone at once: the suite can run against a database with other tests)
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        try {
+            (fn() => $this->releaseBlocks())->call(new Install());
+            $links = $isLinked();
+        } finally {
+            $transaction->rollBack();
+        }
+        $this->assertSame($isSafe ? [true, true, true, true, false] : [true, false, false, false, false], $links);
+
+        if (!$isSafe) {
+            NestedElements::unlinkInsideBlocks([(int) $test->getVariantEntry()->id]);
+        }
+        $variant = fn(string $title): array => [$title, ...array_slice($onPage, 1)];
+        SwitchedOff::during(function () use ($test, $matrix, $on, $variant): void {
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $form->open($matrix, 'X (2)')->type('X (3)')->save();
+            $form->save();
+            $this->assertSame($variant('X (3)'), $this->shown($test->getVariantEntry(), $on));
+            Craft::$app->getDrafts()->applyDraft($test->getVariantEntry());
+            RequestEnd::reach();
+        });
+        $this->assertSame($variant('X (3)'), $this->shown($page, $on));
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function editors(): array
+    {
+        return ['in a draft of their own' => [false], 'on the page itself' => [true]];
+    }
+
+    /**
+     * Someone changes a block of the tested page, and then others inside it, while a colleague changes one in there. For
+     * Craft, those inside are the editor's from the second change on, and it undoes the colleague's. The plugin keeps
+     * them copies of the page's: Craft would leave the editor's changes out then, as it has only recorded them in there
+     *
+     * @dataProvider editors
+     * @group needs-slideouts
+     */
+    public function testWhatAnEditorAndAColleagueChangeInsideABlockIsOnThePage(bool $isOnThePage): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $ids = $this->idsIn($page, $on);
+        $own = $isOnThePage ? $page : Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id);
+        $form = EntryForm::of($own, $this->admin);
+        $form->open($matrix, 'X')->type('X (1)')->save();
+        $form->open($matrix, 'X (1)')->type('X (2)')->save();
+        $change = function (string $title) use ($form, $matrix, $inner): void {
+            $x = $form->open($matrix, 'X (2)');
+            $x->open($inner, $title)->type("{$title} (editor)")->save();
+            $x->save();
+        };
+        $change('Y1');
+        Clock::nextSecond();
+        $ys = array_map('strval', array_slice($ids, 1, 3));
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', [
+            'sortOrder' => $ys,
+            'entries' => [$ys[2] => $item('Y3 (colleague)')],
+        ])]);
+        Clock::nextSecond();
+        $change('Y2');
+        $form->save();
+        if (!$isOnThePage) {
+            $draft = Entry::find()->draftId($own->draftId)->siteId($page->siteId)->status(null)->one();
+            Craft::$app->getDrafts()->applyDraft($draft);
+            RequestEnd::reach();
+        }
+
+        $expected = ['X (2)', '- Y1 (editor)', '- Y2 (editor)', '- Y3 (colleague)', 'K'];
+        $this->assertSame($expected, $this->shown($page, $on));
+        $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
+        $this->assertSame($expected, $this->shown($test->getVariantEntry(), $on), 'The variant, which has none of its own');
+    }
+
+    /**
+     * Someone changes group X in its slideout in a draft of the page, twice: "X (1)", then "X (2)"
+     *
+     * @param array<string, mixed> $on See testOnAPageWithAGroup()
+     * @param \Closure(): Entry $read The draft
+     */
+    private function changeTwice(array $on, \Closure $read): void
+    {
+        foreach (['X' => 'X (1)', 'X (1)' => 'X (2)'] as $from => $to) {
+            $form = EntryForm::of($read(), $this->admin);
+            $form->open($on['matrix'], $from)->type($to)->save();
+            $form->save();
+        }
     }
 
     /**

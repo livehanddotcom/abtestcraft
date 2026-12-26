@@ -143,7 +143,7 @@ When several people work on a tested page at the same moment, saving it, editing
 
 For bigger changes to the page, end the test first, or make the same change in the variant draft.
 
-Uninstalling ABTestCraft leaves variant drafts as regular drafts. It deletes every test and its results, and leaves `config/abtestcraft.php` where it is. To stop tests but keep them, switch the plugin off in **Settings → Plugins** instead.
+Uninstalling ABTestCraft leaves variant drafts as regular drafts. It deletes every test and its results, and leaves `config/abtestcraft.php` where it is. To stop tests but keep them, switch the plugin off in **Settings → Plugins** instead. While it's off, don't edit the variants' drafts: before Craft 5.10, blocks inside a block that a draft has changed can then be deleted, or replace the page's.
 
 ### Use a different entry
 

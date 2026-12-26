@@ -103,6 +103,20 @@ final class FailOpen
         return LockWait::bounded(fn() => self::runInSavepoint($what, $work, $fallback));
     }
 
+    /**
+     * Run $work as run() does, but wait for locks as long as Craft does: for the plugin's part in saving what Craft
+     * writes itself next. With a limit, Craft waited for the same lock after it, and then went on without that part.
+     *
+     * @template T
+     * @param callable(): T $work
+     * @param T $fallback
+     * @return T
+     */
+    public static function runWithoutLimit(string $what, callable $work, mixed $fallback = null): mixed
+    {
+        return self::runInSavepoint($what, $work, $fallback);
+    }
+
     private static function runInSavepoint(string $what, callable $work, mixed $fallback): mixed
     {
         $db = Craft::$app->getDb();
