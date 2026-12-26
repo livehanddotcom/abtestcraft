@@ -74,8 +74,8 @@ jobs:
 
   # The integration tests need a Craft site with a database, and the front-end
   # tests a web server for it: tests/ci/setup-site.sh builds a site from scratch.
-  # Newest everything on Postgres, oldest supported and one in between on MySQL, and upgrades from
-  # earlier releases (with traffic recorded by that release): 1.0.0 on each
+  # Newest everything on Postgres, oldest supported on MySQL, one version in between on each, and upgrades
+  # from earlier releases (with traffic recorded by that release): 1.0.0 on each
   # database, then 1.1.0, 1.2.0 and 1.8.0. The Commerce jobs (Postgres and MySQL) add
   # Craft Commerce (with a second site and store) for the commerce test group,
   # which the other jobs leave out, then remove it again.
@@ -117,6 +117,12 @@ jobs:
             db: mysql
             port: 3306
             craft: '5.9.6'
+          # From 5.9.18 to 5.9.23, the last 5.9, Craft saved what's inside a draft's own blocks in a way of its own
+          - label: Postgres, PHP 8.3, Craft 5.9.23
+            php: '8.3'
+            db: pgsql
+            port: 5432
+            craft: '5.9.23'
           - label: Upgrade from 1.0.0, Postgres
             php: '8.3'
             db: pgsql
