@@ -26,6 +26,7 @@ use craft\services\UserPermissions;
 use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
+use livehand\abtestcraft\helpers\AddedSites;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\FormAnswer;
 use livehand\abtestcraft\helpers\OpenDraftForm;
@@ -636,6 +637,7 @@ class ABTestCraft extends BasePlugin
         $this->variantDrafts->registerEvents();
         $this->variantBlocks->registerEvents();
         RequiredBlocks::registerEvents();
+        AddedSites::registerEvents();
 
         // Variant entries of running tests stay out of SEOmatic's sitemaps (built by queue jobs and console too)
         $this->seo->registerSitemapEvents();

@@ -2411,6 +2411,32 @@ class VariantBlocksIntegrationTest extends Unit
     }
 
     /**
+     * R44-O-23: a language is added during a test. CKEditor starts a block's text there with copies of its entries, in
+     * the page and in the variant, and as it puts them into the text, Craft records that as changed. So the variant,
+     * which has only changed the block's title, kept the text as it was, and publishing it undid the page's translation
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testATextInALanguageAddedDuringATestFollowsThePage(): void
+    {
+        $on = $this->testWithARichText();
+        ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'retitle' => $retitle, 'typeText' => $typeText] = $on;
+        $retitle($test->getVariantEntry(), 'X (variant)');
+        $other = $this->addLanguage($page);
+        $typeText($other, 'Translated');
+        $translated = $this->textOf($groupIn($other), $field);
+        $this->assertStringStartsWith('Translated: ', $translated);
+        $variant = Entry::find()->id($test->getVariantEntry()->id)->drafts()->siteId($other->siteId)->status(null)->one();
+        $this->assertSame($translated, $this->textOf($groupIn($variant), $field));
+
+        $this->publishWinner($test);
+        $this->assertSame('X (variant)', $groupIn($page)->title);
+        $this->assertSame('Text: C1, C2', $this->textOf($groupIn($page), $field));
+        $this->assertSame($translated, $this->textOf($groupIn($other), $field));
+    }
+
+    /**
      * Someone has changed a block in their own draft of the page, twice, and a colleague deletes it from the page. Once
      * the draft is saved, the block is back, with the entries in its text: nobody but Craft looks after those, and it
      * does if the draft has its own copies

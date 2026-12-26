@@ -3013,6 +3013,78 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame($byCraft, $story());
     }
 
+    /**
+     * R44-O-23: a language is added during a test, and each has blocks of its own. Craft starts the new one with copies
+     * of another's, for the page and for each draft by itself. So the variant had both, and once it was published, every
+     * block was on the page twice. (Some versions of Craft give a new language no blocks at all)
+     *
+     * @dataProvider fieldsOfEachLanguage
+     */
+    public function testALanguageAddedDuringATestHasEachBlockOnce(bool $inX): void
+    {
+        $on = $this->testOnAPageWithAGroup();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $this->giveEachLanguageItsOwnBlocks($inX ? [$inner] : [$matrix, $inner]);
+        $draftId = (int) Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id)->id;
+        $in = fn(int $id, int $siteId) => Entry::find()->id($id)->drafts(null)->siteId($siteId)->status(null)->one();
+        [, $y1, $y2, $y3] = array_map('strval', $this->idsIn($page, $on));
+        $this->saveBlocks($in($draftId, $page->siteId), $matrix, ['X', 'K'], [
+            'X' => $group('X', ['sortOrder' => [$y1, $y2, $y3], 'entries' => [$y2 => $item('Y2 (own)')]]),
+        ]);
+        $this->giveTheVariantItsOwnBlock($on);
+        $variantId = (int) $test->getVariantEntry()->id;
+
+        $other = $this->addLanguage($page);
+        $there = $this->shown($other, $on);
+        $this->assertSame(array_unique($there), $there);
+        foreach ([$variantId, $draftId] as $id) {
+            $this->assertSame($there, $this->shown($in($id, $other->siteId), $on));
+        }
+        // It's worked on there
+        $this->addBlock($on, $in($page->id, $other->siteId), 'N', $inX);
+        RequestEnd::reach();
+        $this->assertCount(count($there) + 1, $there = $this->shown($other, $on));
+        $this->assertSame($there, $this->shown($in($variantId, $other->siteId), $on));
+
+        Craft::$app->getDrafts()->applyDraft($in($draftId, $page->siteId));
+        RequestEnd::reach();
+        $this->assertSame(['X', '- Y1', '- Y2 (own)', '- Y3', 'K'], $this->shown($page, $on));
+        $this->assertSame($there, $this->shown($other, $on));
+        $this->publishWinner($test);
+        $this->assertSame(['X', '- Y1 (variant)', '- Y2 (own)', '- Y3', 'K'], $this->shown($page, $on));
+        $this->assertSame($there, $this->shown($other, $on));
+    }
+
+    /**
+     * And where a section lets its entries choose their languages, a variant can have one that the page hasn't got. The
+     * blocks Craft starts it with are the variant's own then, there are none to share
+     */
+    public function testALanguageOnlyTheVariantHasKeepsItsBlocks(): void
+    {
+        $this->useLanguages(2);
+        foreach (Craft::$app->getEntries()->getAllSections() as $section) {
+            $before = $section->propagationMethod;
+            $section->propagationMethod = \craft\enums\PropagationMethod::Custom;
+            $this->undo[] = fn() => $section->propagationMethod = $before;
+        }
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testOnAPageWithAGroup();
+        $this->giveEachLanguageItsOwnBlocks([$matrix, $inner]);
+        $in = fn(int $id, mixed $siteId) => Entry::find()->id($id)->drafts(null)->siteId($siteId)->status(null)->one();
+        $add = function (int $draftId) use ($page, $in, $on): array {
+            $draft = $in($draftId, $page->siteId);
+            $draft->setEnabledForSite(array_fill_keys(Craft::$app->getSites()->getAllSiteIds(), true));
+            $this->saveAs($draft, []);
+            RequestEnd::reach();
+
+            return $this->shown($in($draftId, ['not', $page->siteId]), $on);
+        };
+        $draftId = (int) Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id)->id;
+
+        $byCraft = SwitchedOff::during(fn() => $add($draftId));
+        $this->assertSame($byCraft, $add((int) $test->getVariantEntry()->id));
+        $this->assertNull($in((int) $page->id, ['not', $page->siteId]));
+    }
+
     /** With the request, what compareOnTheSameSite() does "from now on, in this request" is over too */
     private function endRequest(): void
     {
