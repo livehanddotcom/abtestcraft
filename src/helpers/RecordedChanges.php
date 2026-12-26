@@ -86,12 +86,13 @@ final class RecordedChanges
         if (!NestedElements::isText($field) && NestedElements::managerOf($field) !== null) {
             return false;
         }
-        $values = array_map(
-            fn(ElementInterface $element) => Json::encode(
-                $field->serializeValue($element->getFieldValue($field->handle), $element)
-            ),
-            [$copy, $original]
-        );
+        // (Craft gives a copy no value where the original has an empty one, as a dropdown with nothing selected has)
+        $values = array_map(function (ElementInterface $element) use ($field): string {
+            $value = $element->getFieldValue($field->handle);
+            $isEmpty = $field->isValueEmpty($value, $element);
+
+            return $isEmpty ? '' : Json::encode($field->serializeValue($value, $element));
+        }, [$copy, $original]);
 
         return $values[0] !== $values[1] && !str_contains($values[0], 'data-entry-id');
     }

@@ -13,6 +13,7 @@ use craft\elements\Entry;
 use craft\fields\Matrix;
 use craft\helpers\Db;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\NestedElements;
 use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\jobs\UpdateVariantDraftsJob;
 use livehand\abtestcraft\models\Test;
@@ -1312,6 +1313,34 @@ class VariantRepairsIntegrationTest extends Unit
         $this->assertSame($changed, $variant());
         $this->publishWinner($test);
         $this->assertSame([...$changed, 'K'], $this->shown($page, $on));
+    }
+
+    /**
+     * R44-O-18: Craft (5.6.11 and later) stores nothing in a copy where the block has a dropdown with nothing selected.
+     * The variant hasn't changed that: it has what's selected on the page later
+     */
+    public function testADropdownWithNothingSelectedIsNoChangeOfTheVariants(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'groupIn' => $groupIn]
+            = $this->testWithItsOwnGroup();
+        $dropdown = $this->useDropdown($inner, $this->nestedMatrix($matrix)[2]);
+        $y2 = fn(Entry $owner): Entry => $this->blocksOf($groupIn($owner), $inner)[1];
+        $selected = fn(): ?string => $y2($test->getVariantEntry())->getFieldValue($dropdown)->value;
+        $this->saveByItself($y2($page), ['fieldValues' => [$dropdown => '']]);
+        $groupId = (int) $groupIn($test->getVariantEntry())->id;
+        $copyId = ABTestCraft::getInstance()->variantBlocks->giveCopy((int) $y2($page)->id, $groupId);
+        $this->assertSame($copyId, (int) $y2($test->getVariantEntry())->id);
+        $this->assertEmpty($selected());
+        foreach (['{{%changedattributes}}', '{{%changedfields}}'] as $table) {
+            Db::delete($table, ['elementId' => $copyId]);
+        }
+
+        ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
+        $this->assertFalse(NestedElements::isChanged($copyId));
+        Clock::nextSecond();
+        $this->saveByItself($y2($page), ['fieldValues' => [$dropdown => 'two']]);
+        // (Craft doesn't bring a changed field into any draft's own copy of a block before 5.6.2)
+        $this->assertSame(version_compare(Craft::$app->getVersion(), '5.6.2', '<') ? '' : 'two', $selected());
     }
 
     /**

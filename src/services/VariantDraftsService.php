@@ -1911,6 +1911,9 @@ class VariantDraftsService extends Component
      * block is what Craft records against the copy, so the copy's dates are set from that: kept when the variant
      * edited it or anything in it, removed when it didn't (as the README says).
      *
+     * Opening a card and saving it as it was isn't a change. Up to 1.11.0 it was, before Craft 5.12.6 (R44-O-20).
+     * Someone may like that the variant still has such a block, so that's for those the page has deleted since.
+     *
      * An entry in a rich text (CKEditor) that the variant edited is kept too: the text is the variant's, with what's in
      * it. When a text is edited in a slideout, Craft gives the variant its own copy of every entry in it. What the page
      * took out of its own text was deleted there too, and gone for good a month later (R44-O-15). For the entries that
@@ -1922,17 +1925,18 @@ class VariantDraftsService extends Component
     public function settleDates(array $copyIds): array
     {
         $copies = $copyIds === [] ? [] : (new Query())
-            ->select(['e.id', 'e.dateCreated', 'e.dateUpdated'])
+            ->select(['e.id', 'e.dateCreated', 'e.dateUpdated', 'blockDeleted' => 'c.dateDeleted'])
             ->from(['e' => Table::ELEMENTS])
             ->innerJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[e.canonicalId]]')
             ->where(['e.id' => $copyIds, 'e.dateDeleted' => null])
             ->andWhere(['not', ['c.dateDeleted' => null]])
             ->all();
         $inText = NestedElements::amongChangedText(array_map('intval', array_column($copies, 'id')));
+        $updatedAt = $copies === [] ? null : UpdateTime::of1111();
         $keptIds = [];
         foreach ($copies as $copy) {
             $id = (int) $copy['id'];
-            $edited = in_array($id, $inText, true) || NestedElements::isChanged($id);
+            $edited = in_array($id, $inText, true) || self::staysInVariant($id, $copy['blockDeleted'], $updatedAt);
             $created = new \DateTime((string) $copy['dateCreated'], new \DateTimeZone('UTC'));
             $updated = new \DateTime((string) $copy['dateUpdated'], new \DateTimeZone('UTC'));
             if ($edited !== ($updated != $created)) {
@@ -1945,6 +1949,17 @@ class VariantDraftsService extends Component
         }
 
         return $keptIds;
+    }
+
+    /**
+     * Whether a variant's own copy of a block stays there although the page has deleted the block, see settleDates()
+     *
+     * @param string $blockDeleted When the page did
+     * @param string|null $updatedAt See UpdateTime::of1111()
+     */
+    private static function staysInVariant(int $copyId, string $blockDeleted, ?string $updatedAt): bool
+    {
+        return NestedElements::isChanged($copyId, $updatedAt === null || $blockDeleted < $updatedAt);
     }
 
     /** Whether an element is a variant's own copy of a block, or of one inside it */
@@ -1968,12 +1983,16 @@ class VariantDraftsService extends Component
             return;
         }
         $id = (int) $copy->id;
-        $isBlockDeleted = (new Query())
+        $blockDeleted = (new Query())
+            ->select(['dateDeleted'])
             ->from(Table::ELEMENTS)
             ->where(['id' => $copy->getCanonicalId()])
-            ->andWhere(['not', ['dateDeleted' => null]])
-            ->exists();
-        if ($isBlockDeleted && !NestedElements::isChanged($id) && $this->isCopyInVariant($copy)) {
+            ->scalar();
+        if (
+            $blockDeleted
+            && !self::staysInVariant($id, $blockDeleted, UpdateTime::of1111())
+            && $this->isCopyInVariant($copy)
+        ) {
             $date = Db::prepareDateForDb(new \DateTime('+1 second'));
             Db::update(Table::ELEMENTS, ['dateLastMerged' => $date], ['id' => $id], [], false);
         }

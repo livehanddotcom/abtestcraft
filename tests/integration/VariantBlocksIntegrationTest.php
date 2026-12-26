@@ -479,6 +479,86 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame(['X', '- Y1', 'K'], $this->shown($page, $on));
     }
 
+    /** @return array<string, array{int, bool}> */
+    public static function savedAsTheyWere(): array
+    {
+        return ['a block' => [1, false], 'a block, two languages' => [2, false], 'a block inside one' => [1, true]];
+    }
+
+    /**
+     * R44-O-20: opening a card in the variant and saving it as it was isn't a change. It goes when the page deletes it,
+     * and is back when that is. Up to Craft 5.12.5, the variant kept it, and publishing put it back on the page
+     *
+     * @dataProvider savedAsTheyWere
+     * @group needs-slideouts
+     */
+    public function testABlockSavedAsItWasGoesWithThePages(int $languages, bool $isInside): void
+    {
+        $this->beforeTheUpdate();
+        $this->updateAt('-1 minute');
+        $on = $this->testWithSlideouts($languages);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group] = $on;
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $slideout = $form->open($matrix, 'X');
+        if ($isInside) {
+            $slideout->open($inner, 'Y1')->save();
+        }
+        $slideout->save();
+        $form->save();
+        $onPage = $this->shown($page, $on);
+        $this->assertSame($onPage, $this->shown($test->getVariantEntry(), $on));
+        [$x, $y1, $y2, $y3] = $this->idsIn($page, $on);
+        $ids = $this->idsIn($test->getVariantEntry(), $on);
+        $this->assertNotContains($isInside ? $y1 : $x, $ids, "It's the variant's own by now");
+
+        $left = $isInside ? ['X', '- Y2', '- Y3', 'K'] : ['K'];
+        $delete = fn() => $isInside
+            ? $this->saveBlocks($page, $matrix, ['X', 'K'], [
+                'X' => $group('X', ['sortOrder' => [(string) $y2, (string) $y3], 'entries' => []]),
+            ])
+            : $this->saveBlocks($page, $matrix, ['K']);
+        $delete();
+        $this->assertSame($left, $this->shown($page, $on));
+        $this->assertSame($left, $this->shown($test->getVariantEntry(), $on));
+
+        $this->revertTo($on['revision']);
+        $this->assertSame($onPage, $this->shown($page, $on));
+        $this->assertSame($onPage, $this->shown($test->getVariantEntry(), $on));
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->one();
+        $delete();
+        $this->assertSame($left, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($left, $this->shown($page, $on));
+    }
+
+    /**
+     * R44-O-20: one that a variant has kept like that since before the update stays. Someone may like it there
+     *
+     * @group needs-slideouts
+     */
+    public function testABlockTheVariantKeptBeforeTheUpdateStays(): void
+    {
+        $this->beforeTheUpdate();
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on;
+        // (Craft 5.12.6 and later record nothing for it)
+        $isKept = version_compare(Craft::$app->getVersion(), '5.12.6', '<');
+        $variant = $isKept ? $this->shown($page, $on) : ['K'];
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->save();
+        $form->save();
+        $this->saveBlocks($page, $matrix, ['K']);
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+
+        $this->updateAt('now');
+        Clock::nextSecond();
+        $this->saveAs(Entry::find()->id($page->id)->siteId($page->siteId)->one(), ['title' => 'Later']);
+        RequestEnd::reach();
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+    }
+
     /**
      * R44-O-2: the page got a block while the slideout was left. It's in there then. Once it was changed and taken out
      * there, it stays out, also when the page's block is changed again before the slideout is saved

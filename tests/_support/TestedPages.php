@@ -13,6 +13,7 @@ use craft\elements\User;
 use craft\events\DraftEvent;
 use craft\events\ElementEvent;
 use craft\fieldlayoutelements\CustomField;
+use craft\fields\Dropdown;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use craft\models\Site;
@@ -620,6 +621,33 @@ trait TestedPages
             }
         }
         $this->markTestSkipped('Needs a block type with a plain text field (the CI site\'s Summary)');
+    }
+
+    /** For the rest of the test, the block type's plain text field is a dropdown with the options "one" and "two" */
+    private function useDropdown(string $matrix, string $blockType): string
+    {
+        $handle = $this->textField($matrix, $blockType);
+        foreach (Craft::$app->getEntries()->getEntryTypeByHandle($blockType)->getFieldLayout()->getTabs() as $tab) {
+            $elements = $dropdowns = $tab->getElements();
+            foreach ($elements as $i => $element) {
+                $field = $element instanceof CustomField ? $element->getField() : null;
+                if ($field?->handle === $handle) {
+                    $dropdowns[$i] = clone $element;
+                    $dropdowns[$i]->setField(new Dropdown([
+                        'id' => $field->id,
+                        'uid' => $field->uid,
+                        'name' => $field->name,
+                        'handle' => $handle,
+                        'options' => array_map(fn(string $o) => ['label' => $o, 'value' => $o, 'default' => false], ['one', 'two']),
+                    ]));
+                }
+            }
+            // In memory only
+            $tab->setElements($dropdowns);
+            $this->undo[] = fn() => $tab->setElements($elements);
+        }
+
+        return $handle;
     }
 
     /** A rich text field that can have entries in it (CKEditor). For the rest of the test, blocks of a type have it */

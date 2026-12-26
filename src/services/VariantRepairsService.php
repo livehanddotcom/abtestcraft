@@ -299,7 +299,7 @@ class VariantRepairsService extends Component
         $isUnclear = fn(?array $version, int $copyId) => $version !== null
             && in_array($block['id'], [$version['id'], $version['originalId']], true)
             && isset($changedAt[$copyId]) && $changedAt[$copyId] < $block['merged']
-            && ($version['id'] === $block['id'] || !NestedElements::isChanged($version['id']));
+            && ($version['id'] === $block['id'] || !NestedElements::isChanged($version['id'], orSaved: true));
         $unclearIds = array_keys(array_filter($kept, $isUnclear, ARRAY_FILTER_USE_BOTH));
         // (the copy was made when that one's editor changed the block)
         usort($unclearIds, fn(int $a, int $b) => [$changedAt[$a] < $block['created'], $a]
@@ -309,8 +309,8 @@ class VariantRepairsService extends Component
     }
 
     /**
-     * What a variant's editor has changed. Or else the page's own block, or the variant's copy of that. Or else the
-     * copy that's on the page, or the variant's copy of that
+     * What a variant's editor has changed, or saved as it was. Or else the page's own block, or the variant's copy of
+     * that. Or else the copy that's on the page, or the variant's copy of that
      *
      * @param Block $block The copy that's on the page
      * @param int $copyId The variant, or its copy of the block these are in
@@ -329,11 +329,13 @@ class VariantRepairsService extends Component
             $live,
             fn(array $other) => $other['originalId'] === $id && $other['ownerId'] === $copyId
         );
-        $isChanged = fn(array $other) => $other['ownerId'] === $copyId && NestedElements::isChanged($other['id']);
+        $isChanged = fn(array $other) => $other['ownerId'] === $copyId
+            && NestedElements::isChanged($other['id'], orSaved: true);
         $hasCopy = isset($theirs[$id])
             && ($block['deleted'] === null || !self::hasAnother($block, $copyId, $theirs));
         // (then what its editor has made of a copy of it since is another block)
-        $isCopyChanged = $hasCopy && $block['deleted'] === null && $ofOriginal === [] && NestedElements::isChanged($id);
+        $isCopyChanged = $hasCopy && $block['deleted'] === null && $ofOriginal === []
+            && NestedElements::isChanged($id, orSaved: true);
 
         return array_values(array_filter($ofOriginal, $isChanged))[0]
             ?? ($isCopyChanged ? $block : null)
@@ -496,7 +498,7 @@ class VariantRepairsService extends Component
         $slideoutIds = $takerIds === [] ? [] : self::draftsOf($newOwnerId);
         // The copies of it that are left: saved without a change while it had both, the page gave its drafts one too
         $copyIds = self::copiesOf($id, $slideoutIds);
-        $changedIds = array_filter($copyIds, NestedElements::isChanged(...));
+        $changedIds = array_filter($copyIds, fn(int $copyId) => NestedElements::isChanged($copyId, orSaved: true));
         $unchangedIds = array_values(array_diff($copyIds, $changedIds));
         $goneIds = $isDeleted ? $unchangedIds : [$id, ...$unchangedIds];
         $this->keepInDrafts($originalId, $goneIds, self::draftsOf($ownerId, array_keys($inVariants)));

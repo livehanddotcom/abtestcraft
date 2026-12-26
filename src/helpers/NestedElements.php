@@ -225,12 +225,14 @@ final class NestedElements
     /**
      * Whether a draft's own copy of a block has been edited in the draft, or anything inside it. A card inside is saved
      * by itself, so Craft doesn't always record that the block it's in has changed too.
+     *
+     * @param bool $orSaved Whether it's enough that someone has saved it, see changedAmong()
      */
-    public static function isChanged(int $copyId): bool
+    public static function isChanged(int $copyId, bool $orSaved = false): bool
     {
         $ids = [$copyId];
         for ($depth = 0; $ids !== [] && $depth < self::MAX_DEPTH; $depth++) {
-            if (self::changedAmong($ids) !== []) {
+            if (self::changedAmong($ids, $orSaved) !== []) {
                 return true;
             }
             $inside = array_replace(...self::belongingTo($ids));
@@ -245,14 +247,26 @@ final class NestedElements
 
     /**
      * @param int[] $copyIds
+     * @param bool $orSaved Whether those count too that someone has only opened as a card and saved as they were. Up to
+     *     5.12.5, Craft recorded a change there: that the block is the draft's now, not the page's
      * @return int[] Those Craft has recorded a change to: they've been edited in the draft themselves
      */
-    public static function changedAmong(array $copyIds): array
+    public static function changedAmong(array $copyIds, bool $orSaved = false): array
     {
+        $tables = [
+            Table::CHANGEDFIELDS => [],
+            Table::CHANGEDATTRIBUTES => $orSaved ? [] : ['not', ['attribute' => 'primaryOwnerId']],
+        ];
         $changedIds = [];
-        foreach ($copyIds === [] ? [] : [Table::CHANGEDFIELDS, Table::CHANGEDATTRIBUTES] as $table) {
-            $ids = (new Query())->select(['elementId'])->distinct()->from($table)->where(['elementId' => $copyIds]);
-            $changedIds += array_fill_keys(array_map('intval', $ids->column()), true);
+        foreach ($copyIds === [] ? [] : $tables as $table => $isEdit) {
+            $ids = (new Query())
+                ->select(['elementId'])
+                ->distinct()
+                ->from($table)
+                ->where(['elementId' => $copyIds])
+                ->andWhere($isEdit)
+                ->column();
+            $changedIds += array_fill_keys(array_map('intval', $ids), true);
         }
 
         return array_keys($changedIds);
