@@ -1013,6 +1013,7 @@ class TestsController extends Controller
         $wasRunning = $test->status === Test::STATUS_RUNNING;
         $wasServing = $test->status === Test::STATUS_COMPLETED && $test->serveWinner;
         $startPassed = $test->scheduledStartAt !== null && $test->scheduledStartAt <= new \DateTime();
+        $hadEnd = $test->scheduledEndAt !== null;
 
         if (!ABTestCraft::getInstance()->tests->restoreTest($test)) {
             return $this->asFailure(Craft::t('abtestcraft', 'Could not restore test.'));
@@ -1020,7 +1021,7 @@ class TestsController extends Controller
 
         $this->clearTestCounts($test);
 
-        return $this->asSuccess(match (true) {
+        $message = match (true) {
             $wasRunning => Craft::t('abtestcraft', 'Test restored and paused. Start it again when you’re ready.'),
             $wasServing => Craft::t(
                 'abtestcraft',
@@ -1031,7 +1032,15 @@ class TestsController extends Controller
                 'Test restored. Its start time passed while it was in the trash, so start it, or give it a new one.'
             ),
             default => Craft::t('abtestcraft', 'Test restored.'),
-        });
+        };
+        if ($hadEnd && $test->scheduledEndAt === null) {
+            $message .= ' ' . Craft::t(
+                'abtestcraft',
+                'Its end time passed while it was in the trash, so it has none now.'
+            );
+        }
+
+        return $this->asSuccess($message);
     }
 
     /**

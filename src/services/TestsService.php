@@ -31,12 +31,19 @@ class TestsService extends Component
      */
     private const PAGES_LOCK = 'abtestcraft-pages';
 
+    /**
+     * State key, followed by a page's ID: a test whose variants were drafts of it has been deleted for good, or has
+     * another page now. The drafts are still there, see pagesEverTested()
+     */
+    public const ONCE_TESTED_KEY = 'onceTested.';
+
     /** The locks this request holds (see exclusively()) */
     private array $heldLocks = [];
 
     /**
-     * Whether the last start failed for a reason that passes by itself: someone else was changing the test, or the
-     * database was busy (a locked table, a deadlock). The schedule tries those again (R19-Q5).
+     * Whether the last start failed for a reason that passes by itself: someone else was changing the test, the
+     * database was busy (a locked table, a deadlock), or a test on its page is about to end. The schedule tries
+     * those again (R19-Q5).
      */
     private bool $failedForNow = false;
 
@@ -50,9 +57,10 @@ class TestsService extends Component
      * guardrail or "When a winner is found", acting on a test at once would each save it as they loaded it:
      * a pause loaded before the test ended un-ended it, and a resume restarted it. Inside the test's lock
      * its state (status, dates, winner, guardrail, trash) is read again, so the change is checked against
-     * what's stored now and keeps what others changed. So are its variants (one the guardrail switched off,
-     * a draft that was published), unless $withVariants is false: a settings save, whose variants are the
-     * ones edited. A change made inside another (the guardrail pausing) runs on what the outer one read.
+     * what's stored now and keeps what others changed. So are its settings, except the ones changed in $test
+     * since it was read, and its variants (one the guardrail switched off, a draft that was published), unless
+     * $withVariants is false and they were changed: a settings save, whose variants are the ones edited. A
+     * change made inside another (the guardrail pausing) runs on what the outer one read.
      *
      * Returns what $fn returns, or null, with the reason on the test's status, if the test is being changed
      * for longer than 10 seconds or no longer exists.
@@ -105,7 +113,8 @@ class TestsService extends Component
     }
 
     /**
-     * Read a test's state, and its variants, again from the database (false if it no longer exists)
+     * Read a test again from the database: its state, and the settings and variants that weren't changed in $test
+     * (false if it no longer exists)
      */
     private function refreshState(Test $test, bool $withVariants): bool
     {
@@ -125,11 +134,12 @@ class TestsService extends Component
         $test->guardrailMessage = $record->guardrailMessage;
         $test->dateDeleted = self::dbDate($record->dateDeleted);
         $test->dateUpdated = self::dbDate($record->dateUpdated);
-        if ($withVariants) {
+        $test->takeStoredSettings($this->createModelFromRecord($record));
+        if ($withVariants || !$test->hasChangedVariants()) {
             $variants = ABTestCraft::getInstance()->variants;
             $variants->forget((int) $test->id);
             if ($stored = $variants->getStoredVariants((int) $test->id)) {
-                $test->setVariants($stored);
+                $test->setStoredVariants($stored);
             }
         }
 
@@ -647,6 +657,9 @@ class TestsService extends Component
             return false;
         }
         $transaction->commit();
+        if ($previous !== null && ($previous->controlEntryId !== $test->controlEntryId || !$test->isDraftVariant())) {
+            self::noteOnceTested($previous);
+        }
         ABTestCraft::getInstance()->variantDrafts->syncAfterSave(
             $test,
             $previousDraftIds,
@@ -656,6 +669,7 @@ class TestsService extends Component
         $test->dateCreated = self::dbDate($record->dateCreated);
         $test->dateUpdated = self::dbDate($record->dateUpdated);
         $test->uid = $record->uid;
+        $test->rememberStored();
 
         if ($isNew) {
             ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_CREATED);
@@ -752,6 +766,27 @@ class TestsService extends Component
                 if ((int) $record->id === (int) $parentTestId) {
                     return $this->createModelFromRecord($record);
                 }
+            }
+        }
+
+        // More than 50 child pages are mapped by a queue job: until it has run, only Craft's structure knows them. (A
+        // "Change this page" test doesn't cover its child pages, and a test's own variant entry below its page isn't
+        // one of them: see CascadeService::replaceDescendants())
+        $covering = array_filter(
+            $byControl,
+            fn(TestRecord $record) => $record->variantType !== Test::VARIANT_TYPE_DRAFT
+        );
+        $parentIds = $covering === [] ? [] : Entry::find()
+            ->ancestorOf($test->controlEntryId)
+            ->id(array_keys($covering))
+            ->siteId($test->siteId)
+            ->status(null)
+            ->ids();
+        foreach ($parentIds as $parentId) {
+            $parentTest = $this->createModelFromRecord($covering[(int) $parentId]);
+            $variantIds = array_map(fn(Variant $variant) => (int) $variant->entryId, $parentTest->getVariants());
+            if (!in_array((int) $test->controlEntryId, $variantIds, true)) {
+                return $parentTest;
             }
         }
 
@@ -991,9 +1026,18 @@ class TestsService extends Component
 
         // And a start time that passed in the trash isn't acted on now: the test would start by itself at
         // the next check, right after being restored. A start time still ahead stays.
-        $startPassed = $test->scheduledStartAt !== null && $test->scheduledStartAt <= new DateTime();
+        $now = new DateTime();
+        $startPassed = $test->scheduledStartAt !== null && $test->scheduledStartAt <= $now;
         if ($startPassed) {
             $record->scheduledStartAt = null;
+        }
+        // Nor is an end time: the next check would end the test for good. (A draft keeps its own: it doesn't end by
+        // itself, and starting it says that its end time has passed.)
+        $endPassed = $record->status === Test::STATUS_PAUSED
+            && $test->scheduledEndAt !== null
+            && $test->scheduledEndAt <= $now;
+        if ($endPassed) {
+            $record->scheduledEndAt = null;
         }
 
         if (!$record->save()) {
@@ -1005,6 +1049,9 @@ class TestsService extends Component
         $test->serveWinner = false;
         if ($startPassed) {
             $test->scheduledStartAt = null;
+        }
+        if ($endPassed) {
+            $test->scheduledEndAt = null;
         }
 
         // A winner that was shown comes back not shown: its variant draft is let go
@@ -1075,6 +1122,7 @@ class TestsService extends Component
             );
         }
 
+        self::noteOnceTested($test);
         $result = (bool) $record->delete();
 
         if ($result) {
@@ -1085,6 +1133,37 @@ class TestsService extends Component
         }
 
         return $result;
+    }
+
+    /** A test is about to let go of its page, see ONCE_TESTED_KEY */
+    private static function noteOnceTested(Test $test): void
+    {
+        if ($test->isDraftVariant() && $test->controlEntryId) {
+            ABTestCraft::getInstance()->state->add(self::ONCE_TESTED_KEY . $test->controlEntryId, '');
+        }
+    }
+
+    /**
+     * @return int[] The pages (entry IDs) that are, or ever were, in a test whose variants are drafts of them. In
+     *     anyone's drafts of such a page, this plugin has kept what's inside the draft's own blocks linked with the
+     *     page's
+     */
+    public static function pagesEverTested(): array
+    {
+        $ids = (new Query())
+            ->select(['controlEntryId'])
+            ->from(TestRecord::tableName())
+            ->where(['variantType' => Test::VARIANT_TYPE_DRAFT])
+            ->andWhere(['not', ['controlEntryId' => null]])
+            ->column();
+        $keys = (new Query())
+            ->select(['key'])
+            ->from(StateService::TABLE)
+            ->where(['like', 'key', self::ONCE_TESTED_KEY . '%', false])
+            ->column();
+        array_push($ids, ...str_replace(self::ONCE_TESTED_KEY, '', $keys));
+
+        return array_values(array_unique(array_map('intval', $ids)));
     }
 
     /**
@@ -1152,6 +1231,11 @@ class TestsService extends Component
         }
 
         if ($overlapping = $this->getOverlappingRunningTest($test)) {
+            // One whose own end has come (someone was changing it at that moment) ends at the next check
+            $this->failedForNow = $overlapping->isRunning()
+                && $overlapping->scheduledEndAt !== null
+                && $overlapping->scheduledEndAt <= new DateTime();
+
             return $this->overlapMessage($overlapping);
         }
 
@@ -1239,8 +1323,9 @@ class TestsService extends Component
      * Complete a test with a winner. A winning variant can be shown to
      * everyone, or (for a targeted test) only to the visitors it was tested on.
      * A test that has already ended is left as it is (someone clicked End test
-     * as its scheduled end came, or on a page opened before it ended): false,
-     * with the reason on the test's status.
+     * as its scheduled end came, or on a page opened before it ended), and so
+     * is one whose winner can't be shown (see getServeProblem()): false, with
+     * the reason on the test's status.
      */
     public function completeTest(
         Test $test,
@@ -1266,8 +1351,26 @@ class TestsService extends Component
                 $test->addError('status', Craft::t('abtestcraft', $problem));
                 return false;
             }
+            if (!$serveWinner || !Variant::isVariantKey($winner)) {
+                return $this->endTest($test, $winner, false, false);
+            }
 
-            return $this->endTest($test, $winner, $serveWinner, $toGroup);
+            // Showing its winner is checked like showing it later: a test paused for long may find another one
+            // running on its page
+            $ended = $this->exclusively(self::PAGES_LOCK, function () use ($test, $winner, $toGroup): bool {
+                $problem = $this->getServeProblem($test, (string) $winner);
+                if ($problem !== null) {
+                    $test->addError('status', $problem . ' Or end this test without showing its winner.');
+                    return false;
+                }
+
+                return $this->endTest($test, $winner, true, $toGroup);
+            });
+            if ($ended === null) {
+                $test->addError('status', Craft::t('abtestcraft', 'Another test is starting. Try again in a moment.'));
+            }
+
+            return (bool) $ended;
         });
     }
 
@@ -1354,6 +1457,25 @@ class TestsService extends Component
     }
 
     /**
+     * Why a test's winning variant can't be shown in place of its page now, or null: the variant is gone, or
+     * another test has its draft or runs on (or shows its winner on) the page
+     */
+    public function getServeProblem(Test $test, string $winner): ?string
+    {
+        if (!$test->getVariantEntry($winner)) {
+            return $test->isDraftVariant()
+                ? 'The variant draft no longer exists (it may have been published), so there\'s nothing to show.'
+                : 'The variant\'s page was deleted or is in the trash. Restore it to show it.';
+        }
+        if ($other = $test->getOtherTestHoldingDraft($winner)) {
+            return "The test \"{$other->name}\" uses this variant draft now.";
+        }
+        $overlapping = $this->getOverlappingRunningTest($test);
+
+        return $overlapping ? $this->overlapMessage($overlapping) : null;
+    }
+
+    /**
      * Showing or hiding the winner itself (see setServeWinner)
      */
     private function serve(Test $test, bool $serve, bool $toGroup): bool|string
@@ -1367,18 +1489,9 @@ class TestsService extends Component
             if (!$test->isCompleted() || !Variant::isVariantKey($test->winnerVariant)) {
                 return 'Only a completed test whose variant won can show the variant to everyone.';
             }
-            $winner = (string) $test->winnerVariant;
-            if ($test->isDraftVariant() && !$test->getVariantEntry($winner)) {
-                return 'The variant draft no longer exists (it may have been published), so there\'s nothing to show.';
-            }
-            if (!$test->getVariantEntry($winner)) {
-                return 'The variant\'s page was deleted or is in the trash. Restore it to show it.';
-            }
-            if ($other = $test->getOtherTestHoldingDraft($winner)) {
-                return "The test \"{$other->name}\" uses this variant draft now.";
-            }
-            if ($overlapping = $this->getOverlappingRunningTest($test)) {
-                return $this->overlapMessage($overlapping);
+            $problem = $this->getServeProblem($test, (string) $test->winnerVariant);
+            if ($problem !== null) {
+                return $problem;
             }
         }
 
@@ -1499,6 +1612,7 @@ class TestsService extends Component
         $test->dateUpdated = self::dbDate($record->dateUpdated);
         $test->dateDeleted = self::dbDate($record->dateDeleted);
         $test->uid = $record->uid;
+        $test->rememberStored();
 
         return $test;
     }

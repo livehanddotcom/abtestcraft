@@ -20,6 +20,8 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\PageCacheService;
+use livehand\abtestcraft\tests\Support\RequestEnd;
+use livehand\abtestcraft\tests\Support\Statements;
 use yii\base\Event;
 use yii\caching\TagDependency;
 
@@ -68,7 +70,7 @@ class PageCacheIntegrationTest extends Unit
         }
         // Children first, so deleting a parent doesn't leave them to the structure
         foreach (array_reverse($this->pageIds) as $id) {
-            $page = Entry::find()->id($id)->site('*')->status(null)->one();
+            $page = Entry::find()->id($id)->site('*')->status(null)->drafts(null)->one();
             if ($page) {
                 Craft::$app->getElements()->deleteElement($page, true);
             }
@@ -295,6 +297,63 @@ class PageCacheIntegrationTest extends Unit
     }
 
     /**
+     * R44-J-B: a page whose blocks are repaired isn't saved, which is what Blitz goes by. Other pages that show it (a
+     * list of pages with their blocks, say) kept a block twice in their cached copies
+     */
+    public function testARepairedPageIsRefreshedWhereverBlitzHasIt(): void
+    {
+        $blitz = new class {
+            public array $calls = [];
+
+            public bool $isFailing = false;
+
+            public object $refreshCache;
+
+            public function __construct()
+            {
+                $this->refreshCache = new class ($this) {
+                    public function __construct(private object $owner)
+                    {
+                    }
+
+                    public function addElementIds(string $elementType, array $elementIds): void
+                    {
+                        $this->owner->calls[] = [$elementType, $elementIds];
+                    }
+
+                    public function refresh(bool $forceClear = false, bool $forceGenerate = false): void
+                    {
+                        $this->owner->calls[] = 'refresh';
+                        if ($this->owner->isFailing) {
+                            throw new \RuntimeException('No');
+                        }
+                    }
+                };
+            }
+        };
+        $service = new class ($blitz) extends \livehand\abtestcraft\services\PageCacheService {
+            public function __construct(public ?object $fakeBlitz)
+            {
+                parent::__construct();
+            }
+
+            protected function getBlitz(): ?object
+            {
+                return $this->fakeBlitz;
+            }
+        };
+
+        $service->refreshPagesShowing(123);
+        $this->assertSame([[Entry::class, [123]], 'refresh'], $blitz->calls);
+        $blitz->isFailing = true;
+        $service->refreshPagesShowing(124);
+        $this->assertCount(4, $blitz->calls, 'Failing, it keeps nothing from being repaired');
+        $service->fakeBlitz = null;
+        $service->refreshPagesShowing(125);
+        $this->assertCount(4, $blitz->calls);
+    }
+
+    /**
      * R14-P8: a "Change this page" test's child pages aren't in it. Starting one on a page with thousands of child
      * pages cleared and purged them all, and so did every page added below it.
      *
@@ -407,12 +466,17 @@ class PageCacheIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($wonTest));
         $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($wonTest, Test::VARIANT_VARIANT, true));
 
-        foreach ([Plugins::EVENT_AFTER_ENABLE_PLUGIN, Plugins::EVENT_BEFORE_DISABLE_PLUGIN] as $eventName) {
-            $this->invalidatedTags = [];
-            Event::trigger(Plugins::class, $eventName, new PluginEvent(['plugin' => ABTestCraft::getInstance()]));
+        try {
+            foreach ([Plugins::EVENT_AFTER_ENABLE_PLUGIN, Plugins::EVENT_BEFORE_DISABLE_PLUGIN] as $eventName) {
+                $this->invalidatedTags = [];
+                Event::trigger(Plugins::class, $eventName, new PluginEvent(['plugin' => ABTestCraft::getInstance()]));
 
-            $this->assertContains("element::{$running->id}", $this->invalidatedTags, $eventName);
-            $this->assertContains("element::{$won->id}", $this->invalidatedTags, $eventName);
+                $this->assertContains("element::{$running->id}", $this->invalidatedTags, $eventName);
+                $this->assertContains("element::{$won->id}", $this->invalidatedTags, $eventName);
+            }
+        } finally {
+            // (or the next check, in some other test, takes the plugin for just switched back on)
+            ABTestCraft::getInstance()->state->set(\livehand\abtestcraft\services\PageCacheService::SWITCHED_OFF_KEY, '');
         }
 
         // Another plugin switched on: nothing to do
@@ -969,7 +1033,7 @@ class PageCacheIntegrationTest extends Unit
                     \craft\services\Plugins::EVENT_AFTER_ENABLE_PLUGIN,
                     new \craft\events\PluginEvent(['plugin' => new \craft\base\Plugin($handle, Craft::$app)])
                 );
-                Craft::$app->trigger(\yii\base\Application::EVENT_AFTER_REQUEST);
+                RequestEnd::reach();
                 $this->assertSame($expected, $recorder->cleared, $handle);
             }
         } finally {
@@ -1594,7 +1658,7 @@ class PageCacheIntegrationTest extends Unit
      */
     public function testPagesAddedBelowABigTestedPageShareOneQueuedRebuild(): void
     {
-        [$parent] = $this->makeParentAndChild();
+        [$parent, $child] = $this->makeParentAndChild();
         for ($i = 0; $i < 50; $i++) {
             $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $parent->id);
         }
@@ -1617,6 +1681,12 @@ class PageCacheIntegrationTest extends Unit
             $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
             $this->assertCount(1, $rebuilds(), 'Starting the test queues the rebuild');
 
+            // No other test starts on a child page in the meantime: it ran on the same page once they were mapped
+            $childTest = $this->createTest($child, $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId));
+            $message = ABTestCraft::getInstance()->tests->startTest($childTest);
+            $this->assertIsString($message);
+            $this->assertStringContainsString($test->name, $message);
+
             $this->invalidatedTags = [];
             for ($i = 0; $i < 3; $i++) {
                 $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $parent->id);
@@ -1632,10 +1702,140 @@ class PageCacheIntegrationTest extends Unit
             $this->assertCount(2, $rebuilds());
             $this->assertContains("element::{$parent->id}", $this->invalidatedTags);
             $this->assertNull(ABTestCraft::getInstance()->cascade->getCascadeInfo((int) $added->id, (int) $parent->siteId), 'Mapped by the next run');
+
+            // Switched off since: one that came up then did nothing, so another is queued (R44-R-1)
+            ABTestCraft::getInstance()->cascade->rebuildAllLive();
+            $this->assertCount(3, $rebuilds());
         } finally {
             \craft\helpers\Db::delete('{{%queue}}', ['id' => $rebuilds()]);
             ABTestCraft::getInstance()->state->set(\livehand\abtestcraft\services\CascadeService::QUEUED_REBUILD_KEY . $test->id, '');
         }
+    }
+
+    /**
+     * Child pages that aren't mapped yet (a queue job does it for a big tested page) overlap the test above them just
+     * as mapped ones do: at every level, but not its own variant entries, or the pages below a "Change this page" test
+     */
+    public function testChildPagesOverlapBeforeTheyAreMapped(): void
+    {
+        [$parent, $child] = $this->makeParentAndChild();
+        $below = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $child->id);
+        $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest($parent, $variant);
+        $this->assertTrue($plugin->tests->startTest($test));
+        $variant->setParentId((int) $parent->id);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($variant));
+
+        $overlapping = function(Entry $page): ?int {
+            $new = new Test();
+            $new->siteId = (int) $page->siteId;
+            $new->controlEntryId = (int) $page->id;
+            $new->variantType = Test::VARIANT_TYPE_ENTRY;
+            return ABTestCraft::getInstance()->tests->getOverlappingRunningTest($new)?->id;
+        };
+        $mapped = array_map($overlapping, [$child, $below, $variant]);
+        $plugin->cascade->clearDescendants((int) $test->id);
+        $this->assertSame([], $this->mappedIds((int) $test->id));
+
+        $this->assertSame([(int) $test->id, (int) $test->id, null], array_map($overlapping, [$child, $below, $variant]));
+        $this->assertSame($mapped, array_map($overlapping, [$child, $below, $variant]), 'As once they are');
+
+        // A "Change this page" test doesn't cover the pages below its own
+        \livehand\abtestcraft\records\TestRecord::updateAll(
+            ['variantType' => Test::VARIANT_TYPE_DRAFT],
+            ['id' => $test->id],
+        );
+        $this->assertNull($overlapping($child));
+    }
+
+    /**
+     * Saving a page asked for each running test whether the page is below its page
+     */
+    public function testSavingAPageAsksOnceHoweverManyTestsRun(): void
+    {
+        [$page] = $this->makeParentAndChild();
+        $start = function (): void {
+            [$parent] = $this->makeParentAndChild();
+            $test = $this->createTest($parent, $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId));
+            $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        };
+        $save = function () use ($page): void {
+            $entry = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $this->assertTrue(Craft::$app->getElements()->saveElement($entry));
+        };
+        $start();
+        $one = Statements::ofThePlugin($save);
+        $this->assertNotSame([], $one);
+        $start();
+        $start();
+
+        $this->assertCount(count($one), Statements::ofThePlugin($save));
+    }
+
+    /**
+     * A new page is a draft until it's published, and Craft saves it every few seconds while someone writes it. Below
+     * a tested page that changes nothing yet: no pages are mapped again, and none of the cached ones cleared.
+     */
+    public function testWritingANewPageBelowATestedOneChangesNothingUntilItsPublished(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $test = $this->createTest($parent, $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId));
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+        $testId = (int) $test->id;
+        $mapped = $this->mappedIds($testId);
+
+        $new = new Entry();
+        $new->sectionId = $parent->sectionId;
+        $new->typeId = $parent->typeId;
+        $new->siteId = $parent->siteId;
+        $new->title = 'A new page';
+        $new->setAuthorIds([(int) $this->admin->id]);
+        $new->setParentId((int) $parent->id);
+        $drafts = Craft::$app->getDrafts();
+        $draft = fn(): Entry => Entry::find()->id($new->id)->drafts()->siteId($parent->siteId)->status(null)->one();
+        $cleared = $this->testsClearedDuring(function () use ($new, $drafts, $draft): void {
+            $this->assertTrue($drafts->saveElementAsDraft($new, (int) $this->admin->id));
+            $this->pageIds[] = (int) $new->id;
+            $autosaved = $draft();
+            $this->assertTrue($autosaved->getIsUnpublishedDraft());
+            $this->assertNotNull($autosaved->structureId);
+            $autosaved->title = 'A new page, a few words later';
+            $this->assertTrue(Craft::$app->getElements()->saveElement($autosaved));
+        });
+        $this->assertSame([], $cleared);
+        $this->assertSame($mapped, $this->mappedIds($testId));
+
+        $cleared = $this->testsClearedDuring(fn() => $drafts->applyDraft($draft()));
+        $this->assertSame([$testId], array_values(array_unique($cleared)), 'Published');
+        $this->assertContains((int) $new->id, $this->mappedIds($testId));
+    }
+
+    /**
+     * An unpublished page can have published ones below it: moved below a tested page, it takes them along
+     */
+    public function testAnUnpublishedPageMovedBelowATestedOneBringsThePagesBelowIt(): void
+    {
+        [$parent] = $this->makeParentAndChild();
+        $test = $this->createTest($parent, $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId));
+        $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($test));
+
+        $new = new Entry();
+        $new->sectionId = $parent->sectionId;
+        $new->typeId = $parent->typeId;
+        $new->siteId = $parent->siteId;
+        $new->title = 'Not published yet';
+        $new->setAuthorIds([(int) $this->admin->id]);
+        $this->assertTrue(Craft::$app->getDrafts()->saveElementAsDraft($new, (int) $this->admin->id));
+        $this->pageIds[] = (int) $new->id;
+        $below = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $new->id);
+        $this->assertNotContains((int) $below->id, $this->mappedIds((int) $test->id));
+
+        $draft = Entry::find()->id($new->id)->drafts()->siteId($parent->siteId)->status(null)->one();
+        $this->assertTrue($draft->getIsUnpublishedDraft());
+        $this->assertTrue(Craft::$app->getStructures()->append((int) $draft->structureId, $draft, $parent));
+
+        $this->assertContains((int) $below->id, $this->mappedIds((int) $test->id));
     }
 
     /**
@@ -1833,6 +2033,29 @@ class PageCacheIntegrationTest extends Unit
             array_values(array_diff(array_map('intval', $original->getSiblings()->status(null)->ids()), [(int) $variant->id])),
             $siblings
         );
+    }
+
+    /** @return int[] The tests whose cached pages $work clears */
+    private function testsClearedDuring(callable $work): array
+    {
+        $plugin = ABTestCraft::getInstance();
+        $original = $plugin->get('pageCache');
+        $fake = new class extends PageCacheService {
+            public array $cleared = [];
+
+            public function clearTestPages(Test $test): void
+            {
+                $this->cleared[] = (int) $test->id;
+            }
+        };
+        $plugin->set('pageCache', $fake);
+        try {
+            $work();
+        } finally {
+            $plugin->set('pageCache', $original);
+        }
+
+        return $fake->cleared;
     }
 
     /** @return int[] */

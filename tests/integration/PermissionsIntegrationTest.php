@@ -1057,6 +1057,23 @@ class PermissionsIntegrationTest extends Unit
     }
 
     /**
+     * An end time that passed in the trash is cleared, and the message says so
+     */
+    public function testRestoringATestSaysThatItsEndTimeWasCleared(): void
+    {
+        $test = $this->createTest();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $this->assertTrue(ABTestCraft::getInstance()->tests->deleteTest($test));
+        TestRecord::updateAll(['scheduledEndAt' => Db::prepareDateForDb(new DateTime('-1 minute'))], ['id' => $test->id]);
+
+        $this->assertSame(
+            'Test restored and paused. Start it again when you’re ready. '
+                . 'Its end time passed while it was in the trash, so it has none now.',
+            $this->post('restore', ['testId' => $test->id])['message'],
+        );
+    }
+
+    /**
      * R18-X3: the history named the entries a test was changed from and to for anyone who can see results
      */
     public function testTheHistoryNamesOnlyEntriesTheViewerCanView(): void

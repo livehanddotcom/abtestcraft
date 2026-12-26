@@ -44,12 +44,15 @@ use yii\base\Event;
  * Opening Preview posts every CKEditor field that has entries in it, as the editor takes the cards' HTML out of it.
  * Craft took the same text for a change of the variant's: the page's later edits of that field no longer reached it,
  * and publishing it put the page's old text back (R25-E-F1). Text that's the same as before is left out of the post.
+ *
+ * All of this goes for the slideout of a block in a variant too, but for the texts (it has no Preview): the first thing
+ * typed in it makes a draft of the block as it is by then, and the block's old title, status and list of blocks were
+ * saved in that as the variant's changes (R44-O-3).
  */
 final class OpenDraftForm
 {
     public const PARAM = 'abtestcraftOpened';
 
-    private const LAST_ID = 'lastElementId';
     private const BLOCKS = 'blocks';
     private const BLOCK_ATTRIBUTES = ['title', 'slug', 'enabled'];
     private const BLOCK_KEYS = ['type', 'fields', 'siteId', 'collapsed', ...self::BLOCK_ATTRIBUTES];
@@ -93,8 +96,6 @@ final class OpenDraftForm
 
         return (string) json_encode([
             ...self::valuesOf($draft),
-            // Every block the form has is older than this
-            self::LAST_ID => (int) (new Query())->from(Table::ELEMENTS)->max('[[id]]'),
             self::BLOCKS => array_map(
                 fn(array $block) => array_intersect_key($block, array_flip(self::BLOCK_ATTRIBUTES)),
                 self::allBlocksOf((int) $draft->id, (int) $draft->siteId)
@@ -105,14 +106,20 @@ final class OpenDraftForm
 
     /**
      * The hidden input for a draft that isn't a variant (yet): its form can be open when it becomes one, and had
-     * nothing to compare with (R23-E-F4). Empty for anything that can't become one.
+     * nothing to compare with (R23-E-F4). And for the slideout of a block in a variant. Empty for anything else.
      */
     public static function inputFor(Entry $entry): string
     {
-        return $entry->getIsDraft() && !$entry->isProvisionalDraft && !$entry->getIsUnpublishedDraft()
-            && $entry->fieldId === null
-            ? Html::hiddenInput(self::PARAM, self::opened($entry))
-            : '';
+        $needsInput = !$entry->getIsUnpublishedDraft() && ($entry->fieldId === null
+            ? $entry->getIsDraft() && !$entry->isProvisionalDraft
+            : self::pageOfVariantWith((int) $entry->getOwnerId()) !== null);
+
+        return $needsInput ? Html::hiddenInput(self::PARAM, self::opened($entry)) : '';
+    }
+
+    private static function pageOfVariantWith(int $ownerId): ?int
+    {
+        return ABTestCraft::getInstance()->variantBlocks->pageOfVariantWith($ownerId);
     }
 
     private static function dropStaleValues(Request $request): void
@@ -129,9 +136,8 @@ final class OpenDraftForm
         unset($params[self::PARAM]);
 
         $siteId = (int) ($params['siteId'] ?? $request->getQueryParam('siteId') ?? 0);
-        $draft = $draftId
-            ? Entry::find()->draftId($draftId)->siteId($siteId ?: '*')->status(null)->one()
-            : null;
+        $query = Entry::find()->siteId($siteId ?: '*')->status(null)->drafts(null)->provisionalDrafts(null);
+        $draft = $draftId ? (clone $query)->draftId($draftId)->one() : null;
         // (every draft's form says what it had, as it may have become a variant since: R23-E-F4. Others are Craft's)
         if ($draft && ABTestCraft::getInstance()->variantDrafts->getTestUsingDraft($draftId)) {
             if (is_array($opened)) {
@@ -139,6 +145,14 @@ final class OpenDraftForm
                 $params = self::withNewBlocks($params, $opened, $draft);
             }
             $params = self::withoutUntouchedTexts($params, $opened ?? [], $draft);
+        } elseif (is_array($opened) && !empty($params['ownerId'])) {
+            // A slideout: the block, or the draft of it that what's typed goes to
+            $pageId = self::pageOfVariantWith((int) $params['ownerId']);
+            $block = $draft ?? $query->id((int) ($params['elementId'] ?? 0))->one();
+            if ($pageId !== null && $block !== null) {
+                $params = self::withoutStaleValues($params, $opened, $block);
+                $params = self::withNewBlocks($params, $opened, $block, $pageId);
+            }
         }
 
         // (Craft takes the editor's namespace off again the next time the parameters are read)
@@ -149,12 +163,14 @@ final class OpenDraftForm
     /**
      * @param array<string, mixed> $params What the form posted
      * @param array<string, mixed> $opened What it had when it opened
+     * @param Entry $draft Or a block in it
      * @return array<string, mixed>
      */
     public static function withoutStaleValues(array $params, array $opened, Entry $draft): array
     {
         $current = self::valuesOf($draft);
-        $own = self::ownAttributes((int) $draft->id);
+        // (the page's own block has no changes of the draft's)
+        $own = $draft->getIsDerivative() ? self::ownAttributes((int) $draft->id) : [];
 
         // A tab from while the draft was a test's variant puts the test's name and notes back on it (R23-E-F3)
         foreach (['draftName', 'notes'] as $name) {
@@ -168,6 +184,17 @@ final class OpenDraftForm
             && !isset($own['enabled'][(int) $draft->siteId]);
         if ($isOldStatus) {
             $params['enabled'] = $current['enabled'] ? '1' : '';
+        }
+
+        // Switched off altogether, not on one of its sites: with several, the form only has the status for each. As it
+        // was when it opened, that would switch it on again, or be a change of the draft's own
+        $statuses = $params['enabledForSite'] ?? null;
+        $statuses = is_array($statuses) || $statuses === null ? $statuses : [(int) $draft->siteId => $statuses];
+        $isUntouched = $statuses !== null && is_array($opened['enabledForSite'] ?? null)
+            && array_map('boolval', $statuses) == array_intersect_key($opened['enabledForSite'], $statuses);
+        if ($isUntouched && !$current['enabled'] && !isset($own['enabled'][(int) $draft->siteId])) {
+            unset($params['enabledForSite']);
+            $params['enabled'] = '';
         }
 
         foreach (self::ATTRIBUTES as $name) {
@@ -194,20 +221,18 @@ final class OpenDraftForm
     /**
      * @param array<string, mixed> $params What the form posted
      * @param array<string, mixed> $opened What it had when it opened
+     * @param Entry $draft Or a block in it
+     * @param int|null $pageId The page, for a block
      * @return array<string, mixed>
      */
-    public static function withNewBlocks(array $params, array $opened, Entry $draft): array
+    public static function withNewBlocks(array $params, array $opened, Entry $draft, ?int $pageId = null): array
     {
         $location = $params['fieldsLocation'] ?? 'fields';
-        $lastId = (int) ($opened[self::LAST_ID] ?? 0);
-        if ($lastId > 0 && is_string($location) && is_array($params[$location] ?? null)) {
-            $pageId = (int) $draft->getCanonicalId();
-            $params[$location] = self::fieldsWithNewBlocks(
-                self::withoutStaleBlockValues($params[$location], $opened, $draft),
-                $draft,
-                $pageId,
-                $lastId
-            );
+        $known = $opened[self::BLOCKS] ?? null;
+        if (is_array($known) && is_string($location) && is_array($params[$location] ?? null)) {
+            $pageId ??= (int) $draft->getCanonicalId();
+            $fields = self::withoutStaleBlockValues($params[$location], $known, $draft, $pageId);
+            $params[$location] = self::fieldsWithNewBlocks($fields, $known, $draft, $pageId);
         }
 
         return $params;
@@ -286,7 +311,7 @@ final class OpenDraftForm
         array $texts,
         int $depth,
     ): array {
-        $blocks = self::blocksOf((int) $owner->id, (int) $field->id);
+        $blocks = self::blocksOf($owner, (int) $field->id);
         foreach ($value['entries'] as $key => $data) {
             $id = self::blockId($blocks, StringHelper::removeLeft((string) $key, 'uid:'));
             if ($id === null || !is_array($data['fields'] ?? null) || !self::hasEntriesInText($data['fields'])) {
@@ -422,24 +447,21 @@ final class OpenDraftForm
      * still has the ones from when it opened, and the variant never changed them itself
      *
      * @param array<array-key, mixed> $fields
-     * @param array<string, mixed> $opened
+     * @param array<int, array<string, mixed>> $old What the form's blocks had when it opened
      * @return array<array-key, mixed>
      */
-    private static function withoutStaleBlockValues(array $fields, array $opened, Entry $draft): array
+    private static function withoutStaleBlockValues(array $fields, array $old, Entry $draft, int $pageId): array
     {
-        $old = is_array($opened[self::BLOCKS] ?? null) ? $opened[self::BLOCKS] : [];
         if ($old === []) {
             return $fields;
         }
         $blocks = self::allBlocksOf((int) $draft->id, (int) $draft->siteId);
         $byKey = [];
         foreach ($blocks as $pageBlockId => $block) {
-            foreach ([$block['id'], $block['uid'], $pageBlockId, $block['pageBlockUid']] as $key) {
-                $byKey[(string) $key] = $pageBlockId;
-            }
+            $byKey += array_fill_keys($block['keys'], $pageBlockId);
         }
 
-        $update = function (array $values) use (&$update, $old, $blocks, $byKey, $draft): array {
+        $update = function (array $values) use (&$update, $old, $blocks, $byKey, $draft, $pageId): array {
             foreach ($values as $key => $value) {
                 if (!is_array($value)) {
                     continue;
@@ -449,7 +471,7 @@ final class OpenDraftForm
                 // (posted blocks say their type; another key that happens to be a block's ID doesn't)
                 // A block the variant made itself is only ever changed here: all of it is the editor's (R24-R-1)
                 $isPages = $pageBlockId !== null && isset($value['type'], $old[$pageBlockId])
-                    && self::isOfPage($pageBlockId, (int) $draft->getCanonicalId());
+                    && self::isOfPage($pageBlockId, $pageId);
                 if ($isPages) {
                     $value = self::currentBlockValues($value, $old[$pageBlockId], $blocks[$pageBlockId], $draft);
                 }
@@ -508,10 +530,10 @@ final class OpenDraftForm
     }
 
     /**
-     * Every block in a draft, at any depth, by the ID of the page's block
+     * Every block in a draft, at any depth, by the ID of the page's block. Keys: keysOf()
      *
      * @return array<int, array{
-     *     id: int, uid: string, pageBlockUid: string, isCopy: bool, title: string, slug: string, enabled: bool
+     *     id: int, keys: list<string>, isCopy: bool, title: string, slug: string, enabled: bool
      * }>
      */
     private static function allBlocksOf(int $draftId, int $siteId): array
@@ -520,26 +542,30 @@ final class OpenDraftForm
         $owners = [$draftId];
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $rows = (new Query())
-                ->select([
-                    'e.id', 'e.uid', 'e.canonicalId', 'e.enabled', 's.title', 's.slug', 'pageBlockUid' => 'c.uid',
-                ])
+                ->select(['e.id', 'e.canonicalId', 'e.enabled', 's.title', 's.slug'])
                 ->from(['o' => Table::ELEMENTS_OWNERS])
                 ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
                 ->innerJoin(['s' => Table::ELEMENTS_SITES], '[[s.elementId]] = [[e.id]]')
-                ->leftJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[e.canonicalId]]')
-                ->where(['o.ownerId' => $owners, 'e.dateDeleted' => null, 's.siteId' => $siteId])
+                // (nor what was typed in a block's slideout and isn't saved)
+                ->where([
+                    'o.ownerId' => $owners,
+                    'e.draftId' => null,
+                    'e.dateDeleted' => null,
+                    's.siteId' => $siteId,
+                ])
                 ->all();
+            $originals = NestedElements::originals(array_map('intval', array_column($rows, 'id')));
             $owners = [];
             foreach ($rows as $row) {
-                $pageBlockId = (int) ($row['canonicalId'] ?? $row['id']);
+                $id = (int) $row['id'];
+                $pageBlockId = (int) array_key_last($originals[$id]);
                 if (isset($blocks[$pageBlockId])) {
                     continue;
                 }
-                $owners[] = (int) $row['id'];
+                $owners[] = $id;
                 $blocks[$pageBlockId] = [
-                    'id' => (int) $row['id'],
-                    'uid' => (string) $row['uid'],
-                    'pageBlockUid' => (string) ($row['pageBlockUid'] ?? $row['uid']),
+                    'id' => $id,
+                    'keys' => self::keysOf($originals[$id]),
                     'isCopy' => $row['canonicalId'] !== null,
                     'title' => (string) $row['title'],
                     'slug' => (string) $row['slug'],
@@ -553,13 +579,14 @@ final class OpenDraftForm
 
     /**
      * @param array<array-key, mixed> $values An element's posted fields
+     * @param array<int, mixed> $known By the page's block, the blocks the form had when it opened
      * @return array<array-key, mixed>
      */
     private static function fieldsWithNewBlocks(
         array $values,
+        array $known,
         ElementInterface $owner,
         int $pageId,
-        int $lastId,
         int $depth = 0,
     ): array {
         foreach ($values as $handle => $value) {
@@ -570,14 +597,14 @@ final class OpenDraftForm
                     : null;
                 if ($block) {
                     $values[$handle]['fields'] =
-                        self::fieldsWithNewBlocks($value['fields'], $block, $pageId, $lastId, $depth + 1);
+                        self::fieldsWithNewBlocks($value['fields'], $known, $block, $pageId, $depth + 1);
                 }
                 continue;
             }
             if (!$field instanceof Matrix || ($value !== '' && !is_array($value)) || $depth > 10) {
                 continue;
             }
-            $blocks = self::blocksOf((int) $owner->id, (int) $field->id);
+            $blocks = self::blocksOf($owner, (int) $field->id);
             if ($blocks === []) {
                 continue;
             }
@@ -592,14 +619,14 @@ final class OpenDraftForm
                 $block = Entry::find()->id($id)->siteId($owner->siteId)->drafts(null)->status(null)->one();
                 if ($block) {
                     $value['entries'][$key]['fields'] =
-                        self::fieldsWithNewBlocks($data['fields'], $block, $pageId, $lastId, $depth + 1);
+                        self::fieldsWithNewBlocks($data['fields'], $known, $block, $pageId, $depth + 1);
                 }
             }
 
             // An empty list (its last block was removed) is posted as an empty value
             $list = $value === '' ? [] : ($value['sortOrder'] ?? null);
             if (is_array($list)) {
-                $all = self::listWithNewBlocks(array_values($list), $blocks, $pageId, $lastId);
+                $all = self::listWithNewBlocks(array_values($list), $known, $blocks, $pageId);
                 if ($all !== array_values($list)) {
                     $value = ['sortOrder' => $all] + (is_array($value) ? $value : []);
                 }
@@ -612,21 +639,21 @@ final class OpenDraftForm
 
     /**
      * @param list<mixed> $list The posted blocks, by UID (or ID)
-     * @param list<array{id: int, uid: string, pageBlockId: int, pageBlockUid: string}> $blocks What the draft has
+     * @param array<int, mixed> $known See fieldsWithNewBlocks(). One that isn't among them can be older than the form:
+     *     someone had deleted it from the page, and it came back
+     * @param list<array{id: int, uid: string, pageBlockId: int, keys: list<string>}> $blocks What the draft has
      * @return list<mixed>
      */
-    private static function listWithNewBlocks(array $list, array $blocks, int $pageId, int $lastId): array
+    private static function listWithNewBlocks(array $list, array $known, array $blocks, int $pageId): array
     {
         $usesIds = $list !== [] && !array_filter($list, fn($key) => StringHelper::isUUID((string) $key));
         $position = 0;
         foreach ($blocks as $block) {
-            $at = array_filter(
-                $list,
-                fn($key) => in_array((string) $key, array_map('strval', array_values($block)), true)
-            );
+            $at = array_filter($list, fn($key) => in_array((string) $key, $block['keys'], true));
+            $isKnown = array_intersect_key($known, array_flip($block['keys'])) !== [];
             if ($at !== []) {
                 $position = (int) array_key_first($at) + 1;
-            } elseif ($block['pageBlockId'] > $lastId && self::isOfPage($block['pageBlockId'], $pageId)) {
+            } elseif (!$isKnown && self::isOfPage($block['pageBlockId'], $pageId)) {
                 // After the block it follows in the draft
                 array_splice($list, $position++, 0, [$usesIds ? (string) $block['id'] : $block['uid']]);
             }
@@ -636,37 +663,56 @@ final class OpenDraftForm
     }
 
     /**
-     * An owner's blocks in one field, in order, each with the page's block it's a copy of (or itself)
+     * An owner's blocks in one field, on its site, in order, each with the page's block it's a copy of (or itself).
+     * Keys: keysOf()
      *
-     * @return list<array{id: int, uid: string, pageBlockId: int, pageBlockUid: string}>
+     * @return list<array{id: int, uid: string, pageBlockId: int, keys: list<string>}>
      */
-    private static function blocksOf(int $ownerId, int $fieldId): array
+    private static function blocksOf(ElementInterface $owner, int $fieldId): array
     {
-        $rows = (new Query())
-            ->select(['e.id', 'e.uid', 'pageBlockId' => 'c.id', 'pageBlockUid' => 'c.uid'])
+        $ids = array_map('intval', (new Query())
+            ->select(['e.id'])
             ->from(['o' => Table::ELEMENTS_OWNERS])
             ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
             ->innerJoin(['n' => Table::ENTRIES], '[[n.id]] = [[e.id]]')
-            ->leftJoin(['c' => Table::ELEMENTS], '[[c.id]] = [[e.canonicalId]]')
-            ->where(['o.ownerId' => $ownerId, 'n.fieldId' => $fieldId, 'e.dateDeleted' => null])
+            ->innerJoin(['s' => Table::ELEMENTS_SITES], '[[s.elementId]] = [[e.id]]')
+            ->where([
+                'o.ownerId' => $owner->id,
+                'n.fieldId' => $fieldId,
+                's.siteId' => $owner->siteId,
+                'e.draftId' => null,
+                'e.dateDeleted' => null,
+            ])
             ->orderBy(['o.sortOrder' => SORT_ASC, 'e.id' => SORT_ASC])
-            ->all();
+            ->column());
+        $originals = NestedElements::originals($ids);
 
-        return array_map(fn(array $row) => [
-            'id' => (int) $row['id'],
-            'uid' => (string) $row['uid'],
-            'pageBlockId' => (int) ($row['pageBlockId'] ?? $row['id']),
-            'pageBlockUid' => (string) ($row['pageBlockUid'] ?? $row['uid']),
-        ], $rows);
+        return array_map(fn(int $id) => [
+            'id' => $id,
+            'uid' => $originals[$id][$id],
+            'pageBlockId' => (int) array_key_last($originals[$id]),
+            'keys' => self::keysOf($originals[$id]),
+        ], $ids);
     }
 
     /**
-     * @param list<array{id: int, uid: string, pageBlockId: int, pageBlockUid: string}> $blocks
+     * What a form can call a block: its ID or UID, or those of one it's a copy of, which it had when the form opened
+     *
+     * @param array<int, string> $uids See NestedElements::originals()
+     * @return list<string>
+     */
+    private static function keysOf(array $uids): array
+    {
+        return [...array_map('strval', array_keys($uids)), ...array_values($uids)];
+    }
+
+    /**
+     * @param list<array{id: int, uid: string, pageBlockId: int, keys: list<string>}> $blocks
      */
     private static function blockId(array $blocks, string $key): ?int
     {
         foreach ($blocks as $block) {
-            if (in_array($key, array_map('strval', array_values($block)), true)) {
+            if (in_array($key, $block['keys'], true)) {
                 return $block['id'];
             }
         }
@@ -689,17 +735,24 @@ final class OpenDraftForm
         return $id ? Craft::$app->getElements()->getElementById((int) $id, null, $owner->siteId) : null;
     }
 
-    /** Whether a block was made on the page, at any depth, not in the draft (which the form may have removed itself) */
+    /**
+     * Whether a block was made on the page, at any depth, not in the draft (which the form may have removed itself).
+     * Nor in a slideout that isn't saved yet: its draft of the page's block belongs to the page until then.
+     */
     private static function isOfPage(int $blockId, int $pageId): bool
     {
-        $hasContentBlocks = class_exists(self::CONTENT_BLOCK);
         $id = $blockId;
-        for ($depth = 0; $depth < 10; $depth++) {
-            $ownerOf = fn(string $table) => (int) (new Query())
-                ->select(['primaryOwnerId'])->from($table)->where(['id' => $id])->scalar();
-            $id = $ownerOf(Table::ENTRIES) ?: ($hasContentBlocks ? $ownerOf(self::CONTENT_BLOCKS) : 0);
-            if ($id === 0 || $id === $pageId) {
-                return $id === $pageId;
+        for ($depth = 0; $depth < NestedElements::MAX_DEPTH; $depth++) {
+            $id = NestedElements::primaryOwners([$id])[$id][1] ?? 0;
+            if ($id === $pageId) {
+                return true;
+            }
+            $isCanonical = (new Query())
+                ->from(Table::ELEMENTS)
+                ->where(['id' => $id, 'draftId' => null])
+                ->exists();
+            if (!$isCanonical) {
+                return false;
             }
         }
 

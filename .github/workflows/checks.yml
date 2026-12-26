@@ -74,15 +74,15 @@ jobs:
 
   # The integration tests need a Craft site with a database, and the front-end
   # tests a web server for it: tests/ci/setup-site.sh builds a site from scratch.
-  # Newest everything on Postgres, oldest supported on MySQL, and upgrades from
-  # earlier releases (with traffic recorded by that release): 1.0.0 on each
+  # Newest everything on Postgres, oldest supported on MySQL, one version in between on each, and upgrades
+  # from earlier releases (with traffic recorded by that release): 1.0.0 on each
   # database, then 1.1.0, 1.2.0 and 1.8.0. The Commerce jobs (Postgres and MySQL) add
   # Craft Commerce (with a second site and store) for the commerce test group,
   # which the other jobs leave out, then remove it again.
   integration:
     name: Integration (${{ matrix.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -110,6 +110,19 @@ jobs:
             db: mysql
             port: 3306
             craft: '5.0.0'
+          # In between, Craft gave drafts a copy of every block added to the page since (until 5.9.7), and recorded
+          # changes that weren't any (5.5 to 5.12.5)
+          - label: MySQL, PHP 8.3, Craft 5.9.6
+            php: '8.3'
+            db: mysql
+            port: 3306
+            craft: '5.9.6'
+          # From 5.9.18 to 5.9.23, the last 5.9, Craft saved what's inside a draft's own blocks in a way of its own
+          - label: Postgres, PHP 8.3, Craft 5.9.23
+            php: '8.3'
+            db: pgsql
+            port: 5432
+            craft: '5.9.23'
           - label: Upgrade from 1.0.0, Postgres
             php: '8.3'
             db: pgsql
@@ -215,6 +228,7 @@ jobs:
         env:
           COMMERCE: ${{ matrix.commerce }}
           DB: ${{ matrix.db }}
+          CRAFT: ${{ matrix.craft }}
         run: |
           cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
           # Tests needing several sites and revisions, or Blitz, run on such dev sites, not on this fresh one.
@@ -223,16 +237,17 @@ jobs:
           if [ -z "$COMMERCE" ]; then SKIP+=(--skip-group commerce); fi
           # (a deadlock undoes the whole transaction on MySQL and MariaDB only)
           if [ "$DB" = pgsql ]; then SKIP+=(--skip-group needs-mysql); fi
+          # (a block opened in a slideout is saved in another way since Craft 5.5. Content blocks came with 5.8)
+          if [ "$CRAFT" = 5.0.0 ]; then SKIP+=(--skip-group needs-slideouts --skip-group needs-content-blocks); fi
           ../../vendor/bin/codecept run integration --no-colors "${SKIP[@]}" | tee integration-tests.log
           # Codeception can exit 0 when it fails before running anything, so
           # also require that tests actually ran
           grep -qE '^(OK \([1-9][0-9]* tests|Tests: [1-9])' integration-tests.log
           # The front-end and console command tests skip themselves without a
           # test site, so make sure they ran here
-          # (on this site every test should run, none skipped)
+          # (on this site every test should run, none skipped. Those that were are shown on the pull request itself)
           if grep -qE 'Skipped: [1-9]' integration-tests.log; then
-            echo "Some tests were skipped:"
-            grep -iE '^(- )?.*skipped|^S ' integration-tests.log || true
+            grep -aoE 'S [A-Za-z]+Test: .*' integration-tests.log | sed 's/^S /::error::Skipped, but every test has to run: /'
             exit 1
           fi
 
@@ -256,14 +271,15 @@ jobs:
           CHROME_BIN="$(command -v google-chrome || command -v chromium)" \
             node tests/browser/chrome-check.js http://127.0.0.1:8080 "$RUNNER_TEMP/site"
 
-      # A site that had Commerce and lost it: the plugin keeps working and keeps the revenue results
+      # A site that had Commerce and lost it: the plugin keeps working and keeps the revenue results. (The tests of
+      # variant drafts take the longest and have nothing to do with Commerce: once is enough)
       - name: Remove Commerce
         if: matrix.commerce
         shell: bash
         run: |
           php "$RUNNER_TEMP/site/local/craft-abtestcraft/tests/ci/commerce-uninstall-check.php" "$RUNNER_TEMP/site"
           cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
-          ../../vendor/bin/codecept run integration --no-colors --skip-group needs-sites-and-revisions --skip-group needs-blitz --skip-group needs-ckeditor --skip-group commerce | tee after-commerce.log
+          ../../vendor/bin/codecept run integration --no-colors --skip-group needs-sites-and-revisions --skip-group needs-blitz --skip-group needs-ckeditor --skip-group commerce --skip-group variant-drafts | tee after-commerce.log
           grep -qE '^(OK \([1-9][0-9]* tests|Tests: [1-9])' after-commerce.log
 
       - name: Uninstall and reinstall
@@ -275,6 +291,14 @@ jobs:
         shell: bash
         run: tail -n 200 "$RUNNER_TEMP/server.log" || true
 
+      # (on the pull request itself: the log is long)
+      - name: Which tests failed
+        if: failure()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
+          bash tests/ci/failed-tests.sh integration-tests.log after-commerce.log
+
   # Nightly (and on demand): the upgrade from every release the integration job doesn't start from, with
   # traffic recorded by that release (tests/ci/upgrade-check.php), then the integration tests. Each on one
   # database, alternating; 1.9.0, the release most sites upgrade from, on both.
@@ -282,7 +306,7 @@ jobs:
     name: Upgrade from ${{ matrix.from }} (${{ matrix.db }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -381,3 +405,11 @@ jobs:
         if: failure()
         shell: bash
         run: tail -n 200 "$RUNNER_TEMP/server.log" || true
+
+      # (on the pull request itself: the log is long)
+      - name: Which tests failed
+        if: failure()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
+          bash tests/ci/failed-tests.sh integration-tests.log

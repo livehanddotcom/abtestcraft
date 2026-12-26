@@ -99,6 +99,19 @@ class Test extends Model
     /** @var Variant[]|null Loaded on demand (see getVariants()) */
     private ?array $variants = null;
 
+    /** What people choose for a test. (The rest is its state, which is read again before every change.) */
+    private const SETTINGS = [
+        'siteId', 'name', 'handle', 'hypothesis', 'variantDescription', 'learnings', 'controlEntryId', 'variantType',
+        'goalType', 'goalValue', 'primaryGoalType', 'scheduledStartAt', 'scheduledEndAt', 'whenWinnerFound',
+        'guardrail', 'targeting', 'goalScope',
+    ];
+
+    /** @var array<string, mixed>|null The settings as they were read or last saved (null: not from the database) */
+    private ?array $storedSettings = null;
+
+    /** @var array<string, array<string, mixed>>|null Its variants likewise, by key (null: not read) */
+    private ?array $storedVariants = null;
+
     public ?DateTime $dateCreated = null;
     public ?DateTime $dateUpdated = null;
     public ?DateTime $dateDeleted = null;
@@ -219,7 +232,7 @@ class Test extends Model
 
     /**
      * A chosen variant draft must be a draft of this test's original page, and
-     * not the variant of another test
+     * while the test holds it, not the variant of another test
      */
     public function validateVariantDraft(string $attribute): void
     {
@@ -248,6 +261,11 @@ class Test extends Model
                 return;
             }
             $seen[] = $variant->draftId;
+            if (!$this->locksDraft($variant->draftId)) {
+                // An ended test's, a regular draft since: a new test may be using it, which is no reason to refuse
+                // what's still changed in this one (its learnings)
+                continue;
+            }
             $other = $drafts->getTestUsingDraft($variant->draftId, $this->id);
             if ($other && $other->locksDraft($variant->draftId)) {
                 $this->addError($attribute, "That draft is already the variant of the test \"{$other->name}\".");
@@ -486,7 +504,12 @@ class Test extends Model
     {
         if ($this->variants === null) {
             $stored = $this->id ? ABTestCraft::getInstance()->variants->getStoredVariants((int) $this->id) : [];
-            $this->variants = $stored ?: [new Variant([
+            if ($stored !== []) {
+                $this->setStoredVariants($stored);
+
+                return $stored;
+            }
+            $this->variants = [new Variant([
                 'testId' => $this->id,
                 'key' => Variant::KEY_FIRST,
                 'createDraft' => $this->createVariantDraft,
@@ -512,6 +535,90 @@ class Test extends Model
     public function setVariants(array $variants): void
     {
         $this->variants = array_values($variants);
+    }
+
+    /**
+     * The variants as they're stored now
+     *
+     * @param Variant[] $variants
+     */
+    public function setStoredVariants(array $variants): void
+    {
+        $this->setVariants($variants);
+        $this->storedVariants = self::variantValues($variants);
+    }
+
+    /**
+     * Whether this copy's variants were changed since they were read
+     */
+    public function hasChangedVariants(): bool
+    {
+        return $this->variants !== null
+            && ($this->storedVariants === null || $this->storedVariants !== self::variantValues($this->variants));
+    }
+
+    /**
+     * Note that this is how the test is stored now: read just now, or saved
+     */
+    public function rememberStored(): void
+    {
+        $this->storedSettings = $this->settingValues();
+        $this->storedVariants = $this->variants !== null ? self::variantValues($this->variants) : null;
+    }
+
+    /**
+     * Take the settings as they're stored now, except those changed in this copy since it was read. Saving it then
+     * makes this copy's change, and nothing else: a check that had read the test before someone saved its settings
+     * put the old name, split and end time back.
+     */
+    public function takeStoredSettings(self $stored): void
+    {
+        if ($this->storedSettings === null) {
+            // Not read from the database: everything in it is meant
+            return;
+        }
+        $current = $this->settingValues();
+        foreach (self::SETTINGS as $name) {
+            if ($current[$name] === $this->storedSettings[$name]) {
+                $this->$name = $stored->$name;
+            }
+        }
+        $this->storedSettings = $stored->settingValues();
+    }
+
+    /**
+     * @return array<string, mixed> The settings, to compare later (dates as timestamps: one can be changed in place)
+     */
+    private function settingValues(): array
+    {
+        $values = [];
+        foreach (self::SETTINGS as $name) {
+            $values[$name] = $this->$name instanceof DateTime ? $this->$name->getTimestamp() : $this->$name;
+        }
+
+        return $values;
+    }
+
+    /**
+     * @param Variant[] $variants
+     * @return array<string, array<string, mixed>> What's stored of them, by key
+     */
+    private static function variantValues(array $variants): array
+    {
+        $values = [];
+        foreach ($variants as $variant) {
+            $values[$variant->key] = [
+                'entryId' => $variant->entryId,
+                'draftId' => $variant->draftId,
+                'trafficShare' => $variant->trafficShare,
+                'disabledAt' => $variant->disabledAt?->getTimestamp(),
+                'disabledReason' => $variant->disabledReason,
+                // (not stored: a draft still to be made for it)
+                'createDraft' => $variant->createDraft,
+            ];
+        }
+
+        return $values;
     }
 
     public function getVariant(string $key): ?Variant

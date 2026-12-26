@@ -453,7 +453,7 @@ class EmailListIntegrationTest extends Unit
         $plugin->getSettings()->sendWeeklySummary = false;
         $recipients->setWeeklySummary(true);
         $this->assertTrue($recipients->weeklySummaryOn());
-        if ($plugin->notifications->buildWeeklySummary() !== null) {
+        if ($plugin->notifications->buildWeeklySummary($monday) !== null) {
             $this->assertTrue($plugin->notifications->sendWeeklySummaryIfDue($monday));
             $this->assertSame('client@example.com', $this->sent[0]['to']);
             $this->assertStringContainsString("on the Emails page: in the site's control panel", $this->sent[0]['body']);

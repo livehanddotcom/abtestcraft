@@ -18,7 +18,7 @@ use livehand\abtestcraft\records\TestRecord;
  */
 class StateService extends Component
 {
-    private const TABLE = '{{%abtestcraft_state}}';
+    public const TABLE = '{{%abtestcraft_state}}';
 
     /** Keys that end in a test's ID */
     private const TEST_PREFIXES = [

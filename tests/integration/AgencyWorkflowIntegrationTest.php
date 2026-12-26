@@ -20,6 +20,7 @@ use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\ConsentService;
 use livehand\abtestcraft\services\TrackingService;
+use livehand\abtestcraft\tests\Support\SlowResults;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -326,6 +327,199 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertSame(Test::STATUS_DRAFT, ABTestCraft::getInstance()->tests->getTestById($test->id)->status);
     }
 
+    /**
+     * A test planned to start the moment another one on its page ends: starts were made before ends, so its page was
+     * still in a running test. It lost its start time, the other one ended, and nothing ran.
+     */
+    public function testATestCanStartTheMomentAnotherOnItsPageEnds(): void
+    {
+        $next = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null, 'scheduledStartAt' => '-1 minute']);
+        $ending = $this->createTest(['scheduledEndAt' => '-1 minute']);
+
+        ABTestCraft::getInstance()->rules->runSchedules();
+
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertSame(Test::STATUS_COMPLETED, $tests->getTestById($ending->id)->status);
+        $this->assertSame(Test::STATUS_RUNNING, $tests->getTestById($next->id)->status);
+    }
+
+    /**
+     * The test that has to end first is being changed by someone at that moment: the start waits for it, and isn't
+     * given up as it is for a page in a test that goes on
+     */
+    public function testAStartWaitsForAnEndOnItsPageThatCouldntBeMadeYet(): void
+    {
+        $next = $this->createTest(['status' => Test::STATUS_DRAFT, 'startedAt' => null, 'scheduledStartAt' => '-1 minute']);
+        $ending = $this->createTest(['scheduledEndAt' => '-1 minute']);
+        $rules = ABTestCraft::getInstance()->rules;
+        $tests = ABTestCraft::getInstance()->tests;
+
+        $lock = "abtestcraft-test-{$ending->id}";
+        $this->assertTrue(Craft::$app->getMutex()->acquire($lock));
+        try {
+            $rules->runSchedules();
+        } finally {
+            Craft::$app->getMutex()->release($lock);
+        }
+        $this->assertSame(Test::STATUS_RUNNING, $tests->getTestById($ending->id)->status);
+        $this->assertNotNull($tests->getTestById($next->id)->scheduledStartAt, 'Still to start');
+
+        $rules->runSchedules();
+        $this->assertSame(Test::STATUS_COMPLETED, $tests->getTestById($ending->id)->status);
+        $this->assertSame(Test::STATUS_RUNNING, $tests->getTestById($next->id)->status);
+    }
+
+    /**
+     * A paused test whose planned resume and end have both passed (the checks had stopped for a while) just ends,
+     * without an email first that it couldn't start
+     */
+    public function testAPausedTestWhoseResumeAndEndHavePassedJustEnds(): void
+    {
+        $this->captureEmails();
+        $test = $this->createTest([
+            'status' => Test::STATUS_PAUSED,
+            'scheduledStartAt' => '-2 hours',
+            'scheduledEndAt' => '-1 hour',
+        ]);
+
+        $log = ABTestCraft::getInstance()->rules->runSchedules();
+
+        $this->assertSame(Test::STATUS_COMPLETED, ABTestCraft::getInstance()->tests->getTestById($test->id)->status);
+        $this->assertSame(["'{$test->name}' ended on schedule."], $log);
+        $this->assertCount(1, $this->sentBodies);
+        $this->assertStringContainsString('ended on schedule', $this->sentBodies[0]);
+    }
+
+    /**
+     * Someone gives a test a later end time just as it's due: the check had read the old one and ended it for good
+     */
+    public function testATestGivenALaterEndTimeMeanwhileIsntEnded(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['scheduledEndAt' => '-1 minute']);
+
+        $log = SlowResults::during(fn() => $plugin->rules->runSchedules(), function () use ($test, $plugin): void {
+            $edited = $plugin->tests->getTestById($test->id);
+            $edited->scheduledEndAt = new DateTime('+7 days');
+            $this->assertTrue($plugin->tests->saveSettings($edited));
+        });
+
+        $this->assertSame([], $log);
+        $stored = $plugin->tests->getTestById($test->id);
+        $this->assertSame(Test::STATUS_RUNNING, $stored->status);
+        $this->assertGreaterThan(new DateTime('+6 days'), $stored->scheduledEndAt);
+    }
+
+    /**
+     * Likewise "When a winner is found", changed (or the test paused) while its results are worked out
+     */
+    public function testAWinnerRuleChangedMeanwhileDoesntEndTheTest(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        foreach ([
+            Test::STATUS_RUNNING => function (Test $edited) use ($plugin): bool {
+                $edited->whenWinnerFound = Test::WINNER_NOTIFY;
+                return $plugin->tests->saveSettings($edited);
+            },
+            Test::STATUS_PAUSED => fn(Test $edited) => $plugin->tests->pauseTest($edited),
+        ] as $status => $change) {
+            $test = $this->createTest(['whenWinnerFound' => Test::WINNER_END]);
+            $this->addStats($test, 3000, 300, 3000, 390);
+
+            $result = SlowResults::during(
+                fn() => $plugin->rules->checkTest($test),
+                fn() => $this->assertTrue($change($plugin->tests->getTestById($test->id))),
+            );
+
+            $this->assertNull($result);
+            $this->assertSame($status, $plugin->tests->getTestById($test->id)->status);
+        }
+    }
+
+    /**
+     * Or as the test is due to end: it was ended by the old rule, its winner shown to everyone after someone had just
+     * chosen that it shouldn't be. The next check ends it, by the new one.
+     */
+    public function testAScheduledEndGoesByARuleChangedMeanwhile(): void
+    {
+        $this->captureEmails();
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE, 'scheduledEndAt' => '-1 minute']);
+        $this->addStats($test, 3000, 300, 3000, 390);
+        $stored = fn(): Test => $plugin->tests->getTestById($test->id);
+
+        $log = SlowResults::during(fn() => $plugin->rules->runSchedules(), function () use ($stored, $plugin): void {
+            $edited = $stored();
+            $edited->whenWinnerFound = Test::WINNER_NOTIFY;
+            $this->assertTrue($plugin->tests->saveSettings($edited));
+        });
+        $this->assertSame([], $log);
+        $this->assertSame(Test::STATUS_RUNNING, $stored()->status);
+        $this->assertCount(0, $this->sentBodies);
+
+        $plugin->rules->runSchedules();
+        $this->assertSame(
+            [Test::STATUS_COMPLETED, Test::VARIANT_VARIANT, false],
+            [$stored()->status, $stored()->winnerVariant, $stored()->serveWinner]
+        );
+        $this->assertCount(1, $this->sentBodies);
+    }
+
+    /**
+     * Someone saving a later start time, or starting the test by hand, as its start is due: the check waits for them,
+     * then has nothing left to do (it started the test now, or emailed that it couldn't start)
+     */
+    public function testATestGivenALaterStartTimeMeanwhileIsntStarted(): void
+    {
+        $this->captureEmails();
+        $plugin = ABTestCraft::getInstance();
+        $mutexBefore = Craft::$app->getMutex();
+        $draft = ['status' => Test::STATUS_DRAFT, 'startedAt' => null, 'scheduledStartAt' => '-1 minute'];
+        foreach ([
+            Test::STATUS_DRAFT => fn(int $id) => TestRecord::updateAll(
+                ['scheduledStartAt' => Db::prepareDateForDb(new DateTime('+1 day'))],
+                ['id' => $id],
+            ),
+            Test::STATUS_RUNNING => fn(int $id) => TestRecord::updateAll(
+                ['status' => Test::STATUS_RUNNING, 'scheduledStartAt' => null],
+                ['id' => $id],
+            ),
+        ] as $status => $change) {
+            $test = $this->createTest($draft);
+            // (what the request that held the lock did, seen once it's let go)
+            $mutex = new class extends \yii\mutex\Mutex {
+                public ?\Closure $holder = null;
+
+                protected function acquireLock($name, $timeout = 0): bool
+                {
+                    $holder = $this->holder;
+                    $this->holder = null;
+                    $holder && $holder();
+
+                    return true;
+                }
+
+                protected function releaseLock($name): bool
+                {
+                    return true;
+                }
+            };
+            $mutex->holder = fn() => $change((int) $test->id);
+            Craft::$app->set('mutex', $mutex);
+            try {
+                $log = $plugin->rules->runSchedules();
+            } finally {
+                Craft::$app->set('mutex', $mutexBefore);
+            }
+
+            $this->assertSame([], $log);
+            $stored = $plugin->tests->getTestById($test->id);
+            $this->assertSame($status, $stored->status);
+            $this->assertSame($status === Test::STATUS_DRAFT, $stored->scheduledStartAt !== null);
+        }
+        $this->assertSame([], $this->sentBodies);
+    }
+
     public function testScheduledEndRecordsAWinnerAndServesIt(): void
     {
         $test = $this->createTest(['scheduledEndAt' => '-1 minute', 'whenWinnerFound' => Test::WINNER_SERVE]);
@@ -375,6 +569,65 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->tests->setServeWinner($serving, false));
         $this->assertNull(ABTestCraft::getInstance()->tests->getServingTestByControlEntryId($serving->controlEntryId, $serving->siteId));
         $this->assertTrue(ABTestCraft::getInstance()->tests->startTest($next));
+    }
+
+    /**
+     * A paused test ended with "show it to everyone" while another test runs on its page: it was said to be shown, and
+     * visitors got the other test. Refused like showing it later, and nothing changes.
+     */
+    public function testAWinnerIsntShownOnAPageInAnotherRunningTest(): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $paused = $this->createTest(['name' => 'Paused one', 'status' => Test::STATUS_PAUSED]);
+        $running = $this->createTest(['name' => 'Running one']);
+
+        $this->assertFalse($tests->completeTest($paused, Test::VARIANT_VARIANT, true));
+        $this->assertStringContainsString('the running test "Running one"', (string) $paused->getFirstError('status'));
+        $this->assertStringContainsString('without showing its winner', (string) $paused->getFirstError('status'));
+        $this->assertSame(Test::STATUS_PAUSED, $tests->getTestById($paused->id)->status);
+
+        // Without showing it, or once the page is free
+        $other = $this->createTest(['status' => Test::STATUS_PAUSED]);
+        $this->assertTrue($tests->completeTest($other, Test::VARIANT_VARIANT));
+        $this->assertTrue($tests->pauseTest($running));
+        $paused = $tests->getTestById($paused->id);
+        $this->assertTrue($tests->completeTest($paused, Test::VARIANT_VARIANT, true));
+        $this->assertTrue($tests->getTestById($paused->id)->isServingWinner());
+    }
+
+    /**
+     * A test that ends by itself ends all the same, and its email says why its winner isn't shown
+     */
+    public function testATestEndsByItselfWhenItsWinnerCantBeShown(): void
+    {
+        $this->captureEmails();
+        $plugin = ABTestCraft::getInstance();
+        $this->createTest(['name' => 'Running one']);
+        $why = "The test is set to show its winner to everyone, but that wasn't possible. This page or a page above or "
+            . 'below it is already part of the running test "Running one".';
+
+        // On schedule, while paused
+        $scheduled = $this->createTest([
+            'status' => Test::STATUS_PAUSED,
+            'scheduledEndAt' => '-1 minute',
+            'whenWinnerFound' => Test::WINNER_SERVE,
+        ]);
+        $this->addStats($scheduled, 3000, 300, 3000, 390);
+        $plugin->rules->runSchedules();
+
+        // By "When a winner is found" (its page was moved below the other test's since it started, say)
+        $found = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
+        $this->addStats($found, 3000, 300, 3000, 390);
+        $plugin->rules->checkTest($found);
+
+        $this->assertCount(2, $this->sentBodies);
+        foreach ([$scheduled, $found] as $i => $test) {
+            $stored = $plugin->tests->getTestById($test->id);
+            $this->assertSame(Test::STATUS_COMPLETED, $stored->status);
+            $this->assertSame(Test::VARIANT_VARIANT, $stored->winnerVariant);
+            $this->assertFalse($stored->isServingWinner());
+            $this->assertStringContainsString($why, $this->sentBodies[$i]);
+        }
     }
 
     public function testOnlyAWinningVariantCanBeServed(): void

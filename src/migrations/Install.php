@@ -6,6 +6,11 @@ namespace livehand\abtestcraft\migrations;
 
 use Craft;
 use craft\db\Migration;
+use craft\db\Query;
+use craft\db\Table;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\NestedElements;
+use livehand\abtestcraft\services\TestsService;
 
 /**
  * Install migration for Split Test plugin
@@ -33,6 +38,7 @@ class Install extends Migration
     public function safeDown(): bool
     {
         $this->releaseVariantDrafts();
+        $this->releaseBlocks();
         $this->removeWidgets();
         $this->releaseQueuedJobs();
         $this->dropForeignKeys();
@@ -150,6 +156,30 @@ class Install extends Migration
                 'notes' => null,
             ], ['id' => (int) $row['draftId']], [], false);
         }
+    }
+
+    /**
+     * Inside a draft's own copy of a block, the plugin keeps copies of the page's blocks, so that they follow the page.
+     * Before 5.10, Craft can't save that block's slideout by itself then: it deletes them, or writes what's in them
+     * into the page's own (see VariantBlocksService::testedPageIds()). So in drafts of pages that are or were tested
+     * they're copies of nothing from now on. Never stops the uninstall.
+     */
+    protected function releaseBlocks(): void
+    {
+        $isTooOld = version_compare(Craft::$app->getVersion(), '5.10', '<');
+        if (!$isTooOld || !$this->db->tableExists('{{%abtestcraft_tests}}')) {
+            return;
+        }
+
+        FailOpen::runWithoutLimit('Leaving their blocks to drafts of tested pages', function (): void {
+            $draftIds = (new Query())
+                ->select(['id'])
+                ->from(Table::ELEMENTS)
+                ->where(['canonicalId' => TestsService::pagesEverTested()])
+                ->andWhere(['not', ['draftId' => null]])
+                ->column($this->db);
+            NestedElements::unlinkInsideBlocks(array_map('intval', $draftIds));
+        });
     }
 
     protected function createTables(): void

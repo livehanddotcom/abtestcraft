@@ -1,0 +1,251 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\Support;
+
+use Craft;
+use craft\base\ElementInterface;
+use craft\base\NestedElementInterface;
+use craft\controllers\ElementsController;
+use craft\elements\Address;
+use craft\elements\Entry;
+use craft\elements\User;
+use craft\fields\Addresses;
+use craft\helpers\Db;
+use livehand\abtestcraft\helpers\NestedElements;
+
+/**
+ * Craft's entry editor without a browser, for a page or a draft of it (a variant, say) with blocks shown as cards: it
+ * asks of Craft's own controller what the editor's JavaScript asks of it, with the same data. Each request ends as a
+ * real one does.
+ */
+class EntryForm
+{
+    /** The draft what's typed goes to: the variant, or someone's own, which Craft makes as they start typing */
+    protected ?int $draftId = null;
+
+    /** The page (or block), or that draft of it */
+    public int $elementId;
+
+    /** @var array<string, bool> Fields of cards that were changed in this form */
+    private array $isTouched = [];
+
+    /** Whether the draft is one of its own, not someone's unsaved changes */
+    private bool $isSavedDraft = false;
+
+    protected function __construct(protected ElementInterface $entry, protected User $user)
+    {
+        $this->elementId = (int) $entry->id;
+    }
+
+    public static function of(Entry $entry, User $user): self
+    {
+        $form = new self($entry, $user);
+        $form->draftId = $entry->draftId === null ? null : (int) $entry->draftId;
+        $form->isSavedDraft = $entry->draftId !== null && !$entry->isProvisionalDraft;
+
+        return $form;
+    }
+
+    /**
+     * Type something, without saving it. Craft keeps it as a draft
+     *
+     * @param array<string, mixed> $fields
+     */
+    public function type(?string $title, array $fields = []): static
+    {
+        if ($title !== null) {
+            $this->entry->title = $title;
+        }
+        $draft = $this->send('save-draft', self::changed($fields));
+        if ($this->draftId === null) {
+            $this->draftId = (int) $draft['draftId'];
+            $this->elementId = (int) $draft['elementId'];
+        }
+
+        return $this;
+    }
+
+    /**
+     * The blocks the form shows as they are, not as cards
+     *
+     * @return array<string, string> By title: the UID it sends them with, which stays the same while it's open
+     */
+    public function blocks(string $field): array
+    {
+        return array_column($this->nested($field), 'uid', 'title');
+    }
+
+    /** @return string[] The titles of the blocks in a field, as the form shows them */
+    public function shown(string $field): array
+    {
+        return array_map(fn(ElementInterface $block) => (string) $block->title, $this->nested($field));
+    }
+
+    /** Open the card of a block in a slideout */
+    public function open(string $field, string $title): Slideout
+    {
+        return new Slideout($this, $field, $this->card($field, $title), $this->user);
+    }
+
+    /** Delete a card */
+    public function remove(string $field, string $title): static
+    {
+        $this->touch($field);
+        $card = $this->card($field, $title);
+        // (Craft's `nested-elements/delete`)
+        if ((int) $card->getPrimaryOwnerId() !== $this->elementId) {
+            Db::delete('{{%elements_owners}}', ['elementId' => $card->id, 'ownerId' => $this->elementId]);
+        } else {
+            Craft::$app->getElements()->deleteElement($card);
+        }
+
+        return $this->type(null);
+    }
+
+    /** Drag the cards into another order */
+    public function sort(string $field, array $titles): static
+    {
+        $this->touch($field);
+        foreach ($titles as $i => $title) {
+            // (Craft's `nested-elements/reorder`)
+            $row = ['elementId' => $this->card($field, $title)->id, 'ownerId' => $this->elementId];
+            Db::update('{{%elements_owners}}', ['sortOrder' => $i + 1], $row, [], false);
+        }
+
+        return $this->type(null);
+    }
+
+    /** @param array<string, mixed> $fields What was typed last, and Craft hasn't kept as a draft yet */
+    public function save(array $fields = []): void
+    {
+        $action = match (true) {
+            $this->isSavedDraft => 'save-draft',
+            $this->draftId === null => 'save',
+            default => 'apply-draft',
+        };
+        $this->send($action, self::changed($fields));
+        Clock::nextSecond();
+    }
+
+    /**
+     * @param array<string, mixed> $fields
+     * @return array<string, mixed> How the form sends them
+     */
+    protected static function changed(array $fields): array
+    {
+        return [
+            'fields' => $fields,
+            'modifiedDeltaNames' => array_map(fn(string $handle) => "fields[{$handle}]", array_keys($fields)),
+        ];
+    }
+
+    /**
+     * The first change in a field of cards: what's edited has a draft from then on, with the field among its changes.
+     * (Not that of an entry in a text: which ones are in it is up to the text)
+     */
+    protected function touch(string $field): void
+    {
+        $isText = NestedElements::isText(Craft::$app->getFields()->getFieldByHandle($field));
+        if (!isset($this->isTouched[$field]) && !$isText) {
+            $this->isTouched[$field] = true;
+            $this->type(null, [$field => '*']);
+        }
+    }
+
+    /** The page a draft is of */
+    protected function openedId(): int
+    {
+        return (int) $this->entry->getCanonicalId();
+    }
+
+    protected function hasDraft(): bool
+    {
+        return $this->draftId !== null;
+    }
+
+    /** @return array<string, mixed> What the form sends with every request */
+    protected function data(): array
+    {
+        return array_filter([
+            'elementId' => $this->openedId(),
+            'draftId' => $this->draftId,
+            'provisional' => $this->isSavedDraft ? null : 1,
+        ]);
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    protected function send(string $action, array $params = []): array
+    {
+        $siteId = (int) $this->entry->siteId;
+        $request = Craft::$app->getRequest();
+        $response = Craft::$app->getResponse();
+        $before = [Craft::$app->getUser()->getIdentity(), Craft::$app->controller, $_SERVER['REQUEST_METHOD'] ?? null];
+
+        Craft::$app->getUser()->setIdentity($this->user);
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $status = $this->entry->enabled && $this->entry->getEnabledForSite() ? '1' : '';
+        $request->setBodyParams($params + $this->data() + [
+            'siteId' => $siteId,
+            'title' => $this->entry->title,
+        ] + (count($this->entry->getSupportedSites()) > 1
+            ? ['enabledForSite' => [$siteId => $status]]
+            : ['enabled' => $status]));
+        $request->getHeaders()->set('Accept', 'application/json');
+        // (Yii keeps the Accept header it read first)
+        $request->setAcceptableContentTypes(null);
+        $response->setStatusCode(200);
+        Craft::$app->controller = $controller = new ElementsController('elements', Craft::$app);
+        $controller->enableCsrfValidation = false;
+        try {
+            $data = (array) $controller->runAction($action)?->data;
+            RequestEnd::reach();
+            if ($response->getStatusCode() !== 200) {
+                throw new \RuntimeException("elements/{$action}: " . json_encode($data));
+            }
+
+            return $data;
+        } finally {
+            [$identity, Craft::$app->controller, $method] = $before;
+            Craft::$app->getUser()->setIdentity($identity);
+            $request->setBodyParams([]);
+            $request->getHeaders()->remove('Accept');
+            $request->setAcceptableContentTypes(null);
+            $response->setStatusCode(200);
+            if ($method === null) {
+                unset($_SERVER['REQUEST_METHOD']);
+            } else {
+                $_SERVER['REQUEST_METHOD'] = $method;
+            }
+        }
+    }
+
+    private function card(string $field, string $title): NestedElementInterface
+    {
+        $cards = $this->nested($field);
+        foreach ($cards as $card) {
+            if ($card->title === $title) {
+                return $card;
+            }
+        }
+        $titles = array_map(fn(ElementInterface $card) => $card->title, $cards);
+        throw new \RuntimeException("No card '{$title}' in {$field}, only " . json_encode($titles));
+    }
+
+    /** @return NestedElementInterface[] Entries, or addresses */
+    private function nested(string $handle): array
+    {
+        $field = Craft::$app->getFields()->getFieldByHandle($handle);
+
+        return ($field instanceof Addresses ? Address::find() : Entry::find())
+            ->ownerId($this->elementId)
+            ->fieldId($field->id)
+            ->siteId($this->entry->siteId)
+            ->status(null)
+            ->all();
+    }
+}

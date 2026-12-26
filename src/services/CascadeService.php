@@ -313,7 +313,8 @@ class CascadeService extends Component
      */
     public function handleEntryMoved(Entry $entry): void
     {
-        if (!$entry->id || !$entry->getIsCanonical()) {
+        // (an unpublished page changes nothing by itself, but there can be published ones below it)
+        if (!self::isPage($entry) && !($entry->getIsUnpublishedDraft() && $entry->getHasDescendants())) {
             return;
         }
 
@@ -328,23 +329,51 @@ class CascadeService extends Component
             ->where(['descendantEntryId' => $entry->id])
             ->column());
 
-        foreach ($tests as $test) {
-            // A "Change this page" test's child pages aren't in it: a page added below it changes nothing (R14-P8)
-            if (!$test->controlEntryId || $test->isDraftVariant() || in_array((int) $test->id, $affected, true)) {
-                continue;
-            }
-            $isDescendant = Entry::find()
-                ->descendantOf($test->controlEntryId)
-                ->id($entry->id)
-                ->siteId($test->siteId)
-                ->status(null)
-                ->exists();
-            if ($isDescendant) {
-                $affected[] = (int) $test->id;
-            }
+        // A "Change this page" test's child pages aren't in it: a page added below it changes nothing (R14-P8)
+        $tests = array_filter($tests, fn(Test $test) => $test->controlEntryId && !$test->isDraftVariant()
+            && !in_array((int) $test->id, $affected, true));
+        foreach ($this->testsAbove($entry, $tests) as $test) {
+            $affected[] = (int) $test->id;
         }
 
         $this->rebuildLive($affected);
+    }
+
+    /**
+     * Not a draft or a revision. A page being written, which hasn't been published yet, is canonical to Craft, and
+     * testsAbove() finds the pages above it: each autosave would map a tested page's child pages again and clear its
+     * cached pages, for a page that isn't one of them until it's published.
+     */
+    private static function isPage(Entry $entry): bool
+    {
+        return $entry->id && !$entry->getIsDraft() && !$entry->getIsRevision();
+    }
+
+    /**
+     * Those of the tests whose page is above this one, at any level: one query for each site they're on, not one for
+     * each test
+     *
+     * @param Test[] $tests
+     * @return Test[]
+     */
+    private function testsAbove(Entry $entry, array $tests): array
+    {
+        $above = [];
+        foreach (array_unique(array_map(fn(Test $test) => (int) $test->siteId, $tests)) as $siteId) {
+            $onSite = array_filter($tests, fn(Test $test) => (int) $test->siteId === $siteId);
+            $ids = array_map('intval', Entry::find()
+                ->ancestorOf($entry->id)
+                ->id(array_map(fn(Test $test) => (int) $test->controlEntryId, $onSite))
+                ->siteId($siteId)
+                ->status(null)
+                ->ids());
+            array_push($above, ...array_filter(
+                $onSite,
+                fn(Test $test) => in_array((int) $test->controlEntryId, $ids, true)
+            ));
+        }
+
+        return $above;
     }
 
     /**
@@ -354,7 +383,7 @@ class CascadeService extends Component
      */
     public function handleUnmappedEntrySaved(Entry $entry): void
     {
-        if (!$entry->id || !$entry->getIsCanonical()) {
+        if (!self::isPage($entry)) {
             return;
         }
         $plugin = ABTestCraft::getInstance();
@@ -374,19 +403,11 @@ class CascadeService extends Component
             ->column());
 
         $affected = [];
-        foreach ($tests as $test) {
+        $tests = array_filter($tests, fn(Test $test) => !in_array((int) $test->id, $mapped, true));
+        foreach ($this->testsAbove($entry, $tests) as $test) {
             // (the test's own variant entries are never mapped: see replaceDescendants)
             $variantIds = array_map(fn($variant) => (int) $variant->entryId, $test->getVariants());
-            if (in_array((int) $test->id, $mapped, true) || in_array((int) $entry->id, $variantIds, true)) {
-                continue;
-            }
-            $isDescendant = Entry::find()
-                ->descendantOf($test->controlEntryId)
-                ->id($entry->id)
-                ->siteId($test->siteId)
-                ->status(null)
-                ->exists();
-            if ($isDescendant) {
+            if (!in_array((int) $entry->id, $variantIds, true)) {
                 $affected[] = (int) $test->id;
             }
         }
@@ -400,10 +421,17 @@ class CascadeService extends Component
      */
     public function rebuildAllLive(): void
     {
-        $this->rebuildLive(array_map('intval', (new Query())
+        $testIds = array_map('intval', (new Query())
             ->select(['id'])
             ->from('{{%abtestcraft_tests}}')
-            ->column()));
+            ->column());
+        // (a rebuild that was queued then may have come up while it was off, and done nothing)
+        $state = ABTestCraft::getInstance()->state;
+        $marks = $state->getMany(array_map(fn(int $id) => self::QUEUED_REBUILD_KEY . $id, $testIds));
+        foreach (array_keys($marks) as $key) {
+            $state->delete($key);
+        }
+        $this->rebuildLive($testIds);
     }
 
     /**

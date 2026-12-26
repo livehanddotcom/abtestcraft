@@ -31,6 +31,7 @@ use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\CommerceService;
 use livehand\abtestcraft\services\TrackingService;
+use livehand\abtestcraft\tests\Support\Statements;
 
 /**
  * Commerce goals: linking carts and orders to test visitors, order values,
@@ -502,6 +503,29 @@ class CommerceIntegrationTest extends Unit
         $order = $this->createCart(30.0);
 
         $this->assertFalse($this->cartLinked($order));
+    }
+
+    /**
+     * Updating a cart saves it and adds every line again: with ten lines, that doubled what a shop asks its database,
+     * for a visitor who was never in a test
+     */
+    public function testTheCartOfSomeoneWhoWasNeverInATestCostsNothing(): void
+    {
+        $test = $this->createTest();
+        $order = $this->createCart(30.0);
+        $this->addItem($order, 5.0, 'SECOND');
+        $update = function () use ($order): void {
+            foreach ($order->getLineItems() as $lineItem) {
+                $order->addLineItem($lineItem);
+            }
+            $this->assertTrue(Craft::$app->getElements()->saveElement($order, false));
+        };
+        $this->assertSame([], Statements::ofThePlugin($update));
+
+        // In the test, the same cart is linked to them
+        $this->assign($test);
+        $this->assertNotSame([], Statements::ofThePlugin($update));
+        $this->assertTrue($this->cartLinked($order));
     }
 
     public function testAGuestWhoLogsInBeforePayingStillCounts(): void
