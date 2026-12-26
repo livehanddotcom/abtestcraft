@@ -786,14 +786,21 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($expected, $this->shown($page, $on));
     }
 
+    /** @return array<string, array{bool, int}> */
+    public static function changesAroundAContentBlock(): array
+    {
+        return ['changed once, in one language' => [false, 1], 'changed twice, in two languages' => [true, 2]];
+    }
+
     /**
      * R44-O-2: and what's typed in a content block, which is always shown as it is. Craft wrote that into the page's own
      * in every version so far
      *
-     * @dataProvider languages
+     * @param bool $isTwice Whether the variant has changed the block around it twice before that
+     * @dataProvider changesAroundAContentBlock
      * @group needs-slideouts
      */
-    public function testWhatIsTypedInAContentBlockOfTheVariantsOwnStaysOutOfThePage(int $languages): void
+    public function testWhatIsTypedInAContentBlockOfTheVariantsOwnStaysOutOfThePage(bool $isTwice, int $languages): void
     {
         ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on = $this->testWithSlideouts($languages);
         [$note, $text] = $this->contentBlock($on);
@@ -807,10 +814,12 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame(['X: the page\'s', 'K'], $read($test->getVariantEntry()));
 
         $form = EntryForm::of($test->getVariantEntry(), $this->admin);
-        $form->open($matrix, 'X')->type('X (new)')->save();
-        $form->save();
-        // (only the block around it, again: the variant still shares the content block with the page then)
-        $form->open($matrix, 'X (new)')->type('X (variant)')->save();
+        // (only the block around it: the variant still shares the content block with the page then)
+        if ($isTwice) {
+            $form->open($matrix, 'X')->type('X (new)')->save();
+            $form->save();
+        }
+        $form->open($matrix, $isTwice ? 'X (new)' : 'X')->type('X (variant)')->save();
         $form->save();
         $this->assertSame(['X (variant): the page\'s', 'K'], $read($test->getVariantEntry()));
         foreach (['the variant\'s', 'the variant\'s, corrected'] as $what) {
