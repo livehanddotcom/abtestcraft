@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Entry;
 use craft\helpers\Db;
+use craft\helpers\Json;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\NestedElements;
@@ -34,8 +35,8 @@ use yii\db\Expression;
  *   until it was edited again. Then Craft deleted the copy, and the variant lacked the block.
  * - The same, and the variant's editor has changed or deleted the copy since (R44-A). As it was the page's by then, the
  *   variant got a copy of that copy, or none.
- * - A block of the page, inside another, belongs to the variant's copy of that (R44-S6): it has the variant's content,
- *   and was deleted from the page with the variant.
+ * - A block of the page, inside another, belongs to the variant's copy of that (R44-S6), and so does an entry in its
+ *   rich text (R44-O-17): it has the variant's content, and was deleted from the page with the variant.
  *
  * Only Craft leaves these behind. What's left as it is, since an editor can have made it just so:
  * - A block of the variant's that is a copy of nothing (R44-E-1): one that has lost its link with the page's, or a
@@ -336,9 +337,39 @@ class VariantRepairsService extends Component
                 $ownId = ABTestCraft::getInstance()->variantBlocks->giveCopy($block['id'], $copyId);
                 if ($ownId !== null) {
                     RecordedChanges::addAll([$ownId]);
+                    self::replaceInTexts($copyId, $block['id'], $ownId);
                 }
             }
         };
+    }
+
+    /**
+     * A rich text (CKEditor) says by ID which entries are in it. The variant's now has its own copy of one: in its copy
+     * of the block that the text is in, and in what someone has typed in that one's slideout and not saved yet
+     */
+    private static function replaceInTexts(int $copyId, int $entryId, int $ownId): void
+    {
+        $slideoutIds = self::draftsOf($copyId);
+        $rows = (new Query())
+            ->select(['id', 'elementId', 'content'])
+            ->from(Table::ELEMENTS_SITES)
+            ->where(['elementId' => [$copyId, ...$slideoutIds]])
+            ->all();
+        $before = "/(<craft-entry\\b[^>]*\\bdata-entry-id=\"){$entryId}(?=\")/";
+        foreach ($rows as $row) {
+            $values = Json::decodeIfJson($row['content']);
+            $texts = is_array($values) ? array_filter($values, 'is_string') : [];
+            $replaced = preg_replace($before, "\${1}{$ownId}", $texts);
+            if ($replaced === $texts) {
+                continue;
+            }
+            $content = array_replace($values, $replaced);
+            Db::update(Table::ELEMENTS_SITES, ['content' => $content], ['id' => $row['id']], [], false);
+            if (in_array((int) $row['elementId'], $slideoutIds, true)) {
+                $place = ['elementId' => $entryId, 'ownerId' => $row['elementId']];
+                Db::update(Table::ELEMENTS_OWNERS, ['elementId' => $ownId], $place, [], false);
+            }
+        }
     }
 
     /**

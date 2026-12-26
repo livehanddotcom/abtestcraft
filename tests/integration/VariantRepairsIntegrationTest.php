@@ -1003,6 +1003,49 @@ class VariantRepairsIntegrationTest extends Unit
     }
 
     /**
+     * R44-O-17: the same with an entry in a block's rich text (CKEditor). The variant gets its own copy of it, and its
+     * text says by ID which entries are in it. As long as that was the page's, the variant showed what the page's
+     * editor made of it later. It's the same for a text that someone has typed in and not saved
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testAnEntryInATextThatBecameTheVariantsIsThePagesAgain(): void
+    {
+        foreach (['Variant', 'Typed'] as $words) {
+            ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText, 'matrix' => $matrix] = $this->testWithARichText();
+            $typeText($test->getVariantEntry(), 'Variant');
+            $entry = $groupIn($page)->getFieldValue($field->handle)->getEntries()->title('C1')->one();
+            $this->saveAs($entry, ['title' => 'C1 (variant)']);
+            Db::update('{{%entries}}', ['primaryOwnerId' => $groupIn($test->getVariantEntry())->id], ['id' => $entry->id], [], false);
+            if ($words === 'Typed') {
+                $typeText($test->getVariantEntry(), $words, isSaved: false);
+            }
+            $this->beforeTheUpdate();
+
+            ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
+            $this->assertSame('Text: C1 (variant), C2', $this->textOf($groupIn($page), $field));
+            $this->assertSame('Variant: C1 (variant), C2', $this->textOf($groupIn($test->getVariantEntry()), $field));
+
+            // The page's editor puts its own title back; the variant's stays
+            $this->saveAs(Entry::find()->id($entry->id)->status(null)->one(), ['title' => 'C1']);
+            RequestEnd::reach();
+            if ($words === 'Typed') {
+                $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+                $slideout = $form->open($matrix, 'X');
+                $this->assertSame(['C1 (variant)', 'C2'], $slideout->shown($field->handle));
+                $slideout->save();
+                $form->save();
+            }
+            $this->assertSame('Text: C1, C2', $this->textOf($groupIn($page), $field));
+            $this->assertSame("{$words}: C1 (variant), C2", $this->textOf($groupIn($test->getVariantEntry()), $field));
+            $this->publishWinner($test);
+            $this->assertSame("{$words}: C1 (variant), C2", $this->textOf($groupIn($page), $field));
+            $this->assertTrue(Entry::find()->id($entry->id)->status(null)->exists(), 'Still the same entry');
+        }
+    }
+
+    /**
      * R44-S6: and the page's editor has typed something in the slideout of that group, and left it. What they typed is a
      * draft that shares the group's blocks. They still belong to the group: once the draft is discarded, they're there
      *
