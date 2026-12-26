@@ -77,7 +77,7 @@ trait TestedPages
             if ($page) {
                 Craft::$app->getElements()->deleteElement($page, true);
             }
-            ABTestCraft::getInstance()->state->delete(TestsService::DELETED_KEY . $id);
+            ABTestCraft::getInstance()->state->delete(TestsService::ONCE_TESTED_KEY . $id);
         }
         while ($this->undo) {
             array_pop($this->undo)();
@@ -129,11 +129,11 @@ trait TestedPages
     }
 
     /**
-     * A page with a group (X: Y1, Y2, Y3) and a block after it (K), and a running test on it
+     * A page with a group (X: Y1, Y2, Y3) and a block after it (K)
      *
-     * @return array{page: Entry, test: Test, matrix: string, inner: string, revision: Entry, group: \Closure, item: \Closure, blocks: \Closure}
+     * @return array{page: Entry, matrix: string, inner: string, revision: Entry, group: \Closure, item: \Closure, blocks: \Closure}
      */
-    private function testOnAPageWithAGroup(int $variants = 1): array
+    private function pageWithAGroup(): array
     {
         [$page, $matrix] = $this->makeVersionedPage(true);
         [$groupType, $inner, $itemType] = $this->nestedMatrix($matrix);
@@ -155,6 +155,18 @@ trait TestedPages
         $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)->orderBy(['elements.id' => SORT_DESC])->one();
         $this->makeBlocksOlder($page, compact('matrix', 'inner'));
         Clock::nextSecond();
+
+        return compact('page', 'matrix', 'inner', 'revision', 'group', 'item', 'blocks');
+    }
+
+    /**
+     * The same, and a running test on it
+     *
+     * @return array{page: Entry, test: Test, matrix: string, inner: string, revision: Entry, group: \Closure, item: \Closure, blocks: \Closure}
+     */
+    private function testOnAPageWithAGroup(int $variants = 1): array
+    {
+        ['page' => $page] = $on = $this->pageWithAGroup();
         $test = $this->newTest($page);
         if ($variants === 2) {
             $test->setVariants([...$test->getVariants(), new \livehand\abtestcraft\models\Variant([
@@ -167,7 +179,7 @@ trait TestedPages
         $this->testIds[] = (int) $test->id;
         $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
 
-        return compact('page', 'test', 'matrix', 'inner', 'revision', 'group', 'item', 'blocks');
+        return compact('page', 'test') + $on;
     }
 
     /**

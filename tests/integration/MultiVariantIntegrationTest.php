@@ -66,7 +66,7 @@ class MultiVariantIntegrationTest extends Unit
             if ($page) {
                 Craft::$app->getElements()->deleteElement($page, true);
             }
-            ABTestCraft::getInstance()->state->delete(TestsService::DELETED_KEY . $id);
+            ABTestCraft::getInstance()->state->delete(TestsService::ONCE_TESTED_KEY . $id);
         }
         unset($_COOKIE['_abtestcraft_vid']);
         ABTestCraft::getInstance()->variants->forget();

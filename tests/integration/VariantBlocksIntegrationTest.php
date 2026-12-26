@@ -20,6 +20,7 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\NestedElements;
 use livehand\abtestcraft\migrations\Install;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\tests\Support\Clock;
 use livehand\abtestcraft\tests\Support\EntryForm;
 use livehand\abtestcraft\tests\Support\RequestEnd;
@@ -1587,21 +1588,26 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($onPage, $this->shown($page, $on));
     }
 
-    /** @return array<string, array{bool}> */
+    /** @return array<string, array{bool, string}> */
     public static function draftsOfATestedPage(): array
     {
-        return ['the variant' => [false], 'someone\'s own' => [true]];
+        return [
+            'the variant, deleted' => [false, 'deleted'],
+            'someone\'s own, deleted' => [true, 'deleted'],
+            'someone\'s own, published' => [true, 'published'],
+            'someone\'s own, of another page now' => [true, 'moved'],
+        ];
     }
 
     /**
-     * A test is deleted for good, but drafts of its page stay. What they have inside their own blocks is still linked
-     * with the page's, thanks to the plugin. Up to Craft 5.9.17, Craft deleted it as the outer one was saved again then,
-     * and up to 5.9.23 it wrote what was changed into the page's own blocks
+     * A test is deleted for good, say, but drafts of its page stay. What they have inside their own blocks is still
+     * linked with the page's, thanks to the plugin. Up to Craft 5.9.17, Craft deleted it as the outer one was saved
+     * again then, and up to 5.9.23 it wrote what was changed into the page's own blocks
      *
      * @dataProvider draftsOfATestedPage
      * @group needs-slideouts
      */
-    public function testADraftKeepsItsBlocksOnceItsTestIsGone(bool $isSomeonesOwn): void
+    public function testADraftKeepsItsBlocksOnceItsTestIsGone(bool $isSomeonesOwn, string $end): void
     {
         $on = $this->testWithSlideouts();
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on;
@@ -1611,8 +1617,14 @@ class VariantBlocksIntegrationTest extends Unit
             : $test->getVariantEntry())->draftId;
         $read = fn(): Entry => Entry::find()->draftId($draftId)->siteId($page->siteId)->status(null)->one();
         $this->changeTwice($on, $read);
-        $this->deleteForGood($test);
-        $this->assertFalse(ABTestCraft::getInstance()->variantDrafts->isVariantDraft($draftId));
+        match ($end) {
+            'deleted' => $this->deleteForGood($test),
+            'published' => $this->publishWinner($test),
+            'moved' => $this->giveAnotherPage($test),
+        };
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        $this->assertFalse($drafts->isVariantDraft($draftId));
+        $this->assertNotContains((int) $page->id, $drafts->pagesWithVariants());
 
         $form = EntryForm::of($read(), $this->admin);
         $form->open($matrix, 'X (2)')->type('X (3)')->save();
@@ -1690,6 +1702,17 @@ class VariantBlocksIntegrationTest extends Unit
             RequestEnd::reach();
         });
         $this->assertSame($variant('X (3)'), $this->shown($page, $on));
+    }
+
+    private function giveAnotherPage(Test $test): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $test->status = Test::STATUS_DRAFT;
+        $test->controlEntryId = (int) $this->makeVersionedPage(true)[0]->id;
+        $test->setVariants([new Variant([
+            'key' => Test::VARIANT_VARIANT, 'sortOrder' => 0, 'createDraft' => true, 'trafficShare' => 50,
+        ])]);
+        $this->assertTrue($tests->saveTest($test), json_encode($test->getErrors()));
     }
 
     private function deleteForGood(Test $test): void
@@ -1938,6 +1961,71 @@ class VariantBlocksIntegrationTest extends Unit
 
         $this->apply($form, $page);
         $this->assertSame(['X (editor)', '- Y1', '- Y2', '- Y3 (editor)', 'K'], $this->shown($page, $on));
+    }
+
+    /** @return array<string, array{bool, bool, string}> */
+    public static function blocksTakenOutAgain(): array
+    {
+        $all = [];
+        foreach (self::editors() as $where => [$isOnThePage]) {
+            foreach (['next to the block' => false, 'in the block' => true] as $place => $inX) {
+                $all["{$where}, {$place}"] = [$isOnThePage, $inX, ''];
+                $all["{$where}, {$place}, and a card is corrected"] = [$isOnThePage, $inX, 'card'];
+            }
+            // (one next to it is back then, as Craft merges the page itself)
+            $all["{$where}, in the block, and the page is saved"] = [$isOnThePage, true, 'page'];
+        }
+
+        return $all;
+    }
+
+    /**
+     * Someone has changed a block of the tested page. A colleague adds another one there, and the first one takes that
+     * out of their draft, and goes on with their block. It isn't back on the page once the draft is, also not when the
+     * plugin has something to merge into the draft first (R44-O-22)
+     *
+     * @dataProvider blocksTakenOutAgain
+     * @group needs-slideouts
+     */
+    public function testABlockTakenOutOfADraftIsntBackOnThePage(bool $isOnThePage, bool $inX, string $change): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group] = $on;
+        $form = $this->formFor($page, $isOnThePage);
+        $slideout = $form->open($matrix, 'X');
+        $slideout->open($inner, 'Y1')->type('Y1 (editor)')->save();
+        $slideout->save();
+        Clock::nextSecond();
+        $this->addBlock($on, $page, 'New', $inX);
+        $blocks = array_values(array_filter(['X', 'K', $inX ? null : 'New']));
+        $this->saveBlocks($page, $matrix, $blocks, ['X' => $group('X (colleague)', null)]);
+        RequestEnd::reach();
+        Clock::nextSecond();
+
+        // Opened again, the draft has it too
+        $read = fn(): Entry => Entry::find()->id($form->elementId)->drafts()->provisionalDrafts(null)
+            ->siteId($page->siteId)->status(null)->one();
+        Craft::$app->getElements()->mergeCanonicalChanges($read());
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $this->assertContains($inX ? '- New' : 'New', $this->shown($read(), $on));
+        $form = EntryForm::of($read(), $this->admin);
+        $slideout = $form->open($matrix, 'X (colleague)')->type('X (editor)');
+        $inX ? $slideout->remove($inner, 'New') : $form->remove($matrix, 'New');
+        $slideout->save();
+        Clock::nextSecond();
+        [$y2, $k] = [$change === 'card' ? 'Y2 (corrected)' : 'Y2', $change === 'page' ? 'K (colleague)' : 'K'];
+        if ($change === 'card') {
+            $this->saveByItself($this->blocksOf($this->blocksOf($page, $matrix)[0], $inner)[1], ['title' => $y2]);
+        } elseif ($change === 'page') {
+            $colleagues = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $this->saveBlocks($colleagues, $matrix, ['X (colleague)', 'K'], ['K' => $group($k, null)]);
+            RequestEnd::reach();
+        }
+        Clock::nextSecond();
+
+        $this->apply($form, $page);
+        $this->assertSame(['X (editor)', '- Y1 (editor)', "- {$y2}", '- Y3', $k], $this->shown($page, $on));
     }
 
     /**

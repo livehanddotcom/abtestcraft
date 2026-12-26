@@ -89,6 +89,9 @@ class VariantDraftsService extends Component
      */
     private ?array $variantDraftIds = null;
 
+    /** @var int[]|null See pagesEverTested() (memoized, as the drafts are) */
+    private ?array $pagesEverTested = null;
+
     public function hasDraftTests(): bool
     {
         return $this->variantDraftIds() !== [];
@@ -117,6 +120,18 @@ class VariantDraftsService extends Component
             ->andWhere(['not', ['t.controlEntryId' => null]])
             ->orderBy(['t.controlEntryId' => SORT_ASC])
             ->column());
+    }
+
+    /**
+     * @return int[] See TestsService::pagesEverTested()
+     */
+    public function pagesEverTested(): array
+    {
+        if ($this->pagesEverTested === null || self::isLongRunning()) {
+            $this->pagesEverTested = TestsService::pagesEverTested();
+        }
+
+        return $this->pagesEverTested;
     }
 
     /**
@@ -154,6 +169,7 @@ class VariantDraftsService extends Component
     public function forgetDraftTests(): void
     {
         $this->variantDraftIds = null;
+        $this->pagesEverTested = null;
     }
 
     /**
@@ -517,7 +533,7 @@ class VariantDraftsService extends Component
     /**
      * Merge the page's changes into one variant draft, on every site: Craft's merge, with what it gets wrong for
      * blocks settled before and after it. Every merge of a variant draft goes through here: one that didn't lost
-     * the variant's block order (R18-V2).
+     * the variant's block order (R18-V2). So does every merge of someone's own draft that Craft wouldn't do itself.
      */
     private function mergePageInto(Entry $draft): void
     {
@@ -541,15 +557,19 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * The draft of a test that has ended, or was deleted, is about to be applied. The page's saves haven't reached it
-     * since, so it's brought up to date first, as publishLocked() does. If that's what applies it, it has done so
+     * A draft is about to be applied that may lack what the page got since: that of a test that has ended, or was
+     * deleted, or someone's own (see VariantBlocksService::mergeWhatItMissed()). It's brought up to date first, as
+     * publishLocked() does. If that's what applies it, it has done so
      */
-    public function mergeReleased(Entry $draft): void
+    public function mergeBeforeApplying(Entry $draft): void
     {
-        if (!$this->pluginChange) {
-            ABTestCraft::getInstance()->variantRepairs->repairPage((int) $draft->getCanonicalId());
-            $this->mergePageInto($draft);
+        if ($this->pluginChange) {
+            return;
         }
+        if ($this->isVariantDraft((int) $draft->draftId)) {
+            ABTestCraft::getInstance()->variantRepairs->repairPage((int) $draft->getCanonicalId());
+        }
+        $this->mergePageInto($draft);
     }
 
     /**
@@ -671,7 +691,7 @@ class VariantDraftsService extends Component
      *
      * Plain Craft does both to any draft that's opened after such a save. So this is for everyone's drafts: this plugin
      * keeps the blocks inside a draft's own copies of the page's, where Craft before 5.10 would have cut that link,
-     * also in drafts of a page that isn't tested any more (see VariantBlocksService::pageOf()).
+     * also in drafts of a page that isn't tested any more (see VariantBlocksService::testedPageIds()).
      *
      * @param int $id What's about to be merged into a draft, or into its copy of a block
      */
@@ -710,7 +730,7 @@ class VariantDraftsService extends Component
         });
         $onDraft = fn(string $task, callable $do) => function (ElementEvent $event) use ($task, $do) {
             $draft = $event->element;
-            if ($draft instanceof Entry && $draft->id && $draft->draftId && !$draft->isProvisionalDraft) {
+            if ($draft instanceof Entry && $draft->id && $draft->draftId) {
                 FailOpen::run("{$task} draft {$draft->id}", fn() => $do($draft));
             }
         };
@@ -719,7 +739,7 @@ class VariantDraftsService extends Component
             Elements::EVENT_BEFORE_MERGE_CANONICAL_CHANGES,
             $onDraft('Preparing the merge of the page into', function (Entry $draft) {
                 // (mergePageInto() has done this already)
-                $isPrepared = isset($this->removedBlocks[(int) $draft->id]);
+                $isPrepared = $draft->isProvisionalDraft || isset($this->removedBlocks[(int) $draft->id]);
                 if (!$isPrepared && $this->getTestUsingDraft((int) $draft->draftId) !== null) {
                     $this->prepareCopies($draft);
                     $this->noteRemovedBlocks((int) $draft->id);

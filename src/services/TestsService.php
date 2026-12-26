@@ -32,10 +32,10 @@ class TestsService extends Component
     private const PAGES_LOCK = 'abtestcraft-pages';
 
     /**
-     * State key, followed by a page's ID: a test whose variants were drafts of it has been deleted for good. They're
-     * still there, see Install::releaseBlocks()
+     * State key, followed by a page's ID: a test whose variants were drafts of it has been deleted for good, or has
+     * another page now. The drafts are still there, see pagesEverTested()
      */
-    public const DELETED_KEY = 'draftTestDeleted.';
+    public const ONCE_TESTED_KEY = 'onceTested.';
 
     /** The locks this request holds (see exclusively()) */
     private array $heldLocks = [];
@@ -657,6 +657,9 @@ class TestsService extends Component
             return false;
         }
         $transaction->commit();
+        if ($previous !== null && ($previous->controlEntryId !== $test->controlEntryId || !$test->isDraftVariant())) {
+            self::noteOnceTested($previous);
+        }
         ABTestCraft::getInstance()->variantDrafts->syncAfterSave(
             $test,
             $previousDraftIds,
@@ -1119,9 +1122,7 @@ class TestsService extends Component
             );
         }
 
-        if ($test->isDraftVariant()) {
-            ABTestCraft::getInstance()->state->add(self::DELETED_KEY . $test->controlEntryId, '');
-        }
+        self::noteOnceTested($test);
         $result = (bool) $record->delete();
 
         if ($result) {
@@ -1132,6 +1133,37 @@ class TestsService extends Component
         }
 
         return $result;
+    }
+
+    /** A test is about to let go of its page, see ONCE_TESTED_KEY */
+    private static function noteOnceTested(Test $test): void
+    {
+        if ($test->isDraftVariant() && $test->controlEntryId) {
+            ABTestCraft::getInstance()->state->add(self::ONCE_TESTED_KEY . $test->controlEntryId, '');
+        }
+    }
+
+    /**
+     * @return int[] The pages (entry IDs) that are, or ever were, in a test whose variants are drafts of them. In
+     *     anyone's drafts of such a page, this plugin has kept what's inside the draft's own blocks linked with the
+     *     page's
+     */
+    public static function pagesEverTested(): array
+    {
+        $ids = (new Query())
+            ->select(['controlEntryId'])
+            ->from(TestRecord::tableName())
+            ->where(['variantType' => Test::VARIANT_TYPE_DRAFT])
+            ->andWhere(['not', ['controlEntryId' => null]])
+            ->column();
+        $keys = (new Query())
+            ->select(['key'])
+            ->from(StateService::TABLE)
+            ->where(['like', 'key', self::ONCE_TESTED_KEY . '%', false])
+            ->column();
+        array_push($ids, ...str_replace(self::ONCE_TESTED_KEY, '', $keys));
+
+        return array_values(array_unique(array_map('intval', $ids)));
     }
 
     /**

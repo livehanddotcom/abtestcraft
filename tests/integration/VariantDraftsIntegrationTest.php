@@ -2913,24 +2913,40 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame(['X (variant)', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($page, $on));
     }
 
+    /** @return array<string, array{bool, bool}> */
+    public static function fieldsOfEachLanguageOnceTested(): array
+    {
+        $all = [];
+        foreach (self::fieldsOfEachLanguage() as $fields => [$inX]) {
+            $all += [$fields => [$inX, false], "{$fields}, the variant is published" => [$inX, true]];
+        }
+
+        return $all;
+    }
+
     /**
      * R44-O-13: nor could someone's own draft be applied after that, from Craft 5.9.7 to 5.9.17. There, that's also
-     * after a change that Craft wouldn't have merged by itself, but the plugin does (R44-O-22)
+     * after a change that Craft wouldn't have merged by itself, but the plugin does (R44-O-22). Before 5.10, it still
+     * does that once the page isn't tested any more
      *
-     * @dataProvider fieldsOfEachLanguage
+     * @dataProvider fieldsOfEachLanguageOnceTested
      */
-    public function testSomeonesDraftCanBeAppliedAfterThePageGotABlockInAnotherLanguage(bool $inX): void
+    public function testSomeonesDraftCanBeAppliedAfterThePageGotABlockInAnotherLanguage(bool $inX, bool $isPublished): void
     {
         $this->useLanguages(2);
         [, $matrix] = $this->makeVersionedPage(true);
         [$groupType, $inner, $itemType] = $this->nestedMatrix($matrix);
         $this->giveEachLanguageItsOwnBlocks($inX ? [$inner] : [$matrix, $inner]);
         $on = $this->testOnAPageWithAGroup();
-        ['page' => $page, 'group' => $group] = $on;
+        ['page' => $page, 'test' => $test, 'group' => $group] = $on;
         $draftId = (int) Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id)->id;
         $in = fn(int $id, int $siteId) => Entry::find()->id($id)->drafts(null)->siteId($siteId)->status(null)->one();
         $otherId = Entry::find()->id($page->id)->siteId(['not', $page->siteId])->status(null)->one()->siteId;
         $this->saveBlocks($in($draftId, $page->siteId), $matrix, ['X', 'K'], ['X' => $group('X (own)', null)]);
+        if ($isPublished) {
+            $this->publishWinner($test);
+            $this->endRequest();
+        }
 
         $this->addBlock($on, $in($page->id, $otherId), 'N', $inX);
         $this->endRequest();
@@ -2946,8 +2962,55 @@ class VariantDraftsIntegrationTest extends Unit
         RequestEnd::reach();
 
         $this->assertSame(['X (own)', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($page, $on));
+        if ($isPublished && version_compare(Craft::$app->getVersion(), '5.10', '>=')) {
+            return; // (what the draft missed is up to Craft again)
+        }
         $expected = $inX ? ['X', '- Y1', '- Y2', '- Y3', '- N', '- M', 'K'] : ['N', 'M'];
         $this->assertSame($expected, $this->shown($in($page->id, $otherId), $on));
+    }
+
+    /**
+     * A page that was never tested is Craft's own business, also while others are tested: a card that was added to it by
+     * itself is gone once such a draft is applied. Before 5.10, the plugin merged the page into the draft first. Where
+     * that isn't possible (see above), nobody could apply it
+     */
+    public function testSomeonesDraftOfAPageThatWasNeverTestedIsLeftToCraft(): void
+    {
+        $this->useLanguages(2);
+        [, $matrix] = $this->makeVersionedPage(true);
+        [, $inner, $itemType] = $this->nestedMatrix($matrix);
+        $this->giveEachLanguageItsOwnBlocks([$matrix, $inner]);
+        $this->testOnAPageWithAGroup();
+        $story = function () use ($matrix, $inner, $itemType): array {
+            ['page' => $page, 'group' => $group, 'item' => $item] = $on = $this->pageWithAGroup();
+            $in = fn(int $id, int $siteId) => Entry::find()->id($id)->drafts(null)->siteId($siteId)->status(null)->one();
+            $otherId = Entry::find()->id($page->id)->siteId(['not', $page->siteId])->status(null)->one()->siteId;
+            $this->addBlock($on, $in($page->id, $otherId), 'M');
+            $draftId = (int) Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id)->id;
+            [, $y1, $y2, $y3] = $this->idsIn($page, $on);
+            $this->saveBlocks($in($draftId, $page->siteId), $matrix, ['X', 'K'], ['X' => $group('X', [
+                'sortOrder' => [(string) $y1, (string) $y2, (string) $y3],
+                'entries' => [(string) $y1 => $item('Y1 (own)')],
+            ])]);
+            $this->addBlock($on, $in($page->id, $otherId), 'N');
+            $this->endRequest();
+            // Someone opens the draft
+            Craft::$app->getElements()->mergeCanonicalChanges($in($draftId, $page->siteId));
+            $this->endRequest();
+            $x = $this->blocksOf($page, $matrix)[0];
+            $this->saveByItself($this->blocksOf($x, $inner)[1], ['title' => 'Y2 (later)']);
+            $this->addByItself($x, $inner, $itemType, 'Y4');
+            $this->endRequest();
+            Craft::$app->getDrafts()->applyDraft($in($draftId, $page->siteId));
+            RequestEnd::reach();
+
+            return [$this->shown($page, $on), $this->shown($in($page->id, $otherId), $on)];
+        };
+
+        $byCraft = SwitchedOff::during($story);
+        $this->assertContains('- Y1 (own)', $byCraft[0]);
+        $this->assertNotContains('- Y4', $byCraft[0]);
+        $this->assertSame($byCraft, $story());
     }
 
     /** With the request, what compareOnTheSameSite() does "from now on, in this request" is over too */
@@ -4178,12 +4241,26 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame($expected, $this->blockTitles($groupIn($page), $inner));
     }
 
-    /** And one that's further in: the variant has its own copy of what it's in, and of the group around that */
-    public function testALineAddedToABlockInAGroupByItselfReachesTheVariant(): void
+    /** @return array<string, array{bool}> */
+    public static function groupsOfVariants(): array
+    {
+        return ['a copy of the page\'s' => [true], 'one that has lost its link with it (R44-E-1)' => [false]];
+    }
+
+    /**
+     * And one that's further in: the variant has its own copy of what it's in, and a group of its own around that
+     *
+     * @dataProvider groupsOfVariants
+     */
+    public function testALineAddedToABlockInAGroupByItselfReachesTheVariant(bool $isLinked): void
     {
         $on = $this->testWithItsOwnGroup();
         ['page' => $page, 'test' => $test, 'inner' => $inner, 'groupIn' => $groupIn] = $on;
         [$field, $lineType] = $this->linesIn($on);
+        if (!$isLinked) {
+            $ownId = (int) $groupIn($test->getVariantEntry())->id;
+            Db::update('{{%elements}}', ['canonicalId' => null, 'dateLastMerged' => null], ['id' => $ownId], [], false);
+        }
         $y1 = fn(Entry $owner): Entry => $this->blocksOf($groupIn($owner), $inner)[0];
         $this->addByItself($y1($page), $field->handle, $lineType, 'Z');
 

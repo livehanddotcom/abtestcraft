@@ -82,6 +82,9 @@ class VariantBlocksService extends Component
      */
     private array $links = [];
 
+    /** @var array<int, string> Those that keep the date when the page was last merged into them, and that date */
+    private array $mergedAt = [];
+
     /** Whether Craft sees those blocks as copies of nothing at the moment, see hideLinks() */
     private bool $areLinksHidden = false;
 
@@ -161,7 +164,7 @@ class VariantBlocksService extends Component
         });
 
         Event::on(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, function (DraftEvent $event) {
-            [$this->links, $this->areLinksHidden, $this->hidden] = [[], false, []];
+            [$this->links, $this->mergedAt, $this->areLinksHidden, $this->hidden] = [[], [], false, []];
             [$canonical, $draft] = [$event->canonical, $event->draft];
             if ($draft !== null && $canonical !== $draft) {
                 $this->links = $this->beforeApply($canonical, $draft);
@@ -173,6 +176,10 @@ class VariantBlocksService extends Component
             $id = (int) $element->id;
             if ($this->links !== [] && $element->updatingFromDerivative && array_key_exists($id, $this->links)) {
                 $element->setCanonicalId($this->links[$id]);
+                $mergedAt = $this->mergedAt[$id] ?? null;
+                $element->dateLastMerged = $mergedAt === null
+                    ? null
+                    : new \DateTime($mergedAt, new \DateTimeZone('UTC'));
                 // (Craft forgets what it's copying from while a plugin saves the copy again)
                 if ($element->duplicateOf !== null) {
                     $this->hideLinks($element->duplicateOf);
@@ -192,7 +199,7 @@ class VariantBlocksService extends Component
             }
         });
         Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function () {
-            [$this->links, $this->areLinksHidden] = [[], false];
+            [$this->links, $this->mergedAt, $this->areLinksHidden] = [[], [], false];
         });
 
         // (Craft copies what's in it next. For the other sites, it saves the same copy again. Up to 5.8.15, it refuses
@@ -314,7 +321,7 @@ class VariantBlocksService extends Component
      */
     private function keepInDraft(NestedElementInterface $block): void
     {
-        if (!$this->isAnyTested()) {
+        if ($this->testedPageIds() === []) {
             return;
         }
         [$ownerId, $canonicalId] = [(int) $block->getPrimaryOwnerId(), (int) $block->getCanonicalId()];
@@ -469,11 +476,12 @@ class VariantBlocksService extends Component
      */
     private function beforeApply(ElementInterface $canonical, ElementInterface $draft): array
     {
-        $page = FailOpen::runWithoutLimit('Looking for the page of a draft', fn() => $this->pageOf($canonical, $draft));
+        $find = fn() => $this->testedPageOf((int) $canonical->id);
+        $page = FailOpen::runWithoutLimit('Looking for the page of a draft', $find);
         if ($page === null) {
             return [];
         }
-        if (!self::isBlock($canonical)) {
+        if ($draft instanceof Entry && !self::isBlock($canonical)) {
             $this->mergeWhatItMissed($draft);
             $this->recordChangedFields($draft);
             return [];
@@ -487,46 +495,41 @@ class VariantBlocksService extends Component
             return []; // The page's own block
         }
         [$draftId, $copyId] = [(int) $draft->id, (int) $canonical->id];
-        if ($this->isBehind($draftId)) {
-            // (failing, it doesn't keep the blocks inside from being applied to the right ones)
-            FailOpen::runWithoutLimit('Bringing a slideout up to date', fn() => $this->bringUpToDate($draft));
-        }
+        $update = function () use ($draft): bool {
+            $this->bringUpToDate($draft);
+
+            return true;
+        };
+        // (failing, it doesn't keep the blocks inside from being applied to the right ones)
+        $isUpToDate = !$this->isBehind($draftId)
+            || FailOpen::runWithoutLimit('Bringing a slideout up to date', $update, false);
         Craft::$app->getDb()->transaction(fn() => $this->linkToCopies($draftId, $copyId));
         self::readBlocksAgain($draft);
 
-        return $this->linksOf($copyId);
+        $links = $this->linksOf($copyId);
+        if ($isUpToDate && !ABTestCraft::getInstance()->variantDrafts->isVariantDraft((int) $page['draftId'])) {
+            $this->mergedAt = self::mergeDates(array_keys($links));
+        }
+
+        return $links;
     }
 
     /**
-     * The page that a draft is of, or is in, if applying the draft needs this plugin: a tested one. Or, before Craft
-     * 5.10, one whose draft has copies of the page's blocks inside its own. As Craft saves the slideout of such a
-     * block, it deletes them all, or writes what's in them into the page's own, see hideLinks().
+     * When the page was last merged into someone's own copies of its blocks. Craft forgets it as their slideouts are
+     * saved, and then everything that the page has changed since they were made looks new, see mergeWhatItMissed().
+     * (Variants go by what the copy is in, see VariantDraftsService::blocksDraftRemoved())
      *
-     * Craft makes them itself of cards that are changed one by one. This plugin keeps all blocks in there copies of the
-     * page's, in variants and in anyone's own draft of a tested page. Those can be there for longer than the test.
-     *
-     * @param ElementInterface $canonical What the draft is applied to
-     * @return array{id: int|string, canonicalId: int|string|null, draftId: int|string|null, isInDraft: bool}|null See
-     *     NestedElements::outermost()
+     * @param int[] $copyIds
+     * @return array<int, string>
      */
-    private function pageOf(ElementInterface $canonical, ElementInterface $draft): ?array
+    private static function mergeDates(array $copyIds): array
     {
-        $id = (int) $canonical->id;
-        $page = $this->testedPageOf($id);
-        if ($page !== null || version_compare(Craft::$app->getVersion(), '5.10', '>=')) {
-            return $page;
-        }
-        $draftId = (int) $draft->id;
-        $blockIds = self::isBlock($canonical) ? [$id] : array_keys(NestedElements::belongingTo([$draftId])[$draftId]);
-        for ($depth = 0; $blockIds !== [] && $depth < NestedElements::MAX_DEPTH; $depth++) {
-            $inside = array_replace(...NestedElements::belongingTo($blockIds));
-            if (array_filter($inside) !== []) {
-                return NestedElements::outermost($id);
-            }
-            $blockIds = array_keys($inside);
-        }
-
-        return null;
+        return (new Query())
+            ->select(['id', 'dateLastMerged'])
+            ->from(Table::ELEMENTS)
+            ->where(['id' => $copyIds])
+            ->andWhere(['not', ['dateLastMerged' => null]])
+            ->pairs();
     }
 
     /** (every entry can be nested, pages too) */
@@ -899,25 +902,24 @@ class VariantBlocksService extends Component
     /**
      * Someone's own draft, or what they hadn't saved yet, is about to become the page. If a block was saved, added or
      * deleted by itself on the page meanwhile, Craft takes the draft as up to date (see
-     * VariantDraftsService::passOnDates()), and applying it undid that (R44-O-22). So it's merged first.
+     * VariantDraftsService::passOnDates()), and applying it undid that (R44-O-22). So it's merged first, as a variant
+     * is: Craft's merge alone would give it back the blocks that someone has removed from it, and nobody would see that
+     * before the page has them.
      *
      * Variants get such a change as soon as it's made, until their test ends.
      */
-    private function mergeWhatItMissed(ElementInterface $draft): void
+    private function mergeWhatItMissed(Entry $draft): void
     {
         $drafts = ABTestCraft::getInstance()->variantDrafts;
-        if ($draft instanceof Entry && $drafts->isVariantDraft((int) $draft->draftId)) {
-            $drafts->mergeReleased($draft);
-
-            return;
+        $draftId = (int) $draft->id;
+        if (!$drafts->isVariantDraft((int) $draft->draftId)) {
+            $drafts->passOnDates(array_filter($this->linksOf($draftId)));
+            // (outdated for Craft too, it's merged next anyway)
+            if (ElementHelper::isOutdated($draft) || (!$this->isBehind($draftId) && !self::lacksNew($draft))) {
+                return;
+            }
         }
-        $links = array_filter($this->linksOf((int) $draft->id));
-        $drafts->passOnDates($links);
-        // (or else Craft merges it next)
-        if (!ElementHelper::isOutdated($draft) && ($this->isBehind((int) $draft->id) || self::lacksNew($draft))) {
-            $drafts->settleDates(array_slice(array_keys($links), 1));
-            Craft::$app->getElements()->mergeCanonicalChanges($draft);
-        }
+        $drafts->mergeBeforeApplying($draft);
     }
 
     /** Whether the page has got a block since a draft of it was made or last merged */
@@ -1017,7 +1019,7 @@ class VariantBlocksService extends Component
     public function pageOfVariantWith(int $ownerId): ?int
     {
         $drafts = ABTestCraft::getInstance()->variantDrafts;
-        $ids = $this->isAnyTested() ? [$ownerId] : [];
+        $ids = $drafts->hasDraftTests() ? [$ownerId] : [];
         for ($depth = 0; $ids !== [] && $depth <= NestedElements::MAX_DEPTH; $depth++) {
             $pages = (new Query())
                 ->select(['draftId', 'canonicalId'])
@@ -1049,19 +1051,34 @@ class VariantBlocksService extends Component
 
     /**
      * @return array{id: int|string, canonicalId: int|string|null, draftId: int|string|null, isInDraft: bool}|null The
-     *     page with variants that an element is, or is in, at any depth, or that page's draft. See
-     *     NestedElements::outermost()
+     *     tested page that an element is, or is in, at any depth, or that page's draft. See NestedElements::outermost()
      */
     private function testedPageOf(int $id): ?array
     {
-        $page = $this->isAnyTested() ? NestedElements::outermost($id) : null;
-        $pageIds = $page === null ? [] : ABTestCraft::getInstance()->variantDrafts->pagesWithVariants();
+        $pageIds = $this->testedPageIds();
+        $page = $pageIds === [] ? null : NestedElements::outermost($id);
 
         return in_array((int) ($page['canonicalId'] ?? $page['id'] ?? 0), $pageIds, true) ? $page : null;
     }
 
-    private function isAnyTested(): bool
+    /**
+     * The pages whose drafts this looks after: those with variants.
+     *
+     * Before Craft 5.10, also those that had some once. This plugin keeps what's inside a draft's own blocks linked
+     * with the page's, in variants and in anyone's own draft of a tested page, and they can be there for longer than
+     * the test. As Craft saves the slideout of such a block, it deletes all that's in there, or writes it into the
+     * page's own, see hideLinks(). (It makes such links itself, of cards that are changed one by one, in drafts of any
+     * page. What it does with those of a page that was never tested is up to Craft.)
+     *
+     * @return int[]
+     */
+    private function testedPageIds(): array
     {
-        return ABTestCraft::getInstance()->variantDrafts->hasDraftTests();
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        if (version_compare(Craft::$app->getVersion(), '5.10', '<')) {
+            return $drafts->pagesEverTested();
+        }
+
+        return $drafts->hasDraftTests() ? $drafts->pagesWithVariants() : [];
     }
 }
