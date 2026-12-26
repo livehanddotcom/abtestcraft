@@ -201,9 +201,7 @@ class VariantBlocksIntegrationTest extends Unit
      */
     public function testABlockChangedInsideTheVariantsOwnStaysOutOfThePage(int $languages): void
     {
-        if (version_compare(Craft::$app->getVersion(), '5.8.16', '<')) {
-            $this->markTestSkipped('Craft refuses this in any draft before 5.8.16');
-        }
+        $this->needsSlideoutsInCopies();
         $on = $this->testWithSlideouts($languages);
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
         $ids = $this->idsIn($page, $on);
@@ -246,6 +244,34 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($variant, $this->shown($page, $on));
         unset($ids[3]);
         $this->assertSame(array_values($ids), $this->idsIn($page, $on), 'Still the same blocks');
+    }
+
+    /**
+     * R44-O-17: a plugin or a site's own module can save a block again once it has been saved, for a field that's worked
+     * out from the others. Craft may not have copied the blocks inside by then
+     *
+     * @group needs-slideouts
+     */
+    public function testABlockInsideTheVariantsOwnStaysThereWhenAPluginSavesBlocksAgain(): void
+    {
+        $this->needsSlideoutsInCopies();
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on;
+        [$onPage, $ids] = [$this->shown($page, $on), $this->idsIn($page, $on)];
+        $this->saveBlocksAgain();
+        foreach (['Y1', 'Y2'] as $title) {
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $x = $form->open($matrix, 'X');
+            $x->open($inner, $title)->type("{$title} (variant)")->save();
+            $x->save();
+            $form->save();
+            $this->assertSame($onPage, $this->shown($page, $on), "The page ({$title})");
+        }
+        $variant = ['X', '- Y1 (variant)', '- Y2 (variant)', '- Y3', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+        $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
     }
 
     /**
@@ -1303,7 +1329,7 @@ class VariantBlocksIntegrationTest extends Unit
      */
     public function testATextInABlockFollowsThePageUntilTheVariantChangesIt(int $languages): void
     {
-        $this->needsSharedEntries();
+        $this->needsSlideoutsInCopies();
         ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'retitle' => $retitle, 'typeText' => $typeText] = $this->testWithARichText($languages);
         $onEachSite = fn(Entry $owner): array => Entry::find()->id($owner->id)->siteId('*')->status(null)->drafts(null)->all();
         $texts = fn(Entry $owner): array => array_map(fn(Entry $there) => $this->textOf($groupIn($there), $field), $onEachSite($owner));
@@ -1331,7 +1357,7 @@ class VariantBlocksIntegrationTest extends Unit
      */
     public function testATextInABlockThePageGetsDuringTheTestFollowsThePage(): void
     {
-        $this->needsSharedEntries();
+        $this->needsSlideoutsInCopies();
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group, 'field' => $field, 'groupIn' => $groupIn] = $this->testWithARichText();
         $newText = fn(Entry $owner): string => $this->textOf($this->blocksOf($owner, $matrix)[2], $field);
         $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
@@ -1559,6 +1585,33 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame(['Text: C1, C2', 'Card: D1, D2'], $texts($test->getVariantEntry()));
         $this->publishWinner($test);
         $this->assertSame(['Text: C1, C2', 'Card: D1, D2'], $texts($page));
+    }
+
+    /**
+     * R44-O-17: each language has its own text in the block X, with entries in it. The variant has changed an entry in
+     * one of them, and changes one in the other. While Craft saves the block, CKEditor saves it again. From then on,
+     * before 5.10, Craft took the variant's own entry for a change to the page's: that got its content, and belonged to
+     * the variant
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testEntriesInTheTextOfEachLanguageStayInTheVariant(): void
+    {
+        $this->needsSlideoutsInCopies();
+        ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'retitleEntry' => $retitleEntry] = $this->testWithARichText(2);
+        $onEachSite = fn(Entry $owner): array => Entry::find()->id($owner->id)->siteId('*')->status(null)->drafts(null)->all();
+        $texts = fn(Entry $owner): array => array_map(fn(Entry $there) => $this->textOf($groupIn($there), $field), $onEachSite($owner));
+        foreach (['C1', 'C2'] as $title) {
+            foreach ($onEachSite($test->getVariantEntry()) as $there) {
+                $retitleEntry($there, $title, "{$title} (variant)");
+            }
+        }
+        $this->assertSame(array_fill(0, 2, 'Text: C1, C2'), $texts($page));
+        $variant = array_fill(0, 2, 'Text: C1 (variant), C2 (variant)');
+        $this->assertSame($variant, $texts($test->getVariantEntry()));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $texts($page));
     }
 
     /**

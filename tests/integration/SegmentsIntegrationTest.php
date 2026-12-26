@@ -539,7 +539,7 @@ class SegmentsIntegrationTest extends Unit
 
     private function createTest(array $attributes = []): Test
     {
-        $entryIds = (new Query())->select(['id'])->from('{{%entries}}')->limit(2)->column();
+        $entryIds = (new Query())->select(['id'])->from('{{%entries}}')->orderBy(['id' => SORT_ASC])->limit(2)->column();
         $this->assertCount(2, $entryIds, 'Needs two entries');
 
         $record = new TestRecord();

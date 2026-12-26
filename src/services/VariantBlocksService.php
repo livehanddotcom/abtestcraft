@@ -167,12 +167,21 @@ class VariantBlocksService extends Component
             $id = (int) $element->id;
             if ($this->links !== [] && $element->updatingFromDerivative && array_key_exists($id, $this->links)) {
                 $element->setCanonicalId($this->links[$id]);
-                $this->hideLinks($element->duplicateOf);
+                // (Craft forgets what it's copying from while a plugin saves the copy again)
+                if ($element->duplicateOf !== null) {
+                    $this->hideLinks($element->duplicateOf);
+                }
             }
         });
-        // (once the blocks inside have been saved too, and before Craft's transaction ends)
+        // Once the blocks inside have been saved too, and before Craft's transaction ends. Not when a plugin has saved
+        // the copy again before that. CKEditor does, once the entries in a text have been copied: Craft may not have
+        // got to the next field then, or to the other languages (R44-O-17)
         Event::on(Element::class, Element::EVENT_AFTER_PROPAGATE, function (ModelEvent $event) {
-            if ($this->areLinksHidden && (int) $event->sender->id === array_key_first($this->links)) {
+            $copy = $event->sender;
+            if (
+                $this->areLinksHidden
+                && $copy->duplicateOf !== null && (int) $copy->id === array_key_first($this->links)
+            ) {
                 $this->showLinks();
             }
         });
@@ -731,17 +740,15 @@ class VariantBlocksService extends Component
      *
      * This is done within the transaction in which Craft applies the draft: if that fails, nothing has changed.
      *
-     * @param ElementInterface|null $draft The slideout's. Craft has read its content blocks already, with their links
+     * @param ElementInterface $draft The slideout's. Craft has read its content blocks already, with their links
      */
-    private function hideLinks(?ElementInterface $draft): void
+    private function hideLinks(ElementInterface $draft): void
     {
         $ids = array_slice(array_keys($this->links), 1);
         if ($ids !== [] && !$this->areLinksHidden && version_compare(Craft::$app->getVersion(), '5.10', '<')) {
             $this->areLinksHidden = true;
             Db::update(Table::ELEMENTS, ['canonicalId' => null], ['id' => $ids], [], false);
-            if ($draft !== null) {
-                self::readBlocksAgain($draft);
-            }
+            self::readBlocksAgain($draft);
         }
     }
 

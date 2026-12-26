@@ -10,10 +10,14 @@ use craft\controllers\ElementsController;
 use craft\db\Query;
 use craft\elements\Entry;
 use craft\elements\User;
+use craft\events\DraftEvent;
+use craft\events\ElementEvent;
 use craft\fieldlayoutelements\CustomField;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use craft\models\Site;
+use craft\services\Drafts;
+use craft\services\Elements;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\helpers\UpdateTime;
@@ -640,11 +644,38 @@ trait TestedPages
         $this->markTestSkipped('Needs a CKEditor field with nested entries that have a title');
     }
 
-    /** Up to Craft 5.8.15, a variant has its own copy of the entries in a text once its block has been saved twice */
-    private function needsSharedEntries(): void
+    /**
+     * For the rest of the test, a plugin saves each block again once Craft has saved it, and once Craft has applied its
+     * slideout's draft. (Not such a draft itself: when Craft has just made one, it can't be saved yet)
+     */
+    private function saveBlocksAgain(): void
+    {
+        $isAgain = false;
+        $saveAgain = function (ElementEvent|DraftEvent $event) use (&$isAgain): void {
+            $block = $event instanceof DraftEvent ? $event->canonical : $event->element;
+            $isBlock = $block instanceof Entry && $block->getPrimaryOwnerId() !== null;
+            if (!$isAgain && $isBlock && !$block->getIsDraft() && !$block->getIsRevision()) {
+                $isAgain = true;
+                Craft::$app->getElements()->saveElement($block, false);
+                $isAgain = false;
+            }
+        };
+        $events = [Elements::class => Elements::EVENT_AFTER_SAVE_ELEMENT, Drafts::class => Drafts::EVENT_AFTER_APPLY_DRAFT];
+        foreach ($events as $class => $event) {
+            // (it comes before ABTestCraft, as plugins do that are loaded)
+            Event::on($class, $event, $saveAgain, null, false);
+            $this->undo[] = fn() => Event::off($class, $event, $saveAgain);
+        }
+    }
+
+    /**
+     * Before 5.8.16, Craft refuses to save a card or an entry in a text that's in a draft's own copy of a block. So a
+     * variant has its own copy of the entries in a text once its block has been saved twice
+     */
+    private function needsSlideoutsInCopies(): void
     {
         if (version_compare(Craft::$app->getVersion(), '5.8.16', '<')) {
-            $this->markTestSkipped('Craft 5.8.16 and later');
+            $this->markTestSkipped('Craft refuses this in any draft before 5.8.16');
         }
     }
 
