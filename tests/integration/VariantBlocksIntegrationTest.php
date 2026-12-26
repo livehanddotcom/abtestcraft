@@ -546,7 +546,8 @@ class VariantBlocksIntegrationTest extends Unit
     }
 
     /**
-     * R44-O-20: one that a variant has kept like that since before the update stays. Someone may like it there
+     * R44-O-20: those that a variant has kept like that since before the update stay. Someone may like them there. Also
+     * one that they've typed in again and left like that: Craft merges the block into what they typed as they open it
      *
      * @group needs-slideouts
      */
@@ -557,15 +558,26 @@ class VariantBlocksIntegrationTest extends Unit
         ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on;
         // (Craft 5.12.6 and later record nothing for it)
         $isKept = version_compare(Craft::$app->getVersion(), '5.12.6', '<');
-        $variant = $isKept ? $this->shown($page, $on) : ['K'];
         $form = EntryForm::of($test->getVariantEntry(), $this->admin);
         $form->open($matrix, 'X')->save();
+        $form->open($matrix, 'K')->save();
         $form->save();
-        $this->saveBlocks($page, $matrix, ['K']);
+        // (K has no blocks inside that would say it's the variant's own)
+        $openK = fn(string $title) => EntryForm::of($test->getVariantEntry(), $this->admin)->open($matrix, $title);
+        $openK('K')->type('Typed');
+        Clock::nextSecond();
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['K' => $on['group']('K (page)', null)]);
+        $variant = $this->shown($page, $on);
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->saveBlocks($page, $matrix, []);
+        $variant = $isKept ? $variant : [];
         $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
 
         $this->updateAt('now');
         Clock::nextSecond();
+        if ($isKept) {
+            $openK('K (page)');
+        }
         $this->saveAs(Entry::find()->id($page->id)->siteId($page->siteId)->one(), ['title' => 'Later']);
         RequestEnd::reach();
         $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
@@ -1684,6 +1696,28 @@ class VariantBlocksIntegrationTest extends Unit
         return ['in a draft of their own' => [false], 'on the page itself' => [true]];
     }
 
+    private function formFor(Entry $page, bool $isOnThePage): EntryForm
+    {
+        $entry = $isOnThePage ? $page : Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id);
+
+        return EntryForm::of($entry, $this->admin);
+    }
+
+    /**
+     * The page gets what someone has changed in its form, or in that of their own draft
+     *
+     * @param array<string, mixed> $fields See EntryForm::save()
+     */
+    private function apply(EntryForm $form, Entry $page, array $fields = []): void
+    {
+        $form->save($fields);
+        $draft = Entry::find()->id($form->elementId)->drafts()->siteId($page->siteId)->status(null)->one();
+        if ($draft !== null) {
+            Craft::$app->getDrafts()->applyDraft($draft);
+            RequestEnd::reach();
+        }
+    }
+
     /**
      * Someone changes a block of the tested page, and then others inside it, while a colleague changes one in there. For
      * Craft, those inside are the editor's from the second change on, and it undoes the colleague's. The plugin keeps
@@ -1697,8 +1731,7 @@ class VariantBlocksIntegrationTest extends Unit
         $on = $this->testWithSlideouts();
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
         $ids = $this->idsIn($page, $on);
-        $own = $isOnThePage ? $page : Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id);
-        $form = EntryForm::of($own, $this->admin);
+        $form = $this->formFor($page, $isOnThePage);
         $form->open($matrix, 'X')->type('X (1)')->save();
         $form->open($matrix, 'X (1)')->type('X (2)')->save();
         $change = function (string $title) use ($form, $matrix, $inner): void {
@@ -1715,12 +1748,7 @@ class VariantBlocksIntegrationTest extends Unit
         ])]);
         Clock::nextSecond();
         $change('Y2');
-        $form->save();
-        if (!$isOnThePage) {
-            $draft = Entry::find()->draftId($own->draftId)->siteId($page->siteId)->status(null)->one();
-            Craft::$app->getDrafts()->applyDraft($draft);
-            RequestEnd::reach();
-        }
+        $this->apply($form, $page);
 
         $expected = ['X (2)', '- Y1 (editor)', '- Y2 (editor)', '- Y3 (colleague)', 'K'];
         $this->assertSame($expected, $this->shown($page, $on));
@@ -1782,6 +1810,145 @@ class VariantBlocksIntegrationTest extends Unit
         Craft::$app->getDrafts()->applyDraft($read());
         RequestEnd::reach();
         $this->assertSame($changed, $this->shown($page, $on));
+    }
+
+    /** @return array<string, array{bool, string, string[]}> */
+    public static function changesByThemselves(): array
+    {
+        $changes = [
+            'corrected' => ['- Y2 (corrected)', '- Y3'],
+            'added' => ['- Y2', '- Y3', '- Y4'],
+            'deleted' => ['- Y3'],
+        ];
+        $all = [];
+        foreach (self::editors() as $where => [$isOnThePage]) {
+            foreach ($changes as $change => $cards) {
+                $all["{$where}, one {$change}"] = [$isOnThePage, $change, $cards];
+            }
+        }
+
+        return $all;
+    }
+
+    /**
+     * R44-O-22: someone has changed a block of the tested page and a card in it, and hasn't published or saved that, as
+     * a script corrects, adds or deletes another card in there by itself. Craft doesn't see that this changes the page.
+     * So the draft wasn't given it, and undid it on the page
+     *
+     * @param string[] $cards The others in the block then
+     * @dataProvider changesByThemselves
+     * @group needs-slideouts
+     */
+    public function testACardChangedByItselfIsStillOnThePageOnceADraftIsApplied(
+        bool $isOnThePage,
+        string $change,
+        array $cards
+    ): void {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on;
+        $form = $this->formFor($page, $isOnThePage);
+        $form->open($matrix, 'X')->type('X (1)')->save();
+        $form->open($matrix, 'X (1)')->type('X (2)')->save();
+        $slideout = $form->open($matrix, 'X (2)');
+        $slideout->open($inner, 'Y1')->type('Y1 (editor)')->save();
+        $slideout->save();
+        Clock::nextSecond();
+
+        $x = $this->blocksOf($page, $matrix)[0];
+        $y2 = $this->blocksOf($x, $inner)[1];
+        match ($change) {
+            'corrected' => $this->saveByItself($y2, ['title' => 'Y2 (corrected)']),
+            'added' => $this->addByItself($x, $inner, $this->nestedMatrix($matrix)[2], 'Y4'),
+            'deleted' => $this->assertTrue(Craft::$app->getElements()->deleteElement($y2)),
+        };
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $this->assertSame(['X', '- Y1', ...$cards, 'K'], $this->shown($page, $on));
+
+        $this->apply($form, $page);
+        $expected = ['X (2)', '- Y1 (editor)', ...$cards, 'K'];
+        $this->assertSame($expected, $this->shown($page, $on));
+        $this->assertSame($expected, $this->shown($test->getVariantEntry(), $on), 'The variant, which has none of its own');
+    }
+
+    /**
+     * R44-O-22: the same for a block that a script adds to the page itself. Someone changes another one in the page's
+     * form, which shows them as they are, not as cards, and sends all that it has when it's saved
+     *
+     * @dataProvider editors
+     * @group needs-slideouts
+     */
+    public function testABlockAddedByItselfIsStillOnThePageOnceADraftIsApplied(bool $isOnThePage): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on;
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $matrix);
+        $form = $this->formFor($page, $isOnThePage);
+        $uids = $form->blocks($matrix);
+        $blocks = [$matrix => [
+            'sortOrder' => array_values($uids),
+            'entries' => ["uid:{$uids['X']}" => $group('X (editor)', null)],
+        ]];
+        $form->type(null, $blocks);
+        Clock::nextSecond();
+        $this->addByItself($page, $matrix, $this->nestedMatrix($matrix)[0], 'K2');
+        Clock::nextSecond();
+
+        $this->apply($form, $page, $blocks);
+        $expected = ['X (editor)', '- Y1', '- Y2', '- Y3', 'K', 'K2'];
+        $this->assertSame($expected, $this->shown($page, $on));
+        $this->assertSame($expected, $this->shown($test->getVariantEntry(), $on), 'The variant, which has none of its own');
+    }
+
+    /**
+     * And one that a script deletes by itself, but someone has changed in their draft: it stays, as they've changed it
+     *
+     * @dataProvider editors
+     * @group needs-slideouts
+     */
+    public function testACardDeletedByItselfStaysIfSomeoneHasChangedIt(bool $isOnThePage): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'matrix' => $matrix, 'inner' => $inner] = $on;
+        $form = $this->formFor($page, $isOnThePage);
+        $slideout = $form->open($matrix, 'X')->type('X (editor)');
+        $slideout->open($inner, 'Y3')->type('Y3 (editor)')->save();
+        $slideout->save();
+        Clock::nextSecond();
+        $y3 = $this->blocksOf($this->blocksOf($page, $matrix)[0], $inner)[2];
+        $this->assertTrue(Craft::$app->getElements()->deleteElement($y3));
+        RequestEnd::reach();
+        Clock::nextSecond();
+
+        $this->apply($form, $page);
+        $this->assertSame(['X (editor)', '- Y1', '- Y2', '- Y3 (editor)', 'K'], $this->shown($page, $on));
+    }
+
+    /**
+     * R44-O-22: and once a test has ended, when someone applies the variant's draft in Craft's editor, instead of
+     * publishing it in the test. The page's saves don't reach it any more by then
+     */
+    public function testWhatChangedByItselfAfterATestIsStillOnThePageOnceItsVariantIsApplied(): void
+    {
+        $on = $this->testWithItsOwnGroup();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'groupIn' => $groupIn] = $on;
+        [$groupType, , $itemType] = $this->nestedMatrix($matrix);
+        $draft = $test->getVariantEntry();
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, null));
+        Clock::nextSecond();
+
+        [, $y2, $y3] = $this->blocksOf($groupIn($page), $inner);
+        $this->saveByItself($y2, ['title' => 'Y2 (corrected)']);
+        $this->assertTrue(Craft::$app->getElements()->deleteElement($y3));
+        $this->addByItself($groupIn($page), $inner, $itemType, 'Y4');
+        $this->addByItself($page, $matrix, $groupType, 'K2');
+        Clock::nextSecond();
+        $this->assertSame(['X', '- Y1', '- Y2 (corrected)', '- Y4', 'K', 'K2'], $this->shown($page, $on));
+
+        $draft = Entry::find()->draftId($draft->draftId)->siteId($page->siteId)->status(null)->one();
+        Craft::$app->getDrafts()->applyDraft($draft);
+        RequestEnd::reach();
+        $this->assertSame(['X', '- Y1 (variant)', '- Y2 (corrected)', '- Y4', 'K', 'K2'], $this->shown($page, $on));
     }
 
     /**

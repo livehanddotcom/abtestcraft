@@ -541,6 +541,18 @@ class VariantDraftsService extends Component
     }
 
     /**
+     * The draft of a test that has ended, or was deleted, is about to be applied. The page's saves haven't reached it
+     * since, so it's brought up to date first, as publishLocked() does. If that's what applies it, it has done so
+     */
+    public function mergeReleased(Entry $draft): void
+    {
+        if (!$this->pluginChange) {
+            ABTestCraft::getInstance()->variantRepairs->repairPage((int) $draft->getCanonicalId());
+            $this->mergePageInto($draft);
+        }
+    }
+
+    /**
      * Craft's merge doesn't look inside a block that's a copy of nothing, as a group is that has lost its link with the
      * page's (R44-E-1). What's in there can still be copies of the page's blocks.
      *

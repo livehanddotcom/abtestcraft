@@ -25,6 +25,7 @@ use craft\fields\Addresses;
 use craft\fields\ContentBlock;
 use craft\fields\Matrix;
 use craft\helpers\Db;
+use craft\helpers\ElementHelper;
 use craft\services\Drafts;
 use craft\services\Elements;
 use livehand\abtestcraft\ABTestCraft;
@@ -344,7 +345,7 @@ class VariantBlocksService extends Component
         }
     }
 
-    /** Whether a block, or one inside it, has changed since a slideout's draft of it was made */
+    /** Whether what a draft is of, or a block inside that, has changed since the draft was made or last merged */
     private function isBehind(int $draftId): bool
     {
         return (new Query())
@@ -473,6 +474,7 @@ class VariantBlocksService extends Component
             return [];
         }
         if (!self::isBlock($canonical)) {
+            $this->mergeWhatItMissed($draft);
             $this->recordChangedFields($draft);
             return [];
         }
@@ -892,6 +894,41 @@ class VariantBlocksService extends Component
         }
 
         return $links;
+    }
+
+    /**
+     * Someone's own draft, or what they hadn't saved yet, is about to become the page. If a block was saved, added or
+     * deleted by itself on the page meanwhile, Craft takes the draft as up to date (see
+     * VariantDraftsService::passOnDates()), and applying it undid that (R44-O-22). So it's merged first.
+     *
+     * Variants get such a change as soon as it's made, until their test ends.
+     */
+    private function mergeWhatItMissed(ElementInterface $draft): void
+    {
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        if ($draft instanceof Entry && $drafts->isVariantDraft((int) $draft->draftId)) {
+            $drafts->mergeReleased($draft);
+
+            return;
+        }
+        $links = array_filter($this->linksOf((int) $draft->id));
+        $drafts->passOnDates($links);
+        // (or else Craft merges it next)
+        if (!ElementHelper::isOutdated($draft) && ($this->isBehind((int) $draft->id) || self::lacksNew($draft))) {
+            $drafts->settleDates(array_slice(array_keys($links), 1));
+            Craft::$app->getElements()->mergeCanonicalChanges($draft);
+        }
+    }
+
+    /** Whether the page has got a block since a draft of it was made or last merged */
+    private static function lacksNew(ElementInterface $draft): bool
+    {
+        return (new Query())
+            ->from(['o' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['block' => Table::ELEMENTS], '[[block.id]] = [[o.elementId]]')
+            ->where(['o.ownerId' => $draft->getCanonicalId(), 'block.draftId' => null, 'block.dateDeleted' => null])
+            ->andWhere(['>=', 'block.dateCreated', Db::prepareDateForDb($draft->dateLastMerged ?? $draft->dateCreated)])
+            ->exists();
     }
 
     /**
