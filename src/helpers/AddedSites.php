@@ -7,11 +7,10 @@ namespace livehand\abtestcraft\helpers;
 use Craft;
 use craft\base\Element;
 use craft\base\ElementInterface;
-use craft\base\FieldInterface;
 use craft\db\Query;
 use craft\db\Table;
+use craft\elements\Entry;
 use craft\elements\NestedElementManager;
-use craft\errors\OperationAbortedException;
 use craft\events\DuplicateNestedElementsEvent;
 use craft\events\ModelEvent;
 use craft\helpers\Db;
@@ -22,20 +21,21 @@ use yii\base\Event;
  * A page gets one more site (a language, say) during a test: its section does, or someone adds it in the page's editor
  * where a section leaves that to its entries. Its drafts get it too, each by itself, and that can be days later.
  *
- * Craft starts an element on a new site with a copy of what it has on another one. For a draft of a tested page that's
- * wrong in two ways, and publishing it took both to the page (R44-O-23):
- * - The page may have been translated there by then. The draft gets that instead, before it's saved.
- * - Where each site has blocks of its own, the draft gets copies of its own blocks, and nothing says which of them
- *   belongs to which of the page's. So the next merge added the page's, and every block was there twice. The draft
- *   shares the page's blocks there instead, as one made from now on would.
+ * Craft starts an element on a new site with a copy of what it has on another one. A draft of a tested page starts
+ * there as if it had always had that site: with what the page has there. Its own changes are there too where a field is
+ * the same on both sites, and count as such. With Craft's copy, publishing the draft gave the page (R44-O-23):
+ * - the draft's words instead of what had been translated on the page by then;
+ * - where each site has blocks of its own, every block twice. Craft had given the draft copies of its own blocks, and
+ *   nothing says which of the page's they belong to, so the next merge added the page's. It shares the page's now;
+ * - its old content in what the draft had changed: as that wasn't recorded for the new site, a merge undid it there.
  */
 final class AddedSites
 {
     /** @var array<int, array<int, int[][]>> The copies of blocks Craft has made for a new site: by element and site */
     private static array $copies = [];
 
-    /** @var array<int, array<int, int[]>> The rich text fields that are the page's on a new site: by element and site */
-    private static array $texts = [];
+    /** @var array<int, array<int, int[]>> The fields that are as on the page on a new site: by element and site, IDs */
+    private static array $fields = [];
 
     public static function registerEvents(): void
     {
@@ -45,8 +45,8 @@ final class AddedSites
             $isAdded = $from !== null && $element->siteSettingsId === null && $element->duplicateOf === null;
             if ($isAdded && self::isFromDraft($element)) {
                 FailOpen::run(
-                    "Giving element {$element->id} the page's translation on site {$element->siteId}",
-                    fn() => self::takeTranslation($element, $from)
+                    "Giving element {$element->id} what its page has on site {$element->siteId}",
+                    fn() => self::startAsOnPage($element, $from)
                 );
             }
         });
@@ -72,12 +72,12 @@ final class AddedSites
                 return;
             }
             $id = (int) $owner->id;
-            [$copies, $texts] = [self::$copies[$id] ?? [], self::$texts[$id] ?? []];
-            unset(self::$copies[$id], self::$texts[$id]);
+            [$copies, $fields] = [self::$copies[$id] ?? [], self::$fields[$id] ?? []];
+            unset(self::$copies[$id], self::$fields[$id]);
             if (self::isFromDraft($owner)) {
                 FailOpen::run(
                     "Sharing the page's blocks with element {$id} on a new site",
-                    fn() => self::shareBlocks($owner, $copies, $texts)
+                    fn() => self::shareBlocks($owner, $copies, $fields)
                 );
             }
         });
@@ -89,110 +89,113 @@ final class AddedSites
         return !$element->getIsCanonical() && !$element->getIsRevision();
     }
 
-    /**
-     * A draft, or its own copy of a block, is about to be saved on a site that's new to it. Whatever the page has in
-     * another version there than on the site it comes from has been translated, and is the draft's as well
-     */
-    private static function takeTranslation(ElementInterface $new, ElementInterface $from): void
+    /** A draft, or its own copy of a block, is about to be saved on a site that's new to it */
+    private static function startAsOnPage(ElementInterface $new, ElementInterface $from): void
     {
         if (!ABTestCraft::getInstance()->variantBlocks->isInDraft((int) $new->id)) {
             return;
         }
-        $elements = Craft::$app->getElements();
-        [$there, $here] = array_map(
-            fn(ElementInterface $on) => $elements->getElementById($new->getCanonicalId(), $new::class, $on->siteId),
-            [$new, $from]
+        // (without one, the draft has the site before its page, and keeps what Craft gives it)
+        $page = Craft::$app->getElements()->getElementById($new->getCanonicalId(), $new::class, $new->siteId);
+
+        // (what changes in this very save isn't recorded yet. Saving it all again, Craft takes everything as changed)
+        $isSavedAgain = $from->resaving;
+        $changed = array_diff(
+            [...$from->getModifiedAttributes(), ...($isSavedAgain ? [] : $from->getDirtyAttributes())],
+            ['enabledForSite']
         );
-        if ($there === null || $here === null) {
+        $changedFields = [...$from->getModifiedFields(), ...($isSavedAgain ? [] : $from->getDirtyFields())];
+
+        $isSlugSameThere = $new->getSlugTranslationKey() === $from->getSlugTranslationKey();
+        $attributes = [
+            'title' => $new->getTitleTranslationKey() === $from->getTitleTranslationKey(),
+            'slug' => $isSlugSameThere,
+            'uri' => $isSlugSameThere,
+        ];
+        foreach ($attributes as $attribute => $isSameThere) {
+            if (!$isSameThere || !in_array($attribute, $changed, true)) {
+                $changed = array_diff($changed, [$attribute]);
+                $new->$attribute = $page !== null ? $page->$attribute : $new->$attribute;
+            }
+        }
+        $own = [];
+        // (of another type, it can have fields that the page hasn't)
+        $layout = $page?->getFieldLayout();
+        $isOfSameType = $layout?->id === $new->getFieldLayout()?->id;
+        foreach ($new->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+            $hasValue = NestedElements::isText($field) || NestedElements::managerOf($field) === null;
+            $isChanged = in_array($field->handle, $changedFields, true);
+            $isSameThere = !$field->getIsTranslatable($new)
+                || $field->getTranslationKey($new) === $field->getTranslationKey($from);
+            if ($hasValue && $isSameThere && ($isChanged || !$isOfSameType)) {
+                array_push($own, ...($isChanged ? [$field] : []));
+                continue;
+            }
+            if ($layout?->getFieldByHandle($field->handle)?->id !== $field->id) {
+                continue;
+            }
+            if ($hasValue) {
+                // (where the page has nothing, Craft would show the field's default, as in anything new)
+                $field->setIsFresh(false);
+                $field->copyValue($page, $new);
+                $new->getFieldValue($field->handle);
+                $field->setIsFresh();
+            }
+            self::$fields[(int) $new->id][(int) $new->siteId][] = (int) $field->id;
+        }
+        RecordedChanges::add($new, array_unique($changed), $own);
+        if ($page === null) {
             return;
         }
-        foreach (['title', 'slug'] as $attribute) {
-            if ($there->$attribute !== $here->$attribute) {
-                $new->$attribute = $there->$attribute;
-            }
-        }
+
         // (someone who adds the site to the draft themselves says whether it's enabled there)
         if ($from->getEnabledForSite($new->siteId) === null) {
-            $new->setEnabledForSite($there->getEnabledForSite());
+            $new->setEnabledForSite($page->getEnabledForSite());
         }
-        if ($there->getFieldLayout()?->id === $new->getFieldLayout()?->id) {
-            $fields = $new->getFieldLayout()?->getCustomFields() ?? [];
-            $isTranslated = fn(FieldInterface $field) => RecordedChanges::isDifferent($field, $there, $here);
-            $texts = array_filter($fields, fn($field) => NestedElements::isText($field) && $isTranslated($field));
-            $textIds = array_map(fn($field) => (int) $field->id, $texts);
-            foreach ($fields as $field) {
-                // (a rich text field that's in there twice: both of its texts, their entries are kept as one list)
-                if (in_array((int) $field->id, $textIds, true) || $isTranslated($field)) {
-                    $field->copyValue($there, $new);
-                }
-            }
-            self::$texts[(int) $new->id][(int) $new->siteId] = $textIds;
-        }
-        if ($new::hasUris()) {
-            try {
-                $elements->setElementUri($new);
-            } catch (OperationAbortedException) {
-                // (it can't have one, as in Craft)
-            }
+        if ($new instanceof Entry) {
+            // (without a title field, it has its title from the others)
+            $new->updateTitle();
         }
     }
 
     /**
      * @param ElementInterface $owner A draft, or its own copy of a block, that has just got new sites
      * @param array<int, int[][]> $copies See $copies: what Craft has given it there, by site
-     * @param array<int, int[]> $texts See $texts: the rich text fields that are the page's there, by site
+     * @param array<int, int[]> $fields See $fields: those that are as on the page there, by site
      */
-    private static function shareBlocks(ElementInterface $owner, array $copies, array $texts): void
+    private static function shareBlocks(ElementInterface $owner, array $copies, array $fields): void
     {
-        $originalId = (int) $owner->getCanonicalId();
-        // (on a site the page hasn't got, all of it is the draft's)
-        $newSiteIds = array_intersect($owner->newSiteIds, self::sitesOf($originalId));
-        if ($newSiteIds === [] || !ABTestCraft::getInstance()->variantBlocks->isInDraft((int) $owner->id)) {
+        if ($fields === []) {
             return;
         }
-        foreach ($newSiteIds as $siteId) {
+        foreach ($fields as $siteId => $fieldIds) {
             foreach ($copies[$siteId] ?? [] as $copyIds) {
-                $fieldId = current(NestedElements::fieldIds($copyIds));
-                if (
-                    NestedElements::isText(Craft::$app->getFields()->getFieldById((int) $fieldId))
-                    && !in_array($fieldId, $texts[$siteId] ?? [])
-                ) {
-                    // The entries in a rich text are in there by ID, so CKEditor has put the copies' into the draft's.
-                    // The text then counted as changed in the draft, and a later translation didn't get there
-                    $change = ['elementId' => $owner->id, 'siteId' => $owner->newSiteIds, 'fieldId' => $fieldId];
-                    Db::delete(Table::CHANGEDFIELDS, $change);
-                    continue;
-                }
-                foreach ($copyIds as $id) {
+                $isAsOnPage = array_intersect(NestedElements::fieldIds($copyIds), $fieldIds) !== [];
+                foreach ($isAsOnPage ? $copyIds : [] as $id) {
                     Craft::$app->getElements()->deleteElementById($id, hardDelete: true);
                 }
             }
         }
-        // What the page has only there. (Its other blocks the draft has already, or has done without)
+        // What the page has only there. (Its other blocks the draft has already, or has done without. Addresses aren't
+        // kept per site: Craft has them all on its primary one)
         $isOn = fn(array $siteIds) => (new Query())
             ->from(['s' => Table::ELEMENTS_SITES])
             ->where('[[s.elementId]] = [[o.elementId]]')
             ->andWhere(['s.siteId' => $siteIds]);
+        $sites = (new Query())->select(['siteId'])->from(Table::ELEMENTS_SITES)->where(['elementId' => $owner->id]);
         $blocks = (new Query())
             ->select(['o.elementId', 'o.sortOrder'])
             ->from(['o' => Table::ELEMENTS_OWNERS])
             ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
-            ->where(['o.ownerId' => $originalId, 'e.draftId' => null, 'e.dateDeleted' => null])
-            ->andWhere(['exists', $isOn($newSiteIds)])
-            ->andWhere(['not exists', $isOn(array_diff(self::sitesOf((int) $owner->id), $owner->newSiteIds))])
-            ->all();
-        foreach ($blocks as $block) {
-            $order = ['sortOrder' => $block['sortOrder']];
-            $row = ['elementId' => $block['elementId'], 'ownerId' => $owner->id] + $order;
+            ->where(['o.ownerId' => $owner->getCanonicalId(), 'e.type' => Entry::class])
+            ->andWhere(['e.draftId' => null, 'e.dateDeleted' => null])
+            ->andWhere(['exists', $isOn(array_keys($fields))])
+            ->andWhere(['not exists', $isOn(array_diff($sites->column(), $owner->newSiteIds))])
+            ->pairs();
+        foreach (array_intersect(NestedElements::fieldIds(array_keys($blocks)), array_merge(...$fields)) as $id => $_) {
+            $order = ['sortOrder' => $blocks[$id]];
+            $row = ['elementId' => $id, 'ownerId' => $owner->id] + $order;
             Db::upsert(Table::ELEMENTS_OWNERS, $row, $order, [], false);
         }
-    }
-
-    /** @return int[] */
-    private static function sitesOf(int $id): array
-    {
-        $query = (new Query())->select(['siteId'])->from(Table::ELEMENTS_SITES)->where(['elementId' => $id]);
-
-        return array_map('intval', $query->column());
     }
 }

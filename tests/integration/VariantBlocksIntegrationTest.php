@@ -2448,50 +2448,38 @@ class VariantBlocksIntegrationTest extends Unit
     }
 
     /**
-     * The same if only the variant has an entry in its text. The page's hasn't been translated when the variant gets
-     * the language, so that starts with a copy of the variant's own, as Craft makes it (some versions leave out the
-     * entry). It has the page's once that is translated
+     * The same if the variant has changed the text, and put an entry in it
      *
      * @group needs-slideouts
      * @group needs-ckeditor
      */
     public function testATextTheVariantHasChangedFollowsThePageInALanguageAddedLater(): void
     {
-        $pages = [];
-        foreach (['without the plugin', 'with it'] as $ignored) {
-            $on = $this->testWithARichText();
-            ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'retitle' => $retitle] = $on;
-            $this->saveAs($groupIn($page), ['fieldValues' => [$field->handle => '<p>Text</p>']]);
-            RequestEnd::reach();
-            Clock::nextSecond();
-            $retitle($test->getVariantEntry(), 'X (variant)');
-            $x = $groupIn($test->getVariantEntry());
-            $html = '<p>Variant</p>' . $this->newInText($x, $field, 'V1');
-            $this->saveAs($x, ['fieldValues' => [$field->handle => $html]]);
-            RequestEnd::reach();
-            Clock::nextSecond();
-            $pages[] = [$page, (int) $test->getVariantEntry()->id];
-        }
-        $textIn = fn(int $id, int $siteId): string => $this->textOf(
-            $groupIn(Entry::find()->id($id)->drafts(null)->siteId($siteId)->status(null)->one()),
+        $on = $this->testWithARichText();
+        ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'retitle' => $retitle] = $on;
+        $this->saveAs($groupIn($page), ['fieldValues' => [$field->handle => '<p>Text</p>']]);
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $retitle($test->getVariantEntry(), 'X (variant)');
+        $x = $groupIn($test->getVariantEntry());
+        $this->saveAs($x, ['fieldValues' => [$field->handle => '<p>Variant</p>' . $this->newInText($x, $field, 'V1')]]);
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $variantId = (int) $test->getVariantEntry()->id;
+
+        $other = $this->addLanguage($page);
+        $textIn = fn(int $id): string => $this->textOf(
+            $groupIn(Entry::find()->id($id)->drafts(null)->siteId($other->siteId)->status(null)->one()),
             $field
         );
-        $start = fn(Entry $page, int $variantId): array => [
-            $textIn((int) $page->id, $siteId = (int) $this->addLanguage($page)->siteId), $textIn($variantId, $siteId),
-        ];
-        $byCraft = SwitchedOff::during(fn() => $start(...$pages[0]));
-        $this->assertStringStartsWith('Variant: ', $byCraft[1]);
-        $this->assertSame($byCraft, $start(...$pages[1]));
-
-        [$page, $variantId] = $pages[1];
-        $other = Entry::find()->id($page->id)->siteId(['not', $page->siteId])->status(null)->one();
+        $this->assertSame(['Text: ', 'Text: '], [$textIn((int) $page->id), $textIn($variantId)]);
         $on['typeText']($other, 'Translated');
         RequestEnd::reach();
-        $this->assertSame('Translated: ', $textIn($variantId, $other->siteId));
+        $this->assertSame('Translated: ', $textIn($variantId));
 
         $this->publishWinner($test);
         $this->assertSame('Variant: V1', $this->textOf($groupIn($page), $field));
-        $this->assertSame('Translated: ', $this->textOf($groupIn($other), $field));
+        $this->assertSame('Translated: ', $textIn((int) $page->id));
     }
 
     /** @return array<string, array{bool}> */

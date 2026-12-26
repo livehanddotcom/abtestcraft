@@ -913,12 +913,13 @@ class VariantBlocksService extends Component
         $drafts = ABTestCraft::getInstance()->variantDrafts;
         $draftId = (int) $draft->id;
         if (!$drafts->isVariantDraft((int) $draft->draftId)) {
-            $drafts->passOnDates(array_filter($this->linksOf($draftId)));
+            $links = $this->linksOf($draftId);
+            $drafts->passOnDates(array_filter($links));
             // (outdated for Craft too, it's merged next anyway)
             if (ElementHelper::isOutdated($draft) || (!$this->isBehind($draftId) && !self::lacksNew($draft))) {
                 return;
             }
-            if (self::hadSiteBeforePage($draft)) {
+            if (self::hadBlocksBeforePage($draft, array_keys($links, null, true))) {
                 return; // (it would show the blocks there twice, so it stays as Craft has it)
             }
         }
@@ -937,18 +938,29 @@ class VariantBlocksService extends Component
     }
 
     /**
-     * Whether a draft got a site before its page did: someone saved it once their section had that, and Craft's job
-     * hadn't come to the page yet. Where each site has blocks of its own, it has copies of its own there, and nothing
-     * says which of the page's they belong to (see AddedSites). So a merge puts the page's next to them
+     * Whether a draft has blocks of its own on a site that it got before its page did: someone saved it once their
+     * section had that, and Craft's job hadn't come to the page yet. Where each site has its own blocks, nothing says
+     * which of the page's they belong to (see AddedSites). So a merge puts the page's next to them
+     *
+     * @param int[] $ownIds The draft's blocks that are copies of nothing
      */
-    private static function hadSiteBeforePage(ElementInterface $draft): bool
+    private static function hadBlocksBeforePage(ElementInterface $draft, array $ownIds): bool
     {
-        return (new Query())
+        $siteIds = (new Query())
+            ->select(['drafts.siteId'])
             ->from(['drafts' => Table::ELEMENTS_SITES])
             ->innerJoin(['pages' => Table::ELEMENTS_SITES], '[[pages.siteId]] = [[drafts.siteId]]')
             ->where(['drafts.elementId' => $draft->id, 'pages.elementId' => $draft->getCanonicalId()])
             ->andWhere('[[pages.dateCreated]] > [[drafts.dateCreated]]')
-            ->exists();
+            ->column();
+        $blocks = $siteIds === [] ? [] : (new Query())
+            ->select(['elementId', 'siteId'])
+            ->from(Table::ELEMENTS_SITES)
+            ->where(['elementId' => $ownIds])
+            ->all();
+        $elsewhere = array_filter($blocks, fn(array $block) => !in_array($block['siteId'], $siteIds));
+
+        return array_diff(array_column($blocks, 'elementId'), array_column($elsewhere, 'elementId')) !== [];
     }
 
     /**

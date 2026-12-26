@@ -14,6 +14,7 @@ use craft\events\ElementEvent;
 use craft\events\PluginEvent;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
+use craft\models\EntryType;
 use craft\services\Elements;
 use craft\services\Plugins;
 use livehand\abtestcraft\ABTestCraft;
@@ -3041,8 +3042,8 @@ class VariantDraftsIntegrationTest extends Unit
         foreach ([$variantId, $draftId] as $id) {
             $this->assertSame($there, $this->shown($in($id, $other->siteId), $on));
         }
-        // (what the page hasn't translated is in the new language as it is in the variant's other one)
-        $this->assertSame('Headline (variant)', $in($variantId, $other->siteId)->title);
+        // (so is the headline, which each language has for itself)
+        $this->assertSame($page->title, $in($variantId, $other->siteId)->title);
         // It's worked on there
         $this->addBlock($on, $in($page->id, $other->siteId), 'N', $inX);
         RequestEnd::reach();
@@ -3056,7 +3057,8 @@ class VariantDraftsIntegrationTest extends Unit
         $this->publishWinner($test);
         $this->assertSame(['X', '- Y1 (variant)', '- Y2 (own)', '- Y3', 'K'], $this->shown($page, $on));
         $this->assertSame($there, $this->shown($other, $on));
-        $this->assertSame('Headline (variant)', $in($page->id, $other->siteId)->title);
+        $titles = array_map(fn(Entry $entry) => $in($page->id, $entry->siteId)->title, [$page, $other]);
+        $this->assertSame(['Headline (variant)', $page->title], $titles);
     }
 
     /**
@@ -3071,6 +3073,10 @@ class VariantDraftsIntegrationTest extends Unit
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testOnAPageWithAGroup();
         $this->giveEachLanguageItsOwnBlocks([...($isOnPage ? [$matrix] : []), ...($isInX ? [$inner] : [])]);
         $fields = array_fill_keys($this->giveEachLanguageItsOwnTexts($page), 'Translated');
+        // (it's emptied there, so it isn't the default)
+        $ofEachLanguage = ['translationMethod' => \craft\base\Field::TRANSLATION_METHOD_SITE];
+        $number = $this->addField([$page->getType()], \craft\fields\Number::class, ['defaultValue' => 5] + $ofEachLanguage);
+        $fields[$number] = null;
         $variantId = (int) $test->getVariantEntry()->id;
         $this->giveTheVariantItsOwnBlock($on);
         $this->saveAs($test->getVariantEntry(), ['title' => 'Headline (variant)']);
@@ -3112,6 +3118,7 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertContains($isNew ? ($isOnPage ? 'N' : '- N') : '- Y1 (there): Text', $translated[4]);
         $this->assertSame($translated, $see($variantId));
         $this->assertSame(array_replace($translated, $isOnPage ? [] : [4 => []]), $see($draftId));
+        $this->assertSame(5, (new Entry(['sectionId' => $page->sectionId, 'typeId' => $page->typeId]))->getFieldValue($number));
 
         $this->publishWinner($test);
         $this->assertSame($translated, $see((int) $page->id));
@@ -3123,6 +3130,213 @@ class VariantDraftsIntegrationTest extends Unit
     public static function blocksOfAddedLanguages(): array
     {
         return ['shared' => [false, false], 'its own in the group' => [true, false], 'all its own' => [true, true]];
+    }
+
+    /**
+     * What's the same in every language is the variant's in a new one too, and stays that when the page changes it later.
+     * Craft records nothing as changed in a language that an entry has only just got. So the next merge undid it there,
+     * the one before publishing for example
+     *
+     * @dataProvider waysToGetALanguage
+     */
+    public function testWhatIsTheSameInEveryLanguageStaysTheVariants(string $how): void
+    {
+        if ($how !== 'job') {
+            $this->letEntriesChooseTheirLanguages();
+        }
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testOnAPageWithAGroup();
+        $this->useOneTitleForAllLanguages();
+        $related = $this->addField([$page->getType()], \craft\fields\Entries::class, ['sources' => '*']);
+        $text = $this->textField($inner, $this->nestedMatrix($matrix)[2]);
+        $variantId = (int) $test->getVariantEntry()->id;
+        $in = fn(int $id, int $siteId) => Entry::find()->id($id)->drafts(null)->siteId($siteId)->status(null)->one();
+        // Two cards get other titles, and texts if any
+        $change = function (int $id, string $by, array $texts, array $isEnabled = []) use ($page, $on, $in, $text, $related): void {
+            ['matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+            $entry = $in($id, $page->siteId);
+            [$entry->title, $entry->slug] = ["Headline ($by)", StringHelper::randomString(8)];
+            $entry->setEnabledForSite($isEnabled ?: true);
+            $entry->setFieldValue($related, $entry->getIsCanonical() ? [] : [(int) $page->id]);
+            $x = $this->blocksOf($entry, $matrix)[0];
+            $ids = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($x, $inner));
+            $cards = [];
+            foreach (array_slice($ids, 0, 2) as $i => $cardId) {
+                $cards[$cardId] = ['fields' => isset($texts[$i]) ? [$text => $texts[$i]] : []] + $item('Y' . ($i + 1) . " ($by)");
+            }
+            $this->saveBlocks($entry, $matrix, [$x->title, 'K'], [
+                $x->title => $group("X ($by)", ['sortOrder' => $ids, 'entries' => $cards]),
+            ]);
+            RequestEnd::reach();
+        };
+
+        $change($variantId, 'variant', ['Variant']);
+        if ($how === 'job') {
+            $otherId = $this->addLanguage($page)->siteId;
+        } elseif ($how === 'variant first') {
+            $otherId = $this->chooseLanguage($page, $variantId, true)->siteId;
+            $this->chooseLanguage($page, (int) $page->id, true);
+        } else {
+            $otherId = $this->chooseLanguage($page, (int) $page->id, true)->siteId;
+            $change($variantId, 'variant 2', ['Variant 2'], [$page->siteId => true, $otherId => true]);
+        }
+        $change((int) $page->id, 'later', ['Later', 'Later']);
+
+        $see = fn(int $id): array => array_map(function (int $siteId) use ($in, $id, $on, $related): array {
+            $entry = $in($id, $siteId);
+
+            return [$entry->slug, $entry->getFieldValue($related)->status(null)->ids(), $entry->title, ...$this->shown($entry, $on)];
+        }, [$page->siteId, $otherId]);
+        $by = $how === 'in one save' ? 'variant 2' : 'variant';
+        [$here, $there] = $shown = $see($variantId);
+        $this->assertSame($here, $there);
+        // (from Craft 5.6.2 on, what only the page has changed reaches a block that the variant has its own copy of)
+        $later = version_compare(Craft::$app->getVersion(), '5.6.2', '>=') ? ': Later' : '';
+        $this->assertSame([
+            [(int) $page->id], "Headline ($by)", "X ($by)", "- Y1 ($by): " . ucfirst($by), "- Y2 ($by){$later}", '- Y3', 'K',
+        ], array_slice($here, 1));
+        $this->publishWinner($test);
+        $this->assertSame($shown, $see((int) $page->id));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function waysToGetALanguage(): array
+    {
+        return [
+            'the section gets it' => ['job'],
+            'someone adds it to the page, and then to the variant with a change' => ['in one save'],
+            'someone adds it to the variant, and then to the page' => ['variant first'],
+        ];
+    }
+
+    /** For the rest of the test, titles and slugs aren't translated. Changed in memory only */
+    private function useOneTitleForAllLanguages(): void
+    {
+        $types = Craft::$app->getEntries()->getAllEntryTypes();
+        foreach (Craft::$app->getEntries()->getAllSections() as $section) {
+            array_push($types, ...$section->getEntryTypes());
+        }
+        foreach (self::fieldsInLayouts() as $field) {
+            array_push($types, ...($field instanceof \craft\fields\Matrix ? $field->getEntryTypes() : []));
+        }
+        foreach ($types as $type) {
+            $before = [$type->titleTranslationMethod, $type->slugTranslationMethod];
+            $type->titleTranslationMethod = $type->slugTranslationMethod = \craft\base\Field::TRANSLATION_METHOD_NONE;
+            $this->undo[] = function () use ($type, $before): void {
+                [$type->titleTranslationMethod, $type->slugTranslationMethod] = $before;
+            };
+        }
+    }
+
+    /**
+     * Without a title field, an entry has a title made of its other fields: of the variant's own, not the page's title
+     */
+    public function testATitleMadeOfOtherFieldsGoesByTheVariants(): void
+    {
+        ['page' => $page, 'test' => $test] = $this->testOnAPageWithAGroup();
+        $type = $page->getType();
+        $colour = $this->addField([$type], \craft\fields\PlainText::class);
+        $before = [$type->hasTitleField, $type->titleFormat];
+        [$type->hasTitleField, $type->titleFormat] = [false, "{{$colour}} {siteId}"];
+        $this->undo[] = function () use ($type, $before): void {
+            [$type->hasTitleField, $type->titleFormat] = $before;
+        };
+        $this->saveAs($page, ['fieldValues' => [$colour => 'red']]);
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $variant = $test->getVariantEntry();
+        $this->saveAs($variant, ['fieldValues' => [$colour => 'blue']]);
+
+        $other = $this->addLanguage($page);
+        $this->assertSame("red {$other->siteId}", $other->title);
+        $there = Entry::find()->id($variant->id)->drafts()->siteId($other->siteId)->status(null)->one();
+        $this->assertSame("blue {$other->siteId}", $there->title);
+        $this->publishWinner($test);
+        $this->assertSame("blue {$other->siteId}", Entry::find()->id($page->id)->siteId($other->siteId)->status(null)->one()->title);
+    }
+
+    /**
+     * A variant can have another entry type than its page. What each language has for itself is the page's in a new one,
+     * as far as both types have the field
+     */
+    public function testAVariantOfAnotherTypeHasWhatIsTranslatedToo(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testOnAPageWithAGroup();
+        $type = $page->getType();
+        $isOther = fn(EntryType $other) => $other->hasTitleField && $other->getFieldLayout()->getTabs() !== []
+            && $other->getFieldLayout()->getFieldByHandle($matrix) === null;
+        $otherType = current(array_filter(Craft::$app->getEntries()->getAllEntryTypes(), $isOther));
+        if (!$otherType) {
+            $this->markTestSkipped('Needs an entry type without the Matrix field (the CI site\'s Page)');
+        }
+        $section = $page->getSection();
+        $types = $section->getEntryTypes();
+        $section->setEntryTypes([...$types, $otherType]);
+        $this->undo[] = fn() => $section->setEntryTypes($types);
+        $text = \craft\fields\PlainText::class;
+        $ofEachLanguage = ['translationMethod' => \craft\base\Field::TRANSLATION_METHOD_SITE];
+        $only = $this->addField([$otherType], $text, $ofEachLanguage);
+        $this->addToLayout($otherType, ...array_map([Craft::$app->getFields(), 'getFieldByHandle'], [$inner, $matrix]));
+        $this->giveEachLanguageItsOwnBlocks([$matrix, $inner]);
+        [$translated, $shared, $left] = [
+            $this->addField([$type, $otherType], $text, $ofEachLanguage),
+            $this->addField([$type, $otherType], $text),
+            $this->addField([$type, $otherType], $text),
+        ];
+        $edit = function (Entry $entry, array $values): void {
+            $this->saveAs($entry, ['fieldValues' => $values]);
+            RequestEnd::reach();
+            Clock::nextSecond();
+        };
+        $edit($page, [$translated => 'Page', $shared => 'Page', $left => 'Page']);
+        $this->saveAs($test->getVariantEntry(), ['typeId' => $otherType->id]);
+        $edit($test->getVariantEntry(), [
+            $translated => 'Variant', $shared => 'Variant', $only => 'Variant',
+            $inner => ['sortOrder' => ['new1'], 'entries' => ['new1' => $on['item']('Only')]],
+        ]);
+        if ((string) $test->getVariantEntry()->getFieldValue($shared) !== 'Variant') {
+            $this->markTestSkipped('Needs Craft 5.8.16: before, an entry went on showing what it had with its former type');
+        }
+        $variantId = (int) $test->getVariantEntry()->id;
+        // (Craft merges no fields into a draft of another type)
+        $edit(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), [$left => 'Later']);
+
+        $other = $this->addLanguage($page, function (Entry $other) use ($translated): void {
+            $this->saveAs($other, ['title' => 'Translated', 'fieldValues' => [$translated => 'Translated']]);
+            RequestEnd::reach();
+        });
+        $see = function (int $id, int $siteId) use ($on, $shared, $left, $only, $translated): array {
+            $entry = Entry::find()->id($id)->drafts(null)->siteId($siteId)->status(null)->one();
+            $values = array_map(fn(string $field) => (string) $entry->getFieldValue($field), [$shared, $left, $only, $translated]);
+
+            return [...$values, $entry->title, $this->shown($entry, $on)];
+        };
+        $here = $see($variantId, $page->siteId);
+        $this->assertSame(['Variant', 'Variant', 'Variant'], [$here[0], $here[2], $here[3]]);
+        $expected = [...array_slice($here, 0, 3), 'Translated', 'Translated', $blocks = $this->shown($other, $on)];
+        $this->assertSame($expected, $see($variantId, $other->siteId));
+        // (some versions of Craft give a new language no blocks where each has its own)
+        $there = Entry::find()->id($variantId)->drafts()->siteId($other->siteId)->status(null)->one();
+        $this->assertSame($blocks === [] ? [] : ['Only'], $this->blockTitles($there, $inner));
+        $this->publishWinner($test);
+        $this->assertSame($expected, $see((int) $page->id, $other->siteId));
+    }
+
+    /**
+     * Whether it's enabled in the test's language is no concern of the new one's either
+     */
+    public function testAVariantsStatusInItsLanguageSaysNothingAboutANewOne(): void
+    {
+        ['page' => $page, 'test' => $test] = $this->testOnAPageWithAGroup();
+        $variant = $test->getVariantEntry();
+        $variant->setEnabledForSite(false);
+        $this->saveAs($variant, []);
+        $other = $this->addLanguage($page);
+        $isEnabled = fn() => Entry::find()->id($variant->id)->drafts()->siteId($other->siteId)->status(null)->one()->getEnabledForSite();
+        $this->assertTrue($isEnabled());
+        $other->setEnabledForSite(false);
+        $this->saveAs($other, []);
+        RequestEnd::reach();
+        $this->assertFalse($isEnabled());
     }
 
     /**
@@ -3152,12 +3366,43 @@ class VariantDraftsIntegrationTest extends Unit
             $other = $this->addLanguage($page);
             Craft::$app->getDrafts()->applyDraft($in($draftId, $page->siteId));
             RequestEnd::reach();
+            // (blocks that are there twice have the same place, so they come in any order)
+            $there = preg_split('/ (?!- )/', implode(' ', $this->shown($other, $on)));
+            sort($there);
 
-            return [$in($page->id, $page->siteId)->title, $this->shown($page, $on), $this->shown($other, $on)];
+            return [$in($page->id, $page->siteId)->title, $this->shown($page, $on), $there];
         };
         $byCraft = SwitchedOff::during(fn() => $apply(...$drafts['without it']));
         $this->assertSame(['Own', ['X', '- Y1 (own)', '- Y2', '- Y3', 'K']], array_slice($byCraft, 0, 2));
         $this->assertSame($byCraft, $apply(...$drafts['with the plugin']));
+    }
+
+    /**
+     * Where the languages share their blocks, nothing can be there twice: such a draft gets what it missed, as others do
+     * (R44-O-22)
+     */
+    public function testADraftThatHasALanguageBeforeThePageGetsWhatItMissed(): void
+    {
+        ['page' => $page, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup();
+        $in = fn(int $id, int $siteId) => Entry::find()->id($id)->drafts(null)->siteId($siteId)->status(null)->one();
+        $draftId = (int) Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id)->id;
+        $ids = array_map('strval', array_slice($this->idsIn($page, $on), 1, 3));
+        $this->saveBlocks($in($draftId, $page->siteId), $matrix, ['X', 'K'], [
+            'X' => $group('X', ['sortOrder' => $ids, 'entries' => [$ids[0] => $item('Y1 (own)')]]),
+        ]);
+        $this->addBlock($on, $in($draftId, $page->siteId), 'N');
+        $this->useLanguages(2);
+        $this->saveAs($in($draftId, $page->siteId), ['title' => 'Own']);
+        $this->endRequest();
+        $other = $this->addLanguage($page);
+        $this->endRequest();
+
+        $this->addByItself($this->blocksOf($in($page->id, $page->siteId), $matrix)[0], $inner, $this->nestedMatrix($matrix)[2], 'Y4');
+        $this->endRequest();
+        Craft::$app->getDrafts()->applyDraft($in($draftId, $page->siteId));
+        RequestEnd::reach();
+        $this->assertSame(['X', '- Y1 (own)', '- Y2', '- Y3', '- Y4', 'K', 'N'], $this->shown($in($page->id, $page->siteId), $on));
+        $this->assertContains('- Y4', $this->shown($in($page->id, $other->siteId), $on));
     }
 
     /**
@@ -3187,6 +3432,39 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertFalse($this->chooseLanguage($page, (int) $page->id, false)->getEnabledForSite());
         $variant = $this->chooseLanguage($page, (int) $test->getVariantEntry()->id, true);
         $this->assertTrue($variant->getEnabledForSite());
+    }
+
+    /**
+     * Addresses aren't translated: Craft keeps them in the primary language only, also those of a page that isn't in it.
+     * When the page gets it back, its variant has had them all along
+     */
+    public function testAnAddressTheVariantRemovedStaysAwayInTheMainLanguage(): void
+    {
+        $this->letEntriesChooseTheirLanguages();
+        ['page' => $page] = $this->pageWithAGroup();
+        $offices = $this->useAddresses($page);
+        $address = fn(string $title) => ['title' => $title, 'countryCode' => 'US', 'addressLine1' => '1 Main St']
+            + ['locality' => 'Springfield', 'administrativeArea' => 'IL', 'postalCode' => '62701'];
+        $page->setFieldValue($offices, ['new1' => $address('A'), 'new2' => $address('B')]);
+        $this->saveAs($page, []);
+        $only = $this->chooseLanguage($page, (int) $page->id, true);
+        Craft::$app->getElements()->deleteElementForSite($page);
+        $variant = $this->createTest($only)->getVariantEntry();
+        Clock::nextSecond();
+        // (as Craft does it when someone deletes an address's card)
+        [$removed] = $this->blocksOf($variant, $offices);
+        Db::delete('{{%elements_owners}}', ['elementId' => $removed->id, 'ownerId' => $variant->id]);
+        $this->assertSame(['B'], $this->blockTitles($variant, $offices));
+
+        foreach ([$only, $variant] as $entry) {
+            $entry = Entry::find()->id($entry->id)->drafts(null)->siteId($only->siteId)->status(null)->one();
+            $entry->setEnabledForSite(array_fill_keys(Craft::$app->getSites()->getAllSiteIds(), true));
+            $this->saveAs($entry, []);
+            RequestEnd::reach();
+        }
+        $this->assertNotNull(Entry::find()->id($variant->id)->drafts()->siteId($page->siteId)->status(null)->one());
+        $this->assertSame(['B'], $this->blockTitles($variant, $offices));
+        $this->assertSame(['A', 'B'], $this->blockTitles($only, $offices));
     }
 
     private function letEntriesChooseTheirLanguages(): void

@@ -21,6 +21,7 @@ use craft\fields\Addresses;
 use craft\fields\Dropdown;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
+use craft\models\EntryType;
 use craft\models\Site;
 use craft\services\Drafts;
 use craft\services\Elements;
@@ -704,6 +705,44 @@ trait TestedPages
         return $handle;
     }
 
+    /**
+     * For the rest of the test, entries of these types have a field of this class too. In memory only: the database knows
+     * it as another one, a plain text field (the CI site's Summary)
+     *
+     * @param EntryType[] $entryTypes
+     * @param class-string<FieldInterface> $class
+     * @param array<string, mixed> $settings
+     */
+    private function addField(array $entryTypes, string $class, array $settings = []): string
+    {
+        $isText = fn(FieldInterface $field) => $field instanceof \craft\fields\PlainText;
+        $known = current(array_filter(Craft::$app->getFields()->getAllFields(), $isText));
+        if (!$known) {
+            $this->markTestSkipped('Needs a plain text field (the CI site\'s Summary)');
+        }
+        $handle = 'abtcField' . StringHelper::randomString(6);
+        CustomFieldBehavior::$fieldHandles[$handle] = true;
+        $this->undo[] = function () use ($handle): void {
+            unset(CustomFieldBehavior::$fieldHandles[$handle]);
+        };
+        $field = new $class(['id' => $known->id, 'uid' => $known->uid, 'name' => $handle, 'handle' => $handle] + $settings);
+        foreach ($entryTypes as $type) {
+            $this->addToLayout($type, $field);
+        }
+
+        return $handle;
+    }
+
+    /** For the rest of the test, entries of a type have these fields too, after their others. In memory only */
+    private function addToLayout(EntryType $type, FieldInterface ...$fields): void
+    {
+        $tab = $type->getFieldLayout()->getTabs()[0];
+        $elements = $tab->getElements();
+        $added = array_map(fn(FieldInterface $field) => new CustomField($field, ['uid' => StringHelper::UUID()]), $fields);
+        $tab->setElements([...$elements, ...$added]);
+        $this->undo[] = fn() => $tab->setElements($elements);
+    }
+
     /** For the rest of the test, pages of a type have a field with addresses too, shown as cards */
     private function useAddresses(Entry $page): string
     {
@@ -716,15 +755,12 @@ trait TestedPages
         $fields->refreshFields();
         CustomFieldBehavior::$fieldHandles[$handle] = true;
         $field = $fields->getFieldByHandle($handle);
-        $tab = $page->getFieldLayout()->getTabs()[0];
-        $elements = $tab->getElements();
-        $tab->setElements([...$elements, new CustomField($field, ['uid' => StringHelper::UUID()])]);
-        $this->undo[] = function () use ($fields, $field, $tab, $elements): void {
-            $tab->setElements($elements);
+        $this->undo[] = function () use ($fields, $field): void {
             unset(CustomFieldBehavior::$fieldHandles[$field->handle]);
             Db::delete(Table::FIELDS, ['id' => $field->id]);
             $fields->refreshFields();
         };
+        $this->addToLayout($page->getType(), $field);
 
         return $handle;
     }
@@ -737,13 +773,9 @@ trait TestedPages
             if (!($types[0] ?? null)?->hasTitleField) {
                 continue;
             }
-            $layout = Craft::$app->getEntries()->getEntryTypeByHandle($blockType)->getFieldLayout();
-            if ($layout->getFieldByHandle($field->handle) === null) {
-                // In memory only
-                $tab = $layout->getTabs()[0];
-                $elements = $tab->getElements();
-                $tab->setElements([...$elements, new CustomField($field, ['uid' => StringHelper::UUID()])]);
-                $this->undo[] = fn() => $tab->setElements($elements);
+            $type = Craft::$app->getEntries()->getEntryTypeByHandle($blockType);
+            if ($type->getFieldLayout()->getFieldByHandle($field->handle) === null) {
+                $this->addToLayout($type, $field);
             }
 
             return $field;
