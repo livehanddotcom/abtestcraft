@@ -640,6 +640,14 @@ trait TestedPages
         $this->markTestSkipped('Needs a CKEditor field with nested entries that have a title');
     }
 
+    /** Up to Craft 5.8.15, a variant has its own copy of the entries in a text once its block has been saved twice */
+    private function needsSharedEntries(): void
+    {
+        if (version_compare(Craft::$app->getVersion(), '5.8.16', '<')) {
+            $this->markTestSkipped('Craft 5.8.16 and later');
+        }
+    }
+
     /** A new entry for a block's text: what refers to it there */
     private function newInText(Entry $block, FieldInterface $field, string $title): string
     {
@@ -667,11 +675,12 @@ trait TestedPages
      * A test on a page whose group X has a text with two entries in it, C1 and C2
      *
      * @return array<string, mixed> See testOnAPageWithAGroup(). And `field`: the text's; `groupIn`: X, on the page or in
-     *     the variant; and `typeText`: changes its text in its slideout, and saves that unless it's to be left open
+     *     a variant; `retitle`: changes its title in its slideout; `typeText`: changes its text there, and saves that
+     *     unless it's to be left open; and `retitleEntry`: changes the title of an entry in the text, in its own slideout
      */
-    private function testWithARichText(int $languages = 1): array
+    private function testWithARichText(int $languages = 1, int $variants = 1): array
     {
-        ['page' => $page, 'matrix' => $matrix] = $on = $this->testWithSlideouts($languages);
+        ['page' => $page, 'matrix' => $matrix] = $on = $this->testWithSlideouts($languages, $variants);
         $field = $this->giveText($this->nestedMatrix($matrix)[0]);
         $groupIn = fn(Entry $owner): Entry => $this->blocksOf($owner, $matrix)[0];
         foreach (Entry::find()->id($page->id)->siteId('*')->status(null)->all() as $page) {
@@ -695,8 +704,28 @@ trait TestedPages
                 $form->save();
             }
         };
+        $retitle = function (Entry $owner, string $title) use ($groupIn, $matrix): void {
+            $form = EntryForm::of($owner, $this->admin);
+            $form->open($matrix, (string) $groupIn($owner)->title)->type($title)->save();
+            $form->save();
+        };
+        $retitleEntry = function (Entry $owner, string $before, string $title) use ($field, $groupIn, $matrix): void {
+            $form = EntryForm::of($owner, $this->admin);
+            $slideout = $form->open($matrix, (string) $groupIn($owner)->title)->type(null);
+            $entries = fn(): array => array_column(Entry::find()->ownerId($slideout->elementId)->fieldId($field->id)
+                ->siteId($owner->siteId)->status(null)->all(), 'id', 'title');
+            $id = $entries()[$before];
+            $slideout->open($field->handle, $before)->type($title)->save();
+            // (it can have another ID then, and Craft's editor puts that into the text)
+            $draft = Entry::find()->id($slideout->elementId)->drafts(null)->provisionalDrafts(null)
+                ->siteId($owner->siteId)->status(null)->one();
+            $html = $draft->getFieldValue($field->handle)->getRawContent();
+            $text = [$field->handle => str_replace("\"{$id}\"", "\"{$entries()[$title]}\"", $html)];
+            $slideout->type(null, $text)->save($text);
+            $form->save();
+        };
 
-        return $on + compact('field', 'groupIn', 'typeText');
+        return $on + compact('field', 'groupIn', 'retitle', 'typeText', 'retitleEntry');
     }
 
     /**

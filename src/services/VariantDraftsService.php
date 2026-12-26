@@ -2099,7 +2099,12 @@ class VariantDraftsService extends Component
             }
         }
         $lostIds = $this->emptiedGroups(array_keys(array_diff_key($seen, $ownerOf)));
-        foreach ([...$this->settleDates(array_keys($ownerOf)), ...$lostIds] as $id) {
+        $isKept = array_fill_keys([...$this->settleDates(array_keys($ownerOf)), ...$lostIds], true);
+        // (with the copies inside, whether anyone has changed those or not: they can share entries in a text, R44-O-16)
+        foreach ($ownerOf as $id => $ownerId) {
+            $isKept += isset($isKept[$ownerId]) ? [$id => true] : [];
+        }
+        foreach (array_keys($isKept) as $id) {
             $this->keepBlocksInsideCopy($id);
         }
         $this->keepEntriesInText($canonicalIds);

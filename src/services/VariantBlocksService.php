@@ -67,6 +67,7 @@ use yii\db\Connection;
  * - Applying it to the copy, Craft also copies the entries in the block's rich texts (CKEditor) that the variant shares
  *   with the page. The text says which entries are in it, so it counted as changed by the variant, in every language,
  *   though nobody had touched it. It no longer followed the page's, and publishing put the old one back (R44-O-16).
+ *   This one is only put right from Craft 5.8.16.
  *
  * A slideout can be opened from another one that isn't saved yet either: what's in there is the variant's as well.
  */
@@ -91,8 +92,8 @@ class VariantBlocksService extends Component
     private array $listed = [];
 
     /**
-     * @var array<int, ElementInterface> While Craft copies a block into a draft of a tested page: by the ID of what it
-     *     copies from, the copy. See shareEntries()
+     * @var array<int, array{NestedElementInterface, int[]}> While Craft copies a block into a variant: by the ID of
+     *     what it copies from, the copy, and the entries it isn't to share. See shareEntries()
      */
     private array $copying = [];
 
@@ -179,13 +180,16 @@ class VariantBlocksService extends Component
             [$this->links, $this->areLinksHidden] = [[], false];
         });
 
-        // (Craft copies what's in it next. For the other sites, it saves the same copy again)
-        Event::on(Element::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
-            $copy = $event->sender;
-            if ($copy->duplicateOf !== null && !$copy->propagating && self::isCopyWithText($copy)) {
-                FailOpen::run('Sharing the entries in a text', fn() => $this->shareEntries($copy));
-            }
-        });
+        // (Craft copies what's in it next. For the other sites, it saves the same copy again. Up to 5.8.15, it refuses
+        // to save what someone types in an entry that such a block shares)
+        if (version_compare(Craft::$app->getVersion(), '5.8.16', '>=')) {
+            Event::on(Element::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
+                $copy = $event->sender;
+                if ($copy->duplicateOf !== null && !$copy->propagating && self::isCopyWithText($copy)) {
+                    FailOpen::run('Sharing the entries in a text', fn() => $this->shareEntries($copy));
+                }
+            });
+        }
     }
 
     /**
@@ -667,23 +671,30 @@ class VariantBlocksService extends Component
     }
 
     /**
-     * Craft copies a block into a draft of the page: what was typed in a slideout, onto the copy that the draft has
-     * already; a block inside that one; or, before 5.9.7, one that the page got during the test. With it, it copies
-     * the entries in the block's rich texts, and has the texts refer to the copies. That's recorded as a change of the
-     * draft's, so the texts no longer followed the page's (R44-O-16).
+     * Craft copies a block into a variant: what was typed in a slideout, onto the copy that the variant has already; a
+     * block inside that one; or, before 5.9.7, one that the page got during the test. With it, it copies the entries in
+     * the block's rich texts, and has the texts refer to the copies. That's recorded as a change of the variant's, so
+     * the texts no longer followed the page's (R44-O-16).
      *
-     * The draft can share those entries with the page, as it does in a block that it has just got its own copy of.
+     * The variant can share those entries with the page, as it does in a block that it has just got its own copy of.
      * While Craft copies the block, they're passed off as belonging to the copy already: then Craft only notes that
-     * it has them too, and the text stays as it is.
+     * it has them too, and the text stays as it is. A text that was changed in the variant doesn't follow the page's
+     * anyway, and gets its own copies: whatever happens to the page's, they're the variant's.
      */
-    private function shareEntries(ElementInterface $copy): void
+    private function shareEntries(NestedElementInterface $copy): void
     {
+        $source = $copy->duplicateOf;
         // (Not what's new in the slideout: for Craft, the draft's is a copy of that. It's deleted with the slideout's
-        // draft, and so is what belongs to it)
-        if ($this->testedPageOf((int) $copy->getCanonicalId())['isInDraft'] ?? true) {
+        // draft, and so is what belongs to it. Nor in someone's own draft of the page: nobody looks after that one)
+        if (
+            ($this->testedPageOf((int) $copy->getCanonicalId())['isInDraft'] ?? true)
+            || $this->pageOfVariantWith((int) $copy->getPrimaryOwnerId()) === null
+        ) {
             return;
         }
-        $this->copying[(int) $copy->duplicateOf->id] = $copy;
+        // (what's recorded for the page's own block are the page's changes)
+        $changedIn = $source->getIsCanonical() ? [$copy->id] : [$copy->id, $source->id];
+        $this->copying[(int) $source->id] = [$copy, NestedElements::idsInChangedText($changedIn)];
         if ($this->isSharing) {
             return;
         }
@@ -693,12 +704,12 @@ class VariantBlocksService extends Component
         $share = function (PopulateElementEvent $event): void {
             /** @var Entry $entry */
             [$entry, $source] = [$event->element, $event->sender->eagerLoadSourceElement];
-            $copy = $this->copying[(int) $source?->id] ?? null;
+            [$copy, $ownIds] = $this->copying[(int) $source?->id] ?? [null, []];
             if (
                 // (Craft forgets what it's a copy of once that has been copied)
                 $copy?->duplicateOf !== null
                 && $entry->getPrimaryOwnerId() === $copy->getCanonicalId()
-                && $entry->dateDeleted === null
+                && !in_array((int) $entry->id, $ownIds, true)
                 && NestedElements::isText(Craft::$app->getFields()->getFieldById((int) $entry->fieldId))
             ) {
                 $entry->setPrimaryOwnerId($copy->id);

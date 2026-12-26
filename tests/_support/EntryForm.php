@@ -9,6 +9,7 @@ use craft\controllers\ElementsController;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\helpers\Db;
+use livehand\abtestcraft\helpers\NestedElements;
 
 /**
  * Craft's entry editor without a browser, for a page or a draft of it (a variant, say) with blocks shown as cards: it
@@ -136,10 +137,14 @@ class EntryForm
         ];
     }
 
-    /** The first change in a field of cards: what's edited has a draft from then on, with the field among its changes */
+    /**
+     * The first change in a field of cards: what's edited has a draft from then on, with the field among its changes.
+     * (Not that of an entry in a text: which ones are in it is up to the text)
+     */
     protected function touch(string $field): void
     {
-        if (!isset($this->isTouched[$field])) {
+        $isText = NestedElements::isText(Craft::$app->getFields()->getFieldByHandle($field));
+        if (!isset($this->isTouched[$field]) && !$isText) {
             $this->isTouched[$field] = true;
             $this->type(null, [$field => '*']);
         }

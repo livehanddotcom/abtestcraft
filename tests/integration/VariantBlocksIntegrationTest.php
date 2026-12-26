@@ -1303,14 +1303,12 @@ class VariantBlocksIntegrationTest extends Unit
      */
     public function testATextInABlockFollowsThePageUntilTheVariantChangesIt(int $languages): void
     {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText] = $this->testWithARichText($languages);
+        $this->needsSharedEntries();
+        ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'retitle' => $retitle, 'typeText' => $typeText] = $this->testWithARichText($languages);
         $onEachSite = fn(Entry $owner): array => Entry::find()->id($owner->id)->siteId('*')->status(null)->drafts(null)->all();
         $texts = fn(Entry $owner): array => array_map(fn(Entry $there) => $this->textOf($groupIn($there), $field), $onEachSite($owner));
-        foreach (['X' => 'X (draft)', 'X (draft)' => 'X (variant)'] as $before => $title) {
-            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
-            $form->open($matrix, $before)->type($title)->save();
-            $form->save();
-        }
+        $retitle($test->getVariantEntry(), 'X (draft)');
+        $retitle($test->getVariantEntry(), 'X (variant)');
 
         $pages = $onEachSite($page);
         foreach ($pages as $there) {
@@ -1333,6 +1331,7 @@ class VariantBlocksIntegrationTest extends Unit
      */
     public function testATextInABlockThePageGetsDuringTheTestFollowsThePage(): void
     {
+        $this->needsSharedEntries();
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group, 'field' => $field, 'groupIn' => $groupIn] = $this->testWithARichText();
         $newText = fn(Entry $owner): string => $this->textOf($this->blocksOf($owner, $matrix)[2], $field);
         $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
@@ -1441,10 +1440,8 @@ class VariantBlocksIntegrationTest extends Unit
      */
     public function testAnEntryInATextThatIsntSavedYetStaysWhenThePageRemovesIt(): void
     {
-        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText] = $this->testWithARichText();
-        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
-        $form->open($matrix, 'X')->type('X (variant)')->save();
-        $form->save();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'field' => $field, 'groupIn' => $groupIn, 'retitle' => $retitle, 'typeText' => $typeText] = $this->testWithARichText();
+        $retitle($test->getVariantEntry(), 'X (variant)');
         $typeText($test->getVariantEntry(), 'Variant', isSaved: false);
         $typeText($page, 'Text', false);
         $this->assertSame('Text: C1', $this->textOf($groupIn($test->getVariantEntry()), $field));
@@ -1455,6 +1452,134 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame('Variant: C1, C2', $this->textOf($groupIn($test->getVariantEntry()), $field));
         $this->publishWinner($test);
         $this->assertSame('Variant: C1, C2', $this->textOf($groupIn($page), $field));
+    }
+
+    /**
+     * Two variants have changed the same text, and saved the block more than once: each has its own copy of the entries
+     * in it. What's changed in one of them later is in that variant only, whatever becomes of the page's
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testAnEntryInTheVariantsOwnTextIsItsOwn(): void
+    {
+        ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'retitle' => $retitle, 'typeText' => $typeText, 'retitleEntry' => $retitleEntry] = $this->testWithARichText(1, 2);
+        $this->saveAs($page, ['title' => 'With a text']);
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)->orderBy(['elements.id' => SORT_DESC])->one();
+        $keys = array_map(fn($variant) => $variant->key, $test->getVariants());
+        foreach ($keys as $key) {
+            $typeText($test->getVariantEntry($key), $key);
+            $retitle($test->getVariantEntry($key), "X ({$key})");
+        }
+        $typeText($page, 'Text', false);
+        $retitleEntry($test->getVariantEntry($keys[0]), 'C2', 'C2 (changed)');
+        $texts = fn(): array => array_map(
+            fn(Entry $owner) => $this->textOf($groupIn($owner), $field),
+            [$page, $test->getVariantEntry($keys[0]), $test->getVariantEntry($keys[1])]
+        );
+        $theirs = ["{$keys[0]}: C1, C2 (changed)", "{$keys[1]}: C1, C2"];
+        $this->assertSame(['Text: C1', ...$theirs], $texts());
+        $this->revertTo($revision);
+        $this->assertSame(['Text: C1, C2', ...$theirs], $texts());
+    }
+
+    /**
+     * The page deletes a block that two variants have changed. Both keep it, and at first they share the entries in its
+     * text. Once the block has been saved in both again, what's changed in one of them isn't in the other
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testEachVariantHasItsOwnEntriesInABlockThePageHasDeleted(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'field' => $field, 'groupIn' => $groupIn, 'retitle' => $retitle, 'retitleEntry' => $retitleEntry] = $this->testWithARichText(1, 2);
+        $keys = array_map(fn($variant) => $variant->key, $test->getVariants());
+        foreach (['draft', 'variant'] as $title) {
+            foreach ($keys as $key) {
+                $retitle($test->getVariantEntry($key), "X ({$title} {$key})");
+            }
+            if ($title === 'draft') {
+                $this->saveBlocks($page, $matrix, ['K']);
+            }
+        }
+        $texts = fn(): array => array_map(
+            fn(string $key) => $this->textOf($groupIn($test->getVariantEntry($key)), $field),
+            $keys
+        );
+        $retitleEntry($test->getVariantEntry($keys[0]), 'C1', 'C1 (changed)');
+        $this->assertSame(['Text: C1 (changed), C2', 'Text: C1, C2'], $texts());
+        $retitleEntry($test->getVariantEntry($keys[1]), 'C2', 'C2 (changed)');
+        $this->assertSame(['Text: C1 (changed), C2', 'Text: C1, C2 (changed)'], $texts());
+    }
+
+    /**
+     * An entry in a text that nobody has changed in the variant can be changed there, after the block has been saved
+     * more than once. (Up to Craft 5.8.15, only if the variant has its own copy of it)
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testAnEntryInATextCanBeChangedInTheVariant(): void
+    {
+        ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'retitle' => $retitle, 'retitleEntry' => $retitleEntry] = $this->testWithARichText();
+        $retitle($test->getVariantEntry(), 'X (draft)');
+        $retitle($test->getVariantEntry(), 'X (variant)');
+        $retitleEntry($test->getVariantEntry(), 'C2', 'C2 (variant)');
+        $this->assertSame('Text: C1, C2', $this->textOf($groupIn($page), $field));
+        $this->assertSame('Text: C1, C2 (variant)', $this->textOf($groupIn($test->getVariantEntry()), $field));
+        $this->publishWinner($test);
+        $this->assertSame('Text: C1, C2 (variant)', $this->textOf($groupIn($page), $field));
+    }
+
+    /**
+     * A card in the group X has a text with entries in it. The variant has changed X's title, twice: from the second
+     * time on, it has its own copy of the card, which nobody has changed. When X is deleted from the page, the variant
+     * keeps its own with all that's in it
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testATextFurtherInKeepsItsEntriesWhenThePageDeletesTheBlock(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'groupIn' => $groupIn, 'retitle' => $retitle] = $this->testWithARichText();
+        $field = $this->giveText($this->nestedMatrix($matrix)[2]);
+        $card = fn(Entry $owner): Entry => $this->blocksOf($groupIn($owner), $inner)[0];
+        $html = '<p>Card</p>' . $this->newInText($card($page), $field, 'D1') . $this->newInText($card($page), $field, 'D2');
+        $this->saveByItself($card($page), ['fieldValues' => [$field->handle => $html]]);
+        $retitle($test->getVariantEntry(), 'X (draft)');
+        $retitle($test->getVariantEntry(), 'X (variant)');
+        $this->saveBlocks($page, $matrix, ['K']);
+
+        $texts = fn(Entry $owner): array => array_map(
+            fn(Entry $block) => $this->textOf($block, $field),
+            [$groupIn($owner), $card($owner)]
+        );
+        $this->assertSame(['Text: C1, C2', 'Card: D1, D2'], $texts($test->getVariantEntry()));
+        $this->publishWinner($test);
+        $this->assertSame(['Text: C1, C2', 'Card: D1, D2'], $texts($page));
+    }
+
+    /**
+     * Someone has changed a block in their own draft of the page, twice, and a colleague deletes it from the page. Once
+     * the draft is saved, the block is back, with the entries in its text: nobody but Craft looks after those, and it
+     * does if the draft has its own copies
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testATextInSomeonesOwnDraftKeepsItsEntries(): void
+    {
+        ['page' => $page, 'matrix' => $matrix, 'field' => $field, 'groupIn' => $groupIn] = $this->testWithARichText();
+        $form = EntryForm::of($page, $this->anotherAdmin());
+        $form->open($matrix, 'X')->type('X (draft)')->save();
+        $form->open($matrix, 'X (draft)')->type('X (changed)')->save();
+        $this->saveBlocks($page, $matrix, ['K']);
+        RequestEnd::reach();
+        $form->save();
+        $this->assertSame('X (changed)', $groupIn($page)->title);
+        $this->assertSame('Text: C1, C2', $this->textOf($groupIn($page), $field));
     }
 
     /** @return array<string, array{bool}> */

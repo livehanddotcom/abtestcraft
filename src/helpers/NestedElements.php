@@ -315,18 +315,28 @@ final class NestedElements
     }
 
     /**
+     * @param int[] $copyIds
+     * @return int[] See inChangedText()
+     */
+    public static function idsInChangedText(array $copyIds): array
+    {
+        $ids = [];
+        foreach (self::inChangedText($copyIds) as $idsByField) {
+            array_push($ids, ...array_merge(...$idsByField));
+        }
+
+        return $ids;
+    }
+
+    /**
      * @param int[] $copyIds Drafts' own copies of blocks
      * @return int[] Those that are entries in a rich text that the draft has changed, see inChangedText()
      */
     public static function amongChangedText(array $copyIds): array
     {
         $ownerIds = array_filter(array_unique(array_column(self::primaryOwners($copyIds), 1)));
-        $inText = [];
-        foreach (self::inChangedText($ownerIds) as $idsByField) {
-            array_push($inText, ...array_merge(...$idsByField));
-        }
 
-        return array_values(array_intersect($copyIds, $inText));
+        return array_values(array_intersect($copyIds, self::idsInChangedText($ownerIds)));
     }
 
     /** Whether a field is a rich text (CKEditor), which can have entries in it */

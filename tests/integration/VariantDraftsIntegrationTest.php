@@ -4116,6 +4116,25 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * A variant that gets its own copy of a group after a block inside was saved by itself has the change already. It
+     * isn't taken to be behind the page
+     */
+    public function testACopyMadeAfterAChangeInsideTheGroupIsntBehind(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group] = $this->testOnAPageWithAGroup();
+        $y2 = $this->blocksOf($this->blocksOf($page, $matrix)[0], $inner)[1];
+        $this->saveByItself($y2, ['title' => 'Y2 (corrected)']);
+        Clock::nextSecond();
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['X' => $group('X (variant)', null)]);
+        $own = $this->blocksOf($test->getVariantEntry(), $matrix)[0];
+        $this->assertSame(['X (variant)', 'Y2 (corrected)'], [$own->title, $this->blocksOf($own, $inner)[1]->title]);
+        $this->assertFalse(ABTestCraft::getInstance()->variantDrafts->isAnyBehind((int) $page->id));
+        // (once it's saved in its slideout, Craft has forgotten when it was merged)
+        Db::update('{{%elements}}', ['dateLastMerged' => null], ['id' => $own->id], [], false);
+        $this->assertFalse(ABTestCraft::getInstance()->variantDrafts->isAnyBehind((int) $page->id));
+    }
+
+    /**
      * R22-R-3: Craft merges the page into an ended test's draft itself when someone opens it. A removed block came back
      */
     public function testABlockTheVariantRemovedStaysRemovedWhenTheEndedTestsDraftIsOpened(): void
