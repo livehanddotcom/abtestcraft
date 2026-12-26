@@ -1041,6 +1041,12 @@ class VariantBlocksService extends Component
         return null;
     }
 
+    /** Whether something is in a variant, if only shared with it, or in anyone's draft of a tested page */
+    public function isInDraft(int $id): bool
+    {
+        return $this->pageOfVariantWith($id) !== null || ($this->testedPageOf($id)['isInDraft'] ?? false);
+    }
+
     /**
      * @return array{id: int|string, canonicalId: int|string|null, draftId: int|string|null, isInDraft: bool}|null The
      *     page with variants that an element is, or is in, at any depth, or that page's draft. See

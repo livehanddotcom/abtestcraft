@@ -698,8 +698,15 @@ class VariantDraftsService extends Component
     {
         // (Craft merges each of a draft's copies by itself, and they all come by here)
         Event::on(Elements::class, Elements::EVENT_BEFORE_MERGE_CANONICAL_CHANGES, function (ElementEvent $event) {
-            $drop = fn() => self::dropFalseChanges((int) $event->element->getCanonicalId());
-            FailOpen::runWithoutLimit("Preparing the merge into element {$event->element->id}", $drop);
+            $element = $event->element;
+            $prepare = function () use ($element): void {
+                self::dropFalseChanges((int) $element->getCanonicalId());
+                $blocks = ABTestCraft::getInstance()->variantBlocks;
+                if ($element->getIsDraft() && $blocks->isInDraft((int) $element->id)) {
+                    $this->compareOnTheSameSite();
+                }
+            };
+            FailOpen::runWithoutLimit("Preparing the merge into element {$element->id}", $prepare);
         });
         $onDraft = fn(string $task, callable $do) => function (ElementEvent $event) use ($task, $do) {
             $draft = $event->element;
@@ -716,10 +723,6 @@ class VariantDraftsService extends Component
                 if (!$isPrepared && $this->getTestUsingDraft((int) $draft->draftId) !== null) {
                     $this->prepareCopies($draft);
                     $this->noteRemovedBlocks((int) $draft->id);
-                    $isPrepared = true;
-                }
-                if ($isPrepared) {
-                    $this->compareOnTheSameSite();
                 }
             })
         );
@@ -755,7 +758,7 @@ class VariantDraftsService extends Component
      * 5.12.5 it read the draft's on the same site each time. Where each site has blocks of its own, those the page had
      * got on another site since the draft was made always looked new. Up to 5.9.6, every merge gave the draft one more
      * copy of each. From 5.9.7 to 5.9.17 the second merge failed: the variant got nothing more of what the page
-     * changed, and couldn't be published (R44-O-13).
+     * changed, and couldn't be published (R44-O-13). Nor could someone's own draft be applied.
      *
      * From now on, in this request, Craft reads the draft's on the site it has just read the page's on.
      */

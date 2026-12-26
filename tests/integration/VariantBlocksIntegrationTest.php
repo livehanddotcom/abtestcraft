@@ -1812,7 +1812,7 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($changed, $this->shown($page, $on));
     }
 
-    /** @return array<string, array{bool, string, string[]}> */
+    /** @return array<string, array{bool, string, string[], bool}> */
     public static function changesByThemselves(): array
     {
         $changes = [
@@ -1823,8 +1823,9 @@ class VariantBlocksIntegrationTest extends Unit
         $all = [];
         foreach (self::editors() as $where => [$isOnThePage]) {
             foreach ($changes as $change => $cards) {
-                $all["{$where}, one {$change}"] = [$isOnThePage, $change, $cards];
+                $all["{$where}, one {$change}"] = [$isOnThePage, $change, $cards, false];
             }
+            $all["{$where}, one corrected in a required field"] = [$isOnThePage, 'corrected', $changes['corrected'], true];
         }
 
         return $all;
@@ -1836,16 +1837,22 @@ class VariantBlocksIntegrationTest extends Unit
      * So the draft wasn't given it, and undid it on the page
      *
      * @param string[] $cards The others in the block then
+     * @param bool $isRequired There have to be blocks on the page. Craft 5.9.0 to 5.12.1 doesn't merge them then, in any
+     *     draft (see RequiredBlocks)
      * @dataProvider changesByThemselves
      * @group needs-slideouts
      */
     public function testACardChangedByItselfIsStillOnThePageOnceADraftIsApplied(
         bool $isOnThePage,
         string $change,
-        array $cards
+        array $cards,
+        bool $isRequired
     ): void {
         $on = $this->testWithSlideouts();
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on;
+        if ($isRequired) {
+            $this->makeRequired($page, $matrix);
+        }
         $form = $this->formFor($page, $isOnThePage);
         $form->open($matrix, 'X')->type('X (1)')->save();
         $form->open($matrix, 'X (1)')->type('X (2)')->save();

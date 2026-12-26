@@ -29,6 +29,21 @@ final class SwitchedOff
         }
     }
 
+    /**
+     * The plugin stops listening to an event. For what it only listens to from some point of a request on, once that
+     * request is over
+     */
+    public static function forget(string $class, string $event): void
+    {
+        $property = new \ReflectionProperty(Event::class, '_events');
+        $events = $property->getValue();
+        $events[$event][$class] = array_values(array_filter(
+            $events[$event][$class] ?? [],
+            fn(array $handler) => !self::isOurs(self::classOf($handler[0]))
+        ));
+        $property->setValue(null, $events);
+    }
+
     private static function classOf(mixed $handler): string
     {
         return (string) match (true) {

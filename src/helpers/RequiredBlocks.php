@@ -18,7 +18,7 @@ use livehand\abtestcraft\ABTestCraft;
 use yii\base\Event;
 
 /**
- * Required fields of nested elements (Matrix and the like), in variants.
+ * Required fields of nested elements (Matrix and the like), in variants and other drafts of a tested page.
  *
  * From 5.9.0 to 5.12.1, each time Craft saves an element it saves all blocks in such a field again, and it does that
  * instead of merging them. So a variant never got what the page changed in them, and publishing it deleted the blocks
@@ -27,7 +27,8 @@ use yii\base\Event;
  * page.
  *
  * Craft 5.12.2 only does it for what it was meant for, an entry that's published for the first time. So here such a
- * field doesn't count as required while the blocks of a variant, or of something in it, are being saved or merged.
+ * field doesn't count as required while the blocks of a draft of a tested page, or of something in it, are being saved
+ * or merged.
  */
 final class RequiredBlocks
 {
@@ -48,13 +49,13 @@ final class RequiredBlocks
         // validated, for which the field does count as required)
         Event::on(Element::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
             $element = $event->sender;
-            // (a copy gets its blocks from what it's a copy of, and a page itself is in no variant)
+            // (a copy gets its blocks from what it's a copy of, and a page itself is in no draft)
             $isCopy = $element->propagateRequired || $element->duplicateOf !== null;
             $isPage = $element->getIsCanonical() && !self::isNested($element);
             $fields = $isCopy || $isPage ? [] : self::fieldsIn($element->getFieldLayout());
             if ($fields !== []) {
                 $makeOptional = fn() => self::makeOptional((int) $element->id, $fields);
-                FailOpen::run('Saving a variant\'s required fields', $makeOptional);
+                FailOpen::run('Saving the required fields of a draft', $makeOptional);
             }
         });
         Event::on(Element::class, Element::EVENT_AFTER_PROPAGATE, function (ModelEvent $event) {
@@ -75,7 +76,7 @@ final class RequiredBlocks
     /** @param FieldInterface[] $fields */
     private static function makeOptional(int $elementId, array $fields): void
     {
-        if (ABTestCraft::getInstance()->variantBlocks->pageOfVariantWith($elementId) === null) {
+        if (!ABTestCraft::getInstance()->variantBlocks->isInDraft($elementId)) {
             return;
         }
         // (these belong to the entry type, not to this entry)

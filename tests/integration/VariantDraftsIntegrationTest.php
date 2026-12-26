@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\elements\db\ElementQuery;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\db\Query;
@@ -2910,6 +2911,53 @@ class VariantDraftsIntegrationTest extends Unit
         $this->publishWinner($test);
         $this->assertSame($with('N'), $shown($page->id));
         $this->assertSame(['X (variant)', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($page, $on));
+    }
+
+    /**
+     * R44-O-13: nor could someone's own draft be applied after that, from Craft 5.9.7 to 5.9.17. There, that's also
+     * after a change that Craft wouldn't have merged by itself, but the plugin does (R44-O-22)
+     *
+     * @dataProvider fieldsOfEachLanguage
+     */
+    public function testSomeonesDraftCanBeAppliedAfterThePageGotABlockInAnotherLanguage(bool $inX): void
+    {
+        $this->useLanguages(2);
+        [, $matrix] = $this->makeVersionedPage(true);
+        [$groupType, $inner, $itemType] = $this->nestedMatrix($matrix);
+        $this->giveEachLanguageItsOwnBlocks($inX ? [$inner] : [$matrix, $inner]);
+        $on = $this->testOnAPageWithAGroup();
+        ['page' => $page, 'group' => $group] = $on;
+        $draftId = (int) Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id)->id;
+        $in = fn(int $id, int $siteId) => Entry::find()->id($id)->drafts(null)->siteId($siteId)->status(null)->one();
+        $otherId = Entry::find()->id($page->id)->siteId(['not', $page->siteId])->status(null)->one()->siteId;
+        $this->saveBlocks($in($draftId, $page->siteId), $matrix, ['X', 'K'], ['X' => $group('X (own)', null)]);
+
+        $this->addBlock($on, $in($page->id, $otherId), 'N', $inX);
+        $this->endRequest();
+        // Someone opens the draft
+        Craft::$app->getElements()->mergeCanonicalChanges($in($draftId, $page->siteId));
+        $this->endRequest();
+        $other = $in($page->id, $otherId);
+        $inX
+            ? $this->addByItself($this->blocksOf($other, $matrix)[0], $inner, $itemType, 'M')
+            : $this->addByItself($other, $matrix, $groupType, 'M');
+        $this->endRequest();
+        Craft::$app->getDrafts()->applyDraft($in($draftId, $page->siteId));
+        RequestEnd::reach();
+
+        $this->assertSame(['X (own)', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($page, $on));
+        $expected = $inX ? ['X', '- Y1', '- Y2', '- Y3', '- N', '- M', 'K'] : ['N', 'M'];
+        $this->assertSame($expected, $this->shown($in($page->id, $otherId), $on));
+    }
+
+    /** With the request, what compareOnTheSameSite() does "from now on, in this request" is over too */
+    private function endRequest(): void
+    {
+        RequestEnd::reach();
+        $drafts = ABTestCraft::getInstance()->variantDrafts;
+        (new \ReflectionProperty($drafts, 'isComparedOnTheSameSite'))->setValue($drafts, false);
+        SwitchedOff::forget(ElementQuery::class, ElementQuery::EVENT_BEFORE_PREPARE);
+        Clock::nextSecond();
     }
 
     /**
