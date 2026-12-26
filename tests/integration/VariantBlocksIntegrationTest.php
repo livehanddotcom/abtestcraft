@@ -2417,23 +2417,87 @@ class VariantBlocksIntegrationTest extends Unit
      *
      * @group needs-slideouts
      * @group needs-ckeditor
+     * @dataProvider whenItIsTranslated
      */
-    public function testATextInALanguageAddedDuringATestFollowsThePage(): void
+    public function testATextInALanguageAddedDuringATestFollowsThePage(bool $isBeforeTheVariant): void
     {
         $on = $this->testWithARichText();
         ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'retitle' => $retitle, 'typeText' => $typeText] = $on;
         $retitle($test->getVariantEntry(), 'X (variant)');
-        $other = $this->addLanguage($page);
-        $typeText($other, 'Translated');
+        $translate = function (Entry $other) use ($page, $typeText): void {
+            $typeText($other, 'Translated');
+            RequestEnd::reach();
+            Clock::nextSecond();
+            $this->saveAs(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), ['title' => 'Edited']);
+            RequestEnd::reach();
+        };
+        $other = $this->addLanguage($page, $isBeforeTheVariant ? $translate : null);
+        $isBeforeTheVariant || $translate($other);
         $translated = $this->textOf($groupIn($other), $field);
         $this->assertStringStartsWith('Translated: ', $translated);
         $variant = Entry::find()->id($test->getVariantEntry()->id)->drafts()->siteId($other->siteId)->status(null)->one();
         $this->assertSame($translated, $this->textOf($groupIn($variant), $field));
+        $entryIds = fn(Entry $owner): array => Entry::find()->ownerId($groupIn($owner)->id)->fieldId($field->id)
+            ->siteId($other->siteId)->status(null)->orderBy('elements.id')->ids();
+        $this->assertSame($entryIds($other), $entryIds($variant));
 
         $this->publishWinner($test);
         $this->assertSame('X (variant)', $groupIn($page)->title);
         $this->assertSame('Text: C1, C2', $this->textOf($groupIn($page), $field));
         $this->assertSame($translated, $this->textOf($groupIn($other), $field));
+    }
+
+    /**
+     * The same if only the variant has an entry in its text. The page's hasn't been translated when the variant gets
+     * the language, so that starts with a copy of the variant's own, as Craft makes it (some versions leave out the
+     * entry). It has the page's once that is translated
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testATextTheVariantHasChangedFollowsThePageInALanguageAddedLater(): void
+    {
+        $pages = [];
+        foreach (['without the plugin', 'with it'] as $ignored) {
+            $on = $this->testWithARichText();
+            ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'retitle' => $retitle] = $on;
+            $this->saveAs($groupIn($page), ['fieldValues' => [$field->handle => '<p>Text</p>']]);
+            RequestEnd::reach();
+            Clock::nextSecond();
+            $retitle($test->getVariantEntry(), 'X (variant)');
+            $x = $groupIn($test->getVariantEntry());
+            $html = '<p>Variant</p>' . $this->newInText($x, $field, 'V1');
+            $this->saveAs($x, ['fieldValues' => [$field->handle => $html]]);
+            RequestEnd::reach();
+            Clock::nextSecond();
+            $pages[] = [$page, (int) $test->getVariantEntry()->id];
+        }
+        $textIn = fn(int $id, int $siteId): string => $this->textOf(
+            $groupIn(Entry::find()->id($id)->drafts(null)->siteId($siteId)->status(null)->one()),
+            $field
+        );
+        $start = fn(Entry $page, int $variantId): array => [
+            $textIn((int) $page->id, $siteId = (int) $this->addLanguage($page)->siteId), $textIn($variantId, $siteId),
+        ];
+        $byCraft = SwitchedOff::during(fn() => $start(...$pages[0]));
+        $this->assertStringStartsWith('Variant: ', $byCraft[1]);
+        $this->assertSame($byCraft, $start(...$pages[1]));
+
+        [$page, $variantId] = $pages[1];
+        $other = Entry::find()->id($page->id)->siteId(['not', $page->siteId])->status(null)->one();
+        $on['typeText']($other, 'Translated');
+        RequestEnd::reach();
+        $this->assertSame('Translated: ', $textIn($variantId, $other->siteId));
+
+        $this->publishWinner($test);
+        $this->assertSame('Variant: V1', $this->textOf($groupIn($page), $field));
+        $this->assertSame('Translated: ', $this->textOf($groupIn($other), $field));
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function whenItIsTranslated(): array
+    {
+        return ['once all have the language' => [false], 'before the variant has it' => [true]];
     }
 
     /**

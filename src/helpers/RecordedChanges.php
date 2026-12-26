@@ -75,26 +75,32 @@ final class RecordedChanges
             $isOtherType = in_array('fieldLayoutId', $attributes, true);
             $fields = array_filter(
                 self::fieldsOf($copy),
-                fn(FieldInterface $field) => $isOtherType || self::isDifferent($field, $copy, $original)
+                fn(FieldInterface $field) => $isOtherType
+                    || (self::isDifferent($field, $copy, $original) && !self::namesEntries($field, $copy))
             );
             self::add($copy, $attributes, $fields);
         }
     }
 
-    private static function isDifferent(FieldInterface $field, ElementInterface $copy, ElementInterface $original): bool
+    /** Whether two elements have different values in a field. (One for blocks has none itself) */
+    public static function isDifferent(FieldInterface $field, ElementInterface $one, ElementInterface $other): bool
     {
-        if (!NestedElements::isText($field) && NestedElements::managerOf($field) !== null) {
-            return false;
-        }
+        return (NestedElements::isText($field) || NestedElements::managerOf($field) === null)
+            && self::valueIn($field, $one) !== self::valueIn($field, $other);
+    }
+
+    private static function namesEntries(FieldInterface $field, ElementInterface $element): bool
+    {
+        return str_contains(self::valueIn($field, $element), 'data-entry-id');
+    }
+
+    private static function valueIn(FieldInterface $field, ElementInterface $element): string
+    {
         // (Craft gives a copy no value where the original has an empty one, as a dropdown with nothing selected has)
-        $values = array_map(function (ElementInterface $element) use ($field): string {
-            $value = $element->getFieldValue($field->handle);
-            $isEmpty = $field->isValueEmpty($value, $element);
+        $value = $element->getFieldValue($field->handle);
+        $isEmpty = $field->isValueEmpty($value, $element);
 
-            return $isEmpty ? '' : Json::encode($field->serializeValue($value, $element));
-        }, [$copy, $original]);
-
-        return $values[0] !== $values[1] && !str_contains($values[0], 'data-entry-id');
+        return $isEmpty ? '' : Json::encode($field->serializeValue($value, $element));
     }
 
     /**

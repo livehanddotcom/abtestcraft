@@ -132,26 +132,36 @@ trait TestedPages
     /**
      * A page that has one language gets another, as when its section does. Craft then saves it again, and its drafts
      *
+     * @param \Closure(Entry): void|null $meanwhile What happens to the page in that language before the drafts get it
      * @return Entry The page in that language
      */
-    private function addLanguage(Entry $page): Entry
+    private function addLanguage(Entry $page, ?\Closure $meanwhile = null): Entry
     {
-        if (count($page->getSupportedSites()) > 1) {
+        if ((new Query())->from(Table::ELEMENTS_SITES)->where(['elementId' => $page->id])->count() > 1) {
             $this->markTestSkipped('Needs a section that\'s on one site only');
         }
         $in = fn(mixed $siteId) => Entry::find()->siteId($siteId)->status(null);
         $this->useLanguages(2);
         $drafts = $in($page->siteId)->draftOf($page->id)->provisionalDrafts(null)->orderBy('elements.id')->all();
+        $other = null;
         foreach ([$in($page->siteId)->id($page->id)->one(), ...$drafts] as $entry) {
             $entry->setScenario(Element::SCENARIO_ESSENTIALS);
             $entry->resaving = true;
             $isSaved = Craft::$app->getElements()->saveElement($entry, updateSearchIndex: false);
             $this->assertTrue($isSaved, json_encode($entry->getErrors()));
+            if ($other === null) {
+                $other = $in(['not', $page->siteId])->id($page->id)->one();
+                if ($meanwhile !== null) {
+                    RequestEnd::reach();
+                    Clock::nextSecond();
+                    $meanwhile($other);
+                }
+            }
         }
         RequestEnd::reach();
         Clock::nextSecond();
 
-        return $in(['not', $page->siteId])->id($page->id)->one();
+        return $in($other->siteId)->id($page->id)->one();
     }
 
     /**

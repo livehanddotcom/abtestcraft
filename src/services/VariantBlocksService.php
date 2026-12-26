@@ -918,6 +918,9 @@ class VariantBlocksService extends Component
             if (ElementHelper::isOutdated($draft) || (!$this->isBehind($draftId) && !self::lacksNew($draft))) {
                 return;
             }
+            if (self::hadSiteBeforePage($draft)) {
+                return; // (it would show the blocks there twice, so it stays as Craft has it)
+            }
         }
         $drafts->mergeBeforeApplying($draft);
     }
@@ -930,6 +933,21 @@ class VariantBlocksService extends Component
             ->innerJoin(['block' => Table::ELEMENTS], '[[block.id]] = [[o.elementId]]')
             ->where(['o.ownerId' => $draft->getCanonicalId(), 'block.draftId' => null, 'block.dateDeleted' => null])
             ->andWhere(['>=', 'block.dateCreated', Db::prepareDateForDb($draft->dateLastMerged ?? $draft->dateCreated)])
+            ->exists();
+    }
+
+    /**
+     * Whether a draft got a site before its page did: someone saved it once their section had that, and Craft's job
+     * hadn't come to the page yet. Where each site has blocks of its own, it has copies of its own there, and nothing
+     * says which of the page's they belong to (see AddedSites). So a merge puts the page's next to them
+     */
+    private static function hadSiteBeforePage(ElementInterface $draft): bool
+    {
+        return (new Query())
+            ->from(['drafts' => Table::ELEMENTS_SITES])
+            ->innerJoin(['pages' => Table::ELEMENTS_SITES], '[[pages.siteId]] = [[drafts.siteId]]')
+            ->where(['drafts.elementId' => $draft->id, 'pages.elementId' => $draft->getCanonicalId()])
+            ->andWhere('[[pages.dateCreated]] > [[drafts.dateCreated]]')
             ->exists();
     }
 
