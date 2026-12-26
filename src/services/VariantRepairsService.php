@@ -67,7 +67,8 @@ class VariantRepairsService extends Component
 
     /**
      * Once, in the first check after updating from 1.11.0 or earlier: a job for each page with something to repair, or
-     * with a variant that lacks its last changes, instead of waiting for the page's next save
+     * with a variant that lacks its last changes, instead of waiting for the page's next save. Also for each with a
+     * variant's own copy of a block inside another: the job looks what was changed in there
      */
     public function repairOnce(): void
     {

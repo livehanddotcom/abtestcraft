@@ -105,9 +105,10 @@ class VariantRepairsIntegrationTest extends Unit
                 if ($when === 'save') {
                     $this->saveAs(Entry::find()->id($page->id)->siteId($page->siteId)->one(), ['title' => 'Later']);
                 } elseif ($when !== 'publish') {
-                    // (this page's variant only, and only once)
+                    // (this page's variant only, and only once. A variant with its own copy of a block is nothing to repair)
                     $other = $this->testOnAPageWithAGroup();
-                    $this->giveTheVariantItsOwnBlock($other);
+                    $changed = ['K' => ($other['group'])('K (variant)', null)];
+                    $this->saveBlocks($other['test']->getVariantEntry(), $matrix, ['X', 'K'], $changed);
                     $plugin->state->delete(VariantRepairsService::REPAIRED_KEY);
                     // (nor just switched back on: then the check itself does it, from the console at once)
                     $plugin->state->set(PageCacheService::SWITCHED_OFF_KEY, '');
@@ -1479,11 +1480,8 @@ class VariantRepairsIntegrationTest extends Unit
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText] = $this->testWithItsOwnRichText();
         $variants = fn(): string => $this->textOf($groupIn($test->getVariantEntry()), $field);
         $plugin = ABTestCraft::getInstance();
-        $check = fn() => $this->jobsOf(function () use ($plugin): void {
-            $plugin->state->delete(VariantRepairsService::REPAIRED_KEY);
-            $plugin->variantRepairs->repairOnce();
-        });
-        $this->assertArrayNotHasKey((int) $page->id, $check());
+        $isBehind = fn(): bool => $plugin->variantDrafts->isAnyBehind((int) $page->id);
+        $this->assertFalse($isBehind());
 
         // (as Craft merges by itself. 1.11.0 left this part to it)
         SwitchedOff::during(function () use ($typeText, $page, $test): void {
@@ -1492,14 +1490,17 @@ class VariantRepairsIntegrationTest extends Unit
         });
         $this->assertSame('Variant: C1', $variants());
         Clock::nextSecond();
-        $check()[(int) $page->id]->execute(Craft::$app->getQueue());
+        $this->assertTrue($isBehind());
+        $plugin->state->delete(VariantRepairsService::REPAIRED_KEY);
+        $jobs = $this->jobsOf(fn() => $plugin->variantRepairs->repairOnce());
+        $jobs[(int) $page->id]->execute(Craft::$app->getQueue());
         $this->assertSame('Variant: C1, C2', $variants());
         $this->assertSame('Text: C1', $this->textOf($groupIn($page), $field));
-        $this->assertArrayNotHasKey((int) $page->id, $check());
+        $this->assertFalse($isBehind());
 
         // (nothing to bring back in a block that the variant has removed)
         $this->saveBlocks($test->getVariantEntry(), $matrix, ['K']);
-        $this->assertArrayNotHasKey((int) $page->id, $check());
+        $this->assertFalse($isBehind());
     }
 
     /**

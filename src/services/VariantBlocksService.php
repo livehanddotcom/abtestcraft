@@ -49,8 +49,9 @@ use yii\db\Connection;
  *   with its own copy of that showed both (R44-O-1).
  * - From Craft 5.8.16, a block inside a block the variant has its own copy of, but not of the inner one yet: the change
  *   showed on the page next to the page's own block. Up to 5.9.23, what the variant had already changed in there was
- *   written over the page's own blocks once the outer slideout was saved too (R44-S6). In 5.10 and 5.11, the change
- *   wasn't recorded, and the page's next one to that block replaced it (R44-O-18).
+ *   written over the page's own blocks once the outer slideout was saved too (R44-S6) and, from 5.5 to 5.9.17, gone
+ *   from the variant (R44-O-19). In 5.10 and 5.11, the change wasn't recorded, and the page's next one to that block
+ *   replaced it (R44-O-18).
  * - Until the slideout is saved, its draft is noted as one of the page's blocks. Someone who starts editing the page
  *   meanwhile gets it in their own draft of the page, and saving that put the variant's block on the page (R44-E-3).
  * - Craft records a change to the field when it's the page's block that was opened in the variant, but not when it's a

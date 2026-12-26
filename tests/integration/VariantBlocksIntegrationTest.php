@@ -247,6 +247,37 @@ class VariantBlocksIntegrationTest extends Unit
     }
 
     /**
+     * R44-O-19: a block is changed inside another one, and that one some time later. Up to Craft 5.9.17, saving the outer
+     * one left the variant without the block inside, and publishing took it off the page
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     */
+    public function testABlockChangedInsideIsStillThereOnceTheOuterOneIsChanged(int $languages): void
+    {
+        $on = $this->testWithSlideouts($languages);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on;
+        [$onPage, $ids] = [$this->shown($page, $on), $this->idsIn($page, $on)];
+        foreach (['X', 'X (variant)'] as $i => $title) {
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $x = $form->open($matrix, $title);
+            if ($i === 0) {
+                $x->open($inner, 'Y1')->type('Y1 (variant)')->save();
+                $x->save();
+                $x = $form->open($matrix, $title);
+            }
+            $x->type("{$title} (variant)")->save();
+            $form->save();
+            $variant = ["{$title} (variant)", '- Y1 (variant)', '- Y2', '- Y3', 'K'];
+            $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+            $this->assertSame($onPage, $this->shown($page, $on));
+        }
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+        $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
+    }
+
+    /**
      * R44-O-17: a plugin or a site's own module can save a block again once it has been saved, for a field that's worked
      * out from the others. Craft may not have copied the blocks inside by then
      *
