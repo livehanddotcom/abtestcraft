@@ -1221,6 +1221,39 @@ class VariantRepairsIntegrationTest extends Unit
     }
 
     /**
+     * And what was changed by itself inside one of the page's blocks (R43-L-6, R44-O-14). Before Craft 5.12, neither the
+     * page's date nor that block's shows it
+     */
+    public function testAChangeInsideABlockFromBeforeTheUpdateReachesTheVariantAfterIt(): void
+    {
+        ['page' => $page, 'test' => $test, 'inner' => $inner, 'groupIn' => $groupIn] = $this->testWithItsOwnGroup();
+        $y1 = fn(Entry $owner): Entry => $this->blocksOf($groupIn($owner), $inner)[0];
+        $plugin = ABTestCraft::getInstance();
+        $check = fn() => $this->jobsOf(function () use ($plugin): void {
+            $plugin->state->delete(VariantRepairsService::REPAIRED_KEY);
+            $plugin->variantRepairs->repairOnce();
+        });
+        $this->assertArrayNotHasKey((int) $page->id, $check());
+
+        SwitchedOff::during(fn() => $this->saveByItself($y1($page), ['slug' => 'later']));
+        $this->assertNotSame('later', $y1($test->getVariantEntry())->slug);
+        $check()[(int) $page->id]->execute(Craft::$app->getQueue());
+        $variants = $y1($test->getVariantEntry());
+        $this->assertSame(['Y1 (variant)', 'later'], [$variants->title, $variants->slug]);
+        $this->assertArrayNotHasKey((int) $page->id, $check());
+
+        // (nor for one that's merged in the second in which it was saved, as most are)
+        $mergedAt = (new Query())
+            ->select(['dateLastMerged'])
+            ->from('{{%elements}}')
+            ->where(['id' => $groupIn($test->getVariantEntry())->id])
+            ->scalar();
+        $saved = ['id' => [$groupIn($page)->id, $y1($page)->id]];
+        Db::update('{{%elements}}', ['dateUpdated' => $mergedAt], $saved, [], false);
+        $this->assertArrayNotHasKey((int) $page->id, $check());
+    }
+
+    /**
      * R44-O-8: for that, the plugin has to know when it was updated, also where no page was tested yet at the time.
      * Otherwise it would take what the first variant's editors take out for something that never reached it
      */

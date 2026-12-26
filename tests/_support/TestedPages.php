@@ -156,6 +156,25 @@ trait TestedPages
         return compact('page', 'test', 'matrix', 'inner', 'revision', 'group', 'item', 'blocks');
     }
 
+    /**
+     * A test whose variant has changed Y1 in the group X, and has its own copy of X
+     *
+     * @return array<string, mixed> See testOnAPageWithAGroup(). And `groupIn`: X on the page or in the variant
+     */
+    private function testWithItsOwnGroup(): array
+    {
+        $on = $this->testOnAPageWithAGroup();
+        ['test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $groupIn = fn(Entry $owner): Entry => $this->blocksOf($owner, $matrix)[0];
+        $ids = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($groupIn($on['page']), $inner));
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], [
+            'X' => $group('X', ['sortOrder' => $ids, 'entries' => [$ids[0] => $item('Y1 (variant)')]]),
+        ]);
+        $this->assertNotSame((int) $groupIn($on['page'])->id, (int) $groupIn($test->getVariantEntry())->id);
+
+        return $on + compact('groupIn');
+    }
+
     /** @return array<string, mixed> See testOnAPageWithAGroup() */
     private function testWithSlideouts(int $languages = 1, int $variants = 1): array
     {
@@ -453,6 +472,38 @@ trait TestedPages
     {
         Craft::configure($entry, $attributes);
         $this->assertTrue(Craft::$app->getElements()->saveElement($entry), json_encode($entry->getErrors()));
+    }
+
+    /**
+     * Save a block inside a block by itself, as in a browser tab of its own. Before Craft 5.12, that didn't touch what
+     * it's in
+     *
+     * @param array<string, mixed> $attributes
+     */
+    private function saveByItself(Entry $block, array $attributes): void
+    {
+        $dates = [];
+        for ($owner = $block->getOwner(); $owner !== null; $owner = $owner->getOwner()) {
+            $dates[(int) $owner->id] = $owner->dateUpdated;
+        }
+        $this->saveAs($block, $attributes);
+        foreach ($dates as $id => $date) {
+            Db::update('{{%elements}}', ['dateUpdated' => Db::prepareDateForDb($date)], ['id' => $id], [], false);
+        }
+        RequestEnd::reach();
+    }
+
+    /** Put a new block into another as a script can, without saving that */
+    private function addByItself(Entry $owner, string $field, string $type, string $title): void
+    {
+        $block = new Entry([
+            'siteId' => $owner->siteId,
+            'fieldId' => $owner->getFieldLayout()->getFieldByHandle($field)->id,
+            'typeId' => Craft::$app->getEntries()->getEntryTypeByHandle($type)->id,
+        ]);
+        $block->setPrimaryOwner($owner);
+        $block->setOwner($owner);
+        $this->saveByItself($block, ['title' => $title]);
     }
 
     private function makePage(?int $alsoOnSiteId = null): Entry

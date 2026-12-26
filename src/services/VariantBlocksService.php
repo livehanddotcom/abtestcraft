@@ -339,10 +339,9 @@ class VariantBlocksService extends Component
                 // (someone else may have saved the same block meanwhile. Then the copy has its own of those inside)
                 $this->linkToCopies($draftId, $copyId, false);
                 $drafts->settleDates(array_slice(array_keys($this->linksOf($draftId)), 1));
+                $drafts->passOnDates(array_filter($this->linksOf($draftId)));
                 $lent = self::lendRecords(array_keys($this->linksOf($copyId)));
                 Craft::$app->getElements()->mergeCanonicalChanges($draft);
-                // (Craft's merge doesn't look inside a block that wasn't saved since, as before 5.12)
-                $drafts->mergeSkippedBlocks(array_slice(array_keys($this->linksOf($draftId)), 1));
                 self::takeBackRecords($lent);
                 if ($isOpened) {
                     $this->giveWhatItShows($this->linksOf($draftId), (int) $draft->siteId);

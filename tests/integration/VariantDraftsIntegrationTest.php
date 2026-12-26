@@ -4062,21 +4062,57 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
-     * A block inside a block of the page, saved in a browser tab of its own. Before Craft 5.12, that didn't touch what
-     * it's in
-     *
-     * @param array<string, mixed> $attributes
+     * R44-O-14: a block that a script puts into a group of the page by itself, as an import can. Before Craft 5.12 that
+     * didn't touch the group either: a variant with its own copy of it never got the block, and publishing the variant
+     * took it off the page
      */
-    private function saveByItself(Entry $block, array $attributes): void
+    public function testABlockAddedToAGroupByItselfReachesTheVariant(): void
     {
-        $outer = $block->getOwner();
-        $page = $outer->getOwner();
-        $dates = [(int) $outer->id => $outer->dateUpdated, (int) $page->id => $page->dateUpdated];
-        $this->saveAs($block, $attributes);
-        foreach ($dates as $id => $date) {
-            Db::update('{{%elements}}', ['dateUpdated' => Db::prepareDateForDb($date)], ['id' => $id], updateTimestamp: false);
-        }
+        $on = $this->testWithItsOwnGroup();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'groupIn' => $groupIn] = $on;
+        $this->addByItself($groupIn($page), $inner, $this->nestedMatrix($matrix)[2], 'Y4');
+
+        $expected = ['Y1 (variant)', 'Y2', 'Y3', 'Y4'];
+        $this->assertSame($expected, $this->blockTitles($groupIn($test->getVariantEntry()), $inner));
+        $this->publishWinner($test);
+        $this->assertSame($expected, $this->blockTitles($groupIn($page), $inner));
+    }
+
+    /** And one that's further in: the variant has its own copy of what it's in, and of the group around that */
+    public function testALineAddedToABlockInAGroupByItselfReachesTheVariant(): void
+    {
+        $on = $this->testWithItsOwnGroup();
+        ['page' => $page, 'test' => $test, 'inner' => $inner, 'groupIn' => $groupIn] = $on;
+        [$field, $lineType] = $this->linesIn($on);
+        $y1 = fn(Entry $owner): Entry => $this->blocksOf($groupIn($owner), $inner)[0];
+        $this->addByItself($y1($page), $field->handle, $lineType, 'Z');
+
+        $this->assertSame(['Z'], $this->blockTitles($y1($test->getVariantEntry()), $field->handle));
+        $this->publishWinner($test);
+        $this->assertSame('Y1 (variant)', $y1($page)->title);
+        $this->assertSame(['Z'], $this->blockTitles($y1($page), $field->handle));
+    }
+
+    /**
+     * And one that's deleted by itself: a variant kept its own copy of it, which nobody had changed, and publishing the
+     * variant put it back on the page. No version of Craft touches the group then
+     */
+    public function testABlockDeletedFromAGroupByItselfIsGoneFromTheVariantToo(): void
+    {
+        ['page' => $page, 'test' => $test, 'inner' => $inner, 'groupIn' => $groupIn] = $this->testWithItsOwnGroup();
+        $y2 = $this->blocksOf($groupIn($page), $inner)[1];
+        $ownId = (int) $groupIn($test->getVariantEntry())->id;
+        $this->assertNotNull(ABTestCraft::getInstance()->variantBlocks->giveCopy((int) $y2->id, $ownId));
+        // (once the variant's group is saved in its slideout, Craft has forgotten when it was merged)
+        Db::update('{{%elements}}', ['dateLastMerged' => null], ['id' => $ownId], [], false);
+        $this->assertSame(['Y1 (variant)', 'Y2', 'Y3'], $this->blockTitles($groupIn($test->getVariantEntry()), $inner));
+        Clock::nextSecond();
+        $this->assertTrue(Craft::$app->getElements()->deleteElement($y2));
         RequestEnd::reach();
+
+        $this->assertSame(['Y1 (variant)', 'Y3'], $this->blockTitles($groupIn($test->getVariantEntry()), $inner));
+        $this->publishWinner($test);
+        $this->assertSame(['Y1 (variant)', 'Y3'], $this->blockTitles($groupIn($page), $inner));
     }
 
     /**

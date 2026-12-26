@@ -1184,11 +1184,13 @@ class VariantBlocksIntegrationTest extends Unit
 
     /**
      * R44-O-3: and what it changed further in, in a block that was saved by itself, as in a browser tab of its own. Before
-     * Craft 5.12, nothing around that says that it has changed
+     * Craft 5.12, nothing around that says that it has changed. The same if it's the variant's, and someone else has
+     * changed that
      *
+     * @dataProvider whoseLines
      * @group needs-slideouts
      */
-    public function testASlideoutLeftOpenKeepsWhatThePageChangedFurtherIn(): void
+    public function testASlideoutLeftOpenKeepsWhatWasChangedFurtherIn(bool $isVariants): void
     {
         $on = $this->testWithSlideouts();
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
@@ -1232,14 +1234,8 @@ class VariantBlocksIntegrationTest extends Unit
         $x->type(null, $change($x, 'Z1 (changed)'));
         Clock::nextSecond();
 
-        [$onPage, $y, $z] = $inX($this->blocksOf($page, $matrix)[0]);
-        $this->saveAs($z, ['enabled' => false]);
-        foreach ([$onPage, $y] as $around) {
-            // (as Craft before 5.12 leaves them)
-            $date = Db::prepareDateForDb($around->dateUpdated);
-            Db::update('{{%elements}}', ['dateUpdated' => $date], ['id' => $around->id], updateTimestamp: false);
-        }
-        RequestEnd::reach();
+        $changed = $isVariants ? $test->getVariantEntry() : $page;
+        $this->saveByItself($inX($this->blocksOf($changed, $matrix)[0])[2], ['enabled' => false]);
         Clock::nextSecond();
         $this->assertSame(['X', 'Y1', 'Z1 (variant) (hidden)', 'Z2'], $see($test->getVariantEntry()));
         $x->save();
@@ -1248,6 +1244,12 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($variant, $see($test->getVariantEntry()));
         $this->publishWinner($test);
         $this->assertSame($variant, $see($page));
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function whoseLines(): array
+    {
+        return ['the page\'s' => [false], 'the variant\'s own' => [true]];
     }
 
     /** @return array<string, array{string|null, string, int}> */
