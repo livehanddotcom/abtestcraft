@@ -36,7 +36,8 @@ use yii\db\Expression;
  * - The same, and the variant's editor has changed or deleted the copy since (R44-A). As it was the page's by then, the
  *   variant got a copy of that copy, or none.
  * - A block of the page, inside another, belongs to the variant's copy of that (R44-S6), and so does an entry in its
- *   rich text (R44-O-17): it has the variant's content, and was deleted from the page with the variant.
+ *   rich text (R44-O-17): it has the variant's content, and was deleted from the page with the variant, or when the
+ *   variant's editor removed it.
  *
  * Only Craft leaves these behind. What's left as it is, since an editor can have made it just so:
  * - A block of the variant's that is a copy of nothing (R44-E-1): one that has lost its link with the page's, or a
@@ -360,7 +361,11 @@ class VariantRepairsService extends Component
             $block['originalId'] !== null
             || $copyId === null
             || !isset($inVariants[$copyId])
-            || ($block['deleted'] !== null && !$block['isDeletedWithOwner'])
+            || (
+                $block['deleted'] !== null && !$block['isDeletedWithOwner']
+                // (if the page's text still says that it's there, it was taken out of the variant's, not of the page's)
+                && !self::isInText($block['id'], $ownerId)
+            )
             // (nor one the variant kept when the page removed the block it's in, which the page then got back)
             || in_array($block['id'], ABTestCraft::getInstance()->variantDrafts->keptBlocksIn($copyId), true)
         ) {
@@ -368,19 +373,81 @@ class VariantRepairsService extends Component
         }
 
         return function () use ($block, $copyId, $ownerId, $inVariants): void {
-            self::setPrimaryOwner($block['id'], $ownerId);
+            $id = $block['id'];
+            self::setPrimaryOwner($id, $ownerId);
             if ($block['deleted'] !== null) {
-                self::restore($block['id']);
-            } elseif (isset($inVariants[$copyId][$block['id']])) {
-                // It has what the variant's editor wrote. The page may get its own text back; the variant keeps this.
-                // (all of it: Craft may no longer have what they changed)
-                $ownId = ABTestCraft::getInstance()->variantBlocks->giveCopy($block['id'], $copyId);
-                if ($ownId !== null) {
-                    RecordedChanges::addAll([$ownId]);
-                    self::replaceInTexts($copyId, $block['id'], $ownId);
+                self::restore($id);
+                if (!$block['isDeletedWithOwner'] && !self::isInText($id, $copyId)) {
+                    Db::delete(Table::ELEMENTS_OWNERS, ['elementId' => $id, 'ownerId' => $copyId]);
                 }
+            } elseif (isset($inVariants[$copyId][$id])) {
+                self::keepAsTheirs($id, self::giveCopy($id, $copyId), self::createdAt($copyId));
             }
         };
+    }
+
+    /**
+     * A block of the page has what the variant's editor wrote. The page may get its own text back; the variant's copy
+     * keeps this. (All of it: Craft may no longer have what they changed.) The same goes for the blocks inside that
+     * have been saved since the variant has its own copy of the outer block. They're the page's too, but it was in the
+     * variant that they were changed.
+     *
+     * @param int|null $ownId The variant's copy
+     * @param string $since When the variant got its copy of the outer block
+     */
+    private static function keepAsTheirs(int $id, ?int $ownId, string $since, int $depth = 0): void
+    {
+        if ($ownId === null || $depth > NestedElements::MAX_DEPTH) {
+            return;
+        }
+        RecordedChanges::addAll([$ownId]);
+        $inside = NestedElements::belongingTo([$id, $ownId], withDeleted: false);
+        $savedIds = (new Query())
+            ->select(['id'])
+            ->from(Table::ELEMENTS)
+            ->where(['id' => array_keys($inside[$id])])
+            ->andWhere(['>', 'dateUpdated', $since])
+            ->orderBy(['id' => SORT_ASC])
+            ->column();
+        foreach (array_map('intval', $savedIds) as $savedId) {
+            // (up to Craft 5.9, copying a block copies those inside)
+            $innerId = array_search($savedId, $inside[$ownId], true) ?: self::giveCopy($savedId, $ownId);
+            self::keepAsTheirs($savedId, $innerId, $since, $depth + 1);
+        }
+    }
+
+    private static function giveCopy(int $id, int $copyId): ?int
+    {
+        $ownId = ABTestCraft::getInstance()->variantBlocks->giveCopy($id, $copyId);
+        if ($ownId !== null) {
+            self::replaceInTexts($copyId, $id, $ownId);
+        }
+
+        return $ownId;
+    }
+
+    private static function createdAt(int $id): string
+    {
+        return (string) (new Query())->select(['dateCreated'])->from(Table::ELEMENTS)->where(['id' => $id])->scalar();
+    }
+
+    /** Whether an entry is in a rich text (CKEditor) of a block, in any language: the text says by ID which are */
+    private static function isInText(int $entryId, int $ownerId): bool
+    {
+        $contents = (new Query())
+            ->select(['content'])
+            ->from(Table::ELEMENTS_SITES)
+            ->where(['elementId' => $ownerId])
+            ->column();
+        foreach ($contents as $content) {
+            $values = Json::decodeIfJson($content);
+            $texts = is_array($values) ? array_filter($values, 'is_string') : [];
+            if (preg_grep("/<craft-entry\\b[^>]*\\bdata-entry-id=\"{$entryId}\"/", $texts) !== []) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

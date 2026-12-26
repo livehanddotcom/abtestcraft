@@ -1048,6 +1048,105 @@ class VariantRepairsIntegrationTest extends Unit
     }
 
     /**
+     * R44-S6: what the variant changed was in a block inside that one. It was written into the page's too, and stays the
+     * variant's when the page's editor puts the page's own back. What nobody changed goes on following the page
+     */
+    public function testWhatTheVariantChangedFurtherInsideStaysItsToo(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testOnAPageWithAGroup();
+        [$field, $lineType] = $this->linesIn($on);
+        $y1 = fn(Entry $owner): Entry => $this->blocksOf($this->blocksOf($owner, $matrix)[0], $inner)[0];
+        $lines = fn(Entry $owner): array => $this->blockTitles($y1($owner), $field->handle);
+        $line = fn(string $title): array => ['type' => $lineType, 'enabled' => true, 'title' => $title, 'fields' => []];
+        $this->saveAs($y1($page), ['fieldValues' => [$field->handle => [
+            'sortOrder' => ['new1', 'new2'],
+            'entries' => ['new1' => $line('Z1'), 'new2' => $line('Z2')],
+        ]]]);
+        Clock::nextSecond();
+        $this->giveThePagesBlockToTheVariant($on);
+        $saveLine = fn(int $i, string $title) => $this->saveByItself($this->blocksOf($y1($page), $field->handle)[$i], ['title' => $title]);
+        SwitchedOff::during(fn() => $saveLine(0, 'Z1 (variant)'));
+        $both = ['Z1 (variant)', 'Z2'];
+
+        ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
+        $this->assertSame([$both, $both], [$lines($page), $lines($test->getVariantEntry())]);
+        Clock::nextSecond();
+        $saveLine(0, 'Z1');
+        $saveLine(1, 'Z2 (later)');
+        $this->assertSame(['Z1', 'Z2 (later)'], $lines($page));
+        $variant = ['Z1 (variant)', 'Z2 (later)'];
+        $this->assertSame($variant, $lines($test->getVariantEntry()));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $lines($page));
+    }
+
+    /**
+     * R44-S6: the same if that's an entry in the block's rich text (CKEditor), which says by ID what's in it
+     *
+     * @group needs-ckeditor
+     */
+    public function testAnEntryTheVariantChangedInATextFurtherInsideStaysItsToo(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testOnAPageWithAGroup();
+        $field = $this->giveText($this->nestedMatrix($matrix)[2]);
+        $y1 = fn(Entry $owner): Entry => $this->blocksOf($this->blocksOf($owner, $matrix)[0], $inner)[0];
+        $text = fn(Entry $owner): string => $this->textOf($y1($owner), $field);
+        $entries = $this->newInText($y1($page), $field, 'C1') . $this->newInText($y1($page), $field, 'C2');
+        $this->saveAs($y1($page), ['fieldValues' => [$field->handle => "<p>Text</p>{$entries}"]]);
+        Clock::nextSecond();
+        $this->giveThePagesBlockToTheVariant($on);
+        $saveEntry = fn(string $title, string $new) => $this->saveByItself(
+            $y1($page)->getFieldValue($field->handle)->getEntries()->title($title)->one(),
+            ['title' => $new]
+        );
+        SwitchedOff::during(fn() => $saveEntry('C1', 'C1 (variant)'));
+        $both = 'Text: C1 (variant), C2';
+
+        ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
+        $this->assertSame([$both, $both], [$text($page), $text($test->getVariantEntry())]);
+        Clock::nextSecond();
+        $saveEntry('C1 (variant)', 'C1');
+        $this->assertSame(['Text: C1, C2', $both], [$text($page), $text($test->getVariantEntry())]);
+        $this->publishWinner($test);
+        $this->assertSame($both, $text($page));
+    }
+
+    /**
+     * R44-O-17: an entry in a rich text of the page that had become the variant's was deleted once the variant's editor
+     * took it out of the variant's text. The page's text says that it's there. It still showed for a month, until Craft
+     * deleted it for good. If the page's editor has taken it out as well, it stays deleted
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testAnEntryTheVariantTookOutOfItsTextIsBackOnThePage(): void
+    {
+        foreach ([true, false] as $isOnPage) {
+            ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText] = $this->testWithARichText();
+            $typeText($test->getVariantEntry(), 'Variant');
+            $entry = $groupIn($page)->getFieldValue($field->handle)->getEntries()->title('C2')->one();
+            Db::update('{{%entries}}', ['primaryOwnerId' => $groupIn($test->getVariantEntry())->id], ['id' => $entry->id], [], false);
+            SwitchedOff::during(function () use ($page, $test, $typeText, $isOnPage): void {
+                $typeText($test->getVariantEntry(), 'Variant', false);
+                $isOnPage || $typeText($page, 'Text', false);
+            });
+            $this->assertFalse(Entry::find()->id($entry->id)->status(null)->exists());
+            $this->beforeTheUpdate();
+
+            ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
+            $this->assertSame($isOnPage, Entry::find()->id($entry->id)->status(null)->exists());
+            $this->assertSame($isOnPage ? 'Text: C1, C2' : 'Text: C1', $this->textOf($groupIn($page), $field));
+            $this->assertSame('Variant: C1', $this->textOf($groupIn($test->getVariantEntry()), $field));
+            if ($isOnPage) {
+                $owners = (new Query())->select(['ownerId'])->from('{{%elements_owners}}')->where(['elementId' => $entry->id]);
+                $this->assertSame([(int) $groupIn($page)->id], array_map('intval', $owners->column()));
+            }
+            $this->publishWinner($test);
+            $this->assertSame('Variant: C1', $this->textOf($groupIn($page), $field));
+        }
+    }
+
+    /**
      * R44-S6: and the page's editor has typed something in the slideout of that group, and left it. What they typed is a
      * draft that shares the group's blocks. They still belong to the group: once the draft is discarded, they're there
      *
