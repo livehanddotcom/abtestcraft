@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\Support;
 
 use Craft;
+use craft\base\FieldInterface;
 use craft\controllers\ElementsController;
 use craft\db\Query;
 use craft\elements\Entry;
 use craft\elements\User;
+use craft\fieldlayoutelements\CustomField;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use craft\models\Site;
@@ -23,6 +25,7 @@ use yii\base\ActionEvent;
 use yii\base\Controller;
 use yii\base\Event;
 use yii\base\InlineAction;
+use yii\db\Expression;
 
 /**
  * Pages with blocks, tests whose variant is a draft of such a page, and what editors do to them. All of it is deleted
@@ -613,6 +616,116 @@ trait TestedPages
             }
         }
         $this->markTestSkipped('Needs a block type with a plain text field (the CI site\'s Summary)');
+    }
+
+    /** A rich text field that can have entries in it (CKEditor). For the rest of the test, blocks of a type have it */
+    private function giveText(string $blockType): FieldInterface
+    {
+        foreach (Craft::$app->getFields()->getAllFields() as $field) {
+            $types = is_a($field, 'craft\ckeditor\Field') ? array_values($field->getEntryTypes()) : [];
+            if (!($types[0] ?? null)?->hasTitleField) {
+                continue;
+            }
+            $layout = Craft::$app->getEntries()->getEntryTypeByHandle($blockType)->getFieldLayout();
+            if ($layout->getFieldByHandle($field->handle) === null) {
+                // In memory only
+                $tab = $layout->getTabs()[0];
+                $elements = $tab->getElements();
+                $tab->setElements([...$elements, new CustomField($field, ['uid' => StringHelper::UUID()])]);
+                $this->undo[] = fn() => $tab->setElements($elements);
+            }
+
+            return $field;
+        }
+        $this->markTestSkipped('Needs a CKEditor field with nested entries that have a title');
+    }
+
+    /** A new entry for a block's text: what refers to it there */
+    private function newInText(Entry $block, FieldInterface $field, string $title): string
+    {
+        $typeId = array_values($field->getEntryTypes())[0]->id;
+        $entry = new Entry(['fieldId' => $field->id, 'typeId' => $typeId, 'siteId' => $block->siteId]);
+        $entry->setPrimaryOwner($block);
+        $entry->setOwner($block);
+        $this->saveAs($entry, ['title' => $title]);
+
+        return "<craft-entry data-entry-id=\"{$entry->id}\"></craft-entry>";
+    }
+
+    /** What a block's text shows: its words and, by title, the entries in it */
+    private function textOf(Entry $block, FieldInterface $field): string
+    {
+        $value = $block->getFieldValue($field->handle);
+        // (a deleted one still shows there, until Craft deletes it for good a month later)
+        $entries = $value->getEntries()->trashed(false)->orderBy('title')->all();
+        $words = strip_tags((string) strstr($value->getRawContent(), '</p>', true));
+
+        return "{$words}: " . implode(', ', array_map(fn(Entry $entry) => (string) $entry->title, $entries));
+    }
+
+    /**
+     * A test on a page whose group X has a text with two entries in it, C1 and C2
+     *
+     * @return array<string, mixed> See testOnAPageWithAGroup(). And `field`: the text's; `groupIn`: X, on the page or in
+     *     the variant; and `typeText`: changes its text in its slideout, and saves that unless it's to be left open
+     */
+    private function testWithARichText(int $languages = 1): array
+    {
+        ['page' => $page, 'matrix' => $matrix] = $on = $this->testWithSlideouts($languages);
+        $field = $this->giveText($this->nestedMatrix($matrix)[0]);
+        $groupIn = fn(Entry $owner): Entry => $this->blocksOf($owner, $matrix)[0];
+        foreach (Entry::find()->id($page->id)->siteId('*')->status(null)->all() as $page) {
+            $x = $groupIn($page);
+            // (each language has a text of its own, or they have one between them)
+            if ((string) $x->getFieldValue($field->handle)?->getRawContent() === '') {
+                $html = '<p>Text</p>' . $this->newInText($x, $field, 'C1') . $this->newInText($x, $field, 'C2');
+                $this->saveAs($groupIn($page), ['fieldValues' => [$field->handle => $html]]);
+            }
+        }
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $typeText = function (Entry $owner, string $words, bool $withC2 = true, bool $isSaved = true) use ($field, $groupIn, $matrix): void {
+            $x = $groupIn($owner);
+            preg_match_all('#<craft-entry.*?</craft-entry>#s', $x->getFieldValue($field->handle)->getRawContent(), $tags);
+            $html = "<p>{$words}</p>" . implode('', array_slice($tags[0], 0, $withC2 ? null : 1));
+            $form = EntryForm::of($owner, $this->admin);
+            $slideout = $form->open($matrix, (string) $x->title)->type(null, [$field->handle => $html]);
+            if ($isSaved) {
+                $slideout->save([$field->handle => $html]);
+                $form->save();
+            }
+        };
+
+        return $on + compact('field', 'groupIn', 'typeText');
+    }
+
+    /**
+     * The same, and the variant has a text of its own there, with its own copy of each entry. Up to 1.11.0, Craft made
+     * those when X was changed in the variant for the second time (R44-O-16)
+     *
+     * @return array<string, mixed> See testWithARichText()
+     */
+    private function testWithItsOwnRichText(): array
+    {
+        ['test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText] = $on = $this->testWithARichText();
+        $typeText($test->getVariantEntry(), 'Variant');
+        $x = $groupIn($test->getVariantEntry());
+        $html = $x->getFieldValue($field->handle)->getRawContent();
+        preg_match_all('/data-entry-id="(\d+)"/', $html, $ids);
+        $copyIds = [];
+        foreach ($ids[1] as $id) {
+            $copyIds[] = $copyId = ABTestCraft::getInstance()->variantBlocks->giveCopy((int) $id, (int) $x->id);
+            $html = str_replace("\"{$id}\"", "\"{$copyId}\"", $html);
+        }
+        $this->saveAs($x, ['fieldValues' => [$field->handle => $html]]);
+        // (all in one second, or Craft's merge takes the copies for changed)
+        $isUnchanged = ['dateUpdated' => new Expression('[[dateCreated]]')];
+        Db::update('{{%elements}}', $isUnchanged, ['id' => $copyIds], [], false);
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $this->assertSame('Variant: C1, C2', $this->textOf($groupIn($test->getVariantEntry()), $field));
+
+        return $on;
     }
 
     /**

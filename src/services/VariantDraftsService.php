@@ -503,9 +503,15 @@ class VariantDraftsService extends Component
             $test->getHeldDraftIds()
         );
 
-        return array_filter($drafts, fn(?Entry $draft) => $draft !== null && (
-            ElementHelper::isOutdated($draft) || self::changesMissedIn(NestedElements::copiesIn($draft)) !== []
-        ));
+        return array_filter($drafts, function (?Entry $draft): bool {
+            if ($draft === null || ElementHelper::isOutdated($draft)) {
+                return $draft !== null;
+            }
+            $canonicalIds = NestedElements::copiesIn($draft);
+
+            return self::changesMissedIn($canonicalIds) !== []
+                || self::copiesLostAmong(array_keys($canonicalIds)) !== [];
+        });
     }
 
     /**
@@ -581,7 +587,8 @@ class VariantDraftsService extends Component
 
     /**
      * @param array<int, int> $canonicalIds See passOnDates()
-     * @return array<int, string> The blocks that Craft's merge would skip => when something in them last changed
+     * @return array<int, string> The page's blocks whose date doesn't show a change inside them that the draft may lack
+     *     => when that was
      */
     private static function changesMissedIn(array $canonicalIds): array
     {
@@ -619,7 +626,7 @@ class VariantDraftsService extends Component
                 continue;
             }
             $mergedAt = $copy['dateLastMerged'] ?? $copy['dateCreated'];
-            if ($block['dateUpdated'] < $mergedAt && $changedAt[$id] >= $mergedAt) {
+            if ($changedAt[$id] > $block['dateUpdated'] && $changedAt[$id] >= $mergedAt) {
                 $missed[$id] = $changedAt[$id];
             }
         }
@@ -1898,6 +1905,11 @@ class VariantDraftsService extends Component
      * block is what Craft records against the copy, so the copy's dates are set from that: kept when the variant
      * edited it or anything in it, removed when it didn't (as the README says).
      *
+     * An entry in a rich text (CKEditor) that the variant edited is kept too: the text is the variant's, with what's in
+     * it. When a text is edited in a slideout, Craft gives the variant its own copy of every entry in it. What the page
+     * took out of its own text was deleted there too, and gone for good a month later (R44-O-15). For the entries that
+     * the variant shares: see keepEntriesInText().
+     *
      * @param int[] $copyIds
      * @return int[] The copies of removed blocks that are kept
      */
@@ -1910,10 +1922,11 @@ class VariantDraftsService extends Component
             ->where(['e.id' => $copyIds, 'e.dateDeleted' => null])
             ->andWhere(['not', ['c.dateDeleted' => null]])
             ->all();
+        $inText = NestedElements::amongChangedText(array_map('intval', array_column($copies, 'id')));
         $keptIds = [];
         foreach ($copies as $copy) {
             $id = (int) $copy['id'];
-            $edited = NestedElements::isChanged($id);
+            $edited = in_array($id, $inText, true) || NestedElements::isChanged($id);
             $created = new \DateTime((string) $copy['dateCreated'], new \DateTimeZone('UTC'));
             $updated = new \DateTime((string) $copy['dateUpdated'], new \DateTimeZone('UTC'));
             if ($edited !== ($updated != $created)) {
@@ -1969,13 +1982,7 @@ class VariantDraftsService extends Component
      */
     public function bringBackCopies(array $copyIds): void
     {
-        $deletedAt = (new Query())
-            ->select(['copy.id', 'copy.dateDeleted'])
-            ->from(['copy' => Table::ELEMENTS])
-            ->innerJoin(['block' => Table::ELEMENTS], '[[block.id]] = [[copy.canonicalId]]')
-            ->where(['copy.id' => $copyIds, 'block.dateDeleted' => null])
-            ->andWhere('[[copy.dateLastMerged]] > [[copy.dateDeleted]]')
-            ->pairs();
+        $deletedAt = self::copiesLostAmong($copyIds);
         if ($deletedAt === []) {
             return;
         }
@@ -1992,6 +1999,33 @@ class VariantDraftsService extends Component
             // (one that can't be brought back doesn't keep the page's other changes from the variant)
             FailOpen::run("Bringing back block {$id}", fn() => $repairs->bringBack($id, $ownerIds[$id] ?? []));
         }
+    }
+
+    /**
+     * @param int[] $copyIds
+     * @return array<int, string> Those that the variant should have, but were deleted along with the page's block: that
+     *     one is back, or (up to 1.11.0, see settleDates()) the variant's own text still has them. By ID, when that was
+     */
+    private static function copiesLostAmong(array $copyIds): array
+    {
+        $deleted = (new Query())
+            ->select([
+                'copy.id', 'copy.dateDeleted', 'copy.dateLastMerged', 'copy.deletedWithOwner',
+                'blockDeleted' => 'block.dateDeleted',
+            ])
+            ->from(['copy' => Table::ELEMENTS])
+            ->innerJoin(['block' => Table::ELEMENTS], '[[block.id]] = [[copy.canonicalId]]')
+            ->where(['copy.id' => $copyIds])
+            ->andWhere(['not', ['copy.dateDeleted' => null]])
+            ->indexBy('id')
+            ->all();
+        // (not in a block that the variant has removed)
+        $byItself = array_filter($deleted, fn(array $copy) => !$copy['deletedWithOwner']);
+        $inText = NestedElements::amongChangedText(array_keys($byItself));
+        $lost = array_filter($deleted, fn(array $copy) => in_array((int) $copy['id'], $inText, true)
+            || ($copy['blockDeleted'] === null && $copy['dateLastMerged'] > $copy['dateDeleted']));
+
+        return array_column($lost, 'dateDeleted', 'id');
     }
 
     /**
@@ -2037,11 +2071,11 @@ class VariantDraftsService extends Component
                 $owners[] = $id;
                 if ($row['hasCanonical'] !== null) {
                     $canonicalIds[$id] = (int) $row['canonicalId'];
-                    $ownerOf[$id] = (int) $row['ownerId'];
+                    $ownerOf[$id] = $ownerId = (int) $row['ownerId'];
                     if ($row['canonicalUpdated'] >= ($row['dateLastMerged'] ?? $row['dateCreated'])) {
                         $changed[] = $id;
-                        if ($row['canonicalDeleted'] === null && !isset($canonicalIds[(int) $row['ownerId']])) {
-                            $apart[] = $id;
+                        if ($row['canonicalDeleted'] === null && !isset($canonicalIds[$ownerId])) {
+                            $apart[$id] = $ownerId;
                         }
                     }
                 }
@@ -2078,10 +2112,12 @@ class VariantDraftsService extends Component
             }
         }
 
-        // (not in a block of the page's that the draft shares)
-        $isInDraft = fn(int $id) => NestedElements::outermost($id)['isInDraft'] ?? false;
+        // (Not those in a block of the page's that the draft shares: that's what someone has typed there and not saved.
+        // Their form still has the rest as it was. Sending that after a merge counted as changing it back, and a block
+        // that a colleague had hidden showed on the page again)
+        $isDrafts = fn(int $ownerId) => NestedElements::outermost($ownerId)['isInDraft'] ?? false;
 
-        return [array_keys($changedCanonicalIds), array_filter($apart, $isInDraft)];
+        return [array_keys($changedCanonicalIds), array_keys(array_filter($apart, $isDrafts))];
     }
 
     /**

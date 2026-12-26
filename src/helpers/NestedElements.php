@@ -286,7 +286,7 @@ final class NestedElements
         $fieldIds = [];
         foreach (Craft::$app->getFields()->getAllFields(false) as $field) {
             $fieldId = (int) $field->id;
-            if (is_a($field, 'craft\\ckeditor\\Field')) {
+            if (self::isText($field)) {
                 $fieldIds[] = $fieldId;
             }
         }
@@ -312,6 +312,27 @@ final class NestedElements
         }
 
         return $found;
+    }
+
+    /**
+     * @param int[] $copyIds Drafts' own copies of blocks
+     * @return int[] Those that are entries in a rich text that the draft has changed, see inChangedText()
+     */
+    public static function amongChangedText(array $copyIds): array
+    {
+        $ownerIds = array_filter(array_unique(array_column(self::primaryOwners($copyIds), 1)));
+        $inText = [];
+        foreach (self::inChangedText($ownerIds) as $idsByField) {
+            array_push($inText, ...array_merge(...$idsByField));
+        }
+
+        return array_values(array_intersect($copyIds, $inText));
+    }
+
+    /** Whether a field is a rich text (CKEditor), which can have entries in it */
+    public static function isText(?object $field): bool
+    {
+        return is_a($field, 'craft\\ckeditor\\Field');
     }
 
     /** What a field of nested elements (Matrix, Addresses, CKEditor, a plugin's) saves them with, if it's one */

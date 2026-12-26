@@ -12,11 +12,15 @@ use craft\base\NestedElementInterface;
 use craft\controllers\ElementsController;
 use craft\db\Query;
 use craft\db\Table;
+use craft\elements\db\ElementQuery;
 use craft\elements\db\ElementQueryInterface;
+use craft\elements\db\EntryQuery;
 use craft\elements\ElementCollection;
+use craft\elements\Entry;
 use craft\events\DraftEvent;
 use craft\events\ElementEvent;
 use craft\events\ModelEvent;
+use craft\events\PopulateElementEvent;
 use craft\fields\Addresses;
 use craft\fields\ContentBlock;
 use craft\fields\Matrix;
@@ -29,6 +33,7 @@ use livehand\abtestcraft\helpers\NestedElements;
 use yii\base\ActionEvent;
 use yii\base\Controller;
 use yii\base\Event;
+use yii\db\Connection;
 
 /**
  * Blocks (nested entries) of a tested page that are opened in a slideout and saved there, as with a field shown as
@@ -36,7 +41,7 @@ use yii\base\Event;
  *
  * Craft keeps what's typed in a slideout as a draft of the block. Saving the slideout makes that draft the variant's
  * own copy of the page's block or, if the variant has its own copy already, applies it to that copy. It goes wrong in
- * seven ways, for any draft in Craft. In a variant, visitors get to see it, so it's put right as it happens:
+ * eight ways, for any draft in Craft. In a variant, visitors get to see it, so it's put right as it happens:
  *
  * - Up to Craft 5.9.12, applying a draft to the copy makes that a copy of nothing. The variant no longer got what the
  *   page changed in the block, publishing put the page's old text back, and a block the page got during the test showed
@@ -59,6 +64,9 @@ use yii\base\Event;
  *   was when the first word was typed. Saving it put the old text, title and status back (R44-O-3). The form of a
  *   slideout that's still open has them too, see OpenDraftForm. The blocks inside were mixed up if someone else had
  *   saved the block, see updateList().
+ * - Applying it to the copy, Craft also copies the entries in the block's rich texts (CKEditor) that the variant shares
+ *   with the page. The text says which entries are in it, so it counted as changed by the variant, in every language,
+ *   though nobody had touched it. It no longer followed the page's, and publishing put the old one back (R44-O-16).
  *
  * A slideout can be opened from another one that isn't saved yet either: what's in there is the variant's as well.
  */
@@ -81,6 +89,15 @@ class VariantBlocksService extends Component
      *     blocks inside them, see updateList() => when each was made, while Craft merges it
      */
     private array $listed = [];
+
+    /**
+     * @var array<int, ElementInterface> While Craft copies a block into a draft of a tested page: by the ID of what it
+     *     copies from, the copy. See shareEntries()
+     */
+    private array $copying = [];
+
+    /** Whether shareEntries() has been called with a block that has a text */
+    private bool $isSharing = false;
 
     public function registerEvents(): void
     {
@@ -160,6 +177,14 @@ class VariantBlocksService extends Component
         });
         Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function () {
             [$this->links, $this->areLinksHidden] = [[], false];
+        });
+
+        // (Craft copies what's in it next. For the other sites, it saves the same copy again)
+        Event::on(Element::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
+            $copy = $event->sender;
+            if ($copy->duplicateOf !== null && !$copy->propagating && self::isCopyWithText($copy)) {
+                FailOpen::run('Sharing the entries in a text', fn() => $this->shareEntries($copy));
+            }
         });
     }
 
@@ -623,6 +648,69 @@ class VariantBlocksService extends Component
         Db::delete(Table::ELEMENTS_OWNERS, ['elementId' => $blockId, 'ownerId' => $ownerId]);
 
         return (int) $copy->id;
+    }
+
+    /**
+     * Whether what Craft has just copied is a block with a rich text, now a draft's own copy of it. (Asks nothing of
+     * the database: Craft copies every block of a page for its revisions)
+     */
+    private static function isCopyWithText(ElementInterface $copy): bool
+    {
+        if (
+            !$copy instanceof NestedElementInterface
+            || $copy->getIsCanonical() || $copy->getIsDraft() || $copy->getIsRevision()
+        ) {
+            return false;
+        }
+
+        return array_filter($copy->getFieldLayout()?->getCustomFields() ?? [], NestedElements::isText(...)) !== [];
+    }
+
+    /**
+     * Craft copies a block into a draft of the page: what was typed in a slideout, onto the copy that the draft has
+     * already; a block inside that one; or, before 5.9.7, one that the page got during the test. With it, it copies
+     * the entries in the block's rich texts, and has the texts refer to the copies. That's recorded as a change of the
+     * draft's, so the texts no longer followed the page's (R44-O-16).
+     *
+     * The draft can share those entries with the page, as it does in a block that it has just got its own copy of.
+     * While Craft copies the block, they're passed off as belonging to the copy already: then Craft only notes that
+     * it has them too, and the text stays as it is.
+     */
+    private function shareEntries(ElementInterface $copy): void
+    {
+        // (Not what's new in the slideout: for Craft, the draft's is a copy of that. It's deleted with the slideout's
+        // draft, and so is what belongs to it)
+        if ($this->testedPageOf((int) $copy->getCanonicalId())['isInDraft'] ?? true) {
+            return;
+        }
+        $this->copying[(int) $copy->duplicateOf->id] = $copy;
+        if ($this->isSharing) {
+            return;
+        }
+
+        // From here on in this request, not in every one: it's called for each entry that Craft reads
+        $this->isSharing = true;
+        $share = function (PopulateElementEvent $event): void {
+            /** @var Entry $entry */
+            [$entry, $source] = [$event->element, $event->sender->eagerLoadSourceElement];
+            $copy = $this->copying[(int) $source?->id] ?? null;
+            if (
+                // (Craft forgets what it's a copy of once that has been copied)
+                $copy?->duplicateOf !== null
+                && $entry->getPrimaryOwnerId() === $copy->getCanonicalId()
+                && $entry->dateDeleted === null
+                && NestedElements::isText(Craft::$app->getFields()->getFieldById((int) $entry->fieldId))
+            ) {
+                $entry->setPrimaryOwnerId($copy->id);
+            }
+        };
+        Event::on(EntryQuery::class, ElementQuery::EVENT_AFTER_POPULATE_ELEMENT, $share);
+        // (Craft doesn't forget it if that fails)
+        foreach ([Connection::EVENT_COMMIT_TRANSACTION, Connection::EVENT_ROLLBACK_TRANSACTION] as $end) {
+            Event::on(Connection::class, $end, function (): void {
+                $this->copying = [];
+            });
+        }
     }
 
     /**

@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\base\Element;
 use craft\db\Query;
 use craft\elements\Entry;
 use craft\fields\Matrix;
@@ -18,6 +19,7 @@ use livehand\abtestcraft\tests\Support\EntryForm;
 use livehand\abtestcraft\tests\Support\RequestEnd;
 use livehand\abtestcraft\tests\Support\SwitchedOff;
 use livehand\abtestcraft\tests\Support\TestedPages;
+use yii\base\Event;
 
 /**
  * Blocks of tested pages and their variants that are opened in a slideout and saved there, as with fields shown as cards
@@ -1244,6 +1246,215 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($variant, $see($test->getVariantEntry()));
         $this->publishWinner($test);
         $this->assertSame($variant, $see($page));
+    }
+
+    /**
+     * Someone has opened a card of the page in a browser tab before the test was made, so the plugin has put nothing
+     * into that form (OpenDraftForm). They've typed something and not saved it when a colleague corrects the card, and
+     * hides it. Merging this into the variant, which shares the group they're in, leaves what isn't saved as it is. The
+     * form sends the old title and status too. Once the draft had the new ones, that was a change, and the card was
+     * back on the page
+     *
+     * @group needs-slideouts
+     */
+    public function testWhatSomeoneHasntSavedOnThePageIsLeftAlone(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testOnAPageWithAGroup();
+        $text = $this->textField($inner, $this->nestedMatrix($matrix)[2]);
+        $y2 = fn(): Entry => $this->blocksOf($this->blocksOf($page, $matrix)[0], $inner)[1];
+        $tab = EntryForm::of($y2(), $this->admin)->type(null, [$text => 'typed']);
+        Clock::nextSecond();
+
+        $this->saveByItself($y2(), ['title' => 'Y2 (corrected)', 'enabled' => false]);
+        Clock::nextSecond();
+        $tab->save([$text => 'typed']);
+        $shown = ['X', '- Y1', '- Y2 (corrected): typed (hidden)', '- Y3', 'K'];
+        $this->assertSame($shown, $this->shown($page, $on));
+        $this->assertSame($shown, $this->shown($test->getVariantEntry(), $on));
+    }
+
+    /**
+     * R44-O-15: the variant has its own text in a block, and its own copy of each entry in it (CKEditor). One that the
+     * page then took out of its text was deleted in the variant's as well, and gone for good a month later: from the
+     * running variant, or from the page once published
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testAnEntryInTheVariantsTextInABlockStaysWhenThePageRemovesIt(): void
+    {
+        ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText] = $this->testWithItsOwnRichText();
+        $typeText($page, 'Text', false);
+        $this->assertSame('Text: C1', $this->textOf($groupIn($page), $field));
+        $this->assertSame('Variant: C1, C2', $this->textOf($groupIn($test->getVariantEntry()), $field));
+        $this->publishWinner($test);
+        $this->assertSame('Variant: C1, C2', $this->textOf($groupIn($page), $field));
+    }
+
+    /**
+     * R44-O-16: an editor changes the title of a block in its slideout, twice. The block also has a text with entries in
+     * it (CKEditor). The second time, Craft copied those too, and had the text refer to the copies. That counted as a
+     * change of the variant's, in every language: the text no longer followed the page's, and publishing the variant
+     * put the old one back
+     *
+     * @dataProvider languages
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testATextInABlockFollowsThePageUntilTheVariantChangesIt(int $languages): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText] = $this->testWithARichText($languages);
+        $onEachSite = fn(Entry $owner): array => Entry::find()->id($owner->id)->siteId('*')->status(null)->drafts(null)->all();
+        $texts = fn(Entry $owner): array => array_map(fn(Entry $there) => $this->textOf($groupIn($there), $field), $onEachSite($owner));
+        foreach (['X' => 'X (draft)', 'X (draft)' => 'X (variant)'] as $before => $title) {
+            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+            $form->open($matrix, $before)->type($title)->save();
+            $form->save();
+        }
+
+        $pages = $onEachSite($page);
+        foreach ($pages as $there) {
+            $typeText($there, 'Later');
+        }
+        $later = array_fill(0, count($pages), 'Later: C1, C2');
+        $this->assertSame($later, $texts($page));
+        $this->assertSame($later, $texts($test->getVariantEntry()));
+        $this->publishWinner($test);
+        $this->assertSame('X (variant)', $groupIn($page)->title);
+        $this->assertSame($later, $texts($page));
+    }
+
+    /**
+     * R44-O-16, before Craft 5.9.7, which gave a variant its own copy of every block that the page got during the test:
+     * the same without anyone opening that block in the variant
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testATextInABlockThePageGetsDuringTheTestFollowsThePage(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group, 'field' => $field, 'groupIn' => $groupIn] = $this->testWithARichText();
+        $newText = fn(Entry $owner): string => $this->textOf($this->blocksOf($owner, $matrix)[2], $field);
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], ['K' => $group('K (variant)', null)]);
+        // (as someone duplicates a block)
+        Craft::$app->getElements()->duplicateElement($groupIn($page), ['title' => 'N', 'sortOrder' => 3]);
+        $this->saveAs($page, ['title' => 'With N']);
+        RequestEnd::reach();
+        $this->assertSame(['X', 'K (variant)', 'N'], $this->blockTitles($test->getVariantEntry(), $matrix));
+        $this->assertSame('Text: C1, C2', $newText($test->getVariantEntry()));
+
+        Clock::nextSecond();
+        $n = $this->blocksOf($page, $matrix)[2];
+        $html = str_replace('Text', 'Later', $n->getFieldValue($field->handle)->getRawContent());
+        $this->saveAs($n, ['fieldValues' => [$field->handle => $html]]);
+        RequestEnd::reach();
+        $this->assertSame('Later: C1, C2', $newText($test->getVariantEntry()));
+        $this->publishWinner($test);
+        $this->assertSame('Later: C1, C2', $newText($page));
+    }
+
+    /**
+     * What's new in a text that was changed in the slideout is the variant's own, with what's new in the block: Craft
+     * deletes the slideout's draft once it's saved, and all that belongs to it
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testEntriesThatAreNewInTheVariantsTextsStayThere(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText] = $this->testWithARichText();
+        $itemType = $this->nestedMatrix($matrix)[2];
+        $this->giveText($itemType);
+        $typeText($test->getVariantEntry(), 'Variant');
+
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $slideout = $form->open($matrix, 'X')->type(null);
+        $draft = Entry::find()->id($slideout->elementId)->provisionalDrafts()->status(null)->one();
+        $html = $draft->getFieldValue($field->handle)->getRawContent() . $this->newInText($draft, $field, 'C3');
+        $this->addByItself($draft, $inner, $itemType, 'Y4');
+        $y4 = $this->blocksOf($draft, $inner)[3];
+        $itsHtml = '<p>Text</p>' . $this->newInText($y4, $field, 'D');
+        $this->saveAs($this->blocksOf($draft, $inner)[3], ['fieldValues' => [$field->handle => $itsHtml]]);
+        $slideout->type(null, [$field->handle => $html, $inner => '*'])->save([$field->handle => $html]);
+        $form->save();
+        $texts = fn(Entry $owner): array => [
+            $this->textOf($groupIn($owner), $field),
+            $this->textOf($this->blocksOf($groupIn($owner), $inner)[3], $field),
+        ];
+        $this->assertSame(['Variant: C1, C2, C3', 'Text: D'], $texts($test->getVariantEntry()));
+        $this->publishWinner($test);
+        $this->assertSame(['Variant: C1, C2, C3', 'Text: D'], $texts($page));
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function waysToEnd(): array
+    {
+        return ['it fails' => [true], 'there is more to do in the same transaction' => [false]];
+    }
+
+    /**
+     * While Craft copies a block for the variant, the entries in its text are passed off as the copy's (R44-O-16). Not
+     * any longer than that: one that's taken out of the page's text is deleted, as it's the page's
+     *
+     * @dataProvider waysToEnd
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testThePagesEntriesAreItsOwnOnceABlockHasBeenCopied(bool $isFailing): void
+    {
+        ['page' => $page, 'test' => $test, 'field' => $field, 'groupIn' => $groupIn] = $this->testWithARichText();
+        $copy = fn() => ABTestCraft::getInstance()->variantBlocks
+            ->giveCopy((int) $groupIn($page)->id, (int) $test->getVariantEntry()->id);
+        $html = $groupIn($page)->getFieldValue($field->handle)->getRawContent();
+        preg_match_all('/data-entry-id="(\d+)"/', $html, $ids);
+        $takeOutC2 = fn() => $this->saveAs($groupIn($page), ['fieldValues' => [
+            $field->handle => strstr($html, '</craft-entry>', true) . '</craft-entry>',
+        ]]);
+        if ($isFailing) {
+            $fail = fn() => throw new \RuntimeException('It fails');
+            Event::on(Element::class, Element::EVENT_AFTER_PROPAGATE, $fail);
+            try {
+                $copy();
+                $this->fail('It has been copied');
+            } catch (\RuntimeException $e) {
+                $this->assertSame('It fails', $e->getMessage());
+            } finally {
+                Event::off(Element::class, Element::EVENT_AFTER_PROPAGATE, $fail);
+            }
+            $takeOutC2();
+        } else {
+            Craft::$app->getDb()->transaction(function () use ($copy, $takeOutC2): void {
+                $copy();
+                $takeOutC2();
+            });
+        }
+        $this->assertSame('Text: C1', $this->textOf($groupIn($page), $field));
+        $this->assertTrue(Entry::find()->id((int) $ids[1][1])->status(null)->trashed()->exists());
+    }
+
+    /**
+     * An editor has changed a text in the variant, but not saved the slideout yet when the page takes an entry out of
+     * its own. Once the slideout is saved, the variant has that entry, not one that's deleted
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testAnEntryInATextThatIsntSavedYetStaysWhenThePageRemovesIt(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText] = $this->testWithARichText();
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X')->type('X (variant)')->save();
+        $form->save();
+        $typeText($test->getVariantEntry(), 'Variant', isSaved: false);
+        $typeText($page, 'Text', false);
+        $this->assertSame('Text: C1', $this->textOf($groupIn($test->getVariantEntry()), $field));
+
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $form->open($matrix, 'X (variant)')->save();
+        $form->save();
+        $this->assertSame('Variant: C1, C2', $this->textOf($groupIn($test->getVariantEntry()), $field));
+        $this->publishWinner($test);
+        $this->assertSame('Variant: C1, C2', $this->textOf($groupIn($page), $field));
     }
 
     /** @return array<string, array{bool}> */

@@ -1242,7 +1242,7 @@ class VariantRepairsIntegrationTest extends Unit
         $this->assertSame(['Y1 (variant)', 'later'], [$variants->title, $variants->slug]);
         $this->assertArrayNotHasKey((int) $page->id, $check());
 
-        // (nor for one that's merged in the second in which it was saved, as most are)
+        // (nor for one that's merged in the second in which it was saved, as most are. But for the next one)
         $mergedAt = (new Query())
             ->select(['dateLastMerged'])
             ->from('{{%elements}}')
@@ -1251,6 +1251,9 @@ class VariantRepairsIntegrationTest extends Unit
         $saved = ['id' => [$groupIn($page)->id, $y1($page)->id]];
         Db::update('{{%elements}}', ['dateUpdated' => $mergedAt], $saved, [], false);
         $this->assertArrayNotHasKey((int) $page->id, $check());
+        Clock::nextSecond();
+        SwitchedOff::during(fn() => $this->saveByItself($y1($page), ['slug' => 'latest']));
+        $this->assertArrayHasKey((int) $page->id, $check());
     }
 
     /**
@@ -1340,6 +1343,41 @@ class VariantRepairsIntegrationTest extends Unit
     }
 
     /**
+     * R44-O-15: an entry that the variant's own text still has, but was deleted along with the page's, is back before
+     * Craft deletes it for good
+     *
+     * @group needs-slideouts
+     * @group needs-ckeditor
+     */
+    public function testAnEntryDeletedFromTheVariantsTextIsBackAfterTheUpdate(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText] = $this->testWithItsOwnRichText();
+        $variants = fn(): string => $this->textOf($groupIn($test->getVariantEntry()), $field);
+        $plugin = ABTestCraft::getInstance();
+        $check = fn() => $this->jobsOf(function () use ($plugin): void {
+            $plugin->state->delete(VariantRepairsService::REPAIRED_KEY);
+            $plugin->variantRepairs->repairOnce();
+        });
+        $this->assertArrayNotHasKey((int) $page->id, $check());
+
+        // (as Craft merges by itself. 1.11.0 left this part to it)
+        SwitchedOff::during(function () use ($typeText, $page, $test): void {
+            $typeText($page, 'Text', false);
+            Craft::$app->getElements()->mergeCanonicalChanges($test->getVariantEntry());
+        });
+        $this->assertSame('Variant: C1', $variants());
+        Clock::nextSecond();
+        $check()[(int) $page->id]->execute(Craft::$app->getQueue());
+        $this->assertSame('Variant: C1, C2', $variants());
+        $this->assertSame('Text: C1', $this->textOf($groupIn($page), $field));
+        $this->assertArrayNotHasKey((int) $page->id, $check());
+
+        // (nothing to bring back in a block that the variant has removed)
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['K']);
+        $this->assertArrayNotHasKey((int) $page->id, $check());
+    }
+
+    /**
      * A page that can't be looked at is left to a job, which logs what's wrong with it. It doesn't keep the plugin from
      * looking at the others
      */
@@ -1347,15 +1385,16 @@ class VariantRepairsIntegrationTest extends Unit
     {
         $plugin = ABTestCraft::getInstance();
         [$drafts, $before] = [$plugin->variantDrafts, $plugin->state->get(VariantRepairsService::REPAIRED_KEY)];
-        // (a block of the page's that belongs to the variant's is what asks whether it was kept)
-        $on = $this->testOnAPageWithAGroup();
-        $this->giveThePagesBlockToTheVariant($on);
-        $broken = $on['page'];
+        $broken = $this->testOnAPageWithAGroup()['page'];
         $page = $this->testOnAPageWithAGroup()['page'];
-        $plugin->set('variantDrafts', new class extends VariantDraftsService {
-            public function keptBlocksIn(int $copyId): array
+        $plugin->set('variantDrafts', new class(['brokenId' => (int) $broken->id]) extends VariantDraftsService {
+            public int $brokenId;
+
+            public function isAnyBehind(int $pageId): bool
             {
-                throw new \RuntimeException('It can\'t be read');
+                return $pageId === $this->brokenId
+                    ? throw new \RuntimeException('It can\'t be read')
+                    : parent::isAnyBehind($pageId);
             }
         });
         try {
