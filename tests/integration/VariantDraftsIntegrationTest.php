@@ -3145,18 +3145,22 @@ class VariantDraftsIntegrationTest extends Unit
             $this->letEntriesChooseTheirLanguages();
         }
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on = $this->testOnAPageWithAGroup();
-        $this->useOneTitleForAllLanguages();
-        $related = $this->addField([$page->getType()], \craft\fields\Entries::class, ['sources' => '*']);
+        $this->useOneTextForAllLanguages();
+        // (Craft keeps a relation for all languages together, and a text for each)
+        [$class, $settings, $byPage, $byVariant] = $how === 'in one save'
+            ? [\craft\fields\PlainText::class, [], 'Page', 'Variant']
+            : [\craft\fields\Entries::class, ['sources' => '*'], [(int) $this->makePage()->id], [(int) $page->id]];
+        $shared = $this->addField([$page->getType()], $class, $settings);
         $text = $this->textField($inner, $this->nestedMatrix($matrix)[2]);
         $variantId = (int) $test->getVariantEntry()->id;
         $in = fn(int $id, int $siteId) => Entry::find()->id($id)->drafts(null)->siteId($siteId)->status(null)->one();
         // Two cards get other titles, and texts if any
-        $change = function (int $id, string $by, array $texts, array $isEnabled = []) use ($page, $on, $in, $text, $related): void {
+        $change = function (int $id, string $by, array $texts, array $isEnabled = []) use ($page, $on, $in, $text, $shared, $byPage, $byVariant): void {
             ['matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
             $entry = $in($id, $page->siteId);
             [$entry->title, $entry->slug] = ["Headline ($by)", StringHelper::randomString(8)];
             $entry->setEnabledForSite($isEnabled ?: true);
-            $entry->setFieldValue($related, $entry->getIsCanonical() ? [] : [(int) $page->id]);
+            $entry->setFieldValue($shared, $entry->getIsCanonical() ? $byPage : $byVariant);
             $x = $this->blocksOf($entry, $matrix)[0];
             $ids = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($x, $inner));
             $cards = [];
@@ -3169,7 +3173,10 @@ class VariantDraftsIntegrationTest extends Unit
             RequestEnd::reach();
         };
 
-        $change($variantId, 'variant', ['Variant']);
+        // (what changes in the very save that adds the language is the variant's own there too)
+        if ($how !== 'in one save') {
+            $change($variantId, 'variant', ['Variant']);
+        }
         if ($how === 'job') {
             $otherId = $this->addLanguage($page)->siteId;
         } elseif ($how === 'variant first') {
@@ -3181,10 +3188,11 @@ class VariantDraftsIntegrationTest extends Unit
         }
         $change((int) $page->id, 'later', ['Later', 'Later']);
 
-        $see = fn(int $id): array => array_map(function (int $siteId) use ($in, $id, $on, $related): array {
+        $see = fn(int $id): array => array_map(function (int $siteId) use ($in, $id, $on, $shared): array {
             $entry = $in($id, $siteId);
+            $value = $entry->getFieldValue($shared);
 
-            return [$entry->slug, $entry->getFieldValue($related)->status(null)->ids(), $entry->title, ...$this->shown($entry, $on)];
+            return [$entry->slug, is_string($value) ? $value : $value->status(null)->ids(), $entry->title, ...$this->shown($entry, $on)];
         }, [$page->siteId, $otherId]);
         $by = $how === 'in one save' ? 'variant 2' : 'variant';
         [$here, $there] = $shown = $see($variantId);
@@ -3192,7 +3200,7 @@ class VariantDraftsIntegrationTest extends Unit
         // (from Craft 5.6.2 on, what only the page has changed reaches a block that the variant has its own copy of)
         $later = version_compare(Craft::$app->getVersion(), '5.6.2', '>=') ? ': Later' : '';
         $this->assertSame([
-            [(int) $page->id], "Headline ($by)", "X ($by)", "- Y1 ($by): " . ucfirst($by), "- Y2 ($by){$later}", '- Y3', 'K',
+            $byVariant, "Headline ($by)", "X ($by)", "- Y1 ($by): " . ucfirst($by), "- Y2 ($by){$later}", '- Y3', 'K',
         ], array_slice($here, 1));
         $this->publishWinner($test);
         $this->assertSame($shown, $see((int) $page->id));
@@ -3208,19 +3216,25 @@ class VariantDraftsIntegrationTest extends Unit
         ];
     }
 
-    /** For the rest of the test, titles and slugs aren't translated. Changed in memory only */
-    private function useOneTitleForAllLanguages(): void
+    /** For the rest of the test, titles, slugs and plain texts aren't translated. Changed in memory only */
+    private function useOneTextForAllLanguages(): void
     {
+        $none = \craft\base\Field::TRANSLATION_METHOD_NONE;
         $types = Craft::$app->getEntries()->getAllEntryTypes();
         foreach (Craft::$app->getEntries()->getAllSections() as $section) {
             array_push($types, ...$section->getEntryTypes());
         }
         foreach (self::fieldsInLayouts() as $field) {
             array_push($types, ...($field instanceof \craft\fields\Matrix ? $field->getEntryTypes() : []));
+            if ($field instanceof \craft\fields\PlainText) {
+                $method = $field->translationMethod;
+                $field->translationMethod = $none;
+                $this->undo[] = fn() => $field->translationMethod = $method;
+            }
         }
         foreach ($types as $type) {
             $before = [$type->titleTranslationMethod, $type->slugTranslationMethod];
-            $type->titleTranslationMethod = $type->slugTranslationMethod = \craft\base\Field::TRANSLATION_METHOD_NONE;
+            $type->titleTranslationMethod = $type->slugTranslationMethod = $none;
             $this->undo[] = function () use ($type, $before): void {
                 [$type->titleTranslationMethod, $type->slugTranslationMethod] = $before;
             };
@@ -3330,6 +3344,8 @@ class VariantDraftsIntegrationTest extends Unit
         $variant = $test->getVariantEntry();
         $variant->setEnabledForSite(false);
         $this->saveAs($variant, []);
+        // (as Craft records it once a page has two languages)
+        \livehand\abtestcraft\helpers\RecordedChanges::add($variant, ['enabledForSite'], []);
         $other = $this->addLanguage($page);
         $isEnabled = fn() => Entry::find()->id($variant->id)->drafts()->siteId($other->siteId)->status(null)->one()->getEnabledForSite();
         $this->assertTrue($isEnabled());
@@ -4227,6 +4243,34 @@ class VariantDraftsIntegrationTest extends Unit
     {
         ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $this->testOnAPageWithAGroup();
         $this->makeRequired($page, $matrix);
+        $this->assertSavesEnd($page, $test);
+    }
+
+    /**
+     * R44-O-8: also where what's required is a rich text with an entry in it
+     *
+     * @group needs-ckeditor
+     */
+    public function testSavingAPageWithARequiredRichTextEnds(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $this->testOnAPageWithAGroup();
+        $text = $this->giveText($this->nestedMatrix($matrix)[0]);
+        $this->addToLayout($page->getType(), $text);
+        $write = function (string $words, string $title) use ($page, $text): void {
+            $html = "<p>{$words}</p>" . $this->newInText($page, $text, $title);
+            $this->saveAs($page, ['fieldValues' => [$text->handle => $html]]);
+            RequestEnd::reach();
+            Clock::nextSecond();
+        };
+        $write('Text', 'C1');
+        $this->makeRequired($page, $text->handle);
+        $this->assertSavesEnd($page, $test);
+        $write('Later', 'C2');
+        $this->assertSame('Later: C2', $this->textOf($test->getVariantEntry(), $text));
+    }
+
+    private function assertSavesEnd(Entry $page, Test $test): void
+    {
         $merges = 0;
         $count = function () use (&$merges): void {
             if (++$merges > 20) {
