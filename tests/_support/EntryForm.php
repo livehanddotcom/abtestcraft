@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\Support;
 
 use Craft;
+use craft\base\ElementInterface;
+use craft\base\NestedElementInterface;
 use craft\controllers\ElementsController;
+use craft\elements\Address;
 use craft\elements\Entry;
 use craft\elements\User;
+use craft\fields\Addresses;
 use craft\helpers\Db;
 use livehand\abtestcraft\helpers\NestedElements;
 
@@ -30,7 +34,7 @@ class EntryForm
     /** Whether the draft is one of its own, not someone's unsaved changes */
     private bool $isSavedDraft = false;
 
-    protected function __construct(protected Entry $entry, protected User $user)
+    protected function __construct(protected ElementInterface $entry, protected User $user)
     {
         $this->elementId = (int) $entry->id;
     }
@@ -76,7 +80,7 @@ class EntryForm
     /** @return string[] The titles of the blocks in a field, as the form shows them */
     public function shown(string $field): array
     {
-        return array_map(fn(Entry $block) => (string) $block->title, $this->nested($field));
+        return array_map(fn(ElementInterface $block) => (string) $block->title, $this->nested($field));
     }
 
     /** Open the card of a block in a slideout */
@@ -220,7 +224,7 @@ class EntryForm
         }
     }
 
-    private function card(string $field, string $title): Entry
+    private function card(string $field, string $title): NestedElementInterface
     {
         $cards = $this->nested($field);
         foreach ($cards as $card) {
@@ -228,16 +232,18 @@ class EntryForm
                 return $card;
             }
         }
-        $titles = array_map(fn(Entry $card) => $card->title, $cards);
+        $titles = array_map(fn(ElementInterface $card) => $card->title, $cards);
         throw new \RuntimeException("No card '{$title}' in {$field}, only " . json_encode($titles));
     }
 
-    /** @return Entry[] */
-    private function nested(string $field): array
+    /** @return NestedElementInterface[] Entries, or addresses */
+    private function nested(string $handle): array
     {
-        return Entry::find()
+        $field = Craft::$app->getFields()->getFieldByHandle($handle);
+
+        return ($field instanceof Addresses ? Address::find() : Entry::find())
             ->ownerId($this->elementId)
-            ->fieldId(Craft::$app->getFields()->getFieldByHandle($field)->id)
+            ->fieldId($field->id)
             ->siteId($this->entry->siteId)
             ->status(null)
             ->all();

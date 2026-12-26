@@ -942,6 +942,52 @@ class VariantBlocksIntegrationTest extends Unit
     }
 
     /**
+     * Addresses are nested elements too, and Craft shows them as cards. Everything that can go wrong with a block's
+     * slideout (R43-1, R44-E-1, R44-E-3, R44-O-4) went wrong with theirs
+     *
+     * @group needs-slideouts
+     */
+    public function testAddressesStayInTheVersionTheyreChangedInToo(): void
+    {
+        ['page' => $page, 'test' => $test] = $this->testWithSlideouts();
+        $offices = $this->useAddresses($page);
+        $at = ['countryCode' => 'US', 'addressLine1' => '1 Main St', 'locality' => 'Springfield'];
+        $address = fn(string $title) => ['title' => $title, 'administrativeArea' => 'IL', 'postalCode' => '62701'] + $at;
+        $page->setFieldValue($offices, ['new1' => $address('A'), 'new2' => $address('B'), 'new3' => $address('C')]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        Clock::nextSecond();
+        $colleague = $this->anotherAdmin();
+        $variantsForm = fn() => EntryForm::of($test->getVariantEntry(), $this->admin);
+        $pagesForm = fn() => EntryForm::of(Entry::find()->id($page->id)->siteId($page->siteId)->one(), $colleague);
+        $change = function (EntryForm $form, string $title, string $newTitle) use ($offices): void {
+            $form->open($offices, $title)->type($newTitle)->save();
+            $form->save();
+        };
+
+        $change($pagesForm(), 'C', 'C, corrected');
+        $this->assertSame(['A', 'B', 'C, corrected'], $this->blockTitles($page, $offices));
+        $change($variantsForm(), 'A', 'A (variant)');
+        $change($variantsForm(), 'A (variant)', 'A (variant), again');
+        $variantsForm()->open($offices, 'B')->type('B (variant)');
+        Clock::nextSecond();
+        $change($pagesForm(), 'A', 'A, corrected');
+        $change($pagesForm(), 'B', 'B, corrected');
+        $corrected = ['A, corrected', 'B, corrected', 'C, corrected'];
+        $this->assertSame($corrected, $this->blockTitles($page, $offices));
+        $variant = ['A (variant), again', 'B, corrected', 'C, corrected'];
+        $this->assertSame($variant, $this->blockTitles($test->getVariantEntry(), $offices));
+
+        $form = $variantsForm();
+        $form->open($offices, 'B, corrected')->save();
+        $form->save();
+        $variant[1] = 'B (variant)';
+        $this->assertSame($variant, $this->blockTitles($test->getVariantEntry(), $offices));
+        $this->assertSame($corrected, $this->blockTitles($page, $offices));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->blockTitles($page, $offices));
+    }
+
+    /**
      * R44-O-4: someone leaves a block's slideout in the variant, and saves it another day. What's typed in it has a
      * place of its own until then, which the block gets. If the blocks have other places by then (the plugin numbered
      * them anew when the page was saved meanwhile), it ended up behind the next one, for visitors too

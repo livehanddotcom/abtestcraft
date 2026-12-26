@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\Support;
 
 use Craft;
+use craft\base\NestedElementInterface;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\helpers\ElementHelper;
@@ -24,16 +25,21 @@ final class Slideout extends EntryForm
     /** @var array<string, string> The plugin's own input in the form, as it was when that opened */
     private array $input = [];
 
-    protected function __construct(private EntryForm $parent, private string $field, Entry $card, User $user)
-    {
+    protected function __construct(
+        private EntryForm $parent,
+        private string $field,
+        NestedElementInterface $card,
+        User $user,
+    ) {
         parent::__construct($card, $user);
         $this->openedIn = $parent->elementId;
         $this->isThePages = self::isThePages($card);
-        if (preg_match('/value="([^"]*)"/', OpenDraftForm::inputFor($card), $match)) {
+        $input = $card instanceof Entry ? OpenDraftForm::inputFor($card) : '';
+        if (preg_match('/value="([^"]*)"/', $input, $match)) {
             $this->input = [OpenDraftForm::PARAM => html_entity_decode($match[1])];
         }
         // (someone who has typed in it before goes on with that, brought up to date as Craft does it)
-        $draft = Entry::find()->draftOf($card->id)->provisionalDrafts()->draftCreator($user->id)
+        $draft = $card::find()->draftOf($card->id)->provisionalDrafts()->draftCreator($user->id)
             ->siteId($card->siteId)->status(null)->one();
         if ($draft) {
             if (ElementHelper::isOutdated($draft)) {
@@ -76,13 +82,13 @@ final class Slideout extends EntryForm
     }
 
     /** (Craft's Cp::elementOwnerIsCanonical()) */
-    private static function isThePages(Entry $block): bool
+    private static function isThePages(NestedElementInterface $block): bool
     {
         while (($owner = $block->getPrimaryOwner()) !== null) {
             if (!$owner->getIsCanonical()) {
                 return false;
             }
-            if (!$owner instanceof Entry) {
+            if (!$owner instanceof NestedElementInterface) {
                 break;
             }
             $block = $owner;

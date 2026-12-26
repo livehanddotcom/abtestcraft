@@ -5,14 +5,18 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\Support;
 
 use Craft;
+use craft\base\ElementInterface;
 use craft\base\FieldInterface;
+use craft\behaviors\CustomFieldBehavior;
 use craft\controllers\ElementsController;
 use craft\db\Query;
+use craft\db\Table;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\events\DraftEvent;
 use craft\events\ElementEvent;
 use craft\fieldlayoutelements\CustomField;
+use craft\fields\Addresses;
 use craft\fields\Dropdown;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
@@ -354,7 +358,7 @@ trait TestedPages
         Clock::nextSecond();
     }
 
-    /** @return Entry[] An entry's blocks as they are in the database, every one */
+    /** @return Entry[] An entry's blocks as they are in the database, every one (or its addresses) */
     private function blocksOf(Entry $owner, string $field): array
     {
         $owner = Entry::find()->id($owner->id)->siteId($owner->siteId)->status(null)
@@ -366,7 +370,7 @@ trait TestedPages
     /** @return string[] */
     private function blockTitles(Entry $owner, string $field): array
     {
-        return array_map(fn(Entry $block) => (string) $block->title, $this->blocksOf($owner, $field));
+        return array_map(fn(ElementInterface $block) => (string) $block->title, $this->blocksOf($owner, $field));
     }
 
     /**
@@ -646,6 +650,31 @@ trait TestedPages
             $tab->setElements($dropdowns);
             $this->undo[] = fn() => $tab->setElements($elements);
         }
+
+        return $handle;
+    }
+
+    /** For the rest of the test, pages of a type have a field with addresses too, shown as cards */
+    private function useAddresses(Entry $page): string
+    {
+        $fields = Craft::$app->getFields();
+        $handle = 'abtcOffices' . StringHelper::randomString(6);
+        // (not saved as Craft does it, so the site's project config stays as it is)
+        $row = ['name' => 'Offices', 'handle' => $handle, 'context' => 'global', 'searchable' => false];
+        $settings = json_encode(['viewMode' => Addresses::VIEW_MODE_CARDS]);
+        Db::insert(Table::FIELDS, $row + ['type' => Addresses::class, 'settings' => $settings]);
+        $fields->refreshFields();
+        CustomFieldBehavior::$fieldHandles[$handle] = true;
+        $field = $fields->getFieldByHandle($handle);
+        $tab = $page->getFieldLayout()->getTabs()[0];
+        $elements = $tab->getElements();
+        $tab->setElements([...$elements, new CustomField($field, ['uid' => StringHelper::UUID()])]);
+        $this->undo[] = function () use ($fields, $field, $tab, $elements): void {
+            $tab->setElements($elements);
+            unset(CustomFieldBehavior::$fieldHandles[$field->handle]);
+            Db::delete(Table::FIELDS, ['id' => $field->id]);
+            $fields->refreshFields();
+        };
 
         return $handle;
     }
