@@ -12,6 +12,7 @@ use craft\db\Table;
 use craft\elements\Address;
 use craft\elements\Entry;
 use craft\helpers\Db;
+use craft\helpers\Json;
 
 /**
  * Craft's records of what was changed in an element, and when. Its merge goes by them: a draft gets what's recorded for
@@ -49,6 +50,50 @@ final class RecordedChanges
                 self::add($element, self::attributesOf($element), self::fieldsOf($element));
             }
         }
+    }
+
+    /**
+     * Whatever is different in a copy counts as changed in it. Not its slug, nor what's in its fields for blocks: those
+     * have their own records. A rich text with entries in it says by ID which they are, so it's always different
+     */
+    public static function addDifferences(int $copyId, int $originalId): void
+    {
+        $elements = Craft::$app->getElements();
+        $onEachSite = function (int $id) use ($elements): array {
+            $query = $elements->createElementQuery($elements->getElementTypeById($id) ?? Entry::class);
+
+            return $query->id($id)->site('*')->status(null)->trashed(null)->indexBy('siteId')->all();
+        };
+        $originals = $onEachSite($originalId);
+        foreach (array_intersect_key($onEachSite($copyId), $originals) as $siteId => $copy) {
+            $original = $originals[$siteId];
+            $attributes = array_filter(
+                array_diff(self::attributesOf($copy), ['slug']),
+                fn(string $attribute) => $copy->$attribute !== $original->$attribute
+            );
+            // (of another type, it doesn't have the same fields)
+            $isOtherType = in_array('fieldLayoutId', $attributes, true);
+            $fields = array_filter(
+                self::fieldsOf($copy),
+                fn(FieldInterface $field) => $isOtherType || self::isDifferent($field, $copy, $original)
+            );
+            self::add($copy, $attributes, $fields);
+        }
+    }
+
+    private static function isDifferent(FieldInterface $field, ElementInterface $copy, ElementInterface $original): bool
+    {
+        if (!NestedElements::isText($field) && NestedElements::managerOf($field) !== null) {
+            return false;
+        }
+        $values = array_map(
+            fn(ElementInterface $element) => Json::encode(
+                $field->serializeValue($element->getFieldValue($field->handle), $element)
+            ),
+            [$copy, $original]
+        );
+
+        return $values[0] !== $values[1] && !str_contains($values[0], 'data-entry-id');
     }
 
     /**

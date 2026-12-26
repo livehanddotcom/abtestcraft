@@ -1580,6 +1580,12 @@ class VariantDraftsService extends Component
             throw new \RuntimeException("Page {$pageId} is still being saved, so its variants weren't updated.");
         }
         try {
+            // (before the page's blocks change, after which nothing tells any more)
+            FailOpen::run(
+                "Recording what was changed in the variants of page {$pageId}",
+                fn() => ABTestCraft::getInstance()->variantRepairs->recordChangesInside($pageId),
+                null
+            );
             // (in full: it may have been reverted too)
             $this->mergePage($pageId, true);
         } finally {

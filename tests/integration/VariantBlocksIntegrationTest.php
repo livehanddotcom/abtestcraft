@@ -194,7 +194,7 @@ class VariantBlocksIntegrationTest extends Unit
 
     /**
      * R44-S6: a block inside a block that the variant has its own copy of. From Craft 5.8.16 the change showed on the
-     * page, next to the page's own block; up to 5.9.21 the page's own blocks got the variant's text with the next one
+     * page, next to the page's own block; up to 5.9.23 the page's own blocks got the variant's text with the next one
      *
      * @dataProvider languages
      * @group needs-slideouts
@@ -701,7 +701,7 @@ class VariantBlocksIntegrationTest extends Unit
     /**
      * R44-S6, R44-O-2: and that further in, while the slideout around it isn't saved yet. What's typed in that one
      * belongs to the page's block until then, but the blocks changed inside are the variant's already. Craft also
-     * deleted what was changed in there, up to 5.9.21, once the block around it was opened again
+     * deleted what was changed in there, up to 5.9.23, once the block around it was opened again
      *
      * @dataProvider languages
      * @group needs-slideouts

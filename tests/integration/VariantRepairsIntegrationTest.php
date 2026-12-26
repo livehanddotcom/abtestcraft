@@ -961,7 +961,7 @@ class VariantRepairsIntegrationTest extends Unit
     }
 
     /**
-     * R44-S6: with Craft 5.8.16 to 5.9.21, what the variant changed inside a block of its own could be written over the
+     * R44-S6: with Craft 5.8.16 to 5.9.23, what the variant changed inside a block of its own could be written over the
      * page's block, which was the variant's from then on: deleted there, it was gone from the page. Up to 5.9.12, the
      * variant's own block lost its link then too (R44-E-1). It still shares the other blocks inside with the page's
      *
@@ -1264,6 +1264,89 @@ class VariantRepairsIntegrationTest extends Unit
     }
 
     /**
+     * R44-O-18: Craft 5.10 and 5.11 didn't record what was changed in the variant in a block inside its own copy of
+     * another, so the page's next change to that block replaced it. After the update it's the variant's change. What
+     * nobody changed there goes on following the page, and so does a block that the page has changed since
+     */
+    public function testWhatWasChangedInsideTheVariantsOwnBlockIsKeptAfterTheUpdate(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'groupIn' => $groupIn] = $on
+            = $this->testWithItsOwnGroup();
+        $text = $this->textField($inner, $this->nestedMatrix($matrix)[2]);
+        $itemsIn = fn(Entry $owner): array => $this->blocksOf($groupIn($owner), $inner);
+        $variant = fn(): array => array_slice($this->shown($test->getVariantEntry(), $on), 0, 4);
+        $plugin = ABTestCraft::getInstance();
+        foreach (array_slice($itemsIn($page), 1) as $block) {
+            $this->assertNotNull($plugin->variantBlocks->giveCopy((int) $block->id, (int) $groupIn($test->getVariantEntry())->id));
+        }
+        $this->saveAs($itemsIn($test->getVariantEntry())[1], ['fieldValues' => [$text => 'Variant']]);
+        $ids = array_map(fn(Entry $copy) => (int) $copy->id, $itemsIn($test->getVariantEntry()));
+        $this->assertCount(3, array_diff($ids, $this->idsIn($page, $on)), 'Each is the variant\'s own');
+        foreach (['{{%changedattributes}}', '{{%changedfields}}'] as $table) {
+            Db::delete($table, ['elementId' => $ids]);
+        }
+        $check = fn() => $this->jobsOf(function () use ($plugin): void {
+            $plugin->state->delete(VariantRepairsService::REPAIRED_KEY);
+            $plugin->variantRepairs->repairOnce();
+        });
+        $this->assertArrayHasKey((int) $page->id, $check());
+        Clock::nextSecond();
+        SwitchedOff::during(fn() => $this->saveAs($itemsIn($page)[2], ['title' => 'Y3 (page)']));
+
+        $check()[(int) $page->id]->execute(Craft::$app->getQueue());
+        $this->assertSame(['X', '- Y1 (variant)', '- Y2: Variant', '- Y3 (page)'], $variant());
+
+        Clock::nextSecond();
+        foreach (['Y1', 'Y2', 'Y3'] as $i => $title) {
+            $this->saveByItself($itemsIn($page)[$i], ['title' => "{$title} (later)", 'enabled' => $i !== 0]);
+        }
+        $this->saveAs(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), ['title' => 'Later']);
+        RequestEnd::reach();
+        $changed = ['X', '- Y1 (variant) (hidden)', '- Y2 (later): Variant', '- Y3 (later)'];
+        $this->assertSame($changed, $variant());
+
+        // (what the variant has changed stays there, too)
+        Clock::nextSecond();
+        $this->saveBlocks(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), $matrix, ['K']);
+        $this->assertSame($changed, $variant());
+        $this->publishWinner($test);
+        $this->assertSame([...$changed, 'K'], $this->shown($page, $on));
+    }
+
+    /**
+     * R44-O-18: a rich text (CKEditor) in such a block names the variant's own copies of its entries, which Craft made by
+     * itself (R44-O-16). It isn't different because of that, and goes on following the page's
+     *
+     * @group needs-ckeditor
+     */
+    public function testATextInsideTheVariantsOwnBlockFollowsThePageAfterTheUpdate(): void
+    {
+        $this->needsSlideoutsInCopies();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'groupIn' => $groupIn] = $this->testWithItsOwnGroup();
+        $field = $this->giveText($this->nestedMatrix($matrix)[2]);
+        $y1 = fn(Entry $owner): Entry => $this->blocksOf($groupIn($owner), $inner)[0];
+        $entry = $this->newInText($y1($page), $field, 'C1');
+        $this->saveByItself($y1($page), ['fieldValues' => [$field->handle => "<p>Text</p>{$entry}"]]);
+        $copy = $y1($test->getVariantEntry());
+        $this->assertSame('Text: C1', $this->textOf($copy, $field));
+        $id = (int) $y1($page)->getFieldValue($field->handle)->getEntries()->one()->id;
+        $ownId = ABTestCraft::getInstance()->variantBlocks->giveCopy($id, (int) $copy->id);
+        $this->saveAs($copy, ['fieldValues' => [$field->handle => str_replace("\"{$id}\"", "\"{$ownId}\"", "<p>Text</p>{$entry}")]]);
+        foreach (['{{%changedattributes}}', '{{%changedfields}}'] as $table) {
+            Db::delete($table, ['elementId' => $copy->id]);
+        }
+        Clock::nextSecond();
+        Db::update('{{%elements}}', ['dateCreated' => Db::prepareDateForDb(new \DateTime())], ['id' => $copy->id], [], false);
+        Clock::nextSecond();
+
+        ABTestCraft::getInstance()->variantDrafts->catchUpWithPages();
+        Clock::nextSecond();
+        $this->saveByItself($y1($page), ['fieldValues' => [$field->handle => "<p>Later</p>{$entry}"]]);
+        $this->assertSame('Y1 (variant)', $y1($test->getVariantEntry())->title);
+        $this->assertSame('Later: C1', $this->textOf($y1($test->getVariantEntry()), $field));
+    }
+
+    /**
      * And what was changed by itself inside one of the page's blocks (R43-L-6, R44-O-14). Before Craft 5.12, neither the
      * page's date nor that block's shows it
      */
@@ -1276,7 +1359,6 @@ class VariantRepairsIntegrationTest extends Unit
             $plugin->state->delete(VariantRepairsService::REPAIRED_KEY);
             $plugin->variantRepairs->repairOnce();
         });
-        $this->assertArrayNotHasKey((int) $page->id, $check());
 
         SwitchedOff::during(fn() => $this->saveByItself($y1($page), ['slug' => 'later']));
         $this->assertNotSame('later', $y1($test->getVariantEntry())->slug);

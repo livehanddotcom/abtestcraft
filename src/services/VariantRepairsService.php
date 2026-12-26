@@ -82,6 +82,7 @@ class VariantRepairsService extends Component
             $needsJob = fn() => microtime(true) - $startedAt >= $this->secondsToLook
                 || RequiredBlocks::areIn($pageId)
                 || $plugin->variantDrafts->isAnyBehind($pageId)
+                || $this->copiesInside($pageId) !== []
                 || $this->nextRepair($pageId) !== null;
             if (FailOpen::run("Looking for blocks of page {$pageId} to repair", $needsJob, true)) {
                 QueuedJobs::push(new UpdateVariantDraftsJob(['pageId' => $pageId]));
@@ -121,6 +122,42 @@ class VariantRepairsService extends Component
         }
 
         return $isRepaired;
+    }
+
+    /**
+     * What was changed in a block inside the variant's copy of another, with Craft 5.10 and 5.11: they don't record it,
+     * so the page's next change to that block replaced it (R44-O-18). It counts as changed from now on. Only what's
+     * certain: if the page's hasn't been saved since the variant's copy was made, what's different was changed there.
+     */
+    public function recordChangesInside(int $pageId): void
+    {
+        foreach ($this->copiesInside($pageId) as $copyId => $originalId) {
+            RecordedChanges::addDifferences($copyId, $originalId);
+        }
+    }
+
+    /**
+     * @return array<int, int> Variants' own copies of blocks inside others, from before the update, if the page's
+     *     haven't been saved since: each one's ID => the page's block
+     */
+    private function copiesInside(int $pageId): array
+    {
+        $places = $this->placesOf($pageId);
+        $copyIds = array_replace([], ...array_values($places));
+        $copies = (new Query())
+            ->select(['copy.id', 'copy.canonicalId'])
+            ->from(['copy' => Table::ELEMENTS])
+            ->innerJoin(['block' => Table::ELEMENTS], '[[block.id]] = [[copy.canonicalId]]')
+            ->where(['copy.id' => $copyIds, 'copy.draftId' => null, 'copy.dateDeleted' => null])
+            ->andWhere('[[block.dateUpdated]] <= [[copy.dateCreated]]')
+            ->andFilterWhere(['<', 'copy.dateCreated', UpdateTime::of1111()])
+            ->pairs();
+        $owners = NestedElements::primaryOwners(array_keys($copies));
+        // (Craft has recorded what was changed in those that are right in a variant. The page's own can be there too,
+        // see repairOfCopyOnPage())
+        $isInside = fn(int $id) => isset($copyIds[$owners[$id][1] ?? 0]) && !isset($places[$pageId][$owners[$id][1]]);
+
+        return array_map('intval', array_filter($copies, $isInside, ARRAY_FILTER_USE_KEY));
     }
 
     /**
