@@ -560,7 +560,6 @@ class VariantDraftsService extends Component
     private function prepareCopies(Entry $draft): void
     {
         $canonicalIds = NestedElements::copiesIn($draft);
-        $this->dropFalseChanges($canonicalIds);
         $this->bringBackCopies(array_keys($canonicalIds));
         $this->passOnDates($canonicalIds);
     }
@@ -646,7 +645,7 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * Craft's merge copies the changes it has recorded for the page onto the draft, and those of the page's blocks onto
+     * Craft's merge copies the changes it has recorded for the page onto a draft, and those of the page's blocks onto
      * the draft's own copies of them. Two of its records aren't changes at all, so they're dropped before merging:
      *
      * - `id`: a page first saved by code (an import, a script) gets a first revision that has it among its changed
@@ -658,21 +657,22 @@ class VariantDraftsService extends Component
      *   slideout has that record itself, which spares it. One Craft made hasn't: before 5.9.7, of every block added to
      *   the page during the test.
      *
-     * Plain Craft does both to any draft that's opened after such a save.
+     * Plain Craft does both to any draft that's opened after such a save. So this is for everyone's drafts: this plugin
+     * keeps the blocks inside a draft's own copies of the page's, where Craft before 5.10 would have cut that link,
+     * also in drafts of a page that isn't tested any more (see VariantBlocksService::pageOf()).
      *
-     * @param array<int, int> $canonicalIds See NestedElements::copiesIn()
+     * @param int $id What's about to be merged into a draft, or into its copy of a block
      */
-    private function dropFalseChanges(array $canonicalIds): void
+    private static function dropFalseChanges(int $id): void
     {
         // (Looked up first, and deleted by their whole key: on MySQL, deleting what isn't there locks the gap where it
-        // would be, and two pages saved at the same time could each wait for the other)
+        // would be, and two pages saved at the same time could each wait for the other. Not from a draft's own copy,
+        // which a slideout's draft is of: there the second one says that someone has saved it)
         $records = (new Query())
-            ->select(['elementId', 'siteId', 'attribute'])
-            ->from(Table::CHANGEDATTRIBUTES)
-            ->where([
-                'elementId' => array_values(array_unique($canonicalIds)),
-                'attribute' => ['id', 'primaryOwnerId'],
-            ])
+            ->select(['r.elementId', 'r.siteId', 'r.attribute'])
+            ->from(['r' => Table::CHANGEDATTRIBUTES])
+            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[r.elementId]]')
+            ->where(['r.elementId' => $id, 'r.attribute' => ['id', 'primaryOwnerId'], 'e.canonicalId' => null])
             ->all();
         foreach ($records as $record) {
             Db::delete(Table::CHANGEDATTRIBUTES, $record);
@@ -684,6 +684,11 @@ class VariantDraftsService extends Component
      */
     private function settleMerges(): void
     {
+        // (Craft merges each of a draft's copies by itself, and they all come by here)
+        Event::on(Elements::class, Elements::EVENT_BEFORE_MERGE_CANONICAL_CHANGES, function (ElementEvent $event) {
+            $drop = fn() => self::dropFalseChanges((int) $event->element->getCanonicalId());
+            FailOpen::runWithoutLimit("Preparing the merge into element {$event->element->id}", $drop);
+        });
         $onDraft = fn(string $task, callable $do) => function (ElementEvent $event) use ($task, $do) {
             $draft = $event->element;
             if ($draft instanceof Entry && $draft->id && $draft->draftId && !$draft->isProvisionalDraft) {

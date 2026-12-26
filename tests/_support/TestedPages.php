@@ -29,6 +29,7 @@ use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
+use livehand\abtestcraft\services\TestsService;
 use livehand\abtestcraft\services\VariantRepairsService;
 use yii\base\ActionEvent;
 use yii\base\Controller;
@@ -76,6 +77,7 @@ trait TestedPages
             if ($page) {
                 Craft::$app->getElements()->deleteElement($page, true);
             }
+            ABTestCraft::getInstance()->state->delete(TestsService::DELETED_KEY . $id);
         }
         while ($this->undo) {
             array_pop($this->undo)();

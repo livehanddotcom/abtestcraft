@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\db\Table;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\NestedElements;
+use livehand\abtestcraft\services\TestsService;
 
 /**
  * Install migration for Split Test plugin
@@ -160,8 +161,8 @@ class Install extends Migration
     /**
      * Inside a draft's own copy of a block, the plugin keeps copies of the page's blocks, so that they follow the page.
      * Before 5.10, Craft can't save that block's slideout by itself then: it deletes them, or writes what's in them
-     * into the page's own (see VariantBlocksService::pageOf()). So in drafts of tested pages they're copies of nothing
-     * from now on. Never stops the uninstall.
+     * into the page's own (see VariantBlocksService::pageOf()). So in drafts of pages that are or were tested they're
+     * copies of nothing from now on. Never stops the uninstall.
      */
     protected function releaseBlocks(): void
     {
@@ -171,13 +172,22 @@ class Install extends Migration
         }
 
         FailOpen::runWithoutLimit('Leaving their blocks to drafts of tested pages', function (): void {
+            $pageIds = (new Query())
+                ->select(['controlEntryId'])
+                ->from('{{%abtestcraft_tests}}')
+                ->where(['variantType' => 'draft'])
+                ->column($this->db);
+            $keys = (new Query())
+                ->select(['key'])
+                ->from('{{%abtestcraft_state}}')
+                ->where(['like', 'key', TestsService::DELETED_KEY . '%', false])
+                ->column($this->db);
+            array_push($pageIds, ...str_replace(TestsService::DELETED_KEY, '', $keys));
             $draftIds = (new Query())
-                ->select(['e.id'])
-                ->distinct()
-                ->from(['e' => Table::ELEMENTS])
-                ->innerJoin(['t' => '{{%abtestcraft_tests}}'], '[[t.controlEntryId]] = [[e.canonicalId]]')
-                ->where(['t.variantType' => 'draft'])
-                ->andWhere(['not', ['e.draftId' => null]])
+                ->select(['id'])
+                ->from(Table::ELEMENTS)
+                ->where(['canonicalId' => array_unique(array_map('intval', $pageIds))])
+                ->andWhere(['not', ['draftId' => null]])
                 ->column($this->db);
             NestedElements::unlinkInsideBlocks(array_map('intval', $draftIds));
         });

@@ -13,6 +13,7 @@ use craft\elements\Entry;
 use craft\events\ElementEvent;
 use craft\fields\Matrix;
 use craft\helpers\Db;
+use craft\helpers\ElementHelper;
 use craft\services\Drafts;
 use craft\services\Elements;
 use livehand\abtestcraft\ABTestCraft;
@@ -1589,9 +1590,7 @@ class VariantBlocksIntegrationTest extends Unit
             : $test->getVariantEntry())->draftId;
         $read = fn(): Entry => Entry::find()->draftId($draftId)->siteId($page->siteId)->status(null)->one();
         $this->changeTwice($on, $read);
-        $tests = ABTestCraft::getInstance()->tests;
-        $this->assertTrue($tests->deleteTest($test));
-        $this->assertTrue($tests->hardDeleteTest($tests->getTestById((int) $test->id)));
+        $this->deleteForGood($test);
         $this->assertFalse(ABTestCraft::getInstance()->variantDrafts->isVariantDraft($draftId));
 
         $form = EntryForm::of($read(), $this->admin);
@@ -1612,18 +1611,27 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($changed, $this->shown($page, $on));
     }
 
+    /** @return array<string, array{bool}> */
+    public static function lastTests(): array
+    {
+        return ['still there' => [false], 'deleted for good before' => [true]];
+    }
+
     /**
      * The same, once the plugin is uninstalled: nobody looks after those drafts any more
      *
+     * @dataProvider lastTests
      * @group needs-slideouts
      */
-    public function testADraftKeepsItsBlocksOnceThePluginIsUninstalled(): void
+    public function testADraftKeepsItsBlocksOnceThePluginIsUninstalled(bool $isTestGone): void
     {
         $on = $this->testWithSlideouts();
         ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on;
         $onPage = $this->shown($page, $on);
-        $this->changeTwice($on, fn(): Entry => $test->getVariantEntry());
-        $ids = $this->idsIn($test->getVariantEntry(), $on);
+        $draftId = (int) $test->getVariantEntry()->draftId;
+        $read = fn(): Entry => Entry::find()->draftId($draftId)->siteId($page->siteId)->status(null)->one();
+        $this->changeTwice($on, $read);
+        $ids = $this->idsIn($read(), $on);
         $isLinked = fn(): array => array_map(
             fn(?int $canonicalId) => $canonicalId !== null,
             array_values(array_replace(array_flip($ids), array_map(
@@ -1634,6 +1642,9 @@ class VariantBlocksIntegrationTest extends Unit
         // (from 5.10 on, Craft looks after them itself)
         $isSafe = version_compare(Craft::$app->getVersion(), '5.10', '>=');
         $this->assertSame([true, true, true, true, false], $isLinked());
+        if ($isTestGone) {
+            $this->deleteForGood($test);
+        }
 
         // (undone at once: the suite can run against a database with other tests)
         $transaction = Craft::$app->getDb()->beginTransaction();
@@ -1646,18 +1657,25 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($isSafe ? [true, true, true, true, false] : [true, false, false, false, false], $links);
 
         if (!$isSafe) {
-            NestedElements::unlinkInsideBlocks([(int) $test->getVariantEntry()->id]);
+            NestedElements::unlinkInsideBlocks([(int) $read()->id]);
         }
         $variant = fn(string $title): array => [$title, ...array_slice($onPage, 1)];
-        SwitchedOff::during(function () use ($test, $matrix, $on, $variant): void {
-            $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        SwitchedOff::during(function () use ($read, $matrix, $on, $variant): void {
+            $form = EntryForm::of($read(), $this->admin);
             $form->open($matrix, 'X (2)')->type('X (3)')->save();
             $form->save();
-            $this->assertSame($variant('X (3)'), $this->shown($test->getVariantEntry(), $on));
-            Craft::$app->getDrafts()->applyDraft($test->getVariantEntry());
+            $this->assertSame($variant('X (3)'), $this->shown($read(), $on));
+            Craft::$app->getDrafts()->applyDraft($read());
             RequestEnd::reach();
         });
         $this->assertSame($variant('X (3)'), $this->shown($page, $on));
+    }
+
+    private function deleteForGood(Test $test): void
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $this->assertTrue($tests->deleteTest($test));
+        $this->assertTrue($tests->hardDeleteTest($tests->getTestById((int) $test->id)));
     }
 
     /** @return array<string, array{bool}> */
@@ -1708,6 +1726,62 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($expected, $this->shown($page, $on));
         $this->assertSame($ids, $this->idsIn($page, $on), 'Still the same blocks');
         $this->assertSame($expected, $this->shown($test->getVariantEntry(), $on), 'The variant, which has none of its own');
+    }
+
+    /** @return array<string, array{bool, bool}> */
+    public static function otherDrafts(): array
+    {
+        $drafts = [];
+        foreach (self::editors() as $where => [$isOnThePage]) {
+            $drafts += [$where => [$isOnThePage, false], "{$where}, its test deleted" => [$isOnThePage, true]];
+        }
+
+        return $drafts;
+    }
+
+    /**
+     * Someone has changed a block of the tested page, and hasn't published or saved that, as a colleague corrects a card
+     * inside it. From 5.5 to 5.12.5, Craft records that the card has another owner. Merged into the first one's copy of
+     * the card, that made it the page's: visitors saw the card twice as soon as the first one opened the page again
+     *
+     * @dataProvider otherDrafts
+     * @group needs-slideouts
+     */
+    public function testACardAColleagueCorrectsIsOnThePageOnce(bool $isOnThePage, bool $isTestGone): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on;
+        $form = EntryForm::of(
+            $isOnThePage ? $page : Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id),
+            $this->admin
+        );
+        foreach (['X' => 'X (1)', 'X (1)' => 'X (2)'] as $from => $to) {
+            $form->open($matrix, $from)->type($to)->save();
+        }
+        if ($isTestGone) {
+            $this->deleteForGood($test);
+        }
+        $colleagues = EntryForm::of($page, $this->anotherAdmin());
+        $x = $colleagues->open($matrix, 'X');
+        $x->open($inner, 'Y2')->type('Y2 (colleague)')->save();
+        $x->save();
+        $colleagues->save();
+        $onPage = ['X', '- Y1', '- Y2 (colleague)', '- Y3', 'K'];
+        $this->assertSame($onPage, $this->shown($page, $on));
+
+        // (as Craft does it whenever a draft is opened that's older than its page)
+        $read = fn(): Entry => Entry::find()->id($form->elementId)->drafts()->provisionalDrafts(null)
+            ->siteId($page->siteId)->status(null)->one();
+        $this->assertTrue(ElementHelper::isOutdated($read()));
+        Craft::$app->getElements()->mergeCanonicalChanges($read());
+        RequestEnd::reach();
+        $this->assertSame($onPage, $this->shown($page, $on));
+        $changed = ['X (2)', ...array_slice($onPage, 1)];
+        $this->assertSame($changed, $this->shown($read(), $on));
+
+        Craft::$app->getDrafts()->applyDraft($read());
+        RequestEnd::reach();
+        $this->assertSame($changed, $this->shown($page, $on));
     }
 
     /**

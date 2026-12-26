@@ -20,6 +20,7 @@ use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\StatsService;
+use livehand\abtestcraft\services\TestsService;
 use livehand\abtestcraft\services\VariantDraftsService;
 use livehand\abtestcraft\services\VariantsService;
 use livehand\abtestcraft\tests\Support\SlowResults;
@@ -65,6 +66,7 @@ class MultiVariantIntegrationTest extends Unit
             if ($page) {
                 Craft::$app->getElements()->deleteElement($page, true);
             }
+            ABTestCraft::getInstance()->state->delete(TestsService::DELETED_KEY . $id);
         }
         unset($_COOKIE['_abtestcraft_vid']);
         ABTestCraft::getInstance()->variants->forget();

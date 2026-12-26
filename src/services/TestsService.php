@@ -31,6 +31,12 @@ class TestsService extends Component
      */
     private const PAGES_LOCK = 'abtestcraft-pages';
 
+    /**
+     * State key, followed by a page's ID: a test whose variants were drafts of it has been deleted for good. They're
+     * still there, see Install::releaseBlocks()
+     */
+    public const DELETED_KEY = 'draftTestDeleted.';
+
     /** The locks this request holds (see exclusively()) */
     private array $heldLocks = [];
 
@@ -1113,6 +1119,9 @@ class TestsService extends Component
             );
         }
 
+        if ($test->isDraftVariant()) {
+            ABTestCraft::getInstance()->state->add(self::DELETED_KEY . $test->controlEntryId, '');
+        }
         $result = (bool) $record->delete();
 
         if ($result) {
