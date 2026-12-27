@@ -4028,10 +4028,6 @@ class VariantDraftsIntegrationTest extends Unit
      */
     public function testAVariantsBlockHasThePagesTextOnceThePagesHasItsTypeBack(): void
     {
-        if (version_compare(Craft::$app->getVersion(), '5.4.0', '<')) {
-            // (see the README. From 5.4 to 5.6.1 the variant's own text is still there)
-            $this->markTestSkipped("Craft before 5.6.2 doesn't bring the page's text into a block that a draft has changed");
-        }
         ['page' => $page, 'types' => $types, 'fields' => $fields, 'blockIn' => $blockIn, 'save' => $save] = $this->pageWithABlockForTwoTypes();
         $fields[1] = $this->addField([$types[0]], \craft\fields\PlainText::class);
         $values = fn(int $id): array => array_map(fn(string $field) => $blockIn($id, 0)->getFieldValue($field), $fields);
@@ -4051,8 +4047,13 @@ class VariantDraftsIntegrationTest extends Unit
             Clock::nextSecond();
             $this->assertSame($type->id, $blockIn($variantId, 0)->getTypeId());
         }
-        // (where Craft doesn't clean up, it has its own again)
-        $expected = ['Variant', $this->craftKeepsFormerContents() ? 'Variant' : 'Page again'];
+        // (where Craft doesn't clean up, it has its own again. Before 5.4 that's gone at once, and Craft before 5.6.2 doesn't
+        // bring the page's text into a block that a draft has changed: see the README)
+        $expected = ['Variant', match (true) {
+            $this->craftKeepsFormerContents() => 'Variant',
+            version_compare(Craft::$app->getVersion(), '5.4.0', '<') => null,
+            default => 'Page again',
+        }];
         $this->assertSame($expected, $values($variantId));
         $this->publishWinner($test);
         $this->assertSame($expected, $values($page->id));
