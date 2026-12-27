@@ -67,6 +67,8 @@ use yii\db\Expression;
  *   visitors see them too (Craft only merges when a draft is opened).
  * - Ending the test publishes the draft (applies it to the page), or leaves it
  *   as a regular draft ("Variant from A/B test … (ended)").
+ *
+ * @phpstan-import-type Rows from NeoBlocks
  */
 class VariantDraftsService extends Component
 {
@@ -541,8 +543,9 @@ class VariantDraftsService extends Component
      * the variant's block order (R18-V2). So does every merge of someone's own draft that Craft wouldn't do itself.
      *
      * @param bool $isInFull See mergeIntoVariantDrafts()
+     * @param bool $isLast Whether the draft is about to be applied, not because the page was saved
      */
-    private function mergePageInto(Entry $draft, bool $isInFull = false): void
+    private function mergePageInto(Entry $draft, bool $isInFull = false, bool $isLast = false): void
     {
         $this->prepareCopies($draft);
         // (before the rest: that changes when blocks were last merged, which this goes by, R22-R-2)
@@ -554,9 +557,9 @@ class VariantDraftsService extends Component
         RecordedChanges::addAll($changedIds);
         $this->shareChangedNestedFields((int) $draft->id);
         $before = $this->blockOrder((int) $draft->id);
-        $neoBlocks = NeoBlocks::placesIn($draft);
-        // (or else it was merged at once)
-        $isReverted = $isInFull && ElementHelper::isOutdated($draft);
+        $neoBlocks = NeoBlocks::prepare($draft);
+        // (a page that was reverted was merged at once, or it's still to be)
+        $isOutdated = ElementHelper::isOutdated($draft);
         try {
             Craft::$app->getElements()->mergeCanonicalChanges($draft);
         } finally {
@@ -564,7 +567,7 @@ class VariantDraftsService extends Component
         }
         $this->mergeApart($apartIds);
         $this->untieBlockOrder((int) $draft->id, $before);
-        NeoBlocks::putBack($draft, $neoBlocks, $isReverted);
+        NeoBlocks::putBack($draft, $neoBlocks, $isOutdated || !$isLast, $isOutdated && $isInFull);
     }
 
     /**
@@ -580,12 +583,14 @@ class VariantDraftsService extends Component
         if ($this->isVariantDraft((int) $draft->draftId)) {
             ABTestCraft::getInstance()->variantRepairs->repairPage((int) $draft->getCanonicalId());
         }
-        $this->mergePageInto($draft);
+        $this->mergePageInto($draft, isLast: true);
     }
 
     /**
      * Craft's merge doesn't look inside a block that's a copy of nothing, as a group is that has lost its link with the
-     * page's (R44-E-1). What's in there can still be copies of the page's blocks.
+     * page's (R44-E-1). What's in there can still be copies of the page's blocks. Nor inside one that's newer than the
+     * page's change. What someone had typed in a slideout further in is older: the group only becomes the variant's own
+     * as they save it, and the block in it still had the page's old title then (R46-W2-1).
      *
      * @param int[] $copyIds
      */
@@ -683,6 +688,12 @@ class VariantDraftsService extends Component
      */
     private array $removedBlocks = [];
 
+    /**
+     * @var array<int, array<int, Rows>|null> By draft (element) ID, what NeoBlocks::prepare() said before Craft's own
+     *     merge
+     */
+    private array $neoBlocks = [];
+
     private function noteRemovedBlocks(int $draftId): void
     {
         $this->removedBlocks[$draftId] ??= $this->blocksDraftRemoved($draftId);
@@ -724,6 +735,36 @@ class VariantDraftsService extends Component
     }
 
     /**
+     * The page has got another entry type, and a merge is about to give it to a draft. Craft keeps what's in a field by
+     * where the type has that field. When an entry gets another type, Craft moves that, from 5.12.8 in every language.
+     * But a merge moved it in the language that the page had been saved in only. In the others, the variant was empty,
+     * and so was the page once that was published (R46-W1-B). So this does for the draft what Craft does for the page.
+     *
+     * @param Entry $entry The draft, or its own copy of a block
+     */
+    private static function moveContentToTypeOfPage(Entry $entry): void
+    {
+        $page = $entry->getCanonical();
+        if (
+            !$page instanceof Entry
+            || $page->getTypeId() === $entry->getTypeId()
+            || !$entry->isAttributeOutdated('typeId')
+            || $entry->isAttributeModified('typeId')
+        ) {
+            return;
+        }
+        $class = new \ReflectionClass(Entry::class);
+        $method = 'moveCarriedOverContentInOtherSites';
+        if ($class->hasMethod($method) && ABTestCraft::getInstance()->variantBlocks->isInDraft((int) $entry->id)) {
+            $moved = clone $entry;
+            // (not on any site: it leaves out the one that it's being saved on)
+            $moved->siteId = null;
+            $moved->setTypeId($page->getTypeId());
+            $class->getMethod($method)->invoke($moved, $entry->getTypeId());
+        }
+    }
+
+    /**
      * Every merge, also Craft's own when someone opens an ended test's draft (R22-R-3)
      */
     private function settleMerges(): void
@@ -736,6 +777,9 @@ class VariantDraftsService extends Component
                 $blocks = ABTestCraft::getInstance()->variantBlocks;
                 if ($element->getIsDraft() && $blocks->isInDraft((int) $element->id)) {
                     $this->compareOnTheSameSite();
+                }
+                if ($element instanceof Entry) {
+                    self::moveContentToTypeOfPage($element);
                 }
             };
             FailOpen::runWithoutLimit("Preparing the merge into element {$element->id}", $prepare);
@@ -755,6 +799,7 @@ class VariantDraftsService extends Component
                 if (!$isPrepared && $this->getTestUsingDraft((int) $draft->draftId) !== null) {
                     $this->prepareCopies($draft);
                     $this->noteRemovedBlocks((int) $draft->id);
+                    $this->neoBlocks[(int) $draft->id] = NeoBlocks::prepare($draft);
                 }
             })
         );
@@ -763,8 +808,10 @@ class VariantDraftsService extends Component
             Elements::EVENT_AFTER_MERGE_CANONICAL_CHANGES,
             $onDraft('Keeping removed blocks out of', function (Entry $draft) {
                 $removed = $this->removedBlocks[(int) $draft->id] ?? [];
-                unset($this->removedBlocks[(int) $draft->id]);
+                $neoBlocks = $this->neoBlocks[(int) $draft->id] ?? null;
+                unset($this->removedBlocks[(int) $draft->id], $this->neoBlocks[(int) $draft->id]);
                 $this->takeOut($removed);
+                NeoBlocks::putBack($draft, $neoBlocks, true, true);
             })
         );
     }
@@ -1095,7 +1142,7 @@ class VariantDraftsService extends Component
             // up to date by the page's saves: a block the variant edited and the page removed would go (R14-M4), and
             // the variant's block order (R18-V2). So it's brought up to date here first, then read again.
             ABTestCraft::getInstance()->variantRepairs->repairPage((int) $draft->getCanonicalId());
-            $this->mergePageInto($draft);
+            $this->mergePageInto($draft, isLast: true);
             $draft = $test->getVariantEntry($key) ?? $draft;
             if ($problem = $this->missingPublishWarning($test, $draft, $warnings)) {
                 return $problem;
@@ -1874,7 +1921,8 @@ class VariantDraftsService extends Component
                     continue; // It never got any of the page's later blocks
                 }
                 if ($hasNewOnes) {
-                    $twice = VariantRepairsService::blocksWithOwnVersions($ownerId, (int) $owner['canonicalId']);
+                    $pagesId = (int) $owner['canonicalId'];
+                    $twice = VariantRepairsService::blocksWithOwnVersions($ownerId, $pagesId, $merged);
                     $missing = array_filter($twice, fn(int $id) => !isset($has[$id]));
                     $removed += $missing === [] ? [] : [$ownerId => $missing];
                 }
@@ -2154,7 +2202,7 @@ class VariantDraftsService extends Component
         $seen = [];
         $ownerOf = [];
         $changed = [];
-        $apart = [];
+        [$apart, $merged] = [[], [(int) $draft->id => true]];
         for ($depth = 0; $owners !== [] && $depth < 10; $depth++) {
             $rows = (new Query())
                 ->select([
@@ -2181,9 +2229,10 @@ class VariantDraftsService extends Component
                     $ownerOf[$id] = $ownerId = (int) $row['ownerId'];
                     if ($row['canonicalUpdated'] >= ($row['dateLastMerged'] ?? $row['dateCreated'])) {
                         $changed[] = $id;
-                        if ($row['canonicalDeleted'] === null && !isset($canonicalIds[$ownerId])) {
+                        if ($row['canonicalDeleted'] === null && !isset($merged[$ownerId])) {
                             $apart[$id] = $ownerId;
                         }
+                        $merged[$id] = true;
                     }
                 }
                 if (

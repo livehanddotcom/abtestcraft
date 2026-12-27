@@ -67,6 +67,15 @@ class EntryForm
         return $this;
     }
 
+    /** Switch it off, without saving that */
+    public function hide(): static
+    {
+        $this->entry->enabled = false;
+        $this->entry->setEnabledForSite(false);
+
+        return $this->type(null);
+    }
+
     /**
      * The blocks the form shows as they are, not as cards
      *

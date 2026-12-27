@@ -3496,6 +3496,68 @@ class VariantDraftsIntegrationTest extends Unit
     }
 
     /**
+     * R46-W1-B: someone gives the page another entry type. From 5.12.8, Craft keeps what the page has in its other
+     * languages then. A variant got the type too, and was empty there: its visitors saw that at once, and once it was
+     * published, so did everyone. (Some versions before that empty the page there as well)
+     *
+     * @dataProvider languagesOfASwitch
+     */
+    public function testAVariantKeepsItsLanguagesWhenThePageGetsAnotherType(int $switched): void
+    {
+        $this->useLanguages(2);
+        $page = $this->makePage();
+        $isOther = fn(EntryType $other) => $other->hasTitleField && $other->id !== $page->getTypeId()
+            && $other->getFieldLayout()->getTabs() !== [];
+        $otherType = current(array_filter(Craft::$app->getEntries()->getAllEntryTypes(), $isOther));
+        $section = $page->getSection();
+        $types = $section->getEntryTypes();
+        $section->setEntryTypes([...array_filter($types, fn(EntryType $type) => $type->id !== $otherType->id), $otherType]);
+        $this->undo[] = fn() => $section->setEntryTypes($types);
+        $ofEachLanguage = ['translationMethod' => \craft\base\Field::TRANSLATION_METHOD_SITE];
+        $fields = array_map(
+            fn() => $this->addField([$page->getType(), $otherType], \craft\fields\PlainText::class, $ofEachLanguage),
+            ['intro', 'body']
+        );
+        $siteIds = Entry::find()->id($page->id)->site('*')->status(null)->orderBy(['siteId' => SORT_ASC])->select(['elements_sites.siteId'])->column();
+        $this->assertCount(2, $siteIds);
+        $in = fn(int $id, int $language): Entry => Entry::find()->id($id)->drafts(null)->siteId($siteIds[$language])->status(null)->one();
+        $values = fn(int $id, int $language): array => array_map(fn(string $field) => (string) $in($id, $language)->getFieldValue($field), $fields);
+        $save = function (Entry $entry, array $values): void {
+            $this->saveAs($entry, $values);
+            RequestEnd::reach();
+            Clock::nextSecond();
+        };
+        foreach ([0, 1] as $language) {
+            $save($in($page->id, $language), ['fieldValues' => array_combine($fields, ["Intro {$language}", "Body {$language}"])]);
+        }
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $variantId = (int) $test->getVariantEntry()->id;
+        $other = 1 - $switched;
+        $save($in($variantId, $other), ['fieldValues' => [$fields[1] => 'Variant']]);
+
+        $entry = $in($page->id, $switched);
+        $entry->setAttributesFromRequest(['typeId' => $otherType->id]);
+        $save($entry, []);
+        $this->assertSame($otherType->id, $in($variantId, $other)->getTypeId());
+        $this->assertSame($values($page->id, $switched), $values($variantId, $switched));
+        $onPage = $values($page->id, $other);
+        $isKept = $onPage === ["Intro {$other}", "Body {$other}"];
+        if ((new \ReflectionClass(Entry::class))->hasMethod('moveCarriedOverContentInOtherSites')) {
+            $this->assertTrue($isKept);
+        }
+        $expected = $isKept ? ["Intro {$other}", 'Variant'] : $onPage;
+        $this->assertSame($expected, $values($variantId, $other));
+        $this->publishWinner($test);
+        $this->assertSame($expected, $values($page->id, $other));
+    }
+
+    /** @return array<string, array{int}> */
+    public static function languagesOfASwitch(): array
+    {
+        return ['in the first language' => [0], 'in the second' => [1]];
+    }
+
+    /**
      * Whether it's enabled in the test's language is no concern of the new one's either
      */
     public function testAVariantsStatusInItsLanguageSaysNothingAboutANewOne(): void

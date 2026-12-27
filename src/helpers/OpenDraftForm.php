@@ -36,7 +36,7 @@ use yii\base\Event;
  *
  * A Matrix field's blocks are posted as one list once any block is added, removed or moved. A block the page got after
  * the form opened isn't in it, so Craft took it out of the variant, and publishing the variant then deleted it from the
- * page (R22-R-1). It's put back into the list.
+ * page (R22-R-1). It's put back into the list. Neo's fields do the same.
  *
  * Each block that's edited is posted with its title, slug and status too, changed or not. Those are treated like the
  * entry's own: a block someone disabled on the page was switched back on by the open form (R23-E-F1).
@@ -599,6 +599,10 @@ final class OpenDraftForm
                     $values[$handle]['fields'] =
                         self::fieldsWithNewBlocks($value['fields'], $known, $block, $pageId, $depth + 1);
                 }
+                continue;
+            }
+            if ($field && NeoBlocks::isField($field) && $depth <= 10) {
+                $values[$handle] = NeoBlocks::withNewOnes($value, $known, $owner, (int) $field->id);
                 continue;
             }
             if (!$field instanceof Matrix || ($value !== '' && !is_array($value)) || $depth > 10) {

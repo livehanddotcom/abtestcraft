@@ -10,6 +10,7 @@ use craft\base\Element;
 use craft\db\Connection;
 use craft\db\Query;
 use craft\elements\Entry;
+use craft\elements\User;
 use craft\events\ElementEvent;
 use craft\fields\Matrix;
 use craft\helpers\Db;
@@ -1443,6 +1444,81 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
         $this->publishWinner($test);
         $this->assertSame($variant, $this->shown($page, $on));
+    }
+
+    /** @return array<string, array{int, bool, int}> */
+    public static function slideoutsInOthers(): array
+    {
+        return [
+            'typed in before' => [2, true, 2],
+            'typed in before, further in' => [3, true, 1],
+            'only opened before' => [2, false, 1],
+        ];
+    }
+
+    /**
+     * R46-W2-1: the slideout of a block inside a group is in that of the group, which the variant still shares with the
+     * page. What was typed belongs to the group's slideout next, and to the variant once that's saved too: the group is
+     * the variant's own from then on, so it's newer than the page's change. Nothing brought that to the block inside
+     *
+     * @param int $depth How many slideouts are open
+     * @dataProvider slideoutsInOthers
+     * @group needs-slideouts
+     */
+    public function testASlideoutInAnotherOneKeepsWhatThePageChanged(int $depth, bool $isTyped, int $languages): void
+    {
+        $on = $this->testWithSlideouts($languages);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $this->showAs(Matrix::VIEW_MODE_CARDS, $inner);
+        $path = [$matrix => 'X', $inner => 'Y1'];
+        if ($depth === 3) {
+            [$field, $lineType] = $this->linesIn($on);
+            $this->showAs(Matrix::VIEW_MODE_CARDS, $field->handle);
+            $path[$field->handle] = 'Z1';
+            $ids = array_map('strval', array_slice($this->idsIn($page, $on), 1, 3));
+            $line = ['type' => $lineType, 'enabled' => true, 'title' => 'Z1', 'fields' => []];
+            $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', ['sortOrder' => $ids, 'entries' => [
+                $ids[0] => ['fields' => [$field->handle => ['sortOrder' => ['new1'], 'entries' => ['new1' => $line]]]] + $item('Y1'),
+            ]])]);
+        }
+        $open = function (Entry $entry, User $user) use ($path): array {
+            $forms = [EntryForm::of($entry, $user)];
+            foreach ($path as $handle => $title) {
+                array_unshift($forms, $forms[0]->open($handle, $title));
+            }
+
+            return $forms;
+        };
+        $see = function (Entry $owner) use ($path): string {
+            foreach (array_keys($path) as $handle) {
+                [$owner] = $this->blocksOf($owner, $handle);
+            }
+
+            return $owner->title . ($owner->enabled && $owner->getEnabledForSite() ? '' : ' (hidden)');
+        };
+
+        $forms = $open($test->getVariantEntry(), $this->admin);
+        if ($isTyped) {
+            $forms[0]->type('Typed');
+        }
+        Clock::nextSecond();
+        $block = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $theirs = $open($block, $this->anotherAdmin());
+        foreach (array_keys($path) as $handle) {
+            [$block] = $this->blocksOf($block, $handle);
+        }
+        $theirs[0]->hide()->save();
+        array_map(fn(EntryForm $form) => $form->save(), array_slice($theirs, 1));
+        $this->assertSame(end($path) . ' (hidden)', $see($page));
+        $this->assertSame(end($path) . ' (hidden)', $see($test->getVariantEntry()));
+
+        $forms[0]->type('Typed');
+        array_map(fn(EntryForm $form) => $form->save(), $forms);
+        $this->assertSame('Typed (hidden)', $see($test->getVariantEntry()));
+        $this->assertCount(5, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame('Typed (hidden)', $see($page));
+        $this->assertCount(5, $this->shown($page, $on));
     }
 
     /**

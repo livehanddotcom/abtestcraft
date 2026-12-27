@@ -896,20 +896,21 @@ class VariantRepairsIntegrationTest extends Unit
         }
     }
 
-    /** @return array<string, array{bool}> */
+    /** @return array<string, array{bool, bool}> */
     public static function whereABlockWasAdded(): array
     {
-        return ['to the page' => [false], 'to a group' => [true]];
+        return ['to the page' => [false, false], 'to a group' => [true, false], 'merged at once' => [false, true]];
     }
 
     /**
      * R45-U1-2: the variant has its own version of a block that the page got during the test, which has lost its link
      * (R44-E-1), and shows it once. The merge after the update gave it the page's as well. It doesn't get that with the
-     * page's next change to it either. But one that's made from it on the page is another block
+     * page's next change to it either. But one that's made from it on the page is another block. R46-V2-1: up to Craft
+     * 5.9.6, the variant has its own as soon as the page has the block, so both are from the same minute
      *
      * @dataProvider whereABlockWasAdded
      */
-    public function testTheVariantsOwnVersionOfABlockStaysTheOnlyOneWithoutItsLink(bool $inGroup): void
+    public function testTheVariantsOwnVersionOfABlockStaysTheOnlyOneWithoutItsLink(bool $inGroup, bool $isAtOnce): void
     {
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on = $this->testOnAPageWithAGroup();
         $this->giveTheVariantItsOwnBlock($on);
@@ -927,6 +928,12 @@ class VariantRepairsIntegrationTest extends Unit
         $this->addBlock($on, $this->fresh($page), 'New', $inGroup);
         $this->makeBlocksOlder($page, $on);
         $retitle($draft, 'New (variant)');
+        if ($isAtOnce) {
+            $ids = [(int) $newIn($page)->id, (int) $newIn($draft)->id];
+            $made = (new Query())->select(['dateCreated'])->from('{{%elements}}')->where(['id' => $ids[0]])->scalar();
+            Db::update('{{%elements}}', ['dateCreated' => $made], ['id' => $ids[1]], updateTimestamp: false);
+            Db::update('{{%entries}}', ['postDate' => substr($made, 0, 16) . ':00'], ['id' => $ids], updateTimestamp: false);
+        }
         $this->loseLinks([$newIn($draft)]);
         // (Craft hasn't recorded that the block's changed: it was saved in its slideout)
         $this->forgetChangesOf([(int) $draft->id, (int) $in($draft)->id]);

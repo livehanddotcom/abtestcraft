@@ -496,7 +496,7 @@ class VariantRepairsService extends Component
      * Whether a block can be a copy of another: it has the same post date and slug, which an entry gets as it's made.
      * One from Craft 4, or made by a script, has no slug. Then its copy gets one as that's saved in a slideout
      *
-     * @param array<int, array{string, string, string|null}> $marks See marksOf()
+     * @param array<int, array{string, string}> $marks See marksOf()
      */
     private static function isAlike(array $marks, int $copyId, int $originalId): bool
     {
@@ -509,14 +509,15 @@ class VariantRepairsService extends Component
     /**
      * The page's blocks that a variant has its own version of, whose link with them is lost (R44-E-1). It has no other
      * block that this can be a version of, nor had the page one: a duplicate looks the same as what it was made from.
-     * And it was made after the minute of its post date, which is the page's block's. What someone adds to the variant
-     * has its own, and can look just like what someone else has added to the page in the same minute.
+     * And it has got the page's: that was there at the last merge. What the page has got since can look just like what
+     * someone else has added to the variant in the same minute.
      *
      * @param int $copyId The variant, or its own copy of a block
      * @param int $ownerId The page, or that block
+     * @param string $mergedAt When that was last merged into the variant's
      * @return int[]
      */
-    public static function blocksWithOwnVersions(int $copyId, int $ownerId): array
+    public static function blocksWithOwnVersions(int $copyId, int $ownerId, string $mergedAt): array
     {
         $blocks = self::blocksIn([$copyId, $ownerId]);
         $own = array_filter(
@@ -524,17 +525,15 @@ class VariantRepairsService extends Component
             fn(array $block) => $block['deleted'] === null && $block['originalId'] === null
                 && $block['ownerId'] === $copyId
         );
-        $onPage = $own === [] ? [] : $blocks[$ownerId] ?? [];
+        $isMerged = fn(array $block) => $block['created'] <= $mergedAt;
+        $onPage = $own === [] ? [] : array_filter($blocks[$ownerId] ?? [], $isMerged);
         $marks = $onPage === [] ? [] : self::marksOf([...array_keys($own), ...array_keys($onPage)]);
         $found = [];
         foreach ($own as $id => $block) {
             $isOriginal = fn(array $other) => $other['created'] <= $block['created']
                 && self::isAlike($marks, $id, $other['id']);
             $originals = array_filter($onPage, $isOriginal);
-            // (a hidden one has no post date, from Craft 5.10 on)
-            $postDate = $marks[$id][2] ?? null;
-            $isMadeLater = $postDate !== null && substr($postDate, 0, 16) < substr($block['created'], 0, 16);
-            if ($isMadeLater && count($originals) === 1) {
+            if (count($originals) === 1) {
                 $found[] = array_key_first($originals);
             }
         }
@@ -547,7 +546,7 @@ class VariantRepairsService extends Component
      * of these, but is the only one in its field.
      *
      * @param int[] $ids
-     * @return array<int, array{string, string, string|null}> The post date by itself comes last. None of addresses
+     * @return array<int, array{string, string}> None of addresses
      */
     private static function marksOf(array $ids): array
     {
@@ -573,8 +572,7 @@ class VariantRepairsService extends Component
         return array_map(fn(array $row) => [
             "{$row['fieldId']} {$row['typeId']} {$row['postDate']} {$row['siteId']}",
             (string) $row['slug'],
-            $row['postDate'],
-        ], $rows) + array_map(fn(array $row) => ["{$row['fieldId']} {$row['siteId']}", '', ''], $contentBlocks);
+        ], $rows) + array_map(fn(array $row) => ["{$row['fieldId']} {$row['siteId']}", ''], $contentBlocks);
     }
 
     /**
