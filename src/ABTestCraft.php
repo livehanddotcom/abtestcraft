@@ -26,9 +26,11 @@ use craft\services\UserPermissions;
 use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
+use livehand\abtestcraft\helpers\AddedSites;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\FormAnswer;
 use livehand\abtestcraft\helpers\OpenDraftForm;
+use livehand\abtestcraft\helpers\RequiredBlocks;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Settings;
 use craft\elements\Entry;
@@ -56,7 +58,9 @@ use livehand\abtestcraft\services\StateService;
 use livehand\abtestcraft\services\RoutingService;
 use livehand\abtestcraft\services\VersionDecider;
 use livehand\abtestcraft\services\SeoService;
+use livehand\abtestcraft\services\VariantBlocksService;
 use livehand\abtestcraft\services\VariantDraftsService;
+use livehand\abtestcraft\services\VariantRepairsService;
 use livehand\abtestcraft\services\DiagnosticsService;
 use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\log\RecentProblemsTarget;
@@ -113,6 +117,8 @@ use yii\base\Event;
  * @property ShareLinksService $shareLinks
  * @property ActivityService $activity
  * @property VariantDraftsService $variantDrafts
+ * @property VariantBlocksService $variantBlocks
+ * @property VariantRepairsService $variantRepairs
  * @property RecipientsService $recipients
  */
 class ABTestCraft extends BasePlugin
@@ -159,6 +165,8 @@ class ABTestCraft extends BasePlugin
                 'shareLinks' => ShareLinksService::class,
                 'activity' => ActivityService::class,
                 'variantDrafts' => VariantDraftsService::class,
+                'variantBlocks' => VariantBlocksService::class,
+                'variantRepairs' => VariantRepairsService::class,
                 'diagnostics' => DiagnosticsService::class,
                 'recipients' => RecipientsService::class,
             ],
@@ -404,9 +412,16 @@ class ABTestCraft extends BasePlugin
         Event::on(Plugins::class, Plugins::EVENT_AFTER_ENABLE_PLUGIN, function (PluginEvent $event): void {
             if ($event->plugin === $this) {
                 // Craft has switched it on already: a failure here mustn't show the admin an error (R14-F6)
+                $isCaughtUp = FailOpen::run('Updating variant drafts', function (): bool {
+                    $this->variantDrafts->catchUpWithPages();
+
+                    return true;
+                }, false);
+                // (if that failed, it stays marked as switched off, and the next scheduled check does both)
                 FailOpen::run(
                     'Clearing tested pages',
-                    fn() => $this->pageCache->clearIfSwitchedBackOn() || $this->pageCache->clearLiveTestPages()
+                    fn() => ($isCaughtUp && $this->pageCache->clearIfSwitchedBackOn())
+                        || $this->pageCache->clearLiveTestPages()
                 );
             } elseif ($event->plugin->handle === 'blitz') {
                 // It still has the pages it had when it was switched off: a test started, or a winner shown, since
@@ -608,6 +623,9 @@ class ABTestCraft extends BasePlugin
 
         // Edits to a running or paused test's pages go in its history
         Event::on(Entry::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
+            if (!ActivityService::isPageEdit($event)) {
+                return;
+            }
             // After the save: inside it, a colleague saving the test at that moment could undo it (R18-D1)
             FailOpen::afterCommit(
                 'Recording an edit in a test\'s history',
@@ -617,6 +635,9 @@ class ABTestCraft extends BasePlugin
 
         // Variant drafts: merging, safeguards, and what the entry editor says about tests
         $this->variantDrafts->registerEvents();
+        $this->variantBlocks->registerEvents();
+        RequiredBlocks::registerEvents();
+        AddedSites::registerEvents();
 
         // Variant entries of running tests stay out of SEOmatic's sitemaps (built by queue jobs and console too)
         $this->seo->registerSitemapEvents();
@@ -723,7 +744,14 @@ class ABTestCraft extends BasePlugin
             Elements::EVENT_AFTER_SAVE_ELEMENT,
             function (ElementEvent $event) {
                 $entry = $event->element;
-                if (!$entry instanceof Entry || $entry->propagating || !$entry->structureId) {
+                if (
+                    !$entry instanceof Entry
+                    || $entry->propagating
+                    || !$entry->structureId
+                    // (a page being written is a draft too, saved every few seconds)
+                    || $entry->getIsDraft()
+                    || $entry->getIsRevision()
+                ) {
                     return;
                 }
                 FailOpen::run('Updating a test\'s pages below', fn() => $entry->firstSave

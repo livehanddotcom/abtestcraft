@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\jobs;
 
+use Craft;
 use craft\queue\BaseJob;
 use livehand\abtestcraft\ABTestCraft;
 
@@ -16,6 +17,10 @@ class RecheckExcludedStatusesJob extends BaseJob
 {
     public function execute($queue): void
     {
+        if (!Craft::$app->getPlugins()->isPluginEnabled('abtestcraft')) {
+            // Switched off while this waited (R43-J-1): switched on, it's queued again within an hour
+            return;
+        }
         ABTestCraft::getInstance()->commerce->recheckExcludedStatusesIfChanged();
     }
 

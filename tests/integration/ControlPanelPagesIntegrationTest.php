@@ -918,6 +918,8 @@ class ControlPanelPagesIntegrationTest extends Unit
         ]);
         $this->assertTrue(Craft::$app->getElements()->saveElement($entry, false, false));
         $draft = Craft::$app->getDrafts()->createDraft($entry);
+        // (which can put them on the other sites, where the section has those)
+        Db::delete('{{%elements_sites}}', ['and', ['elementId' => [$entry->id, $draft->id]], ['not', ['siteId' => $primary->id]]]);
         $row = ['elementId' => $entry->id, 'siteId' => $made->id ?? reset($others)];
         $html = fn(): string => html_entity_decode($this->results($this->lastTest()), ENT_QUOTES);
         try {
@@ -2818,7 +2820,7 @@ class ControlPanelPagesIntegrationTest extends Unit
     private function missingElementId(): int
     {
         $id = (new Query())->select(['id'])->from('{{%elements}}')
-            ->where(['not in', 'id', (new Query())->select(['id'])->from('{{%entries}}')])
+            ->where(['not', ['type' => Entry::class]])
             ->scalar();
         if (!$id) {
             $this->markTestSkipped('Needs an element that is not an entry');

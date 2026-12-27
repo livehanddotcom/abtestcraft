@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\jobs;
 
+use Craft;
 use craft\queue\BaseJob;
 use livehand\abtestcraft\ABTestCraft;
 
@@ -24,6 +25,13 @@ class SendEmailJob extends BaseJob
 
     public function execute($queue): void
     {
+        if (!Craft::$app->getPlugins()->isPluginEnabled('abtestcraft')) {
+            // Switched off while this waited (R43-J-1). Nothing decides on the email again, so it stays in Craft's
+            // queue as failed, to be sent from there or left out.
+            throw new \RuntimeException(
+                'ABTestCraft is switched off, so this email wasn’t sent. Switch it on, then retry this job.'
+            );
+        }
         $notifications = ABTestCraft::getInstance()->notifications;
         // A queue worker started before an update from 1.9.0 or earlier may still have the old
         // service loaded, without deliver(): its send() sends at once in a worker

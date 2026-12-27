@@ -507,14 +507,21 @@ class PermissionsIntegrationTest extends Unit
         $this->assertTrue($chosen());
     }
 
+    /**
+     * R47-X1: a test's own page reloads right after, so the message was gone before anyone could read it. It waits for the
+     * page as it comes back now
+     */
     public function testStartingAPausedTestSaysItResumed(): void
     {
         $test = $this->createTest(['status' => Test::STATUS_PAUSED, 'pausedAt' => '-1 day']);
         Craft::$app->getUser()->setIdentity($this->admin());
 
-        $result = $this->post('start', ['testId' => $test->id]);
-        $this->assertTrue($result['success'], $result['message']);
-        $this->assertSame('Test resumed.', $result['message']);
+        foreach (['start' => 'Test resumed.', 'pause' => 'Test paused.'] as $action => $message) {
+            $result = $this->post($action, ['testId' => $test->id]);
+            $this->assertTrue($result['success'], $result['message']);
+            $this->assertSame($message, $result['message']);
+            $this->assertStringContainsString($message, json_encode(Craft::$app->getSession()->getAllFlashes(true)));
+        }
     }
 
     /**
@@ -1054,6 +1061,23 @@ class PermissionsIntegrationTest extends Unit
         // A script's request still gets the error
         $this->expectException(\yii\web\NotFoundHttpException::class);
         $this->post('restore', ['testId' => $test->id]);
+    }
+
+    /**
+     * An end time that passed in the trash is cleared, and the message says so
+     */
+    public function testRestoringATestSaysThatItsEndTimeWasCleared(): void
+    {
+        $test = $this->createTest();
+        Craft::$app->getUser()->setIdentity($this->admin());
+        $this->assertTrue(ABTestCraft::getInstance()->tests->deleteTest($test));
+        TestRecord::updateAll(['scheduledEndAt' => Db::prepareDateForDb(new DateTime('-1 minute'))], ['id' => $test->id]);
+
+        $this->assertSame(
+            'Test restored and paused. Start it again when you’re ready. '
+                . 'Its end time passed while it was in the trash, so it has none now.',
+            $this->post('restore', ['testId' => $test->id])['message'],
+        );
     }
 
     /**

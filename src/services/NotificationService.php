@@ -40,11 +40,14 @@ use livehand\abtestcraft\records\TestRecord;
  */
 class NotificationService extends Component
 {
-    /** In the email about a winner that can't be trusted: what to do */
     /** State key, with the test's ID: when the email about a result that can't be trusted was sent */
     public const DOUBT_SENT_KEY = 'doubtSent.';
 
+    /** In the email about a winner that can't be trusted: what to do */
     private const CHECK_FIRST = "The test's results page says what to check.\n\n";
+
+    /** In the email about a test that ended by itself without showing its winner, before the reason */
+    private const NOT_SHOWN = "The test is set to show its winner to everyone, but that wasn't possible. ";
 
     private const WEEKLY_SUMMARY_KEY = 'weeklySummarySentOn';
     private const WEEKLY_SUMMARY_OUTCOME_KEY = 'weeklySummaryOutcome';
@@ -282,8 +285,10 @@ class NotificationService extends Component
 
     /**
      * Email that a winner was applied automatically ("When a winner is found")
+     *
+     * @param string|null $notShown Why a winner that would be shown to everyone isn't
      */
-    public function sendWinnerApplied(Test $test, array $stats): void
+    public function sendWinnerApplied(Test $test, array $stats, ?string $notShown = null): void
     {
         $winner = $stats['winner'] !== null ? self::label($stats, $stats['winner']) : 'None';
 
@@ -291,7 +296,8 @@ class NotificationService extends Component
             $action = "The test has ended and {$winner} is now shown to everyone on the original page.";
         } else {
             $action = 'The test has ended. Every visitor now sees the original page'
-                . ($stats['winner'] === Test::VARIANT_CONTROL ? ', the winner.' : '.');
+                . ($stats['winner'] === Test::VARIANT_CONTROL ? ', the winner.' : '.')
+                . ($notShown !== null ? "\n" . self::NOT_SHOWN . $notShown : '');
         }
 
         $body = str_replace(
@@ -416,8 +422,10 @@ class NotificationService extends Component
 
     /**
      * Email that a scheduled test ended
+     *
+     * @param string|null $notShown Why a winner that would be shown to everyone isn't
      */
-    public function sendScheduledEnd(Test $test, array $stats): void
+    public function sendScheduledEnd(Test $test, array $stats, ?string $notShown = null): void
     {
         $body = "The A/B test '{$test->name}' ended on schedule.\n\n";
 
@@ -432,6 +440,8 @@ class NotificationService extends Component
             if ($test->isServingWinner()) {
                 $body .= 'It is now shown to ' . self::winnerAudience($test)
                     . " on the original page.\n";
+            } elseif ($notShown !== null) {
+                $body .= self::NOT_SHOWN . $notShown . "\n";
             }
         } elseif ($stats['verdictReady']) {
             $body .= self::noWinner($stats) . self::pastWinner($stats) . "\n"

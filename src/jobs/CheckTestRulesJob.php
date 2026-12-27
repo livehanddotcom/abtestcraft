@@ -37,6 +37,10 @@ class CheckTestRulesJob extends BaseJob
     {
         // Orders arriving from now on queue another check
         Craft::$app->getCache()->delete(self::cacheKey($this->testId));
+        if (!Craft::$app->getPlugins()->isPluginEnabled('abtestcraft')) {
+            // Switched off while this waited (R43-J-1). Switched on, the next check of every test covers it.
+            return;
+        }
         ABTestCraft::getInstance()->state->set(self::stateKey($this->testId), '0');
 
         $test = ABTestCraft::getInstance()->tests->getTestById($this->testId);
