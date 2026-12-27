@@ -5620,13 +5620,23 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame([], $lines($page));
     }
 
+    /** @return array<string, array{0: string[]}> What the page is saved with after it got the lines */
+    public static function savesAfterTheLines(): array
+    {
+        return ['removed right away' => [[]], 'removed after another save of the page' => [['Saved again']]];
+    }
+
     /**
      * And a line that got into the variant that way: the variant's editor removed it in the block's slideout, and the
-     * page's next save brought it back (Craft 5.9.13 to 5.11)
+     * page's next save brought it back (Craft 5.9.13 to 5.11). It did so on more versions, and each time, if the group
+     * had been merged in a later second than the page's had changed in: the block in it is merged by itself then
+     * (R50-K-1)
      *
      * @group needs-slideouts
+     * @dataProvider savesAfterTheLines
+     * @param string[] $saves
      */
-    public function testALineRemovedInItsBlocksSlideoutStaysRemoved(): void
+    public function testALineRemovedInItsBlocksSlideoutStaysRemoved(array $saves): void
     {
         $on = $this->testWithSlideouts();
         ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner] = $on;
@@ -5646,14 +5656,22 @@ class VariantDraftsIntegrationTest extends Unit
             'new2' => ['type' => $lineType, 'enabled' => true, 'title' => 'Z2', 'fields' => []],
         ]]);
         $this->saveByItself($block, []);
+        $savePage = function (string $title) use ($page, $test, $y1, $field): array {
+            Clock::nextSecond();
+            $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+            $this->saveAs($page, ['title' => $title]);
+            RequestEnd::reach();
+            $this->assertSame($title, $test->getVariantEntry()->title);
+
+            return $this->blockTitles($y1($test->getVariantEntry()), $field->handle);
+        };
+        array_map($savePage, $saves);
         $this->assertSame(['Z1', 'Z2'], $this->blockTitles($y1($test->getVariantEntry()), $field->handle));
         Clock::nextSecond();
         $editInVariant('Y1 (variant)', fn(Slideout $slideout) => $slideout->remove($field->handle, 'Z1'));
 
-        $this->saveAs(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), ['title' => 'Changed']);
-        RequestEnd::reach();
-        $this->assertSame('Changed', $test->getVariantEntry()->title);
-        $this->assertSame(['Z2'], $this->blockTitles($y1($test->getVariantEntry()), $field->handle));
+        $this->assertSame(['Z2'], $savePage('Changed'));
+        $this->assertSame(['Z2'], $savePage('Changed again'));
         $this->publishWinner($test);
         $this->assertSame(['Z2'], $this->blockTitles($y1($page), $field->handle));
     }

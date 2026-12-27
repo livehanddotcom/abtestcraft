@@ -551,6 +551,7 @@ class VariantDraftsService extends Component
         $this->prepareCopies($draft);
         // (before the rest: that changes when blocks were last merged, which this goes by, R22-R-2)
         $this->noteRemovedBlocks((int) $draft->id);
+        $removed = $this->removedBlocks[(int) $draft->id];
         [$changedIds, $apartIds] = $this->settleRemovedBlocks($draft);
         // The merge brings the draft's own copies everything they didn't change themselves, as it should. Going by
         // what Craft still had recorded for the page's blocks, publishing put a block's old text back, and a revert
@@ -566,7 +567,11 @@ class VariantDraftsService extends Component
         } finally {
             unset($this->removedBlocks[(int) $draft->id]);
         }
-        $this->mergeApart($apartIds);
+        if ($apartIds !== []) {
+            $this->mergeApart($apartIds);
+            // (that gave them what the variant had removed from them once more, R50-K-1)
+            $this->takeOut($removed);
+        }
         $this->untieBlockOrder((int) $draft->id, $before);
         NeoBlocks::putBack($draft, $neoBlocks, $isOutdated || !$isLast, $isOutdated && $isInFull);
     }
