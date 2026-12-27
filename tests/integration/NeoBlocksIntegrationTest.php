@@ -41,26 +41,28 @@ class NeoBlocksIntegrationTest extends Unit
     public function testAVariantKeepsItsNeoBlocksInTheirOrder(): void
     {
         ['page' => $page, 'draft' => $draft, 'a' => $a, 'fieldId' => $fieldId] = $this->testWithoutA();
-        [$b, $c, $d] = array_map(fn(string $title) => $this->block($title, $fieldId), ['B', 'C', 'D']);
+        [$b, $c, $d, $e] = array_map(fn(string $title) => $this->block($title, $fieldId), ['B', 'C', 'D', 'E']);
         $own = $this->block('Own', $fieldId);
-        $ownB = $this->block('B (variant)', $fieldId, $b);
-        $this->place($draft, [[$own, 1], [$ownB, 1], [$c, 2], [$d, 1]]);
-        $this->assertSame(['Own', 'B (variant)', '- C', 'D'], $this->placed($draft));
+        [$ownB, $ownE] = [$this->block('B (variant)', $fieldId, $b), $this->block('E (variant)', $fieldId, $e)];
+        $this->place($draft, [[$own, 1], [$ownB, 1], [$c, 2], [$d, 1], [$ownE, 2]]);
+        $this->assertSame(['Own', 'B (variant)', '- C', 'D', '- E (variant)'], $this->placed($draft));
 
         Clock::nextSecond();
         [$new, $last] = [$this->block('New in B', $fieldId), $this->block('Last', $fieldId)];
         $copies = [];
-        $this->whenMerged($draft, function (Structures $structures) use ($a, $c, $d, $ownB, $new, $last, $fieldId, &$copies): void {
+        $this->whenMerged($draft, function (Structures $structures) use ($a, $c, $d, $ownB, $ownE, $new, $last, $fieldId, &$copies): void {
             $copyOfA = $this->block('A', $fieldId, $a);
             $structures->prependToRoot($this->structureId, $copyOfA, Structures::MODE_INSERT);
-            $structures->moveBefore($this->structureId, $ownB, $copyOfA, Structures::MODE_AUTO);
+            foreach ([$ownB, $ownE] as $changed) {
+                $structures->moveBefore($this->structureId, $changed, $copyOfA, Structures::MODE_AUTO);
+            }
             if ($copies === []) {
                 $copies = [$this->block('New in B', $fieldId, $new), $this->block('Last', $fieldId, $last)];
                 $structures->moveAfter($this->structureId, $copies[0], $c, Structures::MODE_INSERT);
                 $structures->moveAfter($this->structureId, $copies[1], $d, Structures::MODE_INSERT);
             }
         });
-        $expected = ['Own', 'B (variant)', '- C', '- New in B', 'D', 'Last'];
+        $expected = ['Own', 'B (variant)', '- C', '- New in B', 'D', '- E (variant)', 'Last'];
         foreach (['corrected', 'corrected again'] as $title) {
             $this->saveAs($page, ['title' => $title]);
             RequestEnd::reach();
@@ -117,6 +119,7 @@ class NeoBlocksIntegrationTest extends Unit
             'reverted, it had its own' => ['A', 'Own'],
             'reverted, its editor removed it' => ['Own'],
             'saved again' => ['A', 'Own'],
+            'corrected, its editor removed its own' => ['Own'],
             'another field' => ['A', 'Own'],
         ];
         foreach ($cases as $case => $expected) {
@@ -125,7 +128,7 @@ class NeoBlocksIntegrationTest extends Unit
             $this->place($draft, [[$own, 1]]);
             if (in_array($case, ['reverted', 'saved again'], true)) {
                 Db::insert(Table::ELEMENTS_OWNERS, ['elementId' => $a->id, 'ownerId' => $draft->id, 'sortOrder' => 1]);
-            } elseif ($case === 'reverted, it had its own') {
+            } elseif (str_ends_with($case, 'its own')) {
                 $copy = $this->block('A', $fieldId, $a);
                 Db::insert(Table::ELEMENTS_OWNERS, ['elementId' => $copy->id, 'ownerId' => $draft->id, 'sortOrder' => 1]);
                 Craft::$app->getElements()->deleteElement($copy);
