@@ -36,7 +36,7 @@ final class EntryTypeSwitch
         RecordedChanges::passOn((int) $entry->id, $nextFields);
 
         // An entry can have had its next type before. What it had changed in the fields that only that one has may be
-        // gone since: Craft cleans up from 5.8.16 on. If it still counted as changed, they'd stay empty when the page
+        // gone since: most versions of Craft clean up. If it still counted as changed, they'd stay empty when the page
         // has something in them again (R48-D1)
         $otherPlaces = array_diff(
             self::placesWithContent($nextLayout),
@@ -76,7 +76,7 @@ final class EntryTypeSwitch
             }
         }
 
-        // (Craft before 5.8.16 never cleans up the old places, and may read those rather than the new ones)
+        // (Craft 5.4 to 5.8.15 never cleans up the old places, and may read those rather than the new ones)
         $isCleanedUp = version_compare(Craft::$app->getVersion(), '5.8.16', '>=');
 
         return $isCleanedUp ? $carried : array_diff_key($carried, $nextFields);

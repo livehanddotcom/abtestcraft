@@ -3647,9 +3647,9 @@ class VariantDraftsIntegrationTest extends Unit
             [$expected[0][0], $expected[1][0]] = ['Intro 0', 'Intro 1'];
         }
         $this->assertSame($expected, $see($variantId));
-        // (R48-D1: what the variant had there itself is gone with the switch. So it has what the page has. Craft before
-        // 5.8.16 doesn't clean up, so both have their own again)
-        $isCleanedUp = version_compare(Craft::$app->getVersion(), '5.8.16', '>=');
+        // (R48-D1: what the variant had there itself is gone with the switch. So it has what the page has. Where Craft
+        // doesn't clean up, both have their own again)
+        $isCleanedUp = !$this->craftKeepsFormerContents();
         $seeOnly = fn(int $id): array => array_map(fn(int $language) => (string) $in($id, $language)->getFieldValue($only), [0, 1]);
         if ($then !== 'published') {
             $pagesOnly = $seeOnly($page->id);
@@ -3711,11 +3711,22 @@ class VariantDraftsIntegrationTest extends Unit
         }
         $other = 1 - $switched;
         $seeOnly = fn(int $id): string => (string) $in($id, $other)->getFieldValue($only);
-        $this->assertSame("Variant {$other}", $seeOnly($variantId));
+        // (up to Craft 5.3, a save writes all contents anew, in every language. So it's gone there too, as on the page)
+        $isStillThere = version_compare(Craft::$app->getVersion(), '5.4.0', '>=');
+        $this->assertSame($isStillThere ? "Variant {$other}" : $seeOnly($page->id), $seeOnly($variantId));
         $edit($page->id, $other, [$only => 'Later']);
-        $this->assertSame("Variant {$other}", $seeOnly($variantId));
+        $expected = $isStillThere ? "Variant {$other}" : 'Later';
+        $this->assertSame($expected, $seeOnly($variantId));
         $this->publishWinner($test);
-        $this->assertSame("Variant {$other}", $seeOnly($page->id));
+        $this->assertSame($expected, $seeOnly($page->id));
+    }
+
+    /** Whether an entry that gets another type keeps what was in the fields that only its former type has */
+    private function craftKeepsFormerContents(): bool
+    {
+        $version = Craft::$app->getVersion();
+
+        return version_compare($version, '5.4.0', '>=') && version_compare($version, '5.8.16', '<');
     }
 
     /** @return array<string, array{int, bool}> The language that the page is switched in, and whether it's reverted */
@@ -3906,6 +3917,8 @@ class VariantDraftsIntegrationTest extends Unit
             fn(int $language) => array_map(fn(string $field) => (string) $in($id, $language)->getFieldValue($field), $fields),
             [0, 1]
         );
+        // (or Craft makes no revision of the next save)
+        Clock::nextSecond();
 
         return ['page' => $page, 'types' => [$own, $another], 'fields' => $fields, 'in' => $in, 'see' => $see];
     }
@@ -4015,6 +4028,10 @@ class VariantDraftsIntegrationTest extends Unit
      */
     public function testAVariantsBlockHasThePagesTextOnceThePagesHasItsTypeBack(): void
     {
+        if (version_compare(Craft::$app->getVersion(), '5.4.0', '<')) {
+            // (see the README. From 5.4 to 5.6.1 the variant's own text is still there)
+            $this->markTestSkipped("Craft before 5.6.2 doesn't bring the page's text into a block that a draft has changed");
+        }
         ['page' => $page, 'types' => $types, 'fields' => $fields, 'blockIn' => $blockIn, 'save' => $save] = $this->pageWithABlockForTwoTypes();
         $fields[1] = $this->addField([$types[0]], \craft\fields\PlainText::class);
         $values = fn(int $id): array => array_map(fn(string $field) => $blockIn($id, 0)->getFieldValue($field), $fields);
@@ -4034,9 +4051,8 @@ class VariantDraftsIntegrationTest extends Unit
             Clock::nextSecond();
             $this->assertSame($type->id, $blockIn($variantId, 0)->getTypeId());
         }
-        // (Craft before 5.8.16 doesn't clean up, so it has its own again)
-        $isCleanedUp = version_compare(Craft::$app->getVersion(), '5.8.16', '>=');
-        $expected = ['Variant', $isCleanedUp ? 'Page again' : 'Variant'];
+        // (where Craft doesn't clean up, it has its own again)
+        $expected = ['Variant', $this->craftKeepsFormerContents() ? 'Variant' : 'Page again'];
         $this->assertSame($expected, $values($variantId));
         $this->publishWinner($test);
         $this->assertSame($expected, $values($page->id));
