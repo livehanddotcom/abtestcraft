@@ -109,6 +109,24 @@ final class RecordedChanges
         }
     }
 
+    /**
+     * What's recorded as changed in fields of an entry counts as changed in those that take their places
+     *
+     * @param array<string, FieldInterface> $nextFields By the place of the field before it
+     */
+    public static function passOn(int $id, array $nextFields): void
+    {
+        $changes = (new Query())
+            ->from(Table::CHANGEDFIELDS)
+            ->where(['elementId' => $id, 'layoutElementUid' => array_keys($nextFields)])
+            ->all();
+        foreach ($changes as $change) {
+            $field = $nextFields[$change['layoutElementUid']];
+            $place = ['fieldId' => $field->id, 'layoutElementUid' => $field->layoutElement->uid];
+            Db::upsert(Table::CHANGEDFIELDS, $place + $change, false, [], false);
+        }
+    }
+
     /** @return string[] */
     private static function attributesOf(ElementInterface $element): array
     {

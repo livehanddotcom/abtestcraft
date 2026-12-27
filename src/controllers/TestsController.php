@@ -1098,12 +1098,13 @@ class TestsController extends Controller
             return $this->redirectToPostedUrl($test);
         }
 
+        // Also flashed for JSON requests: the page that sent it reloads, and shows it then
         $message = $resuming ? 'Test resumed.' : 'Test started.';
+        Craft::$app->getSession()->setNotice($message);
         if (Craft::$app->getRequest()->getAcceptsJson()) {
             return $this->asSuccess($message);
         }
 
-        Craft::$app->getSession()->setNotice($message);
         return $this->redirectToPostedUrl($test);
     }
 
@@ -1126,11 +1127,13 @@ class TestsController extends Controller
             return $this->redirectToPostedUrl($test);
         }
 
+        // Also flashed for JSON requests, as in actionStart()
+        $message = 'Test paused.';
+        Craft::$app->getSession()->setNotice($message);
         if (Craft::$app->getRequest()->getAcceptsJson()) {
-            return $this->asSuccess('Test paused.');
+            return $this->asSuccess($message);
         }
 
-        Craft::$app->getSession()->setNotice('Test paused.');
         return $this->redirectToPostedUrl($test);
     }
 

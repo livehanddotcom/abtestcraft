@@ -12,6 +12,7 @@ use craft\controllers\ElementsController;
 use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Entry;
+use craft\events\DefineElementEditorHtmlEvent;
 use craft\fields\Matrix;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\ElementHelper;
@@ -53,6 +54,9 @@ final class OpenDraftForm
 {
     public const PARAM = 'abtestcraftOpened';
 
+    /** How Craft's script names Preview's form, before a number */
+    public const PREVIEW_CONTAINER = 'lp-editor-';
+
     private const BLOCKS = 'blocks';
     private const BLOCK_ATTRIBUTES = ['title', 'slug', 'enabled'];
     private const BLOCK_KEYS = ['type', 'fields', 'siteId', 'collapsed', ...self::BLOCK_ATTRIBUTES];
@@ -81,6 +85,28 @@ final class OpenDraftForm
                 }
             });
         });
+        // Preview has a form of its own: the fields in the middle of the editor, without the sidebar where the input is
+        // otherwise. So what the page got while a variant's Preview was open was undone (R47-C-5)
+        Event::on(
+            ElementsController::class,
+            ElementsController::EVENT_DEFINE_EDITOR_CONTENT,
+            static function (DefineElementEditorHtmlEvent $event) {
+                $entry = $event->element;
+                if ($entry instanceof Entry && self::isPreview()) {
+                    FailOpen::run('Noting what Preview opened with', static function () use ($event, $entry) {
+                        $event->html .= self::inputFor($entry);
+                    });
+                }
+            }
+        );
+    }
+
+    /** Whether Craft's script asks for Preview's form. (In the first versions of Craft 5, that's the editor's) */
+    private static function isPreview(): bool
+    {
+        $container = Craft::$app->getRequest()->getHeaders()->get('X-Craft-Container-Id');
+
+        return is_string($container) && str_starts_with($container, self::PREVIEW_CONTAINER);
     }
 
     /**
@@ -129,7 +155,7 @@ final class OpenDraftForm
             ? json_decode($params[self::PARAM], true)
             : null;
         $draftId = (int) ($params['draftId'] ?? 0);
-        // (Preview's own form doesn't say what it had)
+        // (a form that was opened before an update may not say what it had)
         if (!is_array($opened) && (!$draftId || !self::hasEntriesInText($params))) {
             return;
         }
@@ -146,8 +172,9 @@ final class OpenDraftForm
             }
             $params = self::withoutUntouchedTexts($params, $opened ?? [], $draft);
         } elseif (is_array($opened) && !empty($params['ownerId'])) {
-            // A slideout: the block, or the draft of it that what's typed goes to
-            $pageId = self::pageOfVariantWith((int) $params['ownerId']);
+            // A slideout: the block, or the draft of it that what's typed goes to. As it's saved, what it's in may have
+            // become the variant's own, and Craft says which that is. What it was in is the page's only then (R47-C-6)
+            $pageId = self::pageOfVariantWith((int) (($params['newOwnerId'] ?? null) ?: $params['ownerId']));
             $block = $draft ?? $query->id((int) ($params['elementId'] ?? 0))->one();
             if ($pageId !== null && $block !== null) {
                 $params = self::withoutStaleValues($params, $opened, $block);

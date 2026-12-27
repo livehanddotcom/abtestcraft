@@ -1446,6 +1446,36 @@ class VariantBlocksIntegrationTest extends Unit
         $this->assertSame($variant, $this->shown($page, $on));
     }
 
+    /**
+     * R47-C-6: a card inside a block that the form shows as it is. The variant shares that block with the page until the
+     * card's slideout is saved, and has its own copy then. Craft names both, and the page's was looked at: the title
+     * that the page had changed meanwhile was put back
+     *
+     * @group needs-slideouts
+     */
+    public function testASlideoutInASharedBlockKeepsWhatThePageChanged(): void
+    {
+        $on = $this->testWithSlideouts();
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        $text = $this->textField($inner, $this->nestedMatrix($matrix)[2]);
+        $this->showAs(Matrix::VIEW_MODE_BLOCKS, $matrix);
+        $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+        $y1 = $form->block($matrix, 'X')->open($inner, 'Y1');
+        $list = array_map('strval', array_slice($this->idsIn($page, $on), 1, 3));
+        $this->saveBlocks($page, $matrix, ['X', 'K'], ['X' => $group('X', [
+            'sortOrder' => $list,
+            'entries' => [$list[0] => $item('Y1 (new)')],
+        ])]);
+
+        $y1->type(null, [$text => 'Typed'])->save();
+        $form->save();
+        $variant = ['X', '- Y1 (new): Typed', '- Y2', '- Y3', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->assertSame(['X', '- Y1 (new)', '- Y2', '- Y3', 'K'], $this->shown($page, $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+    }
+
     /** @return array<string, array{int, bool, int}> */
     public static function slideoutsInOthers(): array
     {

@@ -22,9 +22,6 @@ final class Slideout extends EntryForm
     /** Whether that's still the page's own block, not a draft's own copy */
     private bool $isThePages;
 
-    /** @var array<string, string> The plugin's own input in the form, as it was when that opened */
-    private array $input = [];
-
     protected function __construct(
         private EntryForm $parent,
         private string $field,
@@ -34,10 +31,7 @@ final class Slideout extends EntryForm
         parent::__construct($card, $user);
         $this->openedIn = $parent->elementId;
         $this->isThePages = self::isThePages($card);
-        $input = $card instanceof Entry ? OpenDraftForm::inputFor($card) : '';
-        if (preg_match('/value="([^"]*)"/', $input, $match)) {
-            $this->input = [OpenDraftForm::PARAM => html_entity_decode($match[1])];
-        }
+        $this->readInput($card instanceof Entry ? OpenDraftForm::inputFor($card) : '');
         // (someone who has typed in it before goes on with that, brought up to date as Craft does it)
         $draft = $card::find()->draftOf($card->id)->provisionalDrafts()->draftCreator($user->id)
             ->siteId($card->siteId)->status(null)->one();
@@ -78,7 +72,7 @@ final class Slideout extends EntryForm
 
     protected function data(): array
     {
-        return parent::data() + $this->input + ['fieldId' => $this->entry->fieldId, 'ownerId' => $this->openedIn];
+        return parent::data() + ['fieldId' => $this->entry->fieldId, 'ownerId' => $this->openedIn];
     }
 
     /** (Craft's Cp::elementOwnerIsCanonical()) */

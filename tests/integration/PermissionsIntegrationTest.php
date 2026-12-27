@@ -507,14 +507,21 @@ class PermissionsIntegrationTest extends Unit
         $this->assertTrue($chosen());
     }
 
+    /**
+     * R47-X1: a test's own page reloads right after, so the message was gone before anyone could read it. It waits for the
+     * page as it comes back now
+     */
     public function testStartingAPausedTestSaysItResumed(): void
     {
         $test = $this->createTest(['status' => Test::STATUS_PAUSED, 'pausedAt' => '-1 day']);
         Craft::$app->getUser()->setIdentity($this->admin());
 
-        $result = $this->post('start', ['testId' => $test->id]);
-        $this->assertTrue($result['success'], $result['message']);
-        $this->assertSame('Test resumed.', $result['message']);
+        foreach (['start' => 'Test resumed.', 'pause' => 'Test paused.'] as $action => $message) {
+            $result = $this->post($action, ['testId' => $test->id]);
+            $this->assertTrue($result['success'], $result['message']);
+            $this->assertSame($message, $result['message']);
+            $this->assertStringContainsString($message, json_encode(Craft::$app->getSession()->getAllFlashes(true)));
+        }
     }
 
     /**

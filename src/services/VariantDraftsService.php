@@ -34,6 +34,7 @@ use craft\services\Drafts;
 use craft\services\Elements;
 use craft\services\Revisions;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\EntryTypeSwitch;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\NeoBlocks;
 use livehand\abtestcraft\helpers\NestedElements;
@@ -735,34 +736,22 @@ class VariantDraftsService extends Component
     }
 
     /**
-     * The page has got another entry type, and a merge is about to give it to a draft. Craft keeps what's in a field by
-     * where the type has that field. When an entry gets another type, Craft moves that, from 5.12.8 in every language.
-     * But a merge moved it in the language that the page had been saved in only. In the others, the variant was empty,
-     * and so was the page once that was published (R46-W1-B). So this does for the draft what Craft does for the page.
+     * The page has got another entry type, and a merge is about to give it to a draft. Craft moves what's in the page's
+     * fields along with that: in the language that the page was saved in, and from 5.12.8 in the others too. In a draft
+     * it doesn't: only what the merge changed there was left, and publishing gave the page that (R46-W1-B, R47-Y1-2).
+     * What someone had changed in the draft wasn't known as such any more, so the page's took its place (R47-Y1-1)
      *
      * @param Entry $entry The draft, or its own copy of a block
      */
-    private static function moveContentToTypeOfPage(Entry $entry): void
+    private static function moveFieldsToTypeOfPage(Entry $entry): void
     {
         $page = $entry->getCanonical();
-        if (
-            !$page instanceof Entry
-            || $page->getTypeId() === $entry->getTypeId()
-            || !$entry->isAttributeOutdated('typeId')
-            || $entry->isAttributeModified('typeId')
-        ) {
-            return;
-        }
-        $class = new \ReflectionClass(Entry::class);
-        $method = 'moveCarriedOverContentInOtherSites';
-        if ($class->hasMethod($method) && ABTestCraft::getInstance()->variantBlocks->isInDraft((int) $entry->id)) {
-            $moved = clone $entry;
-            $moved->setTypeId($page->getTypeId());
-            // (looked up now: for a block, Craft needs its site for that)
-            $moved->getType();
-            // (not on any site: it leaves out the one that it's being saved on)
-            $moved->siteId = null;
-            $class->getMethod($method)->invoke($moved, $entry->getTypeId());
+        $getsType = $page instanceof Entry
+            && $page->getTypeId() !== $entry->getTypeId()
+            && $entry->isAttributeOutdated('typeId')
+            && !$entry->isAttributeModified('typeId');
+        if ($getsType && ABTestCraft::getInstance()->variantBlocks->isInDraft((int) $entry->id)) {
+            EntryTypeSwitch::carryFieldsOver($entry, $page->getTypeId());
         }
     }
 
@@ -781,7 +770,7 @@ class VariantDraftsService extends Component
                     $this->compareOnTheSameSite();
                 }
                 if ($element instanceof Entry) {
-                    self::moveContentToTypeOfPage($element);
+                    self::moveFieldsToTypeOfPage($element);
                 }
             };
             FailOpen::runWithoutLimit("Preparing the merge into element {$element->id}", $prepare);

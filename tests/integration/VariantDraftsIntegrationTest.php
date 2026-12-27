@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\base\FieldInterface;
 use craft\elements\db\ElementQuery;
 use craft\elements\Entry;
 use craft\elements\User;
@@ -3498,37 +3499,20 @@ class VariantDraftsIntegrationTest extends Unit
     /**
      * R46-W1-B: someone gives the page another entry type. From 5.12.8, Craft keeps what the page has in its other
      * languages then. A variant got the type too, and was empty there: its visitors saw that at once, and once it was
-     * published, so did everyone. (Some versions before that empty the page there as well)
+     * published, so did everyone. (Some versions before that empty the page as well)
      *
      * @dataProvider languagesOfASwitch
      */
     public function testAVariantKeepsItsLanguagesWhenThePageGetsAnotherType(int $switched): void
     {
-        $this->useLanguages(2);
-        $page = $this->makePage();
-        $isOther = fn(EntryType $other) => $other->hasTitleField && $other->id !== $page->getTypeId()
-            && $other->getFieldLayout()->getTabs() !== [];
-        $otherType = current(array_filter(Craft::$app->getEntries()->getAllEntryTypes(), $isOther));
-        $section = $page->getSection();
-        $types = $section->getEntryTypes();
-        $section->setEntryTypes([...array_filter($types, fn(EntryType $type) => $type->id !== $otherType->id), $otherType]);
-        $this->undo[] = fn() => $section->setEntryTypes($types);
-        $ofEachLanguage = ['translationMethod' => \craft\base\Field::TRANSLATION_METHOD_SITE];
-        $fields = array_map(
-            fn() => $this->addField([$page->getType(), $otherType], \craft\fields\PlainText::class, $ofEachLanguage),
-            ['intro', 'body']
-        );
-        $siteIds = Entry::find()->id($page->id)->site('*')->status(null)->orderBy(['siteId' => SORT_ASC])->select(['elements_sites.siteId'])->column();
-        $this->assertCount(2, $siteIds);
-        $in = fn(int $id, int $language): Entry => Entry::find()->id($id)->drafts(null)->siteId($siteIds[$language])->status(null)->one();
-        $values = fn(int $id, int $language): array => array_map(fn(string $field) => (string) $in($id, $language)->getFieldValue($field), $fields);
+        ['page' => $page, 'types' => $types, 'fields' => $fields, 'in' => $in, 'see' => $see] = $this->pageWithAnotherType();
         $save = function (Entry $entry, array $values): void {
             $this->saveAs($entry, $values);
             RequestEnd::reach();
             Clock::nextSecond();
         };
         foreach ([0, 1] as $language) {
-            $save($in($page->id, $language), ['fieldValues' => array_combine($fields, ["Intro {$language}", "Body {$language}"])]);
+            $save($in($page->id, $language), ['fieldValues' => array_combine($fields, ["Intro {$language}", "Body {$language}", "Badge {$language}"])]);
         }
         $test = $this->createTest($page, Test::STATUS_RUNNING);
         $variantId = (int) $test->getVariantEntry()->id;
@@ -3536,28 +3520,170 @@ class VariantDraftsIntegrationTest extends Unit
         $save($in($variantId, $other), ['fieldValues' => [$fields[1] => 'Variant']]);
 
         $entry = $in($page->id, $switched);
-        $entry->setAttributesFromRequest(['typeId' => $otherType->id]);
+        $entry->setAttributesFromRequest(['typeId' => $types[1]->id]);
         $save($entry, []);
-        $this->assertSame($otherType->id, $in($variantId, $other)->getTypeId());
-        $this->assertSame($values($page->id, $switched), $values($variantId, $switched));
-        $onPage = $values($page->id, $other);
-        $isKept = $onPage === ["Intro {$other}", "Body {$other}"];
+        $this->assertSame($types[1]->id, $in($variantId, $other)->getTypeId());
         if ((new \ReflectionClass(Entry::class))->hasMethod('moveCarriedOverContentInOtherSites')) {
-            $this->assertTrue($isKept);
+            $this->assertSame(["Intro {$other}", "Body {$other}", "Badge {$other}"], $see($page->id)[$other]);
         }
-        $expected = $isKept ? ["Intro {$other}", 'Variant'] : $onPage;
-        $this->assertSame($expected, $values($variantId, $other));
+        $expected = [
+            $switched => ["Intro {$switched}", "Body {$switched}", "Badge {$switched}"],
+            $other => ["Intro {$other}", 'Variant', "Badge {$other}"],
+        ];
+        ksort($expected);
+        $this->assertSame($expected, $see($variantId));
         $this->publishWinner($test);
-        $this->assertSame($expected, $values($page->id, $other));
+        $this->assertSame($expected, $see($page->id));
     }
 
     /**
-     * R47-Y1-1: the same if it's a block of the page that gets another type, once the test has ended: Craft gives it to
+     * R47-Y1-2: the same in Craft's own editor, where someone changes a field at once. Before 5.12.8 Craft kept only that
+     * one in the variant, and emptied its others: there with that save, and in the other language with the next
+     *
+     * @dataProvider waysOnAfterASwitch
+     */
+    public function testAVariantKeepsItsFieldsWhenSomeoneGivesThePageAnotherType(int $switched, string $then): void
+    {
+        ['page' => $page, 'types' => $types, 'fields' => $fields, 'in' => $in, 'see' => $see] = $this->pageWithAnotherType();
+        [$intro, $body, $badge] = $fields;
+        $other = 1 - $switched;
+        // (a text in the page's own type, and a number in the other: Craft doesn't keep that)
+        $price = $this->addField([$types[0]], \craft\fields\PlainText::class);
+        $text = $types[0]->getFieldLayout()->getFieldByHandle($price);
+        $isAnother = fn(FieldInterface $field) => $field->id !== $text->id;
+        $id = current(array_filter(Craft::$app->getFields()->getAllFields(), $isAnother))->id;
+        $this->addToLayout($types[1], new \craft\fields\Number(['id' => $id, 'uid' => $text->uid, 'name' => $price, 'handle' => $price]));
+        $edit = function (int $id, int $language, array $values, ?EntryType $type = null) use ($in): void {
+            $form = EntryForm::of($in($id, $language), $this->admin);
+            ($type === null ? $form : $form->switchType($type->id))->type(null, $values)->save();
+        };
+        foreach ([0, 1] as $language) {
+            $edit($page->id, $language, [$intro => "Intro {$language}", $body => "Body {$language}", $badge => "Badge {$language}", $price => '100']);
+        }
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $variantId = (int) $test->getVariantEntry()->id;
+        foreach ([0, 1] as $language) {
+            $edit($variantId, $language, [$body => "Variant {$language}"]);
+        }
+        $expected = [['Intro 0', 'Variant 0', 'Badge 0'], ['Intro 1', 'Variant 1', 'Badge 1']];
+        $this->assertSame($expected, $see($variantId));
+        $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)->orderBy(['elements.id' => SORT_DESC])->one();
+
+        $edit($page->id, $switched, [$intro => 'Switched'], $types[1]);
+        // (Craft before 5.8.16 can lose what's typed along with that, on the page itself)
+        $expected[$switched][0] = $see($page->id)[$switched][0];
+        if (version_compare(Craft::$app->getVersion(), '5.8.16', '>=')) {
+            $this->assertSame('Switched', $expected[$switched][0]);
+        }
+        // (from Craft 5.12.6 on, all of the page's fields in that language count as changed. The variant keeps its own)
+        $this->assertSame($expected, $see($variantId));
+        $this->assertSame($types[1]->id, $in($variantId, $other)->getTypeId());
+        $edit($page->id, $other, [$intro => 'Later']);
+        $expected[$other][0] = 'Later';
+        $this->assertSame($expected, $see($variantId));
+        // (before that, an entry can go on showing what it had with its former type)
+        $prices = fn(int $id): array => array_map(fn(int $language) => $in($id, $language)->getFieldValue($price), [0, 1]);
+        if (version_compare(Craft::$app->getVersion(), '5.8.16', '>=')) {
+            $this->assertSame($prices($page->id), $prices($variantId));
+        }
+
+        if ($then === 'switched back') {
+            $edit($page->id, $switched, [$badge => 'Back'], $types[0]);
+            $expected[$switched][2] = 'Back';
+            $this->assertSame($types[0]->id, $in($variantId, $other)->getTypeId());
+        } elseif ($then === 'reverted') {
+            $this->revertTo($revision);
+            [$expected[0][0], $expected[1][0]] = ['Intro 0', 'Intro 1'];
+        }
+        $this->assertSame($expected, $see($variantId));
+        $this->publishWinner($test);
+        $this->assertSame($expected, $see($page->id));
+    }
+
+    /** @return array<string, array{int, string}> */
+    public static function waysOnAfterASwitch(): array
+    {
+        return [
+            'in the first language' => [0, 'published'],
+            'in the second' => [1, 'published'],
+            'in the first, and back' => [0, 'switched back'],
+            'in the second, and back' => [1, 'switched back'],
+            'in the first, and reverted' => [0, 'reverted'],
+            'in the second, and reverted' => [1, 'reverted'],
+        ];
+    }
+
+    /**
+     * A page in two languages, in a section with another entry type than its own, and three fields that both types have,
+     * with other values in each language
+     *
+     * @return array<string, mixed> page, types (its own and the other), fields (their handles), in (what an entry is in a
+     * language, by their IDs' order), see (what an entry has in the fields, in each language)
+     */
+    private function pageWithAnotherType(): array
+    {
+        $this->useLanguages(2);
+        [$page] = $this->makeVersionedPage();
+        [$own, $another] = [$page->getType(), $this->anotherTypeFor($page)];
+        $ofEachLanguage = ['translationMethod' => \craft\base\Field::TRANSLATION_METHOD_SITE];
+        $fields = array_map(
+            fn() => $this->addField([$own, $another], \craft\fields\PlainText::class, $ofEachLanguage),
+            ['intro', 'body', 'badge']
+        );
+        $siteIds = Entry::find()->id($page->id)->site('*')->status(null)->orderBy(['siteId' => SORT_ASC])->select(['elements_sites.siteId'])->column();
+        $this->assertCount(2, $siteIds);
+        $in = fn(int $id, int $language): Entry => Entry::find()->id($id)->drafts(null)->siteId($siteIds[$language])->status(null)->one();
+        $see = fn(int $id): array => array_map(
+            fn(int $language) => array_map(fn(string $field) => (string) $in($id, $language)->getFieldValue($field), $fields),
+            [0, 1]
+        );
+
+        return ['page' => $page, 'types' => [$own, $another], 'fields' => $fields, 'in' => $in, 'see' => $see];
+    }
+
+    /** Another entry type than the page's own, which its section has too now */
+    private function anotherTypeFor(Entry $page): EntryType
+    {
+        $isOther = fn(EntryType $type) => $type->hasTitleField && $type->id !== $page->getTypeId() && $type->getFieldLayout()->getTabs() !== [];
+        $another = current(array_filter(Craft::$app->getEntries()->getAllEntryTypes(), $isOther));
+        $section = $page->getSection();
+        $before = $section->getEntryTypes();
+        $section->setEntryTypes([...array_filter($before, fn(EntryType $type) => $type->id !== $another->id), $another]);
+        $this->undo[] = fn() => $section->setEntryTypes($before);
+
+        return $another;
+    }
+
+    /**
+     * The order that the variant's editor gave its blocks is a change of its own too
+     */
+    public function testAVariantKeepsTheOrderOfItsBlocksWhenThePageGetsAnotherType(): void
+    {
+        ['page' => $page, 'matrix' => $matrix] = $this->pageWithAGroup();
+        $another = $this->anotherTypeFor($page);
+        $this->addToLayout($another, Craft::$app->getFields()->getFieldByHandle($matrix));
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['K', 'X']);
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $entry = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        $entry->setAttributesFromRequest(['typeId' => $another->id]);
+        $this->saveAs($entry, []);
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $this->assertSame($another->id, $test->getVariantEntry()->getTypeId());
+        $this->assertSame([['X', 'K'], ['K', 'X']], [$this->blockTitles($page, $matrix), $this->blockTitles($test->getVariantEntry(), $matrix)]);
+        $this->publishWinner($test);
+        $this->assertSame(['K', 'X'], $this->blockTitles($page, $matrix));
+    }
+
+    /**
+     * R47-Y1-1: the same if it's a block of the page that gets another type. Once the test has ended, Craft gives that to
      * the variant's own copy as someone opens the draft
      *
-     * @dataProvider languagesOfASwitch
+     * @dataProvider timesOfASwitch
      */
-    public function testAVariantsBlockKeepsItsLanguagesWhenThePagesGetsAnotherType(int $switched): void
+    public function testAVariantsBlockKeepsItsWordsWhenThePagesGetsAnotherType(int $switched, bool $isEnded): void
     {
         $this->useLanguages(2);
         ['page' => $page, 'matrix' => $matrix, 'inner' => $inner] = $this->pageWithAGroup();
@@ -3566,7 +3692,8 @@ class VariantDraftsIntegrationTest extends Unit
             fn(Entry $block) => Craft::$app->getEntries()->getEntryTypeById($block->getTypeId()),
             [$k, $this->blocksOf($x, $inner)[0]],
         );
-        foreach (self::fieldsInLayouts() as $field) {
+        // (from Craft 5.6 to 5.8.15, a query for blocks asks the field itself which types there are)
+        foreach ([...self::fieldsInLayouts(), Craft::$app->getFields()->getFieldByHandle($matrix)] as $field) {
             if ($field->handle === $matrix) {
                 $before = $field->getEntryTypes();
                 $field->setEntryTypes([...$before, $types[1]]);
@@ -3593,31 +3720,56 @@ class VariantDraftsIntegrationTest extends Unit
         $variantId = (int) $test->getVariantEntry()->id;
         $other = 1 - $switched;
         $save($variantId, $other, [$fields[1] => 'Variant']);
+        $save($variantId, $switched, [$fields[0] => 'Variant']);
         $this->assertNotSame($blockIn($page->id, $other)->id, $blockIn($variantId, $other)->id);
-        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        if ($isEnded) {
+            $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+        }
 
         $block = $blockIn($page->id, $switched);
         $block->setAttributesFromRequest(['typeId' => $types[1]->id]);
         $this->saveAs($block, []);
         Clock::nextSecond();
-        Craft::$app->getElements()->mergeCanonicalChanges($in($variantId, $switched));
+        $isEnded ? Craft::$app->getElements()->mergeCanonicalChanges($in($variantId, $switched)) : RequestEnd::reach();
+        Clock::nextSecond();
         $this->assertSame($types[1]->id, $blockIn($variantId, $other)->getTypeId());
-        $onPage = $values($page->id, $other);
+        [$here, $onPage] = [$values($page->id, $switched), $values($page->id, $other)];
         $isKept = $onPage === ["Intro {$other}", "Body {$other}"];
         if ((new \ReflectionClass(Entry::class))->hasMethod('moveCarriedOverContentInOtherSites')) {
             $this->assertTrue($isKept);
+            $this->assertSame(["Intro {$switched}", "Body {$switched}"], $here);
         }
-        $expected = $isKept ? ["Intro {$other}", 'Variant'] : $onPage;
-        $this->assertSame($expected, $values($variantId, $other));
-        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
-        RequestEnd::reach();
-        $this->assertSame($expected, $values($page->id, $other));
+        // (a running test's variant gets what the page has in the fields that it hasn't changed itself, and some versions
+        // of Craft empty those of the page's block)
+        $expected = [$isEnded ? "Intro {$other}" : $onPage[0], 'Variant'];
+        $expectedHere = ['Variant', $isEnded ? "Body {$switched}" : $here[1]];
+        $this->assertSame([$expected, $expectedHere], [$values($variantId, $other), $values($variantId, $switched)]);
+        if ($isEnded) {
+            $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+            RequestEnd::reach();
+        } else {
+            $this->publishWinner($test);
+        }
+        $this->assertContains($values($page->id, $switched), [$expectedHere, ['Variant', $here[1]]]);
+        // (where Craft has emptied the page's block, that can count as a change of the page, and win)
+        $this->assertContains($values($page->id, $other), $isKept ? [$expected] : [$expected, $onPage]);
     }
 
     /** @return array<string, array{int}> */
     public static function languagesOfASwitch(): array
     {
         return ['in the first language' => [0], 'in the second' => [1]];
+    }
+
+    /** @return array<string, array{int, bool}> */
+    public static function timesOfASwitch(): array
+    {
+        return [
+            'in the first language' => [0, false],
+            'in the second' => [1, false],
+            'in the first, of an ended test' => [0, true],
+            'in the second, of an ended test' => [1, true],
+        ];
     }
 
     /**
@@ -4723,6 +4875,41 @@ class VariantDraftsIntegrationTest extends Unit
         $this->publishWinner($test);
         $live = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one()->getFieldValue($matrix)->status(null)->all();
         $this->assertSame([['X', true], ['K', true], ['Mine', true]], array_map(fn(Entry $b) => [$b->title, $b->enabled], $live));
+    }
+
+    /**
+     * R47-C-5: Preview has a form of its own, and that didn't say what it had. Whatever someone changed there undid what
+     * the page had got since it opened: the page's new name at once, and a new block along with any change to the list
+     *
+     * @group needs-slideouts
+     */
+    public function testWhatThePageGetsWhilePreviewIsOpenStays(): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $this->testWithSlideouts();
+        $see = fn(Entry $entry): array => [$entry->title, $this->blockTitles($entry, $matrix)];
+        $variant = $test->getVariantEntry();
+        [$name, $blocks] = $see($variant);
+        $form = EntryForm::ofPreview($variant, $this->admin);
+        $uids = $form->blocks($matrix);
+
+        $ids = array_map(fn(Entry $block) => (string) $block->id, $this->blocksOf($page, $matrix));
+        $list = ['sortOrder' => [...$ids, 'new1'], 'entries' => ['new1' => $group('New', null)]];
+        $this->saveAs($page, ['title' => "{$name}, new", 'fieldValues' => [$matrix => $list]]);
+        RequestEnd::reach();
+        Clock::nextSecond();
+        $this->assertSame(["{$name}, new", [...$blocks, 'New']], $see($test->getVariantEntry()));
+
+        // Someone removes the last block there. Its form has the old name, and nothing of the new block
+        $form->type(null, [$matrix => ['sortOrder' => [$uids[$blocks[0]]], 'entries' => []]]);
+        $this->assertSame(["{$name}, new", [$blocks[0], 'New']], $see($test->getVariantEntry()));
+        $form->type('Typed in Preview');
+        $expected = ['Typed in Preview', [$blocks[0], 'New']];
+        $this->assertSame($expected, $see($test->getVariantEntry()));
+        $this->publishWinner($test);
+        $this->assertSame($expected, $see(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one()));
+        // (what tells that form from the editor's own)
+        $script = (string) file_get_contents(Craft::getAlias('@app/web/assets/cp/dist/cp.js'));
+        $this->assertStringContainsString('"' . OpenDraftForm::PREVIEW_CONTAINER . '"', $script);
     }
 
     /**

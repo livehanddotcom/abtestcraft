@@ -1713,8 +1713,8 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
             Craft.sendActionRequest('POST', 'abtestcraft/tests/start', {
                 data: { testId: testId }
-            }).then(function(response) {
-                Craft.cp.displayNotice(response.data?.message || 'Test started.');
+            }).then(function() {
+                // The server flashes "Test started." for the page as it comes back
                 window.location.reload();
             }).catch(function(error) {
                 Craft.cp.displayError(error.response?.data?.message || 'Could not start test.');
@@ -1731,8 +1731,7 @@ ABTestCraft.trackConversion('your-event-name');</code>
 
             Craft.sendActionRequest('POST', 'abtestcraft/tests/pause', {
                 data: { testId: testId }
-            }).then(function(response) {
-                Craft.cp.displayNotice('Test paused.');
+            }).then(function() {
                 window.location.reload();
             }).catch(function(error) {
                 Craft.cp.displayError(error.response?.data?.message || 'Could not pause test.');

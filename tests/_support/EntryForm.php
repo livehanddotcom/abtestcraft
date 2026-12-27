@@ -11,9 +11,12 @@ use craft\controllers\ElementsController;
 use craft\elements\Address;
 use craft\elements\Entry;
 use craft\elements\User;
+use craft\events\DefineElementEditorHtmlEvent;
 use craft\fields\Addresses;
 use craft\helpers\Db;
 use livehand\abtestcraft\helpers\NestedElements;
+use livehand\abtestcraft\helpers\OpenDraftForm;
+use yii\base\Event;
 
 /**
  * Craft's entry editor without a browser, for a page or a draft of it (a variant, say) with blocks shown as cards: it
@@ -34,6 +37,12 @@ class EntryForm
     /** Whether the draft is one of its own, not someone's unsaved changes */
     private bool $isSavedDraft = false;
 
+    /** The entry type that was chosen in this form */
+    private ?int $typeId = null;
+
+    /** @var array<string, string> The plugin's own input in the form, as it was when that opened */
+    private array $input = [];
+
     protected function __construct(protected ElementInterface $entry, protected User $user)
     {
         $this->elementId = (int) $entry->id;
@@ -46,6 +55,30 @@ class EntryForm
         $form->isSavedDraft = $entry->draftId !== null && !$entry->isProvisionalDraft;
 
         return $form;
+    }
+
+    /** Preview's own form for a draft: the fields in the middle of the editor, without the sidebar */
+    public static function ofPreview(Entry $draft, User $user): self
+    {
+        $form = self::of($draft, $user);
+        $headers = Craft::$app->getRequest()->getHeaders();
+        $headers->set('X-Craft-Container-Id', OpenDraftForm::PREVIEW_CONTAINER . '1');
+        try {
+            $event = new DefineElementEditorHtmlEvent(['element' => $draft, 'html' => '<div>Fields</div>', 'static' => false]);
+            Event::trigger(ElementsController::class, ElementsController::EVENT_DEFINE_EDITOR_CONTENT, $event);
+        } finally {
+            $headers->remove('X-Craft-Container-Id');
+        }
+        $form->readInput($event->html);
+
+        return $form;
+    }
+
+    protected function readInput(string $html): void
+    {
+        if (preg_match('/<input[^>]* name="' . OpenDraftForm::PARAM . '" value="([^"]*)"/', $html, $match)) {
+            $this->input = [OpenDraftForm::PARAM => html_entity_decode($match[1])];
+        }
     }
 
     /**
@@ -65,6 +98,14 @@ class EntryForm
         }
 
         return $this;
+    }
+
+    /** Choose another entry type, without saving that */
+    public function switchType(int $typeId): static
+    {
+        $this->typeId = $typeId;
+
+        return $this->type(null);
     }
 
     /** Switch it off, without saving that */
@@ -96,6 +137,12 @@ class EntryForm
     public function open(string $field, string $title): Slideout
     {
         return new Slideout($this, $field, $this->card($field, $title), $this->user);
+    }
+
+    /** A block that the form shows as it is */
+    public function block(string $field, string $title): OpenBlock
+    {
+        return new OpenBlock($this, $field, $this->card($field, $title), $this->user);
     }
 
     /** Delete a card */
@@ -181,7 +228,8 @@ class EntryForm
             'elementId' => $this->openedId(),
             'draftId' => $this->draftId,
             'provisional' => $this->isSavedDraft ? null : 1,
-        ]);
+            'typeId' => $this->typeId,
+        ]) + $this->input;
     }
 
     /**
@@ -246,7 +294,7 @@ class EntryForm
     }
 
     /** @return NestedElementInterface[] Entries, or addresses */
-    private function nested(string $handle): array
+    protected function nested(string $handle): array
     {
         $field = Craft::$app->getFields()->getFieldByHandle($handle);
 
