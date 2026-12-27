@@ -35,6 +35,7 @@ use craft\services\Elements;
 use craft\services\Revisions;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\NeoBlocks;
 use livehand\abtestcraft\helpers\NestedElements;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\helpers\QueuedJobs;
@@ -538,8 +539,10 @@ class VariantDraftsService extends Component
      * Merge the page's changes into one variant draft, on every site: Craft's merge, with what it gets wrong for
      * blocks settled before and after it. Every merge of a variant draft goes through here: one that didn't lost
      * the variant's block order (R18-V2). So does every merge of someone's own draft that Craft wouldn't do itself.
+     *
+     * @param bool $isInFull See mergeIntoVariantDrafts()
      */
-    private function mergePageInto(Entry $draft): void
+    private function mergePageInto(Entry $draft, bool $isInFull = false): void
     {
         $this->prepareCopies($draft);
         // (before the rest: that changes when blocks were last merged, which this goes by, R22-R-2)
@@ -551,6 +554,9 @@ class VariantDraftsService extends Component
         RecordedChanges::addAll($changedIds);
         $this->shareChangedNestedFields((int) $draft->id);
         $before = $this->blockOrder((int) $draft->id);
+        $neoBlocks = NeoBlocks::placesIn($draft);
+        // (or else it was merged at once)
+        $isReverted = $isInFull && ElementHelper::isOutdated($draft);
         try {
             Craft::$app->getElements()->mergeCanonicalChanges($draft);
         } finally {
@@ -558,6 +564,7 @@ class VariantDraftsService extends Component
         }
         $this->mergeApart($apartIds);
         $this->untieBlockOrder((int) $draft->id, $before);
+        NeoBlocks::putBack($draft, $neoBlocks, $isReverted);
     }
 
     /**
@@ -1683,7 +1690,7 @@ class VariantDraftsService extends Component
             }
             // (Merging again is harmless: Craft only merges what changed since the last merge)
             foreach ($tests as $test) {
-                $isMerged = $this->mergeIntoVariantDraftsOf($test);
+                $isMerged = $this->mergeIntoVariantDraftsOf($test, $isInFull);
                 // (repaired: the page may have shown a block twice, and wasn't saved)
                 if ($isRepaired || ($isMerged && $test->isServingWinner())) {
                     $plugin->pageCache->clearTestPages($test);
@@ -1700,7 +1707,7 @@ class VariantDraftsService extends Component
     /**
      * @return bool Whether the test holds a draft
      */
-    private function mergeIntoVariantDraftsOf(Test $test): bool
+    private function mergeIntoVariantDraftsOf(Test $test, bool $isInFull): bool
     {
         $isMerged = false;
         $heldIds = $test->getHeldDraftIds();
@@ -1712,7 +1719,7 @@ class VariantDraftsService extends Component
                 $this->settleRemovedBlocks($draft);
             } elseif ($draft) {
                 // Covers every site; Craft only does this itself when someone opens the draft
-                $this->mergePageInto($draft);
+                $this->mergePageInto($draft, $isInFull);
                 $isMerged = true;
             }
         }
