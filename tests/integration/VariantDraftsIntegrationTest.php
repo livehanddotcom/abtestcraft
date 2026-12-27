@@ -2894,6 +2894,48 @@ class VariantDraftsIntegrationTest extends Unit
         }
     }
 
+    /** @return array<string, array{int}> */
+    public static function eachOfTwoLanguages(): array
+    {
+        return ['in the first language' => [0], 'in the second' => [1]];
+    }
+
+    /**
+     * R49-K-1: Craft itself merges the page into a draft that's older as the draft's form opens, and as it loads again
+     * after it was saved. From 5.12 on, a new entry inside one of the page's blocks makes the page newer, also one that
+     * only the variant gets, or that nobody saves. What a variant had put in another order was recorded as changed for
+     * the language of its form only. So with two, Craft 5.12.6 and later put it back in the page's order
+     *
+     * @dataProvider eachOfTwoLanguages
+     */
+    public function testAVariantKeepsItsOrderWhenCraftMergesByItself(int $changedIn): void
+    {
+        $this->useLanguages(2);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group] = $on = $this->testOnAPageWithAGroup();
+        $x = $this->blocksOf($page, $matrix)[0];
+        [$y1, $y2, $y3] = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($x, $inner));
+        $variantId = (int) $test->getVariantEntry()->id;
+        $siteIds = Entry::find()->id($page->id)->site('*')->status(null)->orderBy(['siteId' => SORT_ASC])->select(['elements_sites.siteId'])->column();
+        $this->assertCount(2, $siteIds);
+        $in = fn(int $id, int $language): Entry => Entry::find()->id($id)->drafts(null)->siteId($siteIds[$language])->status(null)->one();
+        $this->saveBlocks($in($variantId, $changedIn), $matrix, ['K', 'X'], [
+            'X' => $group('X', ['sortOrder' => [$y3, $y1, $y2], 'entries' => []]),
+        ]);
+        $variant = ['K', 'X', '- Y3', '- Y1', '- Y2'];
+
+        $isNewer = ['dateUpdated' => Db::prepareDateForDb(new \DateTime())];
+        Db::update('{{%elements}}', $isNewer, ['id' => [$page->id, $x->id]], [], false);
+        Clock::nextSecond();
+        EntryForm::of($in($variantId, 0), $this->admin);
+        foreach ([0, 1] as $language) {
+            $this->assertSame($variant, $this->shown($in($variantId, $language), $on), "Language {$language}");
+        }
+        $this->publishWinner($test);
+        foreach ([0, 1] as $language) {
+            $this->assertSame($variant, $this->shown($in((int) $page->id, $language), $on), "Published, language {$language}");
+        }
+    }
+
     private function checkBlockOrderSurvivesAPageSave(string $then): void
     {
         $sites = Craft::$app->getSites()->getAllSites();

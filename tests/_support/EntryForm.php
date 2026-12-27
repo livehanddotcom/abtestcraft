@@ -14,6 +14,7 @@ use craft\elements\User;
 use craft\events\DefineElementEditorHtmlEvent;
 use craft\fields\Addresses;
 use craft\helpers\Db;
+use craft\helpers\ElementHelper;
 use livehand\abtestcraft\helpers\NestedElements;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use yii\base\Event;
@@ -50,11 +51,27 @@ class EntryForm
 
     public static function of(Entry $entry, User $user): self
     {
+        $entry = self::broughtUpToDate($entry);
         $form = new self($entry, $user);
         $form->draftId = $entry->draftId === null ? null : (int) $entry->draftId;
         $form->isSavedDraft = $entry->draftId !== null && !$entry->isProvisionalDraft;
 
         return $form;
+    }
+
+    /** Craft merges the page into a draft that's older as its form opens */
+    private static function broughtUpToDate(Entry $entry): Entry
+    {
+        $read = fn(): ?Entry => Entry::find()->draftId($entry->draftId)->provisionalDrafts(null)
+            ->siteId($entry->siteId)->status(null)->one();
+        $draft = $entry->draftId === null || $entry->getIsUnpublishedDraft() ? null : $read();
+        if ($draft === null || !ElementHelper::isOutdated($draft)) {
+            return $entry;
+        }
+        Craft::$app->getElements()->mergeCanonicalChanges($draft);
+        RequestEnd::reach();
+
+        return $read();
     }
 
     /** Preview's own form for a draft: the fields in the middle of the editor, without the sidebar */

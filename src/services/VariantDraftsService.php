@@ -790,6 +790,7 @@ class VariantDraftsService extends Component
                 if (!$isPrepared && $this->getTestUsingDraft((int) $draft->draftId) !== null) {
                     $this->prepareCopies($draft);
                     $this->noteRemovedBlocks((int) $draft->id);
+                    $this->shareChangedNestedFields((int) $draft->id);
                     $this->neoBlocks[(int) $draft->id] = NeoBlocks::prepare($draft);
                 }
             })
