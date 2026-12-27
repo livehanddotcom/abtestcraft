@@ -3551,6 +3551,69 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame($expected, $values($page->id, $other));
     }
 
+    /**
+     * R47-Y1-1: the same if it's a block of the page that gets another type, once the test has ended: Craft gives it to
+     * the variant's own copy as someone opens the draft
+     *
+     * @dataProvider languagesOfASwitch
+     */
+    public function testAVariantsBlockKeepsItsLanguagesWhenThePagesGetsAnotherType(int $switched): void
+    {
+        $this->useLanguages(2);
+        ['page' => $page, 'matrix' => $matrix, 'inner' => $inner] = $this->pageWithAGroup();
+        [$x, $k] = $this->blocksOf($page, $matrix);
+        $types = array_map(
+            fn(Entry $block) => Craft::$app->getEntries()->getEntryTypeById($block->getTypeId()),
+            [$k, $this->blocksOf($x, $inner)[0]],
+        );
+        foreach (self::fieldsInLayouts() as $field) {
+            if ($field->handle === $matrix) {
+                $before = $field->getEntryTypes();
+                $field->setEntryTypes([...$before, $types[1]]);
+                $this->undo[] = fn() => $field->setEntryTypes($before);
+            }
+        }
+        $ofEachLanguage = ['translationMethod' => \craft\base\Field::TRANSLATION_METHOD_SITE];
+        $fields = array_map(fn() => $this->addField($types, \craft\fields\PlainText::class, $ofEachLanguage), ['intro', 'body']);
+        $siteIds = Entry::find()->id($page->id)->site('*')->status(null)->orderBy(['siteId' => SORT_ASC])->select(['elements_sites.siteId'])->column();
+        $this->assertCount(2, $siteIds);
+        $in = fn(int $id, int $language): Entry => Entry::find()->id($id)->drafts(null)->siteId($siteIds[$language])->status(null)->one();
+        $blockIn = fn(int $id, int $language): Entry => $this->blocksOf($in($id, $language), $matrix)[1];
+        $values = fn(int $id, int $language): array => array_map(fn(string $field) => (string) $blockIn($id, $language)->getFieldValue($field), $fields);
+        $save = function (int $id, int $language, array $values) use ($in, $matrix, $types): void {
+            $data = ['type' => $types[0]->handle, 'enabled' => true, 'title' => 'K', 'fields' => $values];
+            $this->saveBlocks($in($id, $language), $matrix, ['X', 'K'], ['K' => $data]);
+            RequestEnd::reach();
+            Clock::nextSecond();
+        };
+        foreach ([0, 1] as $language) {
+            $save($page->id, $language, array_combine($fields, ["Intro {$language}", "Body {$language}"]));
+        }
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $variantId = (int) $test->getVariantEntry()->id;
+        $other = 1 - $switched;
+        $save($variantId, $other, [$fields[1] => 'Variant']);
+        $this->assertNotSame($blockIn($page->id, $other)->id, $blockIn($variantId, $other)->id);
+        $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, Test::VARIANT_VARIANT));
+
+        $block = $blockIn($page->id, $switched);
+        $block->setAttributesFromRequest(['typeId' => $types[1]->id]);
+        $this->saveAs($block, []);
+        Clock::nextSecond();
+        Craft::$app->getElements()->mergeCanonicalChanges($in($variantId, $switched));
+        $this->assertSame($types[1]->id, $blockIn($variantId, $other)->getTypeId());
+        $onPage = $values($page->id, $other);
+        $isKept = $onPage === ["Intro {$other}", "Body {$other}"];
+        if ((new \ReflectionClass(Entry::class))->hasMethod('moveCarriedOverContentInOtherSites')) {
+            $this->assertTrue($isKept);
+        }
+        $expected = $isKept ? ["Intro {$other}", 'Variant'] : $onPage;
+        $this->assertSame($expected, $values($variantId, $other));
+        $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
+        RequestEnd::reach();
+        $this->assertSame($expected, $values($page->id, $other));
+    }
+
     /** @return array<string, array{int}> */
     public static function languagesOfASwitch(): array
     {

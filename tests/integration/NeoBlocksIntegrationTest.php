@@ -135,6 +135,7 @@ class NeoBlocksIntegrationTest extends Unit
             'reverted' => ['A', 'Own'],
             'reverted, it had its own' => ['A', 'Own'],
             'reverted, its editor removed it' => ['Own'],
+            'reverted twice' => ['A', 'Own'],
             'saved again' => ['A', 'Own'],
             'corrected, its editor removed its own' => ['Own'],
             'another field' => ['A', 'Own'],
@@ -149,6 +150,15 @@ class NeoBlocksIntegrationTest extends Unit
                 $copy = $this->block('A', $fieldId, $a);
                 Db::insert(Table::ELEMENTS_OWNERS, ['elementId' => $copy->id, 'ownerId' => $draft->id, 'sortOrder' => 1]);
                 Craft::$app->getElements()->deleteElement($copy);
+            } elseif ($case === 'reverted twice') {
+                // (it has its own copy since the first time, and the page has deleted the block again)
+                $this->place($draft, [[$this->block('A', $fieldId, $a), 1], [$own, 1]]);
+                Craft::$app->getElements()->deleteElement($a);
+                $this->saveAs($page, ['title' => 'without A']);
+                RequestEnd::reach();
+                $this->assertSame(['Own'], $this->placed($draft));
+                Db::update(Table::ELEMENTS, ['dateDeleted' => null], ['id' => $a->id], updateTimestamp: false);
+                Clock::nextSecond();
             }
             $isDone = false;
             $this->whenMerged($draft, function (Structures $structures) use ($a, $fieldId, &$isDone): void {
@@ -269,6 +279,29 @@ class NeoBlocksIntegrationTest extends Unit
     }
 
     /**
+     * R47-C-2: the variant's editor had taken a group out of the one that it was in, and removed that. Then the page got
+     * a block in the inner group. The variant didn't, and publishing took it from the page
+     */
+    public function testAVariantGetsWhatThePageGetsInAGroupThatItHasMoved(): void
+    {
+        ['page' => $page, 'draft' => $draft, 'fieldId' => $fieldId] = $this->testWithoutA();
+        [$outer, $inner, $x, $c, $new, $deep] = array_map(
+            fn(string $title) => $this->block($title, $fieldId),
+            ['Outer', 'Inner', 'X', 'C', 'New group', 'Deep'],
+        );
+        $this->place($page, [[$outer, 1], [$inner, 2], [$x, 3], [$new, 3], [$deep, 4], [$c, 1]]);
+        $this->place($draft, [[$c, 1], [$this->block('Inner (variant)', $fieldId, $inner), 1], [$x, 2]]);
+        Clock::nextSecond();
+        $this->whenMerged($draft, function (Structures $structures) use ($new, $deep, $fieldId): void {
+            $structures->prependToRoot($this->structureId, $this->block('New group', $fieldId, $new), Structures::MODE_INSERT);
+            $structures->prependToRoot($this->structureId, $this->block('Deep', $fieldId, $deep), Structures::MODE_INSERT);
+        });
+        $this->saveAs($page, ['title' => 'corrected']);
+        RequestEnd::reach();
+        $this->assertSame(['C', 'Inner (variant)', '- X', '- New group', '- - Deep'], $this->placed($draft));
+    }
+
+    /**
      * R46-C-R1: the page got a block during the test and lost it again. The variant kept its copy, and the page had
      * the block back when that was published. Not what the variant's editor has changed, and the groups that this is in
      */
@@ -370,6 +403,59 @@ class NeoBlocksIntegrationTest extends Unit
     }
 
     /**
+     * R47-C-3: the same for the cards in a Neo block. The page got one while the variant's form was open, and there its
+     * editor removed another. The new one was gone from the variant, and from the page once that was published
+     */
+    public function testAnOpenFormLeavesTheVariantThePagesNewCardsInANeoBlock(): void
+    {
+        ['page' => $page, 'draft' => $draft, 'fieldId' => $fieldId, 'matrix' => $matrix, 'inner' => $inner] = $this->testWithoutA();
+        $group = $this->blocksOf($page, $matrix)[0];
+        [$y1, $y2, $y3] = $this->blocksOf($group, $inner);
+        [$b, $c] = [$this->block('B', $fieldId), $this->block('C', $fieldId)];
+        $ownB = $this->block('B (variant)', $fieldId, $b);
+        // (with a group's field for its cards, and with these in it)
+        Db::update(Table::ELEMENTS, ['fieldLayoutId' => $group->getType()->fieldLayoutId], ['id' => [$b->id, $ownB->id]]);
+        $put = function (Entry $card, NeoBlock $block, int $place): void {
+            Db::update(Table::ENTRIES, ['primaryOwnerId' => $block->canonicalId ?? $block->id], ['id' => $card->id]);
+            Db::upsert(Table::ELEMENTS_OWNERS, ['elementId' => $card->id, 'ownerId' => $block->id, 'sortOrder' => $place], false);
+        };
+        $put($y1, $b, 1);
+        $put($y2, $b, 2);
+        $this->place($page, [[$b, 1], [$c, 1]]);
+
+        // While the variant shares the block with the page, and once it has its own copy of it
+        foreach ([$b, $ownB] as $inVariant) {
+            Db::delete(Table::ELEMENTS_OWNERS, ['elementId' => $y3->id]);
+            Db::update(Table::ELEMENTS_SITES, ['title' => 'Y2'], ['elementId' => $y2->id]);
+            Craft::$app->getDb()->createCommand()->delete('{{%neoblockstructures}}', ['ownerId' => $draft->id])->execute();
+            Db::delete(Table::ELEMENTS_OWNERS, ['ownerId' => $draft->id, 'elementId' => $b->id]);
+            $this->place($draft, [[$inVariant, 1], [$c, 1]]);
+            $put($y1, $inVariant, 1);
+            $put($y2, $inVariant, 2);
+            $opened = json_decode(OpenDraftForm::opened($draft), true);
+            $put($y3, $inVariant, 3);
+            Db::update(Table::ELEMENTS_SITES, ['title' => 'Y2, corrected'], ['elementId' => $y2->id]);
+
+            $form = $this->withNeoField($draft, $fieldId);
+            $post = fn(mixed $cards, array $data = []) => ['blocks' => ["uid:$b->uid" => ['type' => 'text', 'level' => '01', 'fields' => [$inner => $cards]] + $data]];
+            $saved = fn(array $neo, ?array $had = null) => OpenDraftForm::withNewBlocks(['fields' => ['neo' => $neo]], $had ?? $opened, $form)['fields']['neo'];
+            $this->assertSame($post(['sortOrder' => [$y1->uid, $y3->uid]]), $saved($post(['sortOrder' => [$y1->uid]])));
+            $this->assertSame($post(['sortOrder' => [$y3->uid]]), $saved($post('')));
+            $had = json_decode(OpenDraftForm::opened($draft), true);
+            $this->assertSame($post(['sortOrder' => [$y1->uid]]), $saved($post(['sortOrder' => [$y1->uid]]), $had));
+            // One of the cards still has its old title in the form
+            $card = fn(string $title) => ['entries' => ["uid:$y2->uid" => ['type' => 'item', 'title' => $title]]];
+            $this->assertSame($post($card('Y2, corrected')), $saved($post($card('Y2'))));
+            $this->assertSame($post($card('Changed')), $saved($post($card('Changed'))));
+            // Hidden in this form, and shown again: nothing says that it was the variant's editor who had hidden it
+            Db::update(Table::ELEMENTS, ['enabled' => false], ['id' => $inVariant->id]);
+            $shown = $post(['sortOrder' => [$y1->uid, $y2->uid, $y3->uid]], ['enabled' => '1']);
+            $this->assertSame($shown, $saved($shown));
+            Db::update(Table::ELEMENTS, ['enabled' => true], ['id' => $inVariant->id]);
+        }
+    }
+
+    /**
      * R46-C-B2: Neo makes a structure for each language as Craft makes a draft, and puts what the page gets later into
      * one of them. In the others it had no place, and came first
      */
@@ -440,7 +526,7 @@ class NeoBlocksIntegrationTest extends Unit
      * A running test on a page that has had a block A since before the test. The variant doesn't have it
      *
      * @param bool $inAnotherField Whether A is in another field than the one that the variant's editor changed
-     * @return array{page: Entry, test: Test, draft: Entry, a: NeoBlock, fieldId: int, revision: Entry}
+     * @return array{page: Entry, test: Test, draft: Entry, a: NeoBlock, fieldId: int, revision: Entry, matrix: string, inner: string}
      */
     private function testWithoutA(bool $inAnotherField = false): array
     {
@@ -452,7 +538,7 @@ class NeoBlocksIntegrationTest extends Unit
         $a = $this->block('A', $fieldId);
         Db::update(Table::ELEMENTS, ['dateCreated' => Db::prepareDateForDb(new \DateTime('-1 hour'))], ['id' => $a->id], updateTimestamp: false);
 
-        return compact('page', 'test', 'a', 'fieldId', 'revision') + ['draft' => $test->getVariantEntry()];
+        return compact('page', 'test', 'a', 'fieldId', 'revision', 'matrix', 'inner') + ['draft' => $test->getVariantEntry()];
     }
 
     /** As if Neo was installed, until the end of the test: what the plugin reads of it */
@@ -464,7 +550,7 @@ class NeoBlocksIntegrationTest extends Unit
         }
         $db = Craft::$app->getDb();
         // (temporary ones: others would end the test's transaction on MySQL)
-        $db->createCommand('CREATE TEMPORARY TABLE {{%neoblocks}} ([[id]] int, [[fieldId]] int)')->execute();
+        $db->createCommand('CREATE TEMPORARY TABLE {{%neoblocks}} ([[id]] int, [[fieldId]] int, [[primaryOwnerId]] int)')->execute();
         $db->createCommand('CREATE TEMPORARY TABLE {{%neoblockstructures}} ([[id]] int, [[structureId]] int, [[ownerId]] int, [[fieldId]] int, [[siteId]] int)')->execute();
         $property = new \ReflectionProperty($plugins, '_storedPluginInfo');
         $info = $property->getValue($plugins);
@@ -509,7 +595,7 @@ class NeoBlocksIntegrationTest extends Unit
             $block->setCanonicalId($copyOf->id);
         }
         $this->assertTrue(Craft::$app->getElements()->saveElement($block), json_encode($block->getErrors()));
-        Craft::$app->getDb()->createCommand('INSERT INTO {{%neoblocks}} VALUES (:id, :fieldId)', ['id' => $block->id, 'fieldId' => $fieldId])->execute();
+        Craft::$app->getDb()->createCommand('INSERT INTO {{%neoblocks}} VALUES (:id, :fieldId, NULL)', ['id' => $block->id, 'fieldId' => $fieldId])->execute();
         $this->undo[] = fn() => Craft::$app->getElements()->deleteElementById((int) $block->id, hardDelete: true);
 
         return $block;
@@ -541,6 +627,9 @@ class NeoBlocksIntegrationTest extends Unit
                 $structures->append($this->structureId, $block, $parents[$level - 1], Structures::MODE_INSERT);
             }
             $parents[$level] = $block;
+            // (what the page has belongs to it, also what the variant shares with it)
+            $isNew = $owner->getIsCanonical() ? [] : ['primaryOwnerId' => null];
+            Craft::$app->getDb()->createCommand()->update('{{%neoblocks}}', ['primaryOwnerId' => $owner->id], ['id' => $block->id] + $isNew, [], false)->execute();
             Db::upsert(Table::ELEMENTS_OWNERS, ['elementId' => $block->id, 'ownerId' => $owner->id, 'sortOrder' => $i + 1], false);
         }
     }

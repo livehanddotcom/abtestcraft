@@ -36,11 +36,24 @@ use craft\helpers\StringHelper;
  */
 final class NeoBlocks
 {
+    public const TABLE = '{{%neoblocks}}';
+
     private const FIELD = 'benf\\neo\\Field';
 
     public static function isField(FieldInterface $field): bool
     {
         return is_a($field, self::FIELD);
+    }
+
+    /** What a block belongs to. Null for anything else */
+    public static function ownerOf(int $id): ?int
+    {
+        if (!Craft::$app->getPlugins()->isPluginEnabled('neo')) {
+            return null;
+        }
+        $ownerId = (new Query())->select(['primaryOwnerId'])->from(self::TABLE)->where(['id' => $id])->scalar();
+
+        return $ownerId ? (int) $ownerId : null;
     }
 
     /**
@@ -202,6 +215,7 @@ final class NeoBlocks
         $addedIds = array_diff($idsIn($now), $idsIn($before ?? []), [0]);
         [$draftId, $pageId] = [(int) $draft->id, (int) $draft->getCanonicalId()];
         $goneIds = self::deletedOnPage($now, $pageId);
+        self::keepPlaces($goneIds, $draftId);
         $places = [];
         if ($addedIds !== []) {
             $places = self::placesOf($idsIn($now), $pageId);
@@ -267,6 +281,27 @@ final class NeoBlocks
     }
 
     /**
+     * A block that the page has deleted may come back to it. If a draft shares it, Craft keeps the draft's place for it
+     * among its owner's. Without one for a copy that goes, the block would count as removed by the draft's editor (see
+     * removedAmong()), and publishing would take it from the page (R47-C-1)
+     *
+     * @param int[] $copyIds
+     */
+    private static function keepPlaces(array $copyIds, int $draftId): void
+    {
+        $places = $copyIds === [] ? [] : (new Query())
+            ->select(['copy.canonicalId', 'its.sortOrder'])
+            ->from(['its' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['copy' => Table::ELEMENTS], '[[copy.id]] = [[its.elementId]]')
+            ->where(['its.ownerId' => $draftId, 'copy.id' => $copyIds])
+            ->pairs();
+        foreach ($places as $blockId => $sortOrder) {
+            $place = ['elementId' => $blockId, 'ownerId' => $draftId, 'sortOrder' => $sortOrder];
+            Db::upsert(Table::ELEMENTS_OWNERS, $place, false);
+        }
+    }
+
+    /**
      * Those of a draft's new copies whose block its editor had removed from it: the page had that block when the draft
      * was made, the editor has changed the field, and the draft has no place for the block any more. If the page hasn't
      * been saved since the last merge, that goes for one that the page got later too: the draft got it then. (Otherwise
@@ -292,7 +327,7 @@ final class NeoBlocks
             ->distinct()
             ->from(['copy' => Table::ELEMENTS])
             ->innerJoin(['block' => Table::ELEMENTS], '[[block.id]] = [[copy.canonicalId]]')
-            ->innerJoin(['neo' => '{{%neoblocks}}'], '[[neo.id]] = [[copy.id]]')
+            ->innerJoin(['neo' => self::TABLE], '[[neo.id]] = [[copy.id]]')
             ->innerJoin(['changed' => Table::CHANGEDFIELDS], '[[changed.fieldId]] = [[neo.fieldId]]')
             ->leftJoin(['place' => Table::ELEMENTS_OWNERS], [
                 'and', '[[place.elementId]] = [[block.id]]', ['place.ownerId' => $draft->id],
@@ -304,7 +339,8 @@ final class NeoBlocks
     }
 
     /**
-     * Those of a draft's new copies whose block is inside one that the draft doesn't have: its editor had removed that
+     * Those of a draft's new copies whose block is in one that the draft doesn't have: its editor had removed that.
+     * (Only the nearest counts. That editor may have moved it out of another before they removed the other, R47-C-2)
      *
      * @param int[] $addedIds
      * @param array<int, array{int, int[], int[]}> $places See placesOf(): what the draft has
@@ -312,10 +348,19 @@ final class NeoBlocks
      */
     private static function outsideTheirs(array $addedIds, array $places): array
     {
-        $theirs = array_column($places, 0);
-        $isOutside = fn(int $id): bool => array_diff($places[$id][1] ?? [], $theirs) !== [];
+        $added = array_flip($addedIds);
+        $theirs = array_column(array_diff_key($places, $added), 0, 0);
+        $outside = [];
+        // (in the page's order, each comes after what it's in)
+        foreach (array_intersect_key($places, $added) as $id => [$blockId, $outer]) {
+            if ($outer === [] || isset($theirs[$outer[count($outer) - 1]])) {
+                $theirs[$blockId] = $blockId;
+            } else {
+                $outside[] = $id;
+            }
+        }
 
-        return array_values(array_filter($addedIds, $isOutside));
+        return $outside;
     }
 
     /**

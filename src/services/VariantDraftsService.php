@@ -757,9 +757,11 @@ class VariantDraftsService extends Component
         $method = 'moveCarriedOverContentInOtherSites';
         if ($class->hasMethod($method) && ABTestCraft::getInstance()->variantBlocks->isInDraft((int) $entry->id)) {
             $moved = clone $entry;
+            $moved->setTypeId($page->getTypeId());
+            // (looked up now: for a block, Craft needs its site for that)
+            $moved->getType();
             // (not on any site: it leaves out the one that it's being saved on)
             $moved->siteId = null;
-            $moved->setTypeId($page->getTypeId());
             $class->getMethod($method)->invoke($moved, $entry->getTypeId());
         }
     }

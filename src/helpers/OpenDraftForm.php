@@ -601,30 +601,33 @@ final class OpenDraftForm
                 }
                 continue;
             }
-            if ($field && NeoBlocks::isField($field) && $depth <= 10) {
-                $values[$handle] = NeoBlocks::withNewOnes($value, $known, $owner, (int) $field->id);
+            $isNeo = $field && NeoBlocks::isField($field);
+            $hasBlocks = $isNeo || $field instanceof Matrix;
+            if (!$field || !$hasBlocks || ($value !== '' && !is_array($value)) || $depth > 10) {
                 continue;
             }
-            if (!$field instanceof Matrix || ($value !== '' && !is_array($value)) || $depth > 10) {
-                continue;
-            }
-            $blocks = self::blocksOf($owner, (int) $field->id);
+            $blocks = self::blocksOf($owner, (int) $field->id, $isNeo ? NeoBlocks::TABLE : Table::ENTRIES);
             if ($blocks === []) {
                 continue;
             }
 
             // Blocks inside a block that's edited in the same form
-            $posted = is_array($value) && is_array($value['entries'] ?? null) ? $value['entries'] : [];
+            $in = $isNeo ? 'blocks' : 'entries';
+            $posted = is_array($value) && is_array($value[$in] ?? null) ? $value[$in] : [];
             foreach ($posted as $key => $data) {
                 $id = self::blockId($blocks, StringHelper::removeLeft((string) $key, 'uid:'));
                 if ($id === null || !is_array($data) || !is_array($data['fields'] ?? null)) {
                     continue;
                 }
-                $block = Entry::find()->id($id)->siteId($owner->siteId)->drafts(null)->status(null)->one();
+                $block = Craft::$app->getElements()->getElementById($id, null, $owner->siteId);
                 if ($block) {
-                    $value['entries'][$key]['fields'] =
+                    $value[$in][$key]['fields'] =
                         self::fieldsWithNewBlocks($data['fields'], $known, $block, $pageId, $depth + 1);
                 }
+            }
+            if ($isNeo) {
+                $values[$handle] = NeoBlocks::withNewOnes($value, $known, $owner, (int) $field->id);
+                continue;
             }
 
             // An empty list (its last block was removed) is posted as an empty value
@@ -670,15 +673,16 @@ final class OpenDraftForm
      * An owner's blocks in one field, on its site, in order, each with the page's block it's a copy of (or itself).
      * Keys: keysOf()
      *
+     * @param string $table Where they are: entries, or Neo's
      * @return list<array{id: int, uid: string, pageBlockId: int, keys: list<string>}>
      */
-    private static function blocksOf(ElementInterface $owner, int $fieldId): array
+    private static function blocksOf(ElementInterface $owner, int $fieldId, string $table = Table::ENTRIES): array
     {
         $ids = array_map('intval', (new Query())
             ->select(['e.id'])
             ->from(['o' => Table::ELEMENTS_OWNERS])
             ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
-            ->innerJoin(['n' => Table::ENTRIES], '[[n.id]] = [[e.id]]')
+            ->innerJoin(['n' => $table], '[[n.id]] = [[e.id]]')
             ->innerJoin(['s' => Table::ELEMENTS_SITES], '[[s.elementId]] = [[e.id]]')
             ->where([
                 'o.ownerId' => $owner->id,
@@ -747,7 +751,10 @@ final class OpenDraftForm
     {
         $id = $blockId;
         for ($depth = 0; $depth < NestedElements::MAX_DEPTH; $depth++) {
-            $id = NestedElements::primaryOwners([$id])[$id][1] ?? 0;
+            $ownerId = NestedElements::primaryOwners([$id])[$id][1] ?? null;
+            // (what's in a block of Neo's. That block itself isn't meant: Neo has a list of its own, and doesn't
+            // record that someone has hidden one)
+            $id = $ownerId ?? ($depth > 0 ? NeoBlocks::ownerOf($id) : null) ?? 0;
             if ($id === $pageId) {
                 return true;
             }
