@@ -85,7 +85,7 @@ class VariantRepairsService extends Component
                 || RequiredBlocks::areIn($pageId)
                 || $plugin->variantDrafts->isAnyBehind($pageId)
                 || $this->copiesInside($pageId) !== []
-                || $this->nextRepair($pageId) !== null;
+                || $this->nextRepair($this->placesOf($pageId, isInFull: true)) !== null;
             if (FailOpen::run("Looking for blocks of page {$pageId} to repair", $needsJob, true)) {
                 QueuedJobs::push(new UpdateVariantDraftsJob(['pageId' => $pageId]));
             }
@@ -96,16 +96,19 @@ class VariantRepairsService extends Component
     /**
      * Repair the blocks of a tested page and of all its variants
      *
+     * @param bool $isInFull Whether to look in all of the page's blocks, see placesOf()
      * @return bool Whether there was something to repair. Maybe on the page too: copies of it in page caches are out
      *     of date
      */
-    public function repairPage(int $pageId): bool
+    public function repairPage(int $pageId, bool $isInFull = false): bool
     {
-        // One at a time, looking again after each: once a block is right, those inside it can be told apart
+        // One at a time, looking again after each: once a block is right, those inside it can be told apart. (But a
+        // variant's group that has lost its link is only known by the blocks that it shares with the page's, until
+        // they're the page's again. What else was wrong in there wasn't repaired, R45-U1-1.)
         $isRepaired = false;
-        $tried = [];
-        $look = function () use ($pageId, &$tried): ?array {
-            return $this->nextRepair($pageId, $tried);
+        [$tried, $known] = [[], []];
+        $look = function () use ($pageId, $isInFull, &$tried, &$known): ?array {
+            return $this->nextRepair($this->placesOf($pageId, $isInFull, $known), $tried);
         };
         while (($found = FailOpen::run("Looking for blocks of page {$pageId} to repair", $look)) !== null) {
             [$id, $repair] = $found;
@@ -181,12 +184,12 @@ class VariantRepairsService extends Component
     }
 
     /**
+     * @param array<int, int[]> $places See placesOf()
      * @param array<int, true> $tried Blocks not to look at again
      * @return array{int, \Closure}|null A block, and what puts it right
      */
-    private function nextRepair(int $pageId, array $tried = []): ?array
+    private function nextRepair(array $places, array $tried = []): ?array
     {
-        $places = $this->placesOf($pageId);
         $blocks = self::blocksIn(array_merge(array_keys($places), ...array_values($places)));
         $isThere = (new Query())
             ->select(['id'])
@@ -232,14 +235,23 @@ class VariantRepairsService extends Component
         }
         if ($block['ownerId'] !== $ownerId) {
             // It never became the page's: the page only lists it
-            return $block['deleted'] !== null
+            return $block['deleted'] !== null || $inVariants === []
                 ? null
                 : fn() => $this->takeOffPage($id, $originalId, $ownerId, array_keys($inVariants));
         }
         if ($block['deleted'] === null && self::isChangedSinceMerge($block)) {
             // Someone has corrected this one of the two on the page since. It stays there, as a block of the page's
             // own (which is what Craft made it itself before 5.9.13): which of the two is right, only they know
-            return fn() => self::unlink([$id]);
+            return fn() => NestedElements::unlink([$id]);
+        }
+        if ($inVariants === []) {
+            if (NestedElements::isChanged($id, orSaved: true) || self::copiesOf($id, []) !== []) {
+                return null; // Someone has made something of it, and nothing says whose it is
+            }
+            if (NestedElements::lookOf($id) !== NestedElements::lookOf($originalId)) {
+                // Or something else of the page's own, as there were two of it: then the page is to have both
+                return fn() => NestedElements::unlink([$id]);
+            }
         }
         $kept = $this->versionsToKeep($block, $inVariants);
         $isNeeded = array_filter(
@@ -332,8 +344,9 @@ class VariantRepairsService extends Component
         );
         $isChanged = fn(array $other) => $other['ownerId'] === $copyId
             && NestedElements::isChanged($other['id'], orSaved: true);
-        $hasCopy = isset($theirs[$id])
-            && ($block['deleted'] === null || !self::hasAnother($block, $copyId, $theirs));
+        // (what was deleted before the variant was made is an earlier test's: this one only has a place for it)
+        $hasCopy = isset($theirs[$id]) && ($block['deleted'] === null
+            || ($block['deleted'] >= self::createdAt($copyId) && !self::hasAnother($block, $copyId, $theirs)));
         // (then what its editor has made of a copy of it since is another block)
         $isCopyChanged = $hasCopy && $block['deleted'] === null && $ofOriginal === []
             && NestedElements::isChanged($id, orSaved: true);
@@ -483,7 +496,7 @@ class VariantRepairsService extends Component
      * Whether a block can be a copy of another: it has the same post date and slug, which an entry gets as it's made.
      * One from Craft 4, or made by a script, has no slug. Then its copy gets one as that's saved in a slideout
      *
-     * @param array<int, array{string, string}> $marks
+     * @param array<int, array{string, string, string|null}> $marks See marksOf()
      */
     private static function isAlike(array $marks, int $copyId, int $originalId): bool
     {
@@ -494,11 +507,47 @@ class VariantRepairsService extends Component
     }
 
     /**
+     * The page's blocks that a variant has its own version of, whose link with them is lost (R44-E-1). It has no other
+     * block that this can be a version of, nor had the page one: a duplicate looks the same as what it was made from.
+     * And it was made after the minute of its post date, which is the page's block's. What someone adds to the variant
+     * has its own, and can look just like what someone else has added to the page in the same minute.
+     *
+     * @param int $copyId The variant, or its own copy of a block
+     * @param int $ownerId The page, or that block
+     * @return int[]
+     */
+    public static function blocksWithOwnVersions(int $copyId, int $ownerId): array
+    {
+        $blocks = self::blocksIn([$copyId, $ownerId]);
+        $own = array_filter(
+            $blocks[$copyId] ?? [],
+            fn(array $block) => $block['deleted'] === null && $block['originalId'] === null
+                && $block['ownerId'] === $copyId
+        );
+        $onPage = $own === [] ? [] : $blocks[$ownerId] ?? [];
+        $marks = $onPage === [] ? [] : self::marksOf([...array_keys($own), ...array_keys($onPage)]);
+        $found = [];
+        foreach ($own as $id => $block) {
+            $isOriginal = fn(array $other) => $other['created'] <= $block['created']
+                && self::isAlike($marks, $id, $other['id']);
+            $originals = array_filter($onPage, $isOriginal);
+            // (a hidden one has no post date, from Craft 5.10 on)
+            $postDate = $marks[$id][2] ?? null;
+            $isMadeLater = $postDate !== null && substr($postDate, 0, 16) < substr($block['created'], 0, 16);
+            if ($isMadeLater && count($originals) === 1) {
+                $found[] = array_key_first($originals);
+            }
+        }
+
+        return $found;
+    }
+
+    /**
      * What to tell by which block another is a copy of: its type and post date, and its slug. A content block has none
      * of these, but is the only one in its field.
      *
      * @param int[] $ids
-     * @return array<int, array{string, string}> None of addresses
+     * @return array<int, array{string, string, string|null}> The post date by itself comes last. None of addresses
      */
     private static function marksOf(array $ids): array
     {
@@ -522,8 +571,10 @@ class VariantRepairsService extends Component
             ->all();
 
         return array_map(fn(array $row) => [
-            "{$row['fieldId']} {$row['typeId']} {$row['postDate']} {$row['siteId']}", (string) $row['slug'],
-        ], $rows) + array_map(fn(array $row) => ["{$row['fieldId']} {$row['siteId']}", ''], $contentBlocks);
+            "{$row['fieldId']} {$row['typeId']} {$row['postDate']} {$row['siteId']}",
+            (string) $row['slug'],
+            $row['postDate'],
+        ], $rows) + array_map(fn(array $row) => ["{$row['fieldId']} {$row['siteId']}", '', ''], $contentBlocks);
     }
 
     /**
@@ -578,7 +629,7 @@ class VariantRepairsService extends Component
         ]);
         self::setPrimaryOwner($id, $newOwnerId);
         // Someone's own change of it, maybe not saved yet: a block of its own, or saving it would change the variant's
-        self::unlink($changedIds);
+        NestedElements::unlink($changedIds);
         foreach ($takerIds === [] && !$isDeleted ? [...$unchangedIds, $id] : $unchangedIds as $goneId) {
             Craft::$app->getElements()->deleteElementById($goneId);
         }
@@ -712,19 +763,6 @@ class VariantRepairsService extends Component
         ], ['id' => $id], [], false);
         // What Craft has recorded as changed in a block is changed in a copy of it too
         RecordedChanges::copy($olderId, $id);
-    }
-
-    /**
-     * Make copies blocks of their own, with those that belong to them, at any depth
-     *
-     * @param int[] $ids
-     */
-    private static function unlink(array $ids): void
-    {
-        for ($depth = 0; $ids !== [] && $depth < NestedElements::MAX_DEPTH; $depth++) {
-            Db::update(Table::ELEMENTS, ['canonicalId' => null], ['id' => $ids], [], false);
-            $ids = array_merge(...array_map('array_keys', array_values(NestedElements::belongingTo($ids))));
-        }
     }
 
     private static function setPrimaryOwner(int $id, int $ownerId): void
@@ -880,20 +918,34 @@ class VariantRepairsService extends Component
     /**
      * Where the page's blocks and the variants' stand side by side
      *
+     * @param bool $isInFull Also the page's blocks with a copy inside that's next to the block it's a copy of. The
+     *     variant's group that it was made for can have lost its link, and share nothing with the page's any more: then
+     *     nothing is known to stand beside this one
+     * @param array<int, int> $known See NestedElements::copiesIn()
      * @return array<int, int[]> The page, then its blocks that variants have their own copies of => the variants, or
      *     those copies
      */
-    private function placesOf(int $pageId): array
+    private function placesOf(int $pageId, bool $isInFull = false, array &$known = []): array
     {
         $places = [];
         $variants = Entry::find()->draftOf($pageId)->site('*')->unique()->status(null)
             ->orderBy(['elements.id' => SORT_ASC])->all();
         foreach ($variants as $draft) {
             if (ABTestCraft::getInstance()->variantDrafts->isVariantDraft((int) $draft->draftId)) {
-                foreach (NestedElements::copiesIn($draft) as $copyId => $originalId) {
+                foreach (NestedElements::copiesIn($draft, $known) as $copyId => $originalId) {
                     $places[$originalId][$copyId] = $copyId;
                 }
             }
+        }
+        $owners = $isInFull && $places !== [] ? [$pageId] : [];
+        for ($depth = 0; $owners !== [] && $depth < NestedElements::MAX_DEPTH; $depth++) {
+            $blocks = NestedElements::belongingTo($owners, withDeleted: false);
+            foreach ($blocks as $ownerId => $theirs) {
+                if (array_intersect_key(array_flip(array_filter($theirs)), $theirs) !== []) {
+                    $places[$ownerId] ??= [];
+                }
+            }
+            $owners = array_merge(...array_map('array_keys', array_values($blocks)));
         }
 
         return $places;

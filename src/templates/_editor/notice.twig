@@ -15,6 +15,7 @@
 {% set toGroup = test.isServingWinnerToGroup() %}
 {% set audience = toGroup ? test.getTargetingDescription()|lcfirst : 'everyone' %}
 {% set audienceStart = audience|slice(0, 1)|upper ~ audience|slice(1) %}
+{% set ofAnotherType = kind in ['original', 'servedOriginal'] and test.isAnyOfAnotherType() ? 'A variant with another entry type than this page only gets changes to the title and to blocks.' : '' %}
 {% set statusLabel = test.isServingWinner() ? (offline ? 'ended, page offline' : 'ended, shown to ' ~ audience) : {
     draft: 'not started', running: 'running', paused: 'paused', completed: 'ended',
 }[test.status] ?? test.status %}
@@ -68,7 +69,7 @@
         <p style="margin: 0 0 6px;"><strong>{{ toGroup ? audienceStart ~ ' see' : 'Everyone sees' }} {{ test.isDraftVariant() ? 'a variant draft' : 'another entry' }} at this page's address: the winner of the A/B test “{{ test.name }}”.</strong></p>
         <p style="margin: 0;">
             {% if test.isDraftVariant() %}
-                Changes you save here appear there too, except in the parts the variant changed. {% if canManage %}To edit those, publish the variant on the test's results page, or stop showing it.{% else %}Ask someone who manages A/B tests to publish the variant or stop showing it.{% endif %}
+                Changes you save here appear there too, except in the parts the variant changed. {{ ofAnotherType }} {% if canManage %}To edit those, publish the variant on the test's results page, or stop showing it.{% else %}Ask someone who manages A/B tests to publish the variant or stop showing it.{% endif %}
             {% else %}
                 {{ toGroup ? 'They don\'t' : 'Nobody' }} see{{ toGroup ? '' : 's' }} the changes you save here until the variant is no longer shown. Edit that entry to change what they see, or {{ canManage ? 'stop showing the variant on the results page' : 'ask someone who manages A/B tests to stop showing the variant' }}.
             {% endif %}
@@ -85,6 +86,7 @@
                 {% else %}
                     {{ sees }}the variant draft instead. Changes you save here also appear in the variant, except in the parts the variant changed, and are noted in the test's history.
                 {% endif %}
+                {{ ofAnotherType }}
             {% else %}
                 {{ sees }}{{ test.isMultiVariant() ? 'other entries' : 'another entry' }} instead. Changes you save here don't reach {{ test.isMultiVariant() ? 'those entries' : 'that entry' }}, and are noted in the test's history.
             {% endif %}

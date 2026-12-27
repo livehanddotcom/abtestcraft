@@ -199,11 +199,17 @@ trait TestedPages
     /**
      * The same, and a running test on it
      *
+     * @param \Closure(array<string, mixed>): void|null $before What happens to the page before there's a test
      * @return array{page: Entry, test: Test, matrix: string, inner: string, revision: Entry, group: \Closure, item: \Closure, blocks: \Closure}
      */
-    private function testOnAPageWithAGroup(int $variants = 1): array
+    private function testOnAPageWithAGroup(int $variants = 1, ?\Closure $before = null): array
     {
         ['page' => $page] = $on = $this->pageWithAGroup();
+        if ($before !== null) {
+            $before($on);
+            RequestEnd::reach();
+            Clock::nextSecond();
+        }
         $test = $this->newTest($page);
         if ($variants === 2) {
             $test->setVariants([...$test->getVariants(), new \livehand\abtestcraft\models\Variant([
@@ -238,8 +244,11 @@ trait TestedPages
         return $on + compact('groupIn');
     }
 
-    /** @return array<string, mixed> See testOnAPageWithAGroup() */
-    private function testWithSlideouts(int $languages = 1, int $variants = 1): array
+    /**
+     * @param \Closure(array<string, mixed>): void|null $before See testOnAPageWithAGroup()
+     * @return array<string, mixed> See testOnAPageWithAGroup()
+     */
+    private function testWithSlideouts(int $languages = 1, int $variants = 1, ?\Closure $before = null): array
     {
         if (!method_exists(ElementsController::class, 'actionSaveNestedElementForDerivative')) {
             $this->markTestSkipped('Craft 5.5 and later have this');
@@ -251,7 +260,7 @@ trait TestedPages
         }
         $this->useLanguages($languages);
 
-        return $this->testOnAPageWithAGroup($variants);
+        return $this->testOnAPageWithAGroup($variants, $before);
     }
 
     /**
@@ -513,6 +522,22 @@ trait TestedPages
         Clock::nextSecond();
     }
 
+    /**
+     * The page's editor deletes K, and Y2 in the group X
+     *
+     * @param array<string, mixed> $on See pageWithAGroup()
+     */
+    private function deleteBlocks(array $on): void
+    {
+        ['page' => $page, 'matrix' => $matrix] = $on;
+        $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
+        [, $y1, , $y3] = array_map('strval', $this->idsIn($page, $on));
+        $kept = ['sortOrder' => [$y1, $y3], 'entries' => []];
+        $this->saveBlocks($page, $matrix, ['X'], ['X' => $on['group']('X', $kept)]);
+        RequestEnd::reach();
+        $this->assertSame(['X', '- Y1', '- Y3'], $this->shown($page, $on));
+    }
+
     /** The page gets back what it had in a revision */
     private function revertTo(Entry $revision): void
     {
@@ -528,6 +553,27 @@ trait TestedPages
         $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, $variant));
         $this->assertTrue(ABTestCraft::getInstance()->variantDrafts->publish($test));
         RequestEnd::reach();
+    }
+
+    /** The database's error when something else was saved at the same moment, and it let that go first */
+    private static function conflict(): \yii\db\Exception
+    {
+        return new \yii\db\Exception(
+            'SQLSTATE[HY000]: General error: 1020 The SQL being executed was: DELETE FROM `searchindex`',
+            ['HY000', 1020, 'Record has changed since last read']
+        );
+    }
+
+    /** @return bool|string What the plugin says then */
+    private function publishDuringAConflict(Test $test): bool|string
+    {
+        $fail = fn() => throw self::conflict();
+        Event::on(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, $fail);
+        try {
+            return ABTestCraft::getInstance()->variantDrafts->publish($test);
+        } finally {
+            Event::off(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, $fail);
+        }
     }
 
     /** @param array<string, mixed> $attributes */
@@ -908,23 +954,31 @@ trait TestedPages
     {
         ['test' => $test, 'field' => $field, 'groupIn' => $groupIn, 'typeText' => $typeText] = $on = $this->testWithARichText();
         $typeText($test->getVariantEntry(), 'Variant');
-        $x = $groupIn($test->getVariantEntry());
-        $html = $x->getFieldValue($field->handle)->getRawContent();
-        preg_match_all('/data-entry-id="(\d+)"/', $html, $ids);
-        $copyIds = [];
-        foreach ($ids[1] as $id) {
-            $copyIds[] = $copyId = ABTestCraft::getInstance()->variantBlocks->giveCopy((int) $id, (int) $x->id);
-            $html = str_replace("\"{$id}\"", "\"{$copyId}\"", $html);
-        }
-        $this->saveAs($x, ['fieldValues' => [$field->handle => $html]]);
-        // (all in one second, or Craft's merge takes the copies for changed)
-        $isUnchanged = ['dateUpdated' => new Expression('[[dateCreated]]')];
-        Db::update('{{%elements}}', $isUnchanged, ['id' => $copyIds], [], false);
+        $this->giveOwnEntries($groupIn($test->getVariantEntry()), $field);
         RequestEnd::reach();
         Clock::nextSecond();
         $this->assertSame('Variant: C1, C2', $this->textOf($groupIn($test->getVariantEntry()), $field));
 
         return $on;
+    }
+
+    /** A variant's own copy of a block gets its own copy of each entry in its text as well, unless it has that */
+    private function giveOwnEntries(Entry $copy, FieldInterface $field): void
+    {
+        $html = $copy->getFieldValue($field->handle)->getRawContent();
+        preg_match_all('/data-entry-id="(\d+)"/', $html, $ids);
+        $copyIds = [];
+        foreach ($ids[1] as $id) {
+            $copyId = ABTestCraft::getInstance()->variantBlocks->giveCopy((int) $id, (int) $copy->id);
+            if ($copyId !== null) {
+                $copyIds[] = $copyId;
+                $html = str_replace("\"{$id}\"", "\"{$copyId}\"", $html);
+            }
+        }
+        $this->saveAs($copy, ['fieldValues' => [$field->handle => $html]]);
+        // (all in one second, or Craft's merge takes the copies for changed)
+        $isUnchanged = ['dateUpdated' => new Expression('[[dateCreated]]')];
+        Db::update('{{%elements}}', $isUnchanged, ['id' => $copyIds], [], false);
     }
 
     /**
@@ -1001,9 +1055,14 @@ trait TestedPages
         return $test;
     }
 
-    private function createTest(Entry $page, string $status = Test::STATUS_DRAFT): Test
+    /** @param Entry|null $draft A draft of the page that's to be the variant */
+    private function createTest(Entry $page, string $status = Test::STATUS_DRAFT, ?Entry $draft = null): Test
     {
         $test = $this->newTest($page);
+        if ($draft !== null) {
+            $test->createVariantDraft = false;
+            $test->getFirstVariant()->draftId = (int) $draft->draftId;
+        }
         $test->status = $status;
         if ($status === Test::STATUS_RUNNING) {
             $test->startedAt = new \DateTime('-1 day');

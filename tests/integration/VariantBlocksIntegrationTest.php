@@ -663,6 +663,44 @@ class VariantBlocksIntegrationTest extends Unit
     }
 
     /**
+     * R45-E1-2: the variant's editor opens the group only after the page's has deleted a block in it, before the test or
+     * during it. They never removed that one, so it's back in the variant with the page's, also if the slideout is still
+     * open then. (From 5.12.7, Craft doesn't give a new copy the places of deleted blocks.)
+     *
+     * @group needs-slideouts
+     */
+    public function testABlockDeletedBeforeTheVariantHadItsOwnGroupIsBackInThat(): void
+    {
+        foreach (['before the test', 'during the test'] as $deleted) {
+            foreach (['saved', 'still open'] as $slideout) {
+                $isBefore = $deleted === 'before the test';
+                $on = $this->testWithSlideouts(before: $isBefore ? $this->deleteBlocks(...) : null);
+                ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on;
+                if (!$isBefore) {
+                    $this->deleteBlocks($on);
+                }
+                $form = EntryForm::of($test->getVariantEntry(), $this->admin);
+                $x = $form->open($matrix, 'X')->type('X (variant)');
+                if ($slideout === 'saved') {
+                    $x->save();
+                    $form->save();
+                }
+                Clock::nextSecond();
+                $this->revertTo($on['revision']);
+                if ($slideout === 'still open') {
+                    $x->save();
+                    $form->save();
+                }
+                $where = "Deleted {$deleted}, slideout {$slideout}";
+                $variant = ['X (variant)', '- Y1', '- Y2', '- Y3', 'K'];
+                $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on), $where);
+                $this->publishWinner($test);
+                $this->assertSame($variant, $this->shown($page, $on), $where);
+            }
+        }
+    }
+
+    /**
      * R44-O-9: the page removes a block that someone has changed in a slideout, before they save that. It stays in the
      * variant, as the variant's version of it: once someone has reverted the page, it isn't there twice.
      *

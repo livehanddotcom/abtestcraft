@@ -135,6 +135,25 @@ final class NestedElements
     }
 
     /**
+     * Make copies blocks of their own, with those that belong to them, at any depth
+     *
+     * @param int[] $ids
+     * @return array<int, int> What they were copies of, by ID
+     */
+    public static function unlink(array $ids): array
+    {
+        $links = [];
+        for ($depth = 0; $ids !== [] && $depth < self::MAX_DEPTH; $depth++) {
+            $isLinked = ['and', ['id' => $ids], ['not', ['canonicalId' => null]]];
+            $links += (new Query())->select(['id', 'canonicalId'])->from(Table::ELEMENTS)->where($isLinked)->pairs();
+            Db::update(Table::ELEMENTS, ['canonicalId' => null], ['id' => $ids], [], false);
+            $ids = array_merge(...array_map('array_keys', array_values(self::belongingTo($ids))));
+        }
+
+        return array_map('intval', $links);
+    }
+
+    /**
      * What drafts have inside their own blocks is a copy of nothing from now on
      *
      * @param int[] $draftIds
@@ -153,6 +172,39 @@ final class NestedElements
     }
 
     /**
+     * What the page had deleted before a draft was made, the draft's editor can't have removed. Once it's back on the
+     * page, because someone has reverted that, it belongs in the draft too. From 5.12.7, Craft doesn't give a new draft
+     * the places of such blocks. So a variant lacked them then, and publishing it deleted them from the page again
+     * (R45-E1-2).
+     *
+     * @param int[] $copyIds Drafts, and their own copies of blocks
+     * @return list<array{elementId: int|string, ownerId: int|string, sortOrder: int|string|null}>
+     */
+    public static function placesLackedBy(array $copyIds): array
+    {
+        return version_compare(Craft::$app->getVersion(), '5.12.7', '<') ? [] : (new Query())
+            ->select(['elementId' => 'page.elementId', 'ownerId' => 'copy.id', 'sortOrder' => 'page.sortOrder'])
+            ->from(['copy' => Table::ELEMENTS])
+            ->innerJoin(['page' => Table::ELEMENTS_OWNERS], '[[page.ownerId]] = [[copy.canonicalId]]')
+            ->innerJoin(['block' => Table::ELEMENTS], '[[block.id]] = [[page.elementId]]')
+            ->leftJoin(
+                ['own' => Table::ELEMENTS_OWNERS],
+                '[[own.elementId]] = [[page.elementId]] and [[own.ownerId]] = [[copy.id]]'
+            )
+            ->where(['copy.id' => $copyIds, 'block.draftId' => null, 'own.elementId' => null])
+            ->andWhere('[[block.dateDeleted]] <= [[copy.dateCreated]]')
+            ->all();
+    }
+
+    /** @param int[] $copyIds See placesLackedBy() */
+    public static function givePlacesTo(array $copyIds): void
+    {
+        foreach (self::placesLackedBy($copyIds) as $place) {
+            Db::upsert(Table::ELEMENTS_OWNERS, $place, false, [], false);
+        }
+    }
+
+    /**
      * A draft and its own copies of the page's blocks, and of the blocks inside those, at any depth, in the order they
      * have in it, deleted ones too: each one's ID => what it's a copy of
      *
@@ -160,9 +212,10 @@ final class NestedElements
      * own copy. And a copy that has lost its link (R44-E-1), if it still shares a block inside with the page's: nothing
      * else does that.
      *
+     * @param array<int, int> $known Such copies, and what they're copies of: those found once stay known
      * @return array<int, int>
      */
-    public static function copiesIn(Entry $draft): array
+    public static function copiesIn(Entry $draft, array &$known = []): array
     {
         $canonicalIds = [(int) $draft->id => (int) $draft->getCanonicalId()];
         $owners = [(int) $draft->id];
@@ -184,7 +237,8 @@ final class NestedElements
                 array_values(self::belongingTo($owners))
             ));
             $owners = array_values(array_diff([...array_keys($copies), ...$unlinkedIds], array_keys($canonicalIds)));
-            $canonicalIds += $copies + self::originalsByWhatsInside($unlinkedIds, $canonicalIds);
+            $known += self::originalsByWhatsInside($unlinkedIds, $canonicalIds);
+            $canonicalIds += $copies + array_intersect_key($known, array_flip($unlinkedIds));
         }
 
         return $canonicalIds;
@@ -262,6 +316,52 @@ final class NestedElements
         }
 
         return false;
+    }
+
+    /**
+     * What a block shows on each site, with all that's in it: the same as the block it's a copy of, if neither was
+     * changed since. What Craft has recorded can say otherwise: a text with entries in it counts as changed by being
+     * copied (R44-O-16). So their IDs are left out, and so are empty values, which a copy doesn't have.
+     *
+     * @return array<mixed>
+     */
+    public static function lookOf(int $id, int $depth = 0): array
+    {
+        $rows = (new Query())
+            ->select(['s.siteId', 's.title', 's.enabled', 's.content', 'isEnabled' => 'e.enabled', 'n.typeId'])
+            ->from(['s' => Table::ELEMENTS_SITES])
+            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[s.elementId]]')
+            ->leftJoin(['n' => Table::ENTRIES], '[[n.id]] = [[e.id]]')
+            ->where(['s.elementId' => $id])
+            ->orderBy(['s.siteId' => SORT_ASC])
+            ->all();
+        foreach ($rows as $key => $row) {
+            $values = Json::decodeIfJson($row['content']);
+            $values = array_filter(is_array($values) ? $values : [], fn($v) => !in_array($v, [null, '', []], true));
+            ksort($values);
+            $rows[$key]['content'] = preg_replace('/data-entry-id=\\\\*"\d+/', '', Json::encode($values));
+        }
+        $address = (new Query())->from(Table::ADDRESSES)->where(['id' => $id])->one() ?: [];
+        $address = array_diff_key($address, array_flip(['id', 'primaryOwnerId', 'dateCreated', 'dateUpdated']));
+
+        $inside = $depth >= self::MAX_DEPTH ? [] : (new Query())
+            ->select(['e.id', 'e.canonicalId'])
+            ->from(['o' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+            ->where(['o.ownerId' => $id, 'e.dateDeleted' => null, 'e.draftId' => null, 'e.revisionId' => null])
+            ->orderBy(['o.sortOrder' => SORT_ASC, 'e.id' => SORT_ASC])
+            ->pairs();
+        // (one that's next to the block it's a copy of shouldn't be there, see VariantRepairsService)
+        $isRight = fn(int|string|null $originalId) => !array_key_exists((int) $originalId, $inside);
+        $blockIds = array_keys(array_filter($inside, $isRight));
+        $fieldIds = self::fieldIds($blockIds);
+        $blocks = [];
+        foreach ($blockIds as $blockId) {
+            $blocks[$fieldIds[$blockId] ?? 0][] = self::lookOf($blockId, $depth + 1);
+        }
+        ksort($blocks);
+
+        return [$rows, $address, $blocks];
     }
 
     /**

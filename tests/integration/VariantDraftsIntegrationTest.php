@@ -19,12 +19,14 @@ use craft\services\Elements;
 use craft\services\Plugins;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\jobs\UpdateVariantDraftsJob;
+use livehand\abtestcraft\helpers\NestedElements;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\migrations\Install;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\VariantDraftsService;
+use livehand\abtestcraft\services\VariantsService;
 use livehand\abtestcraft\tests\Support\Clock;
 use livehand\abtestcraft\tests\Support\EntryForm;
 use livehand\abtestcraft\tests\Support\RequestEnd;
@@ -587,6 +589,68 @@ class VariantDraftsIntegrationTest extends Unit
         $warning = $test->getDraftPublishWarning($test->getVariantEntry());
         $this->assertStringNotContainsString("'", $warning);
         $this->assertNull($service->publishProblem($test, null, null, [$draft->id => $warning]));
+    }
+
+    public function testAnotherEntryTypeThanThePagesNeedsAPublishWarning(): void
+    {
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $draft = $test->getVariantEntry();
+        $service = ABTestCraft::getInstance()->variantDrafts;
+        $notice = fn(string $kind): string => Craft::$app->getView()->renderTemplate(
+            'abtestcraft/_editor/notice',
+            ['kind' => $kind, 'test' => $test],
+            \craft\web\View::TEMPLATE_MODE_CP
+        );
+        $this->assertStringNotContainsString('another entry type', $notice('original') . $notice('servedOriginal'));
+        $this->assertNull($service->publishProblem($test, null, null, []));
+        // (The page is the one that's switched here: both ways, their types differ)
+        $other = (new Query())->select(['id'])->from('{{%entrytypes}}')->where(['not', ['id' => $draft->typeId]])
+            ->andWhere(['dateDeleted' => null])->scalar();
+        $this->assertNotFalse($other);
+        Db::update('{{%entries}}', ['typeId' => $other], ['id' => $test->controlEntryId]);
+        $this->assertStringContainsString('another entry type than this page', $notice('original'));
+        $this->assertStringContainsString('another entry type than this page', $notice('servedOriginal'));
+        $problem = $service->publish($test, null, null, []);
+        $this->assertStringContainsString('another entry type than the page', (string) $problem);
+        $warning = $test->getDraftPublishWarning($test->getVariantEntry());
+        $this->assertStringNotContainsString("'", $warning);
+        $this->assertNull($service->publishProblem($test, null, null, [$draft->id => $warning]));
+    }
+
+    /**
+     * R45-E1-3, R45-E2-D: something else was saved at the same moment, and the database let that go first. The message
+     * was the database's own, with its SQL, or that a variant's entry may be gone. Trying again works
+     */
+    public function testAConflictInTheDatabaseSaysToTryAgain(): void
+    {
+        $fail = fn() => throw self::conflict();
+        $test = $this->newTest($this->makePage());
+        $plugin = ABTestCraft::getInstance();
+        $variants = $plugin->variants;
+        $plugin->set('variants', new class ($fail) extends VariantsService {
+            public function __construct(private readonly \Closure $fail)
+            {
+                parent::__construct();
+            }
+
+            public function saveForTest(Test $test): void
+            {
+                ($this->fail)();
+            }
+        });
+        try {
+            $this->assertFalse($plugin->tests->saveTest($test));
+        } finally {
+            $plugin->set('variants', $variants);
+        }
+        $this->assertSame(['name'], array_keys($test->getErrors()));
+        $this->assertStringContainsString('at the same moment. Try again.', (string) $test->getFirstError('name'));
+
+        $test = $this->createTest($this->makePage(), Test::STATUS_RUNNING);
+        $problem = $this->publishDuringAConflict($test);
+        $this->assertStringContainsString('at the same moment. Nothing has changed. Try again.', (string) $problem);
+        $this->assertStringNotContainsString('SQL', (string) $problem);
+        $this->assertTrue($plugin->variantDrafts->publish($test));
     }
 
     public function testDisablingAllSitesNeedsANewWarning(): void
@@ -1649,6 +1713,106 @@ class VariantDraftsIntegrationTest extends Unit
         $this->assertSame($variant, $this->shown($page, $on));
     }
 
+    /** @return array<string, array{int, bool, bool}> */
+    public static function variantsMadeLater(): array
+    {
+        return [
+            'a new draft' => [1, false, false],
+            'a new draft with a group of its own, two languages' => [2, false, true],
+            'an editor\'s draft, two languages' => [2, true, false],
+            'an editor\'s draft with a group of its own' => [1, true, true],
+        ];
+    }
+
+    /**
+     * R45-E1-2: the same, if they were deleted before the variant was made. Its editor hasn't removed them then: they've
+     * never seen them. (From 5.12.7, Craft doesn't give a new draft the places of such blocks.) What they remove once
+     * it's back stays out.
+     *
+     * @dataProvider variantsMadeLater
+     */
+    public function testABlockDeletedBeforeTheVariantWasMadeIsInItOnceItsBackOnThePage(
+        int $languages,
+        bool $isEditorsDraft,
+        bool $hasOwnGroup,
+    ): void {
+        $this->useLanguages($languages);
+        ['page' => $page, 'matrix' => $matrix, 'group' => $group] = $on = $this->pageWithAGroup();
+        $this->deleteBlocks($on);
+        $draft = $isEditorsDraft
+            ? Craft::$app->getDrafts()->createDraft($page, (int) $this->admin->id, 'Mine')
+            : null;
+        $test = $this->createTest($page, Test::STATUS_RUNNING, $draft);
+        $x = $hasOwnGroup ? 'X (variant)' : 'X';
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X'], $hasOwnGroup ? ['X' => $group($x, null)] : []);
+        $this->assertSame([$x, '- Y1', '- Y3'], $this->shown($test->getVariantEntry(), $on));
+
+        $this->revertTo($on['revision']);
+        $this->assertSame(['X', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($page, $on));
+        $this->assertSame([$x, '- Y1', '- Y2', '- Y3', 'K'], $this->shown($test->getVariantEntry(), $on));
+
+        [, , $y2, $y3] = array_map('strval', $this->idsIn($test->getVariantEntry(), $on));
+        $kept = ['sortOrder' => [$y2, $y3], 'entries' => []];
+        $this->saveBlocks($test->getVariantEntry(), $matrix, [$x], [$x => $group($x, $kept)]);
+        $this->saveAs(Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one(), ['title' => 'Later']);
+        $this->assertSame([$x, '- Y2', '- Y3'], $this->shown($test->getVariantEntry(), $on), 'What its editor removed');
+        $this->publishWinner($test);
+        $this->assertSame([$x, '- Y2', '- Y3'], $this->shown($page, $on));
+    }
+
+    /**
+     * R45-E1-2: the same for a test that was running as the site was updated: the first check after that gives the
+     * variant what it lacks. A variant that lacks nothing needs no job.
+     */
+    public function testABlockDeletedBeforeTheVariantWasMadeIsInItAfterTheUpdate(): void
+    {
+        $on = $this->testOnAPageWithAGroup(before: $this->deleteBlocks(...));
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'group' => $group] = $on;
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X'], ['X' => $group('X (variant)', null)]);
+        $plugin = ABTestCraft::getInstance();
+        $this->assertFalse($plugin->variantDrafts->isAnyBehind((int) $page->id));
+
+        // As 1.11.0 left it
+        $ids = array_keys(NestedElements::copiesIn($test->getVariantEntry()));
+        $deleted = (new Query())->select(['id'])->from('{{%elements}}')->where(['not', ['dateDeleted' => null]]);
+        $isNew = version_compare(Craft::$app->getVersion(), '5.12.7', '>=');
+        if ($isNew) {
+            Db::delete('{{%elements_owners}}', ['ownerId' => $ids, 'elementId' => $deleted]);
+        }
+        $this->assertSame($isNew, $plugin->variantDrafts->isAnyBehind((int) $page->id));
+        $plugin->variantDrafts->catchUpWithPage((int) $page->id);
+        $this->assertFalse($plugin->variantDrafts->isAnyBehind((int) $page->id));
+
+        $this->revertTo($on['revision']);
+        $variant = ['X (variant)', '- Y1', '- Y2', '- Y3', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+    }
+
+    /**
+     * Reviewer A of R46: a card in a group was deleted with it before the test, and the group came back without it. The
+     * variant that has its own copy of the group has a place for that card too. (Up to 5.12.6, Craft gives it that.)
+     * But when the page deletes the group during the test, the variant keeps what it shows, not what was gone before
+     */
+    public function testWhatWasDeletedBeforeTheVariantWasMadeStaysOutOfAGroupItKeeps(): void
+    {
+        $add = function (array $on): void {
+            $page = fn(): Entry => Entry::find()->id($on['page']->id)->siteId($on['page']->siteId)->status(null)->one();
+            $this->addBlock($on, $page(), 'Y4, long gone', inX: true);
+            $this->saveBlocks($page(), $on['matrix'], ['K']);
+            $this->revertTo($on['revision']);
+        };
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $on = $this->testOnAPageWithAGroup(before: $add);
+        $this->giveTheVariantItsOwnBlock($on);
+        $this->assertSame(['X', '- Y1', '- Y2', '- Y3', 'K'], $this->shown($page, $on));
+        $this->saveBlocks($page, $matrix, ['K']);
+        $variant = ['X', '- Y1 (variant)', '- Y2', '- Y3', 'K'];
+        $this->assertSame($variant, $this->shown($test->getVariantEntry(), $on));
+        $this->publishWinner($test);
+        $this->assertSame($variant, $this->shown($page, $on));
+    }
+
     /**
      * R44-O-9: the same, when it's back because someone else had changed it in their own draft of the page before it was
      * deleted, and saves that afterwards. The variant's copy also gets what it had missed before, as it does while the
@@ -2311,11 +2475,7 @@ class VariantDraftsIntegrationTest extends Unit
         Clock::nextSecond();
         $page->title = 'Edited after the draft';
         $this->assertTrue(Craft::$app->getElements()->saveElement($page));
-        $test = $this->newTest($page);
-        $test->createVariantDraft = false;
-        $test->getFirstVariant()->draftId = (int) $draft->draftId;
-        $this->assertTrue($tests->saveTest($test), json_encode($test->getErrors()));
-        $this->testIds[] = (int) $test->id;
+        $test = $this->createTest($page, draft: $draft);
         $this->assertSame('Edited after the draft', $test->getVariantEntry()->title, 'The variant is up to date');
     }
 

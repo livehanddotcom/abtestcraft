@@ -94,6 +94,9 @@ class VariantBlocksService extends Component
      */
     private array $hidden = [];
 
+    /** @var array<int, int> The copies that keepEachChanged() has made blocks of their own => what they're copies of */
+    private array $unlinked = [];
+
     /** Whether a slideout's draft is being merged, see bringUpToDate() */
     private bool $isMerging = false;
 
@@ -128,6 +131,14 @@ class VariantBlocksService extends Component
                 }
             };
             FailOpen::runWithoutLimit('Keeping a slideout and the page apart', $keepApart);
+            // (as a variant's editor changes a block, in a slideout or not, Craft makes a draft of it)
+            $givePlaces = function () use ($draft): void {
+                $places = NestedElements::placesLackedBy([(int) $draft?->id]);
+                if ($places !== [] && $this->pageOfVariantWith((int) $draft->id) !== null) {
+                    NestedElements::givePlacesTo([(int) $draft->id]);
+                }
+            };
+            FailOpen::runWithoutLimit('Sharing what a variant can get back', $givePlaces);
         });
         Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, function (ElementEvent $event) {
             $block = $event->element;
@@ -164,7 +175,8 @@ class VariantBlocksService extends Component
         });
 
         Event::on(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, function (DraftEvent $event) {
-            [$this->links, $this->mergedAt, $this->areLinksHidden, $this->hidden] = [[], [], false, []];
+            [$this->links, $this->mergedAt, $this->areLinksHidden] = [[], [], false];
+            [$this->hidden, $this->unlinked] = [[], []];
             [$canonical, $draft] = [$event->canonical, $event->draft];
             if ($draft !== null && $canonical !== $draft) {
                 $this->links = $this->beforeApply($canonical, $draft);
@@ -199,7 +211,7 @@ class VariantBlocksService extends Component
             }
         });
         Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, function () {
-            [$this->links, $this->mergedAt, $this->areLinksHidden] = [[], [], false];
+            [$this->links, $this->mergedAt, $this->areLinksHidden, $this->unlinked] = [[], [], false, []];
         });
 
         // (Craft copies what's in it next. For the other sites, it saves the same copy again. Up to 5.8.15, it refuses
@@ -484,6 +496,9 @@ class VariantBlocksService extends Component
         if ($draft instanceof Entry && !self::isBlock($canonical)) {
             $this->mergeWhatItMissed($draft);
             $this->recordChangedFields($draft);
+            if (ABTestCraft::getInstance()->variantDrafts->isVariantDraft((int) $draft->draftId)) {
+                $this->keepEachChanged($draft);
+            }
             return [];
         }
         if ($canonical instanceof NestedElementInterface && $draft instanceof NestedElementInterface) {
@@ -1021,6 +1036,45 @@ class VariantBlocksService extends Component
                 }
             }
         }
+    }
+
+    /**
+     * A variant can show several copies of one block of the page: up to 5.9.6, each merge gave it one more, see
+     * VariantDraftsService::compareOnTheSameSite(), and which of them to delete is up to its editor. Craft puts all of
+     * them onto that block, one after the other, so what someone had changed in one was lost if another came after it
+     * (R45-U2-1). Now only the first that they changed goes there, and the others are blocks of their own: the page
+     * gets what the variant shows. (Or the block once, if they haven't changed any, or all in the same way.)
+     */
+    private function keepEachChanged(Entry $draft): void
+    {
+        $ownerIds = array_keys(NestedElements::copiesIn($draft));
+        $shownIds = (new Query())->select(['elementId'])->from(Table::ELEMENTS_OWNERS)->where(['ownerId' => $ownerIds])
+            ->indexBy('elementId')->column();
+        $ownIds = [];
+        foreach (NestedElements::belongingTo($ownerIds, withDeleted: false) as $theirs) {
+            $copies = array_filter(array_intersect_key($theirs, $shownIds));
+            foreach (array_keys(array_diff(array_count_values($copies), [1])) as $blockId) {
+                $copyIds = array_keys($copies, $blockId, true);
+                $changedIds = array_values(array_filter($copyIds, NestedElements::isChanged(...)));
+                $looks = $changedIds === [] ? [] : array_map(NestedElements::lookOf(...), $copyIds);
+                if (array_filter($looks, fn(array $look) => $look !== $looks[0]) !== []) {
+                    $ownIds = [...$ownIds, ...array_diff($copyIds, [$changedIds[0]])];
+                }
+            }
+        }
+        if ($ownIds !== []) {
+            $this->unlinked = NestedElements::unlink($ownIds);
+            self::readBlocksAgain($draft);
+        }
+    }
+
+    /** Publishing has failed, so the variant goes on: its copies follow the page's blocks again */
+    public function afterFailedPublish(): void
+    {
+        foreach ($this->unlinked as $id => $blockId) {
+            Db::update(Table::ELEMENTS, ['canonicalId' => $blockId], ['id' => $id], [], false);
+        }
+        $this->unlinked = [];
     }
 
     /** Craft has read the draft's blocks already, as they were, if they came with the request that applies it */

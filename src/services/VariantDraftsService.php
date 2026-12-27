@@ -257,6 +257,9 @@ class VariantDraftsService extends Component
             );
             return null;
         }
+        // (if this fails, the page's next merge does it)
+        $givePlaces = fn() => NestedElements::givePlacesTo([(int) $draft->id]);
+        FailOpen::run('Sharing what a variant can get back', $givePlaces, null);
 
         // Craft merges a nested entry (a Matrix block) added to the page into a draft only if it's newer than
         // the draft, to the second. Waiting out the second the draft was made in means a block added to the page
@@ -526,7 +529,8 @@ class VariantDraftsService extends Component
             $canonicalIds = NestedElements::copiesIn($draft);
 
             return self::changesMissedIn($canonicalIds) !== []
-                || self::copiesLostAmong(array_keys($canonicalIds)) !== [];
+                || self::copiesLostAmong(array_keys($canonicalIds)) !== []
+                || NestedElements::placesLackedBy(array_keys($canonicalIds)) !== [];
         });
     }
 
@@ -592,6 +596,7 @@ class VariantDraftsService extends Component
     private function prepareCopies(Entry $draft): void
     {
         $canonicalIds = NestedElements::copiesIn($draft);
+        NestedElements::givePlacesTo(array_keys($canonicalIds));
         $this->bringBackCopies(array_keys($canonicalIds));
         $this->passOnDates($canonicalIds);
     }
@@ -1122,6 +1127,13 @@ class VariantDraftsService extends Component
             $stillThere = Entry::find()->draftId((int) $draft->draftId)->siteId($draft->siteId)->status(null)->exists();
             if (!$stillThere) {
                 return 'The variant draft no longer exists: it was just published or deleted, maybe in another tab.';
+            }
+            $restore = fn() => ABTestCraft::getInstance()->variantBlocks->afterFailedPublish();
+            FailOpen::run('Leaving a variant as it was', $restore);
+            if ($e instanceof \yii\db\Exception && SegmentsService::isDeadlock($e)) {
+                // (most often on MariaDB 11.6 and later, while Craft updates its search index: R45-E1-3)
+                return 'Couldn’t publish the variant, because something else was being saved at the same moment.'
+                    . ' Nothing has changed. Try again.';
             }
             return 'Couldn’t publish the variant: ' . $e->getMessage();
         } finally {
@@ -1662,7 +1674,7 @@ class VariantDraftsService extends Component
         try {
             $plugin = ABTestCraft::getInstance();
             // (before anything goes by which of the page's blocks the variants have)
-            $isRepaired = $plugin->variantRepairs->repairPage((int) $original->id);
+            $isRepaired = $plugin->variantRepairs->repairPage((int) $original->id, $isInFull);
             if ($isRepaired) {
                 $plugin->pageCache->refreshPagesShowing((int) $original->id);
             }
@@ -1803,6 +1815,9 @@ class VariantDraftsService extends Component
      * in a tab was dropped by the tab's next save, and nobody removed it (R22-JU-1). Those come back, as they did then.
      * Nor what it may never have got at all, see RequiredBlocks::wereSkipped().
      *
+     * But also those that the variant has its own version of, if that has lost its link with the page's (R44-E-1). The
+     * merge after the update gave them to variants that had been right until then: they showed them twice (R45-U1-2).
+     *
      * @return array<int, int[]> Block IDs by the ID of the draft, or of the draft's copy of a block they were in
      */
     private function blocksDraftRemoved(int $draftId): array
@@ -1829,14 +1844,20 @@ class VariantDraftsService extends Component
                 // What the draft has, as the page's own block or as its copy of it. (Not what was typed in a block's
                 // slideout and never saved: Craft keeps that when the block is taken out, R44-O-7)
                 $has = [];
+                $hasNewOnes = false;
                 $own = (new Query())
-                    ->select(['e.id', 'e.canonicalId'])
+                    ->select(['e.id', 'e.canonicalId', 'onPage' => 'page.ownerId'])
                     ->from(['o' => Table::ELEMENTS_OWNERS])
                     ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
+                    ->leftJoin(
+                        ['page' => Table::ELEMENTS_OWNERS],
+                        ['and', '[[page.elementId]] = [[o.elementId]]', ['page.ownerId' => (int) $owner['canonicalId']]]
+                    )
                     ->where(['o.ownerId' => $ownerId, 'e.draftId' => null])
                     ->all();
                 foreach ($own as $row) {
                     $has[(int) $row['id']] = $has[(int) ($row['canonicalId'] ?? $row['id'])] = true;
+                    $hasNewOnes = $hasNewOnes || ($row['canonicalId'] === null && $row['onPage'] === null);
                     if ($row['canonicalId'] !== null && !isset($seen[(int) $row['id']])) {
                         $next[] = (int) $row['id'];
                         $mergedAt[(int) $row['id']] = $merged;
@@ -1844,6 +1865,11 @@ class VariantDraftsService extends Component
                 }
                 if ($merged === null) {
                     continue; // It never got any of the page's later blocks
+                }
+                if ($hasNewOnes) {
+                    $twice = VariantRepairsService::blocksWithOwnVersions($ownerId, (int) $owner['canonicalId']);
+                    $missing = array_filter($twice, fn(int $id) => !isset($has[$id]));
+                    $removed += $missing === [] ? [] : [$ownerId => $missing];
                 }
                 // When the draft last changed each field's blocks itself: one added after that isn't one it removed
                 $changedAt = (new Query())
@@ -2326,12 +2352,14 @@ class VariantDraftsService extends Component
      * Craft deleted those with the page's block: they're brought back, owned by the copy, at any depth. Otherwise
      * the variant kept an empty or partial group, and publishing put it on the page (R15-M1). Craft does the same
      * for a revision's blocks when their owner is deleted. Entries, addresses and content blocks alike (R16-N2).
+     * Not those deleted before the copy was made: it never had them, only a place for them.
      *
      * What each had as its owner is recorded: when the copy is deleted (the draft published or deleted), they go
      * back to the page's block, as Craft left them, so the page's revisions keep them (R16-N1).
      */
     private function keepBlocksInsideCopy(int $copyId): void
     {
+        $createdAt = (new Query())->select(['dateCreated'])->from(Table::ELEMENTS)->where(['id' => $copyId])->scalar();
         $owners = [$copyId];
         $previousOwners = [];
         $restoredIds = [];
@@ -2341,7 +2369,7 @@ class VariantDraftsService extends Component
                 ->from(['o' => Table::ELEMENTS_OWNERS])
                 ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[o.elementId]]')
                 ->where(['o.ownerId' => $owners, 'e.deletedWithOwner' => true])
-                ->andWhere(['not', ['e.dateDeleted' => null]])
+                ->andWhere(['>=', 'e.dateDeleted', $createdAt])
                 ->all();
             $owners = [];
             if ($rows === []) {

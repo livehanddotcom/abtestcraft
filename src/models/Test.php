@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\models;
 use Craft;
 use craft\base\Model;
 use craft\db\Query;
+use craft\db\Table;
 use craft\elements\Entry;
 use craft\helpers\StringHelper;
 use DateTime;
@@ -313,7 +314,7 @@ class Test extends Model
     }
 
     /**
-     * How publishing could move the page or take it offline. Checked again on submit.
+     * How publishing could move the page, take it offline or undo edits of it. Checked again on submit.
      * The words go into single-quoted JavaScript strings in the results page.
      */
     public function getDraftPublishWarning(?Entry $draft): string
@@ -371,8 +372,29 @@ class Test extends Model
             $warnings[] = 'This draft changes the slug or parent. Publishing it may change the page address.'
                 . ' Check redirects, links and Page Visits goals first.';
         }
+        if ($this->isAnyOfAnotherType([(int) $draft->draftId])) {
+            $warnings[] = 'This draft has another entry type than the page. Edits made to the page during the test can'
+                . ' be missing from it, and publishing it undoes them. Compare the two first.';
+        }
 
         return implode(' ', $warnings);
+    }
+
+    /**
+     * Whether any of the drafts has another entry type than the page. Craft merges fields by their place in the type's
+     * layout, so such a draft only gets what's changed in the page's title and blocks (R45-E1-6)
+     *
+     * @param int[]|null $draftIds Or those of all variants
+     */
+    public function isAnyOfAnotherType(?array $draftIds = null): bool
+    {
+        return (new Query())
+            ->from(['draft' => Table::ELEMENTS])
+            ->innerJoin(['its' => Table::ENTRIES], '[[its.id]] = [[draft.id]]')
+            ->innerJoin(['page' => Table::ENTRIES], '[[page.id]] = [[draft.canonicalId]]')
+            ->where(['draft.draftId' => $draftIds ?? $this->getVariantDraftIds()])
+            ->andWhere('[[its.typeId]] <> [[page.typeId]]')
+            ->exists();
     }
 
     /** Whether the original page is on other sites too, where publishing its variant draft changes it as well */

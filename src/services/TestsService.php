@@ -626,7 +626,12 @@ class TestsService extends Component
             Craft::error("Couldn't save test '{$test->handle}': " . $e->getMessage(), __METHOD__);
             // (a locked table or a deadlock, not a row the database refuses)
             $this->failedForNow = $e instanceof \yii\db\Exception && !$e instanceof \yii\db\IntegrityException;
-            if ($savingVariants) {
+            if ($e instanceof \yii\db\Exception && SegmentsService::isDeadlock($e)) {
+                $test->addError(
+                    'name',
+                    'Couldn’t save the test, because something else was being saved at the same moment. Try again.'
+                );
+            } elseif ($savingVariants) {
                 $test->addError(
                     'variantEntries_' . Variant::KEY_FIRST,
                     'Couldn’t save the test’s variants. Check that each variant’s entry still exists.'
