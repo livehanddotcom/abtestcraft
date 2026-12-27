@@ -127,6 +127,19 @@ final class RecordedChanges
         }
     }
 
+    /**
+     * These don't count as changed in an element any more, on a site
+     *
+     * @param string[] $attributes
+     * @param string[] $places Of fields, in the layout of its type
+     */
+    public static function forget(int $id, int $siteId, array $attributes, array $places): void
+    {
+        $key = ['elementId' => $id, 'siteId' => $siteId];
+        Db::delete(Table::CHANGEDATTRIBUTES, $key + ['attribute' => $attributes]);
+        Db::delete(Table::CHANGEDFIELDS, $key + ['layoutElementUid' => $places]);
+    }
+
     /** @return string[] */
     private static function attributesOf(ElementInterface $element): array
     {

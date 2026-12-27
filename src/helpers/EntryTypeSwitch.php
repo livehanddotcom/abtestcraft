@@ -27,39 +27,76 @@ final class EntryTypeSwitch
     public static function carryFieldsOver(Entry $entry, int $nextTypeId): void
     {
         $layout = $entry->getFieldLayout();
-        $nextLayout = Craft::$app->getEntries()->getEntryTypeById($nextTypeId)?->getFieldLayout();
-        $nextFields = $layout && $nextLayout ? self::fieldsInBoth($layout, $nextLayout) : [];
-        if ($nextFields !== []) {
-            self::carryContentOver((int) $entry->id, $nextFields);
-            RecordedChanges::passOn((int) $entry->id, $nextFields);
+        $nextType = Craft::$app->getEntries()->getEntryTypeById($nextTypeId);
+        if ($layout === null || $nextType === null) {
+            return;
         }
-    }
+        $nextLayout = $nextType->getFieldLayout();
+        $nextFields = self::fieldsInBoth($layout, $nextLayout);
+        RecordedChanges::passOn((int) $entry->id, $nextFields);
 
-    /** @param array<string, FieldInterface> $nextFields See fieldsInBoth() */
-    private static function carryContentOver(int $id, array $nextFields): void
-    {
+        // An entry can have had its next type before. What it had changed in the fields that only that one has may be
+        // gone since: Craft cleans up from 5.8.16 on. If it still counted as changed, they'd stay empty when the page
+        // has something in them again (R48-D1)
+        $otherPlaces = array_diff(
+            self::placesWithContent($nextLayout),
+            self::placesOf($nextFields),
+            self::placesOf($layout->getCustomFields())
+        );
+        // (its own title is gone with this if the next type has no field for that: Craft makes one)
+        $attributes = $nextType->hasTitleField ? [] : ['title'];
         $rows = (new Query())
-            ->select(['id', 'content'])
+            ->select(['id', 'siteId', 'content'])
             ->from(Table::ELEMENTS_SITES)
-            ->where(['elementId' => $id])
-            ->andWhere(['not', ['content' => null]])
+            ->where(['elementId' => $entry->id])
             ->all();
         foreach ($rows as $row) {
-            $content = (array) Json::decodeIfJson($row['content']);
-            $carried = $content;
-            foreach ($nextFields as $place => $nextField) {
-                if (isset($content[$place])) {
-                    $carried += [$nextField->layoutElement->uid => $content[$place]];
-                }
-            }
-            // (Craft before 5.8.16 never cleans up the old places, and may read those rather than the new ones)
-            if (version_compare(Craft::$app->getVersion(), '5.8.16', '<')) {
-                $carried = array_diff_key($carried, $nextFields);
-            }
+            $content = (array) Json::decodeIfJson($row['content'] ?? []);
+            $carried = self::carried($content, $nextFields);
             if ($carried !== $content) {
                 Db::update(Table::ELEMENTS_SITES, ['content' => $carried], ['id' => $row['id']], [], false);
             }
+            $gone = array_diff($otherPlaces, array_keys($content));
+            RecordedChanges::forget((int) $entry->id, (int) $row['siteId'], $attributes, $gone);
         }
+    }
+
+    /**
+     * @param array<string, mixed> $content What an entry has in its fields, by their places
+     * @param array<string, FieldInterface> $nextFields See fieldsInBoth()
+     * @return array<string, mixed> The same, with what belongs in those fields too
+     */
+    private static function carried(array $content, array $nextFields): array
+    {
+        $carried = $content;
+        foreach ($nextFields as $place => $nextField) {
+            // (there can be something already, from a merge that failed. What's in the present type is newer)
+            if (isset($content[$place])) {
+                $carried[$nextField->layoutElement->uid] = $content[$place];
+            }
+        }
+
+        // (Craft before 5.8.16 never cleans up the old places, and may read those rather than the new ones)
+        $isCleanedUp = version_compare(Craft::$app->getVersion(), '5.8.16', '>=');
+
+        return $isCleanedUp ? $carried : array_diff_key($carried, $nextFields);
+    }
+
+    /** @return string[] The places of the fields that an entry has content in. (Blocks are stored by themselves) */
+    private static function placesWithContent(FieldLayout $layout): array
+    {
+        $hasContent = fn(FieldInterface $field) => $field::dbType() !== null;
+
+        return self::placesOf(array_filter($layout->getCustomFields(), $hasContent));
+    }
+
+    /**
+     * @param FieldInterface[] $fields
+     * @return string[]
+     */
+    private static function placesOf(array $fields): array
+    {
+        return array_values(array_map(fn(FieldInterface $field) => $field->layoutElement->uid, $fields));
     }
 
     /** @return array<string, FieldInterface> The next layout's fields that this one has too, by their place in this */

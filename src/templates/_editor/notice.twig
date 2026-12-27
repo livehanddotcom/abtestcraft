@@ -24,6 +24,17 @@
     {% if kind == 'variantDraft' %}
         {# What the form has now, so an autosave of it doesn't undo the page's later changes (OpenDraftForm) #}
         {{ hiddenInput(constant('livehand\\abtestcraft\\helpers\\OpenDraftForm::PARAM'), openedWith ?? '') }}
+        {# Until Craft's scripts are there, the browser itself would send the form, with every field in it. All of them
+           would count as changed in the variant then, and it would no longer follow the page (R48-Z1-2) #}
+        {% if not craft.app.request.acceptsJson %}
+            {% js at head %}
+                document.addEventListener('submit', (event) => {
+                    if (event.target.matches('#main-form:not([data-element-editor])')) {
+                        event.preventDefault();
+                    }
+                }, true);
+            {% endjs %}
+        {% endif %}
         {% set which = test.isMultiVariant() ? (variantLabel ?? 'a variant') : 'the variant' %}
         <p style="margin: 0 0 6px;"><strong>This draft is {{ which }} in the A/B test “{{ test.name }}” ({{ statusLabel }}){% if otherSiteName ?? null %} on {{ testSiteName ?? 'another site' }}{% endif %}.</strong></p>
         <p style="margin: 0 0 6px;">

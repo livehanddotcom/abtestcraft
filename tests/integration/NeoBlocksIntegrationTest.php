@@ -127,7 +127,8 @@ class NeoBlocksIntegrationTest extends Unit
     /**
      * What Neo brings stays, unless the variant's editor removed it. A was gone from the page, and is back: by a
      * revert, or as someone saved a form that they had opened before. The variant still has a place for it then, or
-     * its own copy was deleted with it. Or that editor changed another field only
+     * its own copy was deleted with it. Once Neo has cleaned up, there's no place any more, and a revert puts the
+     * revision's own block on the page (R48-D5). Or that editor changed another field only
      */
     public function testANeoBlockThatsBackOnThePageIsInTheVariantOnce(): void
     {
@@ -138,18 +139,27 @@ class NeoBlocksIntegrationTest extends Unit
             'reverted twice' => ['A', 'Own'],
             'saved again' => ['A', 'Own'],
             'corrected, its editor removed its own' => ['Own'],
+            'reverted after a clean-up' => ['A', 'Own'],
+            'corrected after a clean-up' => ['A', 'Own'],
+            'corrected after a clean-up, its editor removed its own' => ['Own'],
+            'corrected after a clean-up before the test, its editor removed it' => ['Own'],
             'another field' => ['A', 'Own'],
         ];
         foreach ($cases as $case => $expected) {
             ['page' => $page, 'draft' => $draft, 'a' => $a, 'fieldId' => $fieldId, 'revision' => $revision] = $this->testWithoutA($case === 'another field');
             $own = $this->block('Own', $fieldId);
             $this->place($draft, [[$own, 1]]);
+            if (str_contains($case, 'after a clean-up')) {
+                Db::insert(Table::ELEMENTS_OWNERS, ['elementId' => $a->id, 'ownerId' => $revision->id, 'sortOrder' => 1]);
+                // (the page's next revision has a copy of it)
+                $date = Db::prepareDateForDb(new \DateTime(str_contains($case, 'before the test') ? '-30 minutes' : 'now'));
+                $ofRevision = ['revisionId' => $revision->revisionId, 'dateCreated' => $date];
+                Db::update(Table::ELEMENTS, $ofRevision, ['id' => $this->block('A', $fieldId, $a)->id], updateTimestamp: false);
+            }
             if (in_array($case, ['reverted', 'saved again'], true)) {
                 Db::insert(Table::ELEMENTS_OWNERS, ['elementId' => $a->id, 'ownerId' => $draft->id, 'sortOrder' => 1]);
             } elseif (str_ends_with($case, 'its own')) {
-                $copy = $this->block('A', $fieldId, $a);
-                Db::insert(Table::ELEMENTS_OWNERS, ['elementId' => $copy->id, 'ownerId' => $draft->id, 'sortOrder' => 1]);
-                Craft::$app->getElements()->deleteElement($copy);
+                Craft::$app->getElements()->deleteElement($this->ownBlock($draft, $a));
             } elseif ($case === 'reverted twice') {
                 // (it has its own copy since the first time, and the page has deleted the block again)
                 $this->place($draft, [[$this->block('A', $fieldId, $a), 1], [$own, 1]]);
@@ -183,11 +193,14 @@ class NeoBlocksIntegrationTest extends Unit
      */
     public function testPublishingPutsNoNeoBlocksBack(): void
     {
-        $cases = ['removed' => ['Own'], 'saved' => ['B', 'Own'], 'new language' => ['Own']];
+        $cases = ['removed' => ['Own'], 'removed, back by a revert' => ['Own'], 'saved' => ['B', 'Own'], 'new language' => ['Own']];
         foreach ($cases as $case => $expected) {
-            ['page' => $page, 'test' => $test, 'draft' => $draft, 'fieldId' => $fieldId] = $this->testWithoutA();
+            ['page' => $page, 'test' => $test, 'draft' => $draft, 'fieldId' => $fieldId, 'revision' => $revision] = $this->testWithoutA();
             $this->place($draft, [[$this->block('Own', $fieldId), 1]]);
             $b = $this->block('B', $fieldId);
+            if ($case === 'removed, back by a revert') {
+                Db::insert(Table::ELEMENTS_OWNERS, ['elementId' => $b->id, 'ownerId' => $revision->id, 'sortOrder' => 1]);
+            }
             $this->saveAs($page, ['title' => 'with B']);
             RequestEnd::reach();
             Clock::nextSecond();
@@ -219,7 +232,7 @@ class NeoBlocksIntegrationTest extends Unit
             $this->assertNotNull($copy);
             $this->assertSame($expected, $placed, $case);
             $hasCopy = (new Query())->from(Table::ELEMENTS)->where(['id' => $copy->id])->exists();
-            $this->assertSame($case !== 'removed', $hasCopy, $case);
+            $this->assertSame(!str_starts_with($case, 'removed'), $hasCopy, $case);
             $this->assertSame($case === 'new language', $added !== 0);
         }
     }
@@ -234,9 +247,7 @@ class NeoBlocksIntegrationTest extends Unit
             $this->place($draft, [[$this->block('Own', $fieldId), 1]]);
             if (!$isRemoved) {
                 // (the page had lost it, and the variant its own copy with it)
-                $lost = $this->block('A', $fieldId, $a);
-                Db::insert(Table::ELEMENTS_OWNERS, ['elementId' => $lost->id, 'ownerId' => $draft->id, 'sortOrder' => 1]);
-                Craft::$app->getElements()->deleteElement($lost);
+                Craft::$app->getElements()->deleteElement($this->ownBlock($draft, $a));
             }
             $this->assertTrue(ABTestCraft::getInstance()->tests->completeTest($test, 'variant'));
             RequestEnd::reach();
@@ -599,6 +610,15 @@ class NeoBlocksIntegrationTest extends Unit
         $this->undo[] = fn() => Craft::$app->getElements()->deleteElementById((int) $block->id, hardDelete: true);
 
         return $block;
+    }
+
+    /** The variant's own copy of a block, without a place */
+    private function ownBlock(Entry $draft, NeoBlock $of): NeoBlock
+    {
+        $copy = $this->block((string) $of->title, $this->fieldOf($of), $of);
+        Db::update('{{%neoblocks}}', ['primaryOwnerId' => $draft->id], ['id' => $copy->id], updateTimestamp: false);
+
+        return $copy;
     }
 
     /**

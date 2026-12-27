@@ -317,10 +317,28 @@ final class NeoBlocks
         $deletedCopies = (new Query())
             ->select(['copy.canonicalId'])
             ->from(['copy' => Table::ELEMENTS])
-            ->innerJoin(['its' => Table::ELEMENTS_OWNERS], '[[its.elementId]] = [[copy.id]]')
-            ->where(['its.ownerId' => $draft->id])
-            ->andWhere(['and', ['not', ['copy.dateDeleted' => null]], ['not', ['copy.canonicalId' => null]]]);
-        $isOlder = ['<=', 'block.dateCreated', Db::prepareDateForDb($draft->dateCreated)];
+            ->innerJoin(['its' => self::TABLE], '[[its.id]] = [[copy.id]]')
+            ->where(['its.primaryOwnerId' => $draft->id])
+            ->andWhere(['and', ['not', ['copy.dateDeleted' => null]], ['not', ['copy.canonicalId' => null]]])
+            ->column();
+        // (Neo's part of Craft's clean-up forgets where a deleted block was, also in drafts. A revert then puts the
+        // revision's own block on the page: it can be older than the draft, but the page didn't have it then, R48-D5)
+        $created = Db::prepareDateForDb($draft->dateCreated);
+        $isEarlierCopy = [
+            'and', '[[past.canonicalId]] = [[its.elementId]]', ['not', ['past.revisionId' => null]],
+            ['<=', 'past.dateCreated', $created],
+        ];
+        $backSince = (new Query())
+            ->select(['its.elementId'])
+            ->from(['its' => Table::ELEMENTS_OWNERS])
+            ->innerJoin(['revision' => Table::ELEMENTS], '[[revision.id]] = [[its.ownerId]]')
+            ->innerJoin(['copy' => Table::ELEMENTS], '[[copy.canonicalId]] = [[its.elementId]]')
+            ->leftJoin(['past' => Table::ELEMENTS], $isEarlierCopy)
+            ->where(['copy.id' => $addedIds, 'past.id' => null])
+            ->andWhere(['not', ['revision.revisionId' => null]]);
+        $wasOnPage = ['and', ['<=', 'block.dateCreated', $created], [
+            'or', ['not', ['block.id' => $backSince]], ['block.id' => $deletedCopies],
+        ]];
 
         return array_map('intval', (new Query())
             ->select(['copy.id'])
@@ -333,7 +351,7 @@ final class NeoBlocks
                 'and', '[[place.elementId]] = [[block.id]]', ['place.ownerId' => $draft->id],
             ])
             ->where(['copy.id' => $addedIds, 'changed.elementId' => $draft->id, 'place.elementId' => null])
-            ->andWhere($isSaved ? $isOlder : [])
+            ->andWhere($isSaved ? $wasOnPage : [])
             ->andWhere($isReverted ? ['not', ['block.id' => $deletedCopies]] : [])
             ->column());
     }
