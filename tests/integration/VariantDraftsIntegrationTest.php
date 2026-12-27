@@ -565,6 +565,8 @@ class VariantDraftsIntegrationTest extends Unit
             $script = $scriptsFor($test->getVariantEntry());
             $this->assertStringContainsString("matches('#main-form:not([data-element-editor])')", $script);
             $this->assertStringContainsString('event.preventDefault()', $script);
+            // Not only while the page loads: without Craft's scripts, the browser's form would empty the rich texts
+            $this->assertStringNotContainsString('readyState', $script);
             // A slideout only opens once the scripts are there. The page's own form is Craft's
             $this->assertSame('', $scriptsFor($test->getVariantEntry(), 'application/json'));
             $page = Entry::find()->id($page->id)->siteId($page->siteId)->status(null)->one();
@@ -3674,6 +3676,52 @@ class VariantDraftsIntegrationTest extends Unit
             'in the first, and reverted' => [0, 'reverted'],
             'in the second, and reverted' => [1, 'reverted'],
         ];
+    }
+
+    /**
+     * R48-D1: in a language that the page wasn't saved in meanwhile, the variant's own text is still there. So that's still
+     * the variant's own change
+     *
+     * @dataProvider waysBackToTheFirstType
+     */
+    public function testAVariantKeepsItsTextInALanguageThatAnotherTypeDidntReach(int $switched, bool $isReverted): void
+    {
+        ['page' => $page, 'types' => $types, 'fields' => $fields, 'in' => $in] = $this->pageWithAnotherType();
+        $ofEachLanguage = ['translationMethod' => \craft\base\Field::TRANSLATION_METHOD_SITE];
+        $only = $this->addField([$types[0]], \craft\fields\PlainText::class, $ofEachLanguage);
+        $edit = function (int $id, int $language, array $values, ?EntryType $type = null) use ($in): void {
+            $form = EntryForm::of($in($id, $language), $this->admin);
+            ($type === null ? $form : $form->switchType($type->id))->type(null, $values)->save();
+        };
+        foreach ([0, 1] as $language) {
+            $edit($page->id, $language, [$only => "Page {$language}"]);
+        }
+        $test = $this->createTest($page, Test::STATUS_RUNNING);
+        $variantId = (int) $test->getVariantEntry()->id;
+        foreach ([0, 1] as $language) {
+            $edit($variantId, $language, [$only => "Variant {$language}"]);
+        }
+        $revision = Entry::find()->revisionOf($page->id)->siteId($page->siteId)->status(null)->orderBy(['elements.id' => SORT_DESC])->one();
+
+        $edit($page->id, $switched, [$fields[0] => 'Switched'], $types[1]);
+        if ($isReverted) {
+            $this->revertTo($revision);
+        } else {
+            $edit($page->id, $switched, [$fields[0] => 'Back'], $types[0]);
+        }
+        $other = 1 - $switched;
+        $seeOnly = fn(int $id): string => (string) $in($id, $other)->getFieldValue($only);
+        $this->assertSame("Variant {$other}", $seeOnly($variantId));
+        $edit($page->id, $other, [$only => 'Later']);
+        $this->assertSame("Variant {$other}", $seeOnly($variantId));
+        $this->publishWinner($test);
+        $this->assertSame("Variant {$other}", $seeOnly($page->id));
+    }
+
+    /** @return array<string, array{int, bool}> The language that the page is switched in, and whether it's reverted */
+    public static function waysBackToTheFirstType(): array
+    {
+        return ['in the first, and reverted' => [0, true], 'in the second, and back' => [1, false]];
     }
 
     /**
