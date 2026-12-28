@@ -12,6 +12,7 @@ use craft\helpers\StringHelper;
 use livehand\abtestcraft\migrations\m261125_000002_add_visitor_goals_table;
 use livehand\abtestcraft\migrations\m261127_000001_share_links;
 use livehand\abtestcraft\migrations\m261210_000001_orders_revenue_index;
+use livehand\abtestcraft\migrations\m261228_000001_ready_pages;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\TestRecord;
@@ -24,6 +25,7 @@ class MigrationsIntegrationTest extends Unit
 {
     private const REVENUE_TABLE = '{{%abtestcraft_orders}}';
     private const REVENUE_COLUMNS = ['testId', 'excluded', 'variant', 'visitorId', 'currency', 'amountNet', 'refundedNet'];
+    private const VISITORS_TABLE = '{{%abtestcraft_visitors}}';
 
     /**
      * R13-F3: on MySQL the visitor-goals table is committed as soon as it's
@@ -102,6 +104,115 @@ class MigrationsIntegrationTest extends Unit
         $this->assertTrue($migration->safeUp());
         $db->getSchema()->refresh();
         $this->assertSame($before, $count());
+    }
+
+    /**
+     * Two indexes nothing used were written with every new visitor. MySQL needs one for the foreign key on testId: the
+     * one with the visitor's ID too does.
+     */
+    public function testTheVisitorIndexesNothingUsesAreDropped(): void
+    {
+        $this->assertSame([false, false, true, true], $this->visitorIndexes(), 'New installs don\'t have them');
+        $this->addUnusedVisitorIndexes();
+        $this->assertSame([true, true, true, true], $this->visitorIndexes());
+
+        foreach (['An update', 'Run again'] as $run) {
+            $this->runReadyPagesMigration();
+            $this->assertSame([false, false, true, true], $this->visitorIndexes(), $run);
+        }
+    }
+
+    /**
+     * Something else has the table (a backup, a long report): the update doesn't wait for it, and the indexes stay
+     */
+    public function testAnUpdateDoesntWaitToDropThem(): void
+    {
+        $db = Craft::$app->getDb();
+        $this->addUnusedVisitorIndexes();
+        $other = new \PDO($db->dsn, $db->username, $db->password);
+        $other->exec('START TRANSACTION');
+        $other->query('SELECT count(*) FROM ' . $db->quoteTableName($db->getSchema()->getRawTableName(self::VISITORS_TABLE)))
+            ->fetchAll();
+        try {
+            $start = microtime(true);
+            $this->runReadyPagesMigration();
+            $this->assertLessThan(10, microtime(true) - $start);
+            $this->assertSame([true, true, true, true], $this->visitorIndexes());
+            $this->assertGreaterThan(0, (new Query())->from('{{%users}}')->count(), 'The connection still works');
+        } finally {
+            $other->exec('COMMIT');
+            $this->runReadyPagesMigration();
+        }
+        $this->assertSame([false, false, true, true], $this->visitorIndexes());
+    }
+
+    /**
+     * 1.11 kept copies of tested pages in Blitz's cache, each under an address of its own. Nobody asks for them now.
+     *
+     * @group needs-blitz
+     */
+    public function testOldCopiesOfTestedPagesGoFromBlitz(): void
+    {
+        $blitzClass = 'putyourlightson\\blitz\\Blitz';
+        if (!class_exists($blitzClass) || !Craft::$app->getPlugins()->isPluginEnabled('blitz')) {
+            $this->markTestSkipped('Needs Blitz');
+        }
+        $blitz = $blitzClass::$plugin;
+        $db = Craft::$app->getDb();
+        $siteId = (int) Craft::$app->getSites()->getPrimarySite()->id;
+        // The page itself, its two copies, and a page of the site's own that's named a bit like one
+        $isCopy = [
+            'abtc-old' => false,
+            'abtc-old/__abtestcraft-12-c0ffee' => true,
+            'abtc-old/__abtestcraft-12-c0ffee?page=2' => true,
+            'abtc-old/about-__abtestcraft-' => false,
+        ];
+        $pages = [];
+        foreach (array_keys($isCopy) as $uri) {
+            $pages[$uri] = new \putyourlightson\blitz\models\SiteUriModel(['siteId' => $siteId, 'uri' => $uri]);
+            $blitz->cacheStorage->save("<html>{$uri}</html>", $pages[$uri]);
+            // (Newer versions of Blitz have a hash of the address too)
+            $hash = $db->columnExists('{{%blitz_caches}}', 'uriHash') ? ['uriHash' => md5($uri)] : [];
+            Db::insert('{{%blitz_caches}}', ['siteId' => $siteId, 'uri' => $uri] + $hash, $db);
+            $id = (new Query())->select(['id'])->from('{{%blitz_caches}}')->where(['siteId' => $siteId, 'uri' => $uri])->scalar();
+            Db::insert('{{%blitz_cachetags}}', ['cacheId' => $id, 'tag' => 'abtc-versions'], $db);
+        }
+        $kept = fn(): array => array_map(fn($page): array => [
+            (string) $blitz->cacheStorage->get($page) !== '',
+            (new Query())->from('{{%blitz_caches}}')->where(['siteId' => $siteId, 'uri' => $page->uri])->exists(),
+        ], $pages);
+        try {
+            $this->assertSame(array_fill_keys(array_keys($isCopy), [true, true]), $kept());
+            $this->runReadyPagesMigration();
+            $this->assertSame(array_map(fn(bool $copy): array => [!$copy, !$copy], $isCopy), $kept());
+        } finally {
+            $blitz->clearCache->clearUris(array_values($pages));
+            $blitz->flushCache->flushUris(array_values($pages));
+        }
+    }
+
+    private function runReadyPagesMigration(): void
+    {
+        $migration = new m261228_000001_ready_pages(['db' => Craft::$app->getDb()]);
+        $migration->compact = true;
+        $this->assertNotFalse($migration->up(true));
+    }
+
+    private function addUnusedVisitorIndexes(): void
+    {
+        $db = Craft::$app->getDb();
+        foreach (['testId', 'converted'] as $column) {
+            $db->createCommand()->createIndex($db->getIndexName(), self::VISITORS_TABLE, [$column])->execute();
+        }
+    }
+
+    /** @return bool[] Whether the visitors table has those by test, by converted, by both IDs and by visitor */
+    private function visitorIndexes(): array
+    {
+        $has = fn(array $columns, bool $isUnique = false): bool
+            => Db::findIndex(self::VISITORS_TABLE, $columns, $isUnique, Craft::$app->getDb()) !== null;
+
+        return [$has(['testId']), $has(['converted']), $has(['testId', 'visitorId'], true), $has(['visitorId'])];
     }
 
     /**

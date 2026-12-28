@@ -458,10 +458,8 @@ class Install extends Migration
         $this->createIndex(null, '{{%abtestcraft_goals}}', ['testId', 'goalType'], true);
 
         // Visitors indexes
-        $this->createIndex(null, '{{%abtestcraft_visitors}}', ['testId']);
         $this->createIndex(null, '{{%abtestcraft_visitors}}', ['visitorId']);
         $this->createIndex(null, '{{%abtestcraft_visitors}}', ['testId', 'visitorId'], true);
-        $this->createIndex(null, '{{%abtestcraft_visitors}}', ['converted']);
 
         // Daily stats indexes
         $this->createIndex(null, '{{%abtestcraft_daily_stats}}', ['testId']);

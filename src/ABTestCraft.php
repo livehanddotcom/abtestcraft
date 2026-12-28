@@ -123,7 +123,7 @@ use yii\base\Event;
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.14.0';
+    public string $schemaVersion = '1.15.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
