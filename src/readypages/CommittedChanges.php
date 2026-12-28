@@ -100,7 +100,7 @@ final class CommittedChanges
         $waiting = self::$waiting[$transaction] ?? null;
         if ($waiting === null) {
             self::$waiting[$transaction] = $change;
-            FailOpen::afterCommit('Dropping pages made before a change was there', $change->tell(...));
+            FailOpen::afterCommit('Dropping pages made before a change was there', fn() => $change->tell());
 
             return true;
         }

@@ -146,7 +146,7 @@ class DiagnosticsService extends Component
 
         $lines[] = '## Ready pages';
         $ready = $this->safe(fn() => Report::lines($test, $hideNames), ['- could not be read']);
-        array_push($lines, ...array_map(self::maskPersonalData(...), $ready));
+        array_push($lines, ...array_map(static fn(string $line) => self::maskPersonalData($line), $ready));
         $lines[] = '';
 
         // Craft Commerce (1.9.0): counts only, never customers or orders

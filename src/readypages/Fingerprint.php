@@ -150,7 +150,7 @@ final class Fingerprint
      */
     public static function difference(string $page, string $other): ?string
     {
-        [$page, $other] = array_map(self::withoutDrawingsNames(...), [$page, $other]);
+        [$page, $other] = [self::withoutDrawingsNames($page), self::withoutDrawingsNames($other)];
         $page = self::numbered($page, self::randomIds($page));
         $other = self::numbered($other, self::randomIds($other));
         if ($page === $other) {

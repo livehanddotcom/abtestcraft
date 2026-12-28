@@ -172,8 +172,10 @@ final class KnownNames
      */
     public static function parametersIn(string $code): array
     {
-        self::$patterns['mentioned'] ??= '~(?<![\w-])(?:'
-            . implode('|', array_map(self::part(...), [...self::CLICK_IDS, ...self::CAMPAIGNS])) . ')(?![\w-])~';
+        self::$patterns['mentioned'] ??= '~(?<![\w-])(?:' . implode('|', array_map(
+            static fn(string $entry) => self::part($entry),
+            [...self::CLICK_IDS, ...self::CAMPAIGNS],
+        )) . ')(?![\w-])~';
         preg_match_all(self::$patterns['mentioned'], $code, $found);
 
         return array_values(array_unique($found[0]));

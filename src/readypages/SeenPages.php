@@ -323,8 +323,9 @@ final class SeenPages
         $new = array_values(array_diff(array_keys($visitor->traits), $this->names));
         if ($new !== []) {
             array_push($this->names, ...$new);
+            $hashes = array_map(fn(string $name) => $this->hash($name), $new);
             foreach ($this->pages as $place => $page) {
-                $this->pages[$place]['same'] = self::add($page['same'], array_map($this->hash(...), $new));
+                $this->pages[$place]['same'] = self::add($page['same'], $hashes);
             }
         }
 

@@ -104,6 +104,7 @@ class RoutingService extends Component
         // A page below a running test is cascaded as soon as the test is found: a site's filter or page cache asked
         // next sees it, as before (PR #77 review 3)
         $plugin = ABTestCraft::getInstance();
+        $variantEntry = fn(Test $test, string $key): ?Entry => $this->variantEntry($test, $key);
         $result = $plugin->decider->resolvePage(
             $element,
             $roles,
@@ -111,7 +112,7 @@ class RoutingService extends Component
                 $this->isCascaded = $cascade !== null;
                 $this->cascadeInfo = $cascade;
             },
-            $this->variantEntry(...)
+            $variantEntry
         );
         $excluded = false;
         $hasBlocks = VersionBlocks::areOn();
@@ -124,7 +125,7 @@ class RoutingService extends Component
         $this->decision = $result;
         $this->decision = $this->apply($this->decision, $event, $element, $excluded);
         if ($hasBlocks) {
-            VersionBlocks::keepFor($this->decision, $element, $this->variantEntry(...));
+            VersionBlocks::keepFor($this->decision, $element, $variantEntry);
         }
         $plugin->readyPages->decided($this->decision, $element);
     }

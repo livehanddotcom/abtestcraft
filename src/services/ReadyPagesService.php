@@ -192,7 +192,7 @@ class ReadyPagesService extends Component
                 Craft::$app->getMutex(),
                 $this->view->key,
                 $this->view->salt,
-                OtherCaches::hasMissedOne(...),
+                static fn(mixed $change): bool => OtherCaches::hasMissedOne($change),
             );
             if ($this->view->refusal !== null) {
                 $this->noteRefusal($this->view->refusal);
@@ -255,7 +255,7 @@ class ReadyPagesService extends Component
             return;
         }
         $this->watch->versionChosen();
-        $hasCart = $this->besidesThePage(ShoppingCart::exists(...));
+        $hasCart = $this->besidesThePage(static fn() => ShoppingCart::exists());
         $this->version = $label !== null && $isThisPage && !$hasCart ? $label : false;
         $this->test = $test;
     }

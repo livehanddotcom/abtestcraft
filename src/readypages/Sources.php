@@ -159,7 +159,7 @@ final class Sources
     /** @param string[] $files */
     private static function contentsOf(array $files): string
     {
-        return md5(implode("\n", array_map(self::contentOf(...), $files)));
+        return md5(implode("\n", array_map(static fn(string $file) => self::contentOf($file), $files)));
     }
 
     /** Of a folder, which files are in it */

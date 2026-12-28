@@ -67,7 +67,7 @@ final class OtherTables
         foreach ($statements as $sql) {
             $tables = Sql::readTables($sql);
             // (Every element query reads both of these)
-            $names = array_map(self::nameOf(...), $tables);
+            $names = array_map(static fn(string $table) => self::nameOf($table), $tables);
             $isOfElements = array_diff(['elements', 'elements_sites'], $names) === [] || Sql::isByElement($sql);
             foreach ($tables as $table) {
                 $isLookedOutFor[$table] = ($isLookedOutFor[$table] ?? false)
@@ -96,7 +96,8 @@ final class OtherTables
     public static function withDates(array $statements): array
     {
         $dates = [];
-        foreach (array_unique(array_merge([], ...array_map(Sql::readTables(...), $statements))) as $table) {
+        $tables = array_map(static fn(string $sql) => Sql::readTables($sql), $statements);
+        foreach (array_unique(array_merge([], ...$tables)) as $table) {
             $name = self::nameOf($table);
             $schema = self::isCraftsOwn($name) || $name === self::PRICES ? null : self::schemaOf($table);
             $columns = array_filter(

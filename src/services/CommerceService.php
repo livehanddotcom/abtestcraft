@@ -268,7 +268,7 @@ class CommerceService extends Component
                 $this->guardCount(
                     (int) $order->id,
                     'Recording an order status change',
-                    $this->recordStatusChange(...),
+                    fn(Order $order) => $this->recordStatusChange($order),
                 );
             }
         });

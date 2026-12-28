@@ -171,7 +171,9 @@ final class RenderWatch
         }
         $this->problem ??= $this->after === null ? 'content' : null;
         $this->checkClasses();
-        array_map($this->checkConnection(...), Craft::$app->getComponents(false));
+        foreach (Craft::$app->getComponents(false) as $component) {
+            $this->checkConnection($component);
+        }
         $this->problem ??= PageRequest::sessionHasContent() ? 'session' : null;
         foreach (array_diff(ResponseHeaders::now()->cookies, $this->before->cookies) as $cookie) {
             $this->problem ??= self::isExpectedCookie($cookie) ? null : "cookie $cookie";
