@@ -235,7 +235,7 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             "a table that takes another's place" => [
                 function (): void {
                     $db = Craft::$app->getDb();
-                    $db->createCommand()->createTable('{{%opening_hours_new}}', ['id' => 'pk'])->execute();
+                    $this->createTable('{{%opening_hours_new}}', ['id' => 'pk']);
                     $this->assertTrue(self::isReady($this->visit(1)));
                     $this->hasTable = true;
                     // (Not in a page view, which this would be taken for)

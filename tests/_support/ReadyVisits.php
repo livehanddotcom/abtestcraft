@@ -60,12 +60,22 @@ trait ReadyVisits
     {
         $db = Craft::$app->getDb();
         $db->createCommand()->dropTableIfExists(self::TABLE)->execute();
-        $columns = ['id' => 'pk', 'hours' => 'string', 'begins' => 'datetime'];
-        $db->createCommand()->createTable(self::TABLE, $columns)->execute();
+        $this->createTable(self::TABLE, ['id' => 'pk', 'hours' => 'string', 'begins' => 'datetime']);
         $this->hasTable = true;
         $db->createCommand('INSERT INTO ' . self::TABLE . ' ([[hours]]) VALUES (:hours)', [':hours' => $hours])->execute();
         $table = $db->getSchema()->getRawTableName(self::TABLE);
         $this->addToPage("<p id=\"extra\">{{ craft.query().select('hours').from('$table').orderBy('id desc').scalar() }}</p>");
+    }
+
+    /** @param array<string, string> $columns */
+    private function createTable(string $name, array $columns): void
+    {
+        $db = Craft::$app->getDb();
+        // (The character set and collation Craft 5.0 to 5.9 choose by themselves can clash)
+        $options = $db->getIsMysql()
+            ? 'ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 DEFAULT COLLATE = utf8mb4_unicode_ci'
+            : null;
+        $db->createCommand()->createTable($name, $columns, $options)->execute();
     }
 
     /** An editor gives a page another title (it has its own again after the test) */
