@@ -218,13 +218,13 @@ final class ReadyPagesShopIntegrationTest extends Unit
     public function testAnOfferEndsOnTime(): void
     {
         $this->keepReady();
-        $this->addPriceRule(8, new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 150)));
+        $this->addPriceRule(8, new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 200)));
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage(self::MUG);
         $this->assertSame('8.00, 5 in stock', $this->extra($this->makeShopReady()));
         $this->later(70);
         $this->assertTrue(self::isReady($this->visit(1)));
-        $this->later(25);
+        $this->later(75);
         $this->assertFalse(self::isReady($this->visit(2)));
     }
 

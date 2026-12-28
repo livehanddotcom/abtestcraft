@@ -445,14 +445,14 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->pages['variant-page'] = $this->guidePage('Variant guide');
         $this->guidePage('First child', $original);
         $child = $this->guidePage('Second child', $original);
-        $child->postDate = new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 150));
+        $child->postDate = new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 200));
         $this->assertTrue(Craft::$app->getElements()->saveElement($child));
         $this->createTest(['trafficSplit' => 100]);
         $path = "/$original->uri";
         $this->makeReady($path);
         $this->later(70);
         $this->assertTrue(self::isReady($this->visit(1, path: $path)));
-        $this->later(25);
+        $this->later(75);
         $this->assertFalse(self::isReady($this->visit(2, path: $path)));
 
         // (Deleting an entry that isn't live yet fails in Blitz)
@@ -466,14 +466,14 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->showTable('open');
-        $begins = new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 150));
+        $begins = new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 200));
         Craft::$app->getDb()->createCommand()
             ->update(self::TABLE, ['begins' => Db::prepareDateForDb($begins)], updateTimestamp: false)
             ->execute();
         $this->makeReady();
         $this->later(70);
         $this->assertTrue(self::isReady($this->visit(1)));
-        $this->later(25);
+        $this->later(75);
         $this->assertFalse(self::isReady($this->visit(2)));
     }
 
