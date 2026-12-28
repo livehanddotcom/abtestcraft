@@ -94,16 +94,16 @@ final class KnownNames
         // Cloudflare, CloudFront and AWS, Fastly, Akamai, Bunny, Azure, Google Cloud, Fly, Railway, DigitalOcean, ...
         'cdn-loop', 'cf-ray', 'cf-visitor', 'cf-ew-via', 'cf-worker', 'cf-pseudo-ipv4', 'cf-ja3-*', 'cf-ja4*',
         'cf-cache-status', 'cf-edge-*', 'cf-bot-*', 'cf-threat-score', 'cf-verified-bot', 'x-amz-cf-id',
-        'x-amz-cf-pop', 'x-amzn-trace-id', 'x-amzn-tls-*', 'cloudfront-forwarded-proto', 'cloudfront-viewer-address',
-        'cloudfront-viewer-http-version', 'cloudfront-viewer-ja3-*', 'cloudfront-viewer-ja4-*',
-        'cloudfront-viewer-tls', 'cloudfront-viewer-header-*', 'fastly-ff', 'fastly-ssl', 'fastly-client',
-        'fastly-orig-*', 'fastly-soc-*', 'x-varnish', 'x-varnish-*', 'x-cache*', 'x-served-by', 'x-backend*',
-        'x-akamai-*', 'akamai-*', 'cdn-requestid', 'cdn-proxyver', 'cdn-*id', 'x-azure-*', 'x-arr-ssl', 'x-arr-log-id',
-        'x-site-deployment-id', 'was-default-hostname', 'disguised-host', 'max-forwards', 'x-waws-*',
-        'x-appservice-*', 'x-appengine-request-log-id', 'x-appengine-https', 'x-appengine-user-ip',
-        'x-appengine-default-version-hostname', 'fly-*', 'x-railway-*', 'x-render-*', 'render-*', 'rndr-*',
-        'x-do-*', 'do-*', 'x-koyeb-*', 'x-sucuri-*', 'x-incap-*', 'incap-*', 'client-disposition', 'client-ssl',
-        'x-ngrok-*', 'x-ddev-*',
+        'x-amz-cf-pop', 'x-amz-date', 'x-amz-content-sha256', 'x-amz-source-*', 'x-amzn-trace-id', 'x-amzn-tls-*',
+        'cloudfront-forwarded-proto', 'cloudfront-viewer-address', 'cloudfront-viewer-http-version',
+        'cloudfront-viewer-ja3-*', 'cloudfront-viewer-ja4-*', 'cloudfront-viewer-tls', 'cloudfront-viewer-header-*',
+        'fastly-ff', 'fastly-ssl', 'fastly-client', 'fastly-orig-*', 'fastly-soc-*', 'x-varnish', 'x-varnish-*',
+        'x-cache*', 'x-served-by', 'x-backend*', 'x-akamai-*', 'akamai-*', 'cdn-requestid', 'cdn-proxyver', 'cdn-*id',
+        'x-azure-*', 'x-arr-ssl', 'x-arr-log-id', 'x-site-deployment-id', 'was-default-hostname', 'disguised-host',
+        'max-forwards', 'x-waws-*', 'x-appservice-*', 'x-appengine-request-log-id', 'x-appengine-https',
+        'x-appengine-user-ip', 'x-appengine-default-version-hostname', 'fly-*', 'x-railway-*', 'x-render-*', 'render-*',
+        'rndr-*', 'x-do-*', 'do-*', 'x-koyeb-*', 'x-sucuri-*', 'x-incap-*', 'incap-*', 'client-disposition',
+        'client-ssl', 'x-ngrok-*', 'x-ddev-*',
     ];
 
     /** PHP's `$_SERVER`: what it says about any request, and the headers again */

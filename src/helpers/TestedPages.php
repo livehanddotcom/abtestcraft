@@ -191,13 +191,14 @@ final class TestedPages
 
         $cache = Craft::$app->getCache();
         $found = $cache->multiGet([self::GENERATION_KEY, self::ADDRESSES . $siteId, self::ROLES . $siteId]);
-        $generation = is_string($found[self::GENERATION_KEY]) ? $found[self::GENERATION_KEY] : null;
+        $generation = $found[self::GENERATION_KEY] ?? null;
+        $generation = is_string($generation) ? $generation : null;
         if ($generation === null) {
             $cache->set(self::GENERATION_KEY, StringHelper::randomString(12), 0);
         }
         $maps = [];
         foreach ([self::ADDRESSES, self::ROLES] as $which) {
-            [$madeFor, $map] = ((array) $found[$which . $siteId]) + [null, null];
+            [$madeFor, $map] = ((array) ($found[$which . $siteId] ?? null)) + [null, null];
             if ($madeFor === $generation && is_array($map)) {
                 $maps[$which] = $map;
             }

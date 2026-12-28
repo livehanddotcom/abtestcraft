@@ -18,22 +18,25 @@ final class Sources
     /** With more, looking whether they changed takes longer than it saves */
     private const MAX_TAGS = 3000;
 
-    /** Servers that share a cache, and their containers since the last change */
-    private const MAX_HOSTS = 12;
+    /** Servers with the same files that share a cache: how many can have them from different times */
+    private const MAX_TIMES = 12;
+
+    /** 2010. An older file isn't: some tools that build servers give every file a time long ago, which says nothing. */
+    private const FIRST_TIME = 1262304000;
 
     /**
      * @param string[] $tags
      * @param string $changes When they last changed, as one hash
      * @param string[] $files
      * @param string $contents What was in the files, as one hash
-     * @param array<string, string> $hosts On each server with these contents, the files' times as one hash
+     * @param string[] $times When files with these contents were changed, as one hash for each server's
      */
     private function __construct(
         private readonly array $tags,
         public readonly string $changes,
         private readonly array $files,
         private readonly string $contents,
-        private array $hosts,
+        private array $times,
     ) {
     }
 
@@ -45,7 +48,7 @@ final class Sources
             $data['changes'],
             $data['files'] === '' ? [] : explode("\n", $data['files']),
             $data['contents'],
-            $data['hosts'],
+            $data['times'],
         );
     }
 
@@ -57,7 +60,7 @@ final class Sources
             'changes' => $this->changes,
             'files' => implode("\n", $this->files),
             'contents' => $this->contents,
-            'hosts' => $this->hosts,
+            'times' => $this->times,
         ];
     }
 
@@ -92,9 +95,8 @@ final class Sources
 
         $files = array_values(array_unique([...($others->files ?? []), ...$files]));
         sort($files);
-        $hosts = [self::host() => self::timesOf($files)];
 
-        return new self($tags, self::hash($times), $files, self::contentsOf($files), $hosts);
+        return new self($tags, self::hash($times), $files, self::contentsOf($files), [self::timesOf($files)]);
     }
 
     /** @return string[] The cache entries to read for isCurrent() */
@@ -117,22 +119,21 @@ final class Sources
      * Whether the site's files are the same as when the page was made, on this server
      *
      * @return bool|null Null: they are, but it had to read them all to tell (another server, or files copied again).
-     *         With rememberThisHost(), their times are enough from then on.
+     *         With rememberTheirTimes(), their times are enough from then on.
      */
     public function hasSameFiles(): ?bool
     {
-        if (($this->hosts[self::host()] ?? null) === self::timesOf($this->files)) {
+        // (On which server doesn't matter: a site can have a hundred, all started from the same copy of its files)
+        if (in_array(self::timesOf($this->files), $this->times, true)) {
             return true;
         }
 
         return self::contentsOf($this->files) === $this->contents ? null : false;
     }
 
-    public function rememberThisHost(): void
+    public function rememberTheirTimes(): void
     {
-        unset($this->hosts[self::host()]);
-        $this->hosts = array_slice($this->hosts, 1 - self::MAX_HOSTS, null, true);
-        $this->hosts[self::host()] = self::timesOf($this->files);
+        $this->times = [...array_slice($this->times, 1 - self::MAX_TIMES), self::timesOf($this->files)];
     }
 
     /** @param array<string, mixed> $times */
@@ -146,19 +147,24 @@ final class Sources
     {
         clearstatcache();
 
-        return md5(implode("\n", array_map(static fn($file) => @filemtime($file) . ' ' . @filesize($file), $files)));
+        return md5(implode("\n", array_map(static function (string $file): string {
+            $time = @filemtime($file);
+
+            return $time !== false && $time < self::FIRST_TIME
+                ? self::contentOf($file)
+                : $time . ' ' . @filesize($file);
+        }, $files)));
     }
 
     /** @param string[] $files */
     private static function contentsOf(array $files): string
     {
-        return md5(implode("\n", array_map(static fn($file) => is_dir($file)
-            ? implode('/', @scandir($file) ?: [])
-            : (string) @md5_file($file), $files)));
+        return md5(implode("\n", array_map(self::contentOf(...), $files)));
     }
 
-    private static function host(): string
+    /** Of a folder, which files are in it */
+    private static function contentOf(string $file): string
     {
-        return (string) gethostname();
+        return is_dir($file) ? implode('/', @scandir($file) ?: []) : (string) @md5_file($file);
     }
 }

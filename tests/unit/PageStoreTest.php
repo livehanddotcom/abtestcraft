@@ -211,19 +211,36 @@ final class PageStoreTest extends Unit
         $this->assertNull($this->html($this->store()));
     }
 
+    /** Some tools that build servers give every file of every version the same time */
+    public function testFilesWithAMadeUpTimeGoByWhatIsInThem(): void
+    {
+        $template = $this->file();
+        file_put_contents($template, 'Save 10%');
+        touch($template, 315532800);
+        $this->share($this->store(), files: [$template]);
+        $this->assertSame('page', $this->html($this->store()));
+
+        file_put_contents($template, 'Save 20%');
+        touch($template, 315532800);
+        $this->assertNull($this->html($this->store()));
+    }
+
     public function testAnotherServerLooksInTheFilesOnceThenAtTheirTimes(): void
     {
         $file = $this->file();
         $this->share($this->store(), files: [$file]);
         $state = $this->cache->get('key');
-        $hosts = $state['control']['sources']['hosts'];
-        $this->assertCount(1, $hosts);
+        $times = $state['control']['sources']['times'];
+        $this->assertCount(1, $times);
         // Made on another server, with other times on its files
-        $state['control']['sources']['hosts'] = ['other-server' => 'its times'];
+        $state['control']['sources']['times'] = ['those of the other server'];
         $this->cache->set('key', $state);
 
         $this->assertSame('page', $this->html($this->store()));
-        $this->assertSame(['other-server' => 'its times'] + $hosts, $this->cache->get('key')['control']['sources']['hosts']);
+        $this->assertSame(
+            ['those of the other server', ...$times],
+            $this->cache->get('key')['control']['sources']['times'],
+        );
 
         $state['control']['sources']['contents'] = 'other files';
         $this->cache->set('key', $state);

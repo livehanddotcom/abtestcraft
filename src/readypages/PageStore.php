@@ -95,7 +95,7 @@ final class PageStore
         }
         if ($hasSameFiles === null) {
             $this->change($label, static function (KnownVersion $known): bool {
-                $known->sources?->rememberThisHost();
+                $known->sources?->rememberTheirTimes();
 
                 return true;
             });
