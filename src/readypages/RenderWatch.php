@@ -331,12 +331,15 @@ final class RenderWatch
         $this->tags = array_values(array_diff($tags, $left));
     }
 
-    /** Ours, Craft's for its form token, an empty session, a number for a cart that doesn't exist yet */
+    /**
+     * Ours, Craft's for its form token, an empty session, and the cart's number: Commerce sends that every time a page
+     * shows the cart, also when there's nothing in it. (Whoever has something in theirs gets no stored page.)
+     */
     private static function isExpectedCookie(string $name): bool
     {
         return str_starts_with($name, '_abtestcraft_')
             || $name === Craft::$app->getRequest()->csrfParam
             || $name === Craft::$app->getSession()->getName()
-            || ($name === ShoppingCart::cookieName() && !isset($_COOKIE[$name]));
+            || $name === ShoppingCart::cookieName();
     }
 }

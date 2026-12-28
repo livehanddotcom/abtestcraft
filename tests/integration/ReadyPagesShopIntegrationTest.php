@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\commerce\elements\Order;
+use craft\commerce\elements\Product;
 use craft\commerce\elements\Variant;
 use craft\commerce\models\CatalogPricingRule;
 use craft\commerce\models\Discount;
@@ -16,6 +17,7 @@ use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\OtherTables;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 use livehand\abtestcraft\tests\Support\Stock;
+use yii\db\Exception as DbException;
 
 /**
  * Tested pages kept ready (ReadyPagesService) in a shop: prices and stock as they are now, and everyone their own cart
@@ -160,6 +162,11 @@ final class ReadyPagesShopIntegrationTest extends Unit
     /** The page isn't about a product that isn't on it: nothing there tells of that one */
     public function testAProductThatsBackInStockIsSeenAtOnce(): void
     {
+        try {
+            Product::find()->hasVariant(['hasStock' => true])->count();
+        } catch (DbException) {
+            $this->markTestSkipped('Commerce 5.0.0 asks for a column that isn\'t there');
+        }
         Stock::set($this->mug(), 0);
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
@@ -307,6 +314,27 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $others = $this->visit(2);
         $this->assertTrue(self::isReady($others));
         $this->assertSame('0 in your cart', $this->extra($others));
+    }
+
+    /** Commerce gives everyone a number for a cart, and sends it again with each page that shows the cart */
+    public function testVisitorsWithNothingInTheirCartAreLikeNewOnes(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<p id="extra">{{ craft.commerce.carts.cart.totalQty }} in your cart</p>');
+        $cookies = array_map(fn(int $who) => $this->visit($who)['cookies'], range(0, 5));
+        $this->assertCount(1, preg_grep('/_commerce_cart$/', array_keys($cookies[0])));
+        $this->later(61);
+        foreach ($cookies as $who => $theirs) {
+            $this->visit($who, $theirs);
+        }
+        $this->assertTrue(self::isReady($this->visit(6)));
+        $this->assertTrue(self::isReady($this->visit(0, $cookies[0])));
+
+        $this->checkEveryone();
+        $this->assertFalse(self::isReady($this->visit(1, $cookies[1])));
+        $this->checkEveryone(false);
+        $this->assertTrue(self::isReady($this->visit(7)));
     }
 
     /** The page can't tell which orders a block looked for: here it isn't the visitor's cart, which every page leaves out */
