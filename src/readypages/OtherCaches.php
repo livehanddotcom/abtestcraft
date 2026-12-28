@@ -40,6 +40,9 @@ final class OtherCaches
     /** How often to try again when another change is named at the same moment */
     private const TRIES = 5;
 
+    /** While a change is being named, in seconds, a cache that knows the new name goes by the one before it as well */
+    private const NAMING = 10;
+
     /** Something changed, and it's there for everyone. $isToldHere: whether this process's cache was told of it. */
     public static function tell(bool $isToldHere = true): void
     {
@@ -123,10 +126,13 @@ final class OtherCaches
         return (string) Craft::$app->getDb()->usePrimary(static fn() => $state->get(self::LAST_CHANGE));
     }
 
-    /** @param mixed $known What a cache has for LAST_CHANGE */
+    /** @param mixed $known What a cache has for LAST_CHANGE: a name, or two and when the second was new */
     private static function isKnown(string $last, mixed $known): bool
     {
-        return in_array($last, is_array($known) ? $known : [''], true);
+        [$name, $newer, $since] = (is_array($known) ? $known : ['']) + ['', null, 0];
+
+        // (Later than that it's a backup from before the newer change that was put back)
+        return $last === ($newer ?? $name) || ($last === $name && time() - $since <= self::NAMING);
     }
 
     /** This cache missed the last change, or was just emptied */
@@ -152,7 +158,7 @@ final class OtherCaches
                     self::catchUp($last, $known);
                 }
                 // It knows the name before anyone can ask for it
-                $cache->set(self::LAST_CHANGE, [$last, $name], 0);
+                $cache->set(self::LAST_CHANGE, [$last, $name, time()], 0);
             }
             if (self::replace($last, $name)) {
                 return;

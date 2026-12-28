@@ -10,6 +10,7 @@ use craft\db\Table;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\helpers\Db;
+use craft\helpers\FileHelper;
 use craft\helpers\StringHelper;
 use craft\queue\jobs\FindAndReplace;
 use livehand\abtestcraft\ABTestCraft;
@@ -223,10 +224,17 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             Craft::$app->getProjectConfig()->set('system.name', $name);
             Craft::$app->getProjectConfig()->saveModifiedConfigData();
         };
+        $translations = CRAFT_ROOT_PATH . '/translations';
 
         return [
             'a template' => [fn() => $this->addToPage('New')],
             'a new template beside it' => [fn() => $this->addToPage('Not used yet', '_another')],
+            "a language's first translation" => [
+                function () use ($translations): void {
+                    FileHelper::writeToFile("$translations/ready/site.php", "<?php return ['Home' => 'Start'];");
+                },
+                fn() => FileHelper::removeDirectory("$translations/ready"),
+            ],
             "one of Craft's settings" => [
                 function () use ($rename): void {
                     $this->pages['name'] = Craft::$app->getProjectConfig()->get('system.name');

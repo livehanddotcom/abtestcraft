@@ -56,6 +56,7 @@ final class UsedFiles
             ...array_map('dirname', $templates),
             ...self::ownCode(),
             ...self::assetsIn($html),
+            ...self::translationFolders(),
             Craft::$app->getConfig()->configDir,
             ...array_filter([$packages, $settings], 'is_file'),
         ])));
@@ -142,6 +143,14 @@ final class UsedFiles
     private static function ownCode(): array
     {
         return self::withoutPackages(get_included_files());
+    }
+
+    /** @return string[] Where the site's translations are: a language can get its first ones */
+    private static function translationFolders(): array
+    {
+        $folder = (string) Craft::getAlias('@translations', false);
+
+        return $folder === '' ? [] : [$folder, ...(glob("$folder/*", GLOB_ONLYDIR) ?: [])];
     }
 
     /**

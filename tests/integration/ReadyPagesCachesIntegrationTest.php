@@ -245,6 +245,27 @@ final class ReadyPagesCachesIntegrationTest extends Unit
         $this->assertTrue($this->hasMissedOne($a));
     }
 
+    /** The one before the last change: its name was in the database until then, and this cache knew it */
+    public function testABackupThatsPutBackIsNoticed(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $title = fn(string $title) => $this->changeTitle((int) $this->pages['variant-page']->id, $title);
+        $title('Before');
+        $state = ABTestCraft::getInstance()->state;
+        $backup = $state->get(OtherCaches::LAST_CHANGE);
+        $title('After');
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $state->set(OtherCaches::LAST_CHANGE, $backup);
+        $this->assertFalse(self::isReady($this->visit(2)));
+        $this->visit(3);
+        $this->later(61);
+        $this->visit(4);
+        $this->assertTrue(self::isReady($this->visit(5)));
+    }
+
     public function testChangesOnTwoServersAtTheSameTimeAreBothNoticed(): void
     {
         $this->keepReady();
