@@ -114,6 +114,18 @@ final class PageStoreTest extends Unit
         $this->assertLessThan(20_000, strlen($this->cache->get('key.control.0')['html']));
     }
 
+    /**
+     * What one visitor got, to tell what differs in the next one's page
+     */
+    public function testTheLastPageOfAVersionIsKept(): void
+    {
+        $this->assertNull($this->store()->lastPage('control'));
+        $last = ['who' => 'hash', 'page' => str_repeat("<p>Ünïcode \0 and all</p>\n", 100)];
+        $this->store()->keepLastPage('control', $last);
+        $this->assertSame($last, $this->store()->lastPage('control'));
+        $this->assertNull($this->store()->lastPage('variant'));
+    }
+
     public function testAnEditDropsItAtOnce(): void
     {
         $this->share($this->store(), tags: ['element', 'element::1', 'element::2']);

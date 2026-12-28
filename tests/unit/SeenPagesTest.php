@@ -117,6 +117,22 @@ final class SeenPagesTest extends Unit
         $this->assertSame(0, $this->render($seen, 'page', self::MAC, 'ann', 60), 'The first one again will do');
     }
 
+    /**
+     * A page with a visitor's own address in it could be theirs alone, but not once someone else got the same
+     */
+    public function testWhetherSomeoneElseGotAPage(): void
+    {
+        $seen = $this->seen();
+        [$ann, $bob] = [new Visitor(self::MAC, 'ann', 'home'), new Visitor(self::MAC, 'bob', 'office')];
+        $this->assertFalse($seen->isFromOthers('page', $ann));
+        $this->render($seen, 'page', self::MAC, 'ann');
+        $this->assertFalse($seen->isFromOthers('page', $ann), 'Only they did');
+        $this->assertTrue($seen->isFromOthers('page', $bob));
+        $this->assertFalse($seen->isFromOthers('another', $bob));
+        $this->render($seen, 'page', self::MAC, 'bob', 60);
+        $this->assertTrue($seen->isFromOthers('page', $ann), 'It\'s shared');
+    }
+
     public function testAPageMadeWithChanceTakesMoreVisitors(): void
     {
         $seen = $this->seen();

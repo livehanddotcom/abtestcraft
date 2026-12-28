@@ -1,0 +1,293 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\integration;
+
+use Codeception\Test\Unit;
+use Craft;
+use craft\elements\User;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\models\ShareLink;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\tests\Support\ReadyVisits;
+
+/**
+ * Tested pages kept ready (ReadyPagesService): visits that aren't a plain view of the page, and pages that do more than
+ * show something, go the way they always went
+ */
+final class ReadyPagesVisitsIntegrationTest extends Unit
+{
+    use ReadyVisits;
+
+    /** @dataProvider otherRequests */
+    public function testOnlyAPlainViewOfThePageIsAnsweredFromTheCache(
+        string $path,
+        string $method = 'GET',
+        array $headers = [],
+    ): void {
+        $this->keepReady();
+        $test = $this->createTest(['trafficSplit' => 100]);
+        if (str_contains($path, 'TOKEN')) {
+            $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_PREVIEW, null);
+            $path = str_replace('TOKEN', $link->token, $path);
+        }
+        $ask = fn(int $who): array => $this
+            ->request($method, $path, [], [], self::BROWSER, ["X-Forwarded-For: 70.$who.0.1", ...$headers]);
+        $before = $ask(1);
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $visitors = $this->visitorCount($test);
+        $after = $ask(2);
+
+        $this->assertFalse(self::isReady($after));
+        $this->assertSame($before['status'], $after['status']);
+        $this->assertSame($before['body'], $after['body']);
+        $this->assertSame(array_keys($before['newCookies']), array_keys($after['newCookies']));
+        $this->assertSame($before['newCookies'] === [] ? 0 : 1, $this->visitorCount($test) - $visitors);
+    }
+
+    /** @return array<string, array{0: string, 1?: string, 2?: string[]}> */
+    public static function otherRequests(): array
+    {
+        return [
+            'the second page of a list' => [self::PAGE . '/p2'],
+            'a parameter the site may use' => [self::PAGE . '?color=red'],
+            'only its headers' => [self::PAGE, 'HEAD'],
+            'a form sent to it' => [self::PAGE, 'POST'],
+            'fetched ahead' => [self::PAGE, 'GET', ['Sec-Purpose: prefetch']],
+            'a preview link' => [self::PAGE . '?abtestcraft-preview=TOKEN'],
+            'a preview link that is none' => [self::PAGE . '?abtestcraft-preview=x'],
+            'an editor looking at the original' => [self::PAGE . '?abtestcraft-original=1'],
+            'its address in capitals' => ['/pages/Original-Page'],
+            'its address with index.php' => ['/index.php/pages/original-page'],
+            'its address in a parameter' => ['/index.php?p=pages/original-page'],
+            'its address with escapes' => ['/pages/%6Friginal-page'],
+            'its address with another slash' => ['//pages/original-page'],
+            'another page' => ['/pages/contact'],
+            'no page' => ['/pages/original-page/none'],
+        ];
+    }
+
+    public function testSomeoneSignedInGetsTheirOwnPage(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<p id="extra">{{ currentUser.username ?? "nobody" }}</p>');
+        $this->assertSame('nobody', $this->extra($this->makeReady()));
+        /** @var User $user */
+        [$cookies, $user] = $this->editorSession();
+        try {
+            foreach ([1, 1] as $who) {
+                $response = $this->visit($who, $cookies);
+                $this->assertFalse(self::isReady($response));
+                $this->assertSame($user->username, $this->extra($response));
+            }
+            $response = $this->visit(1);
+            $this->assertTrue(self::isReady($response));
+            $this->assertSame('nobody', $this->extra($response));
+        } finally {
+            Craft::$app->getElements()->deleteElement($user, true);
+        }
+    }
+
+    public function testAVisitorWithSomethingInTheirSessionGetsTheirOwnPage(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(<<<'TWIG'
+            {% if craft.app.request.rawCookies.getValue('start') %}{% do craft.app.session.set('name', 'Jane') %}{% endif %}
+            <p id="extra">{{ craft.app.session.get('name') ?? 'nobody' }}</p>
+            TWIG);
+        $this->assertSame('nobody', $this->extra($this->makeReady()));
+        $cookies = $this->visit(1, ['start' => 'yes'])['cookies'];
+        unset($cookies['start']);
+        foreach ([1, 1] as $who) {
+            $response = $this->visit($who, $cookies);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame('Jane', $this->extra($response));
+        }
+        $response = $this->visit(1);
+        $this->assertTrue(self::isReady($response));
+        $this->assertSame('nobody', $this->extra($response));
+    }
+
+    // ========================================
+    // Pages that aren't just shown
+    // ========================================
+
+    /** @dataProvider busyPages */
+    public function testAPageThatDoesMoreIsMadeForEachVisitor(string $twig): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage($twig);
+        foreach ([1, 2, 3, 4, 5, 6] as $who) {
+            $this->later($who === 4 ? 61 : 0);
+            $this->assertFalse(self::isReady($this->visit($who)));
+        }
+    }
+
+    /** @return array<string, string[]> */
+    public static function busyPages(): array
+    {
+        $write = 'UPDATE {{%systemmessages}} SET [[subject]] = [[subject]] WHERE 1 = 0';
+
+        return [
+            'it counts its views' => ["{% do craft.app.db.createCommand('$write').execute() %}"],
+            'it keeps something for the visitor' => ["{% do craft.app.session.set('seen', 'yes') %}"],
+            'it leaves the visitor a message' => ["{% do craft.app.session.setNotice('Hello') %}"],
+            'it asks another server' => [
+                "{% do craft.app.api.client.get(craft.app.request.hostInfo ~ '/none', {http_errors: false}) %}",
+            ],
+            'the database picks by chance' => [
+                "{% do craft.app.db.createCommand('SELECT ' ~ (craft.app.db.isMysql ? 'RAND()' : 'RANDOM()')).queryScalar() %}",
+            ],
+            'it ends early' => ['{% exit %}'],
+            'it says it is missing' => ['{% do craft.app.response.setStatusCode(404) %}'],
+            'it is no HTML' => ["{% header 'Content-Type: application/xhtml+xml' %}"],
+        ];
+    }
+
+    public function testVisitorsWhoAreSentElsewhereAreEachTime(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage("{% if craft.app.request.isMobileBrowser %}{% redirect 'pages/contact' %}{% endif %}");
+        $this->makeReady();
+        foreach ([1, 2, 3, 4] as $who) {
+            $this->later($who === 3 ? 61 : 0);
+            $this->assertSame(302, $this->visit($who, browser: self::PHONE)['status']);
+            $this->assertTrue(self::isReady($this->visit($who)));
+        }
+    }
+
+    /**
+     * Everyone is sent elsewhere from now on, and nobody told Craft
+     */
+    public function testOnceAVisitorIsSentElsewhereTheStoredPageGoes(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage("{% if craft.app.cache.get('abtestcraft.test.moved') %}{% redirect 'pages/contact' %}{% endif %}");
+        Craft::$app->getCache()->delete('abtestcraft.test.moved');
+        $this->makeReady();
+        Craft::$app->getCache()->set('abtestcraft.test.moved', true, 60);
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $this->checkEveryone();
+        $this->assertSame(302, $this->visit(2)['status']);
+        $this->checkEveryone(false);
+        $this->assertSame(302, $this->visit(3)['status']);
+        Craft::$app->getCache()->delete('abtestcraft.test.moved');
+    }
+
+    // ========================================
+    // The site around it
+    // ========================================
+
+    /** @dataProvider obstacles */
+    public function testSomeSitesKeepNoneReady(string $code, array $settings = []): void
+    {
+        $this->keepReady($settings, $code);
+        $this->createTest(['trafficSplit' => 100]);
+        foreach ([1, 2, 3, 4, 5] as $who) {
+            $this->later($who === 3 ? 61 : 0);
+            $response = $this->visit($who);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame('Variant page', $this->title($response));
+        }
+    }
+
+    /** @return array<string, array{0: string, 1?: array<string, mixed>}> */
+    public static function obstacles(): array
+    {
+        return [
+            'it is switched off' => ['', ['versionCache' => false]],
+            'dev mode' => ['Craft::$app->getConfig()->getGeneral()->devMode = true;'],
+            'a cache that keeps nothing' => ['Craft::$app->set("cache", new \yii\caching\DummyCache());'],
+            'code that knows the visitor\'s IP address' => [
+                '$isOffice = ($_SERVER["REMOTE_ADDR"] ?? "") === "203.0.113.7";',
+            ],
+            'code of its own before each page' => [
+                '\yii\base\Event::on(\craft\controllers\TemplatesController::class, "beforeAction", fn() => null);',
+            ],
+        ];
+    }
+
+    public function testWhatASiteDoesOnceAPageIsReadyItDoesToAStoredOneToo(): void
+    {
+        $this->keepReady([], '\yii\base\Event::on(\craft\web\Response::class, "afterPrepare", function ($event) {
+            $event->sender->content = str_replace("Call us", "Call " . uniqid(), $event->sender->content);
+        });');
+        $this->createTest(['trafficSplit' => 100]);
+        $texts = [$this->makeReady()['body'], $this->visit(1)['body'], $this->visit(2)['body']];
+        foreach ($texts as $i => $text) {
+            $this->assertSame(1, preg_match('/>(Call [0-9a-f]{13})</', $text, $found));
+            $texts[$i] = $found[1];
+        }
+        $this->assertCount(3, array_unique($texts));
+        $this->assertTrue(self::isReady($this->visit(3)));
+    }
+
+    /**
+     * A page made for the office can't be told from any other by who got it so far. The site can say it isn't.
+     */
+    public function testASiteWhoseCodeKnowsTheVisitorsIpAddressCanSayItsNotForItsPages(): void
+    {
+        $code = '$isOffice = ($_SERVER["REMOTE_ADDR"] ?? "") === "203.0.113.7";';
+        $this->keepReady(['versionCacheIgnore' => 'ip'], $code);
+        $this->createTest(['trafficSplit' => 100]);
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+    }
+
+    public function testAnOfflineSiteIsOffline(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->makeReady();
+        $config = Craft::$app->getProjectConfig();
+        $setLive = static function (bool $isLive) use ($config): void {
+            $config->set('system.live', $isLive);
+            $config->saveModifiedConfigData();
+        };
+        $setLive(false);
+        try {
+            $response = $this->request('GET', self::PAGE, [], [], self::BROWSER, ['X-Forwarded-For: 21.0.0.1'], true);
+            $this->assertSame(503, $response['status']);
+        } finally {
+            $setLive(true);
+        }
+    }
+
+    /**
+     * The visitor can't be counted now, and mustn't wait for it: the page as it is without the plugin
+     */
+    public function testALockOnThePluginsTablesDoesntHoldThePageUp(): void
+    {
+        $this->keepReady();
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $this->makeReady();
+        $db = Craft::$app->getDb();
+        $table = $db->quoteTableName($db->getSchema()->getRawTableName('{{%abtestcraft_visitors}}'));
+        $other = new \PDO($db->dsn, $db->username, $db->password);
+        $other->exec($db->getIsPgsql() ? 'BEGIN' : "LOCK TABLES $table WRITE");
+        if ($db->getIsPgsql()) {
+            $other->exec("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE");
+        }
+        $started = microtime(true);
+        try {
+            $response = $this->visit(1);
+        } finally {
+            $waited = microtime(true) - $started;
+            $other->exec($db->getIsPgsql() ? 'ROLLBACK' : 'UNLOCK TABLES');
+        }
+        $this->assertSame(200, $response['status']);
+        $this->assertFalse(self::isReady($response));
+        $this->assertSame('Original page', $this->title($response));
+        $this->assertLessThan(8, $waited);
+        $this->assertSame(4, $this->visitorCount($test));
+        $this->assertTrue(self::isReady($this->visit(1)), 'Everything as before');
+    }
+}

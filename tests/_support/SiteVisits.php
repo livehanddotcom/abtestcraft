@@ -237,6 +237,7 @@ trait SiteVisits
     /**
      * @param array<string, string> $data
      * @param array<string, string> $cookies
+     * @param (\Closure(): void)|null $meanwhile Happens while the site works on the answer
      * @return array{status: int, headers: array<string, string>, cookies: array<string, string>, newCookies: array<string, string>, body: string, json: mixed}
      */
     private function request(
@@ -247,6 +248,7 @@ trait SiteVisits
         string $userAgent,
         array $extraHeaders = [],
         bool $allowServerError = false,
+        ?\Closure $meanwhile = null,
     ): array {
         $headers = [];
         $setCookies = [];
@@ -291,7 +293,7 @@ trait SiteVisits
             curl_setopt($curl, CURLOPT_POSTFIELDS, http_build_query($data));
         }
 
-        $body = curl_exec($curl);
+        $body = $meanwhile === null ? curl_exec($curl) : self::executeWhile($curl, $meanwhile);
         $this->assertIsString($body, "{$method} {$path}: " . curl_error($curl));
         $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
         if (!$allowServerError) {
@@ -307,6 +309,24 @@ trait SiteVisits
             'body' => $body,
             'json' => json_decode($body, true),
         ];
+    }
+
+    private static function executeWhile(\CurlHandle $curl, \Closure $meanwhile): ?string
+    {
+        $requests = curl_multi_init();
+        curl_multi_add_handle($requests, $curl);
+        $started = microtime(true);
+        do {
+            curl_multi_exec($requests, $running);
+            curl_multi_select($requests, 0.05);
+        } while ($running && microtime(true) - $started < 0.2);
+        $meanwhile();
+        do {
+            curl_multi_exec($requests, $running);
+            curl_multi_select($requests, 0.05);
+        } while ($running);
+
+        return curl_multi_getcontent($curl);
     }
 
     /**

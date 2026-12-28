@@ -106,6 +106,17 @@ class FingerprintTest extends TestCase
             === Fingerprint::of('<i id="a-1111"></i><i id="a-2222"></i>'));
     }
 
+    /**
+     * Whether what was drawn while a page was made can all be IDs like these
+     */
+    public function testRandomIdsAreCounted(): void
+    {
+        $this->assertSame(0, Fingerprint::countRandomIds('<p id="intro">4821</p><i id="v2"></i>'));
+        $this->assertSame(2, Fingerprint::countRandomIds(
+            '<label for="mail-4821"></label><input id="mail-4821"><i id=\'box-a8f3k2\'></i><p id="mail-4821"></p>'
+        ));
+    }
+
     public function testNoContentPassesForANumberedId(): void
     {
         $this->assertFalse(Fingerprint::of('<i id="a-1111"></i>') === Fingerprint::of("<i id=\"\0" . "0\0\"></i>")

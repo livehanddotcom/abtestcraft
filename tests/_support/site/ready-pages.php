@@ -29,6 +29,7 @@ namespace {
     RenderWatch::$clocksDiffer = 0;
     // (One in a hundred visitors gets the page made again, which would fail one in a hundred tests)
     Craft::$app->getPlugins()->on(Plugins::EVENT_AFTER_LOAD_PLUGINS, static function () {
-        ABTestCraft::getInstance()->readyPages->spotCheckEvery = 0;
+        $isForEveryone = is_file(dirname(__DIR__, 2) . '/_output/check-everyone');
+        ABTestCraft::getInstance()->readyPages->spotCheckEvery = $isForEveryone ? 1 : 0;
     });
 }

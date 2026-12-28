@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\Support;
 
 use Craft;
+use craft\elements\Entry;
 
 /**
  * Visits to a site that keeps tested pages ready (ReadyPagesService)
@@ -17,14 +18,34 @@ trait ReadyVisits
 
     private const PAGE = '/pages/original-page';
 
+    /** For addToPage(): a second passes, in which visit()'s $meanwhile happens */
+    private const SLOWLY = "{% do craft.app.cache.set('abtestcraft.test.slow', true) %}"
+        . "{% do craft.app.db.createCommand(craft.app.db.isPgsql ? 'SELECT pg_sleep(1)' : 'SELECT SLEEP(1)').queryScalar() %}";
+
     /** @var string[] Templates written for a test */
     private array $templates = [];
 
+    /** @var array<int, string> The titles entries had, by ID */
+    private array $titles = [];
+
     protected function _after(): void
     {
-        array_map('unlink', array_filter($this->templates, 'is_file'));
+        array_map('unlink', array_filter(array_unique($this->templates), 'is_file'));
         @unlink($this->clock());
+        $this->checkEveryone(false);
+        foreach ($this->titles as $id => $title) {
+            $this->changeTitle($id, $title);
+        }
         $this->leaveSite();
+    }
+
+    /** An editor gives a page another title (it has its own again after the test) */
+    private function changeTitle(int $id, string $title): void
+    {
+        $entry = Entry::find()->id($id)->status(null)->one();
+        $this->titles[$id] ??= $entry->title;
+        $entry->title = $title;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($entry), json_encode($entry->getErrors()));
     }
 
     /** @param array<string, mixed> $settings */
@@ -33,6 +54,9 @@ trait ReadyVisits
         // (Every full and half hour ready pages are made again: five minutes after one, whenever the test runs)
         file_put_contents($this->clock(), 1800 - time() % 1800 + 300);
         $cache = Craft::$app->getCache();
+        // (Freeform queues a job of its own in someone's page view now and then, and that page isn't kept)
+        $cache->set('freeform-activity-cleanup', true, 3600);
+        $cache->set('freeform-feed-job-pending', true, 3600);
         $before = sprintf(
             '$cache = %s; require_once %s; %s',
             var_export(['cachePath' => $cache->cachePath, 'keyPrefix' => $cache->keyPrefix], true),
@@ -48,6 +72,13 @@ trait ReadyVisits
         file_put_contents($this->clock(), (int) @file_get_contents($this->clock()) + $seconds);
     }
 
+    /** Whether every visitor gets a ready page made again, to see that it's still the same (one in a hundred, else) */
+    private function checkEveryone(bool $isOn = true): void
+    {
+        $file = CRAFT_TESTS_PATH . '/_output/check-everyone';
+        $isOn ? touch($file) : @unlink($file);
+    }
+
     private function clock(): string
     {
         return CRAFT_TESTS_PATH . '/_output/later';
@@ -58,8 +89,11 @@ trait ReadyVisits
     {
         $file = CRAFT_ROOT_PATH . "/templates/$template.twig";
         file_put_contents($file, $twig);
-        // (Twig only sees a change in a later second than the one it last read the template in)
-        touch($file, time() + 1 + count($this->templates));
+        // (Twig only sees a change in a later second than the one it last read the template in. A folder has the time
+        // of the last change to its list of files.)
+        $later = time() + 1 + count($this->templates);
+        touch($file, $later);
+        touch(dirname($file), $later);
         $this->templates[] = $file;
     }
 
@@ -69,6 +103,7 @@ trait ReadyVisits
      * @param int $who Each has a network of their own
      * @param array<string, string> $cookies
      * @param string[] $headers
+     * @param (\Closure(): void)|null $meanwhile Happens while the page is being made (SLOWLY)
      * @return array{status: int, headers: array<string, string>, cookies: array<string, string>, newCookies: array<string, string>, body: string, json: mixed}
      */
     private function visit(
@@ -77,10 +112,28 @@ trait ReadyVisits
         string $path = self::PAGE,
         string $browser = self::BROWSER,
         array $headers = [],
+        ?\Closure $meanwhile = null,
     ): array {
-        $ip = 20 + $who % 100 . '.' . intdiv($who, 100) . '.0.1';
+        $ip = 20 + $who % 100 . '.' . intdiv($who, 100) . '.3.9';
+        $headers = ["X-Forwarded-For: $ip", ...$headers];
+        $cache = Craft::$app->getCache();
+        $cache->delete('abtestcraft.test.slow');
+        $whileItsMade = $meanwhile === null ? null : function () use ($meanwhile, $cache): void {
+            for ($i = 0; $i < 100 && !$cache->get('abtestcraft.test.slow'); $i++) {
+                usleep(50_000);
+            }
+            $meanwhile();
+        };
 
-        return $this->request('GET', $path, [], $cookies, $browser, ["X-Forwarded-For: $ip", ...$headers]);
+        return $this->request('GET', $path, [], $cookies, $browser, $headers, meanwhile: $whileItsMade);
+    }
+
+    /** What addToPage() put in `<p id="extra">` */
+    private function extra(array $response): string
+    {
+        $this->assertSame(1, preg_match('#<p id="extra">(.*?)</p>#s', $response['body'], $found), $response['body']);
+
+        return html_entity_decode($found[1]);
     }
 
     private static function isReady(array $response): bool

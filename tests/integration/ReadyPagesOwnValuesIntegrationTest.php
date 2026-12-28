@@ -1,0 +1,206 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\integration;
+
+use Codeception\Test\Unit;
+use Craft;
+use livehand\abtestcraft\tests\Support\ReadyVisits;
+
+/**
+ * Tested pages kept ready (ReadyPagesService): what in a page belongs to one visitor (form tokens, a script's one-time
+ * code, what form plugins put in their forms) is that visitor's own in a stored page too, and works
+ */
+final class ReadyPagesOwnValuesIntegrationTest extends Unit
+{
+    use ReadyVisits;
+
+    private const LOGIN = <<<'TWIG'
+        <form method="post">{{ csrfInput() }}{{ actionInput('users/login') }}
+        <input type="text" name="loginName"><input type="password" name="password"></form>
+        <script>var token = "{{ craft.app.request.csrfToken|e('js') }}";</script>
+        <p id="extra">?token={{ craft.app.request.csrfToken|url_encode }}</p>
+        TWIG;
+
+    public function testEachVisitorGetsTheirOwnFormToken(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(self::LOGIN);
+        $made = $this->makeReady();
+        $ready = $this->visit(1);
+        $this->assertTrue(self::isReady($ready));
+
+        // The same token wherever the page has it, and nobody else's
+        $token = $this->inputs($ready)['CRAFT_CSRF_TOKEN'];
+        $this->assertNotSame($this->inputs($made)['CRAFT_CSRF_TOKEN'], $token);
+        $this->assertStringContainsString(rawurldecode(explode('=', $this->extra($ready), 2)[1]), $token);
+        preg_match('/var token = (".*?");/', $ready['body'], $found);
+        $this->assertSame($token, json_decode($found[1]));
+        $without = fn(array $response): string => str_replace(
+            [$this->inputs($response)['CRAFT_CSRF_TOKEN'], substr($this->extra($response), 7)],
+            '',
+            (string) preg_replace('/var token = ".*?";/', '', $response['body']),
+        );
+        $this->assertSame($without($made), $without($ready), 'Nothing else is another');
+        $this->assertSame($made['headers']['cache-control'], $ready['headers']['cache-control']);
+        $this->assertSame(array_keys($made['newCookies']), array_keys($ready['newCookies']));
+
+        // It's right for their cookie, and wrong for anyone else's
+        $answers = ['loginName' => 'nobody', 'password' => 'wrong-password'];
+        $sent = $this->sendForm($ready, $answers);
+        $this->assertStringContainsString('Invalid username or password', $sent['body']);
+        $sent = $this->sendForm(['cookies' => $made['cookies']] + $ready, $answers);
+        $this->assertStringContainsString('Unable to verify your data submission', $sent['body']);
+
+        // Someone who has the cookie keeps it, and gets a token for it
+        $again = $this->visit(1, $ready['cookies']);
+        $this->assertTrue(self::isReady($again));
+        $this->assertArrayNotHasKey('CRAFT_CSRF_TOKEN', $again['newCookies']);
+        $this->assertStringContainsString('Invalid username or password', $this->sendForm($again, $answers)['body']);
+    }
+
+    public function testAPageWithItsOwnContentSecurityPolicyGetsNewCodesEachTime(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(<<<'TWIG'
+            {% set code = craft.app.security.generateRandomString(20) %}
+            {% header "Content-Security-Policy: script-src 'self' 'nonce-#{code}'" %}
+            <script nonce="{{ code }}">var a;</script><script nonce="{{ code }}">var b;</script>
+            TWIG);
+        $codes = [];
+        foreach ([$this->makeReady(), $this->visit(1), $this->visit(2)] as $i => $response) {
+            $this->assertSame($i > 0, self::isReady($response));
+            $policy = $response['headers']['content-security-policy'];
+            $this->assertSame(1, preg_match("/^script-src 'self' 'nonce-([^']+)'$/", $policy, $found), $policy);
+            preg_match_all('/<script nonce="([^"]+)">var [ab];/', $response['body'], $scripts);
+            $this->assertSame([$found[1], $found[1]], $scripts[1]);
+            $codes[] = $found[1];
+        }
+        $this->assertCount(3, array_unique($codes));
+    }
+
+    /**
+     * A module that sends the policy with every response, and gives its code to the templates
+     */
+    public function testAPageUnderTheSitesContentSecurityPolicyHasThatRequestsCode(): void
+    {
+        $this->keepReady([], <<<'PHP'
+            $code = Craft::$app->getSecurity()->generateRandomString(20);
+            Craft::$app->getResponse()->getHeaders()->set('Content-Security-Policy', "script-src 'nonce-$code'");
+            Craft::$app->params['code'] = $code;
+            PHP);
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<script nonce="{{ craft.app.params.code }}">var a;</script>');
+        $codes = [];
+        foreach ([$this->makeReady(), $this->visit(1), $this->visit(2)] as $i => $response) {
+            $this->assertSame($i > 0, self::isReady($response));
+            preg_match('/<script nonce="([^"]+)">var a;/', $response['body'], $script);
+            $this->assertSame("script-src 'nonce-$script[1]'", $response['headers']['content-security-policy']);
+            $codes[] = $script[1];
+        }
+        $this->assertCount(3, array_unique($codes));
+    }
+
+    /**
+     * @dataProvider forms
+     * @group needs-forms
+     * @param array<string, string> $answers
+     * @param class-string<\craft\base\Element> $submission
+     * @param string[] $own The fields with something of this visitor's in them
+     */
+    public function testFormPluginsFormsCanBeSentFromAStoredPage(
+        string $twig,
+        array $answers,
+        string $submission,
+        array $own,
+    ): void {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage($twig);
+        $made = $this->makeReady();
+        $first = $this->visit(1);
+        $second = $this->visit(2);
+        $count = static fn(): int => (int) $submission::find()->status(null)->count();
+        $before = $count();
+        foreach ([1 => $first, 2 => $second] as $who => $ready) {
+            $this->assertTrue(self::isReady($ready));
+            $sent = $this->sendForm($ready, $answers);
+            $this->assertTrue($sent['json']['success'] ?? false, substr($sent['body'], 0, 500));
+            $this->assertSame($before + $who, $count());
+        }
+
+        [$ofFirst, $ofSecond] = [$this->inputs($first), $this->inputs($second)];
+        $this->assertSame(array_keys($this->inputs($made)), array_keys($ofFirst));
+        foreach ($ofFirst as $name => $value) {
+            $isOwn = $name === 'CRAFT_CSRF_TOKEN' || in_array($name, $own, true);
+            $this->assertSame($isOwn, $value !== $ofSecond[$name], $name);
+        }
+    }
+
+    /** @return array<string, array{string, array<string, string>, string, string[]}> */
+    public static function forms(): array
+    {
+        return [
+            'Freeform' => [
+                '{{ freeform.form("question").render() }}',
+                ['email' => 'visitor@example.com', 'question' => 'Is it open on Sundays?'],
+                'Solspace\Freeform\Elements\Submission',
+                ['formHash', 'freeform_payload'],
+            ],
+            'Formie' => [
+                '{{ craft.formie.renderForm("contact") }}',
+                ['fields[yourName]' => 'A visitor', 'fields[emailAddress]' => 'visitor@example.com'],
+                'verbb\formie\elements\Submission',
+                ['requestToken'],
+            ],
+        ];
+    }
+
+    /**
+     * Sends the form on a page as its visitor's browser would
+     *
+     * @param array{body: string, cookies: array<string, string>} $page
+     * @param array<string, string> $answers
+     * @return array<string, mixed>
+     */
+    private function sendForm(array $page, array $answers): array
+    {
+        $inputs = $this->inputs($page);
+        if (isset($inputs['formStartedAt'])) {
+            // (Formie's script fills it in as the page opens)
+            $inputs['formStartedAt'] = (string) ((time() - 10) * 1000);
+        }
+        if (isset($inputs['freeform_check'])) {
+            // (Freeform's script empties it, where its JavaScript test is on)
+            $inputs['freeform_check'] = '';
+        }
+
+        return $this->request(
+            'POST',
+            self::PAGE,
+            $answers + $inputs,
+            $page['cookies'],
+            self::BROWSER,
+            ['Accept: application/json', 'X-Requested-With: XMLHttpRequest'],
+        );
+    }
+
+    /**
+     * @param array{body: string} $page
+     * @return array<string, string> What the page's form sends
+     */
+    private function inputs(array $page): array
+    {
+        $document = new \DOMDocument();
+        @$document->loadHTML($page['body']);
+        $values = [];
+        foreach ($document->getElementsByTagName('input') as $input) {
+            $values[$input->getAttribute('name')] = $input->getAttribute('value');
+        }
+
+        return $values;
+    }
+}

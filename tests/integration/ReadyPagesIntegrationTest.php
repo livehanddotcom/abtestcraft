@@ -358,12 +358,4 @@ final class ReadyPagesIntegrationTest extends Unit
         Craft::$app->getCache()->delete('abtestcraft_rules_tick');
         ABTestCraft::getInstance()->state->delete(TestRulesService::TICK_STATE_KEY);
     }
-
-    /** What addToPage() put in `<p id="extra">` */
-    private function extra(array $response): string
-    {
-        $this->assertSame(1, preg_match('#<p id="extra">(.*?)</p>#s', $response['body'], $found), $response['body']);
-
-        return html_entity_decode($found[1]);
-    }
 }
