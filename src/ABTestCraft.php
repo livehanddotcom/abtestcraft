@@ -48,6 +48,7 @@ use livehand\abtestcraft\services\NotificationService;
 use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\services\PageVisitService;
+use livehand\abtestcraft\services\ReadyPagesService;
 use livehand\abtestcraft\services\RecipientsService;
 use livehand\abtestcraft\services\SegmentsService;
 use livehand\abtestcraft\services\VariantsService;
@@ -70,9 +71,6 @@ use livehand\abtestcraft\services\TestsService;
 use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\services\LicenseService;
 use livehand\abtestcraft\variables\ABTestCraftVariable;
-use livehand\abtestcraft\versioncache\VersionCache;
-use livehand\abtestcraft\versioncache\VersionSupport;
-use livehand\abtestcraft\versioncache\VersionInvalidation;
 use livehand\abtestcraft\widgets\TestsWidget;
 use craft\events\RegisterComponentTypesEvent;
 use craft\services\Dashboard;
@@ -108,6 +106,7 @@ use yii\base\Event;
  * @property LicenseService $license
  * @property PageCacheService $pageCache
  * @property PageVisitService $pageVisits
+ * @property ReadyPagesService $readyPages
  * @property SegmentsService $segments
  * @property VariantsService $variants
  * @property VisitorFilterService $visitorFilter
@@ -133,7 +132,8 @@ class ABTestCraft extends BasePlugin
     /** Whether the plugin failed while this request's page was rendering: the page is then served without it */
     private bool $renderFailed = false;
 
-    private ?VersionCache $versionCache = null;
+    /** Whether it failed before the page was even looked up: then it isn't asked again (leavePageAsItIs()) */
+    private bool $requestFailed = false;
 
     public static function config(): array
     {
@@ -156,6 +156,7 @@ class ABTestCraft extends BasePlugin
                 'license' => LicenseService::class,
                 'pageCache' => PageCacheService::class,
                 'pageVisits' => PageVisitService::class,
+                'readyPages' => ReadyPagesService::class,
                 'segments' => SegmentsService::class,
                 'variants' => VariantsService::class,
                 'visitorFilter' => VisitorFilterService::class,
@@ -198,19 +199,7 @@ class ABTestCraft extends BasePlugin
 
         // Before Blitz serves a cached page (it decides as the app starts)
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
-            if (!VersionSupport::enabled($settings)) {
-                PageCacheService::registerBlitzRequestHandler();
-            } else {
-                Craft::$app->getPlugins()->on(Plugins::EVENT_AFTER_LOAD_PLUGINS, function () {
-                    $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
-                    if (!$blitz || VersionSupport::reason($blitz) !== null) {
-                        PageCacheService::registerBlitzRequestHandler();
-                        return;
-                    }
-                    $this->versionCache = new VersionCache($this, $blitz);
-                    $this->versionCache->register();
-                });
-            }
+            PageCacheService::registerBlitzRequestHandler();
         }
         VisitorRequest::registerEventHandlers();
 
@@ -295,11 +284,7 @@ class ABTestCraft extends BasePlugin
     public function afterSaveSettings(): void
     {
         parent::afterSaveSettings();
-        $wasCaching = $this->settingsBeforeSave['versionCache'] ?? false;
         $this->keepSavedValuesOfFileSettings();
-        if ($wasCaching || VersionSupport::enabled($this->getSettings())) {
-            VersionInvalidation::invalidate();
-        }
         $this->pageCache->clearAllIfPageScriptChanged();
     }
 
@@ -372,10 +357,7 @@ class ABTestCraft extends BasePlugin
 
     protected function settingsHtml(): ?string
     {
-        $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
         return Craft::$app->view->renderTemplate('abtestcraft/_settings', [
-            'versionCacheAvailable' => $blitz !== null,
-            'versionCacheWarning' => VersionSupport::reason($blitz),
             'plugin' => $this,
             'settings' => $this->getSettings(),
             'licenseInfo' => $this->license->getStatusInfo(),
@@ -573,6 +555,8 @@ class ABTestCraft extends BasePlugin
 
         // Only register front-end handlers for site requests
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
+            // A tested page that's ready is sent before Craft looks the page up
+            $this->readyPages->registerEvents();
             // Choose the page's version before render, add the tracking script after
             Event::on(View::class, View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, [$this, 'beforeRenderPage']);
             Event::on(View::class, View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, [$this, 'afterRenderPage']);
@@ -613,13 +597,6 @@ class ABTestCraft extends BasePlugin
 
         // Register structure change handlers for cascade synchronization
         $this->registerCascadeEventHandlers();
-        // After a move, resolve the new owners from the updated cascade map.
-        if (
-            VersionSupport::enabled($this->getSettings())
-            && VersionSupport::reason(Craft::$app->getPlugins()->getPlugin('blitz')) === null
-        ) {
-            VersionInvalidation::register();
-        }
 
         // Edits to a running or paused test's pages go in its history
         Event::on(Entry::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
@@ -1204,29 +1181,26 @@ class ABTestCraft extends BasePlugin
         if (Craft::$app->getErrorHandler()->exception !== null) {
             return;
         }
+        if ($this->requestFailed) {
+            $this->renderFailed = true;
+            return;
+        }
         $template = $event->template;
         $variables = $event->variables;
         try {
+            $this->readyPages->pageBegins();
             // How the page takes part in live tests, in one query: most pages are in none
             $element = Craft::$app->getUrlManager()->getMatchedElement();
             $roles = $element instanceof Entry && !Craft::$app->getRequest()->getIsCpRequest()
                 ? $this->tests->getLiveRolesForEntry((int) $element->id, (int) $element->siteId)
                 : null;
 
-            if ($this->versionCache) {
-                if ($element instanceof Entry && $roles !== null && !$roles['variant']) {
-                    $this->versionCache->begin($event, $element);
-                } else {
-                    $this->versionCache->cancel('route');
-                }
-            }
             $this->routing->handleBeforeRender($event, $roles);
 
             // Inject SEO protection for variant entries
             if ($element instanceof Entry && ($roles === null || $roles['variant'])) {
                 $this->seo->injectSeoProtection($element);
             }
-            $this->versionCache?->lookup($event);
         } catch (\Throwable $e) {
             $event->template = $template;
             $event->variables = $variables;
@@ -1255,11 +1229,19 @@ class ABTestCraft extends BasePlugin
             $this->routing->countView();
             $event->output = $this->seo->protectHtml($event->output);
             $this->injectTrackingScript($event);
-            $this->versionCache?->rendered($event);
         } catch (\Throwable $e) {
             $event->output = $output;
             $this->logRenderFailure($e);
         }
+    }
+
+    /**
+     * The plugin failed before the page was looked up: the page is served as it would be without it
+     */
+    public function leavePageAsItIs(\Throwable $e): void
+    {
+        $this->requestFailed = true;
+        $this->logRenderFailure($e);
     }
 
     /**
@@ -1268,7 +1250,7 @@ class ABTestCraft extends BasePlugin
      */
     private function logRenderFailure(\Throwable $e): void
     {
-        $this->versionCache?->cancel('render');
+        $this->readyPages->cancel();
         // It may be a tested page: no page cache (Blitz, a CDN) may keep this copy without the test, or visitors
         // would go on getting it after the plugin works again
         try {
@@ -1306,12 +1288,12 @@ class ABTestCraft extends BasePlugin
             return;
         }
         $this->requestChecksRan = true;
-        LockWait::bounded(function () {
+        $this->readyPages->besidesThePage(fn() => LockWait::bounded(function () {
             // The site's address for the links in emails, from signed-in control panel users' requests
             // (first, so this request's checks already use it)
             $this->notifications->rememberWebUrl();
             $this->rules->maybeTick();
-        });
+        }));
     }
 
     /**

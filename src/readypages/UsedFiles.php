@@ -1,0 +1,161 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\readypages;
+
+use Craft;
+use Twig\Environment;
+
+/**
+ * The site's own files a page was made from: once one of them changes, the page is made again. A plugin's don't need
+ * looking at, they change with Composer's list of packages.
+ */
+final class UsedFiles
+{
+    private const MAX_ASSETS = 30;
+
+    /** Composer's list of packages: another once one is updated */
+    private const PACKAGES = '/composer/installed.php';
+
+    /**
+     * Words in a template or module that make a page by chance in a way Chance can't see (`random_int()`, an order the
+     * database shuffles). Not `Math.random()`, which is the browser's.
+     */
+    private const CHANCE = '/(?<!Math\.)\b(?:random|shuffle|random_int|random_bytes|inRandomOrder|Randomizer)\b/';
+
+    /** ... or for the visitor's IP address, without asking Craft for it (`$_SERVER['REMOTE_ADDR']`) */
+    private const IP_ADDRESS = '/(?:user|client|visitor|remote|real|connecting)[-_]?ip\b|remote_?(?:addr|host)\b'
+        . '|forwarded[-_]for\b|gethostbyaddr/i';
+
+    /** @return string[]|null Files and folders. Null when Twig keeps its templates another way than it's known to. */
+    public static function of(string $html): ?array
+    {
+        $templates = self::templates();
+        if ($templates === null) {
+            return null;
+        }
+        $packages = Craft::$app->getPath()->getVendorPath() . self::PACKAGES;
+        $settings = (string) Craft::getAlias('@dotenv', false);
+
+        return array_values(array_unique([
+            ...$templates,
+            ...array_map('dirname', $templates),
+            ...self::ownCode(),
+            ...self::assetsIn($html),
+            Craft::$app->getConfig()->configDir,
+            ...array_filter([$packages, $settings], 'is_file'),
+        ]));
+    }
+
+    /**
+     * Whether one of them mentions chance
+     *
+     * @param string[] $files
+     */
+    public static function mentionChance(array $files): bool
+    {
+        return self::mention(self::CHANCE, $files);
+    }
+
+    /**
+     * Whether one of them mentions the visitor's IP address. Not what runs before Craft: there it's put right for a
+     * proxy, if anything.
+     *
+     * @param string[] $files
+     */
+    public static function mentionIp(array $files): bool
+    {
+        $start = [realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')), Craft::getAlias('@root') . '/bootstrap.php'];
+
+        return self::mention(self::IP_ADDRESS, array_diff($files, $start));
+    }
+
+    /** @param string[] $files */
+    private static function mention(string $words, array $files): bool
+    {
+        foreach ($files as $file) {
+            $isCode = preg_match('/\.(?:twig|html|php)$/', $file) === 1 && !str_ends_with($file, self::PACKAGES)
+                && is_file($file);
+            if ($isCode && preg_match($words, (string) @file_get_contents($file)) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @return string[]|null */
+    private static function templates(): ?array
+    {
+        if (!property_exists(Environment::class, 'loadedTemplates')) {
+            return null;
+        }
+        $files = [];
+        $loaded = new \ReflectionProperty(Environment::class, 'loadedTemplates');
+        foreach ($loaded->getValue(Craft::$app->getView()->getTwig()) ?? [] as $template) {
+            $files[] = $template->getSourceContext()->getPath();
+        }
+
+        return self::withoutPackages(array_unique(array_filter($files, static fn(string $file) => $file !== '')));
+    }
+
+    /** @return string[] The PHP files that ran: modules, config, translations */
+    private static function ownCode(): array
+    {
+        return self::withoutPackages(get_included_files());
+    }
+
+    /**
+     * @param string[] $files
+     * @return string[] Those of the site itself: not Composer's, nor what Craft writes in its storage folder, nor this
+     *         plugin's (which can be in a folder of the site's too)
+     */
+    private static function withoutPackages(array $files): array
+    {
+        $paths = Craft::$app->getPath();
+        foreach ([$paths->getVendorPath(), $paths->getStoragePath(), dirname(__DIR__, 2)] as $folder) {
+            foreach (array_unique([$folder, (string) realpath($folder)]) as $prefix) {
+                $files = $prefix === '' ? $files : array_filter(
+                    $files,
+                    static fn(string $file) => !str_starts_with($file, $prefix . DIRECTORY_SEPARATOR),
+                );
+            }
+        }
+
+        return array_values($files);
+    }
+
+    /**
+     * The page's own scripts and styles on this server: a new version of the site can replace them, or delete the ones
+     * whose names have a code in them
+     *
+     * @return string[]
+     */
+    private static function assetsIn(string $html): array
+    {
+        preg_match_all('/<(?:link|script)\b[^>]*?\s(?:href|src)\s*=\s*["\']([^"\'\s>]+)/i', $html, $found);
+        $roots = array_filter(array_unique([
+            rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/'),
+            rtrim((string) Craft::getAlias('@webroot', false), '/'),
+        ]));
+        $files = [];
+        foreach (array_unique($found[1]) as $address) {
+            $host = parse_url($address, PHP_URL_HOST);
+            $path = parse_url($address, PHP_URL_PATH);
+            $isOwn = !$host || $host === Craft::$app->getRequest()->getHostName();
+            if (!$isOwn || !$path || preg_match('/\.(?:css|m?js)$/i', $path) !== 1) {
+                continue;
+            }
+            foreach ($roots as $root) {
+                $file = $root . '/' . ltrim(rawurldecode($path), '/');
+                if (is_file($file)) {
+                    $files[] = $file;
+                    break;
+                }
+            }
+        }
+
+        return array_slice($files, 0, self::MAX_ASSETS);
+    }
+}

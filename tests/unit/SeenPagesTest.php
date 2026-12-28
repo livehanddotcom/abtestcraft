@@ -1,0 +1,340 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\unit;
+
+use Codeception\Test\Unit;
+use livehand\abtestcraft\readypages\SeenPages;
+use livehand\abtestcraft\readypages\Visitor;
+
+/**
+ * When a page made for one visitor is sent to another: only if everything about them was seen to give that page.
+ */
+final class SeenPagesTest extends Unit
+{
+    private const NOW = 1_800_000_000;
+    private const MAC = ['device' => 'Mac', 'referrer' => ''];
+    private const PHONE = ['device' => 'iPhone', 'referrer' => ''];
+
+    private function seen(array $state = []): SeenPages
+    {
+        return new SeenPages($state, 'salt');
+    }
+
+    /** Where the page of a visitor is, someone from a network that wasn't seen yet */
+    private function placeFor(SeenPages $seen, array $traits, string $network = 'elsewhere'): ?int
+    {
+        return $seen->placeFor(new Visitor($traits, 'someone', $network));
+    }
+
+    /** One render: what a visitor got, and who they were (each in a network of their own, by default) */
+    private function render(
+        SeenPages $seen,
+        string $page,
+        array $traits,
+        string $id,
+        int $after = 0,
+        ?string $network = null,
+    ): ?int {
+        $place = $seen->learn($page, new Visitor($traits, $id, $network ?? $id), self::NOW + $after);
+        if ($place !== null) {
+            $seen->keepUntil($place, self::NOW + $after + 1800, self::NOW + $after);
+        }
+
+        return $place;
+    }
+
+    /** Three visitors get a page, the first a minute earlier: others get it from then on */
+    private function share(SeenPages $seen, string $page, array $traits, int $after = 0): ?int
+    {
+        $this->render($seen, $page, $traits, 'ann', $after - 60);
+        $place = $this->render($seen, $page, $traits, 'bob', $after);
+        $this->render($seen, $page, $traits, 'eve', $after);
+
+        return $place;
+    }
+
+    public function testAPageIsSharedOnceTwoVisitorsGotIt(): void
+    {
+        $seen = $this->seen();
+        $this->assertNull($this->placeFor($seen, self::MAC));
+        $this->assertNull($this->render($seen, 'page', self::MAC, 'ann'), 'Not stored: it could be theirs alone');
+        $this->assertNull($this->placeFor($seen, self::MAC));
+        $this->assertNull($this->render($seen, 'page', self::MAC, 'ann', 100));
+        $this->assertNull($this->placeFor($seen, self::MAC), 'Twice the same visitor proves nothing either');
+        $this->assertSame(0, $this->render($seen, 'page', self::MAC, 'bob', 101), 'Stored');
+        $this->assertSame(0, $this->placeFor($seen, self::MAC, 'bob'));
+        $this->assertNull($this->render($seen, 'page', self::MAC, 'cid', 102), 'Once');
+        $this->assertSame(0, $this->placeFor($seen, self::MAC));
+
+        // ... and what's known survives the cache
+        $this->assertSame(0, $this->placeFor($this->seen(unserialize(serialize($seen->toArray()))), self::MAC));
+    }
+
+    /**
+     * What a site shows only to its office, by its IP address: two colleagues get the same page
+     */
+    public function testAPageStaysWhereItWasSeenUntilThreeNetworksGotIt(): void
+    {
+        $seen = $this->seen();
+        $this->render($seen, 'with the bar', self::MAC, 'ann', 0, 'office');
+        $this->assertSame(0, $this->render($seen, 'with the bar', self::MAC, 'bob', 60, 'office'));
+        $this->assertSame(0, $this->placeFor($seen, self::MAC, 'office'));
+        $this->assertNull($this->placeFor($seen, self::MAC));
+
+        // Someone at home gets another page: the first one was the office's, or is old
+        $this->assertNull($this->render($seen, 'without', self::MAC, 'cid', 61, 'home'));
+        $this->assertNull($this->placeFor($seen, self::MAC, 'office'));
+
+        $seen = $this->seen();
+        foreach (['ann' => 'office', 'bob' => 'office', 'cid' => 'home', 'dan' => 'home'] as $by => $network) {
+            $this->render($seen, 'page', self::MAC, $by, $by === 'ann' ? 0 : 60, $network);
+        }
+        $this->assertSame(0, $this->placeFor($seen, self::MAC, 'home'));
+        $this->assertNull($this->placeFor($seen, self::MAC), 'Two could both be the site\'s own');
+        $this->render($seen, 'page', self::MAC, 'eve', 61, 'cafe');
+        $this->assertSame(0, $this->placeFor($seen, self::MAC));
+    }
+
+    /**
+     * A clock, "5 minutes ago": the same for everyone who comes within a minute
+     */
+    public function testVisitorsWithinAMinuteProveNothing(): void
+    {
+        $seen = $this->seen();
+        foreach (['ann' => 0, 'bob' => 20, 'cid' => 59] as $by => $after) {
+            $this->assertNull($this->render($seen, 'It is 14:37', self::MAC, $by, $after));
+        }
+        $this->assertNull($this->placeFor($seen, self::MAC));
+        $this->assertNull($this->render($seen, 'It is 14:38', self::MAC, 'dan', 61));
+        $this->assertNull($this->placeFor($seen, self::MAC));
+
+        $seen = $this->seen();
+        foreach (['ann' => 0, 'bob' => 20] as $by => $after) {
+            $this->render($seen, 'page', self::MAC, $by, $after);
+        }
+        $this->assertSame(0, $this->render($seen, 'page', self::MAC, 'ann', 60), 'The first one again will do');
+    }
+
+    public function testAPageMadeWithChanceTakesMoreVisitors(): void
+    {
+        $seen = $this->seen();
+        $byChance = fn(string $page, int $i) => $seen->learn(
+            $page,
+            new Visitor(self::MAC, "visitor $i", "network $i"),
+            self::NOW + $i * 60,
+            static fn() => true,
+        );
+        foreach (['a', 'a', 'a', 'a', 'a', 'b', 'a', 'a', 'a', 'a', 'a'] as $i => $quote) {
+            $this->assertNull($byChance($quote, $i));
+        }
+        $this->assertNull($this->placeFor($seen, self::MAC), 'Five in a row, twice');
+        $this->assertSame(0, $byChance('a', 11));
+        $this->assertSame(0, $this->placeFor($seen, self::MAC));
+    }
+
+    public function testOnlyVisitorsWhoseEveryTraitWasSeenGetIt(): void
+    {
+        $seen = $this->seen();
+        $this->share($seen, 'page', self::MAC);
+        $this->assertNull($this->placeFor($seen, self::PHONE), 'No phone has been seen');
+        $this->assertNull($this->placeFor($seen, ['referrer' => 'https://partner.example/'] + self::MAC));
+
+        $this->render($seen, 'page', self::PHONE, 'cid');
+        $this->assertSame(0, $this->placeFor($seen, self::PHONE));
+        $this->render($seen, 'page', ['referrer' => 'https://partner.example/'] + self::MAC, 'dan');
+        $this->assertSame(0, $this->placeFor($seen, ['device' => 'iPhone', 'referrer' => 'https://partner.example/']));
+    }
+
+    public function testANewTraitCountsForEveryoneWhoLacksItToo(): void
+    {
+        $seen = $this->seen();
+        $this->share($seen, 'with the popup', self::MAC);
+        $closed = self::MAC + ['cookie popup' => 'closed'];
+        $this->assertNull($this->placeFor($seen, $closed), 'Nobody with that cookie has been seen');
+
+        $this->share($seen, 'without it', $closed);
+        $this->assertSame(1, $this->placeFor($seen, $closed));
+        $this->assertSame(0, $this->placeFor($seen, self::MAC), 'Everyone before lacked it, so nothing changes for them');
+        $this->assertNull($this->placeFor($seen, self::MAC + ['cookie popup' => 'later']));
+
+        // A page first seen with the cookie isn't for those without it
+        $seen = $this->seen();
+        $this->share($seen, 'without it', $closed);
+        $this->assertSame(0, $this->placeFor($seen, $closed));
+        $this->assertNull($this->placeFor($seen, self::MAC));
+    }
+
+    public function testPhonesCanHaveTheirOwnPage(): void
+    {
+        $seen = $this->seen();
+        $this->share($seen, 'wide', self::MAC);
+        $this->share($seen, 'narrow', self::PHONE);
+        $this->assertSame(0, $this->placeFor($seen, self::MAC));
+        $this->assertSame(1, $this->placeFor($seen, self::PHONE));
+        $this->assertNull($seen->pausedAt(self::NOW));
+    }
+
+    public function testAPageFoundWrongGoesAtOnce(): void
+    {
+        $seen = $this->seen();
+        $this->share($seen, 'before', self::MAC);
+        $this->assertNull($this->render($seen, 'after', self::MAC, 'cid', 60));
+        $this->assertNull($this->placeFor($seen, self::MAC));
+        $this->assertSame(['after'], array_column($seen->pages(), 'hash'));
+        $this->assertSame(0, $this->render($seen, 'after', self::MAC, 'dan', 120), 'In the place that became free');
+        $this->assertSame(0, $this->placeFor($seen, self::MAC, 'dan'));
+        $this->assertNull($seen->pausedAt(self::NOW + 120), 'Once is an edit nothing told about');
+    }
+
+    /**
+     * A random quote, a clock: two visitors can get the same one by chance, so it's told by what comes after
+     */
+    public function testAPageThatDiffersByItselfIsLeftAlone(): void
+    {
+        $seen = $this->seen();
+        $quotes = ['a', 'a', 'b', 'a', 'a', 'c', 'b', 'b', 'a', 'a'];
+        foreach ($quotes as $i => $quote) {
+            $this->render($seen, $quote, self::MAC, "visitor $i", $i * 60);
+        }
+        $this->assertSame(SeenPages::PAUSED_VARIES, $seen->pausedAt(self::NOW + 600)['why'] ?? null);
+        $this->assertNull($this->placeFor($seen, self::MAC));
+        $this->assertFalse($seen->isWorthWatching(new Visitor(self::MAC, 'someone', 'elsewhere'), self::NOW + 600), 'No work for it meanwhile');
+        $this->assertTrue($seen->isWorthWatching(new Visitor(self::MAC, 'someone', 'elsewhere'), self::NOW + 4600), 'Then it gets another chance');
+    }
+
+    public function testAPageOnlyOnePersonGetsIsNeverShared(): void
+    {
+        $seen = $this->seen();
+        foreach (range(1, 12) as $i) {
+            $this->render($seen, "Hello visitor $i", self::MAC, "visitor $i", $i);
+            $this->assertNull($this->placeFor($seen, self::MAC));
+        }
+        $this->assertSame(SeenPages::PAUSED_DIFFERS, $seen->pausedAt(self::NOW + 12)['why'] ?? null);
+    }
+
+    /**
+     * A page that sends some visitors elsewhere, or counts its views in the database: a stored page would do neither
+     */
+    public function testAPageThatDoesMoreThanShowSomethingIsNotForThatVisitor(): void
+    {
+        $seen = $this->seen();
+        $this->share($seen, 'page', self::MAC);
+        $this->render($seen, 'page', self::PHONE, 'cid');
+        $this->assertSame(0, $this->placeFor($seen, self::PHONE));
+
+        // Phones are sent to another page from now on
+        $seen->refuse('redirect', new Visitor(self::PHONE, 'cid', 'cid'), self::NOW + 1);
+        $this->assertNull($this->placeFor($seen, self::PHONE));
+        $this->assertNull($this->placeFor($seen, self::MAC), 'And whatever else that page was thought to be for');
+        foreach (range(2, 7) as $i) {
+            $seen->refuse('redirect', new Visitor(self::PHONE, 'cid', 'cid'), self::NOW + $i);
+        }
+        $this->assertNull($seen->pausedAt(self::NOW + 8));
+        $seen->refuse('redirect', new Visitor(self::PHONE, 'cid', 'cid'), self::NOW + 8);
+        $this->assertSame('redirect', $seen->pausedAt(self::NOW + 8)['why'] ?? null);
+    }
+
+    public function testOnlyPagesSentToOthersCountAsFoundWrong(): void
+    {
+        $seen = $this->seen();
+        // Every visitor another page, never one twice: nobody ever got a wrong one
+        foreach (range(1, 8) as $i) {
+            $this->render($seen, "page $i", self::MAC, "visitor $i", $i);
+            $this->assertNull($seen->pausedAt(self::NOW + $i));
+            $this->assertCount(1, $seen->pages());
+        }
+    }
+
+    public function testManyDifferentPagesDontDriveOutTheOneMostGet(): void
+    {
+        $seen = $this->seen();
+        $this->share($seen, 'page', self::MAC);
+        $this->render($seen, 'page', self::PHONE, 'cid');
+        // An address printed in the page, with each newsletter's campaign in it
+        foreach (range(1, 7) as $i) {
+            $this->render($seen, "page from campaign $i", self::MAC + ['campaign' => "c$i"], "visitor $i", $i);
+        }
+        $this->assertNull($seen->pausedAt(self::NOW + 8));
+        $this->render($seen, 'page from campaign 8', self::MAC + ['campaign' => 'c8'], 'visitor 8', 8);
+        $this->assertSame(SeenPages::PAUSED_DIFFERS, $seen->pausedAt(self::NOW + 8)['why'] ?? null);
+        $this->assertCount(SeenPages::MAX_PAGES, $seen->pages());
+        $this->assertSame('page', $seen->pages()[$this->placeFor($seen, self::MAC)]['hash'], 'Still sent to everyone else');
+        $this->assertTrue($seen->isWorthWatching(new Visitor(self::MAC, 'someone', 'elsewhere'), self::NOW + 9), 'And made again when it is time');
+        $this->assertFalse($seen->isWorthWatching(new Visitor(self::MAC + ['campaign' => 'c9'], 'someone', 'elsewhere'), self::NOW + 9));
+    }
+
+    public function testAPageIsMadeAgainInTimeAndKeptLongerWhenItIsTheSame(): void
+    {
+        $seen = $this->seen();
+        $this->share($seen, 'page', self::MAC, 10);
+        $this->assertSame(self::NOW + 310, $seen->pages()[0]['until']);
+        $id = $seen->pages()[0]['id'];
+
+        $this->assertSame(0, $this->render($seen, 'page', self::MAC, 'bob', 400), 'Stored again');
+        $this->assertSame(self::NOW + 400 + 1800, $seen->pages()[0]['until']);
+        $this->assertSame($id, $seen->pages()[0]['id'], 'The same page');
+        $this->assertSame(0, $this->placeFor($seen, self::MAC), 'What was proven stays proven');
+
+        // Another page by then (opening hours, a post that went live): no fault of the old one
+        foreach (range(1, 5) as $i) {
+            $this->render($seen, "hour $i", self::MAC, "visitor $i", $i * 4000);
+        }
+        $this->assertNull($seen->pausedAt(self::NOW + 20_000));
+        $this->assertSame(['hour 5'], array_column($seen->pages(), 'hash'));
+    }
+
+    public function testAVisitorWhoComesBackMuchLaterStillCountsAsTheSecondOne(): void
+    {
+        $seen = $this->seen();
+        $this->render($seen, 'page', self::MAC, 'ann');
+        $this->assertSame(0, $this->render($seen, 'page', self::MAC, 'bob', 50_000));
+        $this->assertSame(0, $this->placeFor($seen, self::MAC, 'ann'), 'A quiet site');
+    }
+
+    public function testAnEditStartsOver(): void
+    {
+        $seen = $this->seen();
+        $this->share($seen, 'page', self::MAC);
+        $seen->forget();
+        $this->assertSame([], $seen->pages());
+        $this->assertNull($this->placeFor($seen, self::MAC));
+    }
+
+    /**
+     * A page with a random quote, on a site where an import saves entries all day: no work for it after each one
+     */
+    public function testAnEditDoesNotEndAPauseButANewTemplateDoes(): void
+    {
+        $seen = $this->seen();
+        foreach (range(1, 9) as $i) {
+            $this->render($seen, "quote $i", self::MAC, "visitor $i", $i);
+        }
+        $seen->forget();
+        $this->assertNotNull($seen->pausedAt(self::NOW + 9));
+        $seen->forget(isNewCode: true);
+        $this->assertNull($seen->pausedAt(self::NOW + 9));
+    }
+
+    public function testAPageMissingFromTheCacheIsStoredAgain(): void
+    {
+        $seen = $this->seen();
+        $this->share($seen, 'page', self::MAC);
+        $seen->lost($seen->pages()[0]['id']);
+        $this->assertSame(0, $this->render($seen, 'page', self::MAC, 'cid', 5));
+        $this->assertNull($this->render($seen, 'page', self::MAC, 'dan', 6));
+    }
+
+    public function testTheOldestTraitsGoWhenThereAreTooMany(): void
+    {
+        $seen = $this->seen();
+        $this->render($seen, 'page', self::MAC, 'ann');
+        foreach (range(1, 2100) as $i) {
+            $this->render($seen, 'page', ['referrer' => "https://example.com/$i"] + self::MAC, "visitor $i", 60);
+        }
+        $this->assertLessThan(13_000, strlen($seen->pages()[0]['same']));
+        $this->assertNotNull($this->placeFor($seen, ['referrer' => 'https://example.com/2100'] + self::MAC));
+        $this->assertNull($this->placeFor($seen, ['referrer' => 'https://example.com/1'] + self::MAC));
+    }
+}

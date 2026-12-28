@@ -80,6 +80,8 @@ cat > templates/_page.twig <<'TWIG'
     <p id="page-version">{{ craft.abtestcraft.hasActiveTest() ? craft.abtestcraft.getActiveVariant() : 'none' }}{{ craft.abtestcraft.isShowingVariant() ? ', showing the variant' }}{{ craft.abtestcraft.isCascaded() ? ', below the tested page' }}</p>
     {% cache %}<p id="page-cached">{{ entry.title }}</p>{% endcache %}
     <p><a href="tel:+15555550100">Call us</a></p>
+    {# What a test adds to the page (tests/_support/ReadyVisits.php) #}
+    {% include '_extras' ignore missing %}
     {{ endBody() }}
 </body>
 </html>

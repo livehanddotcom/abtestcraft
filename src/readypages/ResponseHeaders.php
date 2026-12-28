@@ -1,0 +1,88 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\readypages;
+
+use Craft;
+
+/**
+ * What the response says so far, apart from the page itself: Craft's headers and cookies, and those a template or
+ * module sent with PHP's own header()
+ */
+final class ResponseHeaders
+{
+    /**
+     * Not part of a page: worked out anew for each visitor (what caches may do), about the connection, or another each
+     * time without the page being another
+     */
+    private const NOT_KEPT = '/^(?:set-cookie|cache-control|pragma|expires|surrogate-control|edge-control'
+        . '|x-accel-expires|x-litespeed-cache-control|.*cdn-cache-control|content-length|content-type|date|age'
+        . '|x-powered-by|x-debug-.*|server-timing|(?:.*-)?request-?id|(?:.*-)?trace-?id|traceparent)$/';
+
+    /** What PHP sends by itself once a session is opened (`session.cache_limiter`), whatever the page is */
+    private const OF_SESSIONS = [
+        'cache-control: no-store, no-cache, must-revalidate',
+        'expires: thu, 19 nov 1981 08:52:00 gmt',
+        'pragma: no-cache',
+    ];
+
+    /**
+     * @param array<string, string[]> $values By name in lower case
+     * @param string[] $cookies The names of the cookies set
+     */
+    private function __construct(public readonly array $values, public readonly array $cookies)
+    {
+    }
+
+    public static function now(): self
+    {
+        $response = Craft::$app->getResponse();
+        $values = [];
+        foreach ($response->getHeaders()->toArray() as $name => $lines) {
+            $values[strtolower((string) $name)] = array_map('strval', array_values((array) $lines));
+        }
+        $cookies = [
+            ...array_keys($response->getCookies()->toArray()),
+            ...array_keys($response->getRawCookies()->toArray()),
+        ];
+        foreach (headers_list() as $line) {
+            if (in_array(strtolower($line), self::OF_SESSIONS, true)) {
+                continue;
+            }
+            [$name, $value] = array_pad(explode(':', $line, 2), 2, '');
+            $values[strtolower($name)][] = trim($value);
+            if (strtolower($name) === 'set-cookie') {
+                $cookies[] = urldecode(trim(explode('=', $value, 2)[0]));
+            }
+        }
+
+        return new self($values, array_values(array_unique(array_map('strval', $cookies))));
+    }
+
+    /** All of a header's lines as one */
+    public function get(string $name): string
+    {
+        return implode(', ', $this->values[$name] ?? []);
+    }
+
+    /** @return string[] Content Security Policies, also ones that only report */
+    public function policies(): array
+    {
+        return [
+            ...($this->values['content-security-policy'] ?? []),
+            ...($this->values['content-security-policy-report-only'] ?? []),
+        ];
+    }
+
+    /** @return array<string, string[]> The headers set since then that belong to the page */
+    public function ofPage(self $before): array
+    {
+        return array_filter(
+            $this->values,
+            static fn(array $lines, string $name) => $lines !== ($before->values[$name] ?? null)
+                && preg_match(self::NOT_KEPT, $name) !== 1,
+            ARRAY_FILTER_USE_BOTH,
+        );
+    }
+}

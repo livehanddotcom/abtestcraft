@@ -119,10 +119,19 @@ final class LockWait
         if ($changes === []) {
             return;
         }
-        foreach ($changes as $name => $value) {
-            $db->createCommand("SET SESSION $name = $value")->execute();
-        }
+        self::set($db, $changes);
         self::$changed[] = [$db, array_intersect_key(self::$sessionValues[$pdo], $changes)];
+    }
+
+    /**
+     * In one statement: on every page, each is another trip to the database
+     *
+     * @param array<string, string> $values As they're written in SQL
+     */
+    private static function set(\yii\db\Connection $db, array $values): void
+    {
+        $settings = array_map(static fn($name, $value) => "$name = $value", array_keys($values), $values);
+        $db->createCommand('SET SESSION ' . implode(', ', $settings))->execute();
     }
 
     /**
@@ -142,14 +151,14 @@ final class LockWait
     private static function restore(): void
     {
         foreach (self::$changed as [$db, $values]) {
-            foreach ($values as $name => $value) {
-                try {
-                    // In an aborted Postgres transaction this fails, and the transaction's rollback undoes the SET
-                    // anyway. MySQL's SET isn't undone by a rollback, but always runs.
-                    $value = $db->getIsPgsql() ? $db->quoteValue($value) : (string) (int) $value;
-                    $db->createCommand("SET SESSION $name = $value")->execute();
-                } catch (\Throwable) {
-                }
+            try {
+                // In an aborted Postgres transaction this fails, and the transaction's rollback undoes the SET
+                // anyway. MySQL's SET isn't undone by a rollback, but always runs.
+                self::set($db, array_map(
+                    static fn($value) => $db->getIsPgsql() ? $db->quoteValue($value) : (string) (int) $value,
+                    $values,
+                ));
+            } catch (\Throwable) {
             }
         }
         self::$changed = [];

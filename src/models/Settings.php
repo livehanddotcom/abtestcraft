@@ -13,8 +13,16 @@ use craft\helpers\App;
  */
 class Settings extends Model
 {
-    /** Let Blitz store public pages by test version. */
+    /** @var bool Keep each version of a tested page ready in Craft's cache (ReadyPagesService) */
     public bool $versionCache = false;
+
+    /**
+     * @var string[] Cookies, address parameters and request headers that change nothing on the site's pages (only in
+     * config/abtestcraft.php). Visitors with one that's new each time would get their pages the ordinary way; with it
+     * here they get ready ones too. `*` stands for anything, and `ip` for the visitor's IP address: say so if the
+     * site's code uses it, but not for what a page shows.
+     */
+    public array $versionCacheIgnore = [];
 
     /** @var int Cookie duration in days */
     public int $cookieDuration = 30;
@@ -192,15 +200,17 @@ class Settings extends Model
 
     public function setAttributes($values, $safeOnly = true): void
     {
-        if (is_array($values) && array_key_exists('excludedOrderStatuses', $values)) {
-            $statuses = $values['excludedOrderStatuses'];
-            if (is_string($statuses)) {
-                // From an environment variable, or one status without the list around it (it was ignored: R18)
-                $statuses = preg_split('/[\s,]+/', $statuses) ?: [];
+        foreach (['excludedOrderStatuses', 'versionCacheIgnore'] as $name) {
+            if (is_array($values) && array_key_exists($name, $values)) {
+                $list = $values[$name];
+                if (is_string($list)) {
+                    // From an environment variable, or one status without the list around it (it was ignored: R18)
+                    $list = preg_split('/[\s,]+/', $list) ?: [];
+                }
+                $values[$name] = is_array($list)
+                    ? array_values(array_filter($list, fn($item) => is_string($item) && $item !== ''))
+                    : [];
             }
-            $values['excludedOrderStatuses'] = is_array($statuses)
-                ? array_values(array_filter($statuses, fn($uid) => is_string($uid) && $uid !== ''))
-                : [];
         }
         // An emptied field became 0, which means no minimum here: the other numbers refuse 0 (R21-JR-F1)
         $this->isMinimumDaysEmpty = is_array($values) && ($values['minimumTestDays'] ?? null) === '';
@@ -294,6 +304,7 @@ class Settings extends Model
             [['notificationEmails'], 'validateEmailList'],
             [['revenueCounts'], 'in', 'range' => [self::REVENUE_NET, self::REVENUE_TOTAL]],
             [['excludedOrderStatuses'], 'each', 'rule' => ['match', 'pattern' => '/^[0-9a-f\-]{36}$/i']],
+            [['versionCacheIgnore'], 'each', 'rule' => ['string']],
             [
                 ['conversionCountingMode'],
                 'in',

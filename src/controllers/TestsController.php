@@ -18,7 +18,6 @@ use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\ABTestCraft;
-use livehand\abtestcraft\versioncache\VersionDiagnostics;
 use yii\web\BadRequestHttpException;
 use yii\web\ForbiddenHttpException;
 use yii\web\NotFoundHttpException;
@@ -1334,10 +1333,10 @@ class TestsController extends Controller
         }
 
         $diagnostics = ABTestCraft::getInstance()->diagnostics;
-        $cache = VersionDiagnostics::summary((int)($test->siteId ?? $this->getSelectedSite()->id));
+
         return $this->asJson([
-            'full' => $diagnostics->build($test, false) . $cache,
-            'hidden' => $diagnostics->build($test, true) . $cache,
+            'full' => $diagnostics->build($test, false),
+            'hidden' => $diagnostics->build($test, true),
         ]);
     }
 

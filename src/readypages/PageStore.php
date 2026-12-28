@@ -1,0 +1,196 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\readypages;
+
+use yii\caching\CacheInterface;
+use yii\mutex\Mutex;
+
+/**
+ * The ready pages of one address, in Craft's cache: one entry with what's known about each of the test's versions
+ * there, and one for each page.
+ *
+ * What a cache does to an entry (drops it early, refuses it for its size, cuts it off) can only make a visitor get
+ * the page the ordinary way.
+ */
+final class PageStore
+{
+    /** What's known is kept this long after it was last added to; without a page to send, shorter */
+    private const KNOWN_LIFE = 7 * 86400;
+    private const FIRST_LIFE = 3600;
+
+    /** Once a page is due to be made again, one visitor has this long to have it made; others get the old one */
+    private const MAKING_IT_AGAIN = 10;
+    private const GRACE = 60;
+
+    /** Pages longer than this are stored compressed */
+    private const COMPRESS_FROM = 32768;
+
+    /** @var array<string, array<string, mixed>>|null */
+    private ?array $known = null;
+
+    public function __construct(
+        private readonly CacheInterface $cache,
+        private readonly Mutex $mutex,
+        private readonly string $key,
+        private readonly string $salt,
+    ) {
+    }
+
+    /** @return array<string, KnownVersion> What's known, by the version's label */
+    public function versions(): array
+    {
+        $this->known ??= $this->read();
+
+        return array_map(fn(array $data) => new KnownVersion($data, $this->salt), $this->known);
+    }
+
+    /**
+     * The page this visitor gets, if one is known to be theirs and nothing on it changed
+     *
+     * @return array<string, mixed>|null As keep() was given it
+     */
+    public function pageFor(string $label, Visitor $visitor, int $now): ?array
+    {
+        $version = $this->versions()[$label] ?? null;
+        $place = $version?->seen->placeFor($visitor);
+        if ($place === null || $version->sources === null) {
+            return null;
+        }
+        ['id' => $id, 'until' => $until] = $version->seen->pages()[$place];
+        $key = $this->pageKey($label, $place);
+        if ($until <= $now) {
+            $isTheirTurn = $until + self::GRACE <= $now || $this->cache->add("$key.again", 1, self::MAKING_IT_AGAIN);
+            if ($isTheirTurn) {
+                return null;
+            }
+        }
+
+        $tags = $version->sources->keys($this->cache);
+        $found = $this->multiGet([$key, ...$tags]);
+        $page = $found[$key] ?? null;
+        unset($found[$key]);
+        $hasSameFiles = $version->sources->hasSameFiles();
+        if ($hasSameFiles === false || !$version->sources->isCurrent($found)) {
+            $seen = $version->sources->changes;
+            $this->change($label, static function (KnownVersion $known) use ($seen, $hasSameFiles): bool {
+                // (Unless another visitor's page already began it anew)
+                if ($known->sources?->changes !== $seen) {
+                    return false;
+                }
+                $known->forget(isNewCode: $hasSameFiles === false);
+
+                return true;
+            });
+
+            return null;
+        }
+        if ($hasSameFiles === null) {
+            $this->change($label, static function (KnownVersion $known): bool {
+                $known->sources?->rememberThisHost();
+
+                return true;
+            });
+        }
+        if (!is_array($page) || $page['id'] !== $id) {
+            $this->change($label, static function (KnownVersion $known) use ($id): bool {
+                $known->seen->lost($id);
+
+                return true;
+            });
+
+            return null;
+        }
+        $page['html'] = $page['isCompressed'] ? (string) gzuncompress($page['html']) : $page['html'];
+
+        return $page;
+    }
+
+    /**
+     * Change what's known about a version, starting from what the cache has now. Not when another request is doing
+     * that at this moment: the next visitor's page teaches as much.
+     *
+     * @param \Closure(KnownVersion): bool $change Whether there's anything to keep
+     */
+    public function change(string $label, \Closure $change): void
+    {
+        if (!$this->mutex->acquire($this->key, 0)) {
+            return;
+        }
+        try {
+            $this->known = $this->read();
+            $version = new KnownVersion($this->known[$label] ?? [], $this->salt);
+            if ($change($version)) {
+                $this->known[$label] = $version->toArray();
+                $shared = array_filter($this->versions(), static fn(KnownVersion $known) => $known->seen->hasShared());
+                $this->cache->set($this->key, $this->known, $shared === [] ? self::FIRST_LIFE : self::KNOWN_LIFE);
+            }
+        } finally {
+            $this->mutex->release($this->key);
+        }
+    }
+
+    /**
+     * Store a page in its version's place
+     *
+     * @param array<string, mixed> $page With its `html`
+     * @param array{id: string, until: int} $seen What SeenPages says about it
+     * @return bool Whether the cache took it, as it is: some refuse a long entry, some cut it off
+     */
+    public function keep(string $label, int $place, array $page, array $seen, int $now): bool
+    {
+        $isCompressed = strlen($page['html']) > self::COMPRESS_FROM;
+        $page = ['id' => $seen['id'], 'isCompressed' => $isCompressed] + $page;
+        if ($isCompressed) {
+            $page['html'] = (string) gzcompress($page['html'], 1);
+        }
+        $key = $this->pageKey($label, $place);
+        $life = max(1, $seen['until'] - $now) + 2 * self::GRACE;
+
+        return $this->cache->set($key, $page, $life) && ($this->multiGet([$key])[$key] ?? null) === $page;
+    }
+
+    /** @return array{who: string, page: string}|null What keepLastPage() was given last, for an hour */
+    public function lastPage(string $label): ?array
+    {
+        $key = "$this->key.$label.last";
+        $last = $this->multiGet([$key])[$key] ?? null;
+
+        return is_array($last) ? ['who' => $last['who'], 'page' => (string) gzuncompress($last['page'])] : null;
+    }
+
+    /** @param array{who: string, page: string} $last A visitor's traits as a hash, and what they got */
+    public function keepLastPage(string $label, array $last): void
+    {
+        $last['page'] = (string) gzcompress($last['page'], 1);
+        $this->cache->set("$this->key.$label.last", $last, self::FIRST_LIFE);
+    }
+
+    /** @return array<string, array<string, mixed>> */
+    private function read(): array
+    {
+        $known = $this->multiGet([$this->key])[$this->key] ?? null;
+
+        return is_array($known) ? $known : [];
+    }
+
+    /**
+     * @param string[] $keys
+     * @return array<string, mixed>
+     */
+    private function multiGet(array $keys): array
+    {
+        try {
+            return $this->cache->multiGet($keys);
+        } catch (\ErrorException) {
+            // An entry the cache cut off can't be read
+            return [];
+        }
+    }
+
+    private function pageKey(string $label, int $place): string
+    {
+        return "$this->key.$label.$place";
+    }
+}

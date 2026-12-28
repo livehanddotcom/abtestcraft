@@ -1,0 +1,245 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\unit;
+
+use Codeception\Test\Unit;
+use livehand\abtestcraft\readypages\KnownVersion;
+use livehand\abtestcraft\readypages\PageStore;
+use livehand\abtestcraft\readypages\Sources;
+use livehand\abtestcraft\readypages\Visitor;
+use yii\caching\ArrayCache;
+use yii\caching\CacheInterface;
+use yii\caching\TagDependency;
+use yii\mutex\Mutex;
+
+/**
+ * Ready pages in a cache: given out only while everything they were made from is as it was.
+ */
+final class PageStoreTest extends Unit
+{
+    private const TRAITS = ['device' => 'Mac'];
+
+    private ArrayCache $cache;
+
+    /** @var string[] */
+    private array $files = [];
+
+    protected function _before(): void
+    {
+        $this->cache = new ArrayCache();
+    }
+
+    protected function _after(): void
+    {
+        array_map('unlink', array_filter($this->files, 'is_file'));
+    }
+
+    private function store(?CacheInterface $cache = null, bool $isBusy = false): PageStore
+    {
+        $mutex = new class ($isBusy) extends Mutex {
+            public $autoRelease = false;
+
+            public function __construct(private readonly bool $isBusy)
+            {
+                parent::__construct();
+            }
+
+            protected function acquireLock($name, $timeout = 0)
+            {
+                return !$this->isBusy;
+            }
+
+            protected function releaseLock($name)
+            {
+                return true;
+            }
+        };
+
+        return new PageStore($cache ?? $this->cache, $mutex, 'key', 'salt');
+    }
+
+    private function file(string $content = 'a template'): string
+    {
+        $file = (string) tempnam(sys_get_temp_dir(), 'abtc');
+        file_put_contents($file, $content);
+
+        return $this->files[] = $file;
+    }
+
+    /** Two visitors get a page: from then on it's there for others */
+    private function share(PageStore $store, string $html = 'page', array $tags = ['element::1'], array $files = [], ?int $now = null): void
+    {
+        $now ??= time();
+        TagDependency::invalidate($this->cache, array_values(array_filter(
+            $tags,
+            fn(string $tag) => $this->cache->get($this->cache->buildKey([TagDependency::class, $tag])) === false,
+        )));
+        foreach (['ann' => $now - 60, 'bob' => $now] as $by => $at) {
+            $store->change('control', function (KnownVersion $known) use ($store, $html, $tags, $files, $by, $at, $now): bool {
+                $known->sources = Sources::of($this->cache, $tags, $files, microtime(true) + 1, $known->sources);
+                $place = $known->seen->learn(md5($html), new Visitor(self::TRAITS, $by, 'network'), $at);
+                if ($place !== null) {
+                    $seen = $known->seen->keepUntil($place, $now + 1800, $now);
+                    $this->assertTrue($store->keep('control', $place, ['html' => $html, 'values' => []], $seen, $now));
+                }
+
+                return true;
+            });
+        }
+    }
+
+    private function html(PageStore $store, ?int $now = null, string $label = 'control', array $traits = self::TRAITS): ?string
+    {
+        return $store->pageFor($label, new Visitor($traits, 'someone', 'network'), $now ?? time())['html'] ?? null;
+    }
+
+    public function testAPageIsThereForVisitorsLikeThoseWhoGotIt(): void
+    {
+        $this->assertNull($this->html($this->store()));
+        $this->share($this->store());
+
+        $this->assertSame('page', $this->html($this->store()));
+        $this->assertNull($this->html($this->store(), label: 'variant'), 'Only of its version');
+        $this->assertNull($this->html($this->store(), traits: ['device' => 'iPhone']));
+    }
+
+    public function testALongPageComesBackAsItWas(): void
+    {
+        $html = str_repeat("<p>Ünïcode \0 and all</p>\n", 5000);
+        $this->share($this->store(), $html);
+
+        $this->assertSame($html, $this->html($this->store()));
+        $this->assertLessThan(20_000, strlen($this->cache->get('key.control.0')['html']));
+    }
+
+    public function testAnEditDropsItAtOnce(): void
+    {
+        $this->share($this->store(), tags: ['element', 'element::1', 'element::2']);
+        TagDependency::invalidate($this->cache, 'element::3');
+        $this->assertSame('page', $this->html($this->store()), 'Something else');
+
+        TagDependency::invalidate($this->cache, 'element::2');
+        $this->assertNull($this->html($this->store()));
+        $known = $this->store()->versions()['control'];
+        $this->assertSame([], $known->seen->pages());
+        $this->assertNull($known->sources);
+    }
+
+    public function testATagTheCacheLostCountsAsAnEdit(): void
+    {
+        $this->share($this->store(), tags: ['element::1', 'element::2']);
+        $this->cache->delete($this->cache->buildKey([TagDependency::class, 'element::2']));
+        $this->assertNull($this->html($this->store()));
+    }
+
+    /**
+     * The page was being made from the old text while an editor saved the new one
+     */
+    public function testWhatChangedWhileAPageWasMadeIsNoticed(): void
+    {
+        $of = fn(float $since) => Sources::of($this->cache, ['element::1', 'element::2'], [], $since, null);
+        TagDependency::invalidate($this->cache, ['element::1', 'element::2']);
+        $this->assertNotNull($of(microtime(true) + 0.01));
+        $this->assertNull($of(microtime(true) - 1), 'Changed since');
+
+        $this->cache->flush();
+        $this->assertNull($of(microtime(true) + 1), 'No telling when they last changed');
+        $this->assertNotNull($of(microtime(true) + 1), 'From now on there is');
+    }
+
+    public function testAPageKnowsEverythingThatWasEverOnIt(): void
+    {
+        $since = microtime(true) + 1;
+        TagDependency::invalidate($this->cache, ['element::1', 'element::2', 'element::3']);
+        $sources = Sources::of($this->cache, ['element::1', 'element::2'], [], $since, null);
+        $sources = Sources::of($this->cache, ['element::2', 'element::3'], [], $since, $sources);
+        $this->assertCount(3, $sources->keys($this->cache));
+
+        $read = fn(?Sources $sources) => $sources->isCurrent($this->cache->multiGet($sources->keys($this->cache)));
+        $sources = Sources::fromArray(unserialize(serialize($sources->toArray())));
+        $this->assertTrue($read($sources));
+        TagDependency::invalidate($this->cache, 'element::1');
+        $this->assertFalse($read($sources));
+    }
+
+    public function testANewTemplateDropsIt(): void
+    {
+        $template = $this->file();
+        $this->share($this->store(), files: [$template, '/no/such/file']);
+        $this->assertSame('page', $this->html($this->store()));
+
+        // Copied again with the same content, as deploying does
+        touch($template, time() + 60);
+        $this->assertSame('page', $this->html($this->store()));
+
+        file_put_contents($template, 'another one');
+        $this->assertNull($this->html($this->store()));
+    }
+
+    public function testAnotherServerLooksInTheFilesOnceThenAtTheirTimes(): void
+    {
+        $file = $this->file();
+        $this->share($this->store(), files: [$file]);
+        $state = $this->cache->get('key');
+        $hosts = $state['control']['sources']['hosts'];
+        $this->assertCount(1, $hosts);
+        // Made on another server, with other times on its files
+        $state['control']['sources']['hosts'] = ['other-server' => 'its times'];
+        $this->cache->set('key', $state);
+
+        $this->assertSame('page', $this->html($this->store()));
+        $this->assertSame(['other-server' => 'its times'] + $hosts, $this->cache->get('key')['control']['sources']['hosts']);
+
+        $state['control']['sources']['contents'] = 'other files';
+        $this->cache->set('key', $state);
+        $this->assertNull($this->html($this->store()), 'This server runs another version of the site');
+    }
+
+    public function testOneVisitorHasItMadeAgainWhileOthersGetTheOldOne(): void
+    {
+        $now = time();
+        $this->share($this->store(), now: $now);
+        $this->assertSame('page', $this->html($this->store(), $now + 299));
+
+        $this->assertNull($this->html($this->store(), $now + 300));
+        $this->assertSame('page', $this->html($this->store(), $now + 301));
+        $this->assertNull($this->html($this->store(), $now + 400), 'But not for long');
+    }
+
+    public function testAPageTheCacheDroppedIsStoredAgain(): void
+    {
+        $this->share($this->store());
+        $this->cache->delete('key.control.0');
+        $this->assertNull($this->html($this->store()));
+        $this->share($this->store());
+        $this->assertSame('page', $this->html($this->store()));
+    }
+
+    public function testACacheThatCutsALongPageOffIsNoticed(): void
+    {
+        $cache = new class extends ArrayCache {
+            protected function setValue($key, $value, $duration)
+            {
+                $value[0]['html'] = substr($value[0]['html'] ?? '', 0, 4);
+
+                return parent::setValue($key, $value, $duration);
+            }
+        };
+        $cache->serializer = false;
+        $page = ['html' => 'a long page', 'values' => []];
+        $this->assertFalse($this->store($cache)->keep('control', 0, $page, ['id' => 'x', 'until' => time() + 60], time()));
+    }
+
+    public function testNothingIsChangedWhileAnotherRequestDoes(): void
+    {
+        $this->store(isBusy: true)->change('control', function (): bool {
+            $this->fail('Two at once would lose what one of them learned');
+        });
+        $this->store()->change('control', static fn(): bool => false);
+        $this->assertFalse($this->cache->get('key'), 'Nothing new, nothing written');
+        $this->store()->change('control', static fn(KnownVersion $known): bool => $known->noteRefused('cookie x'));
+        $this->assertSame(['refused' => ['cookie x']], $this->store()->versions()['control']->notes);
+    }
+}

@@ -171,6 +171,8 @@ class GoalsService extends Component
             }
 
             $transaction->commit();
+            // The script on the test's pages has its goals in it
+            PageCacheService::forgetTestedPages();
             return true;
         } catch (\Exception $e) {
             $transaction->rollBack();

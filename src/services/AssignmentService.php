@@ -85,6 +85,42 @@ class AssignmentService extends Component
     }
 
     /**
+     * The version getOrAssignVariant() is about to give this visitor, without writing anything: to see whether their
+     * page is ready first (ReadyPagesService). Null for someone who doesn't join.
+     */
+    public function expectedVersion(Test $test, bool $mayJoin): ?string
+    {
+        $variant = $this->getVisitorVariant($test);
+        if ($variant !== null) {
+            return $variant;
+        }
+        $visitorId = $this->getVisitorId();
+        $stored = $visitorId === null ? null : (new Query())
+            ->select(['variant'])
+            ->from(VisitorRecord::tableName())
+            ->where(['testId' => $test->id, 'visitorId' => $visitorId])
+            ->scalar();
+        if (is_string($stored) && in_array($stored, $test->getVersionKeys(), true)) {
+            return $stored;
+        }
+        $groups = $mayJoin ? ABTestCraft::getInstance()->segments->getCurrentGroups() : [];
+
+        return $mayJoin && VisitorGroups::matches($test->targeting, $groups) ? $this->pickAhead($test) : null;
+    }
+
+    /** @var array<int, string> The version picked for someone new to a test, by the test's ID */
+    private array $picked = [];
+
+    /**
+     * Someone new gets the version picked first, whether its page is ready or not: picked again when it isn't, a
+     * version whose page is ready more often would get more visitors than its share
+     */
+    private function pickAhead(Test $test): string
+    {
+        return $this->picked[(int) $test->id] ??= $this->pickVersion($test);
+    }
+
+    /**
      * A test's cookie is only half of a visitor: their conversions are
      * recorded against the visitor ID and its row in the test. Without them a
      * visitor kept their version but nothing they did counted.
@@ -370,7 +406,8 @@ class AssignmentService extends Component
         }
 
         // A version picked by the traffic split
-        $variant = $this->pickVersion($test);
+        $variant = $this->pickAhead($test);
+        unset($this->picked[(int) $test->id]);
 
         // Save to database
         $visitor = new Visitor();

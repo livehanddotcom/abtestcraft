@@ -1,0 +1,381 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\services;
+
+use Craft;
+use craft\base\Component;
+use craft\controllers\TemplatesController;
+use craft\elements\Entry;
+use craft\web\Application as WebApplication;
+use craft\web\Response;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\controllers\ReadyPageController;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\LockWait;
+use livehand\abtestcraft\helpers\ShoppingCart;
+use livehand\abtestcraft\models\Decision;
+use livehand\abtestcraft\models\Settings;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\readypages\KnownVersion;
+use livehand\abtestcraft\readypages\own\ScriptNonce;
+use livehand\abtestcraft\readypages\OwnValues;
+use livehand\abtestcraft\readypages\PageLearner;
+use livehand\abtestcraft\readypages\PageRequest;
+use livehand\abtestcraft\readypages\PageStore;
+use livehand\abtestcraft\readypages\RenderWatch;
+use livehand\abtestcraft\readypages\WatchedCommand;
+use yii\base\Application;
+use yii\base\Event;
+use yii\caching\ArrayCache;
+use yii\caching\DummyCache;
+use yii\db\Exception as DbException;
+use yii\web\Controller;
+use yii\web\Response as BaseResponse;
+
+/**
+ * Tested pages kept ready: a version of a page that visitors were seen to get the same is sent from Craft's cache,
+ * without making it again.
+ *
+ * - prepare(), before Craft looks up the page: is there a page this visitor could get? If so, ReadyPageController
+ *   answers. If not, the page is made the ordinary way and watched (RenderWatch).
+ * - respond(): decides and counts the visitor as on any tested page (VersionDecider), then sends the page.
+ * - finish(), once a watched page has been sent: learn from it (PageLearner).
+ *
+ * In doubt a visitor gets the page the ordinary way. See docs/internal/page-base/DESIGN.md.
+ */
+class ReadyPagesService extends Component
+{
+    private const ROUTE = 'abtestcraft/ready-page/send';
+
+    /** The original, for visitors who aren't counted: it's without the script that tracks them */
+    private const UNCOUNTED = 'uncounted';
+
+    /** Where names that send visitors the ordinary way are noted, whatever their version */
+    private const ANY_VERSION = '*';
+
+    /** What can rule it out (obstacle()) */
+    public const DEV_MODE = 'devMode';
+    public const NO_CACHE = 'noCache';
+    public const OWN_RULES = 'ownRules';
+    public const OWN_CODE = 'ownCode';
+
+    /** One in this many visitors gets a page that's ready made again, to see that it's still the same (0: none) */
+    public int $spotCheckEvery = 100;
+
+    private ?PageRequest $view = null;
+    private ?PageStore $store = null;
+    private ?RenderWatch $watch = null;
+
+    /** Which version the page being watched is; false for one that teaches nothing, null while it isn't decided */
+    private string|false|null $version = null;
+
+    private ?Test $test = null;
+
+    public function registerEvents(): void
+    {
+        // On Yii's class: after a site's own start-up code
+        Event::on(Application::class, Application::EVENT_BEFORE_REQUEST, fn() => $this->prepare());
+    }
+
+    /** What about the site rules out keeping pages ready, although it's switched on. Null: nothing. */
+    public function obstacle(): ?string
+    {
+        $plugin = ABTestCraft::getInstance();
+        $cache = Craft::$app->getCache();
+        $hasOwnRules = $plugin->decider::class !== VersionDecider::class
+            || $plugin->routing::class !== RoutingService::class;
+
+        return match (true) {
+            Craft::$app->getConfig()->getGeneral()->devMode => self::DEV_MODE,
+            $cache instanceof DummyCache, $cache instanceof ArrayCache => self::NO_CACHE,
+            $hasOwnRules => self::OWN_RULES,
+            // What a module does before Craft shows a page, it wouldn't do before a stored one
+            Event::hasHandlers(TemplatesController::class, Controller::EVENT_BEFORE_ACTION)
+                !== Event::hasHandlers(ReadyPageController::class, Controller::EVENT_BEFORE_ACTION) => self::OWN_CODE,
+            default => null,
+        };
+    }
+
+    /** Before Craft looks up the page. (Not FailOpen::run(): that would run database statements on every page.) */
+    public function prepare(): void
+    {
+        try {
+            $settings = ABTestCraft::getInstance()->getSettings();
+            $isOn = $settings instanceof Settings && $settings->versionCache
+                && !Craft::$app->getConfig()->getGeneral()->devMode;
+            $view = $isOn ? PageRequest::current($settings->versionCacheIgnore) : null;
+            if ($view === null || $this->obstacle() !== null) {
+                return;
+            }
+            $this->view = $view;
+            $this->store = new PageStore(
+                Craft::$app->getCache(),
+                Craft::$app->getMutex(),
+                $this->view->key,
+                $this->view->salt,
+            );
+            if ($this->view->refusal !== null) {
+                $this->noteRefusal($this->view->refusal);
+            } elseif ($this->hasPageFor($this->view) && !$this->isSpotCheck()) {
+                Craft::$app->catchAll = [self::ROUTE];
+            } else {
+                $this->startWatching();
+            }
+        } catch (\Throwable $e) {
+            $this->view = null;
+            FailOpen::log('Looking for a ready page', $e);
+        }
+    }
+
+    /** The answer to a request prepare() found a page for; null for any other */
+    public function respond(): ?BaseResponse
+    {
+        [$view, $store, $response] = [$this->view, $this->store, Craft::$app->getResponse()];
+        $isAsked = $view !== null && $store !== null && (Craft::$app->catchAll[0] ?? null) === self::ROUTE;
+        if (!$isAsked || !$response instanceof Response) {
+            return null;
+        }
+        $page = null;
+        try {
+            $page = LockWait::bounded(fn() => $this->pageFor($view, $store, $response));
+        } catch (DbException $e) {
+            // The plugin's tables are out of reach (locked, say): the page as it is, without waiting for them again
+            ABTestCraft::getInstance()->leavePageAsItIs($e);
+            $this->view = null;
+        } catch (\Throwable $e) {
+            FailOpen::log('Sending a ready page', $e);
+        }
+
+        return $page ?? $this->makeThePage();
+    }
+
+    /** A page template is about to render: the page being watched, or another one in the same request */
+    public function pageBegins(): void
+    {
+        $this->watch?->pageBegins();
+    }
+
+    /** The version was chosen (RoutingService), and the page's template renders next */
+    public function decided(Decision $decision, Entry $page): void
+    {
+        if ($this->watch === null || $this->view === null || $this->version !== null) {
+            return;
+        }
+        $this->watch->versionChosen();
+        $test = $decision->test;
+        $label = self::labelOf($decision);
+        $isThisPage = $test !== null
+            && (int) $test->id === abs($this->view->testId)
+            && $decision->isCascaded() === ($this->view->testId < 0)
+            && !$page->getIsDraft() && !$page->getIsRevision();
+        $this->version = $label !== null && $isThisPage && !ShoppingCart::exists() ? $label : false;
+        $this->test = $test;
+    }
+
+    /** Do something in this request that isn't part of the page (the plugin's own checks, once a minute) */
+    public function besidesThePage(\Closure $do): void
+    {
+        $listener = WatchedCommand::$listener;
+        WatchedCommand::$listener = null;
+        try {
+            $do();
+        } finally {
+            WatchedCommand::$listener = $listener;
+        }
+    }
+
+    /** The plugin failed, and the page is served without it: nothing to learn from that */
+    public function cancel(): void
+    {
+        $this->watch?->stop();
+        $this->watch = null;
+    }
+
+    /** Decide and count the visitor, and put their page together. Null when there's none for them after all. */
+    private function pageFor(PageRequest $view, PageStore $store, Response $response): ?Response
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $plugin->tests->getTestById(abs($view->testId));
+        if (!$test?->isRunning() || $plugin->pageCache->isCacheGeneratorRequest() || ShoppingCart::exists()) {
+            return null;
+        }
+        // (Of the page above it, the decision only needs to know that there's one)
+        $decision = $plugin->decider->decideVisitor($test, $view->testId < 0 ? ['testId' => $test->id] : null);
+        $expected = $this->expectedLabel($decision, $test);
+        $page = $expected === null ? null : $store->pageFor($expected, $view->visitor, $view->now);
+        if ($page === null) {
+            return null;
+        }
+
+        $plugin->pageCache->excludeCurrentRequest();
+        $decision = $plugin->decider->commit($decision);
+        $label = self::labelOf($decision);
+        if ($label !== $expected) {
+            // Someone else's request decided meanwhile, or a site's own assignment did
+            $page = $label === null ? null : $store->pageFor($label, $view->visitor, $view->now);
+        }
+        if ($page === null) {
+            return null;
+        }
+
+        $nonces = new ScriptNonce($view->before->policies());
+        $html = (new OwnValues($nonces))->putIn($page['html'], $page['values']);
+        $response->format = Response::FORMAT_HTML;
+        $response->data = $html;
+        // When a page made the ordinary way has its headers too: what a site adds once a response is ready, comes after
+        $response->on(
+            Response::EVENT_AFTER_PREPARE,
+            static fn() => self::putHeaders($response, $page['headers'], $nonces),
+            null,
+            false,
+        );
+        if ($decision->counted && $decision->version !== null) {
+            $plugin->assignment->countNewVisitors();
+            $plugin->tracking->recordImpression($test, $decision->version);
+        }
+
+        return $response;
+    }
+
+    /** @param array<string, string[]> $headers */
+    private static function putHeaders(Response $response, array $headers, ScriptNonce $nonces): void
+    {
+        foreach ($headers as $name => $lines) {
+            if (!headers_sent()) {
+                header_remove($name);
+            }
+            $response->getHeaders()->remove($name);
+            foreach ($lines as $line) {
+                $response->getHeaders()->add($name, $nonces->inPolicy($line));
+            }
+        }
+        $config = Craft::$app->getConfig()->getGeneral();
+        if ($config->sendPoweredByHeader) {
+            $response->getHeaders()->set('X-ABTestCraft-Page', 'ready');
+        }
+        if ($config->sendContentLengthHeader) {
+            $response->getHeaders()->setDefault('content-length', (string) strlen((string) $response->content));
+        }
+    }
+
+    /** The page the ordinary way after all: Craft looks it up, as if prepare() had never found one */
+    private function makeThePage(): BaseResponse
+    {
+        try {
+            $this->startWatching();
+        } catch (\Throwable $e) {
+            FailOpen::log('Watching a page being made', $e);
+        }
+        /** @var WebApplication $app */
+        $app = Craft::$app;
+        $app->catchAll = null;
+        // (Or Craft would go on as if our controller had asked for the page)
+        $app->controller = null;
+        $app->requestedAction = null;
+        $app->requestedParams = null;
+
+        return $app->handleRequest($app->getRequest(), true);
+    }
+
+    private function hasPageFor(PageRequest $view): bool
+    {
+        foreach ($this->store?->versions() ?? [] as $known) {
+            if ($known->seen->placeFor($view->visitor) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isSpotCheck(): bool
+    {
+        return $this->spotCheckEvery > 0 && random_int(1, $this->spotCheckEvery) === 1;
+    }
+
+    /** Watch the page being made, unless each version known here is left alone for now */
+    private function startWatching(): void
+    {
+        if ($this->view === null || $this->store === null) {
+            return;
+        }
+        $versions = array_diff_key($this->store->versions(), [self::ANY_VERSION => true]);
+        $isWorthIt = $versions === [] || array_filter(
+            $versions,
+            fn(KnownVersion $known) => $known->seen->isWorthWatching($this->view->visitor, $this->view->now),
+        ) !== [];
+        if (!$isWorthIt) {
+            return;
+        }
+        $this->watch = new RenderWatch($this->view->before);
+        // After everything else that waits for the end of the request: what counts views often does it there
+        register_shutdown_function(fn() => register_shutdown_function(fn() => $this->finish()));
+    }
+
+    private function noteRefusal(string $name): void
+    {
+        $noted = $this->store?->versions()[self::ANY_VERSION] ?? null;
+        if ($noted === null || $noted->noteRefused($name)) {
+            $this->store?->change(
+                self::ANY_VERSION,
+                static fn(KnownVersion $known): bool => $known->noteRefused($name),
+            );
+        }
+    }
+
+    /** The request is over: learn from the page that was made */
+    private function finish(): void
+    {
+        [$view, $store, $watch] = [$this->view, $this->store, $this->watch];
+        if ($view === null || $store === null || $watch === null) {
+            return;
+        }
+        $this->cancel();
+        try {
+            // (An error says nothing about the page)
+            if (Craft::$app->getErrorHandler()->exception !== null || $this->version === false) {
+                return;
+            }
+            $learner = new PageLearner($view, $store, $watch);
+            if ($this->version === null || $this->test === null) {
+                $learner->refuseAll();
+            } else {
+                $learner->learn($this->version, $this->test);
+            }
+        } catch (\Throwable $e) {
+            FailOpen::log('Learning from a page', $e);
+        }
+    }
+
+    /** What the visitor is about to get, before anything is written about them */
+    private function expectedLabel(Decision $decision, Test $test): ?string
+    {
+        if ($decision->kind === Decision::EXCLUDED) {
+            return self::UNCOUNTED;
+        }
+        if ($decision->kind !== Decision::VISITOR || $decision->isFormAnswer || $decision->isFramePrefetch) {
+            return null;
+        }
+        $plugin = ABTestCraft::getInstance();
+        $mayJoin = $decision->mayJoin && !($decision->isCascaded() && $plugin->pageVisits->isGoalPage($test));
+        $version = $plugin->assignment->expectedVersion($test, $mayJoin);
+
+        return $version !== null && $test->isVersionActive($version) ? $version : self::UNCOUNTED;
+    }
+
+    private static function labelOf(Decision $decision): ?string
+    {
+        // What they get now isn't what they, or others, get next
+        if ($decision->isFormAnswer || $decision->isFramePrefetch || $decision->previewLink !== null) {
+            return null;
+        }
+
+        return match ($decision->kind) {
+            Decision::IN_TEST => $decision->version,
+            Decision::EXCLUDED, Decision::NOT_JOINING, Decision::SWITCHED_OFF => self::UNCOUNTED,
+            default => null,
+        };
+    }
+}

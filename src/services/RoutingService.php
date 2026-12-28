@@ -24,7 +24,6 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\PageLocalized;
 use livehand\abtestcraft\helpers\PrivatePage;
-use livehand\abtestcraft\versioncache\VersionCache;
 
 /**
  * Routing service - handles template/content swapping for split tests
@@ -113,20 +112,16 @@ class RoutingService extends Component
             },
             $this->variantEntry(...)
         );
-        $cache = null;
         $excluded = false;
         if ($result instanceof \Closure) {
-            // As in 1.10.1, exclude before the generator, entry and filter checks. Only a version
-            // cache attempt needs the result first, and it requires the stock filter and cache.
-            $cache = VersionCache::current($event, $this);
-            if ($cache === null) {
-                $plugin->pageCache->excludeCurrentRequest();
-                $excluded = true;
-            }
+            // As in 1.10.1, exclude before the generator, entry and filter checks
+            $plugin->pageCache->excludeCurrentRequest();
+            $excluded = true;
             $result = $result();
         }
         $this->decision = $result;
-        $this->decision = $this->apply($this->decision, $event, $element, $cache, $excluded);
+        $this->decision = $this->apply($this->decision, $event, $element, $excluded);
+        $plugin->readyPages->decided($this->decision, $element);
     }
 
     /**
@@ -147,7 +142,6 @@ class RoutingService extends Component
         Decision $decision,
         TemplateEvent $event,
         Entry $element,
-        ?VersionCache $cache,
         bool $excluded,
     ): Decision {
         $plugin = ABTestCraft::getInstance();
@@ -187,7 +181,7 @@ class RoutingService extends Component
 
         // A custom decider may return a running decision immediately, skipping the deferred reads
         // and their early exclusion. Always protect the response before committing the visitor.
-        if (!$excluded && !$cache?->protect($decision)) {
+        if (!$excluded) {
             $plugin->pageCache->excludeCurrentRequest();
         }
 
@@ -203,13 +197,10 @@ class RoutingService extends Component
                 break;
             case Decision::EXCLUDED:
                 // The original; visitors who withdrew consent also lose their cookies
-                $decision = $plugin->decider->commit($decision);
-                $cache?->observe($decision);
-                return $decision;
+                return $plugin->decider->commit($decision);
             case Decision::VISITOR:
                 // Their version, assigning one if they're new: only now that the page is kept out of shared caches
                 $decision = $plugin->decider->commit($decision);
-                $cache?->observe($decision);
                 if ($decision->kind !== Decision::IN_TEST) {
                     // Someone not joining, a version switched off: the original
                     return $decision;

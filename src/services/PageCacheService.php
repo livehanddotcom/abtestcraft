@@ -53,10 +53,10 @@ class PageCacheService extends Component
     private const BLITZ_CACHE_REQUEST_CLASS = 'putyourlightson\\blitz\\services\\CacheRequestService';
 
     /**
-     * The addresses of the pages kept out of Blitz, per site (see testedPageUris()), and the value that says which
+     * The addresses of the pages kept out of Blitz, per site (see testedPages()), and the value that says which
      * of them is current: a new one makes every site's map out of date
      */
-    public const TESTED_PAGES_CACHE_KEY = 'abtestcraft.testedPages.';
+    public const TESTED_PAGES_CACHE_KEY = 'abtestcraft.testedPageIds.';
     public const TESTED_PAGES_GENERATION_KEY = 'abtestcraft.testedPagesGeneration';
 
     /**
@@ -135,7 +135,21 @@ class PageCacheService extends Component
         // Craft matches an element's address as it is or in lower case
         $uri = mb_strtolower($path === '' ? Element::HOMEPAGE_URI : $path);
 
-        return isset(self::testedPageUris($siteId)[$uri]);
+        return isset(self::testedPages($siteId)['uris'][$uri]);
+    }
+
+    /**
+     * The running test a page is in, by the page's address: its own (or in lower case), as links to it have it
+     *
+     * @return array{int, string}|null The test's ID, negative for a page below the tested one; and what's another
+     *         after every change to a test or to the pages below one
+     */
+    public static function testedPage(int $siteId, string $uri): ?array
+    {
+        ['uris' => $uris, 'generation' => $generation] = self::testedPages($siteId);
+        $testId = $uris[$uri] ?? 0;
+
+        return $testId === 0 ? null : [$testId, $generation];
     }
 
     /**
@@ -160,11 +174,13 @@ class PageCacheService extends Component
     }
 
     /**
-     * A site's map of tested pages (lower-case address => true), from Craft's cache, made again when it's out of date
+     * A site's map of tested pages, from Craft's cache, made again when it's out of date
      *
-     * @return array<string, true>
+     * @return array{generation: string, uris: array<array-key, int>} By address in lower case (and as it is), the ID
+     *         of the running test the page is in: negative for a page below the tested one, 0 for a page that's only
+     *         kept out of Blitz
      */
-    private static function testedPageUris(int $siteId): array
+    private static function testedPages(int $siteId): array
     {
         $cache = Craft::$app->getCache();
         $key = self::TESTED_PAGES_CACHE_KEY . $siteId;
@@ -176,36 +192,37 @@ class PageCacheService extends Component
         }
         $map = $stored[$key];
         if (is_array($map) && ($map['generation'] ?? null) === $generation && is_array($map['uris'] ?? null)) {
-            return $map['uris'];
+            return $map;
         }
 
-        $uris = self::findTestedPageUris($siteId);
-        $cache->set($key, ['generation' => $generation, 'uris' => $uris], self::TESTED_PAGES_DURATION);
+        $map = ['generation' => $generation, 'uris' => self::findTestedPages($siteId)];
+        $cache->set($key, $map, self::TESTED_PAGES_DURATION);
 
-        return $uris;
+        return $map;
     }
 
     /**
-     * @return array<string, true>
+     * @return array<array-key, int>
      */
-    private static function findTestedPageUris(int $siteId): array
+    private static function findTestedPages(int $siteId): array
     {
         $tests = ABTestCraft::getInstance()->tests;
         $entryIds = [];
         $winners = [];
         // Tests whose original page and the pages below it are kept out
         $withPages = [];
+        $running = [];
         foreach ([...$tests->getActiveTests($siteId), ...$tests->getServingTests()] as $test) {
             if ((int) $test->siteId !== $siteId) {
                 continue;
             }
             if ($test->isRunning()) {
-                $withPages[] = (int) $test->id;
-                $entryIds[(int) $test->controlEntryId] = true;
+                $withPages[] = $running[] = (int) $test->id;
+                $entryIds[(int) $test->controlEntryId] = (int) $test->id;
                 // Each variant's own page carries the test's noindex and canonical (SeoService::injectSeoProtection())
                 foreach ($test->getVariants() as $variant) {
                     if ($variant->entryId) {
-                        $entryIds[(int) $variant->entryId] = true;
+                        $entryIds[(int) $variant->entryId] ??= 0;
                     }
                 }
             } elseif ($test->isServingWinner()) {
@@ -215,7 +232,7 @@ class PageCacheService extends Component
                 }
                 if ($test->isServingWinnerToGroup()) {
                     $withPages[] = (int) $test->id;
-                    $entryIds[(int) $test->controlEntryId] = true;
+                    $entryIds[(int) $test->controlEntryId] ??= 0;
                 }
             }
         }
@@ -224,13 +241,13 @@ class PageCacheService extends Component
             $live = Entry::find()->siteId($siteId)->id(array_keys($winners))->status(Entry::STATUS_LIVE)->ids();
             foreach ($live as $id) {
                 foreach ($winners[$id] as $winner) {
-                    $entryIds[$winner] = true;
+                    $entryIds[$winner] ??= 0;
                 }
             }
         }
         unset($entryIds[0]);
         if ($withPages === []) {
-            return self::urisOf(array_slice(array_keys($entryIds), 0, self::$testedPagesLimit), $siteId);
+            return self::urisOf(array_slice($entryIds, 0, self::$testedPagesLimit, true), $siteId);
         }
 
         // The pages below them, nearest first (a page below two tests by its nearer one)
@@ -242,36 +259,45 @@ class PageCacheService extends Component
                 'testId' => $withPages,
                 'siteId' => $siteId,
             ])
-            ->andWhere(['not', ['descendantEntryId' => array_keys($entryIds)]])
             ->groupBy(['descendantEntryId'])
             ->orderBy(new Expression('MIN([[depth]]), [[descendantEntryId]]'))
             ->limit($room)
             ->column();
+        // ... each in its nearest running test, as CascadeService::getCascadeInfo() has it. (A test's own page is in
+        // that one, and a variant's page is below its own test too.)
+        $nearest = $below === [] || $running === [] ? [] : (new Query())
+            ->select(['descendantEntryId', 'testId'])
+            ->from('{{%abtestcraft_test_descendants}}')
+            ->where(['testId' => $running, 'siteId' => $siteId, 'descendantEntryId' => $below])
+            ->orderBy(['depth' => SORT_DESC])
+            ->all();
+        $testIds = array_column($nearest, 'testId', 'descendantEntryId');
         foreach ($below as $id) {
-            $entryIds[(int) $id] = true;
+            $isOwnPage = ($entryIds[(int) $id] ?? 0) > 0;
+            $entryIds[(int) $id] = $isOwnPage ? $entryIds[(int) $id] : -(int) ($testIds[$id] ?? 0);
         }
 
-        return self::urisOf(array_slice(array_keys($entryIds), 0, self::$testedPagesLimit), $siteId);
+        return self::urisOf(array_slice($entryIds, 0, self::$testedPagesLimit, true), $siteId);
     }
 
     /**
-     * Entries' addresses on a site, in lower case
+     * Entries' addresses on a site, in lower case and as they are
      *
-     * @param int[] $entryIds
-     * @return array<string, true>
+     * @param array<int, int> $entryIds The test each is in, by entry ID
+     * @return array<array-key, int> The same by address
      */
     private static function urisOf(array $entryIds, int $siteId): array
     {
         $uris = [];
-        foreach (array_chunk($entryIds, 500) as $ids) {
+        foreach (array_chunk(array_keys($entryIds), 500) as $ids) {
             $found = (new Query())
-                ->select(['uri'])
+                ->select(['elementId', 'uri'])
                 ->from(Table::ELEMENTS_SITES)
                 ->where(['elementId' => $ids, 'siteId' => $siteId])
                 ->andWhere(['not', ['uri' => null]])
-                ->column();
-            foreach ($found as $uri) {
-                $uris[mb_strtolower((string) $uri)] = true;
+                ->all();
+            foreach ($found as ['elementId' => $id, 'uri' => $uri]) {
+                $uris[mb_strtolower((string) $uri)] = $uris[(string) $uri] = $entryIds[(int) $id];
             }
         }
 
@@ -454,6 +480,12 @@ class PageCacheService extends Component
         if (!headers_sent()) {
             header_remove($name);
         }
+    }
+
+    /** What Blitz makes every page say that it didn't store, so it's no word of the page's own. Null without Blitz. */
+    public function getBlitzCacheControl(): ?string
+    {
+        return $this->getBlitz()?->settings->defaultCacheControlHeader ?? null;
     }
 
     /**
