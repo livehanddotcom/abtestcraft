@@ -97,6 +97,14 @@ class TestsController extends Controller
         // Tests whose form goal waits for a thank-you page nobody reaches
         $missedThankYou = ABTestCraft::getInstance()->pageVisits->getMissedThankYouPages($tests);
 
+        // A winner is only shown while its page is live
+        $shown = array_filter($tests, fn(Test $test) => !$test->isTrashed() && $test->isServingWinner());
+        $livePages = $shown === [] ? [] : array_map('intval', Entry::find()
+            ->id(array_map(fn(Test $test) => (int) $test->controlEntryId, $shown))
+            ->siteId($siteId)
+            ->status(Entry::STATUS_LIVE)
+            ->ids());
+
         $testsWithStats = [];
         foreach ($tests as $test) {
             $stats = $batchStats[$test->id] ?? [];
@@ -113,6 +121,7 @@ class TestsController extends Controller
                 'commerceMissing' => $commerceMissing,
                 'missingPages' => $missingPages[$test->id] ?? [],
                 'missedThankYou' => $missedThankYou[$test->id] ?? null,
+                'isPageLive' => in_array((int) $test->controlEntryId, $livePages, true),
             ];
         }
 

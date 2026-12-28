@@ -6,7 +6,6 @@ namespace livehand\abtestcraft\services;
 
 use Craft;
 use craft\base\Component;
-use craft\db\Query;
 use craft\elements\Entry;
 use craft\events\ModelEvent;
 use craft\helpers\DateTimeHelper;
@@ -16,6 +15,7 @@ use craft\helpers\Queue;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\ResultFacts;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\jobs\RecordActivityJob;
 use livehand\abtestcraft\models\Activity;
@@ -380,6 +380,11 @@ class ActivityService extends Component
      */
     public function goalAddedAt(Test $test, ?string $goalType): ?DateTime
     {
+        return ResultFacts::during([$test->id], fn(): ?DateTime => $this->findGoalAddedAt($test, $goalType));
+    }
+
+    private function findGoalAddedAt(Test $test, ?string $goalType): ?DateTime
+    {
         $label = $goalType ? self::goalLabel($goalType) : null;
         $found = [];
         foreach ($this->changesSinceStart($test, 'Goals') as [$at, $change]) {
@@ -400,7 +405,7 @@ class ActivityService extends Component
         // Not for goals that count on every page, whatever is chosen
         $types = $goalType !== null ? [$goalType] : array_map(
             fn(Goal $goal) => $goal->goalType,
-            $test->getEnabledGoals()
+            $test->id !== null ? ResultFacts::goals((int) $test->id) : []
         );
         $hasScope = array_diff($types, [Goal::TYPE_PAGE, Goal::TYPE_PURCHASE, Goal::TYPE_ADD_TO_CART]) !== [];
         if ($hasScope && ($scope = $this->changesSinceStart($test, 'Count goals on')[0][0] ?? null) !== null) {
@@ -434,6 +439,14 @@ class ActivityService extends Component
      * @return array<array{0: DateTime, 1: DateTime}> From and to
      */
     public function otherPagesShown(Test $test): array
+    {
+        return ResultFacts::during([$test->id], fn(): array => $this->findOtherPagesShown($test));
+    }
+
+    /**
+     * @return array<array{0: DateTime, 1: DateTime}>
+     */
+    private function findOtherPagesShown(Test $test): array
     {
         $times = [];
         foreach (array_unique(['Original page', 'Variant', 'Variants', ...$test->getVersionLabels()]) as $label) {
@@ -510,19 +523,13 @@ class ActivityService extends Component
         if ($test->id === null || $test->startedAt === null) {
             return [];
         }
-        $rows = (new Query())
-            ->select(['eventAt', 'data'])
-            ->from('{{%abtestcraft_activity}}')
-            ->where(['testId' => $test->id, 'type' => Activity::TYPE_SETTINGS])
-            ->andWhere(['>', 'eventAt', Db::prepareDateForDb($test->startedAt)])
-            ->andFilterWhere(['<=', 'eventAt', $test->isCompleted() ? Db::prepareDateForDb($test->endedAt) : null])
-            ->orderBy(['eventAt' => SORT_DESC, 'id' => SORT_DESC])
-            ->all();
+        $from = Db::prepareDateForDb($test->startedAt);
+        $to = $test->isCompleted() ? Db::prepareDateForDb($test->endedAt) : null;
         $changes = [];
-        foreach ($rows as $row) {
-            $data = Json::decodeIfJson($row['data']);
-            $at = DateTimeHelper::toDateTime($row['eventAt']);
-            foreach (is_array($data) && $at ? $data['changes'] ?? [] : [] as $change) {
+        foreach (ResultFacts::settingsChanges((int) $test->id) as $event) {
+            $isMeanwhile = $event['at'] > $from && ($to === null || $event['at'] <= $to);
+            $at = $isMeanwhile ? DateTimeHelper::toDateTime($event['at']) : false;
+            foreach ($at ? $event['changes'] : [] as $change) {
                 if (($change['label'] ?? '') === $label) {
                     $changes[] = [$at, $change];
                 }

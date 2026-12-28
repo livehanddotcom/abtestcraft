@@ -432,6 +432,39 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertArrayNotHasKey('revenuePerVisitor', $day['control']);
     }
 
+    /**
+     * Orders that can't be read for a moment (their table is locked, or lost in a partial restore): an ended test's
+     * results were kept without them, and showed no revenue from then on
+     */
+    public function testResultsWithoutTheirOrdersArentKept(): void
+    {
+        $test = $this->createTest(Goal::JUDGE_RATE);
+        $this->visitors($test, ['control' => 100, 'variant' => 100]);
+        $this->buyers($test, 'variant', [30.0, 30.0]);
+        TestRecord::updateAll([
+            'status' => Test::STATUS_COMPLETED,
+            'endedAt' => Db::prepareDateForDb(new DateTime('-1 hour')),
+        ], ['id' => $test->id]);
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        $revenue = fn(): array => array_map(
+            fn(array $stats): float => (float) $stats['revenue']['versions']['variant']['revenue'],
+            [
+                ABTestCraft::getInstance()->stats->getBatchTestStats([$test])[$test->id],
+                ABTestCraft::getInstance()->stats->getTestStats($test),
+            ]
+        );
+
+        $db = Craft::$app->getDb();
+        $before = $db->commandClass;
+        $db->commandClass = OrdersUnreadCommand::class;
+        try {
+            $this->assertSame([0.0, 0.0], $revenue());
+        } finally {
+            $db->commandClass = $before;
+        }
+        $this->assertSame([60.0, 60.0], $revenue());
+    }
+
     private function createTest(?string $judgeOn = Goal::JUDGE_REVENUE): Test
     {
         $entryId = (int) (new Query())->select(['id'])->from('{{%entries}}')->scalar();
@@ -541,5 +574,20 @@ class RevenueStatsIntegrationTest extends Unit
             'countsAsPurchase' => !$excluded, 'dateCreated' => $now, 'dateUpdated' => $now,
             'uid' => StringHelper::UUID(),
         ]);
+    }
+}
+
+/**
+ * A database that can't read the orders just now
+ */
+class OrdersUnreadCommand extends \craft\db\Command
+{
+    protected function queryInternal($method, $fetchMode = null)
+    {
+        if (str_contains((string) $this->getSql(), 'abtestcraft_orders')) {
+            throw new \yii\db\Exception('Lock wait timeout exceeded');
+        }
+
+        return parent::queryInternal($method, $fetchMode);
     }
 }

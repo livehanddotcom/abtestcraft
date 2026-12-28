@@ -262,7 +262,7 @@
                                 {% elseif test.status == 'completed' %}
                                     <div class="abtc-sub">
                                         {%- set winnerLabel = test.winnerVariant ? test.getVersionLabel(test.winnerVariant) : null -%}
-                                        {%- if test.isServingWinner() and (item.missingPages or (test.controlEntry.status ?? null) != 'live') -%}{{ winnerLabel }} won
+                                        {%- if test.isServingWinner() and (item.missingPages or not item.isPageLive) -%}{{ winnerLabel }} won
                                         {%- elseif test.isServingWinnerToGroup() -%}{{ winnerLabel }} shown to {{ test.getTargetingDescription()|lcfirst }}
                                         {%- elseif test.isServingWinner() -%}{{ winnerLabel }} shown to everyone
                                         {%- elseif test.guardrailTriggeredAt and test.winnerVariant == 'control' and (stats.winner ?? null) != 'control' and (test.getGuardrail().action ?? 'pause') == 'end' -%}Ended by its safety guardrail

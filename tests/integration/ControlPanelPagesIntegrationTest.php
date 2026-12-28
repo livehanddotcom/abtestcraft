@@ -23,13 +23,16 @@ use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\ActivityRecord;
 use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\CommerceService;
+use livehand\abtestcraft\services\StatsService;
 use livehand\abtestcraft\widgets\TestsWidget;
 use yii\web\Response;
+use livehand\abtestcraft\tests\Support\Statements;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -2756,6 +2759,69 @@ class ControlPanelPagesIntegrationTest extends Unit
     }
 
     /**
+     * The history of each test in the list was read up to eight times, and its results were worked out again on every
+     * view once it had ended: 318 statements with 52 tests
+     */
+    public function testTheListCostsNoMoreWithMoreTests(): void
+    {
+        $addOneOfEach = function (): void {
+            $ended = ['status' => Test::STATUS_COMPLETED, 'startedAt' => '-40 days', 'endedAt' => '-2 days'];
+            foreach ([
+                [],
+                ['startedAt' => '-30 days'],
+                ['status' => Test::STATUS_PAUSED],
+                ['status' => Test::STATUS_DRAFT, 'startedAt' => null],
+                $ended + ['winnerVariant' => 'variant', 'serveWinner' => true],
+                $ended,
+            ] as $i => $attributes) {
+                $test = $this->createTest($attributes);
+                if ($i !== 3) {
+                    $i === 0 ? $this->addStats($test, 60, 6, 60, 7) : $this->addStats($test, 25000, 2500, 25000, 3200);
+                    $this->addSettingsChange($test, 'Traffic split', '50% variant', '60% variant');
+                }
+            }
+        };
+        $request = Craft::$app->getRequest();
+        $console = $request->getIsConsoleRequest();
+        $list = function () use ($request, $console): array {
+            $html = '';
+            ABTestCraft::getInstance()->set('stats', StatsService::class);
+            ABTestCraft::getInstance()->variants->forget();
+            // As on a page view: variants aren't remembered in the console
+            $request->setIsConsoleRequest(false);
+            try {
+                $sent = Statements::ofThePlugin(function () use (&$html): void {
+                    $html = $this->page('tests/index', ['status' => 'all']);
+                });
+            } finally {
+                $request->setIsConsoleRequest($console);
+                ABTestCraft::getInstance()->variants->forget();
+            }
+
+            return [$sent, $html];
+        };
+
+        // How each day went is only looked up for a test that has a result and isn't over
+        $isPerDay = fn(string $sql): bool => str_contains($sql, 'daily_stats') && !str_contains($sql, 'SUM(');
+        $count = function () use ($list, $isPerDay): array {
+            $list();
+            [$sent, $html] = $list();
+            $this->assertStringContainsString('shown to everyone', $html);
+            $perDay = array_filter($sent, $isPerDay);
+
+            return [count($perDay), count($sent) - count($perDay), substr_count($html, 'abtc-name')];
+        };
+
+        $addOneOfEach();
+        [$perDay, $others, $tests] = $count();
+        $this->assertSame(2, $perDay);
+        $addOneOfEach();
+        $addOneOfEach();
+        $this->assertSame([6, $others, $tests + 12], $count());
+        $this->assertLessThan(15, $others);
+    }
+
+    /**
      * Visitors and converted visitors for each version, spread over the test's
      * days, plus the same conversions under the goal type
      */
@@ -2774,6 +2840,19 @@ class ControlPanelPagesIntegrationTest extends Unit
                 $this->insertStats($test, $date, $variant, $goalType, 0, $share($converted));
             }
         }
+    }
+
+    /**
+     * A change to one of its settings in a test's history, a day after it started
+     */
+    private function addSettingsChange(Test $test, string $label, string $from, string $to): void
+    {
+        $record = new ActivityRecord();
+        $record->testId = (int) $test->id;
+        $record->type = Activity::TYPE_SETTINGS;
+        $record->data = ['changes' => [['label' => $label, 'from' => $from, 'to' => $to]]];
+        $record->eventAt = Db::prepareDateForDb((clone $test->startedAt)->modify('+1 day'));
+        $record->save(false);
     }
 
     /**
