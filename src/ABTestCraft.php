@@ -31,7 +31,6 @@ use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\FormAnswer;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\helpers\RequiredBlocks;
-use livehand\abtestcraft\helpers\TestedPages;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Settings;
 use craft\elements\Entry;
@@ -136,7 +135,7 @@ class ABTestCraft extends BasePlugin
     /** Whether it failed before the page was even looked up: then it isn't asked again (leavePageAsItIs()) */
     private bool $requestFailed = false;
 
-    /** Whether the page rendering now is known to be in no test: then the plugin has nothing to ask the database */
+    /** Whether the page rendering now is in no test: then there's nothing to ask the database when it has rendered */
     private bool $isInNoTest = false;
 
     public static function config(): array
@@ -1192,14 +1191,9 @@ class ABTestCraft extends BasePlugin
             $this->readyPages->pageBegins();
             $element = Craft::$app->getUrlManager()->getMatchedElement();
             $page = $element instanceof Entry && !Craft::$app->getRequest()->getIsCpRequest() ? $element : null;
-            // How the page takes part in live tests: most pages are in none, which is known without the database
-            // (not when a site has its own service for tests: it may know of others)
-            $roles = $page !== null && $this->tests::class === TestsService::class
-                ? TestedPages::rolesOf((int) $page->id, (int) $page->siteId)
-                : null;
-            $this->isInNoTest = self::isInNoTest($page, $roles);
-            $choose = fn() => $this->chooseVersion($event, $page, $roles);
-            $this->isInNoTest ? $choose() : LockWait::bounded($choose);
+            $choose = fn() => $this->chooseVersion($event, $page);
+            // (Only entries can be in tests: for other pages there's nothing to ask the database)
+            $page === null && !PageCacheService::isPreviewLinkRequest() ? $choose() : LockWait::bounded($choose);
         } catch (\Throwable $e) {
             $event->template = $template;
             $event->variables = $variables;
@@ -1208,30 +1202,20 @@ class ABTestCraft extends BasePlugin
         }
     }
 
-    /**
-     * @param Entry|null $page The page, when it's one that can be in a test
-     * @param array{control: bool, descendant: bool, variant: bool}|null $roles How it takes part in live tests, when
-     *        that's known already
-     */
-    private function chooseVersion(TemplateEvent $event, ?Entry $page, ?array $roles): void
+    /** @param Entry|null $page The page, when it's one that can be in a test */
+    private function chooseVersion(TemplateEvent $event, ?Entry $page): void
     {
-        if ($page !== null && $roles === null) {
-            $roles = $this->tests->getLiveRolesForEntry((int) $page->id, (int) $page->siteId);
-            $this->isInNoTest = self::isInNoTest($page, $roles);
-        }
+        // How the page takes part in live tests, in one query: most pages are in none. (Asked each time, not kept in
+        // Craft's cache: servers and commands can have a cache of their own, and a page that's served as in no test
+        // because one of them hasn't heard of a new test yet stays in page caches long after)
+        $roles = $page === null ? null : $this->tests->getLiveRolesForEntry((int) $page->id, (int) $page->siteId);
+        $this->isInNoTest = !PageCacheService::isPreviewLinkRequest() && !in_array(true, $roles ?? [], true);
         $this->routing->handleBeforeRender($event, $roles);
 
         // Inject SEO protection for variant entries
         if ($page !== null && $roles['variant']) {
             $this->seo->injectSeoProtection($page);
         }
-    }
-
-    /** @param array{control: bool, descendant: bool, variant: bool}|null $roles Null when they aren't known */
-    private static function isInNoTest(?Entry $page, ?array $roles): bool
-    {
-        return !PageCacheService::isPreviewLinkRequest()
-            && ($page === null || ($roles !== null && !in_array(true, $roles, true)));
     }
 
     /**

@@ -16,21 +16,13 @@ use livehand\abtestcraft\readypages\OtherCaches;
 use yii\db\Expression;
 
 /**
- * Which pages of a site are in tests, kept in Craft's cache. Most of a site is in none, and with this the plugin asks
- * the database nothing about those pages. Two maps per site, each made when it's needed:
- * - the addresses of the pages that page caches must leave alone, for what has to know before Craft looks up the page;
- * - how pages take part in live tests (LiveRoles), for when they render.
- *
- * Both only save work. A page missing from the first is kept out of page caches while it renders, as it was before
- * there was a map, and what the second can't say is asked from the database.
- *
- * @phpstan-import-type Roles from LiveRoles
- * @phpstan-import-type SiteRoles from LiveRoles
+ * The addresses of a site's pages that page caches must leave alone, kept in Craft's cache: for what has to know before
+ * Craft looks up the page (Blitz, ready pages). It only saves work. Whether a page is in a test is asked from the
+ * database when it renders, and one missing here is kept out of page caches then.
  */
 final class TestedPages
 {
     private const ADDRESSES = 'abtestcraft.testedPageIds.';
-    private const ROLES = 'abtestcraft.liveRoles.';
 
     /** The value that says which maps are current: a new one makes every site's out of date */
     public const GENERATION_KEY = 'abtestcraft.testedPagesGeneration';
@@ -42,17 +34,15 @@ final class TestedPages
     private const DURATION = 300;
 
     /**
-     * Most addresses in a map, and most pages below tested ones: it's read on every page view, so a test above 50,000
-     * pages (R10) mustn't make it megabytes. Tested pages and variants' pages come first, then the pages below tested
-     * pages, nearest first.
+     * Most addresses in a map: it's read on every page view, so a test above 50,000 pages (R10) mustn't make it
+     * megabytes. Tested pages and variants' pages come first, then the pages below tested pages, nearest first.
      */
     private static int $limit = 2000;
 
     /**
-     * What this request has read, by site ID: it's asked before Craft looks up the page (Blitz, ready pages), and when
-     * the page renders
+     * What this request has read, by site ID: it's asked several times before Craft looks up the page
      *
-     * @var array{\WeakReference<object>, array<int, array{generation: string|null, maps: array<string, mixed[]>}>}|null
+     * @var array{\WeakReference<object>, array<int, array{string|null, array<array-key, int>|null}>}|null
      */
     private static ?array $read = null;
 
@@ -103,20 +93,7 @@ final class TestedPages
     /** What's another after every change to a test, or to the pages below one. Null when the cache was just emptied. */
     public static function generation(int $siteId): ?string
     {
-        return self::stored($siteId)['generation'];
-    }
-
-    /**
-     * How a page takes part in live tests, as TestsService::getLiveRolesForEntry() has it
-     *
-     * @return Roles|null Null when only the database can say
-     */
-    public static function rolesOf(int $entryId, int $siteId): ?array
-    {
-        /** @var SiteRoles|null $roles */
-        $roles = self::map($siteId, self::ROLES, static fn() => LiveRoles::ofSite($siteId, self::$limit));
-
-        return $roles === null ? null : LiveRoles::known($roles, $entryId, $siteId);
+        return self::stored($siteId)[0];
     }
 
     /**
@@ -144,40 +121,35 @@ final class TestedPages
         }
     }
 
-    /** @return array<array-key, int> */
-    private static function addresses(int $siteId): array
-    {
-        return self::map($siteId, self::ADDRESSES, static fn() => self::findAddresses($siteId)) ?? [];
-    }
-
     /**
-     * One of a site's maps, made again when it's out of date.
+     * A site's map, made again when it's out of date.
      *
-     * Null when Craft's cache doesn't even have the value that says which is current. Then it was just emptied, or it
+     * Empty when Craft's cache doesn't even have the value that says which is current. Then it was just emptied, or it
      * keeps nothing (misconfigured, or full: R10): a map made on every page view would cost more than it saves.
      *
-     * @param \Closure(): mixed[] $find
-     * @return mixed[]|null
+     * @return array<array-key, int>
      */
-    private static function map(int $siteId, string $which, \Closure $find): ?array
+    private static function addresses(int $siteId): array
     {
-        ['generation' => $generation, 'maps' => $maps] = self::stored($siteId);
-        if ($generation === null || isset($maps[$which])) {
-            return $maps[$which] ?? null;
+        [$generation, $addresses] = self::stored($siteId);
+        if ($generation === null || $addresses !== null) {
+            return $addresses ?? [];
         }
         // (From the primary database: a copy that's a moment behind would leave out the change this is made after)
-        $map = LockWait::bounded(static fn() => Craft::$app->getDb()->usePrimary($find));
-        self::$read[1][$siteId]['maps'][$which] = $map;
+        $addresses = LockWait::bounded(
+            static fn() => Craft::$app->getDb()->usePrimary(static fn() => self::findAddresses($siteId))
+        );
+        self::$read[1][$siteId] = [$generation, $addresses];
         try {
-            Craft::$app->getCache()->set($which . $siteId, [$generation, $map], self::DURATION);
+            Craft::$app->getCache()->set(self::ADDRESSES . $siteId, [$generation, $addresses], self::DURATION);
         } catch (\Throwable $e) {
             FailOpen::log('Keeping which pages are tested', $e);
         }
 
-        return $map;
+        return $addresses;
     }
 
-    /** @return array{generation: string|null, maps: array<string, mixed[]>} What Craft's cache has about a site */
+    /** @return array{string|null, array<array-key, int>|null} The generation, and the map if there's one of it */
     private static function stored(int $siteId): array
     {
         $request = Craft::$app->getRequest();
@@ -190,21 +162,16 @@ final class TestedPages
         }
 
         $cache = Craft::$app->getCache();
-        $found = $cache->multiGet([self::GENERATION_KEY, self::ADDRESSES . $siteId, self::ROLES . $siteId]);
+        $found = $cache->multiGet([self::GENERATION_KEY, self::ADDRESSES . $siteId]);
         $generation = $found[self::GENERATION_KEY] ?? null;
         $generation = is_string($generation) ? $generation : null;
         if ($generation === null) {
             $cache->set(self::GENERATION_KEY, StringHelper::randomString(12), 0);
         }
-        $maps = [];
-        foreach ([self::ADDRESSES, self::ROLES] as $which) {
-            [$madeFor, $map] = ((array) ($found[$which . $siteId] ?? null)) + [null, null];
-            if ($madeFor === $generation && is_array($map)) {
-                $maps[$which] = $map;
-            }
-        }
+        [$madeFor, $addresses] = ((array) ($found[self::ADDRESSES . $siteId] ?? null)) + [null, null];
+        $isCurrent = $madeFor === $generation && is_array($addresses);
 
-        return self::$read[1][$siteId] = ['generation' => $generation, 'maps' => $maps];
+        return self::$read[1][$siteId] = [$generation, $isCurrent ? $addresses : null];
     }
 
     /**

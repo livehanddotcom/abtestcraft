@@ -18,7 +18,6 @@ use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\TestsService;
 use livehand\abtestcraft\ABTestCraft;
-use livehand\abtestcraft\helpers\TestedPages;
 use DateTime;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
@@ -820,14 +819,7 @@ class TestsServiceIntegrationTest extends Unit
             'dateCreated' => $now, 'dateUpdated' => $now, 'uid' => StringHelper::UUID(),
         ])->execute();
 
-        $roles = function(int $entryId) use ($siteId): array {
-            $roles = $this->service->getLiveRolesForEntry($entryId, $siteId);
-            // (What's kept in Craft's cache says the same: a saved test makes that new, a row put in by hand doesn't)
-            TestedPages::forget();
-            $this->assertSame($roles, TestedPages::rolesOf($entryId, $siteId));
-
-            return array_keys(array_filter($roles));
-        };
+        $roles = fn(int $entryId) => array_keys(array_filter($this->service->getLiveRolesForEntry($entryId, $siteId)));
         try {
             $this->assertSame(['control'], $roles($controlId));
             $this->assertSame(['variant'], $roles($variantId));

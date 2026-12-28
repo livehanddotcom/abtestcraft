@@ -576,16 +576,8 @@ class AssignmentService extends Component
      */
     private function getTestCookieName(Test $test): string
     {
-        return self::testCookiePrefix((int) $test->siteId) . $test->handle;
-    }
-
-    /**
-     * What the cookies of a site's tests begin with; the test's handle follows
-     */
-    public static function testCookiePrefix(int $siteId): string
-    {
         // Include site ID to handle multi-site setups
-        return self::VISITOR_COOKIE_PREFIX . $siteId . '_';
+        return self::VISITOR_COOKIE_PREFIX . $test->siteId . '_' . $test->handle;
     }
 
     /**
