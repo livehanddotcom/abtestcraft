@@ -216,8 +216,8 @@ jobs:
         shell: bash
         run: |
           cd "$RUNNER_TEMP/site"
-          # (GitHub's PHP compiles what runs often, opcache.jit. If it crashes, the log says so)
-          { php -S 127.0.0.1:8080 -t web || echo "The web server ended with $?"; } > "$RUNNER_TEMP/server.log" 2>&1 &
+          # (revalidate_freq: the tests change the site's config files, and PHP would use the old ones for two seconds)
+          { php -d opcache.revalidate_freq=0 -S 127.0.0.1:8080 -t web || echo "The web server ended with $?"; } > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 50); do
             curl -s -o /dev/null http://127.0.0.1:8080/ && exit 0
             sleep 0.2
@@ -384,8 +384,8 @@ jobs:
         shell: bash
         run: |
           cd "$RUNNER_TEMP/site"
-          # (GitHub's PHP compiles what runs often, opcache.jit. If it crashes, the log says so)
-          { php -S 127.0.0.1:8080 -t web || echo "The web server ended with $?"; } > "$RUNNER_TEMP/server.log" 2>&1 &
+          # (revalidate_freq: the tests change the site's config files, and PHP would use the old ones for two seconds)
+          { php -d opcache.revalidate_freq=0 -S 127.0.0.1:8080 -t web || echo "The web server ended with $?"; } > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 50); do
             curl -s -o /dev/null http://127.0.0.1:8080/ && exit 0
             sleep 0.2

@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\helpers\App;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 
 /**
@@ -158,9 +159,9 @@ final class ReadyPagesVisitorsIntegrationTest extends Unit
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage('<p id="extra">{{ craft.app.request.cookies.getValue("access") == "granted" ? "prices" : "locked" }}</p>');
-        $security = Craft::$app->getSecurity();
-        $key = Craft::$app->getConfig()->getGeneral()->securityKey;
-        $members = ['access' => $security->hashData(serialize(['access', 'granted']), $key)];
+        // (The site's own key: this process may have none)
+        $signed = Craft::$app->getSecurity()->hashData(serialize(['access', 'granted']), App::env('SECURITY_KEY'));
+        $members = ['access' => $signed];
         $others = ['access' => 'granted'];
         foreach ([[$members, 'prices'], [$others, 'locked']] as $i => [$cookies, $sees]) {
             foreach ([1, 2, 3, 4, 5] as $who) {

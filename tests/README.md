@@ -75,7 +75,7 @@ DB_DRIVER=pgsql DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME=abtc_ci DB_USER=db DB_PAS
 # Optional: CRAFT_VERSION=5.0.0, UPGRADE_FROM=1.0.0, SITE_URL=...
 
 cd /tmp/abtc-site
-php -d opcache.enable_cli=0 -S 127.0.0.1:8080 -t web &
+php -d opcache.revalidate_freq=0 -S 127.0.0.1:8080 -t web &
 cd local/craft-abtestcraft
 ../../vendor/bin/codecept run integration
 php tests/ci/uninstall-check.php /tmp/abtc-site
