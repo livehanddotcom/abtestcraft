@@ -124,10 +124,11 @@ class RoutingService extends Component
         }
         $this->decision = $result;
         $this->decision = $this->apply($this->decision, $event, $element, $excluded);
-        if ($hasBlocks) {
-            VersionBlocks::keepFor($this->decision, $element, $variantEntry);
-        }
         $plugin->readyPages->decided($this->decision, $element);
+        // (Last: if anything before fails, the page is shown without the plugin)
+        if ($hasBlocks) {
+            VersionBlocks::keepFor($this->decision, $element, $event, $variantEntry);
+        }
     }
 
     /**

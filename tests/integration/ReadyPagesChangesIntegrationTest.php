@@ -8,11 +8,17 @@ use Codeception\Test\Unit;
 use Craft;
 use craft\db\Table;
 use craft\elements\Entry;
+use craft\elements\User;
 use craft\helpers\Db;
+use craft\helpers\StringHelper;
+use craft\queue\jobs\FindAndReplace;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\readypages\PageLife;
 use livehand\abtestcraft\records\TestRecord;
+use livehand\abtestcraft\tests\Support\Clock;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
+use yii\queue\Queue;
 
 /**
  * Tested pages kept ready (ReadyPagesService): whatever changes on a page, the next visitor sees it
@@ -297,6 +303,104 @@ final class ReadyPagesChangesIntegrationTest extends Unit
     }
 
     /**
+     * What Craft changes about users and asset folders without telling its cache
+     *
+     * @dataProvider untold
+     */
+    public function testWhatCraftDoesntTellOfIsSeenAtOnce(string $shown, string $change, ?string $nothing = null): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage("<p>$shown</p>");
+        $this->makeReady();
+        $db = Craft::$app->getDb();
+        if ($nothing !== null) {
+            $db->createCommand($nothing)->execute();
+        }
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $db->createCommand($change)->execute();
+        $this->assertFalse(self::isReady($this->visit(2)));
+    }
+
+    /** @return array<string, array{0: string, 1: string, 2?: string}> */
+    public static function untold(): array
+    {
+        return [
+            "a folder's name, in its files' addresses" => [
+                '{{ craft.assets.count() }}',
+                "UPDATE {{%volumefolders}} SET [[name]] = 'New', [[path]] = 'New/' WHERE [[id]] = 0",
+                'DELETE FROM {{%volumefolders}} WHERE [[id]] = 0',
+            ],
+            'which folders there are' => [
+                '{{ craft.app.assets.findFolders({name: "Downloads"})|length }}',
+                'DELETE FROM {{%volumefolders}} WHERE [[id]] = 0',
+            ],
+            "who's in a group" => [
+                '{{ craft.users.groupId(1).count() }}',
+                'DELETE FROM {{%usergroups_users}} WHERE [[id]] = 0',
+            ],
+            "who's suspended" => [
+                '{{ craft.users.count() }}',
+                'UPDATE {{%users}} SET [[suspended]] = [[suspended]] WHERE [[id]] = 0',
+                'UPDATE {{%users}} SET [[lastLoginDate]] = NULL, [[unverifiedEmail]] = NULL WHERE [[id]] = 0',
+            ],
+        ];
+    }
+
+    public function testASuspendedUserIsGoneAtOnce(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $name = 'suspended' . strtolower(StringHelper::randomString(6));
+        $user = new User(['username' => $name, 'email' => "$name@example.com", 'active' => true]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($user, false));
+        try {
+            $this->addToPage("<p id=\"extra\">{{ craft.users.username('$name').status('active').count() }}</p>");
+            $this->assertSame('1', $this->extra($this->makeReady()));
+            $this->assertTrue(self::isReady($this->visit(1)));
+            Craft::$app->getUsers()->suspendUser($user);
+            $this->assertSame('0', $this->extra($this->visit(2)));
+        } finally {
+            Craft::$app->getElements()->deleteElement($user, true);
+        }
+    }
+
+    /** Craft's utility "Find and Replace" changes entries in the database, in a queue job, and doesn't say so */
+    public function testWhatsFoundAndReplacedIsSeenAtOnce(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $text = 'Findable ' . StringHelper::randomString(8);
+        $this->changeTitle((int) $this->pages['variant-page']->id, $text);
+        $this->makeReady();
+        $ready = $this->visit(1);
+        $this->assertTrue(self::isReady($ready));
+        $this->assertSame($text, $this->title($ready));
+
+        // (A queue that runs what it's given at once, and tells of it as any does)
+        $queue = new class extends Queue {
+            protected function pushMessage($message, $ttr, $delay, $priority): string
+            {
+                $this->handleMessage('1', $message, $ttr, 1);
+
+                return '1';
+            }
+
+            public function status($id): int
+            {
+                return self::STATUS_DONE;
+            }
+        };
+        $queue->push(new FindAndReplace(['find' => $text, 'replace' => 'Replaced']));
+        $response = $this->visit(2);
+        $this->assertFalse(self::isReady($response));
+        if (Entry::find()->title($text)->status(null)->exists()) {
+            $this->markTestSkipped('Craft 5.0.0 stops at an entry without fields');
+        }
+        $this->assertSame('Replaced', $this->title($response));
+    }
+
+    /**
      * An import, a draft that's published: other visitors see it once the transaction is committed, and until then
      * their pages are made from what was there before
      */
@@ -445,7 +549,7 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->pages['variant-page'] = $this->guidePage('Variant guide');
         $this->guidePage('First child', $original);
         $child = $this->guidePage('Second child', $original);
-        $child->postDate = new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 200));
+        $child->postDate = new \DateTime('@' . ($this->now() + 200));
         $this->assertTrue(Craft::$app->getElements()->saveElement($child));
         $this->createTest(['trafficSplit' => 100]);
         $path = "/$original->uri";
@@ -466,7 +570,7 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->showTable('open');
-        $begins = new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 200));
+        $begins = new \DateTime('@' . ($this->now() + 200));
         Craft::$app->getDb()->createCommand()
             ->update(self::TABLE, ['begins' => Db::prepareDateForDb($begins)], updateTimestamp: false)
             ->execute();
@@ -475,6 +579,79 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->assertTrue(self::isReady($this->visit(1)));
         $this->later(75);
         $this->assertFalse(self::isReady($this->visit(2)));
+    }
+
+    /** Its visitor sees what was there as it was begun, and it isn't kept for others */
+    public function testAPageMadeWhileAnOfferEndsIsntKept(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->showTable('open');
+        $this->addToPage(self::SLOWLY . file_get_contents(end($this->templates)));
+        $offerEnds = function (): void {
+            $db = Craft::$app->getDb();
+            $now = gmdate('Y-m-d H:i:s', $this->now());
+            // (Past Craft's own command, which would tell that the table changed)
+            $db->getMasterPdo()->exec($db->quoteSql('UPDATE ' . self::TABLE . " SET [[begins]] = '$now'"));
+        };
+        array_map($this->visit(...), [100, 101]);
+        $this->later(61);
+        $this->visit(102, meanwhile: $offerEnds);
+        // (It can still be on a page that's begun in that very second, which is kept no longer than that)
+        Clock::nextSecond();
+        $this->assertFalse(self::isReady($this->visit(103)));
+        $this->assertTrue(self::isReady($this->visit(104)));
+
+        // The same for one that was due to be made again
+        $this->later(301);
+        $this->assertFalse(self::isReady($this->visit(105, meanwhile: $offerEnds)));
+        Clock::nextSecond();
+        $this->assertFalse(self::isReady($this->visit(106)), 'The next visitor has it made');
+        $this->assertTrue(self::isReady($this->visit(107)));
+    }
+
+    public function testAPageMadeAsAnHourTurnsIsntKept(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(self::SLOWLY . self::SLOWLY);
+        array_map($this->visit(...), [100, 101]);
+        // (The next page takes two seconds, from a moment after this one begins)
+        Clock::nextSecond();
+        $this->later(1798 - $this->now() % 1800);
+        $this->visit(102);
+        $this->assertFalse(self::isReady($this->visit(103)));
+        $this->assertTrue(self::isReady($this->visit(104)));
+    }
+
+    public function testHowLongAPageLives(): void
+    {
+        $this->showTable('open');
+        $db = Craft::$app->getDb();
+        $db->createCommand('UPDATE ' . self::TABLE . " SET [[begins]] = '2051-05-06 10:10:20'")->execute();
+        $table = $db->getSchema()->getRawTableName(self::TABLE);
+        $end = static fn(string $begun, ?int $duration = null): string => gmdate(
+            'H:i:s',
+            PageLife::end($duration, (int) strtotime("2051-05-06 $begun UTC"), ["SELECT * FROM $table"]),
+        );
+        $this->assertSame('10:00:00', $end('09:40:00'));
+        $this->assertSame('09:41:00', $end('09:40:00', 60));
+        $this->assertSame('10:10:00', $end('10:05:00'), 'Craft shows an entry from the beginning of its minute on');
+        $this->assertSame('10:10:20', $end('10:10:10'));
+        $this->assertSame('10:10:21', $end('10:10:20'), 'A price can be right until that second is over');
+        $this->assertSame('10:11:00', $end('10:10:21'), 'And a discount until the minute is');
+        $this->assertSame('10:30:00', $end('10:11:00'));
+
+        // (Any page can list it, whatever it was read from)
+        $entry = $this->guidePage('Not live yet');
+        $entry->postDate = new \DateTime('2051-05-06 10:12:20 UTC');
+        $this->assertTrue(Craft::$app->getElements()->saveElement($entry));
+        $this->assertSame('10:12:00', $end('10:11:30'));
+        $this->assertSame('10:12:20', $end('10:12:10'));
+        $this->assertSame('10:30:00', $end('10:12:20'));
+        // (Deleting an entry that isn't live yet fails in Blitz)
+        $entry->postDate = new \DateTime('-1 day');
+        $this->assertTrue(Craft::$app->getElements()->saveElement($entry));
     }
 
     /**

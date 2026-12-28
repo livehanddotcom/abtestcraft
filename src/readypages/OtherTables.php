@@ -31,8 +31,20 @@ final class OtherTables
      */
     private const OF_ELEMENTS = [
         'elements', 'elements_sites', 'elements_owners', 'entries', 'entries_authors', 'users', 'usergroups_users',
-        'assets', 'categories', 'tags', 'globalsets', 'addresses', 'relations', 'structureelements',
+        'assets', 'volumefolders', 'categories', 'tags', 'globalsets', 'addresses', 'relations', 'structureelements',
     ];
+
+    /**
+     * What Craft changes there without telling its cache, by the statement: an asset folder's name, which is in its
+     * files' addresses; who's in a user group; and from 5.7 on, who's suspended or isn't active any more. Pages with
+     * these elements look out for that too. (Not for all that's written there: someone signed in, a new customer.)
+     */
+    private const NOT_TOLD = [
+        'volumefolders' => '/\bset\b.*\bpath\b/is',
+        'usergroups_users' => '/^/',
+        'users' => '/\bset\b.*[`"\s](?:active|pending|suspended|username|email)[`"]?\s*=/is',
+    ];
+    private const UNTOLD = '.untold';
 
     /** Craft adds an entry to it a moment after its cache tags told of the change */
     private const SEARCH = 'searchindex';
@@ -69,9 +81,10 @@ final class OtherTables
             // (Every element query reads both of these)
             $names = array_map(static fn(string $table) => self::nameOf($table), $tables);
             $isOfElements = array_diff(['elements', 'elements_sites'], $names) === [] || Sql::isByElement($sql);
-            foreach ($tables as $table) {
+            foreach (array_combine($tables, $names) as $table => $name) {
                 $isLookedOutFor[$table] = ($isLookedOutFor[$table] ?? false)
-                    || self::isToLookOutFor($table, $isOfElements);
+                    || self::isToLookOutFor((string) $table, $isOfElements);
+                $isLookedOutFor[$table . self::UNTOLD] = isset(self::NOT_TOLD[$name]);
             }
         }
 
@@ -99,7 +112,9 @@ final class OtherTables
         $tables = array_map(static fn(string $sql) => Sql::readTables($sql), $statements);
         foreach (array_unique(array_merge([], ...$tables)) as $table) {
             $name = self::nameOf($table);
-            $schema = self::isCraftsOwn($name) || $name === self::PRICES ? null : self::schemaOf($table);
+            // (An order's dates say when something happened, and a shop can have many orders to look through)
+            $isLeftOut = self::isCraftsOwn($name) || $name === self::PRICES || preg_match(self::ORDERS, $name) === 1;
+            $schema = $isLeftOut ? null : self::schemaOf($table);
             $columns = array_filter(
                 $schema->columns ?? [],
                 static fn(ColumnSchema $column) => in_array($column->type, ['datetime', 'timestamp'], true)
@@ -149,15 +164,18 @@ final class OtherTables
         if ($isTold) {
             return;
         }
-        [$tag] = self::tags([$table]);
         $isOrders = preg_match(self::ORDERS, $name) === 1;
-        CommittedChanges::of($tag, match (true) {
-            // (That an element changed is told to other caches anyway, but not what's written for a draft or a cart)
-            $isCrafts => CacheTags::timeOf($tag) !== '',
-            $isOrders => OtherCaches::mayShow($tag),
-            // (With a plugin that counts views, every one of them would drop their pages)
-            default => !self::isPageView(),
-        });
+        $isUntold = isset(self::NOT_TOLD[$name]) && preg_match(self::NOT_TOLD[$name], $sql) === 1;
+        foreach (self::tags($isUntold ? [$table, $table . self::UNTOLD] : [$table]) as $tag) {
+            CommittedChanges::of($tag, match (true) {
+                $isUntold => true,
+                // (That an element changed is told to other caches anyway; not what's written for a draft or a cart)
+                $isCrafts => CacheTags::timeOf($tag) !== '',
+                $isOrders => OtherCaches::mayShow($tag),
+                // (With a plugin that counts views, every one of them would drop their pages)
+                default => !self::isPageView(),
+            });
+        }
         if (!$isCrafts && !$isOrders && self::isPluginsControlPanel()) {
             self::forgetAll();
         }

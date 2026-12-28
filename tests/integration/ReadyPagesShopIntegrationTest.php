@@ -9,9 +9,11 @@ use Craft;
 use craft\commerce\elements\Order;
 use craft\commerce\elements\Variant;
 use craft\commerce\models\CatalogPricingRule;
+use craft\commerce\models\Discount;
 use craft\commerce\Plugin as Commerce;
 use livehand\abtestcraft\readypages\CacheTags;
 use livehand\abtestcraft\readypages\OtherCaches;
+use livehand\abtestcraft\readypages\OtherTables;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 use livehand\abtestcraft\tests\Support\Stock;
 
@@ -155,6 +157,21 @@ final class ReadyPagesShopIntegrationTest extends Unit
         ];
     }
 
+    /** The page isn't about a product that isn't on it: nothing there tells of that one */
+    public function testAProductThatsBackInStockIsSeenAtOnce(): void
+    {
+        Stock::set($this->mug(), 0);
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(<<<'TWIG'
+            <p id="extra">{% for product in craft.products.hasVariant({hasStock: true}).title('*mug').orderBy('title').all() %}{{ product.title }} {% endfor %}</p>
+            TWIG);
+        $this->assertSame('Red mug ', $this->extra($this->makeShopReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+        Stock::set($this->mug(), 3);
+        $this->assertSame('Blue mug Red mug ', $this->extra($this->visit(2)));
+    }
+
     /** In a busy shop no page would ever be ready otherwise */
     public function testAnOrderOfAnotherProductLeavesThePageReady(): void
     {
@@ -218,7 +235,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
     public function testAnOfferEndsOnTime(): void
     {
         $this->keepReady();
-        $this->addPriceRule(8, new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 200)));
+        $this->addPriceRule(8, new \DateTime('@' . ($this->now() + 200)));
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage(self::MUG);
         $this->assertSame('8.00, 5 in stock', $this->extra($this->makeShopReady()));
@@ -226,6 +243,42 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->assertTrue(self::isReady($this->visit(1)));
         $this->later(75);
         $this->assertFalse(self::isReady($this->visit(2)));
+    }
+
+    /** Only when something begins or ends limits how long a page is right, not when something was ordered */
+    public function testWhatHasDates(): void
+    {
+        $schema = Craft::$app->getDb()->getSchema();
+        $tables = array_map($schema->getRawTableName(...), ['{{%commerce_orders}}', '{{%commerce_discounts}}']);
+        $this->assertSame(
+            [$tables[1] => ['dateFrom', 'dateTo']],
+            OtherTables::withDates(array_map(static fn(string $table) => "SELECT * FROM $table", $tables)),
+        );
+    }
+
+    /** Commerce shows a discount until the end of the minute it ends in: a page that's made just then has it too */
+    public function testADiscountIsGoneTheMinuteAfterItEnded(): void
+    {
+        $this->keepReady();
+        $discounts = Commerce::getInstance()->getDiscounts();
+        $discount = new Discount([
+            'storeId' => Commerce::getInstance()->getStores()->getPrimaryStore()->id,
+            'name' => 'Winter week',
+            'enabled' => true,
+            // (The minute after the next two visits, by the clock ready pages go by. It's later by Commerce's.)
+            'dateTo' => new \DateTime('@' . 60 * intdiv($this->now() + 61, 60)),
+        ]);
+        $this->assertTrue($discounts->saveDiscount($discount), json_encode($discount->getErrors()));
+        try {
+            $this->createTest(['trafficSplit' => 100]);
+            $this->addToPage('<p id="extra">{{ craft.commerce.discounts.allActiveDiscounts|column("name")|join }}</p>');
+            $this->assertSame('Winter week', $this->extra($this->makeReady()));
+            $this->assertTrue(self::isReady($this->visit(1)));
+            $this->later(60);
+            $this->assertFalse(self::isReady($this->visit(2)));
+        } finally {
+            $discounts->deleteDiscountById((int) $discount->id);
+        }
     }
 
     /** The form on a page that's ready puts the mug in the visitor's own cart, and from then on their pages show it */

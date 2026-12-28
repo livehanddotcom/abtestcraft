@@ -9,6 +9,7 @@ use craft\base\Component;
 use craft\controllers\TemplatesController;
 use craft\elements\Entry;
 use craft\events\InvalidateElementCachesEvent;
+use craft\queue\jobs\FindAndReplace;
 use craft\services\Elements;
 use craft\web\Application as WebApplication;
 use craft\web\Request;
@@ -18,6 +19,7 @@ use livehand\abtestcraft\controllers\ReadyPageController;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\helpers\ShoppingCart;
+use livehand\abtestcraft\helpers\TestedPages;
 use livehand\abtestcraft\models\Decision;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
@@ -38,6 +40,8 @@ use yii\base\Event;
 use yii\caching\ArrayCache;
 use yii\caching\DummyCache;
 use yii\db\Exception as DbException;
+use yii\queue\ExecEvent;
+use yii\queue\Queue;
 use yii\web\Controller;
 use yii\web\Response as BaseResponse;
 
@@ -110,6 +114,14 @@ class ReadyPagesService extends Component
             Elements::EVENT_INVALIDATE_CACHES,
             static fn(InvalidateElementCachesEvent $event) => CommittedChanges::ofElements($event),
         );
+        // Craft's utility "Find and Replace" changes titles and fields without telling (one that fails, some of them)
+        foreach ([Queue::EVENT_AFTER_EXEC, Queue::EVENT_AFTER_ERROR] as $end) {
+            Event::on(Queue::class, $end, static function (ExecEvent $event): void {
+                if ($event->job instanceof FindAndReplace) {
+                    TestedPages::forget();
+                }
+            });
+        }
     }
 
     /** On the site: a tested page that's ready is sent before Craft looks the page up */

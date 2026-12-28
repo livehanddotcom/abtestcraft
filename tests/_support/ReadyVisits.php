@@ -116,6 +116,12 @@ trait ReadyVisits
         file_put_contents($this->clock(), (int) @file_get_contents($this->clock()) + $seconds);
     }
 
+    /** What that clock says */
+    private function now(): int
+    {
+        return time() + (int) @file_get_contents($this->clock());
+    }
+
     /** Whether every visitor gets a ready page made again, to see that it's still the same (one in a hundred, else) */
     private function checkEveryone(bool $isOn = true): void
     {

@@ -201,6 +201,49 @@ class VersionBlocksIntegrationTest extends Unit
     }
 
     /**
+     * The plugin chose a version, and then something else is shown in its place: that's kept in nobody's blocks. (While
+     * an update's files replace the old ones, PHP runs some of both for seconds, and the plugin fails.)
+     *
+     * @dataProvider others
+     */
+    public function testWhatIsShownInAVersionsPlaceIsntKeptAsIt(string $php, string $shown): void
+    {
+        $isNow = CRAFT_TESTS_PATH . '/_output/in-its-place';
+        $this->useSiteConfig([], self::beforeThePage(sprintf('if (is_file(%s)) { %s }', var_export($isNow, true), $php)));
+        $this->addToPage('<p id="extra">{% cache using key "block" %}{{ entry.title }}{% endcache %}</p>');
+        [$variant] = $this->visitorOfEach($this->createTest());
+        $this->assertSame('Variant page', $this->extra($variant()));
+        touch($isNow);
+        try {
+            $this->assertSame($shown, $this->extra($variant()), 'Nor is the version\'s block shown there');
+            // (There's no block any more)
+            $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited variant');
+            $this->assertSame($shown, $this->extra($variant()));
+        } finally {
+            unlink($isNow);
+        }
+        $this->assertSame('Edited variant', $this->extra($variant()));
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function others(): array
+    {
+        return [
+            'the original, as the plugin fails' => [
+                'livehand\abtestcraft\ABTestCraft::getInstance()->set("readyPages", new class extends '
+                    . 'livehand\abtestcraft\services\ReadyPagesService { public function decided(...$_): void '
+                    . '{ throw new Exception("Half an update"); } });',
+                'Original page',
+            ],
+            "a page of the site's own choice" => [
+                'yii\base\Event::on(craft\web\View::class, "beforeRenderPageTemplate", static function ($event) '
+                    . '{ $event->variables["entry"] = craft\elements\Entry::find()->uri("pages/contact")->one(); });',
+                'Contact',
+            ],
+        ];
+    }
+
+    /**
      * A site can have a service of its own for blocks: then they're off on tested pages, as they always were
      */
     public function testASitesOwnService(): void

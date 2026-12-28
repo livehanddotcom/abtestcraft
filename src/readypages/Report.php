@@ -152,8 +152,9 @@ final class Report
      */
     private static function versionsWaitedFor(array $page): array
     {
+        $now = time();
         $isReady = static fn(?KnownVersion $known): bool => $known !== null && self::isCurrent($known)
-            && self::readyPagesOf($known) !== [];
+            && max([0, ...array_column(self::readyPagesOf($known), 'until')]) > $now;
 
         return array_values(array_filter(
             ReadyPagesService::versionsOf($page['test']),

@@ -96,6 +96,13 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->assertMatchesRegularExpression("/\n- Test #{$test->id}:\n  - Variant: ready until/", $said);
         $this->assertStringNotContainsString('original-page', $said);
 
+        // Its time is up: the next visitor waits for a new one
+        $this->later(301);
+        $this->assertStringContainsString('  - Variant: was ready until ', $this->report());
+        $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
+        $this->visit(104);
+        $this->assertStringContainsString('Ready now: 1 of 1 tested pages.', $this->settingsPage());
+
         $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited');
         $this->assertStringEndsWith('  - Variant: not ready: something on it changed', $this->report());
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());

@@ -25,12 +25,16 @@ final class PageLearner
 
     private readonly int $now;
 
+    /** When the visitor asked for the page */
+    private readonly int $begun;
+
     public function __construct(
         private readonly PageRequest $view,
         private readonly PageStore $store,
         private readonly RenderWatch $watch,
     ) {
         $this->now = time();
+        $this->begun = $this->now - (\time() - (int) ($_SERVER['REQUEST_TIME_FLOAT'] ?? \time()));
     }
 
     /**
@@ -160,7 +164,13 @@ final class PageLearner
         $isByChance = fn(): bool => $this->watch->drawn !== 0 || $files->mentionChance();
         $place = $known->seen->learn($made, $this->view->visitor, $this->now, $isByChance);
         if ($place !== null) {
-            $end = PageLife::end($this->watch->duration, $this->now, $statements);
+            $end = PageLife::end($this->watch->duration, $this->begun, $statements);
+            if ($end <= $this->now) {
+                // It shows what was there before that
+                $this->store->letNextMakeIt($label, $place);
+
+                return true;
+            }
             $seen = $known->seen->keepUntil($place, $end, $this->now);
             if (!$this->store->keep($label, $place, $page, $seen, $this->now)) {
                 $known->seen->pause('cache', $this->now);

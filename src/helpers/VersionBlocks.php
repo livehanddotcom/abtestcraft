@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\helpers;
 
 use Craft;
 use craft\elements\Entry;
+use craft\events\TemplateEvent;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\StringHelper;
 use craft\services\TemplateCaches;
@@ -37,6 +38,12 @@ final class VersionBlocks extends TemplateCaches
 
     /** What was in this one's place, as Yii was told of it */
     private mixed $craftsOwn = null;
+
+    /** The page that renders, as Craft was told of it */
+    private ?TemplateEvent $render = null;
+
+    /** @var array<string, Entry> The entries it was given for this version, by the variables they're in */
+    private array $entries = [];
 
     /**
      * Whether blocks can be kept by version on the page that's about to render: when Craft's own service would keep
@@ -82,13 +89,20 @@ final class VersionBlocks extends TemplateCaches
     /**
      * The page that's about to render was kept out of page caches: keep its blocks for whoever gets the same version
      *
+     * @param TemplateEvent $render What the version was put into
      * @param \Closure(Test, string): ?Entry $variantEntry Finds a variant's entry
      */
-    public static function keepFor(Decision $decision, Entry $page, \Closure $variantEntry): void
-    {
+    public static function keepFor(
+        Decision $decision,
+        Entry $page,
+        TemplateEvent $render,
+        \Closure $variantEntry,
+    ): void {
         try {
             $blocks = self::blocksFor($decision, $page, $variantEntry);
             if ($blocks !== null) {
+                $blocks->render = $render;
+                $blocks->entries = self::entriesOf($render);
                 $blocks->craftsOwn = Craft::$app->getComponents()['templateCaches'];
                 Craft::$app->set('templateCaches', $blocks);
             }
@@ -158,6 +172,9 @@ final class VersionBlocks extends TemplateCaches
 
     public function getTemplateCache(mixed ...$arguments): ?string
     {
+        if (!$this->isAsDecided()) {
+            return null;
+        }
         $elements = Craft::$app->getElements();
         if (!$elements->getIsCollectingCacheInfo()) {
             return parent::getTemplateCache(...$this->withVersion($arguments));
@@ -181,12 +198,18 @@ final class VersionBlocks extends TemplateCaches
 
     public function startTemplateCache(mixed ...$arguments): void
     {
+        if (!$this->isAsDecided()) {
+            return;
+        }
         parent::startTemplateCache(...$arguments);
         Craft::$app->getElements()->collectCacheTags($this->tags);
     }
 
     public function endTemplateCache(mixed ...$arguments): void
     {
+        if (!$this->isAsDecided()) {
+            return;
+        }
         // `for 5 minutes` or `until`: also for a ready page the block is on, which Craft wouldn't tell
         $duration = $arguments['duration'] ?? $arguments[2] ?? null;
         $expiration = $arguments['expiration'] ?? $arguments[3] ?? null;
@@ -199,6 +222,23 @@ final class VersionBlocks extends TemplateCaches
         if ($until instanceof DateTime) {
             $elements->setCacheExpiryDate($until);
         }
+    }
+
+    /**
+     * Whether the page still shows what was decided. When the plugin fails after that, the original is put back in its
+     * place: its blocks would be kept as the variant's. (While an update's files replace the old ones, PHP runs some of
+     * both for seconds, and that's when it fails.)
+     */
+    private function isAsDecided(): bool
+    {
+        return $this->render !== null
+            && array_intersect_key(self::entriesOf($this->render), $this->entries) === $this->entries;
+    }
+
+    /** @return array<string, Entry> */
+    private static function entriesOf(TemplateEvent $render): array
+    {
+        return array_filter($render->variables, static fn(mixed $variable) => $variable instanceof Entry);
     }
 
     /**

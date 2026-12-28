@@ -190,6 +190,12 @@ final class PageStore
         return $this->set($key, $page, $life) && ($this->multiGet([$key])[$key] ?? null) === $page;
     }
 
+    /** The visitor whose turn it was to have a page made again got one that can't be kept */
+    public function letNextMakeIt(string $label, int $place): void
+    {
+        $this->cache->delete($this->pageKey($label, $place) . '.again');
+    }
+
     /** @return array{who: string, page: string}|null What keepLastPage() was given last, for an hour */
     public function lastPage(string $label): ?array
     {
