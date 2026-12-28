@@ -58,6 +58,9 @@ final class ForgedVisitsTest extends Unit
             'consent encoded once more' => [$consent($yes), $consent(rawurlencode($yes))],
             '... in an unusual way' => [$consent($yes), $consent(strtolower(rawurlencode($yes)))],
             'consent in base64' => [$consent($yes), $consent(base64_encode($yes))],
+            'consent with an ID too short to be found in a page' => [
+                $consent('{"marketing":true,"consentId":"12345"}'), $consent('{"marketing":true,"consentId":"67890"}'),
+            ],
             'consent given for an older version' => [
                 $consent('{"marketing":true,"revision":2,"consentId":"' . $id . '"}'),
                 $consent('{"marketing":true,"revision":1,"consentId":"' . $id . '"}'),
@@ -104,6 +107,18 @@ final class ForgedVisitsTest extends Unit
             '... and at all of PHP\'s variables' => [
                 [], ['headers' => ['origin' => 'https://evil.example']], 'server *',
             ],
+            'a header browsers seldom send' => [[], ['headers' => ['te' => 'cheap pills']], 'header *'],
+            '... seen in PHP\'s variables' => [[], ['headers' => ['te' => 'cheap pills']], 'server *'],
+            'a proxy\'s number, too short to be found in a page' => [
+                ['headers' => ['x-forwarded-port' => '443']], ['headers' => ['x-forwarded-port' => '81234']], 'header *',
+            ],
+            '... asked for by its name' => [
+                ['headers' => ['x-forwarded-port' => '443']], ['headers' => ['x-forwarded-port' => '81234']],
+                'header x-forwarded-port',
+            ],
+            'the name of an analytics tool\'s cookie' => [
+                $cookie('_ga_B7K2', 'GS1.1.1234567890.1'), $cookie('_ga_cheap-pills', 'GS1.1.1234567890.1'), 'cookie *',
+            ],
             // (Craft's request doesn't look into its headers for these)
             'who signed in at the web server' => [
                 [], ['server' => ['PHP_AUTH_USER' => 'jane', 'PHP_AUTH_PW' => 'x']], Questions::UNNOTICED,
@@ -138,6 +153,14 @@ final class ForgedVisitsTest extends Unit
         $pairs = [
             'cookie cc_cookie' => [$consent(self::UUID), $consent('9a4c32d0-e1f2-4a3b-9c4d-ba0987654321')],
             'cookie *' => [$consent(self::UUID), $consent('9a4c32d0-e1f2-4a3b-9c4d-ba0987654321')],
+            'cookie * of analytics tools' => [
+                ['cookies' => ['_ga' => 'GA1.1.1234567890.1703700000', '_ga_B7K2' => 'GS2.1.s1703700000$o1$g1$t1703700100$j60']],
+                ['cookies' => ['_ga' => 'GA1.1.9876543210.1703711111', '_ga_B7K2' => 'GS2.1.s1703711111$o7$g0$t1703799999$j9']],
+            ],
+            'header *' => [
+                ['headers' => ['cf-ray' => '8f3b21c9d0e1-IAD', 'x-forwarded-for' => '203.0.113.7, 10.0.0.1', 'cf-visitor' => '{"scheme":"https"}']],
+                ['headers' => ['cf-ray' => '9a4c32d0e1f2-FRA', 'x-forwarded-for' => '198.51.100.23', 'cf-visitor' => '{"scheme":"https"}']],
+            ],
             'parameter gclid' => [['query' => 'gclid=Cj0KCQiA1234567890'], ['query' => 'gclid=EAIaIQobChMI4L7b_8-GuP2w9xAB']],
             'parameter _gl' => [
                 ['query' => '_gl=1*1h9x3ab*_ga*MTk4NzY1NDMyMS4xNzAz'], ['query' => '_gl=1*8k2m4cd*_ga*MTIzNDU2Nzg5MC4xNjAy'],
@@ -149,6 +172,7 @@ final class ForgedVisitsTest extends Unit
             ],
         ];
         foreach ($pairs as $question => $visits) {
+            $question = explode(' of ', $question)[0];
             [$one, $other] = array_map($this->traits(...), $visits);
             $this->assertNull($one->refusal, $question);
             $this->assertIsString($one->answers[$question], $question);

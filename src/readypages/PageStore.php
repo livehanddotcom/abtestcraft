@@ -163,7 +163,7 @@ final class PageStore
             if ($change($version)) {
                 $this->known[$label] = $version->toArray();
                 $shared = array_filter($this->versions(), static fn(KnownVersion $known) => $known->seen->hasShared());
-                $this->cache->set($this->key, $this->known, $shared === [] ? self::FIRST_LIFE : self::KNOWN_LIFE);
+                $this->set($this->key, $this->known, $shared === [] ? self::FIRST_LIFE : self::KNOWN_LIFE);
             }
         } finally {
             $this->mutex->release($this->key);
@@ -187,7 +187,7 @@ final class PageStore
         $key = $this->pageKey($label, $place);
         $life = max(1, $seen['until'] - $now) + 2 * self::GRACE;
 
-        return $this->cache->set($key, $page, $life) && ($this->multiGet([$key])[$key] ?? null) === $page;
+        return $this->set($key, $page, $life) && ($this->multiGet([$key])[$key] ?? null) === $page;
     }
 
     /** @return array{who: string, page: string}|null What keepLastPage() was given last, for an hour */
@@ -203,7 +203,7 @@ final class PageStore
     public function keepLastPage(string $label, array $last): void
     {
         $last['page'] = (string) gzcompress($last['page'], 1);
-        $this->cache->set("$this->key.$label.last", $last, self::FIRST_LIFE);
+        $this->set("$this->key.$label.last", $last, self::FIRST_LIFE);
     }
 
     /** @return array<string, array<string, mixed>> */
@@ -212,6 +212,16 @@ final class PageStore
         $known = $this->multiGet([$this->key])[$this->key] ?? null;
 
         return is_array($known) ? $known : [];
+    }
+
+    private function set(string $key, mixed $value, int $life): bool
+    {
+        $isSet = $this->cache->set($key, $value, $life);
+        // Craft's file cache goes by the files' times, and PHP remembers the one an entry had before: one that had run
+        // out would still count as that, for as long as this request lasts (Yii 2.0.52 does this itself)
+        clearstatcache();
+
+        return $isSet;
     }
 
     /**

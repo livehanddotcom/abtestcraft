@@ -71,6 +71,9 @@ class TestedPagesIntegrationTest extends Unit
         $other = $this->makePage((int) $page->sectionId, (int) $page->typeId, (int) $page->siteId);
         // (Not maybeTick(): the site's own server can be running the check right now)
         $this->assertNotNull(ABTestCraft::getInstance()->rules->tickNow());
+        // (The cache's entry for it may have run out before, and Yii before 2.0.52 doesn't see the new one in a request
+        // that saw the old one. A page view only looks once.)
+        clearstatcache();
 
         foreach (['the first', 'any other'] as $which) {
             $asked = $this->askedFor($other);

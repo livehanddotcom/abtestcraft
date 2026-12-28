@@ -8,6 +8,7 @@ use Codeception\Test\Unit;
 use Craft;
 use craft\elements\Asset;
 use craft\events\InvalidateElementCachesEvent;
+use craft\helpers\FileHelper;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -153,6 +154,30 @@ final class ReadyPagesCachesIntegrationTest extends Unit
             $this->later(61);
             $this->visit(4);
         }
+    }
+
+    /**
+     * A page few people open has long run out in the cache when the next one comes, and is stored there once more.
+     * (Before Yii 2.0.52, Craft's file cache can't read it in the same request: it's not a cache that keeps nothing.)
+     */
+    public function testAPageThatRanOutInTheCacheIsKeptAgain(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $this->later(7200);
+        $isPage = static fn(string $file) => str_contains((string) file_get_contents($file), '"isCompressed"');
+        $files = array_filter(FileHelper::findFiles(Craft::$app->getCache()->cachePath), $isPage);
+        $this->assertNotSame([], $files);
+        array_map(static fn(string $file) => touch($file, time() - 10), $files);
+
+        $this->assertFalse(self::isReady($this->visit(2)));
+        $this->assertTrue(self::isReady($this->visit(3)));
+        $new = ['DNT: 1'];
+        $this->assertFalse(self::isReady($this->visit(4, headers: $new)), 'Nobody like them has been seen');
+        $this->assertTrue(self::isReady($this->visit(5, headers: $new)), 'It still learns who else gets the page');
     }
 
     /** Whether a server's cache missed a change, as the next view of a ready page there would find out */

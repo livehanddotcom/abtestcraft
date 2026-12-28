@@ -76,11 +76,13 @@ final class ConsentAnswers
         $name = null;
         for ($i = 0; $i < self::MAX_NAMES; $i++) {
             $value = trim($part, " \"'");
+            // (A short one couldn't be looked for in a page: it counts as it is)
+            $isPlain = strlen($value) < Traits::SEARCHABLE || Traits::isPlain($value);
             if ($name !== null && preg_match(self::COUNTS, $name) === 1) {
                 return $names . $part;
             }
             $isNamedSo = $name !== null && preg_match(self::IDS_AND_TIMES, $name) === 1;
-            $isGenerated = $isNamedSo && Secrets::isUsual($value) && !Traits::isPlain($value);
+            $isGenerated = $isNamedSo && !$isPlain && Secrets::isUsual($value);
             if ($isGenerated || preg_match(self::ID_OR_TIME, $value) === 1) {
                 $this->leftOut[] = $value;
 
@@ -93,7 +95,7 @@ final class ConsentAnswers
             $names .= $found[0];
             $part = substr($part, strlen($found[0]));
         }
-        $this->isRead = $this->isRead && Traits::isPlain($part);
+        $this->isRead = $this->isRead && $isPlain;
 
         return $names . $part;
     }

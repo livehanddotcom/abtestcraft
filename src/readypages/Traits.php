@@ -16,12 +16,12 @@ namespace livehand\abtestcraft\readypages;
  * - any other ID, and any parameter that isn't an ad's, sends the visitor the ordinary way.
  *
  * Anyone can make up a cookie or a header. So what's said here about a value instead of the value itself can't be sent
- * by a visitor, and nothing is left out that wouldn't be found in the page.
+ * by a visitor, and of what they could have made up nothing is left out that wouldn't be found in the page.
  */
 final class Traits
 {
     /** Shorter values are in any page by chance: they can't be looked for in it */
-    private const SEARCHABLE = 8;
+    public const SEARCHABLE = 8;
 
     /** Stands for an ID that's left out. No browser sends one: a visit with a `\0` in it goes the ordinary way. */
     private const AN_ID = "\0";
@@ -63,11 +63,11 @@ final class Traits
     /** @var array<string, array<array-key, string>> By trait: what's in it, by name */
     private array $parts = ['place' => [], 'headers' => [], 'server' => [], 'cookies' => [], 'campaign' => []];
 
-    /** @var array<string, string> Other server variables: the site's own settings, mostly, the same for everyone */
-    private array $settings = [];
+    /** @var array<array-key, string|null> What a page that looks at all cookies sees, by name; null for an ID */
+    private array $cookies = [];
 
-    /** @var array<string, string|null> What consent banners were told, exactly (ConsentAnswers) */
-    private array $consents = [];
+    /** Whether there's a consent banner's cookie that only the banner can read */
+    private bool $hasUnreadable = false;
 
     /**
      * @param array<string, string> $headers By name in lower case
@@ -117,18 +117,15 @@ final class Traits
         }
         $this->values['place'] .= Browser::language($accepted, $languages);
 
-        $of = fn(string $trait): array => array_filter(
-            $this->values,
-            static fn(string $name) => str_starts_with($name, $trait),
+        $this->answers['header referer'] = $this->values['referrer'];
+        // (Of IDs only that they're there. The cookies are a question of their own.)
+        $all = fn(string ...$kinds): string => self::together(array_filter(
+            $this->answers,
+            static fn(string $question) => $question !== 'header cookie'
+                && in_array(strstr($question, ' ', true), $kinds, true),
             ARRAY_FILTER_USE_KEY,
-        );
-        $ofHeaders = [
-            'agent' => $agent,
-            'languages' => $accepted,
-            'accept' => $headers['accept'] ?? '',
-            'referrer' => $this->values['referrer'],
-        ] + $of('place') + $of('header');
-        $consents = in_array(null, $this->consents, true) ? null : ['consents' => self::together($this->consents)];
+        ));
+        $ofParameters = static fn(string $trait) => $trait === 'campaign' || str_starts_with($trait, 'parameter');
         $this->answers = [
             Questions::TOO_MANY => null,
             'ip' => null,
@@ -137,11 +134,10 @@ final class Traits
                 serialize(array_intersect_key($server, array_flip(self::PAST_HEADERS))),
             ]),
             'mobile' => $isMobile,
-            'header referer' => $this->values['referrer'],
-            'header *' => self::together($ofHeaders),
-            'server *' => self::together($ofHeaders + $of('server') + $this->settings),
-            'cookie *' => $consents === null ? null : self::together($of('cookie') + $consents),
-            'parameter *' => self::together($of('parameter') + $of('campaign')),
+            'header *' => $all('header'),
+            'server *' => $all('header', 'server'),
+            'cookie *' => $this->hasUnreadable ? null : self::together($this->cookies),
+            'parameter *' => self::together(array_filter($this->values, $ofParameters, ARRAY_FILTER_USE_KEY)),
         ] + $this->answers;
     }
 
@@ -183,7 +179,7 @@ final class Traits
                 return;
             }
             $this->parts["header $known"][$name] = $isPlain ? $value : self::AN_ID;
-            if (!$isPlain) {
+            if (!$isPlain && strlen($value) >= self::SEARCHABLE) {
                 $this->answers["header $name"] = null;
                 // (Often a list: a page can show one part of it)
                 $parts = preg_split('/[\s,;=]+/', $value) ?: [];
@@ -222,11 +218,10 @@ final class Traits
             $isPlace = preg_match(self::PLACE, strtr($name, '_', '-')) === 1;
             $isSignedIn = preg_match(self::SIGNED_IN, $name) === 1;
             $this->answers["server $name"] = $value;
+            // (Any other is a setting of the site's own, mostly: the same for everyone)
             if ($isPlace || $isSignedIn || self::isPlain($value)) {
                 $this->parts[$isPlace ? 'place' : 'server'][$name] = $value;
                 $this->hide($isSignedIn ? $value : null);
-            } else {
-                $this->settings[$name] = $value;
             }
         }
     }
@@ -300,12 +295,13 @@ final class Traits
             } elseif ($isConsent) {
                 $consent = new ConsentAnswers($value);
                 $this->parts['cookies'][$name] = $signed . $consent->short;
-                $answer = $this->consents[$name] = $consent->exact === null ? null : $signed . $consent->exact;
+                $answer = $consent->exact === null ? null : $signed . $consent->exact;
+                $this->hasUnreadable = $this->hasUnreadable || $answer === null;
                 $this->hide($value, ...$consent->leftOut);
             } else {
                 $this->refusal ??= "cookie $name";
             }
-            $this->answers["cookie $name"] = $answer;
+            $this->answers["cookie $name"] = $this->cookies[$name] = $answer;
         }
     }
 
@@ -357,7 +353,7 @@ final class Traits
         }
     }
 
-    /** @param array<array-key, string> $values */
+    /** @param array<array-key, string|null> $values */
     private static function together(array $values): string
     {
         if (array_is_list($values)) {

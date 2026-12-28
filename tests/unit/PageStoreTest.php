@@ -13,7 +13,9 @@ use livehand\abtestcraft\readypages\Sources;
 use livehand\abtestcraft\readypages\Visitor;
 use yii\caching\ArrayCache;
 use yii\caching\CacheInterface;
+use yii\caching\FileCache;
 use yii\caching\TagDependency;
+use yii\helpers\FileHelper;
 use yii\mutex\Mutex;
 
 /**
@@ -322,6 +324,34 @@ final class PageStoreTest extends Unit
         $this->assertNull($this->html($this->store()));
         $this->share($this->store());
         $this->assertSame('page', $this->html($this->store()));
+    }
+
+    /** PHP remembers what it last knew of a file, and Yii before 2.0.52 leaves it at that */
+    public function testAPageThatRanOutCanBeReadOnceItIsStoredAgain(): void
+    {
+        $cache = new class (['cachePath' => sys_get_temp_dir() . '/abtc-' . uniqid()]) extends FileCache {
+            protected function setValue($key, $value, $duration)
+            {
+                $file = $this->getCacheFile($key);
+                FileHelper::createDirectory(dirname($file));
+
+                return (is_file($file) && fileowner($file) < 0) || (file_put_contents($file, $value) && touch($file, time() + $duration));
+            }
+
+            public function runOut(string $key): void
+            {
+                touch($this->getCacheFile($this->buildKey($key)), time() - 1);
+            }
+        };
+        $keep = fn() => $this->store($cache)
+            ->keep('control', 0, ['html' => 'page', 'values' => []], ['id' => 'x', 'until' => time() + 60], time());
+        try {
+            $this->assertTrue($keep());
+            $cache->runOut('key.control.0');
+            $this->assertTrue($keep());
+        } finally {
+            FileHelper::removeDirectory($cache->cachePath);
+        }
     }
 
     public function testACacheThatCutsALongPageOffIsNoticed(): void

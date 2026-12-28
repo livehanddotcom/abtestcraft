@@ -93,7 +93,7 @@ class ConsentAnswersTest extends TestCase
         }
         $kept = [
             '"consentId":""', '"consentId":null', '"utc":0', '"stamp":"-1"', '"version":"6.26.0"', '"revision":1767000000',
-            '"consentId":false', '"closed":"27 Dec"',
+            '"consentId":false', '"closed":"27 Dec"', '"consentId":"1234567"', '"expires":365',
         ];
         foreach ($kept as $pair) {
             $answers = new ConsentAnswers('{"marketing":true,' . $pair . '}');
