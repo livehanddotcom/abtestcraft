@@ -162,6 +162,27 @@ class EntryForm
         return new OpenBlock($this, $field, $this->card($field, $title), $this->user);
     }
 
+    /** "New entry" in a field of cards, with its own slideout, saved */
+    public function add(string $field, string $type, string $title): static
+    {
+        $this->touch($field);
+        $matrix = Craft::$app->getFields()->getFieldByHandle($field);
+        $typeId = array_column($matrix->getEntryTypes(), 'id', 'handle')[$type];
+        $of = ['fieldId' => $matrix->id, 'ownerId' => $this->elementId, 'typeId' => $typeId];
+        $none = ['elementId' => null, 'draftId' => null, 'provisional' => null];
+        $entry = $this->send('create', $none + $of + ['elementType' => Entry::class])['element'];
+        $own = ['elementId' => $entry['id'], 'draftId' => $entry['draftId'], 'provisional' => null, 'fresh' => 1] + $of + [
+            'title' => $title,
+            'slug' => ElementHelper::generateSlug($title),
+            'enabled' => '1',
+            'enabledForSite' => [(int) $this->entry->siteId => '1'],
+        ];
+        $this->send('save-draft', $own + self::changed([]));
+        $this->send('apply-draft', $own + self::changed([]));
+
+        return $this->type(null);
+    }
+
     /** Delete a card */
     public function remove(string $field, string $title): static
     {

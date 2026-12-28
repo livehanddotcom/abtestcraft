@@ -773,6 +773,8 @@ class VariantDraftsService extends Component
                 $blocks = ABTestCraft::getInstance()->variantBlocks;
                 if ($element->getIsDraft() && $blocks->isInDraft((int) $element->id)) {
                     $this->compareOnTheSameSite();
+                    // (a slideout's too: Craft merges its block into it first if something in there was saved, R51-K-1)
+                    $this->shareChangedNestedFields((int) $element->id);
                 }
                 if ($element instanceof Entry) {
                     self::moveFieldsToTypeOfPage($element);
