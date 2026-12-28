@@ -49,6 +49,8 @@ trait ReadyVisits
             Craft::$app->getDb()->createCommand()->dropTableIfExists(self::TABLE)->execute();
         }
         ABTestCraft::getInstance()->getSettings()->versionCache = false;
+        // What "Get help" would still say about this test's site in the next one
+        array_map(Craft::$app->getCache()->delete(...), ['abtestcraft.readyPages.obstacle', 'abtestcraft.missedChange']);
         $this->leaveSite();
     }
 

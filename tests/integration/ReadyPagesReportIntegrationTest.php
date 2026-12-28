@@ -34,8 +34,6 @@ final class ReadyPagesReportIntegrationTest extends Unit
         if ($this->admin !== null) {
             Craft::$app->getElements()->deleteElement($this->admin, true);
         }
-        Craft::$app->getCache()->delete('abtestcraft.readyPages.obstacle');
-        Craft::$app->getCache()->delete('abtestcraft.missedChange');
         $this->leaveReadySite();
     }
 
@@ -200,6 +198,13 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $page = $this->settingsPage();
         $this->assertStringContainsString('This site runs its own code before each page', $page);
         $this->assertStringNotContainsString('Ready now', $page);
+
+        // Someone takes that code out
+        $this->keepReady();
+        $this->visit(2);
+        $this->visit(3);
+        $this->assertStringContainsString('not ready yet: ', $this->report());
+        $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
     }
 
     public function testItSaysWhenItsOff(): void

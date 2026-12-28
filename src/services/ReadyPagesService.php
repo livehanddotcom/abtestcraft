@@ -122,7 +122,8 @@ class ReadyPagesService extends Component
 
     /**
      * The same, as visitors of the site have it: a module's code can be there only when it shows a page. In the
-     * control panel that's what the last view of a tested page found, up to a quarter of an hour ago.
+     * control panel that's what a view of a tested page found, up to a quarter of an hour ago, unless it was gone when
+     * a later one was made.
      */
     public function obstacleOnSite(): ?string
     {
@@ -405,6 +406,8 @@ class ReadyPagesService extends Component
             } else {
                 $learner->learn($this->version, $this->test);
             }
+            // (If something ruled it out on this site, it's gone)
+            Craft::$app->getCache()->delete(self::FOUND_OBSTACLE);
         } catch (\Throwable $e) {
             FailOpen::log('Learning from a page', $e);
             // (Yii wrote its log before this)
