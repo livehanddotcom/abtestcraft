@@ -89,6 +89,49 @@ final class ReadyPagesAtTheEndIntegrationTest extends Unit
         ];
     }
 
+    /**
+     * Code that isn't for Craft's pages: their response has no HTML before it's made ready, and isn't in Yii's format
+     *
+     * @dataProvider doneToOthers
+     */
+    public function testAReadyPageDoesntHaveWhatOthersDont(string $event, string $do): void
+    {
+        $before = sprintf('\yii\base\Event::on(\craft\web\Response::class, "%s", static function ($event) {'
+            . ' $response = $event->sender; %s });', $event, $do);
+        $this->keepReady([], self::atTheEnd('', $before));
+        $this->createTest(['trafficSplit' => 100]);
+        $made = $this->makeReady();
+        $ready = $this->visit(1);
+        $this->assertTrue(self::isReady($ready));
+        $this->assertSame($made['body'], $ready['body']);
+        $this->assertStringEndsWith('</html>', trim($ready['body']));
+        $this->assertSame($made['headers']['content-type'], $ready['headers']['content-type']);
+        foreach ([$made, $ready] as $response) {
+            $this->assertArrayNotHasKey('x-html', $response['headers']);
+        }
+    }
+
+    /** @return array<string, string[]> */
+    public static function doneToOthers(): array
+    {
+        $isHtml = 'if ($response->format === \craft\web\Response::FORMAT_HTML)';
+
+        return [
+            'HTML that is there early' => [
+                'beforeSend',
+                'if (is_string($response->data)) { $response->data .= "<!-- minified -->"; }',
+            ],
+            'a response that says early it is HTML' => [
+                'beforeSend',
+                "$isHtml { \$response->headers->set('X-Html', 'yes'); }",
+            ],
+            'a response that says so in the end' => [
+                'afterPrepare',
+                "$isHtml { \$response->content .= '<!-- HTML -->'; }",
+            ],
+        ];
+    }
+
     public function testAPolicysOneTimeCodeIsNewEachTime(): void
     {
         $code = 'Craft::$app->params["nonce"] = bin2hex(openssl_random_pseudo_bytes(12));';

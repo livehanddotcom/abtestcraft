@@ -11,16 +11,24 @@ use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\readypages\own\ScriptNonce;
 use yii\base\Configurable;
 use yii\base\Event;
+use yii\web\ResponseFormatterInterface;
 
 /**
- * A stored page on its way to a visitor, with what's their own put in.
+ * A stored page on its way to a visitor, with what's their own put in. It's there as late as one made the ordinary way
+ * is: once the response is made ready.
  *
  * What the site's code does to every response (Response::EVENT_AFTER_PREPARE), it does to this one too. If it changed
  * this page when that was made, that's in it already, and what it takes may not be there now (RenderWatch): then the
  * page goes out as it was stored, whatever is done to it here.
  */
-final class ReadyPage
+final class ReadyPage implements ResponseFormatterInterface
 {
+    /**
+     * Neither Craft's for a page whose template is still to be rendered, nor Yii's for HTML, which no page of Craft's
+     * has: the site's code can look for either
+     */
+    private const FORMAT = 'abtestcraft';
+
     /** In the script Craft adds to have the browser run its queue */
     private const RUNS_QUEUE = '~queue(?:/|%2F|\\\\/)run\b~i';
 
@@ -39,8 +47,8 @@ final class ReadyPage
 
     public function putIn(Response $response): void
     {
-        $response->format = Response::FORMAT_HTML;
-        $response->data = $this->html;
+        $response->formatters[self::FORMAT] = $this;
+        $response->format = self::FORMAT;
         // When a page made the ordinary way has its headers too: what a site adds once a response is ready, comes after
         $response->on(Response::EVENT_AFTER_PREPARE, function () use ($response): void {
             self::safely(fn() => $this->putHeaders($response));
@@ -48,6 +56,13 @@ final class ReadyPage
                 $this->onceAllIsDone($response, fn() => $this->putBack($response));
             }
         }, null, false);
+    }
+
+    /** @param Response $response */
+    public function format($response): void
+    {
+        $response->content = $this->html;
+        $response->getHeaders()->setDefault('content-type', "text/html; charset=$response->charset");
     }
 
     /** After every handler of the site's (RenderWatch listens there as well) */
