@@ -1,0 +1,200 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\integration;
+
+use Codeception\Test\Unit;
+use Craft;
+use craft\commerce\elements\Order;
+use craft\commerce\elements\Variant;
+use craft\commerce\models\CatalogPricingRule;
+use craft\commerce\Plugin as Commerce;
+use livehand\abtestcraft\tests\Support\ReadyVisits;
+
+/**
+ * Tested pages kept ready (ReadyPagesService) in a shop: prices and stock as they are now, and everyone their own cart
+ *
+ * @group commerce
+ */
+final class ReadyPagesShopIntegrationTest extends Unit
+{
+    use ReadyVisits {
+        _after as private leaveReadyPages;
+    }
+
+    /** As a product's page has it: from the product */
+    private const MUG = <<<'TWIG'
+        {% set mug = craft.products.title('Blue mug').one().defaultVariant %}
+        <p id="extra">{{ mug.salePrice|number_format(2) }}, {{ mug.stock }} in stock</p>
+        TWIG;
+
+    /** @var Order[] */
+    private array $orders = [];
+
+    /** @var CatalogPricingRule[] */
+    private array $rules = [];
+
+    protected function _after(): void
+    {
+        foreach ($this->orders as $order) {
+            Craft::$app->getElements()->deleteElement($order, true);
+        }
+        foreach ($this->rules as $rule) {
+            Commerce::getInstance()->getCatalogPricingRules()->deleteCatalogPricingRuleById((int) $rule->id);
+        }
+        foreach (['blue-mug', 'red-mug'] as $sku) {
+            $mug = $this->mug($sku);
+            if ((float) $mug->basePrice !== 10.0) {
+                $this->setPrice(10);
+            }
+            Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($mug, 5);
+        }
+        $this->workOutPrices();
+        $this->leaveReadyPages();
+    }
+
+    private function mug(string $sku = 'blue-mug'): Variant
+    {
+        $mug = Variant::find()->sku($sku)->one();
+        $this->assertNotNull($mug, 'Needs the products from tests/ci/seed-products.php');
+
+        return $mug;
+    }
+
+    /** As Commerce's queue job does after a change to the prices */
+    private function workOutPrices(): void
+    {
+        Commerce::getInstance()->getCatalogPricing()->generateCatalogPrices([$this->mug()->id, $this->mug('red-mug')->id]);
+    }
+
+    private function setPrice(float $price): void
+    {
+        $mug = $this->mug();
+        $mug->basePrice = $price;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($mug), json_encode($mug->getErrors()));
+        $this->workOutPrices();
+    }
+
+    /** Everything costs this much from now on */
+    private function addPriceRule(float $price, ?\DateTime $until = null): void
+    {
+        $rule = new CatalogPricingRule([
+            'storeId' => Commerce::getInstance()->getStores()->getPrimaryStore()->id,
+            'name' => 'Offer',
+            'apply' => 'toFlat',
+            'applyAmount' => -$price,
+            'dateTo' => $until,
+        ]);
+        $this->assertTrue(Commerce::getInstance()->getCatalogPricingRules()->saveCatalogPricingRule($rule));
+        $this->rules[] = $rule;
+        $this->workOutPrices();
+    }
+
+    /** Someone buys one */
+    private function order(string $sku): void
+    {
+        $commerce = Commerce::getInstance();
+        $order = new Order(['storeId' => $commerce->getStores()->getPrimaryStore()->id]);
+        $order->number = $commerce->getCarts()->generateCartNumber();
+        $order->orderSiteId = Craft::$app->getSites()->getPrimarySite()->id;
+        $order->setEmail('visitor@example.com');
+        $this->orders[] = $order;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order), json_encode($order->getErrors()));
+        $line = $commerce->getLineItems()->create($order, ['purchasableId' => $this->mug($sku)->id, 'qty' => 1]);
+        $order->setLineItems([$line]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($order), json_encode($order->getErrors()));
+        $this->assertTrue($order->markAsComplete());
+    }
+
+    /** @dataProvider changes */
+    public function testAPageShowsThePriceAndStockOfNow(\Closure $change, string $after): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(self::MUG);
+        $this->assertSame('10.00, 5 in stock', $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $change->call($this);
+        foreach ([2, 3] as $who) {
+            $response = $this->visit($who);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame($after, $this->extra($response));
+        }
+        // (Commerce draws a number for each price rule: such a page takes six visitors. And the first one found a table
+        // that no page was read from before.)
+        $this->later(61);
+        array_map($this->visit(...), [4, 5, 6, 7, 8]);
+        $ready = $this->visit(9);
+        $this->assertTrue(self::isReady($ready));
+        $this->assertSame($after, $this->extra($ready));
+    }
+
+    /** @return array<string, array{\Closure, string}> */
+    public static function changes(): array
+    {
+        return [
+            'another price' => [fn() => $this->setPrice(12.5), '12.50, 5 in stock'],
+            'a new offer' => [fn() => $this->addPriceRule(8), '8.00, 5 in stock'],
+            'one was sold' => [fn() => $this->order('blue-mug'), '10.00, 4 in stock'],
+        ];
+    }
+
+    /** In a busy shop no page would ever be ready otherwise */
+    public function testAnOrderOfAnotherProductLeavesThePageReady(): void
+    {
+        if (version_compare(Commerce::getInstance()->getVersion(), '5.4.0', '<')) {
+            $this->markTestSkipped('Before 5.4 Commerce doesn\'t tell which product was sold');
+        }
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(self::MUG);
+        $this->makeReady();
+        $this->order('red-mug');
+        $ready = $this->visit(1);
+        $this->assertTrue(self::isReady($ready));
+        $this->assertSame('10.00, 5 in stock', $this->extra($ready));
+    }
+
+    public function testAnOfferEndsOnTime(): void
+    {
+        $this->keepReady();
+        $this->addPriceRule(8, new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 150)));
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(self::MUG);
+        $this->assertSame('8.00, 5 in stock', $this->extra($this->makeReady(visitors: 6)));
+        $this->later(70);
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $this->later(25);
+        $this->assertFalse(self::isReady($this->visit(2)));
+    }
+
+    /** The form on a page that's ready puts the mug in the visitor's own cart, and from then on their pages show it */
+    public function testAVisitorWithACartGetsTheirOwnPage(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(<<<'TWIG'
+            <p id="extra">{{ craft.commerce.carts.cart.totalQty }} in your cart</p>
+            <form method="post">{{ csrfInput() }}{{ actionInput('commerce/cart/update-cart') }}
+            {{ hiddenInput('purchasableId', craft.variants.sku('blue-mug').one().id) }}</form>
+            TWIG);
+        $this->assertSame('0 in your cart', $this->extra($this->makeReady()));
+        $page = $this->visit(1);
+        $this->assertTrue(self::isReady($page));
+
+        $sent = $this->sendForm($page, []);
+        $this->assertSame(200, $sent['status'], $sent['body']);
+        $number = $sent['json']['cart']['number'] ?? null;
+        $this->orders = Order::find()->number($number)->all();
+        $this->assertCount(1, $this->orders, $sent['body']);
+
+        $own = $this->visit(1, $sent['cookies']);
+        $this->assertFalse(self::isReady($own));
+        $this->assertSame('1 in your cart', $this->extra($own));
+        $others = $this->visit(2);
+        $this->assertTrue(self::isReady($others));
+        $this->assertSame('0 in your cart', $this->extra($others));
+    }
+}

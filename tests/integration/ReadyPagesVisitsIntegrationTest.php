@@ -117,9 +117,9 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
     // ========================================
 
     /** @dataProvider busyPages */
-    public function testAPageThatDoesMoreIsMadeForEachVisitor(string $twig): void
+    public function testAPageThatDoesMoreIsMadeForEachVisitor(string $twig, string $code = ''): void
     {
-        $this->keepReady();
+        $this->keepReady([], $code);
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage($twig);
         foreach ([1, 2, 3, 4, 5, 6] as $who) {
@@ -142,6 +142,11 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
             ],
             'the database picks by chance' => [
                 "{% do craft.app.db.createCommand('SELECT ' ~ (craft.app.db.isMysql ? 'RAND()' : 'RANDOM()')).queryScalar() %}",
+            ],
+            'it reads another database' => [
+                "{% do craft.app.get('shop').createCommand('SELECT 1').queryScalar() %}",
+                '$db = Craft::$app->getDb(); Craft::$app->set("shop", ["class" => \yii\db\Connection::class,
+                    "dsn" => $db->dsn, "username" => $db->username, "password" => $db->password]);',
             ],
             'it ends early' => ['{% exit %}'],
             'it says it is missing' => ['{% do craft.app.response.setStatusCode(404) %}'],
@@ -209,6 +214,9 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
             'code that knows the visitor\'s IP address' => [
                 '$isOffice = ($_SERVER["REMOTE_ADDR"] ?? "") === "203.0.113.7";',
             ],
+            'code that tells another server' => [
+                'if (false) { curl_exec(curl_init("https://stats.example.com/hit")); }',
+            ],
             'code of its own before each page' => [
                 '\yii\base\Event::on(\craft\controllers\TemplatesController::class, "beforeAction", fn() => null);',
             ],
@@ -231,15 +239,61 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
     }
 
     /**
-     * A page made for the office can't be told from any other by who got it so far. The site can say it isn't.
+     * A page made for the office can't be told from any other by who got it so far, and what the site's code tells
+     * another server about each visitor is lost with a stored page. The site can say that this isn't so.
+     *
+     * @dataProvider harmless
      */
-    public function testASiteWhoseCodeKnowsTheVisitorsIpAddressCanSayItsNotForItsPages(): void
+    public function testASiteCanSayThatCodeLikeThatIsntForItsPages(string $what, string $code): void
     {
-        $code = '$isOffice = ($_SERVER["REMOTE_ADDR"] ?? "") === "203.0.113.7";';
-        $this->keepReady(['versionCacheIgnore' => 'ip'], $code);
+        $this->keepReady(['versionCacheIgnore' => $what], $code);
         $this->createTest(['trafficSplit' => 100]);
         $this->makeReady();
         $this->assertTrue(self::isReady($this->visit(1)));
+    }
+
+    /** @return array<string, string[]> */
+    public static function harmless(): array
+    {
+        $obstacles = self::obstacles();
+
+        return [
+            'the IP address' => ['ip', $obstacles['code that knows the visitor\'s IP address'][0]],
+            'another server' => ['call', $obstacles['code that tells another server'][0]],
+        ];
+    }
+
+    /**
+     * Blitz keeps the site's other pages, and never one of a test's: everyone would get the same version
+     *
+     * @group needs-blitz
+     */
+    public function testBlitzKeepsTheOtherPagesAndNoReadyOne(): void
+    {
+        $this->keepReady([], '\yii\base\Event::on(\craft\services\Plugins::class, "afterLoadPlugins", function () {
+            $blitz = \putyourlightson\blitz\Blitz::$plugin;
+            $blitz->settings->cachingEnabled = true;
+            $blitz->settings->includedUriPatterns = [["siteId" => "", "uriPattern" => ".*"]];
+            $blitz->set("cacheStorage", ["class" => \putyourlightson\blitz\drivers\storage\YiiCacheStorage::class]);
+        });');
+        $test = $this->createTest();
+        $other = '/' . $this->guidePage('Another page')->uri;
+        $isFromBlitz = static fn(array $response): bool => str_contains($response['headers']['x-powered-by'] ?? '', 'Blitz');
+        $this->visit(1, path: $other);
+        $this->assertTrue($isFromBlitz($this->visit(2, path: $other)));
+
+        $got = [];
+        for ($who = 1; $who <= 30; $who++) {
+            $this->later(31);
+            $response = $this->visit($who);
+            $this->assertFalse($isFromBlitz($response));
+            $this->assertPrivate($response);
+            $got[$this->title($response)][] = self::isReady($response);
+        }
+        $this->assertSame(30, $this->visitorCount($test));
+        $this->assertContains(true, $got['Original page']);
+        $this->assertContains(true, $got['Variant page']);
+        $this->assertTrue($isFromBlitz($this->visit(3, path: $other)));
     }
 
     public function testAnOfflineSiteIsOffline(): void

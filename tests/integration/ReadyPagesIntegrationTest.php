@@ -322,9 +322,9 @@ final class ReadyPagesIntegrationTest extends Unit
             'who signed in at the proxy' => ['x', ['X-Forwarded-User: someone%d@example.com']],
             'the time' => ["{{ now|date('U.u') }}"],
             'a number by chance' => ['{{ random(1000000) }}'],
-            'an order by chance' => ["{{ ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']|shuffle|join }}"],
+            'an order by chance' => ["{{ shuffle(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'])|join }}"],
             'a private page' => ["x{% header 'Cache-Control: private' %}"],
-            'a page no cache may keep' => ['x{% expires %}'],
+            'a page no cache may keep' => ['x{% do craft.app.response.setNoCacheHeaders() %}'],
             'a page that depends on the cookies' => ["x{% header 'Vary: Cookie' %}"],
             'a page with a cookie of its own' => ["x{% do craft.app.response.rawCookies.add(create({
                 class: 'yii\\\\web\\\\Cookie', name: 'seen', value: '1' })) %}"],

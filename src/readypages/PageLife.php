@@ -17,32 +17,29 @@ final class PageLife
 {
     private const LONGEST = 1800;
 
-    /** @param int|null $duration How long Craft would keep it, in seconds */
-    public static function end(?int $duration, int $now): int
+    /**
+     * @param int|null $duration How long Craft would keep it, in seconds
+     * @param string[] $statements What was read from the database for it
+     */
+    public static function end(?int $duration, int $now, array $statements): int
     {
         $offset = (new \DateTimeZone(Craft::$app->getTimeZone()))->getOffset(new \DateTime("@$now"));
         $ends = [$now + self::LONGEST - ($now + $offset) % self::LONGEST];
         if ($duration !== null) {
             $ends[] = $now + $duration;
         }
-        $next = self::nextDate($now);
-        if ($next !== null) {
-            $ends[] = $next;
+        // (Entries always: the next to go live or expire could belong in a list on the page)
+        $dates = [Table::ENTRIES => ['postDate', 'expiryDate']] + OtherTables::withDates($statements);
+        $time = Db::prepareDateForDb(new \DateTime("@$now"));
+        foreach ($dates as $table => $columns) {
+            foreach ($columns as $column) {
+                $next = (new Query())->from($table)->where(['>', $column, $time])->min("[[$column]]");
+                if (is_string($next)) {
+                    $ends[] = (new \DateTime($next, new \DateTimeZone('UTC')))->getTimestamp();
+                }
+            }
         }
 
         return min($ends);
-    }
-
-    /** When the next entry goes live or expires: it could belong in a list on the page */
-    private static function nextDate(int $now): ?int
-    {
-        $time = Db::prepareDateForDb(new \DateTime("@$now"));
-        $next = [];
-        foreach (['postDate', 'expiryDate'] as $column) {
-            $next[] = (new Query())->from(Table::ENTRIES)->where(['>', $column, $time])->min("[[$column]]");
-        }
-        $next = array_filter($next, 'is_string');
-
-        return $next === [] ? null : (new \DateTime(min($next), new \DateTimeZone('UTC')))->getTimestamp();
     }
 }

@@ -6,6 +6,8 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\db\Query;
+use craft\helpers\Db;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 
 /**
@@ -59,6 +61,39 @@ final class ReadyPagesOwnValuesIntegrationTest extends Unit
         $this->assertTrue(self::isReady($again));
         $this->assertArrayNotHasKey('CRAFT_CSRF_TOKEN', $again['newCookies']);
         $this->assertStringContainsString('Invalid username or password', $this->sendForm($again, $answers)['body']);
+    }
+
+    /** The page's script asks for the token: nothing on the page is anyone's own */
+    public function testAFormThatGetsItsTokenLaterIsTheSameForEveryone(): void
+    {
+        if (!property_exists(Craft::$app->getConfig()->getGeneral(), 'asyncCsrfInputs')) {
+            $this->markTestSkipped('This Craft version always puts the token in the page');
+        }
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<form method="post">{{ csrfInput({async: true}) }}</form>');
+        $made = $this->makeReady();
+        $ready = $this->visit(1);
+        $this->assertTrue(self::isReady($ready));
+        $this->assertStringContainsString('users/session-info', stripslashes($ready['body']));
+        $this->assertSame($made['body'], $ready['body']);
+    }
+
+    /** `{{ svg(entry.icon.one()) }}`: Craft gives the drawing's parts other names each time */
+    public function testAPageWithADrawingIsReady(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(<<<'TWIG'
+            {{ svg('<svg id="Layer_1" viewBox="0 0 9 9"><defs><style>.a{fill:red}</style></defs><path class="a" d="M0 0"/></svg>') }}
+            TWIG);
+        $names = [];
+        foreach ([$this->makeReady(), $this->visit(1)] as $i => $response) {
+            $this->assertSame($i > 0, self::isReady($response));
+            $this->assertSame(1, preg_match('/<svg id="([a-z]{10})-Layer_1"/i', $response['body'], $found), $response['body']);
+            $names[] = $found[1];
+        }
+        $this->assertCount(2, array_unique($names));
     }
 
     public function testAPageWithItsOwnContentSecurityPolicyGetsNewCodesEachTime(): void
@@ -131,6 +166,7 @@ final class ReadyPagesOwnValuesIntegrationTest extends Unit
             $this->assertTrue($sent['json']['success'] ?? false, substr($sent['body'], 0, 500));
             $this->assertSame($before + $who, $count());
         }
+        $this->assertTrue(self::isReady($this->visit(3)), 'Others\' answers aren\'t on the page');
 
         [$ofFirst, $ofSecond] = [$this->inputs($first), $this->inputs($second)];
         $this->assertSame(array_keys($this->inputs($made)), array_keys($ofFirst));
@@ -138,6 +174,42 @@ final class ReadyPagesOwnValuesIntegrationTest extends Unit
             $isOwn = $name === 'CRAFT_CSRF_TOKEN' || in_array($name, $own, true);
             $this->assertSame($isOwn, $value !== $ofSecond[$name], $name);
         }
+    }
+
+    /**
+     * Form plugins keep their forms in tables of their own
+     *
+     * @dataProvider labels
+     * @group needs-forms
+     */
+    public function testAFormEditedInItsBuilderIsSeenAtOnce(string $twig, string $table, string $column, string $label): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage($twig);
+        $this->assertStringContainsString($label, $this->makeReady()['body']);
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $row = (new Query())->from($table)->where(['like', $column, $label])->orderBy('id')->one();
+        $save = static fn(string $value) => Db::update($table, [$column => $value], ['id' => $row['id']]);
+        try {
+            $save(str_replace($label, 'Another label', $row[$column]));
+            $response = $this->visit(2);
+            $this->assertFalse(self::isReady($response));
+            $this->assertStringContainsString('Another label', $response['body']);
+        } finally {
+            $save($row[$column]);
+        }
+    }
+
+    /** @return array<string, string[]> */
+    public static function labels(): array
+    {
+        $forms = self::forms();
+
+        return [
+            'Freeform' => [$forms['Freeform'][0], '{{%freeform_forms_fields}}', 'metadata', 'Question'],
+            'Formie' => [$forms['Formie'][0], '{{%formie_fields}}', 'label', 'Your name'],
+        ];
     }
 
     /** @return array<string, array{string, array<string, string>, string, string[]}> */
@@ -157,50 +229,5 @@ final class ReadyPagesOwnValuesIntegrationTest extends Unit
                 ['requestToken'],
             ],
         ];
-    }
-
-    /**
-     * Sends the form on a page as its visitor's browser would
-     *
-     * @param array{body: string, cookies: array<string, string>} $page
-     * @param array<string, string> $answers
-     * @return array<string, mixed>
-     */
-    private function sendForm(array $page, array $answers): array
-    {
-        $inputs = $this->inputs($page);
-        if (isset($inputs['formStartedAt'])) {
-            // (Formie's script fills it in as the page opens)
-            $inputs['formStartedAt'] = (string) ((time() - 10) * 1000);
-        }
-        if (isset($inputs['freeform_check'])) {
-            // (Freeform's script empties it, where its JavaScript test is on)
-            $inputs['freeform_check'] = '';
-        }
-
-        return $this->request(
-            'POST',
-            self::PAGE,
-            $answers + $inputs,
-            $page['cookies'],
-            self::BROWSER,
-            ['Accept: application/json', 'X-Requested-With: XMLHttpRequest'],
-        );
-    }
-
-    /**
-     * @param array{body: string} $page
-     * @return array<string, string> What the page's form sends
-     */
-    private function inputs(array $page): array
-    {
-        $document = new \DOMDocument();
-        @$document->loadHTML($page['body']);
-        $values = [];
-        foreach ($document->getElementsByTagName('input') as $input) {
-            $values[$input->getAttribute('name')] = $input->getAttribute('value');
-        }
-
-        return $values;
     }
 }

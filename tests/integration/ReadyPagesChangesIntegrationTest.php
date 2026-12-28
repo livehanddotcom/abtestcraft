@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\db\Table;
 use craft\elements\Entry;
 use craft\helpers\Db;
 use livehand\abtestcraft\ABTestCraft;
@@ -104,7 +105,46 @@ final class ReadyPagesChangesIntegrationTest extends Unit
                 '<p id="page-children">First child</p>',
                 '<p id="page-children">First child, Second child</p>',
             ],
+            'one more page in a number on it' => [
+                function (): void {
+                    $this->createTest(['trafficSplit' => 100]);
+                    // (Not an element query: Craft doesn't know that this page is about entries)
+                    $entries = Craft::$app->getDb()->getSchema()->getRawTableName(Table::ENTRIES);
+                    $this->addToPage("<p>{{ craft.query().from('$entries').where('[[postDate]] < \'1999-01-01\'')"
+                        . '.count() }} articles from last century</p>');
+                },
+                function (): void {
+                    $page = $this->guidePage('An old article');
+                    $page->postDate = new \DateTime('1998-05-04');
+                    $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+                },
+                '<p>0 articles',
+                '<p>1 articles',
+            ],
         ];
+    }
+
+    /** Craft adds an entry to its search index in a queue job, a while after it said that the entry changed */
+    public function testAnEntryIsFoundOnceItsInTheSearchIndex(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $page = $this->guidePage('An article');
+        $this->addToPage('<p id="extra">{{ craft.entries.section("guides").search("Giraffe").count() }} found</p>');
+        $this->makeReady();
+        $page->title = 'Giraffe';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page, updateSearchIndex: false));
+        array_map($this->visit(...), [1, 2]);
+        $this->later(61);
+        array_map($this->visit(...), [3, 4]);
+        $response = $this->visit(5);
+        $this->assertTrue(self::isReady($response));
+        $this->assertSame('0 found', $this->extra($response));
+
+        Craft::$app->getSearch()->indexElementAttributes($page);
+        $response = $this->visit(6);
+        $this->assertFalse(self::isReady($response));
+        $this->assertSame('1 found', $this->extra($response));
     }
 
     public function testAPublishedDraftIsSeenAtOnce(): void
@@ -196,6 +236,21 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             "one of Craft's config settings" => [
                 fn() => $this->keepAgain([], 'Craft::$app->getConfig()->getGeneral()->defaultWeekStartDay = 3;'),
             ],
+            // (An import that fills a new table, say. Which others that's about can't be told.)
+            "a table that takes another's place" => [
+                function (): void {
+                    $db = Craft::$app->getDb();
+                    $db->createCommand()->createTable('{{%opening_hours_new}}', ['id' => 'pk'])->execute();
+                    $this->assertTrue(self::isReady($this->visit(1)));
+                    $this->hasTable = true;
+                    // (Not in a page view, which this would be taken for)
+                    $_SERVER['REQUEST_METHOD'] = 'POST';
+                    $db->createCommand()->renameTable('{{%opening_hours_new}}', self::TABLE)->execute();
+                },
+                function (): void {
+                    unset($_SERVER['REQUEST_METHOD']);
+                },
+            ],
             'everything, with Clear Caches' => [fn() => Craft::$app->getElements()->invalidateAllCaches()],
             'an emptied cache' => [
                 function (): void {
@@ -206,6 +261,106 @@ final class ReadyPagesChangesIntegrationTest extends Unit
                 },
             ],
         ];
+    }
+
+    /**
+     * A table of a plugin's or the site's own, that an import writes to, or a queue job
+     *
+     * @dataProvider writes
+     */
+    public function testAChangeInAnotherTableIsSeenAtOnce(string $sql): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->showTable('first');
+        $this->assertSame('first', $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $db = Craft::$app->getDb();
+        $db->createCommand('SELECT COUNT(*) FROM ' . self::TABLE)->queryScalar();
+        $db->createCommand('UPDATE {{%entries}} SET [[expiryDate]] = NULL WHERE [[id]] = 0')->execute();
+        $this->assertTrue(self::isReady($this->visit(1)), 'Nothing about that table');
+
+        $db->createCommand(sprintf($sql, self::TABLE))->execute();
+        foreach ([2, 3] as $who) {
+            $response = $this->visit($who);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame('second', $this->extra($response));
+        }
+        $this->later(61);
+        $this->visit(4);
+        $this->assertTrue(self::isReady($this->visit(5)));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function writes(): array
+    {
+        return [
+            'a row changed' => ["UPDATE %s SET [[hours]] = 'second'"],
+            'a row added' => ["INSERT INTO %s ([[hours]]) VALUES ('second')"],
+        ];
+    }
+
+    /**
+     * An import, a draft that's published: other visitors see it once the transaction is committed, and until then
+     * their pages are made from what was there before
+     */
+    public function testWhatChangesInATransactionIsSeenOnceItsCommitted(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->showTable('first');
+        $this->makeReady();
+        $db = Craft::$app->getDb();
+        foreach ([
+            'Edited' => fn() => $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited'),
+            'second' => fn() => $db->createCommand('UPDATE ' . self::TABLE . " SET [[hours]] = 'second'")->execute(),
+        ] as $new => $change) {
+            $transaction = $db->beginTransaction();
+            $change();
+            $this->visit(1);
+            $this->later(61);
+            array_map($this->visit(...), [2, 3]);
+            $response = $this->visit(4);
+            $this->assertTrue(self::isReady($response));
+            $this->assertStringNotContainsString(">$new<", $response['body']);
+
+            $transaction->commit();
+            $response = $this->visit(5);
+            $this->assertFalse(self::isReady($response));
+            $this->assertStringContainsString(">$new<", $response['body']);
+        }
+    }
+
+    /**
+     * What a plugin's own page in the control panel saves can be on any page, in ways that can't be seen
+     */
+    public function testAPluginsSettingsSavedInTheControlPanelAreSeenAtOnce(): void
+    {
+        $note = 'abtestcraft.test.note';
+        Craft::$app->getCache()->set($note, 'first');
+        $this->keepReady([], sprintf('require_once %s;', var_export(CRAFT_TESTS_PATH . '/_support/site/hours.php', true)));
+        $this->createTest(['trafficSplit' => 100]);
+        $this->showTable('first');
+        $this->addToPage("<p id=\"extra\">{{ craft.app.cache.get('$note') }}</p>");
+        $this->assertSame('first', $this->extra($this->makeReady()));
+        [$cookies, $editor] = $this->editorSession();
+        try {
+            $token = $this->request('GET', '/actions/users/session-info', [], $cookies, self::BROWSER, ['Accept: application/json']);
+            $trigger = Craft::$app->getConfig()->getGeneral()->cpTrigger;
+            $save = fn(string $to): array => $this->post("/$trigger/actions/hours/hours/$to", [
+                'CRAFT_CSRF_TOKEN' => $token['json']['csrfTokenValue'],
+            ], $token['cookies'] + $cookies, ['Accept: application/json']);
+
+            $this->assertSame('looked', $save('look')['json']['did'] ?? null);
+            $this->assertTrue(self::isReady($this->visit(1)));
+            $this->assertSame('saved', $save('save')['json']['did'] ?? null);
+            $response = $this->visit(2);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame('second', $this->extra($response));
+        } finally {
+            Craft::$app->getElements()->deleteElement($editor, true);
+        }
     }
 
     /** @dataProvider ends */
@@ -275,7 +430,8 @@ final class ReadyPagesChangesIntegrationTest extends Unit
     {
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
-        $this->addToPage('{% expires in 2 minutes %}');
+        // (`{% expires in 2 minutes %}`, which Craft's first versions didn't have)
+        $this->addToPage('{% do craft.app.response.setCacheHeaders(120) %}');
         $made = $this->makeReady();
         $this->assertPrivate($made);
         $this->assertTrue(self::isReady($this->visit(1)));
@@ -307,6 +463,23 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         // (Deleting an entry that isn't live yet fails in Blitz)
         $child->postDate = new \DateTime('-1 day');
         $this->assertTrue(Craft::$app->getElements()->saveElement($child));
+    }
+
+    /** An offer or an event from a table of the site's own: the page is made again at each date and time in it */
+    public function testWhatBeginsInAnotherTableIsSeenOnTime(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->showTable('open');
+        $begins = new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 150));
+        Craft::$app->getDb()->createCommand()
+            ->update(self::TABLE, ['begins' => Db::prepareDateForDb($begins)], updateTimestamp: false)
+            ->execute();
+        $this->makeReady();
+        $this->later(70);
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $this->later(25);
+        $this->assertFalse(self::isReady($this->visit(2)));
     }
 
     /**

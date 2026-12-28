@@ -28,6 +28,10 @@ final class UsedFiles
     private const IP_ADDRESS = '/(?:user|client|visitor|remote|real|connecting)[-_]?ip\b|remote_?(?:addr|host)\b'
         . '|forwarded[-_]for\b|gethostbyaddr/i';
 
+    /** ... or that ask another server past the tools Craft and plugins use, or tell it of the visit */
+    private const CALL = '/\b(?:curl_exec|curl_multi_exec|fsockopen|stream_socket_client|SoapClient)\b'
+        . '|\bfile_get_contents\(\s*["\']https?:/i';
+
     /** @return string[]|null Files and folders. Null when Twig keeps its templates another way than it's known to. */
     public static function of(string $html): ?array
     {
@@ -69,6 +73,16 @@ final class UsedFiles
         $start = [realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')), Craft::getAlias('@root') . '/bootstrap.php'];
 
         return self::mention(self::IP_ADDRESS, array_diff($files, $start));
+    }
+
+    /**
+     * Whether one of them asks another server for something
+     *
+     * @param string[] $files
+     */
+    public static function mentionCall(array $files): bool
+    {
+        return self::mention(self::CALL, $files);
     }
 
     /** @param string[] $files */

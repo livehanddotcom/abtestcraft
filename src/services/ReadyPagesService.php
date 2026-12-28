@@ -8,6 +8,8 @@ use Craft;
 use craft\base\Component;
 use craft\controllers\TemplatesController;
 use craft\elements\Entry;
+use craft\events\InvalidateElementCachesEvent;
+use craft\services\Elements;
 use craft\web\Application as WebApplication;
 use craft\web\Response;
 use livehand\abtestcraft\ABTestCraft;
@@ -18,6 +20,7 @@ use livehand\abtestcraft\helpers\ShoppingCart;
 use livehand\abtestcraft\models\Decision;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\readypages\CommittedChanges;
 use livehand\abtestcraft\readypages\KnownVersion;
 use livehand\abtestcraft\readypages\own\ScriptNonce;
 use livehand\abtestcraft\readypages\OwnValues;
@@ -73,6 +76,23 @@ class ReadyPagesService extends Component
 
     private ?Test $test = null;
 
+    /** In every request, queue job and command: what changes on the site drops the pages it's on */
+    public function listenToChanges(): void
+    {
+        $settings = ABTestCraft::getInstance()->getSettings();
+        if (!$settings instanceof Settings || !$settings->versionCache) {
+            return;
+        }
+        WatchedCommand::install();
+        // (Craft says what changed as soon as it's written)
+        Event::on(
+            Elements::class,
+            Elements::EVENT_INVALIDATE_CACHES,
+            static fn(InvalidateElementCachesEvent $event) => CommittedChanges::dropAfterCommit($event->tags),
+        );
+    }
+
+    /** On the site: a tested page that's ready is sent before Craft looks the page up */
     public function registerEvents(): void
     {
         // On Yii's class: after a site's own start-up code
@@ -170,17 +190,24 @@ class ReadyPagesService extends Component
             && (int) $test->id === abs($this->view->testId)
             && $decision->isCascaded() === ($this->view->testId < 0)
             && !$page->getIsDraft() && !$page->getIsRevision();
-        $this->version = $label !== null && $isThisPage && !ShoppingCart::exists() ? $label : false;
+        $hasCart = $this->besidesThePage(ShoppingCart::exists(...));
+        $this->version = $label !== null && $isThisPage && !$hasCart ? $label : false;
         $this->test = $test;
     }
 
-    /** Do something in this request that isn't part of the page (the plugin's own checks, once a minute) */
-    public function besidesThePage(\Closure $do): void
+    /**
+     * Do something in this request that isn't part of the page (the plugin's own checks, once a minute)
+     *
+     * @template T
+     * @param \Closure(): T $do
+     * @return T
+     */
+    public function besidesThePage(\Closure $do): mixed
     {
         $listener = WatchedCommand::$listener;
         WatchedCommand::$listener = null;
         try {
-            $do();
+            return $do();
         } finally {
             WatchedCommand::$listener = $listener;
         }
@@ -309,7 +336,7 @@ class ReadyPagesService extends Component
         if (!$isWorthIt) {
             return;
         }
-        $this->watch = new RenderWatch($this->view->before);
+        $this->watch = new RenderWatch($this->view->before, $this->view->isHarmless('call'));
         // After everything else that waits for the end of the request: what counts views often does it there
         register_shutdown_function(fn() => register_shutdown_function(fn() => $this->finish()));
     }
@@ -346,6 +373,8 @@ class ReadyPagesService extends Component
             }
         } catch (\Throwable $e) {
             FailOpen::log('Learning from a page', $e);
+            // (Yii wrote its log before this)
+            Craft::getLogger()->flush(true);
         }
     }
 

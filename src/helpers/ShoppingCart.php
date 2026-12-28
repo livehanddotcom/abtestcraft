@@ -13,6 +13,10 @@ use craft\web\Request;
  */
 final class ShoppingCart
 {
+    /** What Commerce looks for a cart with, by its number, and Craft's cache tag of any order, or cart, that changes */
+    public const QUERY = 'craft\\commerce\\elements\\db\\OrderQuery';
+    public const TAG = 'element::craft\\commerce\\elements\\Order::*';
+
     private const COMMERCE = 'craft\\commerce\\Plugin';
     private const CARTS = 'craft\\commerce\\services\\Carts';
 

@@ -28,8 +28,8 @@ final class PageRequest
      * @param string $key What's stored about this address is found by it
      * @param string[] $secrets The visitor's own values: a page with one of these in it is theirs alone
      * @param string|null $refusal Why they get the page the ordinary way: `cookie x`, `session`
-     * @param bool $isIpHarmless Whether the site says no page is made for the visitor's IP address
      * @param ResponseHeaders $before What the response said before anything was done for the page
+     * @param string[] $harmless What current() was given
      */
     private function __construct(
         public readonly int $testId,
@@ -38,16 +38,17 @@ final class PageRequest
         public readonly Visitor $visitor,
         public readonly array $secrets,
         public readonly ?string $refusal,
-        public readonly bool $isIpHarmless,
         public readonly ResponseHeaders $before,
         public readonly int $now,
+        private readonly array $harmless,
     ) {
     }
 
     /**
      * Null for anything but a visitor opening the first page of a tested page at its own address
      *
-     * @param string[] $harmless Names of cookies, parameters and headers the site says no page is made from, and `ip`
+     * @param string[] $harmless Names of cookies, parameters and headers the site says no page is made from; `ip` for
+     *        the visitor's IP address, and `call` for what's asked of other servers
      */
     public static function current(array $harmless = []): ?self
     {
@@ -116,10 +117,16 @@ final class PageRequest
             new Visitor($traits->values, $hash(implode("\n", $who)), $hash(self::network((string) $ip))),
             $traits->secrets,
             $refusal,
-            KnownNames::isListed('ip', $harmless),
             $before,
             time(),
+            $harmless,
         );
+    }
+
+    /** Whether the site says that this isn't different for each visitor: `ip`, `call` */
+    public function isHarmless(string $what): bool
+    {
+        return KnownNames::isListed($what, $this->harmless);
     }
 
     /** The part of the internet an IP address is in: wider than any office */

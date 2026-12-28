@@ -6,6 +6,8 @@ namespace livehand\abtestcraft\tests\Support;
 
 use Craft;
 use craft\elements\Entry;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\readypages\OtherTables;
 
 /**
  * Visits to a site that keeps tested pages ready (ReadyPagesService)
@@ -22,6 +24,9 @@ trait ReadyVisits
     private const SLOWLY = "{% do craft.app.cache.set('abtestcraft.test.slow', true) %}"
         . "{% do craft.app.db.createCommand(craft.app.db.isPgsql ? 'SELECT pg_sleep(1)' : 'SELECT SLEEP(1)').queryScalar() %}";
 
+    private const TABLE = '{{%opening_hours}}';
+    private bool $hasTable = false;
+
     /** @var string[] Templates written for a test */
     private array $templates = [];
 
@@ -36,7 +41,24 @@ trait ReadyVisits
         foreach ($this->titles as $id => $title) {
             $this->changeTitle($id, $title);
         }
+        if ($this->hasTable) {
+            Craft::$app->getDb()->createCommand()->dropTableIfExists(self::TABLE)->execute();
+        }
+        ABTestCraft::getInstance()->getSettings()->versionCache = false;
         $this->leaveSite();
+    }
+
+    /** A table of the site's own, and what the page shows from it */
+    private function showTable(string $hours): void
+    {
+        $db = Craft::$app->getDb();
+        $db->createCommand()->dropTableIfExists(self::TABLE)->execute();
+        $columns = ['id' => 'pk', 'hours' => 'string', 'begins' => 'datetime'];
+        $db->createCommand()->createTable(self::TABLE, $columns)->execute();
+        $this->hasTable = true;
+        $db->createCommand('INSERT INTO ' . self::TABLE . ' ([[hours]]) VALUES (:hours)', [':hours' => $hours])->execute();
+        $table = $db->getSchema()->getRawTableName(self::TABLE);
+        $this->addToPage("<p id=\"extra\">{{ craft.query().select('hours').from('$table').orderBy('id desc').scalar() }}</p>");
     }
 
     /** An editor gives a page another title (it has its own again after the test) */
@@ -64,6 +86,11 @@ trait ReadyVisits
             $code,
         );
         $this->useSiteConfig($settings + ['versionCache' => true], $before);
+        // (What a test changes here, another of the site's processes would: a queue job, a command)
+        OtherTables::$toldFor = 0;
+        $plugin = ABTestCraft::getInstance();
+        $plugin->getSettings()->versionCache = true;
+        $plugin->readyPages->listenToChanges();
     }
 
     /** Ready pages go by a clock that's this much further on from now on */
@@ -146,17 +173,68 @@ trait ReadyVisits
      * them, in case the cache is new: when things on the page last changed can be told from then on.
      *
      * @param string[] $headers
+     * @param int $visitors More when chance had a part in the page
      * @return array<string, mixed> What the first of them got, made for them
      */
-    private function makeReady(string $path = self::PAGE, string $browser = self::BROWSER, array $headers = []): array
-    {
+    private function makeReady(
+        string $path = self::PAGE,
+        string $browser = self::BROWSER,
+        array $headers = [],
+        int $visitors = 3,
+    ): array {
         $made = $this->visit(100, [], $path, $browser, $headers);
         $this->assertFalse(self::isReady($made), 'Nobody has seen it yet');
         $this->visit(101, [], $path, $browser, $headers);
         $this->later(61);
-        $this->visit(102, [], $path, $browser, $headers);
-        $this->visit(103, [], $path, $browser, $headers);
+        for ($who = 2; $who <= $visitors; $who++) {
+            $this->visit(100 + $who, [], $path, $browser, $headers);
+        }
 
         return $made;
+    }
+
+    /**
+     * Sends the form on a page as its visitor's browser would
+     *
+     * @param array{body: string, cookies: array<string, string>} $page
+     * @param array<string, string> $answers
+     * @return array<string, mixed>
+     */
+    private function sendForm(array $page, array $answers): array
+    {
+        $inputs = $this->inputs($page);
+        if (isset($inputs['formStartedAt'])) {
+            // (Formie's script fills it in as the page opens)
+            $inputs['formStartedAt'] = (string) ((time() - 10) * 1000);
+        }
+        if (isset($inputs['freeform_check'])) {
+            // (Freeform's script empties it, where its JavaScript test is on)
+            $inputs['freeform_check'] = '';
+        }
+
+        return $this->request(
+            'POST',
+            self::PAGE,
+            $answers + $inputs,
+            $page['cookies'],
+            self::BROWSER,
+            ['Accept: application/json', 'X-Requested-With: XMLHttpRequest'],
+        );
+    }
+
+    /**
+     * @param array{body: string} $page
+     * @return array<string, string> What the page's form sends
+     */
+    private function inputs(array $page): array
+    {
+        $document = new \DOMDocument();
+        @$document->loadHTML($page['body']);
+        $values = [];
+        foreach ($document->getElementsByTagName('input') as $input) {
+            $values[$input->getAttribute('name')] = $input->getAttribute('value');
+        }
+
+        return $values;
     }
 }

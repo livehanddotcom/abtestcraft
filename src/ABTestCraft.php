@@ -553,9 +553,10 @@ class ABTestCraft extends BasePlugin
             }
         );
 
+        $this->readyPages->listenToChanges();
+
         // Only register front-end handlers for site requests
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
-            // A tested page that's ready is sent before Craft looks the page up
             $this->readyPages->registerEvents();
             // Choose the page's version before render, add the tracking script after
             Event::on(View::class, View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, [$this, 'beforeRenderPage']);

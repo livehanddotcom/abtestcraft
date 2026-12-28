@@ -1,0 +1,280 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\readypages;
+
+use Craft;
+use craft\db\Table;
+use craft\helpers\StringHelper;
+use craft\web\Request;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\services\PageCacheService;
+use yii\base\Application;
+use yii\db\ColumnSchema;
+use yii\db\TableSchema;
+
+/**
+ * The database tables a page is read from whose changes nobody tells: a plugin's forms or settings, a shop's prices,
+ * the site's opening hours. Craft's cache tags say when an entry changed, but nothing says so for these. So each table
+ * has a tag here, and what writes to it (in any of the site's requests, queue jobs and commands) drops the pages made
+ * from it.
+ */
+final class OtherTables
+{
+    private const TAG = 'abtestcraft.table::';
+
+    /**
+     * What Craft keeps about elements. Its cache tags tell of a change, but only a page that asked with an element
+     * query has those. A list of years with how many articles each has is often made with a statement of its own.
+     */
+    private const OF_ELEMENTS = [
+        'elements', 'elements_sites', 'elements_owners', 'entries', 'entries_authors', 'users', 'usergroups_users',
+        'assets', 'categories', 'tags', 'globalsets', 'addresses', 'relations', 'structureelements',
+    ];
+
+    /** Craft adds an entry to it a moment after its cache tags told of the change */
+    private const SEARCH = 'searchindex';
+
+    /** Commerce reads this one along with any user, an article's author say, and each new customer is added to it */
+    private const CUSTOMERS = 'commerce_customers';
+
+    /** Commerce's prices, one by one. (The rules they're made by have the same dates.) */
+    private const PRICES = 'commerce_catalogpricing';
+
+    /** What a shop works on all day in the control panel: no setting that could change every page */
+    private const ORDERS = '/^commerce_(?:orders|order(?:adjustments|histories|notices)|lineitems|transactions'
+        . '|customers|subscriptions|paymentsources|\w+_discountuses)$/';
+
+    /** What can change tables without saying which, or in a way that isn't looked into */
+    private const UNKNOWN_CHANGE = '/(?:^|;)[\s(]*(?:alter|call|copy|drop|exec|execute|load|refresh|rename)\b'
+        . '(?!\s+temporary)/i';
+
+    /**
+     * How long a change needn't be told again, in seconds: an import can write thousands of rows. (No page begun this
+     * soon after a change is kept: RenderWatch::$clocksDiffer.)
+     */
+    public static float $toldFor = 1;
+
+    /** @var array<string, bool>|null */
+    private static ?array $craftsOwn = null;
+
+    /** @var array<string, float> When a change to each table was last told */
+    private static array $told = [];
+
+    private static bool $isTelling = false;
+    private static bool $isToldAtTheEnd = false;
+
+    /**
+     * @param string[] $statements What a page asked the database
+     * @return string[] The tables to look out for
+     */
+    public static function in(array $statements): array
+    {
+        $isLookedOutFor = [];
+        foreach ($statements as $sql) {
+            $tables = Sql::readTables($sql);
+            // (Every element query reads both of these)
+            $names = array_map(self::nameOf(...), $tables);
+            $isOfElements = array_diff(['elements', 'elements_sites'], $names) === [] || Sql::isByElement($sql);
+            foreach ($tables as $table) {
+                $isLookedOutFor[$table] = ($isLookedOutFor[$table] ?? false)
+                    || self::isToLookOutFor($table, $isOfElements);
+            }
+        }
+
+        return array_map('strval', array_keys(array_filter($isLookedOutFor)));
+    }
+
+    /**
+     * @param string[] $tables
+     * @return string[]
+     */
+    public static function tags(array $tables): array
+    {
+        return array_map(static fn(string $table) => self::TAG . strtolower($table), $tables);
+    }
+
+    /**
+     * The tables a page was read from that say when something begins or ends: an offer, a product, an event
+     *
+     * @param string[] $statements What a page asked the database
+     * @return array<string, string[]> Their columns with a date and time
+     */
+    public static function withDates(array $statements): array
+    {
+        $dates = [];
+        foreach (array_unique(array_merge([], ...array_map(Sql::readTables(...), $statements))) as $table) {
+            $name = self::nameOf($table);
+            $schema = self::isCraftsOwn($name) || $name === self::PRICES ? null : self::schemaOf($table);
+            $columns = array_filter(
+                $schema->columns ?? [],
+                static fn(ColumnSchema $column) => in_array($column->type, ['datetime', 'timestamp'], true)
+                    && preg_match('/^date(?:Created|Updated|Deleted)$/', $column->name) !== 1,
+            );
+            if ($schema !== null && $columns !== []) {
+                $dates[$schema->fullName] = array_column($columns, 'name');
+            }
+        }
+
+        return $dates;
+    }
+
+    /** A statement was run, by anything on the site */
+    public static function changed(string $sql): void
+    {
+        $tables = self::$isTelling ? [] : Sql::writtenTables($sql);
+        if ($tables === []) {
+            return;
+        }
+        // (The cache can be in the database too)
+        self::$isTelling = true;
+        try {
+            foreach ($tables as $table) {
+                self::tell($table, $sql);
+            }
+        } catch (\Throwable $e) {
+            FailOpen::log('Dropping pages made from a changed table', $e);
+        } finally {
+            self::$isTelling = false;
+        }
+    }
+
+    private static function tell(string $table, string $sql): void
+    {
+        if ($table === '') {
+            // (Not in a page view: a site that calls its database's own procedures there does so every time)
+            if (preg_match(self::UNKNOWN_CHANGE, $sql) === 1 && !self::isPageView()) {
+                self::forgetAll();
+            }
+
+            return;
+        }
+        $name = self::nameOf($table);
+        $isCrafts = self::isCraftsOwn($name);
+        $isTold = $isCrafts ? !in_array($name, [...self::OF_ELEMENTS, self::SEARCH], true) : self::isStock($name, $sql);
+        if ($isTold) {
+            return;
+        }
+        $tags = self::tags([$table]);
+        if (!CommittedChanges::dropAfterCommit($tags) && !self::wasJustTold($tags[0])) {
+            CommittedChanges::drop($tags);
+        }
+        if (!$isCrafts && preg_match(self::ORDERS, $name) !== 1 && self::isPluginsControlPanel()) {
+            self::forgetAll();
+        }
+    }
+
+    /**
+     * Whether nothing else tells when a page's table changes
+     *
+     * @param bool $isOfElements Whether it was read for elements that have cache tags. A plugin's table of elements
+     *        takes its IDs from Craft's.
+     */
+    private static function isToLookOutFor(string $table, bool $isOfElements): bool
+    {
+        $name = self::nameOf($table);
+        if (self::isCraftsOwn($name)) {
+            return $name === self::SEARCH || (!$isOfElements && in_array($name, self::OF_ELEMENTS, true));
+        }
+        $schema = $name === self::CUSTOMERS ? null : self::schemaOf($table);
+        if ($schema === null) {
+            return false;
+        }
+        foreach ($schema->foreignKeys as $key) {
+            if (isset($key['id']) && self::nameOf((string) $key[0]) === 'elements') {
+                return !$isOfElements;
+            }
+        }
+
+        return true;
+    }
+
+    /** Null for a word in the statement that isn't a table */
+    private static function schemaOf(string $table): ?TableSchema
+    {
+        // (Postgres reads a name without quotes as if it were in lower case)
+        $db = Craft::$app->getDb();
+
+        return $db->getTableSchema($table) ?? $db->getTableSchema(strtolower($table));
+    }
+
+    /** Craft's own tables, and the plugin's: when they change is told */
+    private static function isCraftsOwn(string $name): bool
+    {
+        self::$craftsOwn ??= array_fill_keys(array_map(
+            static fn(mixed $constant) => trim((string) $constant, '{%}'),
+            (new \ReflectionClass(Table::class))->getConstants(),
+        ), true);
+
+        return isset(self::$craftsOwn[$name]) || str_starts_with($name, 'abtestcraft_');
+    }
+
+    /** A table's name without the prefix the site gives all of them */
+    private static function nameOf(string $table): string
+    {
+        return strtolower(StringHelper::removeLeft($table, (string) Craft::$app->getDb()->tablePrefix));
+    }
+
+    /**
+     * What every order writes for each product in it. Commerce tells which products' stock changed, as Craft does when
+     * an entry changed. (Before 5.4 it didn't.)
+     */
+    private static function isStock(string $name, string $sql): bool
+    {
+        $isIt = $name === 'commerce_inventorytransactions' || ($name === 'commerce_purchasables_stores'
+            && preg_match('/\sset\s+[`"]?stock[`"]?\s*=/i', $sql) === 1);
+        $commerce = $isIt ? Craft::$app->getPlugins()->getPlugin('commerce') : null;
+
+        return $commerce !== null && version_compare($commerce->getVersion(), '5.4.0', '>=');
+    }
+
+    private static function wasJustTold(string $what): bool
+    {
+        $now = hrtime(true) / 1e9;
+        if ($now - (self::$told[$what] ?? -INF) < self::$toldFor) {
+            return true;
+        }
+        self::$told[$what] = $now;
+
+        return false;
+    }
+
+    private static function isPageView(): bool
+    {
+        $request = Craft::$app->getRequest();
+
+        return $request instanceof Request && $request->getIsSiteRequest() && $request->getIsGet();
+    }
+
+    /** Whether someone is changing something on a plugin's (or the site's own) page in the control panel */
+    private static function isPluginsControlPanel(): bool
+    {
+        $request = Craft::$app->getRequest();
+        $module = Craft::$app->controller?->module;
+
+        return $request instanceof Request
+            && $request->getIsCpRequest()
+            && !$request->getIsGet()
+            && $module !== null
+            && $module !== Craft::$app
+            && !$module instanceof ABTestCraft;
+    }
+
+    /**
+     * What changed can be on any page in ways that can't be seen (many plugins keep what they read in Craft's cache),
+     * and whoever changed it looks at the site next. So every page is made again.
+     */
+    private static function forgetAll(): void
+    {
+        if (!self::wasJustTold('')) {
+            PageCacheService::forgetTestedPages();
+        }
+        // ... and once the rest of it is saved
+        if (!self::$isToldAtTheEnd) {
+            self::$isToldAtTheEnd = true;
+            Craft::$app->on(Application::EVENT_AFTER_REQUEST, static fn() => PageCacheService::forgetTestedPages());
+        }
+    }
+}

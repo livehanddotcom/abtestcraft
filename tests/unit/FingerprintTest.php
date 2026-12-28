@@ -63,9 +63,38 @@ class FingerprintTest extends TestCase
         );
     }
 
+    /** `{{ svg(asset) }}`: Craft puts ten letters before every name in the drawing, others each time */
+    public function testCraftsDrawingsAreTheSame(): void
+    {
+        foreach ([
+            '<svg id="%s-Layer_1" viewBox="0 0 9 9"><path d="M0 0"/></svg>',
+            '<svg class="icon" id="%s-Layer_1"><path d="M0 0"/></svg><svg class="icon"><path d="M1 1"/></svg>',
+            '<svg><defs><style>.%s-cls-1{fill:url(#%s-a)}</style><linearGradient id="%s-a"/></defs>'
+                . '<path class="%s-cls-1 %s-b"/><use xlink:href="#%s-a"/></svg>',
+        ] as $drawing) {
+            $page = "<p>One</p>$drawing<p>Two</p>";
+            $this->assertSame(
+                Fingerprint::of(str_replace('%s', 'qwertyuiop', $page)),
+                Fingerprint::of(str_replace('%s', 'asdfghjklz', $page)),
+                $drawing,
+            );
+        }
+        // Each has its own
+        $this->assertSame(
+            Fingerprint::of('<svg id="aaaaaaaaaa-x"></svg><svg id="bbbbbbbbbb-x"></svg>'),
+            Fingerprint::of('<svg id="cccccccccc-x"></svg><svg id="dddddddddd-x"></svg>'),
+        );
+    }
+
     public function testEverythingElseCounts(): void
     {
         $pages = [
+            // A drawing's own names that happen to have ten letters, and names outside of one
+            '<svg><path class="background-a"/><path class="line"/></svg>'
+                => '<svg><path class="foreground-a"/><path class="line"/></svg>',
+            '<svg class="background-a"><path/></svg>' => '<svg class="foreground-a"><path/></svg>',
+            '<svg id="qwertyuiop-a"></svg>qwertyuiop-a' => '<svg id="asdfghjklz-a"></svg>asdfghjklz-a',
+            '<svg id="qwertyuiop-a"></svg>' => '<svg id="asdfghjklz-b"></svg>',
             '<p>Hello</p>' => '<p>Hallo</p>',
             '<p>Order 4821</p>' => '<p>Order 4822</p>',
             // A plain ID can choose a style or be what a script looks for

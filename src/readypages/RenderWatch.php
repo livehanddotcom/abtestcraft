@@ -5,15 +5,18 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\readypages;
 
 use Craft;
-use craft\db\Command;
+use craft\elements\db\ElementQuery;
 use craft\events\TemplateEvent;
 use craft\helpers\StringHelper;
+use craft\mutex\Mutex;
 use craft\web\Response;
 use craft\web\View;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\ShoppingCart;
 use livehand\abtestcraft\readypages\own\CsrfToken;
 use yii\base\Event;
+use yii\db\Connection;
+use yii\mutex\DbMutex;
 
 /**
  * Watches a page being made the ordinary way, from before Craft looks up its entry until the request ends:
@@ -27,14 +30,11 @@ final class RenderWatch
     private const HARMLESS_TABLES = '/^(?:abtestcraft_\w+|cache|phpsessions|sessions|imagetransformindex|resourcepaths'
         . '|deprecationerrors|searchindex\w*|blitz_\w+|logs?)$/';
 
-    private const HARMLESS_STATEMENTS = '/^[\s(]*+(?:select|show|set|savepoint|release|rollback|begin|start|commit'
-        . '|explain|describe|values)\b/i';
-
-    private const WRITE = '/\b(?:insert\s+(?:ignore\s+)?into|replace\s+into|merge\s+into|update|delete\s+from'
-        . '|truncate(?:\s+table)?)\s+(?:only\s+)?((?:[`"\w]+\.)?[`"\w]+)/i';
-
-    /** Classes there's no other reason to load than to ask another server */
-    private const CALLS = ['GuzzleHttp\Handler\EasyHandle', 'Symfony\Component\HttpClient\Response\CurlResponse'];
+    /** Classes there's no other reason to load than to ask another server, or to tell it of the visit */
+    private const CALLS = [
+        'GuzzleHttp\Handler\EasyHandle', 'Symfony\Component\HttpClient\Response\CurlResponse', 'MatomoTracker',
+        'PiwikTracker', 'FacebookAds\Http\Client', 'Segment\Client', 'Mixpanel',
+    ];
 
     /** ... or to look up where an IP address is */
     private const PLACES = [
@@ -74,28 +74,45 @@ final class RenderWatch
     /** Whether Craft was asked for the visitor's IP address for it */
     public bool $askedForIp = false;
 
+    /** @var array<string, true> What was read from the database for it, by statement */
+    private array $statements = [];
+
+    /** Whether orders were looked for other than by a number, as Commerce looks for the visitor's cart */
+    private ?bool $hasOrders = null;
+
     private ?string $problem = null;
     private int $pages = 0;
     private readonly Chance $chance;
-    private ?\Closure $pageMade = null;
 
-    /** @param ResponseHeaders $before What the response said before anything was done for the page */
-    public function __construct(private readonly ResponseHeaders $before)
+    /** @var list<array{string, string, \Closure}> What's listened to until stop(): class, event, handler */
+    private array $listeners = [];
+
+    /**
+     * @param ResponseHeaders $before What the response said before anything was done for the page
+     * @param bool $mayCall Whether the site says that asking other servers needn't be done for each visitor
+     */
+    public function __construct(private readonly ResponseHeaders $before, private readonly bool $mayCall = false)
     {
         $db = Craft::$app->getDb();
         // (Opened now: Craft picks one of several by chance)
         $hasCopies = $db->getSlave(false) !== null;
         $this->since = microtime(true) - ($hasCopies ? self::$copiesBehind : self::$clocksDiffer);
 
-        $driver = (string) $db->getDriverName();
-        if (in_array($db->commandMap[$driver] ?? null, [Command::class, WatchedCommand::class], true)) {
-            $db->commandMap[$driver] = WatchedCommand::class;
+        if (WatchedCommand::install()) {
             WatchedCommand::$listener = $this->sawStatement(...);
         } else {
             $this->problem = 'database';
         }
         // (Used before the page is even begun: what the page itself does with it can't be told)
         $this->checkClasses();
+        $this->listen(
+            Connection::class,
+            Connection::EVENT_AFTER_OPEN,
+            fn(Event $event) => $this->checkConnection($event->sender),
+        );
+        $this->listen(ShoppingCart::QUERY, ElementQuery::EVENT_AFTER_PREPARE, function (Event $event): void {
+            $this->hasOrders = ($this->hasOrders ?? false) || empty($event->sender->number);
+        });
 
         $elements = Craft::$app->getElements();
         $elements->startCollectingCacheInfo();
@@ -113,8 +130,7 @@ final class RenderWatch
         }
         $this->checkCacheControl('');
         // On Yii's class, whose handlers run after the ones on Craft's: the page as it's sent
-        $this->pageMade = $this->pageMade(...);
-        Event::on(\yii\base\View::class, View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, $this->pageMade);
+        $this->listen(\yii\base\View::class, View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, $this->pageMade(...));
         // Before any other that's told the response is ready: those are told of a stored page too
         Craft::$app->getResponse()->on(Response::EVENT_AFTER_PREPARE, $this->responseReady(...), null, false);
     }
@@ -131,10 +147,10 @@ final class RenderWatch
     public function stop(): void
     {
         WatchedCommand::$listener = null;
-        // (Without one, Yii would take everyone's off)
-        if ($this->pageMade !== null) {
-            Event::off(\yii\base\View::class, View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, $this->pageMade);
+        foreach ($this->listeners as [$class, $event, $handler]) {
+            Event::off($class, $event, $handler);
         }
+        $this->listeners = [];
         if ($this->html === null) {
             $this->stopCollecting();
         }
@@ -148,6 +164,7 @@ final class RenderWatch
         }
         $this->problem ??= $this->after === null ? 'content' : null;
         $this->checkClasses();
+        array_map($this->checkConnection(...), Craft::$app->getComponents(false));
         $this->problem ??= PageRequest::sessionHasContent() ? 'session' : null;
         foreach (array_diff(ResponseHeaders::now()->cookies, $this->before->cookies) as $cookie) {
             $this->problem ??= self::isExpectedCookie($cookie) ? null : "cookie $cookie";
@@ -160,6 +177,12 @@ final class RenderWatch
     public function isUnfinished(): bool
     {
         return preg_match('~assets\\\\*/generate-transform~', (string) $this->html) === 1;
+    }
+
+    /** @return string[] What was read from the database for it */
+    public function statements(): array
+    {
+        return array_map('strval', array_keys($this->statements));
     }
 
     private function pageMade(TemplateEvent $event): void
@@ -219,25 +242,52 @@ final class RenderWatch
         if ($this->problem !== null) {
             return;
         }
-        if (preg_match(self::HARMLESS_STATEMENTS, $sql) === 1) {
-            $this->problem = preg_match('/\brand(?:om)?\s*\(/i', $sql) === 1 ? 'chance' : null;
+        $tables = Sql::writtenTables($sql);
+        if ($tables === []) {
+            $this->problem = Sql::isByChance($sql) ? 'chance' : null;
+            $this->statements[$sql] = true;
+        }
+        foreach ($tables as $table) {
+            $table = StringHelper::removeLeft($table, (string) Craft::$app->getDb()->tablePrefix);
+            if (preg_match(self::HARMLESS_TABLES, $table) !== 1) {
+                $this->problem ??= 'write ' . ($table === '' ? Sql::verb($sql) : $table);
+            }
+        }
+    }
 
+    /** Another database than Craft's was asked for something: when that changes, nothing tells */
+    private function checkConnection(mixed $connection): void
+    {
+        if ($this->problem !== null || !$connection instanceof Connection || !$connection->getIsActive()) {
             return;
         }
-        $isWrite = preg_match(self::WRITE, $sql, $found) === 1;
-        $name = explode('.', strtr($found[1] ?? '', ['`' => '', '"' => '']));
-        $table = StringHelper::removeLeft((string) end($name), (string) Craft::$app->getDb()->tablePrefix);
-        if (!$isWrite && preg_match('/^[\s(]*+with\b/i', $sql) === 1) {
-            return;
-        }
-        if (preg_match(self::HARMLESS_TABLES, $table) !== 1) {
-            $this->problem = 'write ' . ($table === '' ? strtolower(strtok(trim($sql), " \n\t(") ?: '') : $table);
-        }
+        $db = Craft::$app->getDb();
+        $copies = [...$db->slaves, ...$db->masters, $db->slaveConfig, $db->masterConfig];
+        $isCrafts = $connection === $db
+            || (Craft::$app->has('db2', true) && $connection === Craft::$app->get('db2'))
+            || in_array($connection->dsn, array_column($copies, 'dsn'), true)
+            || self::isForLocks($connection);
+        $this->problem = $isCrafts ? null : 'database';
+    }
+
+    /** Craft's locks can have a connection of their own, as they always had in its first versions */
+    private static function isForLocks(Connection $connection): bool
+    {
+        $mutex = Craft::$app->getMutex();
+        $mutex = $mutex instanceof Mutex ? $mutex->mutex : $mutex;
+
+        return $mutex instanceof DbMutex && $mutex->db === $connection;
+    }
+
+    private function listen(string $class, string $event, \Closure $handler): void
+    {
+        Event::on($class, $event, $handler);
+        $this->listeners[] = [$class, $event, $handler];
     }
 
     private function checkClasses(): void
     {
-        foreach (self::CALLS as $class) {
+        foreach ($this->mayCall ? [] : self::CALLS as $class) {
             $this->problem ??= class_exists($class, false) ? 'call' : null;
         }
         foreach (self::PLACES as $class) {
@@ -261,7 +311,9 @@ final class RenderWatch
             $elements->collectCacheTags($tags);
             $this->problem ??= 'tags';
         }
-        $this->tags = array_values(array_diff($tags, [self::MARK]));
+        // (Stored pages are for visitors without a cart: what others put in theirs is on none of them)
+        $isTheirCart = $this->hasOrders === false;
+        $this->tags = array_values(array_diff($tags, [self::MARK, ...($isTheirCart ? [ShoppingCart::TAG] : [])]));
     }
 
     /** Ours, Craft's for its form token, an empty session, a number for a cart that doesn't exist yet */

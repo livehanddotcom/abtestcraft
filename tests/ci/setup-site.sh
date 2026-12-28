@@ -13,9 +13,9 @@
 #                  from Packagist, records visitor traffic with it, upgrades to this
 #                  code and checks the data survived (tests/ci/upgrade-check.php)
 #   COMMERCE       optional; when set, also installs Craft Commerce with a second site
-#                  and a EUR store (tests/ci/seed-commerce.php), for the commerce test
-#                  group: "1" for the version the plugin's require-dev asks for, or a
-#                  version (e.g. 5.0.0)
+#                  and a EUR store (tests/ci/seed-commerce.php) and two products
+#                  (tests/ci/seed-products.php), for the commerce test group: "1" for the
+#                  version the plugin's require-dev asks for, or a version (e.g. 5.0.0)
 #   SITE_URL       where the site will be served; default http://127.0.0.1:8080/
 #
 # The plugin is copied to <site-dir>/local/craft-abtestcraft (where the test
@@ -169,6 +169,7 @@ if [ -n "${COMMERCE:-}" ]; then
     composer require "craftcms/commerce:${COMMERCE_VERSION}" --with-all-dependencies --no-interaction --no-progress
     php craft plugin/install commerce --interactive=0
     php local/craft-abtestcraft/tests/ci/seed-commerce.php "$SITE"
+    php local/craft-abtestcraft/tests/ci/seed-products.php "$SITE"
     echo "::endgroup::"
 fi
 

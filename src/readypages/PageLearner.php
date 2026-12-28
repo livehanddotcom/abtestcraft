@@ -76,10 +76,11 @@ final class PageLearner
         $isKnown = ($this->store->versions()[$label] ?? null)
             ?->seen->isFromOthers(Fingerprint::of($same), $this->view->visitor) ?? false;
         $problem = match (true) {
-            $this->isByChance() => 'chance',
+            $this->isByChance($files) => 'chance',
             // (Something others got too is on the page by coincidence)
             !$isKnown && $this->isPersonal($page['html'], serialize($headers)) => 'personal',
             $this->isMadeForIp($files) => 'ip',
+            !$this->view->isHarmless('call') && UsedFiles::mentionCall($files) => 'call',
             default => null,
         };
         if ($problem !== null) {
@@ -113,7 +114,11 @@ final class PageLearner
         array $files,
     ): bool {
         $cache = Craft::$app->getCache();
-        $hasChanged = false;
+        $statements = $this->watch->statements();
+        $tables = OtherTables::in($statements);
+        $hasChanged = array_diff($tables, $known->tables) !== [];
+        $known->tables = array_values(array_unique([...$known->tables, ...$tables]));
+        $tags = [...$tags, ...OtherTables::tags($known->tables)];
         if ($known->sources !== null) {
             $hasSameFiles = $known->sources->hasSameFiles();
             $times = $cache->multiGet($known->sources->keys($cache));
@@ -131,7 +136,8 @@ final class PageLearner
         $isByChance = fn(): bool => $this->watch->drawn !== 0 || UsedFiles::mentionChance($files);
         $place = $known->seen->learn(Fingerprint::of($same), $this->view->visitor, $this->now, $isByChance);
         if ($place !== null) {
-            $seen = $known->seen->keepUntil($place, PageLife::end($this->watch->duration, $this->now), $this->now);
+            $end = PageLife::end($this->watch->duration, $this->now, $statements);
+            $seen = $known->seen->keepUntil($place, $end, $this->now);
             if (!$this->store->keep($label, $place, $page, $seen, $this->now)) {
                 $known->seen->pause('cache', $this->now);
             }
@@ -180,18 +186,24 @@ final class PageLearner
         return (new OwnValues(new ScriptNonce($earlier, $ofPage)))->takeOut((string) $this->watch->html);
     }
 
-    /** Whether chance gave the page more than IDs for its elements */
-    private function isByChance(): bool
+    /**
+     * Whether the site gave the page more by chance than IDs for its elements. (Craft and plugins use chance for what
+     * isn't seen on a page too, as Commerce does for each of its price rules: then it only takes more visitors.)
+     *
+     * @param string[] $files What the page was made from
+     */
+    private function isByChance(array $files): bool
     {
         $drawn = $this->watch->drawn;
+        $isMore = $drawn === null || $drawn > Fingerprint::countRandomIds((string) $this->watch->html);
 
-        return $drawn === null || $drawn > Fingerprint::countRandomIds((string) $this->watch->html);
+        return $isMore && UsedFiles::mentionChance($files);
     }
 
     /** @param string[] $files What the page was made from */
     private function isMadeForIp(array $files): bool
     {
-        return !$this->view->isIpHarmless && ($this->watch->askedForIp || UsedFiles::mentionIp($files));
+        return !$this->view->isHarmless('ip') && ($this->watch->askedForIp || UsedFiles::mentionIp($files));
     }
 
     /**

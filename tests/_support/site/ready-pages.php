@@ -21,12 +21,14 @@ namespace livehand\abtestcraft\readypages {
 namespace {
     use craft\services\Plugins;
     use livehand\abtestcraft\ABTestCraft;
+    use livehand\abtestcraft\readypages\OtherTables;
     use livehand\abtestcraft\readypages\RenderWatch;
 
     Craft::$app->getConfig()->getGeneral()->devMode = false;
     Craft::configure(Craft::$app->getCache(), $cache);
     // (There's one server. Otherwise what a test just saved would have changed while its first visitor's page was made)
     RenderWatch::$clocksDiffer = 0;
+    OtherTables::$toldFor = 0;
     // (One in a hundred visitors gets the page made again, which would fail one in a hundred tests)
     Craft::$app->getPlugins()->on(Plugins::EVENT_AFTER_LOAD_PLUGINS, static function () {
         $isForEveryone = is_file(dirname(__DIR__, 2) . '/_output/check-everyone');

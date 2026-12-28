@@ -25,6 +25,7 @@ final class Fingerprint
 
     public static function withoutRandomIds(string $page): string
     {
+        $page = self::withoutDrawingsNames($page);
         $ids = self::randomIds($page);
         if ($ids === []) {
             return $page;
@@ -56,6 +57,29 @@ final class Fingerprint
         }
 
         return $same . substr($page, $from);
+    }
+
+    /**
+     * Craft puts ten random letters and a dash before every ID and class in a drawing it writes into the page
+     * (`{{ svg(entry.icon.one()) }}`), so that no two drawings get in each other's way
+     */
+    private static function withoutDrawingsNames(string $page): string
+    {
+        $evened = preg_replace_callback(
+            '~(<svg\b[^>]*+>)((?:[^<]++|<(?!/svg))*+)~i',
+            static function (array $drawing): string {
+                preg_match_all('/\s(?:id|class)\s*=\s*["\']([^"\']+)/i', $drawing[2], $names);
+                // (The template can give the drawing itself another class)
+                $isNamed = $names[1] === []
+                    ? preg_match('/\sid\s*=\s*["\']([a-z]{10}-)/i', $drawing[1], $found)
+                    : preg_match('/^\s*([a-z]{10}-)\S*(?:\s+\1\S*)*+\s*$/i', implode(' ', $names[1]), $found);
+
+                return $isNamed === 1 ? str_replace($found[1], "\0-", $drawing[0]) : $drawing[0];
+            },
+            $page,
+        );
+
+        return $evened ?? $page;
     }
 
     /** How many of the page's elements have an ID that looks random */
