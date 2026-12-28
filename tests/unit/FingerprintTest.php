@@ -152,24 +152,25 @@ class FingerprintTest extends TestCase
             && Fingerprint::difference('<i id="a-1111"></i>', "<i id=\"\0" . "0\0\"></i>") !== null);
     }
 
-    public function testTheDifferenceIsShown(): void
+    /** What differs can be the visitor's own (their name, say) */
+    public function testWhatsBeforeTheDifferenceIsShown(): void
     {
         $head = str_repeat('<p>The same text on both pages.</p>', 20);
 
         $this->assertNull(Fingerprint::difference("$head<i id=\"a-1111\"></i>", "$head<i id=\"a-2222\"></i>"));
-        [$one, $two] = Fingerprint::difference(
-            "$head<p>Seen by 41 visitors today</p>$head",
-            "$head<p>Seen by 42 visitors today</p>$head",
+        $shown = Fingerprint::difference(
+            "$head<p>\n  Good   morning, Ann</p>$head",
+            "$head<p>\n  Good   morning, Bob</p>$head",
         );
-        $this->assertStringContainsString('Seen by 41 visitors', $one);
-        $this->assertStringContainsString('Seen by 42 visitors', $two);
-        $this->assertLessThan(130, strlen($one));
+        $this->assertStringEndsWith('on both pages.</p><p> Good morning,', $shown);
+        $this->assertLessThanOrEqual(100, strlen($shown));
 
         // One page is the other's beginning
-        $this->assertSame(['a', 'ab'], Fingerprint::difference('a', 'ab'));
+        $this->assertSame('a', Fingerprint::difference('a', 'ab'));
+        $this->assertSame('', Fingerprint::difference('a', 'b'));
         // Cut inside a letter
-        [$one] = Fingerprint::difference(str_repeat('ä', 100) . 'x', str_repeat('ä', 100) . 'y');
-        $this->assertTrue(mb_check_encoding($one, 'UTF-8'));
+        $shown = Fingerprint::difference(str_repeat('ä', 100) . 'ä', str_repeat('ä', 100) . 'ö');
+        $this->assertTrue(mb_check_encoding($shown, 'UTF-8'));
     }
 
     public function testALongPageIsQuick(): void

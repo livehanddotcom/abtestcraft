@@ -167,10 +167,8 @@ final class PageLearner
     /**
      * Where this page and the last one of a visitor with the same traits differ, for people. Null while there's none
      * to compare with: this one is then kept for the next.
-     *
-     * @return array{string, string}|null
      */
-    private function differenceFromLast(string $label, string $same): ?array
+    private function differenceFromLast(string $label, string $same): ?string
     {
         $who = md5(serialize($this->view->visitor->traits));
         $last = $this->store->lastPage($label);

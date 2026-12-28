@@ -360,11 +360,13 @@ trait SiteVisits
 
         try {
             $info = $this->request('GET', '/actions/users/session-info', [], [], self::BROWSER, ['Accept: application/json']);
+            // (Craft lets an IP address log in ten times a minute)
+            $ip = '198.51.' . random_int(0, 255) . '.' . random_int(1, 254);
             $login = $this->post('/actions/users/login', [
                 'loginName' => $user->username,
                 'password' => $password,
                 'CRAFT_CSRF_TOKEN' => $info['json']['csrfTokenValue'] ?? '',
-            ], $info['cookies'], ['Accept: application/json']);
+            ], $info['cookies'], ['Accept: application/json', "X-Forwarded-For: $ip"]);
             $this->assertTrue(
                 (bool) ($login['json']['success'] ?? isset($login['json']['returnUrl'])),
                 'Logged in: ' . substr($login['body'], 0, 200)

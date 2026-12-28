@@ -27,9 +27,9 @@ final class KnownVersion
 
     /**
      * What Diagnostics says about it: `refused` (cookies, parameters and headers), `problem` (what a page did),
-     * `difference` (where two pages differ)
+     * `difference` (what's just before two pages differ)
      *
-     * @var array{refused?: string[], problem?: string, difference?: array{string, string}}
+     * @var array{refused?: string[], problem?: string, difference?: string}
      */
     public array $notes;
 

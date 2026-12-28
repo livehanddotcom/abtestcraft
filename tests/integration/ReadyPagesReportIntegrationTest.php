@@ -1,0 +1,227 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\tests\integration;
+
+use Codeception\Test\Unit;
+use Craft;
+use craft\elements\User;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\readypages\OtherCaches;
+use livehand\abtestcraft\tests\Support\ReadyVisits;
+
+/**
+ * What "Get help" and the settings page say about tested pages kept ready (Report): which are, and why one isn't
+ */
+final class ReadyPagesReportIntegrationTest extends Unit
+{
+    use ReadyVisits {
+        _after as private leaveReadySite;
+    }
+
+    /** Another letter for each visitor */
+    private const GREETING = "{% set n = (craft.app.cache.get('abtestcraft.test.n') ?: 0) + 1 %}"
+        . "{% do craft.app.cache.set('abtestcraft.test.n', n, 60) %}<p>Hello {{ 'ABCDEFGHIJ'|slice(n % 10, 1) }}nna</p>";
+
+    private ?User $admin = null;
+
+    /** @var array<string, string> */
+    private array $session = [];
+
+    protected function _after(): void
+    {
+        if ($this->admin !== null) {
+            Craft::$app->getElements()->deleteElement($this->admin, true);
+        }
+        Craft::$app->getCache()->delete('abtestcraft.readyPages.obstacle');
+        Craft::$app->getCache()->delete('abtestcraft.missedChange');
+        $this->leaveReadySite();
+    }
+
+    private function inControlPanel(string $path, string $accept): array
+    {
+        if ($this->admin === null) {
+            [$this->session, $this->admin] = $this->editorSession();
+        }
+        $response = $this->request('GET', "/admin/$path", [], $this->session, self::BROWSER, ["Accept: $accept"]);
+        $this->assertSame(200, $response['status'], substr($response['body'], 0, 500));
+
+        return $response;
+    }
+
+    /** What "Get help" says about ready pages */
+    private function report(string $which = 'full'): string
+    {
+        $text = $this->inControlPanel('actions/abtestcraft/tests/diagnostics', 'application/json')['json'][$which];
+        $this->assertSame(1, preg_match('/^## Ready pages\n(.*?)\n\n/ms', $text, $found), $text);
+
+        return $found[1];
+    }
+
+    /** What the settings page says under the switch: its tip and its warning */
+    private function settingsPage(): string
+    {
+        $page = $this->inControlPanel('settings/plugins/abtestcraft', 'text/html')['body'];
+        $document = new \DOMDocument();
+        @$document->loadHTML('<?xml encoding="utf-8" ?>' . $page);
+        $field = $document->getElementById('settings-versionCache-field');
+        $this->assertNotNull($field);
+
+        return (string) preg_replace('/\s+/', ' ', $field->textContent);
+    }
+
+    public function testItSaysWhichPagesAreReady(): void
+    {
+        $this->keepReady();
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $site = Craft::$app->getSites()->getSiteById((int) $test->siteId);
+        $page = "- /pages/original-page on {$site->handle} (test #{$test->id})";
+        $this->assertStringContainsString("\n$page: no visitors since the last change to it", $this->report());
+        $this->assertStringContainsString('Ready now: 0 of 1 tested pages. A page is ready once', $this->settingsPage());
+
+        $this->visit(100);
+        $this->visit(101);
+        $said = $this->report();
+        $this->assertStringContainsString("\n$page:\n  - Variant: not ready yet: ", $said);
+        $this->assertMatchesRegularExpression('/: \d visitors? so far got the same$/', $said);
+        $this->later(61);
+        $this->visit(102);
+        $this->visit(103);
+        $said = $this->report();
+        $this->assertMatchesRegularExpression('/\n  - Variant: ready until \d\d:\d\d UTC$/', $said);
+        $this->assertStringContainsString('Ready now: 1 of 1 tested pages.', $this->settingsPage());
+
+        $said = $this->report('hidden');
+        $this->assertMatchesRegularExpression("/\n- Test #{$test->id}:\n  - Variant: ready until/", $said);
+        $this->assertStringNotContainsString('original-page', $said);
+
+        $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited');
+        $this->assertStringEndsWith('  - Variant: not ready: something on it changed', $this->report());
+        $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
+    }
+
+    public function testAPageBelowTheTestedOneIsOnTheListOnceItHadVisitors(): void
+    {
+        $this->keepReady();
+        $original = $this->guidePage('Original guide');
+        $children = [$this->guidePage('First child', $original), $this->guidePage('Second child', $original)];
+        $this->pages['original-page'] = $original;
+        $this->pages['variant-page'] = $this->guidePage('Variant guide');
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $this->assertTrue(ABTestCraft::getInstance()->cascade->doRebuildDescendants($test));
+        $this->visit(100, path: "/{$children[0]->uri}/");
+        $this->visit(101, path: "/{$children[0]->uri}/");
+
+        $said = $this->report();
+        $this->assertStringContainsString("- /{$original->uri} on ", $said);
+        $this->assertStringContainsString("- /{$children[0]->uri} on ", $said, 'Its address ends in a slash here');
+        $this->assertStringContainsString("(below the page of test #{$test->id})", $said);
+        $this->assertStringNotContainsString((string) $children[1]->uri, $said);
+    }
+
+    /**
+     * @dataProvider reasons
+     * @param string $twig On the page
+     * @param array<string, string> $cookies With %d for a number of the visitor's own
+     */
+    public function testItSaysWhyAPageIsntReady(string $twig, string $expected, array $cookies = []): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage($twig);
+        foreach ([1, 2, 3, 4, 5, 6] as $who) {
+            $this->later($who === 3 ? 61 : 0);
+            $own = array_map(static fn(string $value) => str_replace('%d', (string) (10_000_000 + $who), $value), $cookies);
+            $this->assertFalse(self::isReady($this->visit($who, $own)));
+        }
+        $this->assertStringContainsString($expected, $this->report());
+    }
+
+    /** @return array<string, array{0: string, 1: string, 2?: array<string, string>}> */
+    public static function reasons(): array
+    {
+        return [
+            'a cookie of its own' => [
+                "{% do craft.app.response.rawCookies.add(create({
+                    class: 'yii\\\\web\\\\Cookie', name: 'seen', value: '1' })) %}",
+                "a visitor's page couldn't be kept, as it sets the cookie seen",
+            ],
+            'it counts its views' => [
+                "{% do craft.app.db.createCommand('UPDATE {{%systemmessages}} SET [[subject]] = [[subject]] WHERE 1 = 0')
+                    .execute() %}",
+                'as it writes to the database (systemmessages)',
+            ],
+            "the visitor's IP address" => [
+                "{{ craft.app.request.userIP == '1.2.3.4' ? 'office' : 'other' }}",
+                "as it's made from the visitor's IP address (if it's the same page for everyone, put `ip` in versionCacheIgnore)",
+            ],
+            "an ID the site gives its visitors" => [
+                '',
+                'Made for each visitor who has: cookie customer (versionCacheIgnore can list what no page depends on)',
+                ['customer' => 'c-%d'],
+            ],
+        ];
+    }
+
+    /** What differs can be a visitor's own: only what's just before it is shown, and nothing of the page without names */
+    public function testItSaysWhereVisitorsPagesDiffer(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(self::GREETING);
+        foreach (range(1, 9) as $who) {
+            $this->visit($who);
+        }
+        $said = $this->report();
+        $this->assertStringContainsString('<p>Hello"', $said);
+        $this->assertStringNotContainsString('nna', $said);
+        $this->assertMatchesRegularExpression('/made for each visitor until \d\d:\d\d UTC, as it was another one each time/', $said);
+        $said = $this->report('hidden');
+        $this->assertStringContainsString('as it was another one each time', $said);
+        $this->assertStringNotContainsString('Hello', $said);
+    }
+
+    /**
+     * A module's code that's only there on the site: the control panel can't see it by itself
+     */
+    public function testItSaysWhatRulesItOutOnTheSite(): void
+    {
+        $this->keepReady([], 'if (Craft::$app->getRequest()->getIsSiteRequest()) {
+            \yii\base\Event::on(\craft\controllers\TemplatesController::class, "beforeAction", fn() => null); }');
+        $this->createTest(['trafficSplit' => 100]);
+        $this->assertStringContainsString('no visitors since the last change to it', $this->report());
+
+        $this->visit(1);
+        $this->assertStringStartsWith(
+            "- On, but every page is made for each visitor: the site's own code runs before each page",
+            $this->report(),
+        );
+        $page = $this->settingsPage();
+        $this->assertStringContainsString('This site runs its own code before each page', $page);
+        $this->assertStringNotContainsString('Ready now', $page);
+    }
+
+    public function testItSaysWhenItsOff(): void
+    {
+        $this->keepReady(['versionCache' => false]);
+        $this->createTest(['trafficSplit' => 100]);
+        $this->visit(1);
+        $this->assertSame('- Off', $this->report());
+        $this->assertStringNotContainsString('Ready now', $this->settingsPage());
+    }
+
+    public function testItSaysThatServersHaveCachesOfTheirOwn(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->makeReady();
+        $this->elsewhere(static fn() => OtherCaches::tell());
+
+        $said = $this->report();
+        $this->assertStringContainsString("- Craft's cache isn't the same everywhere", $said);
+        $this->assertStringContainsString('(by ' . gethostname() . ' (cli))', $said);
+        $this->assertStringContainsString('not ready: something on it changed', $said);
+        $this->assertStringNotContainsString((string) gethostname(), $this->report('hidden'));
+    }
+}

@@ -88,7 +88,11 @@ final class SeenPages
         ];
     }
 
-    /** @return array<int, array{id: string, hash: string, shared: bool, made: int, until: int}> By place */
+    /**
+     * @return array<int, array{
+     *     id: string, hash: string, by: string[], networks: string[], shared: bool, made: int, until: int
+     * }> By place
+     */
     public function pages(): array
     {
         return $this->pages;

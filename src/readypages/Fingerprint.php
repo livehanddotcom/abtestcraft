@@ -18,6 +18,9 @@ final class Fingerprint
     private const NAMES = 'id|for|form|list|headers|usemap|popovertarget|commandfor|aria-[\w-]+|data-[\w-]+|on\w+'
         . '|x-[\w:.-]+|[@:][\w:.-]+|hx-target|hx-swap-oob';
 
+    /** How much of a page difference() shows, in bytes */
+    private const DIFFERENCE = 100;
+
     public static function of(string $page): string
     {
         return md5(self::withoutRandomIds($page));
@@ -107,24 +110,18 @@ final class Fingerprint
     }
 
     /**
-     * Where two pages first differ, for people: a few words of each
-     *
-     * @return array{string, string}|null
+     * Where two pages first differ, for people: the last thing they have in common. (Not what differs: that can be
+     * the visitor's own.)
      */
-    public static function difference(string $page, string $other): ?array
+    public static function difference(string $page, string $other): ?string
     {
         [$page, $other] = [self::withoutRandomIds($page), self::withoutRandomIds($other)];
         if ($page === $other) {
             return null;
         }
-        $at = strspn($page ^ $other, "\0");
-        $from = max(0, $at - 40);
-        $cut = static fn(string $text) => trim((string) preg_replace(
-            '/\s+/',
-            ' ',
-            mb_scrub(str_replace("\0", '', substr($text, $from, 120)), 'UTF-8'),
-        ));
+        $same = strspn($page ^ $other, "\0");
+        $end = substr($page, max(0, $same - self::DIFFERENCE), min($same, self::DIFFERENCE));
 
-        return [$cut($page), $cut($other)];
+        return trim((string) preg_replace('/\s+/', ' ', mb_scrub(str_replace("\0", '', $end), 'UTF-8')));
     }
 }

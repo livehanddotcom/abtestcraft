@@ -84,12 +84,8 @@ final class OtherCaches
         if (self::isKnown($last, $known)) {
             return false;
         }
-        $cache = Craft::$app->getCache();
-        if (is_array($known)) {
-            $cache->set(self::MISSED, ['at' => time(), 'by' => explode(' ', $last, 2)[1] ?? ''], self::MISSED_LIFE);
-        }
-        CacheTags::drop([self::TAG]);
-        $cache->set(self::LAST_CHANGE, [$last], 0);
+        self::catchUp($last, $known);
+        Craft::$app->getCache()->set(self::LAST_CHANGE, [$last], 0);
 
         return true;
     }
@@ -133,6 +129,16 @@ final class OtherCaches
         return in_array($last, is_array($known) ? $known : [''], true);
     }
 
+    /** This cache missed the last change, or was just emptied */
+    private static function catchUp(string $last, mixed $known): void
+    {
+        if (is_array($known)) {
+            $missed = ['at' => time(), 'by' => explode(' ', $last, 2)[1] ?? ''];
+            Craft::$app->getCache()->set(self::MISSED, $missed, self::MISSED_LIFE);
+        }
+        CacheTags::drop([self::TAG]);
+    }
+
     private static function name(bool $isToldHere): void
     {
         $cache = Craft::$app->getCache();
@@ -140,9 +146,10 @@ final class OtherCaches
             $last = self::last();
             $name = self::newName();
             if ($isToldHere) {
-                if (!self::isKnown($last, $cache->get(self::LAST_CHANGE))) {
+                $known = $cache->get(self::LAST_CHANGE);
+                if (!self::isKnown($last, $known)) {
                     // (It was told of this one, but not of an earlier one)
-                    CacheTags::drop([self::TAG]);
+                    self::catchUp($last, $known);
                 }
                 // It knows the name before anyone can ask for it
                 $cache->set(self::LAST_CHANGE, [$last, $name], 0);

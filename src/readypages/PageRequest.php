@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\readypages;
 
 use Craft;
+use craft\base\Element;
 use craft\models\Site;
 use craft\web\Request;
 use livehand\abtestcraft\ABTestCraft;
@@ -164,6 +165,33 @@ final class PageRequest
         ], JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
+    /**
+     * Where what's known about a page can be kept, for Report. Which one it is depends on how visitors get there: a
+     * site behind a proxy can take their address for one with http, and links can end in a slash.
+     *
+     * @param string $path As TestedPages has it
+     * @return string[]
+     */
+    public static function keysOf(Site $site, string $path): array
+    {
+        $page = TestedPages::testAt((int) $site->id, $path);
+        if ($page === null) {
+            return [];
+        }
+        $request = Craft::$app->getRequest();
+        $origin = $request instanceof Request ? (string) $request->getHostInfo() : '';
+        $host = self::hostOf($site) ?? preg_replace('~^https?://~i', '', $origin);
+        $path = self::withNormalEscapes('/' . self::pathOf($site, $path === Element::HOMEPAGE_URI ? '' : $path));
+        $keys = [];
+        foreach (["https://$host$path", "http://$host$path"] as $address) {
+            foreach (array_unique([$address, rtrim($address, '/') . '/']) as $either) {
+                $keys[] = self::keyOf((int) $site->id, $either, ...$page);
+            }
+        }
+
+        return $keys;
+    }
+
     /** Whether there's anything in the visitor's session. One that a template only looked into is empty. */
     public static function sessionHasContent(): bool
     {
@@ -191,25 +219,38 @@ final class PageRequest
      */
     private static function address(Request $request, Site $site): ?string
     {
-        $base = (string) $site->getBaseUrl();
         $origin = (string) $request->getHostInfo();
-        $host = parse_url($base, PHP_URL_HOST);
-        if ($host) {
-            $port = parse_url($base, PHP_URL_PORT);
-            $host = function_exists('idn_to_ascii') ? (idn_to_ascii($host) ?: $host) : $host;
-            $expected = $host . ($port ? ":$port" : '');
-            if (strcasecmp((string) preg_replace('~^https?://~i', '', $origin), $expected) !== 0) {
-                return null;
-            }
+        $host = self::hostOf($site);
+        if ($host !== null && strcasecmp((string) preg_replace('~^https?://~i', '', $origin), $host) !== 0) {
+            return null;
         }
 
         $path = explode('?', $request->getUrl(), 2)[0];
-        $expected = trim(trim((string) parse_url($base, PHP_URL_PATH), '/') . '/' . $request->getPathInfo(), '/');
+        $expected = self::pathOf($site, $request->getPathInfo());
         $isItsOwn = in_array(rawurldecode($path), ["/$expected", "/$expected/"], true)
             && $request->getFullUri() === $expected
             && self::withNormalEscapes($path) === $path;
 
         return $isItsOwn ? $origin . $path : null;
+    }
+
+    /** The site's host, with its port if it has one of its own; null when its address doesn't say */
+    private static function hostOf(Site $site): ?string
+    {
+        $url = parse_url((string) $site->getBaseUrl());
+        $host = $url['host'] ?? '';
+        if ($host === '') {
+            return null;
+        }
+        $host = function_exists('idn_to_ascii') ? (idn_to_ascii($host) ?: $host) : $host;
+
+        return $host . (isset($url['port']) ? ":{$url['port']}" : '');
+    }
+
+    /** Where a page is on that host, without a slash at either end */
+    private static function pathOf(Site $site, string $path): string
+    {
+        return trim(trim((string) parse_url((string) $site->getBaseUrl(), PHP_URL_PATH), '/') . "/$path", '/');
     }
 
     /** A path with only those characters written as `%XX` that have to be, as browsers do */

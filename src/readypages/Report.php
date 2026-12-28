@@ -1,0 +1,265 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\readypages;
+
+use Craft;
+use craft\base\Element;
+use craft\models\Site;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\TestedPages;
+use livehand\abtestcraft\models\Decision;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\services\ReadyPagesService;
+
+/**
+ * Which tested pages are ready now, and why another one isn't, for people: "Get help" (DiagnosticsService) and the
+ * settings page
+ */
+final class Report
+{
+    /** Pages looked at, and shown, at most. Tested pages come first, then the pages below them. */
+    private const LOOKED_AT = 100;
+    private const SHOWN = 20;
+
+    private const OBSTACLES = [
+        ReadyPagesService::DEV_MODE => 'dev mode is on',
+        ReadyPagesService::NO_CACHE => 'Craft\'s cache keeps nothing on this site',
+        ReadyPagesService::OWN_RULES => 'the site has its own version of the plugin\'s decider or routing service',
+        ReadyPagesService::OWN_CODE => 'the site\'s own code runs before each page (EVENT_BEFORE_ACTION of Craft\'s '
+            . 'TemplatesController)',
+    ];
+
+    /** What RenderWatch, PageLearner and SeenPages give as the reason */
+    private const REASONS = [
+        'cache' => 'Craft\'s cache didn\'t keep it',
+        'call' => 'it asks another server for something',
+        'chance' => 'it\'s made with chance',
+        'content' => 'something changes it after its template was rendered',
+        'cookie' => 'it sets the cookie %s',
+        'database' => 'it reads another database than Craft\'s',
+        SeenPages::PAUSED_DIFFERS => 'it was another one each time',
+        'images' => 'images on it are still to be made',
+        'ip' => 'it\'s made from the visitor\'s IP address',
+        'location' => 'it looks up where the visitor is',
+        'noPage' => 'visitors were sent to another page',
+        'pages' => 'a second page is rendered with it',
+        'personal' => 'something only one visitor has is on it (their IP address, an ID from a link)',
+        'private' => 'it says it\'s for one visitor (Cache-Control)',
+        'session' => 'something is in the visitor\'s session',
+        'status' => 'its status isn\'t 200',
+        'tags' => 'Craft can\'t say what it\'s made from (its cache tags)',
+        'type' => 'it isn\'t HTML in UTF-8',
+        SeenPages::PAUSED_VARIES => 'visitors who should have got the same one got another',
+        'vary' => 'it says it depends on cookies or on who\'s signed in (Vary)',
+        'write' => 'it writes to the database (%s)',
+    ];
+
+    /** @return string[] For "Get help"; the pages of $of come first */
+    public static function lines(?Test $of, bool $hideNames): array
+    {
+        $plugin = ABTestCraft::getInstance();
+        if (!$plugin->getSettings()?->versionCache) {
+            return ['- Off'];
+        }
+        $obstacle = $plugin->readyPages->obstacleOnSite();
+        if ($obstacle !== null) {
+            return ['- On, but every page is made for each visitor: ' . (self::OBSTACLES[$obstacle] ?? $obstacle)];
+        }
+        $lines = [
+            '- On. A page is ready once two visitors got the same one, a minute or more apart, until something on it '
+                . 'changes or for half an hour.',
+            ...self::otherCaches($hideNames),
+        ];
+        $pages = self::pages($of);
+        foreach (array_slice($pages, 0, self::SHOWN) as $page) {
+            array_push($lines, ...self::linesOf($page, $hideNames));
+        }
+        $more = count($pages) - self::SHOWN;
+
+        return match (true) {
+            $pages === [] => [...$lines, '- No page is in a running test'],
+            $more > 0 => [...$lines, "- And $more more"],
+            default => $lines,
+        };
+    }
+
+    /** @return array{ready: int, all: int}|null How many of the running tests' own pages are ready; null: it's off */
+    public static function summary(): ?array
+    {
+        $plugin = ABTestCraft::getInstance();
+        if (!$plugin->getSettings()?->versionCache || $plugin->readyPages->obstacleOnSite() !== null) {
+            return null;
+        }
+        $tested = array_filter(self::pages(), static fn(array $page) => $page['testId'] > 0);
+        $ready = array_filter($tested, static fn(array $page) => array_filter(
+            $page['versions'],
+            static fn(KnownVersion $known) => self::isCurrent($known) && self::readyPagesOf($known) !== [],
+        ) !== []);
+
+        return ['ready' => count($ready), 'all' => count($tested)];
+    }
+
+    /**
+     * Pages in running tests. Of those below a tested page only the ones visitors came to.
+     *
+     * @return list<array{site: Site, path: string, testId: int, versions: array<string, KnownVersion>}>
+     */
+    private static function pages(?Test $first = null): array
+    {
+        $pages = [];
+        $running = ABTestCraft::getInstance()->tests->getActiveTests();
+        foreach (array_unique(array_map(static fn(Test $test) => (int) $test->siteId, $running)) as $siteId) {
+            $site = Craft::$app->getSites()->getSiteById($siteId, true);
+            foreach ($site === null ? [] : TestedPages::inRunningTests($siteId) as $path => $testId) {
+                $pages[] = ['site' => $site, 'path' => (string) $path, 'testId' => $testId];
+            }
+        }
+        usort($pages, static fn(array $a, array $b) => [abs($a['testId']) !== $first?->id, $a['testId'] < 0]
+            <=> [abs($b['testId']) !== $first?->id, $b['testId'] < 0]);
+        $found = [];
+        foreach (array_slice($pages, 0, self::LOOKED_AT) as $page) {
+            $page['versions'] = self::versionsAt($page['site'], $page['path']);
+            if ($page['testId'] > 0 || $page['versions'] !== []) {
+                $found[] = $page;
+            }
+        }
+
+        return $found;
+    }
+
+    /** @return array<string, KnownVersion> */
+    private static function versionsAt(Site $site, string $path): array
+    {
+        $best = [];
+        foreach (PageRequest::keysOf($site, $path) as $key) {
+            $store = new PageStore(Craft::$app->getCache(), Craft::$app->getMutex(), $key, '', static fn() => false);
+            $versions = $store->versions();
+            $isReady = array_filter($versions, static fn(KnownVersion $known) => $known->seen->hasShared()) !== [];
+            if ($isReady) {
+                return $versions;
+            }
+            $best = $best ?: $versions;
+        }
+
+        return $best;
+    }
+
+    /**
+     * Servers with a cache of their own, as far as it's known
+     *
+     * @return string[]
+     */
+    private static function otherCaches(bool $hideNames): array
+    {
+        OtherCaches::hasMissedOne(Craft::$app->getCache()->get(OtherCaches::LAST_CHANGE));
+        $missed = OtherCaches::lastMissed();
+        if ($missed === null) {
+            return [];
+        }
+        $by = $hideNames ? '' : " (by {$missed['by']})";
+
+        return [
+            '- Craft\'s cache isn\'t the same everywhere: something changed that this server\'s wasn\'t told of' . $by
+                . ', last seen ' . gmdate('Y-m-d H:i', $missed['at']) . ' UTC. Each cache has ready pages of its own; '
+                . 'these are the ones here' . ($hideNames ? '' : ' (' . gethostname() . ')') . '.',
+        ];
+    }
+
+    /**
+     * @param array{site: Site, path: string, testId: int, versions: array<string, KnownVersion>} $page
+     * @return string[]
+     */
+    private static function linesOf(array $page, bool $hideNames): array
+    {
+        ['site' => $site, 'path' => $path, 'testId' => $testId, 'versions' => $versions] = $page;
+        $test = ABTestCraft::getInstance()->tests->getTestById(abs($testId));
+        $address = $path === Element::HOMEPAGE_URI ? '/' : "/$path";
+        $of = ($testId < 0 ? 'below the page of test #' : 'test #') . abs($testId);
+        $name = $hideNames ? ucfirst($of) : "$address on {$site->handle} ($of)";
+        $refused = $versions[ReadyPagesService::ANY_VERSION]->notes['refused'] ?? [];
+        unset($versions[ReadyPagesService::ANY_VERSION]);
+        if ($versions === [] && $refused === []) {
+            return ["- $name: no visitors since the last change to it"];
+        }
+        $lines = ["- $name:"];
+        // (The original first)
+        $order = array_fill_keys($test?->getVersionKeys() ?? [], null);
+        foreach (array_replace(array_intersect_key($order, $versions), $versions) as $label => $known) {
+            $version = $label === Decision::UNCOUNTED ? 'Not in the test' : (string) $test?->getVersionLabel($label);
+            $lines[] = "  - $version: " . self::stateOf($known, $hideNames);
+        }
+        if ($refused !== []) {
+            $lines[] = '  - Made for each visitor who has: ' . implode(', ', $refused)
+                . ' (versionCacheIgnore can list what no page depends on)';
+        }
+
+        return $lines;
+    }
+
+    private static function stateOf(KnownVersion $known, bool $hideNames): string
+    {
+        $now = time();
+        $ready = self::readyPagesOf($known);
+        $paused = $known->seen->pausedAt($now);
+        $problem = $known->notes['problem'] ?? null;
+        $difference = $known->notes['difference'] ?? null;
+        $visitors = array_map(static fn(array $page) => count($page['by']), $known->seen->pages());
+        $said = array_filter([match (true) {
+            $ready !== [] && !self::isCurrent($known) => 'not ready: something on it changed',
+            $ready !== [] => self::readyTill($ready, $now),
+            $paused !== null => 'made for each visitor until ' . gmdate('H:i', $paused['until']) . ' UTC, as '
+                . self::reason($paused['why']),
+            $visitors !== [] => 'not ready yet: ' . max($visitors)
+                . (max($visitors) === 1 ? ' visitor' : ' visitors') . ' so far got the same',
+            default => $problem === null ? 'not ready yet' : null,
+        }]);
+        if ($problem !== null && $problem !== ($paused['why'] ?? null)) {
+            $said[] = 'a visitor\'s page couldn\'t be kept, as ' . self::reason($problem);
+        }
+        if ($difference !== null && !$hideNames) {
+            $said[] = "two visitors' pages differed after \"$difference\"";
+        }
+
+        return implode('; ', $said);
+    }
+
+    /** @param non-empty-list<array{until: int, networks: string[]}> $ready */
+    private static function readyTill(array $ready, int $now): string
+    {
+        $until = max(array_column($ready, 'until'));
+        $time = gmdate('H:i', $until) . ' UTC';
+        $isForAll = max(array_map(static fn(array $page) => count($page['networks']), $ready)) >= SeenPages::NETWORKS;
+
+        return ($until > $now ? "ready until $time" : "was ready until $time, and is made again for the next visitor")
+            . (count($ready) > 1 ? ' (' . count($ready) . ' pages: visitors get different ones)' : '')
+            . ($isForAll ? '' : ', for the networks it was seen in (for all after three)');
+    }
+
+    /** @return list<array{until: int, networks: string[]}> Pages others get */
+    private static function readyPagesOf(KnownVersion $known): array
+    {
+        return array_values(array_filter($known->seen->pages(), static fn(array $page) => $page['shared']));
+    }
+
+    /** Whether nothing its pages were made from changed since */
+    private static function isCurrent(KnownVersion $known): bool
+    {
+        $cache = Craft::$app->getCache();
+
+        return $known->sources !== null
+            && $known->sources->hasSameFiles() !== false
+            && $known->sources->isCurrent($cache->multiGet($known->sources->keys($cache)));
+    }
+
+    /** @param string $why One of REASONS, some with a name: `cookie x` */
+    private static function reason(string $why): string
+    {
+        [$what, $name] = explode(' ', $why, 2) + [1 => ''];
+        $mayBeHarmless = in_array($what, ['call', 'ip'], true);
+
+        return sprintf(self::REASONS[$what] ?? $why, $name)
+            . ($mayBeHarmless ? " (if it's the same page for everyone, put `$what` in versionCacheIgnore)" : '');
+    }
+}

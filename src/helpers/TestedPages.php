@@ -82,6 +82,24 @@ final class TestedPages
         return $testId === 0 ? null : [$testId, (string) self::generation($siteId)];
     }
 
+    /**
+     * Every page in a running test that has its address in the map
+     *
+     * @return array<array-key, int> As testAt() has it, by the address as it is
+     */
+    public static function inRunningTests(int $siteId): array
+    {
+        $tests = array_filter(self::addresses($siteId));
+        // (One with capitals is in it in lower case too)
+        foreach (array_map('strval', array_keys($tests)) as $address) {
+            if (mb_strtolower($address) !== $address) {
+                unset($tests[mb_strtolower($address)]);
+            }
+        }
+
+        return $tests;
+    }
+
     /** What's another after every change to a test, or to the pages below one. Null when the cache was just emptied. */
     public static function generation(int $siteId): ?string
     {

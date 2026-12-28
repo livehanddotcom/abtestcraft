@@ -29,6 +29,7 @@ use livehand\abtestcraft\readypages\PageLearner;
 use livehand\abtestcraft\readypages\PageRequest;
 use livehand\abtestcraft\readypages\PageStore;
 use livehand\abtestcraft\readypages\RenderWatch;
+use livehand\abtestcraft\readypages\Report;
 use livehand\abtestcraft\readypages\WatchedCommand;
 use yii\base\Application;
 use yii\base\Event;
@@ -54,13 +55,17 @@ class ReadyPagesService extends Component
     private const ROUTE = 'abtestcraft/ready-page/send';
 
     /** Where names that send visitors the ordinary way are noted, whatever their version */
-    private const ANY_VERSION = '*';
+    public const ANY_VERSION = '*';
 
     /** What can rule it out (obstacle()) */
     public const DEV_MODE = 'devMode';
     public const NO_CACHE = 'noCache';
     public const OWN_RULES = 'ownRules';
     public const OWN_CODE = 'ownCode';
+
+    /** What ruled it out when a tested page was last viewed (obstacleOnSite()) */
+    private const FOUND_OBSTACLE = 'abtestcraft.readyPages.obstacle';
+    private const FOUND_FOR = 900;
 
     /** One in this many visitors gets a page that's ready made again, to see that it's still the same (0: none) */
     public int $spotCheckEvery = 100;
@@ -115,6 +120,33 @@ class ReadyPagesService extends Component
         };
     }
 
+    /**
+     * The same, as visitors of the site have it: a module's code can be there only when it shows a page. In the
+     * control panel that's what the last view of a tested page found, up to a quarter of an hour ago.
+     */
+    public function obstacleOnSite(): ?string
+    {
+        $found = Craft::$app->getCache()->get(self::FOUND_OBSTACLE);
+
+        return $this->obstacle() ?? (is_string($found) ? $found : null);
+    }
+
+    /**
+     * How many of the running tests' own pages are ready now, for the settings page
+     *
+     * @return array{ready: int, all: int}|null Null when it's off, or can't be told
+     */
+    public function summary(): ?array
+    {
+        try {
+            return Report::summary();
+        } catch (\Throwable $e) {
+            FailOpen::log('Counting the ready pages', $e);
+
+            return null;
+        }
+    }
+
     /** Before Craft looks up the page. (Not FailOpen::run(): that would run database statements on every page.) */
     public function prepare(): void
     {
@@ -123,7 +155,11 @@ class ReadyPagesService extends Component
             $isOn = $settings instanceof Settings && $settings->versionCache
                 && !Craft::$app->getConfig()->getGeneral()->devMode;
             $view = $isOn ? PageRequest::current($settings->versionCacheIgnore) : null;
-            if ($view === null || $this->obstacle() !== null) {
+            $obstacle = $view === null ? null : $this->obstacle();
+            if ($obstacle !== null) {
+                Craft::$app->getCache()->add(self::FOUND_OBSTACLE, $obstacle, self::FOUND_FOR);
+            }
+            if ($view === null || $obstacle !== null) {
                 return;
             }
             $this->view = $view;
