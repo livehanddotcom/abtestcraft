@@ -132,6 +132,8 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
     public static function busyPages(): array
     {
         $write = 'UPDATE {{%systemmessages}} SET [[subject]] = [[subject]] WHERE 1 = 0';
+        $form = '<form method="post">{{ csrfInput() }}</form>';
+        $private = "{% header 'Cache-Control: private' %}";
 
         return [
             'it counts its views' => ["{% do craft.app.db.createCommand('$write').execute() %}"],
@@ -150,6 +152,12 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
             'it ends early' => ['{% exit %}'],
             'it says it is missing' => ['{% do craft.app.response.setStatusCode(404) %}'],
             'it is no HTML' => ["{% header 'Content-Type: application/xhtml+xml' %}"],
+            'it says it is for one visitor' => [$private],
+            // (Craft's form token has headers of its own, which take the place of those from above it)
+            '... below its form' => [$form . $private],
+            '... above its form' => [$private . $form],
+            '... in other words' => ["{% do craft.app.response.headers.set('cache-control', 'no-store') %}$form"],
+            '... in Craft\'s words, below its form' => [$form . '{% do craft.app.response.setNoCacheHeaders() %}'],
         ];
     }
 

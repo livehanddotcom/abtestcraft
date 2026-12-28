@@ -53,6 +53,9 @@ final class RenderWatch
     private const CACHE_CONTROL = 'no-cache, private';
     private const PLUGIN_CACHE_CONTROL = 'private, no-cache';
 
+    /** Craft's for a page with a form token */
+    private const TOKENS_CACHE_CONTROL = 'no-cache, no-store, must-revalidate';
+
     /** What the clocks of a site's servers may differ by, and a copy of the database be behind by, in seconds */
     public static float $clocksDiffer = 2;
     public static float $copiesBehind = 15;
@@ -80,6 +83,9 @@ final class RenderWatch
 
     /** How long the page can be kept, as Craft works it out (an entry on it expires, say), in seconds */
     public ?int $duration = null;
+
+    /** Whether Craft's form token took the place of whatever the page said about caches above its form */
+    public bool $isOverruled = false;
 
     /** The response once the page was made, and in the end as it's sent */
     public ?ResponseHeaders $after = null;
@@ -215,6 +221,12 @@ final class RenderWatch
         return preg_match('~assets\\\\*/generate-transform~', (string) $this->html) === 1;
     }
 
+    /** Something says how long the page is right, in seconds, or doesn't */
+    public function endsAfter(?int $lifetime): void
+    {
+        $this->duration = $lifetime === null ? $this->duration : min($this->duration ?? $lifetime, $lifetime);
+    }
+
     /** @return string[] What was read from the database for it */
     public function statements(): array
     {
@@ -313,10 +325,7 @@ final class RenderWatch
         }
         $this->after = ResponseHeaders::now();
         // `{% expires in 5 minutes %}`: that's how long it's right
-        preg_match_all('/\b(?:s-)?max-?age\s*=\s*"?(\d+)/i', $this->after->get('cache-control'), $ages);
-        foreach (array_filter(array_map('intval', $ages[1])) as $age) {
-            $this->duration = min($this->duration ?? $age, $age);
-        }
+        $this->endsAfter(ResponseHeaders::ageIn($this->after->get('cache-control')));
         if (preg_match('/\b(?:cookie|authorization)\b|\*/i', $this->after->get('vary')) === 1) {
             $this->problem ??= 'vary';
         }
@@ -325,7 +334,7 @@ final class RenderWatch
         }
     }
 
-    /** A page that says it's for one visitor only. (Craft's form token makes a page say `no-store` by itself.) */
+    /** A page that says it's for one visitor only. (Craft's form token makes a page say so by itself.) */
     private function checkCacheControl(string $html): void
     {
         $says = ResponseHeaders::now()->get('cache-control');
@@ -334,8 +343,9 @@ final class RenderWatch
 
             return;
         }
+        $this->isOverruled = $says === self::TOKENS_CACHE_CONTROL && CsrfToken::isIn($html);
         $isBlitz = $says === ABTestCraft::getInstance()->pageCache->getBlitzCacheControl();
-        if (preg_match('/\b(?:private|no-store)\b/i', $says) === 1 && !$isBlitz && !CsrfToken::isIn($html)) {
+        if (preg_match('/\b(?:private|no-store)\b/i', $says) === 1 && !$isBlitz && !$this->isOverruled) {
             $this->problem ??= 'private';
         }
     }

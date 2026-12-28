@@ -710,17 +710,32 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->assertTrue(self::isReady($this->visit(6)));
     }
 
-    public function testAPageSaysHowLongItsRight(): void
+    /** @dataProvider pagesWithALifetime */
+    public function testAPageSaysHowLongItsRight(string $twig): void
     {
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
-        // (`{% expires in 2 minutes %}`, which Craft's first versions didn't have)
-        $this->addToPage('{% do craft.app.response.setCacheHeaders(120) %}');
+        $this->addToPage($twig);
         $made = $this->makeReady();
-        $this->assertPrivate($made);
+        $this->assertMatchesRegularExpression('/\b(?:private|no-store)\b/', $made['headers']['cache-control']);
         $this->assertTrue(self::isReady($this->visit(1)));
         $this->later(121);
         $this->assertFalse(self::isReady($this->visit(2)));
+    }
+
+    /** @return array<string, string[]> */
+    public static function pagesWithALifetime(): array
+    {
+        // (`{% expires in 2 minutes %}`, which Craft's first versions didn't have)
+        $says = '{% do craft.app.response.setCacheHeaders(120) %}';
+        $form = '<form method="post">{{ csrfInput() }}</form>';
+
+        return [
+            'to every cache' => [$says],
+            'below its form' => [$form . $says],
+            'above its form, whose token has headers of its own' => [$says . $form],
+            'above its form, with a header' => ["{% header 'Cache-Control: public, max-age=120' %}$form"],
+        ];
     }
 
     /**

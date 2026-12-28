@@ -33,6 +33,14 @@ final class UsedFiles
     private const CALL = '/\b(?:curl_exec|curl_multi_exec|fsockopen|stream_socket_client|SoapClient)\b'
         . '|\bfile_get_contents\(\s*["\']https?:/i';
 
+    /**
+     * What a template says about how long its page is right: `{% expires in 5 minutes %}`, `{% header "Cache-Control:
+     * private" %}`. (Browsers don't go by a `<meta>` that says so.)
+     */
+    private const LIFETIME = '/\{%[-~]?\s*expires\b.*?%\}|(?<![\w-])(?<!http-equiv=["\'])Cache-Control\b[^\n%}]*'
+        . '|\bset(?:No)?CacheHeaders\b[^\n%}]*/is';
+    private const LIFETIME_UNKNOWN = '/\b(?:expires|private|no-store|set(?:No)?CacheHeaders|max-?age\s*=(?!\s*"?\d))/i';
+
     /** A table it reads: `->from('{{%opening_hours}}')`, or the one of a record */
     private const READS = '/(?:from|join|\btableName)\b[^;]{0,300}?\{\{%(\w+)\}\}/i';
 
@@ -86,6 +94,26 @@ final class UsedFiles
     public function mentionCall(): bool
     {
         return preg_grep(self::CALL, $this->code()) !== [];
+    }
+
+    /**
+     * How long the page is right by what its templates say, in seconds: 0 if it's for one visitor only, or if that
+     * can't be told by reading them. Null when they don't say.
+     */
+    public function statedLifetime(): ?int
+    {
+        $templates = preg_grep('/\.php$/', array_keys($this->code()), PREG_GREP_INVERT) ?: [];
+        $twig = implode("\n", array_intersect_key($this->code(), array_flip($templates)));
+        preg_match_all(self::LIFETIME, (string) preg_replace('/\{#.*?#\}/s', '', $twig), $found);
+        $lifetimes = array_map(static fn(string $said): ?int => match (true) {
+            preg_match('/\bexpires\s+in\s+(\d+\s+\w+)/i', $said, $in) === 1 => (int) strtotime("+$in[1]", 0),
+            preg_match('/\bsetCacheHeaders\(\s*(\d+)/i', $said, $in) === 1 => (int) $in[1],
+            preg_match(self::LIFETIME_UNKNOWN, $said) === 1 => 0,
+            default => ResponseHeaders::ageIn($said),
+        }, $found[0]);
+        $lifetimes = array_filter($lifetimes, 'is_int');
+
+        return $lifetimes === [] ? null : min($lifetimes);
     }
 
     /**

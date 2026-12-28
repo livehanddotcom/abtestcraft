@@ -67,6 +67,15 @@ final class ResponseHeaders
         return implode(', ', $this->values[$name] ?? []);
     }
 
+    /** How long a Cache-Control header says that a cache may keep the page, in seconds, if it does */
+    public static function ageIn(string $cacheControl): ?int
+    {
+        preg_match_all('/\b(?:s-)?max-?age\s*=\s*"?(\d+)/i', $cacheControl, $ages);
+        $ages = array_filter(array_map('intval', $ages[1]));
+
+        return $ages === [] ? null : min($ages);
+    }
+
     /** @return string[] Content Security Policies, also ones that only report */
     public function policies(): array
     {

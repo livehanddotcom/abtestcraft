@@ -83,7 +83,10 @@ final class PageLearner
         $made = Fingerprint::of($same);
         $isKnown = ($this->store->versions()[$label] ?? null)
             ?->seen->isFromOthers($made, $this->view->visitor) ?? false;
+        $stated = $this->watch->isOverruled ? $files->statedLifetime() : null;
+        $this->watch->endsAfter($stated);
         $problem = match (true) {
+            $stated === 0 => 'private',
             $this->isByChance($files) => 'chance',
             // (Something others got too is on the page by coincidence)
             !$isKnown && $this->isPersonal($page['html'], serialize($headers)) => 'personal',
