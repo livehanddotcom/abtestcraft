@@ -66,7 +66,7 @@
     errors: settings.getErrors('versionCache'),
     disabled: settings.isSetInConfigFile('versionCache'),
     warning: [settings.settingWarning('versionCache'), obstacles[plugin.readyPages.obstacleOnSite()] ?? null]|filter|join(' '),
-    tip: (ready.all ?? 0) ? 'Ready now: {ready} of {all} tested pages.'|t('abtestcraft', ready) ~ (ready.ready < ready.all ? ' ' ~ 'A page is ready once two visitors got the same one, a minute or more apart. “Get help” below says why one isn’t.'|t('abtestcraft')),
+    tip: (ready.all ?? 0) ? 'Ready now: {ready} of {all} tested pages.'|t('abtestcraft', ready) ~ (ready.ready < ready.all ? ' ' ~ 'A page is ready once two visitors of each version got the same one, a minute or more apart. “Get help” below says why one isn’t.'|t('abtestcraft')),
 }) }}
 
 <hr>

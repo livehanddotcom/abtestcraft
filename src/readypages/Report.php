@@ -68,8 +68,8 @@ final class Report
             return ['- On, but every page is made for each visitor: ' . (self::OBSTACLES[$obstacle] ?? $obstacle)];
         }
         $lines = [
-            '- On. A page is ready once two visitors got the same one, a minute or more apart, until something on it '
-                . 'changes or for half an hour.',
+            '- On. A page is ready once two visitors of each version got the same one, a minute or more apart, until '
+                . 'something on it changes or for half an hour.',
             ...self::otherCaches($hideNames),
         ];
         $pages = self::pages($of);
@@ -92,11 +92,8 @@ final class Report
         if (!$plugin->getSettings()?->versionCache || $plugin->readyPages->obstacleOnSite() !== null) {
             return null;
         }
-        $tested = array_filter(self::pages(), static fn(array $page) => $page['testId'] > 0);
-        $ready = array_filter($tested, static fn(array $page) => array_filter(
-            $page['versions'],
-            static fn(KnownVersion $known) => self::isCurrent($known) && self::readyPagesOf($known) !== [],
-        ) !== []);
+        $tested = array_filter(self::pages(), static fn(array $page) => !$page['isBelow']);
+        $ready = array_filter($tested, static fn(array $page) => self::versionsWaitedFor($page) === []);
 
         return ['ready' => count($ready), 'all' => count($tested)];
     }
@@ -104,29 +101,50 @@ final class Report
     /**
      * Pages in running tests. Of those below a tested page only the ones visitors came to.
      *
-     * @return list<array{site: Site, path: string, testId: int, versions: array<string, KnownVersion>}>
+     * @return list<array{site: Site, path: string, test: Test, isBelow: bool, versions: array<string, KnownVersion>}>
      */
     private static function pages(?Test $first = null): array
     {
         $pages = [];
-        $running = ABTestCraft::getInstance()->tests->getActiveTests();
+        $running = array_column(ABTestCraft::getInstance()->tests->getActiveTests(), null, 'id');
+        ABTestCraft::getInstance()->variants->preload(array_keys($running));
         foreach (array_unique(array_map(static fn(Test $test) => (int) $test->siteId, $running)) as $siteId) {
             $site = Craft::$app->getSites()->getSiteById($siteId, true);
             foreach ($site === null ? [] : TestedPages::inRunningTests($siteId) as $path => $testId) {
-                $pages[] = ['site' => $site, 'path' => (string) $path, 'testId' => $testId];
+                $test = $running[abs($testId)] ?? null;
+                if ($test !== null) {
+                    $pages[] = ['site' => $site, 'path' => (string) $path, 'test' => $test, 'isBelow' => $testId < 0];
+                }
             }
         }
-        usort($pages, static fn(array $a, array $b) => [abs($a['testId']) !== $first?->id, $a['testId'] < 0]
-            <=> [abs($b['testId']) !== $first?->id, $b['testId'] < 0]);
+        usort($pages, static fn(array $a, array $b) => [$a['test']->id !== $first?->id, $a['isBelow']]
+            <=> [$b['test']->id !== $first?->id, $b['isBelow']]);
         $found = [];
         foreach (array_slice($pages, 0, self::LOOKED_AT) as $page) {
             $page['versions'] = self::versionsAt($page['site'], $page['path']);
-            if ($page['testId'] > 0 || $page['versions'] !== []) {
+            if (!$page['isBelow'] || $page['versions'] !== []) {
                 $found[] = $page;
             }
         }
 
         return $found;
+    }
+
+    /**
+     * The test's versions that aren't ready on a page: until they are, none is sent
+     *
+     * @param array{site: Site, path: string, test: Test, isBelow: bool, versions: array<string, KnownVersion>} $page
+     * @return string[]
+     */
+    private static function versionsWaitedFor(array $page): array
+    {
+        $isReady = static fn(?KnownVersion $known): bool => $known !== null && self::isCurrent($known)
+            && self::readyPagesOf($known) !== [];
+
+        return array_values(array_filter(
+            ReadyPagesService::versionsOf($page['test']),
+            static fn(string $label) => !$isReady($page['versions'][$label] ?? null),
+        ));
     }
 
     /** @return array<string, KnownVersion> */
@@ -168,15 +186,14 @@ final class Report
     }
 
     /**
-     * @param array{site: Site, path: string, testId: int, versions: array<string, KnownVersion>} $page
+     * @param array{site: Site, path: string, test: Test, isBelow: bool, versions: array<string, KnownVersion>} $page
      * @return string[]
      */
     private static function linesOf(array $page, bool $hideNames): array
     {
-        ['site' => $site, 'path' => $path, 'testId' => $testId, 'versions' => $versions] = $page;
-        $test = ABTestCraft::getInstance()->tests->getTestById(abs($testId));
+        ['site' => $site, 'path' => $path, 'test' => $test, 'isBelow' => $isBelow, 'versions' => $versions] = $page;
         $address = $path === Element::HOMEPAGE_URI ? '/' : "/$path";
-        $of = ($testId < 0 ? 'below the page of test #' : 'test #') . abs($testId);
+        $of = ($isBelow ? 'below the page of test #' : 'test #') . $test->id;
         $name = $hideNames ? ucfirst($of) : "$address on {$site->handle} ($of)";
         $refused = $versions[ReadyPagesService::ANY_VERSION]->notes['refused'] ?? [];
         unset($versions[ReadyPagesService::ANY_VERSION]);
@@ -185,10 +202,14 @@ final class Report
         }
         $lines = ["- $name:"];
         // (The original first)
-        $order = array_fill_keys($test?->getVersionKeys() ?? [], null);
+        $order = array_fill_keys($test->getVersionKeys(), null);
         foreach (array_replace(array_intersect_key($order, $versions), $versions) as $label => $known) {
-            $version = $label === Decision::UNCOUNTED ? 'Not in the test' : (string) $test?->getVersionLabel($label);
+            $version = $label === Decision::UNCOUNTED ? 'Not in the test' : $test->getVersionLabel($label);
             $lines[] = "  - $version: " . self::stateOf($known, $hideNames);
+        }
+        $waitedFor = self::versionsWaitedFor($page);
+        if ($waitedFor !== [] && count($waitedFor) < count(ReadyPagesService::versionsOf($test))) {
+            $lines[] = '  - None of the versions is sent before all are ready, so that none loads faster than another';
         }
         if ($refused !== []) {
             $lines[] = '  - Made for each visitor who has: ' . implode(', ', $refused)

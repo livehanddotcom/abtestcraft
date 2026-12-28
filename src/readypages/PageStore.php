@@ -115,6 +115,38 @@ final class PageStore
     }
 
     /**
+     * Whether this visitor would get a page at once whichever of these versions they were given. If not, none is sent
+     * to them: how long a page takes changes what people do on it, so no version may be the faster one. (One that few
+     * visitors get is ready less often, and one that shows a random quote never is.)
+     *
+     * @param string[] $labels
+     */
+    public function isReadyInEach(array $labels, Visitor $visitor, int $now): bool
+    {
+        $versions = $this->versions();
+        foreach ($labels as $label) {
+            $place = ($versions[$label] ?? null)?->seen->placeFor($visitor);
+            if ($place === null || $versions[$label]->seen->pages()[$place]['until'] + self::GRACE <= $now) {
+                return false;
+            }
+        }
+
+        return $labels !== [];
+    }
+
+    /**
+     * Whether it can come to that. If not, there's no use in watching any of them.
+     *
+     * @param string[] $labels
+     */
+    public function isWorthWatchingInEach(array $labels, Visitor $visitor, int $now): bool
+    {
+        $versions = array_intersect_key($this->versions(), array_flip($labels));
+
+        return array_filter($versions, fn($known) => !$known->seen->isWorthWatching($visitor, $now)) === [];
+    }
+
+    /**
      * Change what's known about a version, starting from what the cache has now. Not when another request is doing
      * that at this moment: the next visitor's page teaches as much.
      *

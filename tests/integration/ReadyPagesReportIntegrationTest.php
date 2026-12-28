@@ -8,6 +8,7 @@ use Codeception\Test\Unit;
 use Craft;
 use craft\elements\User;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 
@@ -97,6 +98,33 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited');
         $this->assertStringEndsWith('  - Variant: not ready: something on it changed', $this->report());
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
+    }
+
+    /** Until every version is, none is sent: one that's there sooner than the others would seem the better one */
+    public function testItSaysThatVersionsWaitForEachOther(): void
+    {
+        $this->keepReady();
+        $test = $this->createTest();
+        $visitAll = function (string $version) use ($test): void {
+            foreach ([1, 2, 3, 4] as $who) {
+                $this->later($who === 3 ? 61 : 0);
+                $this->visit($who, $this->in($test, $version));
+            }
+        };
+        $why = '  - None of the versions is sent before all are ready, so that none loads faster than another';
+
+        $visitAll(Test::VARIANT_CONTROL);
+        $said = $this->report();
+        $this->assertStringContainsString("  - Original: ready until ", $said);
+        $this->assertStringEndsWith($why, $said);
+        $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
+
+        $visitAll(Test::VARIANT_VARIANT);
+        $said = $this->report();
+        $this->assertStringContainsString("  - Original: ready until ", $said);
+        $this->assertStringContainsString("  - Variant: ready until ", $said);
+        $this->assertStringNotContainsString($why, $said);
+        $this->assertStringContainsString('Ready now: 1 of 1 tested pages.', $this->settingsPage());
     }
 
     public function testAPageBelowTheTestedOneIsOnTheListOnceItHadVisitors(): void

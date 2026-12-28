@@ -173,7 +173,7 @@ class ReadyPagesService extends Component
             );
             if ($this->view->refusal !== null) {
                 $this->noteRefusal($this->view->refusal);
-            } elseif ($this->hasPageFor($this->view) && !$this->isSpotCheck()) {
+            } elseif ($this->hasPageFor($this->view, $this->store) && !$this->isSpotCheck()) {
                 Craft::$app->catchAll = [self::ROUTE];
             } else {
                 $this->startWatching();
@@ -218,13 +218,20 @@ class ReadyPagesService extends Component
         if ($this->watch === null || $this->view === null || $this->version !== null) {
             return;
         }
-        $this->watch->versionChosen();
         $test = $decision->test;
         $label = $decision->sharedAs();
         $isThisPage = $test !== null
             && (int) $test->id === abs($this->view->testId)
             && $decision->isCascaded() === ($this->view->testId < 0)
             && !$page->getIsDraft() && !$page->getIsRevision();
+        $isInVain = $isThisPage && $label !== null && $label !== Decision::UNCOUNTED
+            && !$this->store?->isWorthWatchingInEach(self::versionsOf($test), $this->view->visitor, $this->view->now);
+        if ($isInVain) {
+            $this->cancel();
+
+            return;
+        }
+        $this->watch->versionChosen();
         $hasCart = $this->besidesThePage(ShoppingCart::exists(...));
         $this->version = $label !== null && $isThisPage && !$hasCart ? $label : false;
         $this->test = $test;
@@ -266,7 +273,7 @@ class ReadyPagesService extends Component
         // (Of the page above it, the decision only needs to know that there's one)
         $decision = $plugin->decider->decideVisitor($test, $view->testId < 0 ? ['testId' => $test->id] : null);
         $expected = $this->expectedLabel($decision, $test);
-        $page = $expected === null ? null : $store->pageFor($expected, $view->visitor, $view->now);
+        $page = $this->pageOf($expected, $test, $view, $store);
         if ($page === null) {
             return null;
         }
@@ -276,7 +283,7 @@ class ReadyPagesService extends Component
         $label = $decision->sharedAs();
         if ($label !== $expected) {
             // Someone else's request decided meanwhile, or a site's own assignment did
-            $page = $label === null ? null : $store->pageFor($label, $view->visitor, $view->now);
+            $page = $this->pageOf($label, $test, $view, $store);
         }
         if ($page === null) {
             return null;
@@ -299,6 +306,26 @@ class ReadyPagesService extends Component
         }
 
         return $response;
+    }
+
+    /**
+     * @param string|null $label The version the visitor gets
+     * @return array<string, mixed>|null
+     */
+    private function pageOf(?string $label, Test $test, PageRequest $view, PageStore $store): ?array
+    {
+        $isFair = $label === Decision::UNCOUNTED
+            || $store->isReadyInEach(self::versionsOf($test), $view->visitor, $view->now);
+
+        return $label !== null && $isFair ? $store->pageFor($label, $view->visitor, $view->now) : null;
+    }
+
+    /** @return string[] The versions the test's visitors get. A page is only sent ready once it is in each of them. */
+    public static function versionsOf(Test $test): array
+    {
+        $shares = array_intersect_key($test->getTrafficShares(), array_flip($test->getActiveVersionKeys()));
+
+        return array_keys(array_filter($shares));
     }
 
     /** @param array<string, string[]> $headers */
@@ -341,15 +368,17 @@ class ReadyPagesService extends Component
         return $app->handleRequest($app->getRequest(), true);
     }
 
-    private function hasPageFor(PageRequest $view): bool
+    /** Whether there's a ready page for this visitor, as far as can be told before it's decided what they get */
+    private function hasPageFor(PageRequest $view, PageStore $store): bool
     {
-        foreach ($this->store?->versions() ?? [] as $known) {
-            if ($known->seen->placeFor($view->visitor) !== null) {
-                return true;
-            }
-        }
+        return $store->isReadyInEach($this->versionsSeen($store), $view->visitor, $view->now)
+            || $store->isReadyInEach([Decision::UNCOUNTED], $view->visitor, $view->now);
+    }
 
-        return false;
+    /** @return string[] The versions visitors of the test got here so far */
+    private function versionsSeen(PageStore $store): array
+    {
+        return array_values(array_diff(array_keys($store->versions()), [self::ANY_VERSION, Decision::UNCOUNTED]));
     }
 
     private function isSpotCheck(): bool
@@ -357,18 +386,16 @@ class ReadyPagesService extends Component
         return $this->spotCheckEvery > 0 && random_int(1, $this->spotCheckEvery) === 1;
     }
 
-    /** Watch the page being made, unless each version known here is left alone for now */
+    /** Watch the page being made, unless all that's known here is left alone for now */
     private function startWatching(): void
     {
         if ($this->view === null || $this->store === null) {
             return;
         }
-        $versions = array_diff_key($this->store->versions(), [self::ANY_VERSION => true]);
-        $isWorthIt = $versions === [] || array_filter(
-            $versions,
-            fn(KnownVersion $known) => $known->seen->isWorthWatching($this->view->visitor, $this->view->now),
-        ) !== [];
-        if (!$isWorthIt) {
+        // (Whether the visitor is counted, isn't known yet: decided())
+        $isWorthIt = fn(array $labels): bool => $this->store
+            ->isWorthWatchingInEach($labels, $this->view->visitor, $this->view->now);
+        if (!$isWorthIt($this->versionsSeen($this->store)) && !$isWorthIt([Decision::UNCOUNTED])) {
             return;
         }
         $this->watch = new RenderWatch($this->view->before, $this->view->isHarmless('call'));

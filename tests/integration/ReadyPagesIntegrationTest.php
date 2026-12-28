@@ -90,10 +90,11 @@ final class ReadyPagesIntegrationTest extends Unit
     // ========================================
 
     /**
-     * One version ready and the other not: someone new gets the version picked for them all the same, or the ready one
-     * would get more visitors than its share
+     * A version that's there sooner than the other would seem to be the better one. So until both are ready, everyone
+     * gets theirs made. And someone new gets the version picked for them all the same, or the ready one would get
+     * more visitors than its share.
      */
-    public function testAReadyVersionGetsNoMoreVisitorsThanItsShare(): void
+    public function testNoVersionIsSentBeforeTheOtherIsReady(): void
     {
         $this->keepReady();
         $test = $this->createTest();
@@ -114,19 +115,53 @@ final class ReadyPagesIntegrationTest extends Unit
 
         $before = $this->visitorCount($test);
         $got = ['Original page' => 0, 'Variant page' => 0];
+        $isOriginalReady = false;
         for ($who = 1; $who <= 60; $who++) {
+            // (A minute after the original's first visitor, its next one is the last it takes)
+            $this->later($who === 31 ? 61 : 0);
             $response = $this->visit($who);
             $title = $this->title($response);
             $got[$title]++;
-            $this->assertSame($title === 'Variant page', self::isReady($response), $title);
+            $this->assertSame($isOriginalReady, self::isReady($response), $title);
+            $isOriginalReady = $isOriginalReady || ($who > 30 && $title === 'Original page');
             $version = (string) array_search($title, $titles, true);
             $this->assertContains($this->cookieFor($test, $version), $response['newCookies']);
         }
+        $this->assertTrue($isOriginalReady);
         $this->assertGreaterThan(12, $got['Original page']);
         $this->assertGreaterThan(12, $got['Variant page']);
         $this->assertSame($before + 60, $this->visitorCount($test), 'Each counted once');
         $this->assertSame($before + 60, array_sum($this->dailyVisitors($test)));
         $this->assertSame($before + 63, $this->impressions($test));
+    }
+
+    /**
+     * ... and with a version that never is, as it's another one each time, the other isn't sent either
+     */
+    public function testAVersionThatCantBeKeptIsntTheSlowerOne(): void
+    {
+        $this->keepReady();
+        $test = $this->createTest();
+        $this->addToPage("{% if craft.abtestcraft.getActiveVariant() == 'variant' %}"
+            . "{% set n = (craft.app.cache.get('abtestcraft.test.n') ?: 0) + 1 %}"
+            . "{% do craft.app.cache.set('abtestcraft.test.n', n, 60) %}<p>No. {{ n }}</p>{% endif %}");
+        $inOriginal = $this->in($test, Test::VARIANT_CONTROL);
+        foreach (range(1, 9) as $who) {
+            $this->visit($who, $this->in($test, Test::VARIANT_VARIANT));
+            $this->visit(10 + $who, $inOriginal);
+            $this->later(15);
+        }
+        foreach ([1, 2, 3] as $who) {
+            $response = $this->visit($who, $inOriginal);
+            $this->assertSame('Original page', $this->title($response));
+            $this->assertFalse(self::isReady($response));
+        }
+
+        // Those who aren't in the test have nothing to do with it
+        $bot = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+        $this->makeReady(browser: $bot);
+        $this->assertTrue(self::isReady($this->visit(1, browser: $bot)));
+        $this->assertFalse(self::isReady($this->visit(1, $inOriginal)));
     }
 
     public function testThoseWhoArentCountedGetTheOriginalWithoutTheScript(): void

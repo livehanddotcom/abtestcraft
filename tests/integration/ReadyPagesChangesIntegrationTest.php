@@ -150,15 +150,10 @@ final class ReadyPagesChangesIntegrationTest extends Unit
     public function testAPublishedDraftIsSeenAtOnce(): void
     {
         $this->keepReady();
-        $test = $this->createTest();
-        $cookies = $this->abtestcraftCookies($this->visit(90));
-        unset($cookies['_abtestcraft_vid']);
-        $toOriginal = [array_key_first($cookies) => $this->cookieFor($test, Test::VARIANT_CONTROL)];
-        $visit = fn(int $who): array => $this->visit($who, $toOriginal);
+        $this->createTest(['trafficSplit' => 0]);
+        $visit = fn(int $who): array => $this->visit($who);
         $this->titles[(int) $this->pages['original-page']->id] = 'Original page';
-        array_map($visit, [100, 101]);
-        $this->later(61);
-        $visit(102);
+        $this->makeReady();
         $ready = $visit(1);
         $this->assertTrue(self::isReady($ready));
         $this->assertSame('Original page', $this->title($ready));

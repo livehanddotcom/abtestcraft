@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\tests\Support;
 use Craft;
 use craft\elements\Entry;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\CacheTags;
 use livehand\abtestcraft\readypages\CommittedChanges;
 use livehand\abtestcraft\readypages\OtherCaches;
@@ -159,6 +160,12 @@ trait ReadyVisits
         };
 
         return $this->request('GET', $path, [], $cookies, $browser, $headers, meanwhile: $whileItsMade);
+    }
+
+    /** @return array<string, string> The cookie of someone who has this version */
+    private function in(Test $test, string $version): array
+    {
+        return ["_abtestcraft_{$test->siteId}_{$test->handle}" => $this->cookieFor($test, $version)];
     }
 
     /** Something done by another server, or by a command, with a cache of its own */

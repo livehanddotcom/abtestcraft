@@ -73,20 +73,26 @@ final class PageStoreTest extends Unit
     }
 
     /** Two visitors get a page: from then on it's there for others */
-    private function share(PageStore $store, string $html = 'page', array $tags = ['element::1'], array $files = [], ?int $now = null): void
-    {
+    private function share(
+        PageStore $store,
+        string $html = 'page',
+        array $tags = ['element::1'],
+        array $files = [],
+        ?int $now = null,
+        string $label = 'control',
+    ): void {
         $now ??= time();
         TagDependency::invalidate($this->cache, array_values(array_filter(
             [OtherCaches::TAG, ...$tags],
             fn(string $tag) => $this->cache->get($this->cache->buildKey([TagDependency::class, $tag])) === false,
         )));
         foreach (['ann' => $now - 60, 'bob' => $now] as $by => $at) {
-            $store->change('control', function (KnownVersion $known) use ($store, $html, $tags, $files, $by, $at, $now): bool {
+            $store->change($label, function (KnownVersion $known) use ($store, $html, $tags, $files, $by, $at, $now, $label): bool {
                 $known->sources = Sources::of($this->cache, $tags, $files, microtime(true) + 1, $known->sources);
                 $place = $known->seen->learn(md5($html), new Visitor(self::TRAITS, $by, 'network'), $at);
                 if ($place !== null) {
                     $seen = $known->seen->keepUntil($place, $now + 1800, $now);
-                    $this->assertTrue($store->keep('control', $place, ['html' => $html, 'values' => []], $seen, $now));
+                    $this->assertTrue($store->keep($label, $place, ['html' => $html, 'values' => []], $seen, $now));
                 }
 
                 return true;
@@ -107,6 +113,56 @@ final class PageStoreTest extends Unit
         $this->assertSame('page', $this->html($this->store()));
         $this->assertNull($this->html($this->store(), label: 'variant'), 'Only of its version');
         $this->assertNull($this->html($this->store(), traits: ['device' => 'iPhone']));
+    }
+
+    /**
+     * A version some visitors get at once while another is made for them would look like the better one
+     */
+    public function testAVisitorHasAPageInEachVersionOrInNone(): void
+    {
+        $now = time();
+        $isReady = fn(array $labels, array $traits = self::TRAITS, int $later = 0): bool => $this->store()
+            ->isReadyInEach($labels, new Visitor($traits, 'someone', 'network'), $now + $later);
+        $this->share($this->store());
+        $this->assertTrue($isReady(['control']));
+        $this->assertFalse($isReady(['control', 'variant']));
+        $this->assertFalse($isReady([]));
+
+        $this->share($this->store(), 'another page', label: 'variant');
+        $this->assertTrue($isReady(['control', 'variant']));
+        $this->assertFalse($isReady(['control', 'variant', 'variant_b']));
+        $this->assertFalse($isReady(['control', 'variant'], ['device' => 'iPhone']));
+        // (The first time, it's kept for five minutes)
+        $this->assertTrue($isReady(['control', 'variant'], later: 359), 'Due, and one visitor has it made again');
+        $this->assertFalse($isReady(['control', 'variant'], later: 360), 'Nobody did');
+    }
+
+    public function testNoneIsWatchedWhileAnyVersionIsLeftAlone(): void
+    {
+        $now = time();
+        $isWorthIt = fn(array $labels, array $traits = self::TRAITS): bool => $this->store()
+            ->isWorthWatchingInEach($labels, new Visitor($traits, 'someone', 'network'), $now);
+        $this->assertTrue($isWorthIt(['control', 'variant']), 'Nothing is known yet');
+        $this->share($this->store());
+        $this->store()->change('variant', function (KnownVersion $known) use ($now): bool {
+            $known->seen->pause('differs', $now);
+
+            return true;
+        });
+
+        $this->assertTrue($isWorthIt(['control']));
+        $this->assertFalse($isWorthIt(['control', 'variant']));
+        $this->share($this->store(), label: 'variant');
+        $this->assertFalse($isWorthIt(['control', 'variant']));
+
+        // What's known already goes on being sent, and made again
+        $this->store()->change('control', function (KnownVersion $known) use ($now): bool {
+            $known->seen->pause('differs', $now);
+
+            return true;
+        });
+        $this->assertTrue($isWorthIt(['control']));
+        $this->assertFalse($isWorthIt(['control'], ['device' => 'iPhone']));
     }
 
     public function testALongPageComesBackAsItWas(): void
