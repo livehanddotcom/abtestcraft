@@ -102,6 +102,7 @@ class AskingCodeTest extends TestCase
         foreach ([
             'craftcms/cms/src/web/View.php', 'composer/autoload_static.php', 'symfony/yaml/Yaml.php',
             'solspace/craft-freeform/packages/plugin/src/Bundles/Form/Limiting/FormLimiting.php',
+            'putyourlightson/craft-blitz/src/services/CacheRequestService.php',
             'some/plugin/src/controllers/PageController.php', 'some/plugin/src/Integrations/CRM/HubSpot.php',
         ] as $path) {
             $this->assertFalse(AskingCode::canAskForAPage($path), $path);
@@ -109,6 +110,7 @@ class AskingCodeTest extends TestCase
         foreach ([
             'craftcms/commerce/src/services/Carts.php', 'mobiledetect/mobiledetectlib/src/MobileDetect.php',
             'symfony/http-foundation/Request.php', 'some/plugin/src/Integrations.php', 'verbb/hyper/src/Hyper.php',
+            'putyourlightson/craft-sprig-core/src/services/RequestsService.php',
         ] as $path) {
             $this->assertTrue(AskingCode::canAskForAPage($path), $path);
         }

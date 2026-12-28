@@ -16,13 +16,15 @@ final class AskingCode
 {
     /**
      * Packages that ask nothing for a page's sake: Craft and Yii (whoever uses their request is noticed), Composer's
-     * own files, libraries, tools that report errors. And forms plugins, that never go by more than one cookie or
-     * parameter at a time: for that, each trait on its own is enough (SeenPages).
+     * own files, libraries, tools that report errors, and Blitz (it only looks for its own copy by the parameters).
+     * And forms plugins, that never go by more than one cookie or parameter at a time: for that, each trait on its
+     * own is enough (SeenPages).
      */
     private const LEFT_OUT = '~^(?:craftcms/cms|yiisoft/[\w-]+|composer|vlucas/phpdotenv|ralouphie/getallheaders'
         . '|twig/twig|psy/psysh|illuminate/[\w-]+|symfony/(?!http-foundation/)[\w-]+|guzzlehttp/guzzle'
         . '|monolog/monolog|ezyang/htmlpurifier|voku/[\w-]+|amphp/[\w-]+|sentry/[\w-]+|bugsnag/[\w-]+'
-        . '|rollbar/[\w-]+|honeybadger-io/[\w-]+|solspace/craft-(?:freeform|express-forms)|verbb/(?:formie|base))/~';
+        . '|rollbar/[\w-]+|honeybadger-io/[\w-]+|putyourlightson/craft-blitz|solspace/craft-(?:freeform|express-forms)'
+        . '|verbb/(?:formie|base))/~';
 
     /** A package's folders with what other requests are for: page views load some of it to know what there is */
     private const FOR_OTHERS = '~/(?:controllers?|console|jobs?|queue|migrations|integrations?|gateways?|webhooks?'
