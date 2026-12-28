@@ -1,7 +1,7 @@
 <?php
 
 /**
- * A module of the site the tests visit, with a page in the control panel for its opening hours
+ * A module of the site the tests visit, for its opening hours: a page in the control panel, and an action on the site
  */
 
 declare(strict_types=1);
@@ -12,6 +12,8 @@ use yii\web\Response;
 
 final class HoursController extends Controller
 {
+    protected array|bool|int $allowAnonymous = ['add'];
+
     /** Looks something up */
     public function actionLook(): Response
     {
@@ -29,6 +31,18 @@ final class HoursController extends Controller
         Craft::$app->getCache()->set('abtestcraft.test.note', 'second');
 
         return $this->asJson(['did' => 'saved']);
+    }
+
+    /** Adds to the hours. With ?leave=1 the request ends there and then. */
+    public function actionAdd(): Response
+    {
+        $db = Craft::$app->getDb();
+        $db->createCommand("INSERT INTO {{%opening_hours}} ([[hours]]) VALUES ('added')")->execute();
+        if ($this->request->getQueryParam('leave')) {
+            exit;
+        }
+
+        return $this->asJson(['did' => 'added', 'id' => (int) $db->getLastInsertID('{{%opening_hours}}')]);
     }
 }
 

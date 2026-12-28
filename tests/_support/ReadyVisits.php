@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\Support;
 
 use Craft;
+use craft\cache\DbCache;
+use craft\db\Table;
 use craft\elements\Entry;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\CacheTags;
 use livehand\abtestcraft\readypages\CommittedChanges;
 use livehand\abtestcraft\readypages\OtherCaches;
+use livehand\abtestcraft\readypages\SitesTurn;
 use yii\caching\ArrayCache;
 use yii\caching\CacheInterface;
 
@@ -30,7 +33,9 @@ trait ReadyVisits
         . "{% do craft.app.db.createCommand(craft.app.db.isPgsql ? 'SELECT pg_sleep(1)' : 'SELECT SLEEP(1)').queryScalar() %}";
 
     private const TABLE = '{{%opening_hours}}';
-    private bool $hasTable = false;
+
+    /** @var string[] Tables made for a test */
+    private array $tables = [];
 
     /** @var string[] Templates written for a test */
     private array $templates = [];
@@ -46,8 +51,8 @@ trait ReadyVisits
         foreach ($this->titles as $id => $title) {
             $this->changeTitle($id, $title);
         }
-        if ($this->hasTable) {
-            Craft::$app->getDb()->createCommand()->dropTableIfExists(self::TABLE)->execute();
+        foreach ($this->tables as $table) {
+            Craft::$app->getDb()->createCommand()->dropTableIfExists($table)->execute();
         }
         ABTestCraft::getInstance()->getSettings()->versionCache = false;
         // What "Get help" would still say about this test's site in the next one
@@ -59,18 +64,22 @@ trait ReadyVisits
     private function showTable(string $hours): void
     {
         $db = Craft::$app->getDb();
-        $db->createCommand()->dropTableIfExists(self::TABLE)->execute();
         $this->createTable(self::TABLE, ['id' => 'pk', 'hours' => 'string', 'begins' => 'datetime']);
-        $this->hasTable = true;
         $db->createCommand('INSERT INTO ' . self::TABLE . ' ([[hours]]) VALUES (:hours)', [':hours' => $hours])->execute();
         $table = $db->getSchema()->getRawTableName(self::TABLE);
         $this->addToPage("<p id=\"extra\">{{ craft.query().select('hours').from('$table').orderBy('id desc').scalar() }}</p>");
     }
 
-    /** @param array<string, string> $columns */
+    /**
+     * A table for this test
+     *
+     * @param array<string, string> $columns
+     */
     private function createTable(string $name, array $columns): void
     {
         $db = Craft::$app->getDb();
+        $db->createCommand()->dropTableIfExists($name)->execute();
+        $this->tables[] = $name;
         // (The character set and collation Craft 5.0 to 5.9 choose by themselves can clash)
         $options = $db->getIsMysql()
             ? 'ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 DEFAULT COLLATE = utf8mb4_unicode_ci'
@@ -164,6 +173,8 @@ trait ReadyVisits
         array $headers = [],
         ?\Closure $meanwhile = null,
     ): array {
+        // (Whatever changed something here is done with it)
+        SitesTurn::end();
         $ip = 20 + $who % 100 . '.' . intdiv($who, 100) . '.3.9';
         $headers = ["X-Forwarded-For: $ip", ...$headers];
         $cache = Craft::$app->getCache();
@@ -208,10 +219,12 @@ trait ReadyVisits
     /** Something done by another server, or by a command, with a cache of its own */
     private function elsewhere(\Closure $do, ?CacheInterface $cache = null): void
     {
+        SitesTurn::end();
         $ours = Craft::$app->getCache();
         Craft::$app->set('cache', $cache ?? new ArrayCache());
         try {
             $do();
+            SitesTurn::end();
         } finally {
             Craft::$app->set('cache', $ours);
         }
@@ -224,6 +237,20 @@ trait ReadyVisits
         $cache->set(CacheTags::keys($cache, [OtherCaches::TAG])[0], microtime());
 
         return $cache;
+    }
+
+    /** Craft's cache in the site's database, as `craft setup/db-cache-table` makes it (and Craft Cloud without Valkey) */
+    private function cacheInDatabase(): DbCache
+    {
+        $isMysql = Craft::$app->getDb()->getIsMysql();
+        $this->createTable(Table::CACHE, [
+            'id' => 'string(128) NOT NULL PRIMARY KEY',
+            'expire' => 'integer',
+            'data' => $isMysql ? 'mediumblob' : 'binary',
+        ]);
+        Craft::$app->getDb()->getSchema()->refreshTableSchema(Table::CACHE);
+
+        return new DbCache(['gcProbability' => 0]);
     }
 
     /** What addToPage() put in `<p id="extra">` */

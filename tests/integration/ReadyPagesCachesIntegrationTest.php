@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\db\Query;
 use craft\elements\Asset;
 use craft\events\InvalidateElementCachesEvent;
 use craft\helpers\FileHelper;
@@ -14,8 +15,10 @@ use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\CacheTags;
 use livehand\abtestcraft\readypages\OtherCaches;
+use livehand\abtestcraft\readypages\OtherTables;
 use livehand\abtestcraft\services\StateService;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
+use livehand\abtestcraft\tests\Support\RequestEnd;
 use yii\caching\ArrayCache;
 use yii\caching\CacheInterface;
 use yii\caching\FileCache;
@@ -28,15 +31,24 @@ final class ReadyPagesCachesIntegrationTest extends Unit
 {
     use ReadyVisits;
 
-    private function changeTable(): void
+    private const ADDS_A_ROW = "INSERT INTO %s ([[hours]]) VALUES ('second')";
+
+    /** @param string $sql With %s for the table showTable() made */
+    private function changeTable(string $sql = "UPDATE %s SET [[hours]] = 'second'"): void
     {
-        // (Not in a page view, which this would be taken for)
+        $sql = sprintf($sql, self::TABLE);
+        $this->notInAPageView(static fn() => Craft::$app->getDb()->createCommand($sql)->execute());
+    }
+
+    /** (Which whatever a test does itself would be taken for) */
+    private function notInAPageView(\Closure $do): void
+    {
+        $before = $_SERVER;
         $_SERVER['REQUEST_METHOD'] = 'POST';
         try {
-            $sql = 'UPDATE ' . self::TABLE . " SET [[hours]] = 'second'";
-            Craft::$app->getDb()->createCommand($sql)->execute();
+            $do();
         } finally {
-            unset($_SERVER['REQUEST_METHOD']);
+            $_SERVER = $before;
         }
     }
 
@@ -154,6 +166,156 @@ final class ReadyPagesCachesIntegrationTest extends Unit
             $this->later(61);
             $this->visit(4);
         }
+    }
+
+    /**
+     * As on Craft Cloud without Valkey. What a page is made from and what's kept of it are asked for on one connection.
+     */
+    public function testPagesAreReadyWithTheCacheInTheDatabase(): void
+    {
+        $cache = $this->cacheInDatabase();
+        $this->keepReady([], "Craft::\$app->set('cache', new craft\\cache\\DbCache(['gcProbability' => 0]));");
+        $this->elsewhere(function (): void {
+            $this->createTest(['trafficSplit' => 100]);
+            $this->showTable('first');
+            $this->makeReady();
+            $changes = [
+                'Edited' => fn() => $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited'),
+                'second' => fn() => $this->changeTable(self::ADDS_A_ROW),
+            ];
+            foreach ($changes as $new => $change) {
+                $this->assertTrue(self::isReady($this->visit(1)));
+                $change();
+                $response = $this->visit(2);
+                $this->assertFalse(self::isReady($response));
+                $this->assertStringContainsString(">$new<", $response['body']);
+                $this->visit(3);
+                $this->later(61);
+                $this->visit(4);
+            }
+            $this->assertTrue(self::isReady($this->visit(5)));
+        }, $cache);
+    }
+
+    /**
+     * A plugin or module that adds a row asks for its ID next, and Craft for a new entry's. MySQL only has that until
+     * the next statement, so none of ours may come in between.
+     *
+     * @dataProvider caches
+     */
+    public function testWhoeverAddsARowGetsItsId(bool $isCacheInDatabase): void
+    {
+        $this->keepReady();
+        $this->showTable('first');
+        $this->elsewhere(function (): void {
+            $this->guidePage('A new page');
+            foreach ([2, 3] as $id) {
+                $this->changeTable(self::ADDS_A_ROW);
+                $this->assertSame($id, (int) Craft::$app->getDb()->getLastInsertID(self::TABLE));
+            }
+        }, $this->withPages($isCacheInDatabase ? $this->cacheInDatabase() : new ArrayCache()));
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function caches(): array
+    {
+        return ["with Craft's cache in the database" => [true], 'with another cache' => [false]];
+    }
+
+    /**
+     * On MySQL others are told of a new row once whoever added it had the chance to ask for its ID
+     *
+     * @dataProvider waysToGoOn
+     * @param \Closure(\Closure(): void): void $goOn Adds a row by what it's given, and goes on
+     */
+    public function testOthersAreToldOfANewRowHoweverTheSiteGoesOn(\Closure $goOn): void
+    {
+        $this->keepReady();
+        $this->showTable('first');
+        $add = function (): void {
+            $before = $this->lastChange();
+            $this->changeTable(self::ADDS_A_ROW);
+            if (Craft::$app->getDb()->getIsMysql()) {
+                $this->assertSame($before, $this->lastChange(), 'Not yet');
+            }
+        };
+        foreach ([new ArrayCache(), $this->cacheInDatabase()] as $cache) {
+            $this->elsewhere(function () use ($goOn, $add, $cache): void {
+                $before = $this->lastChange();
+                $this->notInAPageView(static fn() => $goOn($add));
+                $this->assertNotSame($before, $this->lastChange());
+                $this->assertNotSame('0 0', $cache->get($this->tableKey($cache)), "This one's pages too");
+            }, $this->withPages($cache));
+        }
+    }
+
+    /** @return array<string, array{\Closure}> */
+    public static function waysToGoOn(): array
+    {
+        return [
+            'with another statement' => [function (\Closure $add): void {
+                $add();
+                Craft::$app->getDb()->createCommand('SELECT 1')->queryScalar();
+            }],
+            "with a transaction that's undone" => [function (\Closure $add): void {
+                $add();
+                Craft::$app->getDb()->beginTransaction()->rollBack();
+            }],
+            'when its transaction is over' => [function (\Closure $add): void {
+                $transaction = Craft::$app->getDb()->beginTransaction();
+                $add();
+                $transaction->commit();
+            }],
+            'when the request is over' => [function (\Closure $add): void {
+                $add();
+                RequestEnd::reach();
+            }],
+        ];
+    }
+
+    /** The same in a request of its own, and in one whose code just ends it */
+    public function testOthersAreToldOfTheLastThingARequestAdds(): void
+    {
+        $this->keepReady([], sprintf('require_once %s;', var_export(CRAFT_TESTS_PATH . '/_support/site/hours.php', true)));
+        $this->showTable('first');
+        foreach (['' => ['did' => 'added', 'id' => 2], '?leave=1' => null] as $query => $answer) {
+            $before = $this->lastChange();
+            $response = $this->request('GET', "/actions/hours/hours/add$query", [], [], self::BROWSER);
+            $this->assertSame($answer, $response['json']);
+            $this->assertNotSame($before, $this->lastChange());
+        }
+        $rows = (new Query())->from(self::TABLE)->count();
+        $this->assertSame(3, (int) $rows);
+    }
+
+    /** The name of the last change others were told of, as they ask for it: on another connection */
+    private function lastChange(): ?string
+    {
+        $theirs = clone Craft::$app->getDb();
+        try {
+            $value = (new Query())->select(['value'])->from(StateService::TABLE)->where(['key' => OtherCaches::LAST_CHANGE]);
+
+            return $value->scalar($theirs) ?: null;
+        } finally {
+            $theirs->close();
+        }
+    }
+
+    /** A cache with a page that shows the site's own table */
+    private function withPages(CacheInterface $cache): CacheInterface
+    {
+        $cache->set(CacheTags::keys($cache, [OtherCaches::TAG])[0], microtime());
+        $cache->set($this->tableKey($cache), '0 0');
+
+        return $cache;
+    }
+
+    /** Where a cache has when the site's own table last changed */
+    private function tableKey(CacheInterface $cache): string
+    {
+        $table = Craft::$app->getDb()->getSchema()->getRawTableName(self::TABLE);
+
+        return CacheTags::keys($cache, OtherTables::tags([$table]))[0];
     }
 
     /**

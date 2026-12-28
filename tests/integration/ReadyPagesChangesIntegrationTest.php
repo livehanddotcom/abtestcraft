@@ -252,7 +252,7 @@ final class ReadyPagesChangesIntegrationTest extends Unit
                     $db = Craft::$app->getDb();
                     $this->createTable('{{%opening_hours_new}}', ['id' => 'pk']);
                     $this->assertTrue(self::isReady($this->visit(1)));
-                    $this->hasTable = true;
+                    $this->tables[] = self::TABLE;
                     // (Not in a page view, which this would be taken for)
                     $_SERVER['REQUEST_METHOD'] = 'POST';
                     $db->createCommand()->renameTable('{{%opening_hours_new}}', self::TABLE)->execute();
@@ -485,6 +485,13 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             $response = $this->visit(2);
             $this->assertFalse(self::isReady($response));
             $this->assertSame('second', $this->extra($response));
+
+            $this->visit(3);
+            $this->later(61);
+            $this->visit(4);
+            $this->assertTrue(self::isReady($this->visit(5)));
+            $this->assertSame(['did' => 'added', 'id' => 2], $save('add')['json']);
+            $this->assertFalse(self::isReady($this->visit(6)));
         } finally {
             Craft::$app->getElements()->deleteElement($editor, true);
         }

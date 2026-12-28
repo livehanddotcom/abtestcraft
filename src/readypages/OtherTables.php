@@ -12,6 +12,7 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\TestedPages;
 use yii\base\Application;
+use yii\caching\DbCache;
 use yii\db\ColumnSchema;
 use yii\db\TableSchema;
 
@@ -138,7 +139,17 @@ final class OtherTables
         if ($tables === []) {
             return;
         }
-        // (The cache can be in the database too)
+        if (Craft::$app->getCache() instanceof DbCache) {
+            // (What's looked up in it is a statement too)
+            SitesTurn::after(static fn() => self::tellOf($tables, $sql));
+        } else {
+            self::tellOf($tables, $sql);
+        }
+    }
+
+    /** @param string[] $tables */
+    private static function tellOf(array $tables, string $sql): void
+    {
         self::$isTelling = true;
         try {
             foreach ($tables as $table) {

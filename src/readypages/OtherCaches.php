@@ -51,7 +51,8 @@ final class OtherCaches
     public static function tell(bool $isToldHere = true): void
     {
         if (self::isOn() && CommittedChanges::isNews($isToldHere ? self::class : self::class . ' (also here)')) {
-            FailOpen::run('Telling other servers that something changed', static fn() => self::name($isToldHere));
+            $name = static fn() => self::name($isToldHere);
+            SitesTurn::after(static fn() => FailOpen::run('Telling other servers that something changed', $name));
         }
     }
 
@@ -63,10 +64,14 @@ final class OtherCaches
      */
     public static function tellOfDrafts(array $ids): void
     {
-        $isNews = self::isOn() && CommittedChanges::isNews(self::class . ' ' . implode(' ', $ids));
-        if ($isNews && FailOpen::run('Looking for a changed variant', static fn() => self::areShown($ids), true)) {
-            self::tell();
+        if (!self::isOn() || !CommittedChanges::isNews(self::class . ' ' . implode(' ', $ids))) {
+            return;
         }
+        SitesTurn::after(static function () use ($ids): void {
+            if (FailOpen::run('Looking for a changed variant', static fn() => self::areShown($ids), true)) {
+                self::tell();
+            }
+        });
     }
 
     /**

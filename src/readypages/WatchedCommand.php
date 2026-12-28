@@ -37,8 +37,7 @@ final class WatchedCommand extends Command
 
     public function execute()
     {
-        $sql = (string) $this->getSql();
-        self::tell($sql);
+        $sql = $this->begin();
         $rows = parent::execute();
         OtherTables::changed($sql);
 
@@ -48,18 +47,22 @@ final class WatchedCommand extends Command
     /** (A new record on Postgres is saved with a query: `INSERT ... RETURNING`) */
     protected function queryInternal($method, $fetchMode = null)
     {
-        $sql = (string) $this->getSql();
-        self::tell($sql);
+        $sql = $this->begin();
         $result = parent::queryInternal($method, $fetchMode);
         OtherTables::changed($sql);
 
         return $result;
     }
 
-    private static function tell(string $sql): void
+    /** @return string The statement that's about to be sent */
+    private function begin(): string
     {
+        SitesTurn::end($this->db);
+        $sql = (string) $this->getSql();
         if (self::$listener !== null) {
             (self::$listener)($sql);
         }
+
+        return $sql;
     }
 }
