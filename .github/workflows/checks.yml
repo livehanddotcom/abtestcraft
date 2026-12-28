@@ -82,8 +82,8 @@ jobs:
   integration:
     name: Integration (${{ matrix.label }})
     runs-on: ubuntu-latest
-    # (the tests alone take up to 50, and the Commerce jobs run most of them twice)
-    timeout-minutes: 90
+    # (the tests alone take up to 70, and the Commerce jobs run some of them again)
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -308,7 +308,7 @@ jobs:
     name: Upgrade from ${{ matrix.from }} (${{ matrix.db }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
