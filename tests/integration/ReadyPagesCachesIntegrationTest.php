@@ -16,6 +16,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\CacheTags;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\OtherTables;
+use livehand\abtestcraft\readypages\SitesTurn;
 use livehand\abtestcraft\services\StateService;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 use livehand\abtestcraft\tests\Support\RequestEnd;
@@ -203,27 +204,53 @@ final class ReadyPagesCachesIntegrationTest extends Unit
 
     /**
      * A plugin or module that adds a row asks for its ID next, and Craft for a new entry's. MySQL only has that until
-     * the next statement, so none of ours may come in between.
+     * the next statement, so none of ours may come in between. Postgres has the last one that any table gave a row, if
+     * it isn't asked for a certain table's, so none of ours may take one.
      *
      * @dataProvider caches
+     * @param \Closure(self): CacheInterface $cache
      */
-    public function testWhoeverAddsARowGetsItsId(bool $isCacheInDatabase): void
+    public function testWhoeverAddsARowGetsItsId(\Closure $cache): void
     {
         $this->keepReady();
         $this->showTable('first');
-        $this->elsewhere(function (): void {
+        // (The first change of all is added, and the next ones replace it)
+        ABTestCraft::getInstance()->state->delete(OtherCaches::LAST_CHANGE);
+        $add = function (int $id): void {
+            $db = Craft::$app->getDb();
+            $before = $this->lastChange();
+            $this->changeTable(self::ADDS_A_ROW);
+            $this->assertSame([$id, $id], [(int) $db->getLastInsertID(), (int) $db->getLastInsertID(self::TABLE)]);
+            SitesTurn::end();
+            $this->assertNotSame($before, $this->lastChange());
+        };
+        $this->elsewhere(function () use ($add): void {
+            $this->notInAPageView(static fn() => array_map($add, [2, 3]));
             $this->guidePage('A new page');
-            foreach ([2, 3] as $id) {
-                $this->changeTable(self::ADDS_A_ROW);
-                $this->assertSame($id, (int) Craft::$app->getDb()->getLastInsertID(self::TABLE));
-            }
-        }, $this->withPages($isCacheInDatabase ? $this->cacheInDatabase() : new ArrayCache()));
+        }, $this->withPages($cache($this)));
     }
 
-    /** @return array<string, array{bool}> */
+    /** @return array<string, array{\Closure}> */
     public static function caches(): array
     {
-        return ["with Craft's cache in the database" => [true], 'with another cache' => [false]];
+        return [
+            "with Craft's cache in the database" => [static fn(self $test) => $test->cacheInDatabase()],
+            'with another cache' => [static fn() => new ArrayCache()],
+            'while others change something too, and are quicker' => [static fn() => new class () extends ArrayCache {
+                public function set($key, $value, $duration = null, $dependency = null)
+                {
+                    // It's about to write down its new name
+                    if (str_starts_with((string) $key, 'abtestcraft.newChange.')) {
+                        $theirs = clone Craft::$app->getDb();
+                        $name = ['value' => 'Theirs ' . random_int(0, PHP_INT_MAX)];
+                        $theirs->createCommand()->update(StateService::TABLE, $name, ['key' => OtherCaches::LAST_CHANGE])->execute();
+                        $theirs->close();
+                    }
+
+                    return parent::set($key, $value, $duration, $dependency);
+                }
+            }],
+        ];
     }
 
     /**

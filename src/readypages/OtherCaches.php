@@ -47,6 +47,9 @@ final class OtherCaches
     /** How often to try again when another change is named at the same moment */
     private const TRIES = 5;
 
+    /** The ID of the name's row on Postgres: none that a row gets by itself */
+    private const ROW_ID = -1;
+
     /** Something changed, and it's there for everyone. $isToldHere: whether this process's cache was told of it. */
     public static function tell(bool $isToldHere = true): void
     {
@@ -197,7 +200,7 @@ final class OtherCaches
             }
         }
         // Someone else is quicker each time: then no cache knows it
-        ABTestCraft::getInstance()->state->set(self::LAST_CHANGE, self::newName());
+        self::update(self::newName());
     }
 
     private static function newName(): string
@@ -208,14 +211,34 @@ final class OtherCaches
     /** Whether nothing else was named since */
     private static function replace(string $last, string $name): bool
     {
-        if ($last === '' && ABTestCraft::getInstance()->state->add(self::LAST_CHANGE, $name)) {
-            return true;
-        }
+        return ($last === '' && self::add($name)) || self::update($name, ['value' => $last]);
+    }
 
+    /**
+     * Name the first change of all. Whoever made it may ask for "the last ID" next, without saying of which table: on
+     * Postgres that's the last number any table took for a new row, so this one takes none.
+     */
+    private static function add(string $name): bool
+    {
+        $now = Db::prepareDateForDb(new \DateTime());
+        $id = Craft::$app->getDb()->getIsPgsql() ? ['id' => self::ROW_ID] : [];
+
+        return Db::upsert(StateService::TABLE, $id + [
+            'key' => self::LAST_CHANGE,
+            'value' => $name,
+            'dateCreated' => $now,
+            'dateUpdated' => $now,
+            'uid' => StringHelper::UUID(),
+        ], false, [], false) > 0;
+    }
+
+    /** @param array<string, string> $if */
+    private static function update(string $name, array $if = []): bool
+    {
         return Db::update(
             StateService::TABLE,
             ['value' => $name, 'dateUpdated' => Db::prepareDateForDb(new \DateTime())],
-            ['key' => self::LAST_CHANGE, 'value' => $last],
+            ['key' => self::LAST_CHANGE] + $if,
             [],
             false,
         ) > 0;
