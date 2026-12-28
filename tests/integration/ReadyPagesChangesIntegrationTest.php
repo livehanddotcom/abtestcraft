@@ -17,6 +17,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\PageLife;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\tests\Support\Clock;
+use livehand\abtestcraft\tests\Support\ContentMigration;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 use yii\queue\Queue;
 
@@ -398,6 +399,25 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             $this->markTestSkipped('Craft 5.0.0 stops at an entry without fields');
         }
         $this->assertSame('Replaced', $this->title($response));
+    }
+
+    public function testWhatAMigrationChangesIsSeenAtOnce(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $id = (int) $this->pages['variant-page']->id;
+        // (It's put back after the test)
+        $this->changeTitle($id, 'Not migrated yet');
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $migrator = Craft::$app->getContentMigrator();
+        try {
+            $migrator->migrateUp(new ContentMigration($id, 'Migrated'));
+            $this->assertSame('Migrated', $this->title($this->visit(2)));
+        } finally {
+            $migrator->removeMigrationHistory('ContentMigration');
+        }
     }
 
     /**

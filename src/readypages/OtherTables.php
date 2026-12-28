@@ -46,6 +46,9 @@ final class OtherTables
     ];
     private const UNTOLD = '.untold';
 
+    /** Craft notes each migration here. A site's own can change content in the database, and nobody is told. */
+    private const MIGRATIONS = 'migrations';
+
     /** Craft adds an entry to it a moment after its cache tags told of the change */
     private const SEARCH = 'searchindex';
 
@@ -159,6 +162,11 @@ final class OtherTables
             return;
         }
         $name = self::nameOf($table);
+        if ($name === self::MIGRATIONS) {
+            self::forgetAll();
+
+            return;
+        }
         $isCrafts = self::isCraftsOwn($name);
         $isTold = $isCrafts ? !in_array($name, [...self::OF_ELEMENTS, self::SEARCH], true) : self::isStock($name, $sql);
         if ($isTold) {
