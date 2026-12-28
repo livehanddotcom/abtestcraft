@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\db\Query;
 use craft\elements\User;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\ShareLink;
@@ -159,6 +160,19 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
             '... in other words' => ["{% do craft.app.response.headers.set('cache-control', 'no-store') %}$form"],
             '... in Craft\'s words, below its form' => [$form . '{% do craft.app.response.setNoCacheHeaders() %}'],
         ];
+    }
+
+    public function testViewsInALogOfThemAreAllInIt(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->createTable('{{%logs}}', ['id' => 'pk', 'page' => 'string']);
+        $this->addToPage("{% do craft.app.db.createCommand().insert('{{%logs}}', {page: 'original'}).execute() %}");
+        foreach ([1, 2, 3, 4, 5, 6] as $who) {
+            $this->later($who === 4 ? 61 : 0);
+            $this->visit($who);
+        }
+        $this->assertSame(6, (int) (new Query())->from('{{%logs}}')->count());
     }
 
     public function testVisitorsWhoAreSentElsewhereAreEachTime(): void

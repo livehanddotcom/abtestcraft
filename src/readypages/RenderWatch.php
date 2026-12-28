@@ -35,7 +35,7 @@ final class RenderWatch
 {
     /** What a page view does to these changes nothing for anyone: caches, indexes, the plugin's own counts */
     private const HARMLESS_TABLES = '/^(?:abtestcraft_\w+|cache|phpsessions|sessions|imagetransformindex|resourcepaths'
-        . '|deprecationerrors|searchindex\w*|blitz_\w+|logs?)$/';
+        . '|deprecationerrors|searchindex\w*|blitz_\w+)$/';
 
     /** Classes there's no other reason to load than to ask another server, or to tell it of the visit */
     private const CALLS = [
