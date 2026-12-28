@@ -173,6 +173,94 @@ final class ReadyPagesVisitorsIntegrationTest extends Unit
         $this->assertSame('prices', $this->extra($this->visit(10, $members)));
         $this->assertSame('locked', $this->extra($this->visit(11, $others)));
         $this->assertSame('locked', $this->extra($this->visit(12)));
+        // (What a signed one is called here is no secret)
+        foreach (['signed granted', "signed\0granted", "\0granted"] as $i => $typed) {
+            $this->assertSame('locked', $this->extra($this->visit(13 + $i, ['access' => $typed])));
+        }
+    }
+
+    /**
+     * Someone makes up what other people's browsers send by themselves, from many places. A page made for that is
+     * never for those people.
+     *
+     * @dataProvider madeUp
+     * @param string $twig What the page shows
+     * @param array<string, mixed> $madeUp A visit as visitAs() has them
+     * @param string $shown What that gets
+     * @param array<string, mixed> $real Who it could pass for
+     * @param string $theirs What they have to see: %s for their own ID, %S for its beginning in capitals
+     * @param string $code The site's own, run as the plugin starts
+     */
+    public function testNobodyCanHaveAPageMadeForOthers(
+        string $twig,
+        array $madeUp,
+        string $shown,
+        array $real,
+        string $theirs,
+        string $code = '',
+    ): void {
+        $this->keepReady([], $code);
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<p id="extra">' . $twig . '</p>');
+        foreach ([1, 2, 3, 4] as $who) {
+            $this->later($who === 3 ? 61 : 0);
+            $this->assertSame($shown, $this->extra($this->visitAs($madeUp, $who)));
+        }
+        foreach ([11, 12, 13, 14] as $who) {
+            $this->later($who === 13 ? 61 : 0);
+            $id = md5((string) $who);
+            $sees = strtr($theirs, ['%s' => $id, '%S' => strtoupper(substr($id, 0, 16))]);
+            $this->assertSame($sees, $this->extra($this->visitAs($real, $who)));
+        }
+    }
+
+    /** @return array<string, array{0: string, 1: array<string, mixed>, 2: string, 3: array<string, mixed>, 4: string, 5?: string}> */
+    public static function madeUp(): array
+    {
+        $consent = static fn(string $marketing): array => [
+            'cookies' => ['cc_cookie' => '{"marketing":' . $marketing . ',"consentId":"%s"}'],
+        ];
+        $from = static fn(string $address): array => ['headers' => ["Referer: $address"]];
+
+        return [
+            'an ad\'s ID with something in it that the page takes out' => [
+                "{{ craft.app.request.getQueryParam('gclid')|striptags }}",
+                ['query' => '?gclid=EVIL-1234567%3C%s%3E'],
+                'EVIL-1234567',
+                ['query' => '?gclid=Cj0KCQiA%s'],
+                'Cj0KCQiA%s',
+            ],
+            'an ad\'s ID that the page cuts off' => [
+                "{{ craft.app.request.getQueryParam('gclid')|slice(0, 16)|upper }}",
+                ['query' => '?gclid=Evil1234Text5678%s'],
+                'EVIL1234TEXT5678',
+                ['query' => '?gclid=%s'],
+                '%S',
+            ],
+            'a no that counts as a yes' => [
+                "{% set said = craft.app.request.rawCookies.getValue('cc_cookie')|json_decode %}"
+                    . "{{ said.marketing ? 'the video' : 'a picture' }}",
+                $consent('"false"'),
+                'the video',
+                $consent('false'),
+                'a picture',
+            ],
+            'an address with more to it than browsers send' => [
+                '{{ craft.app.request.referrer }}',
+                $from('https://example.com/#evil'),
+                'https://example.com/#evil',
+                $from('https://example.com/'),
+                'https://example.com/',
+            ],
+            'a header no browser sends with a page view, for code that looks at all of them' => [
+                '{{ craft.app.params.origin }}',
+                ['headers' => ['Origin: https://evil.example']],
+                'https://evil.example',
+                [],
+                'none',
+                '$all = $_SERVER; Craft::$app->params["origin"] = $all["HTTP_ORIGIN"] ?? "none";',
+            ],
+        ];
     }
 
     /**

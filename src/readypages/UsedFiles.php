@@ -26,8 +26,8 @@ final class UsedFiles
     private const CHANCE = '/(?<!Math\.)\b(?:random|shuffle|random_int|random_bytes|inRandomOrder|Randomizer)\b/';
 
     /** ... or for the visitor's IP address, without asking Craft for it (`$_SERVER['REMOTE_ADDR']`) */
-    private const IP_ADDRESS = '/(?:user|client|visitor|remote|real|connecting)[-_]?ip\b|remote_?(?:addr|host)\b'
-        . '|forwarded[-_]for\b|gethostbyaddr/i';
+    private const IP_ADDRESS = '/(?:user|client|visitor|remote|real|connecting)[-_]?ip\b'
+        . '|(?:remote|user)_?(?:addr|host)\b|forwarded[-_]for\b|gethostbyaddr/i';
 
     /** ... or that ask another server past the tools Craft and plugins use, or tell it of the visit */
     private const CALL = '/\b(?:curl_exec|curl_multi_exec|fsockopen|stream_socket_client|SoapClient)\b'

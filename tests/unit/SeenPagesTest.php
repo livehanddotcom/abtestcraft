@@ -175,7 +175,7 @@ final class SeenPagesTest extends Unit
             ['campaign' => $from] + ($popup === null ? [] : ['cookies' => $popup]),
             [$id],
             $id,
-            ['campaign' => $from, 'cookie popup' => $popup ?? ''],
+            [Questions::UNNOTICED => $from, 'cookie popup' => $popup ?? ''],
         );
         $seen = $this->seen();
         $visit = function (string $id, string $from, ?string $popup, int $after) use ($seen, $visitor): ?int {
@@ -222,9 +222,9 @@ final class SeenPagesTest extends Unit
 
         // An edit of its text doesn't change what it asks
         $seen->forget();
-        $this->assertSame(['campaign', 'header referer'], $seen->asked());
+        $this->assertSame([Questions::UNNOTICED, 'header referer'], $seen->asked());
         $seen->forget(isNewCode: true);
-        $this->assertSame(['campaign'], $seen->asked());
+        $this->assertSame([Questions::UNNOTICED], $seen->asked());
     }
 
     /** `{{ craft.app.request.cookies.getValue('_ga') }}`: whoever has one gets a page of their own, others share */

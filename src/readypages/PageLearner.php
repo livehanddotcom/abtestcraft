@@ -230,28 +230,13 @@ final class PageLearner
 
     /**
      * Whether there's something in the page that only this visitor has (their IP address, an ad's click ID, their
-     * visitor ID), however it's written
+     * visitor ID)
      */
     private function isPersonal(string ...$texts): bool
     {
-        $text = implode("\0", $texts);
         $id = ABTestCraft::getInstance()->assignment->getVisitorId();
-        foreach ([...$this->view->secrets, ...($id === null ? [] : [$id])] as $secret) {
-            $ways = [
-                $secret,
-                htmlspecialchars($secret, ENT_QUOTES | ENT_SUBSTITUTE),
-                rawurlencode($secret),
-                urlencode($secret),
-                trim((string) json_encode($secret), '"'),
-            ];
-            foreach (array_unique($ways) as $way) {
-                if ($way !== '' && str_contains($text, $way)) {
-                    return true;
-                }
-            }
-        }
 
-        return false;
+        return Secrets::areIn(implode("\0", $texts), [...$this->view->secrets, ...($id === null ? [] : [$id])]);
     }
 
     /**

@@ -14,11 +14,18 @@ namespace livehand\abtestcraft\readypages;
  * - a value a person or a site chose ("popup=closed", "de", "b2b") counts as it is, and so does a campaign's;
  * - an ID or a time from a tool no page is made from (KnownNames) counts as being there, and the page mustn't have it;
  * - any other ID, and any parameter that isn't an ad's, sends the visitor the ordinary way.
+ *
+ * Anyone can make up a cookie or a header. So what's said here about a value instead of the value itself can't be sent
+ * by a visitor, and nothing is left out that wouldn't be found in the page.
  */
 final class Traits
 {
     /** Shorter values are in any page by chance: they can't be looked for in it */
     private const SEARCHABLE = 8;
+
+    /** Stands for an ID that's left out. No browser sends one: a visit with a `\0` in it goes the ordinary way. */
+    private const AN_ID = "\0";
+    private const SIGNED = "signed\0";
 
     /** Headers and server variables that say where the visitor is */
     private const PLACE = '/country|continent|region|\b(?:ip)?(?:city|geo|geoip2?|mm|metro|zip)\b'
@@ -27,15 +34,18 @@ final class Traits
     /** Server variables that say who signed in, where the web server itself asks for it */
     private const SIGNED_IN = '/^(?:REMOTE_USER|SSL_CLIENT_\w*DN|SHIB[-_]SESSION[-_]ID)$/i';
 
-    /** The campaign, which every page can look at without that being noticed */
+    /** The campaign: a trait of its own, and any page can look at it without that being noticed */
     private const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign'];
+
+    /** Craft's request looks at these without its headers: `authUser`, `contentType` */
+    private const PAST_HEADERS = ['AUTH_TYPE', 'PHP_AUTH_USER', 'PHP_AUTH_PW', 'PHP_AUTH_DIGEST', 'CONTENT_TYPE'];
 
     /** @var array<string, string> Every trait this visit has, by name. (Names come from lists, or there'd be no end) */
     public array $values = [];
 
     /**
      * What they'd answer, by question: `header referer`, `cookie popup`, `parameter utm_term`, `server OFFICE`, each
-     * also with `*` for all of them; `mobile`; `campaign`; `ip`. Null for what only they can answer.
+     * also with `*` for all of them; `mobile`; `ip`; what's never noticed. Null for what only they can answer.
      *
      * @var array<string, string|null>
      */
@@ -55,6 +65,9 @@ final class Traits
 
     /** @var array<string, string> Other server variables: the site's own settings, mostly, the same for everyone */
     private array $settings = [];
+
+    /** @var array<string, string|null> What consent banners were told, exactly (ConsentAnswers) */
+    private array $consents = [];
 
     /**
      * @param array<string, string> $headers By name in lower case
@@ -109,17 +122,25 @@ final class Traits
             static fn(string $name) => str_starts_with($name, $trait),
             ARRAY_FILTER_USE_KEY,
         );
-        $ofHeaders = ['agent' => $agent, 'languages' => $accepted, 'referrer' => $this->values['referrer']]
-            + $of('accept') + $of('place') + $of('header');
+        $ofHeaders = [
+            'agent' => $agent,
+            'languages' => $accepted,
+            'accept' => $headers['accept'] ?? '',
+            'referrer' => $this->values['referrer'],
+        ] + $of('place') + $of('header');
+        $consents = in_array(null, $this->consents, true) ? null : ['consents' => self::together($this->consents)];
         $this->answers = [
             Questions::TOO_MANY => null,
             'ip' => null,
-            'campaign' => self::together($this->parts['campaign'] + $clicks),
+            Questions::UNNOTICED => self::together([
+                self::together($this->parts['campaign'] + $clicks),
+                serialize(array_intersect_key($server, array_flip(self::PAST_HEADERS))),
+            ]),
             'mobile' => $isMobile,
             'header referer' => $this->values['referrer'],
             'header *' => self::together($ofHeaders),
             'server *' => self::together($ofHeaders + $of('server') + $this->settings),
-            'cookie *' => self::together($of('cookie')),
+            'cookie *' => $consents === null ? null : self::together($of('cookie') + $consents),
             'parameter *' => self::together($of('parameter') + $of('campaign')),
         ] + $this->answers;
     }
@@ -140,7 +161,7 @@ final class Traits
     private function readHeader(string $name, string $value): void
     {
         $this->answers["header $name"] = $value;
-        if (KnownNames::isBrowserHeader($name)) {
+        if ($this->isForged('header', $name, $value) || KnownNames::isBrowserHeader($name)) {
             return;
         }
         if (preg_match(self::PLACE, $name) === 1) {
@@ -161,7 +182,7 @@ final class Traits
             if (in_array($value, $this->address, true)) {
                 return;
             }
-            $this->parts["header $known"][$name] = $isPlain ? $value : '+';
+            $this->parts["header $known"][$name] = $isPlain ? $value : self::AN_ID;
             if (!$isPlain) {
                 $this->answers["header $name"] = null;
                 // (Often a list: a page can show one part of it)
@@ -221,10 +242,16 @@ final class Traits
         foreach ($query === '' ? [] : explode('&', $query) as $pair) {
             [$name, $written] = array_pad(explode('=', $pair, 2), 2, '');
             $value = urldecode($written);
+            if ($this->isForged('parameter', $name, $value)) {
+                continue;
+            }
             $id = KnownNames::clickId($name) ?? KnownNames::listed($name, $this->harmless);
             $campaign = $id === null ? KnownNames::campaign($name) : null;
             if ($id !== null) {
-                $value = $clicks[$name] = $this->parts["parameter $id"][$name] = $this->withoutId($name, $value);
+                $value = $this->withoutClickId($name, $value);
+                $isLeftOut = $value === self::AN_ID;
+                $this->hide($isLeftOut ? $written : null);
+                $clicks[$name] = $this->parts["parameter $id"][$name] = $isLeftOut ? $value : $written;
             } elseif ($campaign !== null) {
                 $isMain = in_array($name, self::CAMPAIGN, true);
                 $this->parts[$isMain ? 'campaign' : "parameter $campaign"][$name] = $written;
@@ -256,24 +283,41 @@ final class Traits
                 $this->refusal ??= "cookie $name";
                 continue;
             }
+            if ($this->isForged('cookie', $name, $value)) {
+                continue;
+            }
             $isPlain = self::isPlain($value) || strlen($value) < self::SEARCHABLE;
             // (What Craft signed can only come from the site itself)
-            $answer = in_array($name, $this->signed, true) ? "signed $value" : $value;
-            $known = KnownNames::cookie($name) ?? KnownNames::listed($name, $this->harmless);
-            if (KnownNames::consentCookie($name) !== null) {
-                $this->parts['cookies'][$name] = $isPlain ? $answer : ConsentAnswers::in($value);
-                $answer = $isPlain ? $answer : ConsentAnswers::all($value);
-                $this->hide($isPlain ? null : $value);
-            } elseif ($known !== null) {
-                $this->parts["cookie $known"][] = $this->withoutId($name, $value);
+            $signed = in_array($name, $this->signed, true) ? self::SIGNED : '';
+            $isConsent = KnownNames::consentCookie($name) !== null;
+            $known = $isConsent ? null : KnownNames::cookie($name) ?? KnownNames::listed($name, $this->harmless);
+            $answer = $signed . $value;
+            if ($known !== null) {
                 $answer = $isPlain ? $answer : null;
+                $this->parts["cookie $known"][] = $answer ?? $this->withoutId($name, $value);
             } elseif ($isPlain) {
                 $this->parts['cookies'][$name] = $answer;
+            } elseif ($isConsent) {
+                $consent = new ConsentAnswers($value);
+                $this->parts['cookies'][$name] = $signed . $consent->short;
+                $answer = $this->consents[$name] = $consent->exact === null ? null : $signed . $consent->exact;
+                $this->hide($value, ...$consent->leftOut);
             } else {
                 $this->refusal ??= "cookie $name";
             }
             $this->answers["cookie $name"] = $answer;
         }
+    }
+
+    /** Whether someone sent what only stands for something here */
+    private function isForged(string $kind, string $name, string $value): bool
+    {
+        if (!str_contains($value, "\0")) {
+            return false;
+        }
+        $this->refusal ??= "$kind $name";
+
+        return true;
     }
 
     /**
@@ -290,7 +334,18 @@ final class Traits
             $this->ids[] = "$name=$value";
         }
 
-        return '+';
+        return self::AN_ID;
+    }
+
+    /**
+     * The same for an ID in an address, which pages do look at. One that doesn't look like any stays: a page could
+     * clean it up before showing it, and who's to say then whose it is?
+     */
+    private function withoutClickId(string $name, string $value): string
+    {
+        $isId = KnownNames::clickId($name) === null || Secrets::canBeFound($value);
+
+        return $isId ? $this->withoutId($name, $value) : $value;
     }
 
     private function hide(?string ...$values): void
@@ -337,18 +392,15 @@ final class Traits
     /** The page the visitor came from; of an ID in its address only that it's there */
     private function referrer(string $address): string
     {
-        [$page, $query] = array_pad(explode('?', explode('#', $address)[0], 2), 2, '');
-        $kept = [];
-        foreach (array_diff(explode('&', $query), ['']) as $pair) {
-            [$name, $value] = array_map(urldecode(...), array_pad(explode('=', $pair, 2), 2, ''));
-            $isId = KnownNames::clickId($name) !== null && !self::isPlain($value);
-            $kept[] = $isId ? $name : $pair;
-            if ($isId) {
-                $this->hide($address);
-                $this->withoutId($name, $value);
-            }
-        }
+        $kept = (string) preg_replace_callback('/(?<=[?&])([^=&#]++=)([^&#]++)/', function (array $pair): string {
+            $name = urldecode(substr($pair[1], 0, -1));
+            $isId = KnownNames::clickId($name) !== null
+                && $this->withoutClickId($name, urldecode($pair[2])) === self::AN_ID;
 
-        return $page . ($kept === [] ? '' : '?' . implode('&', $kept));
+            return $isId ? $pair[1] . self::AN_ID : $pair[0];
+        }, $address);
+        $this->hide($kept === $address ? null : $address);
+
+        return $kept;
     }
 }

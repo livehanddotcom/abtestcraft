@@ -23,6 +23,9 @@ final class Questions
     /** A question nobody has an answer to: a page asked more than is kept (SeenPages) */
     public const TOO_MANY = 'too many';
 
+    /** What a page can look at without that being noticed, so that it always counts as asked (Traits) */
+    public const UNNOTICED = 'unnoticed';
+
     /** A name longer than this counts as all of them */
     private const MAX_NAME = 60;
 

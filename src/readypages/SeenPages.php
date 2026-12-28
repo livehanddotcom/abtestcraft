@@ -91,7 +91,7 @@ final class SeenPages
     public function __construct(array $state, private readonly string $salt)
     {
         $this->names = $state['names'] ?? [];
-        $this->asked = $state['asked'] ?? ['campaign'];
+        $this->asked = $state['asked'] ?? [Questions::UNNOTICED];
         $this->random = $state['random'] ?? [];
         $this->pages = $state['pages'] ?? [];
         $this->misses = $state['misses'] ?? 0;
@@ -479,7 +479,7 @@ final class SeenPages
     {
         $this->names = $this->pages = $this->wrong = [];
         if ($isNewCode) {
-            $this->asked = ['campaign'];
+            $this->asked = [Questions::UNNOTICED];
             $this->random = [];
             $this->misses = 0;
             $this->pause = null;

@@ -41,7 +41,7 @@ final class Report
     ];
 
     /** What Craft looks at for every page, and settings of the site's (`App::env('X')`), the same for everyone */
-    private const USUAL_QUESTIONS = '/^campaign$|^header (?:x-craft-|x-registered-|x-debug|x-http-method'
+    private const USUAL_QUESTIONS = '/^unnoticed$|^header (?:x-craft-|x-registered-|x-debug|x-http-method'
         . '|x-forwarded-proto|front-end-https|content-type)|^server (?!\*|\w*(?:COUNTRY|REGION|CITY|GEO|USER))/';
 
     /** What RenderWatch, PageLearner and SeenPages give as the reason */

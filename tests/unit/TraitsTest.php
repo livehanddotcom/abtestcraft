@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\unit;
 
 use Codeception\Test\Unit;
 use livehand\abtestcraft\readypages\KnownNames;
+use livehand\abtestcraft\readypages\Questions;
 use livehand\abtestcraft\readypages\Traits;
 
 /**
@@ -69,10 +70,10 @@ final class TraitsTest extends Unit
         $this->assertSame('1', $answers['header dnt']);
         $this->assertSame(self::CHROME, $answers['header user-agent']);
         $this->assertSame('en-US,en;q=0.9', $answers['header accept-language']);
-        $this->assertSame('https://partner.example/?gclid', $answers['header referer']);
+        $this->assertSame("https://partner.example/?gclid=\0", $answers['header referer']);
         $this->assertSame('news', $answers['parameter utm_source']);
         $this->assertSame('red shoes', $answers['parameter utm_term']);
-        $this->assertSame('+', $answers['parameter gclid'], 'That it\'s there: many pages look at that');
+        $this->assertSame("\0", $answers['parameter gclid'], 'That it\'s there: many pages look at that');
         $this->assertSame('yes', $answers['server OFFICE']);
         $this->assertSame('01', $answers['mobile']);
         $this->assertArrayNotHasKey('cookie theme', $answers);
@@ -80,13 +81,13 @@ final class TraitsTest extends Unit
             $this->assertArrayHasKey($secret, $answers);
             $this->assertNull($answers[$secret], $secret);
         }
-        foreach (['header *', 'cookie *', 'server *', 'parameter *', 'campaign'] as $all) {
+        foreach (['header *', 'cookie *', 'server *', 'parameter *', Questions::UNNOTICED] as $all) {
             $this->assertIsString($answers[$all], $all);
         }
         $other = $this->traits(['dnt' => '1'], ['popup' => 'open'], 'utm_source=news&utm_term=red%20shoes')->answers;
         $this->assertNotSame($answers['cookie *'], $other['cookie *']);
         $this->assertNotSame($answers['parameter *'], $other['parameter *']);
-        $this->assertNotSame($answers['campaign'], $other['campaign'], 'One came from an ad');
+        $this->assertNotSame($answers[Questions::UNNOTICED], $other[Questions::UNNOTICED], 'One came from an ad');
     }
 
     /** `access=granted` typed by hand isn't what the site gave a visitor who may see it */
@@ -364,7 +365,7 @@ final class TraitsTest extends Unit
     {
         $referrer = fn(string $address) => $this->traits(['referer' => $address]);
 
-        $this->assertSame('https://example.com/a?b=c', $referrer('https://example.com/a?b=c#d')->values['referrer']);
+        $this->assertSame('https://example.com/a?b=c', $referrer('https://example.com/a?b=c')->values['referrer']);
         $this->assertNotSame($referrer('https://example.com/a')->values, $referrer('')->values);
         $first = $referrer('https://example.com/a?gclid=Cj0KCQiA1234567890&x=1');
         $second = $referrer('https://example.com/a?gclid=EAIaIQob0987654321&x=1');

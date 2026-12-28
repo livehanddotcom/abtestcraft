@@ -82,11 +82,14 @@ final class KnownNames
         'pk_source', 'pk_medium', 'pk_content', 'pk_cid', 'pk_id', 'mtm_*', 'matomo_*', 'piwik_*',
     ];
 
-    /** The browser's part of any request (Traits looks at some itself) */
+    /**
+     * The browser's part of any request (Traits looks at some itself). Not `origin` and `content-type`: no browser
+     * sends them when someone opens a page, and a site can answer with the same.
+     */
     private const BROWSER_HEADERS = [
         'accept', 'accept-charset', 'accept-encoding', 'accept-language', 'cache-control', 'connection',
-        'content-length', 'content-type', 'cookie', 'date', 'expect', 'host', 'http2-settings', 'if-match',
-        'if-modified-since', 'if-none-match', 'if-range', 'if-unmodified-since', 'keep-alive', 'origin', 'pragma',
+        'content-length', 'cookie', 'date', 'expect', 'host', 'http2-settings', 'if-match',
+        'if-modified-since', 'if-none-match', 'if-range', 'if-unmodified-since', 'keep-alive', 'pragma',
         'priority', 'proxy-connection', 'referer', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform',
         'sec-fetch-mode', 'sec-fetch-site', 'sec-fetch-user', 'te', 'trailer', 'transfer-encoding', 'upgrade',
         'upgrade-insecure-requests', 'user-agent',

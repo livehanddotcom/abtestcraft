@@ -34,7 +34,7 @@ final class AskingCode
     private const ASKING = '/(?|\$_(SERVER|COOKIE|GET|REQUEST|ENV)\b(?:\s*\[\s*' . self::NAME . '\s*\])?'
         . '|["\']_(SERVER|COOKIE|GET|REQUEST|ENV)["\']'
         . '|\b(?i:filter_input(?:_array)?)\s*\(\s*INPUT_(\w+)(?:\s*,\s*' . self::NAME . ')?'
-        . '|\b((?i:getenv)|env)\s*\(\s*' . self::NAME
+        . '|\b(?:apache_)?((?i:getenv)|env)\s*\(\s*' . self::NAME
         . '|\b(?i:(?:get)?(queryParam)s?)\b(?:\s*\(\s*' . self::NAME . ')?'
         . '|(?:\bgetP|\.p)(aram)\s*\((?:\s*' . self::NAME . ')?'
         . '|\b(?i:(getallheaders|apache_request_headers|get_browser))\s*\()/';
@@ -165,6 +165,9 @@ final class AskingCode
     /** Null for what's the same for everyone who opens the page */
     private static function ofServer(?string $name): ?string
     {
+        // (As Traits has it)
+        $name = $name === null ? null : (string) preg_replace('/^(?:REDIRECT_)+/', '', $name);
+
         return match (true) {
             $name === null => 'server *',
             str_starts_with($name, 'HTTP_') => 'header ' . strtolower(strtr(substr($name, 5), '_', '-')),
