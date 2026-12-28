@@ -30,9 +30,9 @@ final class Sql
 
     private const READ = '/\b(?:from|join)\s+(?:only\s+)?(' . self::TABLE . '(?:\s*,\s*' . self::TABLE . ')*)/i';
 
-    /** Columns with an element's ID, asked for with a value */
+    /** Columns with an element's ID (or that of a product's stock), asked for with a value */
     private const BY_ELEMENT = '/\b(?:id|(?:element|entry|asset|user|source|owner|primaryOwner|canonical|purchasable'
-        . '|product|variant)Id)[`"]?\s*(?:=|\bin\s*\()\s*(?::\w|\d|\')/i';
+        . '|product|variant|inventoryItem)Id)[`"]?\s*(?:=|\bin\s*\()\s*(?::\w|\d|\')/i';
 
     /**
      * @return string[] The tables it writes to; none if it only reads. An empty name is for what can't be told

@@ -102,6 +102,10 @@ final class SqlTest extends Unit
             'SELECT * FROM "relations" WHERE "sourceId"=:qp0',
             'SELECT * FROM `entries` WHERE `id` IN (1, 2)',
             'SELECT * FROM "entries" WHERE ("entries"."id"=12)',
+            // Commerce, for a product's stock
+            'SELECT SUM("it"."quantity") FROM "commerce_inventoryitems" "ii" LEFT JOIN "elements" ON "ii"."purchasableId"'
+                . ' = "elements"."id" WHERE ("elements"."dateDeleted" IS NULL) AND (("inventoryLocationId"=:qp0) AND'
+                . ' ("inventoryItemId"=:qp1))',
         ] as $sql) {
             $this->assertTrue(Sql::isByElement($sql), $sql);
         }

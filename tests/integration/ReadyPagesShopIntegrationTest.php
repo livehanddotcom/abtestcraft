@@ -195,6 +195,19 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->assertSame('10.00, 5 in stock', $this->extra($ready));
     }
 
+    /** Commerce looks for a product's stock in the table of all elements too, and each cart is written there */
+    public function testACartLeavesAPageWithStockReady(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(self::MUG);
+        $this->makeShopReady();
+        $this->cart('red-mug');
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $this->cart('blue-mug');
+        $this->assertTrue(self::isReady($this->visit(2)));
+    }
+
     /**
      * With a cache on each server, each only knows that something changed on another. A cart changes nobody else's page.
      */
