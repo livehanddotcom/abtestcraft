@@ -272,6 +272,18 @@ class ABTestCraft extends BasePlugin
     }
 
     /**
+     * With its tables gone, there's nowhere to note what changes from here on, and no ready page that could show it
+     */
+    protected function beforeUninstall(): void
+    {
+        parent::beforeUninstall();
+        $settings = $this->getSettings();
+        if ($settings instanceof Settings) {
+            $settings->versionCache = false;
+        }
+    }
+
+    /**
      * Cached pages keep its page script (which posts to actions that are gone) and a winner shown at the original's
      * address (R16-D2)
      */

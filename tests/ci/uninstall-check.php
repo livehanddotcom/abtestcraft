@@ -153,7 +153,18 @@ $jobs = fn(): int => count(array_filter(
 ));
 $check($widgets() >= 1 && $jobs() >= 1, 'A widget and a queued job to begin with');
 
+// While tested pages are kept ready, every change to the site is noted in a table of the plugin's
+$plugin = Craft::$app->getPlugins()->getPlugin('abtestcraft');
+$check(Craft::$app->getPlugins()->savePluginSettings($plugin, ['versionCache' => true]), 'Tested pages are kept ready');
+Craft::$app->getProjectConfig()->saveModifiedConfigData();
+$errors = fn(): int => array_sum(array_map(
+    fn(string $file) => substr_count((string) file_get_contents($file), '[abtestcraft.ERROR]'),
+    glob($siteDir . '/storage/logs/abtestcraft-*.log') ?: [],
+));
+$errorsBefore = $errors();
+
 $craft('plugin/uninstall', 'abtestcraft');
+$check($errors() === $errorsBefore, 'Uninstalling logs no error');
 $check($tables() === [], 'Uninstalling removes every table' . ($tables() ? ' (left: ' . implode(', ', $tables()) . ')' : ''));
 $check(!$installed(), 'Uninstalling removes the plugin record');
 $check($widgets() === 0, 'Uninstalling removes the dashboard widget (it would show as a missing widget)');
