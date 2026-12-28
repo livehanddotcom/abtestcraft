@@ -187,6 +187,44 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
     }
 
     // ========================================
+    /**
+     * A page is only watched to learn from it: it's served, and tested, all the same when that fails
+     *
+     * @dataProvider failures
+     */
+    public function testAPageIsServedAsUsualWhenWatchingItFails(string $code): void
+    {
+        $this->keepReady([], $code);
+        $test = $this->createTest(['trafficSplit' => 100]);
+        foreach ([1, 2, 3, 4] as $who) {
+            $this->later($who === 3 ? 61 : 0);
+            $response = $this->visit($who);
+            $this->assertSame(200, $response['status'], substr($response['body'], 0, 500));
+            $this->assertSame('Variant page', $this->title($response));
+            $this->assertFalse(self::isReady($response));
+        }
+        $this->assertSame(4, $this->visitorCount($test));
+    }
+
+    /** @return array<string, array{string}> Something breaks in the middle of it, as when the plugin is just updated */
+    public static function failures(): array
+    {
+        return [
+            'once the page is made' => [
+                self::BROKEN_WATCH,
+            ],
+            'once the response is ready' => [
+                'Craft::$app->getPlugins()->on("afterLoadPlugins", static fn() =>
+                    \livehand\abtestcraft\ABTestCraft::getInstance()->set(
+                        "pageCache",
+                        new class extends \livehand\abtestcraft\services\PageCacheService {
+                            public function getBlitzCacheControl(): ?string { throw new \Error("Class not found"); }
+                        },
+                    ));',
+            ],
+        ];
+    }
+
     // The site around it
     // ========================================
 

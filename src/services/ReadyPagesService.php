@@ -250,6 +250,17 @@ class ReadyPagesService extends Component
     /** The version was chosen (RoutingService), and the page's template renders next */
     public function decided(Decision $decision, Entry $page): void
     {
+        try {
+            $this->noteVersion($decision, $page);
+        } catch (\Throwable $e) {
+            // (The visitor is counted already, and gets what was chosen)
+            FailOpen::log('Watching a page being made', $e);
+            $this->cancel();
+        }
+    }
+
+    private function noteVersion(Decision $decision, Entry $page): void
+    {
         if ($this->watch === null || $this->view === null || $this->version !== null) {
             return;
         }

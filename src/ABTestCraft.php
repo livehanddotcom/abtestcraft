@@ -1303,12 +1303,17 @@ class ABTestCraft extends BasePlugin
             return;
         }
         $this->requestChecksRan = true;
-        $this->readyPages->besidesThePage(function () {
-            // The site's address for the links in emails, from signed-in control panel users' requests
-            // (first, so this request's checks already use it)
-            $this->notifications->rememberWebUrl();
-            $this->rules->maybeTick();
-        });
+        // (Each catches what goes wrong in it. But while the plugin's files are being replaced, there may be none.)
+        try {
+            $this->readyPages->besidesThePage(function () {
+                // The site's address for the links in emails, from signed-in control panel users' requests
+                // (first, so this request's checks already use it)
+                $this->notifications->rememberWebUrl();
+                $this->rules->maybeTick();
+            });
+        } catch (\Throwable $e) {
+            FailOpen::log('The checks once a minute', $e);
+        }
     }
 
     /**

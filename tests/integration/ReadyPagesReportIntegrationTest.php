@@ -77,7 +77,7 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $test = $this->createTest(['trafficSplit' => 100]);
         $site = Craft::$app->getSites()->getSiteById((int) $test->siteId);
         $page = "- /pages/original-page on {$site->handle} (test #{$test->id})";
-        $this->assertStringContainsString("\n$page: no visitors since the last change to it", $this->report());
+        $this->assertStringContainsString("\n$page: no visitors in the last hour, or since the last change to it", $this->report());
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages. A page is ready once', $this->settingsPage());
 
         $this->visit(100);
@@ -158,10 +158,15 @@ final class ReadyPagesReportIntegrationTest extends Unit
      * @dataProvider reasons
      * @param string $twig On the page
      * @param array<string, string> $cookies With %d for a number of the visitor's own
+     * @param string $code The site's
      */
-    public function testItSaysWhyAPageIsntReady(string $twig, string $expected, array $cookies = []): void
-    {
-        $this->keepReady();
+    public function testItSaysWhyAPageIsntReady(
+        string $twig,
+        string $expected,
+        array $cookies = [],
+        string $code = '',
+    ): void {
+        $this->keepReady([], $code);
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage($twig);
         foreach ([1, 2, 3, 4, 5, 6] as $who) {
@@ -172,7 +177,7 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->assertStringContainsString($expected, $this->report());
     }
 
-    /** @return array<string, array{0: string, 1: string, 2?: array<string, string>}> */
+    /** @return array<string, array{0: string, 1: string, 2?: array<string, string>, 3?: string}> */
     public static function reasons(): array
     {
         return [
@@ -194,6 +199,12 @@ final class ReadyPagesReportIntegrationTest extends Unit
                 '',
                 'Made for each visitor who has: cookie customer (versionCacheIgnore can list what no page depends on)',
                 ['customer' => 'c-%d'],
+            ],
+            'the plugin itself fails' => [
+                '',
+                "as the plugin failed to see how it's made (Craft's log says why)",
+                [],
+                self::BROKEN_WATCH,
             ],
         ];
     }
@@ -224,7 +235,7 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->keepReady([], 'if (Craft::$app->getRequest()->getIsSiteRequest()) {
             \yii\base\Event::on(\craft\controllers\TemplatesController::class, "beforeAction", fn() => null); }');
         $this->createTest(['trafficSplit' => 100]);
-        $this->assertStringContainsString('no visitors since the last change to it', $this->report());
+        $this->assertStringContainsString('no visitors in the last hour, or since the last change to it', $this->report());
 
         $this->visit(1);
         $this->assertStringStartsWith(
@@ -276,7 +287,7 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->elsewhere(static fn() => OtherCaches::tell());
 
         $said = $this->report();
-        $this->assertStringContainsString("- Craft's cache isn't the same everywhere", $said);
+        $this->assertStringContainsString("- Something changed that this server's cache wasn't told of", $said);
         $this->assertStringContainsString('(by ' . gethostname() . ' (cli))', $said);
         $this->assertStringContainsString('not ready: something on it changed', $said);
         $this->assertStringNotContainsString((string) gethostname(), $this->report('hidden'));

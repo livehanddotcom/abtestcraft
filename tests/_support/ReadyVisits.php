@@ -34,6 +34,18 @@ trait ReadyVisits
 
     private const TABLE = '{{%opening_hours}}';
 
+    /** The site's code for keepReady(): the plugin fails as it stops looking at what the page is made from */
+    private const BROKEN_WATCH = <<<'PHP'
+        Craft::$app->set('elements', new class extends \craft\services\Elements {
+            public function stopCollectingCacheInfo(): array {
+                $info = parent::stopCollectingCacheInfo();
+                // (Craft's own blocks end like this too)
+                $isOurs = in_array('abtestcraft.watch', $info[0]->tags ?? [], true);
+                return $isOurs ? throw new \Error('Class not found') : $info;
+            }
+        });
+        PHP;
+
     /** @var string[] Tables made for a test */
     private array $tables = [];
 

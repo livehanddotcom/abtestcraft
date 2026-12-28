@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\readypages;
 
 use Craft;
 use craft\db\Command;
+use livehand\abtestcraft\helpers\FailOpen;
 
 /**
  * Craft's own database command, which tells RenderWatch what a page does, and OtherTables what changed
@@ -39,7 +40,7 @@ final class WatchedCommand extends Command
     {
         $sql = $this->begin();
         $rows = parent::execute();
-        OtherTables::changed($sql);
+        self::wasSent($sql);
 
         return $rows;
     }
@@ -49,9 +50,19 @@ final class WatchedCommand extends Command
     {
         $sql = $this->begin();
         $result = parent::queryInternal($method, $fetchMode);
-        OtherTables::changed($sql);
+        self::wasSent($sql);
 
         return $result;
+    }
+
+    /** The statement did what it does: an error now, and the site would take it for one of the statement's */
+    private static function wasSent(string $sql): void
+    {
+        try {
+            OtherTables::changed($sql);
+        } catch (\Throwable $e) {
+            FailOpen::log('Looking at what a statement changed', $e);
+        }
     }
 
     /** @return string The statement that's about to be sent */

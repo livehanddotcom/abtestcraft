@@ -12,6 +12,7 @@ use craft\mutex\Mutex;
 use craft\web\Response;
 use craft\web\View;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\ShoppingCart;
 use livehand\abtestcraft\helpers\VersionBlocks;
 use livehand\abtestcraft\readypages\own\CsrfToken;
@@ -25,6 +26,8 @@ use yii\mutex\DbMutex;
  * - what it asks about its visitor (Questions);
  * - whether it does more than show something: write to the database, set a cookie, ask another server. A stored page
  *   does none of that, so such a page is made for each visitor as it always was.
+ *
+ * Whatever is done here is done in the middle of the visitor's page, so none of it may break that: safely().
  */
 final class RenderWatch
 {
@@ -109,7 +112,9 @@ final class RenderWatch
         $this->askedSince = (float) ($_SERVER['REQUEST_TIME_FLOAT'] ?? microtime(true)) - self::$clocksDiffer;
 
         if (WatchedCommand::install()) {
-            WatchedCommand::$listener = $this->sawStatement(...);
+            WatchedCommand::$listener = function (string $sql): void {
+                $this->safely(fn() => $this->sawStatement($sql));
+            };
         } else {
             $this->problem = 'database';
         }
@@ -138,11 +143,12 @@ final class RenderWatch
 
             return;
         }
-        $this->checkCacheControl('');
+        $this->safely(fn() => $this->checkCacheControl(''));
         // On Yii's class, whose handlers run after the ones on Craft's: the page as it's sent
         $this->listen(\yii\base\View::class, View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, $this->pageMade(...));
         // Before any other that's told the response is ready: those are told of a stored page too
-        Craft::$app->getResponse()->on(Response::EVENT_AFTER_PREPARE, $this->responseReady(...), null, false);
+        $isReady = fn() => $this->safely($this->responseReady(...));
+        Craft::$app->getResponse()->on(Response::EVENT_AFTER_PREPARE, $isReady, null, false);
     }
 
     /** The plugin has chosen the version, and said that no cache may share the page */
@@ -163,7 +169,7 @@ final class RenderWatch
         }
         $this->listeners = [];
         if ($this->html === null) {
-            $this->stopCollecting();
+            $this->safely(fn() => $this->stopCollecting());
         }
     }
 
@@ -293,10 +299,25 @@ final class RenderWatch
         return $mutex instanceof DbMutex && $mutex->db === $connection;
     }
 
-    private function listen(string $class, string $event, \Closure $handler): void
+    private function listen(string $class, string $name, \Closure $do): void
     {
-        Event::on($class, $event, $handler);
-        $this->listeners[] = [$class, $event, $handler];
+        $handler = fn(Event $event) => $this->safely(static fn() => $do($event));
+        Event::on($class, $name, $handler);
+        $this->listeners[] = [$class, $name, $handler];
+    }
+
+    /**
+     * If it fails (half of the plugin's files can be another version's while it's updated), the visitor gets their page
+     * all the same. It just isn't kept.
+     */
+    private function safely(\Closure $do): void
+    {
+        try {
+            $do();
+        } catch (\Throwable $e) {
+            $this->problem = 'watch';
+            FailOpen::log('Watching a page being made', $e);
+        }
     }
 
     private function checkClasses(): void

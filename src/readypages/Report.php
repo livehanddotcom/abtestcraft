@@ -37,8 +37,11 @@ final class Report
     private const QUESTIONS = [
         'mobile' => 'whether it\'s a phone', 'ip' => 'the IP address', 'header *' => 'all headers',
         'cookie *' => 'all cookies', 'server *' => 'all of $_SERVER', 'parameter *' => 'all parameters',
-        Questions::TOO_MANY => 'more than can be kept',
+        self::SESSION => 'something in their session', Questions::TOO_MANY => 'more than can be kept',
     ];
+
+    /** What a visitor can have that versionCacheIgnore doesn't take (PageRequest) */
+    private const SESSION = 'session';
 
     /** What Craft looks at for every page, and settings of the site's (`App::env('X')`), the same for everyone */
     private const USUAL_QUESTIONS = '/^unnoticed$|^header (?:x-craft-|x-registered-|x-debug|x-http-method'
@@ -67,6 +70,7 @@ final class Report
         'type' => 'it isn\'t HTML in UTF-8',
         SeenPages::PAUSED_VARIES => 'visitors who should have got the same one got another',
         'vary' => 'it says it depends on cookies or on who\'s signed in (Vary)',
+        'watch' => 'the plugin failed to see how it\'s made (Craft\'s log says why)',
         'write' => 'it writes to the database (%s)',
     ];
 
@@ -194,9 +198,10 @@ final class Report
         $by = $hideNames ? '' : " (by {$missed['by']})";
 
         return [
-            '- Craft\'s cache isn\'t the same everywhere: something changed that this server\'s wasn\'t told of' . $by
-                . ', last seen ' . gmdate('Y-m-d H:i', $missed['at']) . ' UTC. Each cache has ready pages of its own; '
-                . 'these are the ones here' . ($hideNames ? '' : ' (' . gethostname() . ')') . '.',
+            '- Something changed that this server\'s cache wasn\'t told of' . $by . ', last seen '
+                . gmdate('Y-m-d H:i', $missed['at']) . ' UTC: another server or a command has a cache of its own, or '
+                . 'a backup of the database was put back. Each cache has ready pages of its own; these are the ones '
+                . 'here' . ($hideNames ? '' : ' (' . gethostname() . ')') . '.',
         ];
     }
 
@@ -213,7 +218,8 @@ final class Report
         $refused = $versions[ReadyPagesService::ANY_VERSION]->notes['refused'] ?? [];
         unset($versions[ReadyPagesService::ANY_VERSION]);
         if ($versions === [] && $refused === []) {
-            return ["- $name: no visitors since the last change to it"];
+            // (PageStore::FIRST_LIFE)
+            return ["- $name: no visitors in the last hour, or since the last change to it"];
         }
         $lines = ["- $name:"];
         // (The original first)
@@ -235,9 +241,9 @@ final class Report
         $secrets = array_map(static fn(KnownVersion $known) => $known->notes['secret'] ?? [], array_values($versions));
         $secrets = array_unique(array_merge(...$secrets));
         if ($refused !== [] || $secrets !== []) {
-            $lines[] = '  - Made for each visitor who has: '
-                . implode(', ', array_filter([implode(', ', $refused), self::inWords($secrets)]))
-                . ' (versionCacheIgnore can list what no page depends on)';
+            $has = [...$refused, ...$secrets];
+            $lines[] = '  - Made for each visitor who has: ' . self::inWords($has)
+                . ($has === [self::SESSION] ? '' : ' (versionCacheIgnore can list what no page depends on)');
         }
 
         return $lines;

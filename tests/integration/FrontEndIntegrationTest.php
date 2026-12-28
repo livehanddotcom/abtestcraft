@@ -1393,6 +1393,16 @@ class FrontEndIntegrationTest extends Unit
         $this->assertSame(1, $this->visitorCount($test));
     }
 
+    /** The plugin's files can be halfway through an update at that moment */
+    public function testAPageIsServedWhenTheChecksOnceAMinuteCantRun(): void
+    {
+        $this->useSiteConfig([], 'Craft::$app->getPlugins()->on("afterLoadPlugins", static fn() =>
+            \livehand\abtestcraft\ABTestCraft::getInstance()->set("rules", "NoSuchClass"));');
+        $response = $this->get('/pages/contact');
+        $this->assertSame(200, $response['status'], substr($response['body'], 0, 500));
+        $this->assertSame('Contact', $this->title($response));
+    }
+
     public function testPreviewLinksWorkBeforeTheTestStarts(): void
     {
         $test = $this->createTest(['status' => Test::STATUS_DRAFT]);
