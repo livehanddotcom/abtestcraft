@@ -18,7 +18,7 @@ This version has a small database update: it drops two indexes that nothing used
 - **Keep tested pages ready** takes the place of 1.11's **Cache each version of tested pages**, which needed Blitz. If you had that on, the new one is on. The update deletes the copies Blitz kept, and you can remove the web server rule for addresses with `__abtestcraft-`.
 - Viewing a page that's in no test takes ABTestCraft one question to the database: 4 short statements with its limit for waiting, instead of 9 on PostgreSQL and 15 on MySQL.
 - Tested pages are faster with the new setting off, too. For a visitor who's been there before, ABTestCraft adds 12 to 14 database statements instead of 36 to 44.
-- Craft's `{% cache %}` blocks work on tested pages: they're kept for each version. They were made again for every visitor before.
+- Craft's `{% cache %}` blocks work on tested pages: they're kept for each version, and made again when they would be on your other pages. Before, they were made again for every visitor, so an entry that goes live on schedule could show up in them sooner there.
 - The script on every page reports the page views of visitors who are in a test. Answering it takes 12 database statements instead of up to 19. Its limit is now about 240 page views a minute for each visitor instead of 120.
 - The Tests page loads faster, above all with many tests: with 18 tests it takes 17 database statements instead of 179. From ten minutes after a test's end, its results are kept instead of being worked out for every view.
 
