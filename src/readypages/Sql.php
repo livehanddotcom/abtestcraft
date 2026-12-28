@@ -35,8 +35,8 @@ final class Sql
         . '|product|variant|inventoryItem)Id)[`"]?\s*(?:=|\bin\s*\()\s*(?::\w|\d|\')/i';
 
     /**
-     * @return string[] The tables it writes to; none if it only reads. An empty name is for what can't be told
-     *         (`CREATE TABLE`, `CALL`).
+     * @return string[] The tables it writes to, each once; none if it only reads. An empty name is for what can't be
+     *         told (`CREATE TABLE`, `CALL`), and for text in it that looks like the start of another statement.
      */
     public static function writtenTables(string $sql): array
     {
@@ -56,7 +56,7 @@ final class Sql
             }
         }
 
-        return $tables;
+        return array_values(array_unique($tables));
     }
 
     /** @return string[] The tables it reads rows of, and maybe a word more that isn't one */

@@ -131,12 +131,12 @@ final class SqlTest extends Unit
         $this->assertSame('', Sql::verb(''));
     }
 
-    /** An import can send megabytes at once */
+    /** An import can send megabytes at once. (What follows is done for each table: so each is named once.) */
     public function testALongStatementIsQuick(): void
     {
         $long = 'INSERT INTO "forms" ("name") VALUES ' . str_repeat("('Some text; update it from here'), ", 50_000) . "('x')";
         $started = microtime(true);
-        $this->assertSame('forms', Sql::writtenTables($long)[0]);
+        $this->assertSame(['forms', ''], Sql::writtenTables($long));
         $this->assertSame([], Sql::writtenTables('SELECT ' . str_repeat('a, ', 300_000) . 'b FROM c'));
         $this->assertSame([''], Sql::writtenTables(str_repeat('x ', 500_000)));
         $this->assertLessThan(1.0, microtime(true) - $started);
