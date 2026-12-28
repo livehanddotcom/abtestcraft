@@ -10,7 +10,7 @@ use craft\helpers\StringHelper;
 use craft\web\Request;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
-use livehand\abtestcraft\services\PageCacheService;
+use livehand\abtestcraft\helpers\TestedPages;
 use yii\base\Application;
 use yii\db\ColumnSchema;
 use yii\db\TableSchema;
@@ -269,12 +269,12 @@ final class OtherTables
     private static function forgetAll(): void
     {
         if (!self::wasJustTold('')) {
-            PageCacheService::forgetTestedPages();
+            TestedPages::forget();
         }
         // ... and once the rest of it is saved
         if (!self::$isToldAtTheEnd) {
             self::$isToldAtTheEnd = true;
-            Craft::$app->on(Application::EVENT_AFTER_REQUEST, static fn() => PageCacheService::forgetTestedPages());
+            Craft::$app->on(Application::EVENT_AFTER_REQUEST, static fn() => TestedPages::forget());
         }
     }
 }

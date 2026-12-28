@@ -5,12 +5,11 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\readypages;
 
 use Craft;
-use craft\base\Element;
 use craft\models\Site;
 use craft\web\Request;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\ShoppingCart;
-use livehand\abtestcraft\services\PageCacheService;
+use livehand\abtestcraft\helpers\TestedPages;
 use livehand\abtestcraft\services\ShareLinksService;
 use livehand\abtestcraft\services\VisitorFilterService;
 
@@ -65,7 +64,7 @@ final class PageRequest
         }
         $site = Craft::$app->getSites()->getCurrentSite();
         $uri = $request->getPathInfo();
-        $page = PageCacheService::testedPage((int) $site->id, $uri === '' ? Element::HOMEPAGE_URI : $uri);
+        $page = TestedPages::testAt((int) $site->id, $uri);
         if ($page === null || self::isPreview($request)) {
             return null;
         }

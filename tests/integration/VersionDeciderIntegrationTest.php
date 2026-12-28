@@ -10,15 +10,15 @@ use craft\elements\Entry;
 use craft\elements\User;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
-use craft\models\Section;
+use craft\services\TemplateCaches;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FormAnswer;
+use livehand\abtestcraft\helpers\TestedPages;
+use livehand\abtestcraft\helpers\VersionBlocks;
 use livehand\abtestcraft\models\Decision;
-use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
-use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\helpers\VisitorRequest;
@@ -30,7 +30,7 @@ use livehand\abtestcraft\services\SegmentsService;
 use livehand\abtestcraft\services\ShareLinksService;
 use livehand\abtestcraft\services\VersionDecider;
 use livehand\abtestcraft\services\VisitorFilterService;
-use craft\events\TemplateEvent;
+use livehand\abtestcraft\tests\Support\PageRenders;
 
 /**
  * Phase 1 (docs/internal/edge-p1/DESIGN.md, section 9.2): VersionDecider's decide() writes nothing, whatever the
@@ -42,13 +42,7 @@ use craft\events\TemplateEvent;
  */
 class VersionDeciderIntegrationTest extends Unit
 {
-    /** @var int[] */
-    private array $testIds = [];
-
-    /** @var int[] */
-    private array $pageIds = [];
-
-    private ?User $admin = null;
+    use PageRenders;
 
     /** @var array<string, object> The plugin's services this test replaced */
     private array $replaced = [];
@@ -72,10 +66,6 @@ class VersionDeciderIntegrationTest extends Unit
             'renderFailed' => (new \ReflectionProperty($plugin, 'renderFailed'))->getValue($plugin),
             'metaTags' => Craft::$app->getView()->metaTags,
         ];
-        $this->admin = User::find()->admin()->status(null)->one();
-        if (!$this->admin) {
-            $this->markTestSkipped('Needs an admin user');
-        }
         $this->filter = new class extends VisitorFilterService {
             public bool $prefetch = false;
             public ?string $preview = null;
@@ -122,19 +112,7 @@ class VersionDeciderIntegrationTest extends Unit
         foreach ($this->replaced as $id => $service) {
             $plugin->set($id, $service);
         }
-        foreach ($this->testIds as $id) {
-            DailyStatsRecord::deleteAll(['testId' => $id]);
-            VisitorRecord::deleteAll(['testId' => $id]);
-            GoalRecord::deleteAll(['testId' => $id]);
-            TestRecord::deleteAll(['id' => $id]);
-        }
-        foreach (array_reverse($this->pageIds) as $id) {
-            $page = Entry::find()->id($id)->site('*')->status(null)->one();
-            if ($page) {
-                Craft::$app->getElements()->deleteElement($page, true);
-            }
-        }
-        PageCacheService::forgetTestedPages();
+        $this->deletePages();
         $this->forgetCookies();
         if ($this->global !== []) {
             (new \ReflectionProperty(\yii\base\Event::class, '_events'))->setValue(null, $this->global['events']);
@@ -1221,151 +1199,42 @@ class VersionDeciderIntegrationTest extends Unit
         $this->assertTrue($tests->completeTest($tests->getTestById((int) $test->id), Test::VARIANT_VARIANT, true, true));
     }
 
-    private function childOf(Entry $page): Entry
-    {
-        $child = $this->makePage((int) $page->sectionId, (int) $page->typeId, (int) $page->siteId);
-        $child->setParentId((int) $page->id);
-        $this->assertTrue(Craft::$app->getElements()->saveElement($child));
-
-        return $child;
-    }
-
     /**
-     * Runs $probe as a visitor's own site request for $page, with a response of its own
-     *
-     * @param array<string, string> $query
+     * The plugin failed while a `{% cache %}` block was being made (the template helpers then give Craft's own answer):
+     * nobody else gets that, nor any block made after it
      */
-    private function onSite(Entry $page, callable $probe, array $query = []): void
+    public function testABlockBegunBeforeAFailure(): void
     {
-        $app = Craft::$app;
-        $urls = $app->getUrlManager();
-        $previous = $urls->getMatchedElement();
-        $request = $app->getRequest();
-        $response = $app->getResponse();
-        $web = new class extends \craft\web\Request {
-            public function getIsSiteRequest(): bool
-            {
-                return true;
-            }
-
-            public function getIsConsoleRequest(): bool
-            {
-                return false;
-            }
-
-            public function getIsCpRequest(): bool
-            {
-                return false;
-            }
-
-            public function getIsPost(): bool
-            {
-                return false;
-            }
+        [$page] = $this->runningTest();
+        // A visitor's page, up to where its template begins
+        $visit = function (\Closure $render) use ($page): void {
+            Craft::$app->getConfig()->getGeneral()->enableTemplateCaching = true;
+            $this->onSite($page, function (ABTestCraft $plugin) use ($page, $render): void {
+                $plugin->beforeRenderPage($this->pageEvent($page));
+                $blocks = Craft::$app->getTemplateCaches();
+                $this->assertInstanceOf(VersionBlocks::class, $blocks);
+                $render($blocks, $plugin);
+            });
         };
-        $web->cookieValidationKey = StringHelper::randomString(32);
-        $web->setQueryParams($query);
-        $web->setUrl('/decider');
-        $web->setHostInfo('http://localhost');
-        $web->getHeaders()->set('User-Agent', 'Mozilla/5.0');
-        $app->set('request', $web);
-        $app->set('response', new \craft\web\Response());
-        $urls->setMatchedElement($page);
-        try {
-            $this->assertTrue(VisitorRequest::isOwn());
-            $probe(ABTestCraft::getInstance());
-        } finally {
-            $urls->setMatchedElement($previous);
-            $app->set('request', $request);
-            $app->set('response', $response);
-        }
-    }
-
-    private function pageEvent(Entry $page): TemplateEvent
-    {
-        return new TemplateEvent(['template' => 'x', 'variables' => ['entry' => $page], 'output' => '<main>page</main>']);
-    }
-
-    /**
-     * @return array{0: Entry, 1: Test} A running test that sends everyone new to its variant
-     */
-    private function runningTest(): array
-    {
-        $site = Craft::$app->getSites()->getPrimarySite();
-        $found = null;
-        foreach (Craft::$app->getEntries()->getAllSections() as $section) {
-            $siteSettings = $section->getSiteSettings()[$site->id] ?? null;
-            if ($section->type !== Section::TYPE_STRUCTURE || !$siteSettings?->hasUrls) {
-                continue;
-            }
-            foreach ($section->getEntryTypes() as $type) {
-                if ($type->hasTitleField) {
-                    $found = [$section, $type];
-                    break 2;
-                }
-            }
-        }
-        if (!$found) {
-            $this->markTestSkipped('Needs a structure section with URLs and an entry type with a title field');
-        }
-        [$section, $type] = $found;
-        $page = $this->makePage((int) $section->id, (int) $type->id, (int) $site->id);
-        $variant = $this->makePage((int) $section->id, (int) $type->id, (int) $site->id);
-
-        $test = new Test();
-        $test->siteId = (int) $page->siteId;
-        $test->name = 'Decider test ' . StringHelper::randomString(6);
-        $test->handle = 'decider' . StringHelper::randomString(8);
-        $test->controlEntryId = (int) $page->id;
-        $test->variantType = Test::VARIANT_TYPE_ENTRY;
-        $test->getFirstVariant()->entryId = (int) $variant->id;
-        $test->goalType = Goal::TYPE_PHONE;
-        $tests = ABTestCraft::getInstance()->tests;
-        if (!$tests->saveTest($test)) {
-            $this->fail('Couldn\'t save the test: ' . json_encode($test->getErrors()));
-        }
-        $this->testIds[] = (int) $test->id;
-        $goal = new GoalRecord();
-        $goal->testId = $test->id;
-        $goal->goalType = Goal::TYPE_PHONE;
-        $goal->isEnabled = true;
-        $goal->save(false);
-        $this->assertTrue($tests->startTest($test));
-        Db::update('{{%abtestcraft_variants}}', ['trafficShare' => 100], ['testId' => $test->id]);
-        ABTestCraft::getInstance()->variants->forget((int) $test->id);
-
-        return [$page, $tests->getTestById((int) $test->id)];
-    }
-
-    private function makePage(int $sectionId, int $typeId, int $siteId): Entry
-    {
-        $page = new Entry();
-        $page->sectionId = $sectionId;
-        $page->typeId = $typeId;
-        $page->siteId = $siteId;
-        $page->title = 'Decider page ' . StringHelper::randomString(6);
-        $page->slug = 'decider-' . strtolower(StringHelper::randomString(8));
-        $page->setAuthorIds([(int) $this->admin->id]);
-        $page->enabled = true;
-        if (!Craft::$app->getElements()->saveElement($page)) {
-            $this->fail('Couldn\'t save a page: ' . json_encode($page->getErrors()));
-        }
-        $this->pageIds[] = (int) $page->id;
-
-        return Entry::find()->id($page->id)->siteId($siteId)->status(null)->one();
-    }
-
-    private function rows(Test $test): int
-    {
-        return (int) VisitorRecord::find()->where(['testId' => $test->id])->count();
-    }
-
-    private function forgetCookies(): void
-    {
-        foreach (array_keys($_COOKIE) as $name) {
-            if (str_starts_with((string) $name, '_abtestcraft_')) {
-                unset($_COOKIE[$name]);
-            }
-        }
+        TestedPages::forget();
+        $visit(function (TemplateCaches $blocks, ABTestCraft $plugin): void {
+            $blocks->startTemplateCache(false, true);
+            $plugin->pageCache->excludeCurrentRequest();
+            $blocks->endTemplateCache('block', true, null, null, 'Without the test');
+            $this->assertFalse(Craft::$app->getElements()->getIsCollectingCacheInfo(), 'It did end');
+            $this->assertSame(TemplateCaches::class, Craft::$app->getTemplateCaches()::class);
+            $this->assertFalse(Craft::$app->getConfig()->getGeneral()->enableTemplateCaching);
+        });
+        // By name too, as PHP lets a plugin call Craft's methods
+        $visit(function (TemplateCaches $blocks): void {
+            $this->assertNull($blocks->getTemplateCache('block', true));
+            $blocks->startTemplateCache(global: true);
+            $blocks->endTemplateCache(key: 'block', global: true, duration: '+1 hour', expiration: null, body: 'Right');
+        });
+        $visit(function (TemplateCaches $blocks): void {
+            $this->assertSame('Right', $blocks->getTemplateCache('block', true));
+            $this->assertSame('Right', $blocks->getTemplateCache(global: true, key: 'block'));
+            $this->assertNull($blocks->getTemplateCache('block', false));
+        });
     }
 }

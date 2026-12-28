@@ -197,4 +197,22 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->assertTrue(self::isReady($others));
         $this->assertSame('0 in your cart', $this->extra($others));
     }
+
+    /** The page can't tell which orders a block looked for: here it isn't the visitor's cart, which every page leaves out */
+    public function testOrdersInACachedBlock(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(<<<'TWIG'
+            <p>{{ craft.commerce.carts.cart.totalQty }} in your cart</p>
+            <p id="extra">{% cache using key 'sold' %}{{ craft.orders.isCompleted(true).count() }} sold{% endcache %}</p>
+            TWIG);
+        // (The block is there before the page is)
+        $this->visit(50);
+        $before = $this->extra($this->makeReady());
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $this->order('red-mug');
+        $this->assertSame((int) $before + 1 . ' sold', $this->extra($this->visit(2)));
+    }
 }

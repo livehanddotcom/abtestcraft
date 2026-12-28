@@ -31,6 +31,7 @@ use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\FormAnswer;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use livehand\abtestcraft\helpers\RequiredBlocks;
+use livehand\abtestcraft\helpers\TestedPages;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Settings;
 use craft\elements\Entry;
@@ -134,6 +135,9 @@ class ABTestCraft extends BasePlugin
 
     /** Whether it failed before the page was even looked up: then it isn't asked again (leavePageAsItIs()) */
     private bool $requestFailed = false;
+
+    /** Whether the page rendering now is known to be in no test: then the plugin has nothing to ask the database */
+    private bool $isInNoTest = false;
 
     public static function config(): array
     {
@@ -1172,11 +1176,7 @@ class ABTestCraft extends BasePlugin
      */
     public function beforeRenderPage(TemplateEvent $event): void
     {
-        LockWait::bounded(fn() => $this->chooseVersion($event));
-    }
-
-    private function chooseVersion(TemplateEvent $event): void
-    {
+        $this->isInNoTest = false;
         // Craft's error page for a tested page that ended in an error (`{% exit 404 %}`): it renders as it is, and
         // the visit was counted already (R15-A1)
         if (Craft::$app->getErrorHandler()->exception !== null) {
@@ -1190,18 +1190,16 @@ class ABTestCraft extends BasePlugin
         $variables = $event->variables;
         try {
             $this->readyPages->pageBegins();
-            // How the page takes part in live tests, in one query: most pages are in none
             $element = Craft::$app->getUrlManager()->getMatchedElement();
-            $roles = $element instanceof Entry && !Craft::$app->getRequest()->getIsCpRequest()
-                ? $this->tests->getLiveRolesForEntry((int) $element->id, (int) $element->siteId)
+            $page = $element instanceof Entry && !Craft::$app->getRequest()->getIsCpRequest() ? $element : null;
+            // How the page takes part in live tests: most pages are in none, which is known without the database
+            // (not when a site has its own service for tests: it may know of others)
+            $roles = $page !== null && $this->tests::class === TestsService::class
+                ? TestedPages::rolesOf((int) $page->id, (int) $page->siteId)
                 : null;
-
-            $this->routing->handleBeforeRender($event, $roles);
-
-            // Inject SEO protection for variant entries
-            if ($element instanceof Entry && ($roles === null || $roles['variant'])) {
-                $this->seo->injectSeoProtection($element);
-            }
+            $this->isInNoTest = self::isInNoTest($page, $roles);
+            $choose = fn() => $this->chooseVersion($event, $page, $roles);
+            $this->isInNoTest ? $choose() : LockWait::bounded($choose);
         } catch (\Throwable $e) {
             $event->template = $template;
             $event->variables = $variables;
@@ -1211,12 +1209,43 @@ class ABTestCraft extends BasePlugin
     }
 
     /**
+     * @param Entry|null $page The page, when it's one that can be in a test
+     * @param array{control: bool, descendant: bool, variant: bool}|null $roles How it takes part in live tests, when
+     *        that's known already
+     */
+    private function chooseVersion(TemplateEvent $event, ?Entry $page, ?array $roles): void
+    {
+        if ($page !== null && $roles === null) {
+            $roles = $this->tests->getLiveRolesForEntry((int) $page->id, (int) $page->siteId);
+            $this->isInNoTest = self::isInNoTest($page, $roles);
+        }
+        $this->routing->handleBeforeRender($event, $roles);
+
+        // Inject SEO protection for variant entries
+        if ($page !== null && $roles['variant']) {
+            $this->seo->injectSeoProtection($page);
+        }
+    }
+
+    /** @param array{control: bool, descendant: bool, variant: bool}|null $roles Null when they aren't known */
+    private static function isInNoTest(?Entry $page, ?array $roles): bool
+    {
+        return !PageCacheService::isPreviewLinkRequest()
+            && ($page === null || ($roles !== null && !in_array(true, $roles, true)));
+    }
+
+    /**
      * After a site page renders: the tracking script. The page as rendered, without it, if the plugin failed
      * before render or fails here.
      */
     public function afterRenderPage(TemplateEvent $event): void
     {
-        LockWait::bounded(fn() => $this->addPageScript($event));
+        // (Another page in the same request may have been in a test)
+        if ($this->isInNoTest && !$this->routing->hasActiveTest()) {
+            $this->addPageScript($event);
+        } else {
+            LockWait::bounded(fn() => $this->addPageScript($event));
+        }
     }
 
     private function addPageScript(TemplateEvent $event): void
@@ -1289,12 +1318,12 @@ class ABTestCraft extends BasePlugin
             return;
         }
         $this->requestChecksRan = true;
-        $this->readyPages->besidesThePage(fn() => LockWait::bounded(function () {
+        $this->readyPages->besidesThePage(function () {
             // The site's address for the links in emails, from signed-in control panel users' requests
             // (first, so this request's checks already use it)
             $this->notifications->rememberWebUrl();
             $this->rules->maybeTick();
-        }));
+        });
     }
 
     /**

@@ -52,9 +52,6 @@ class ReadyPagesService extends Component
 {
     private const ROUTE = 'abtestcraft/ready-page/send';
 
-    /** The original, for visitors who aren't counted: it's without the script that tracks them */
-    private const UNCOUNTED = 'uncounted';
-
     /** Where names that send visitors the ordinary way are noted, whatever their version */
     private const ANY_VERSION = '*';
 
@@ -185,7 +182,7 @@ class ReadyPagesService extends Component
         }
         $this->watch->versionChosen();
         $test = $decision->test;
-        $label = self::labelOf($decision);
+        $label = $decision->sharedAs();
         $isThisPage = $test !== null
             && (int) $test->id === abs($this->view->testId)
             && $decision->isCascaded() === ($this->view->testId < 0)
@@ -238,7 +235,7 @@ class ReadyPagesService extends Component
 
         $plugin->pageCache->excludeCurrentRequest();
         $decision = $plugin->decider->commit($decision);
-        $label = self::labelOf($decision);
+        $label = $decision->sharedAs();
         if ($label !== $expected) {
             // Someone else's request decided meanwhile, or a site's own assignment did
             $page = $label === null ? null : $store->pageFor($label, $view->visitor, $view->now);
@@ -382,7 +379,7 @@ class ReadyPagesService extends Component
     private function expectedLabel(Decision $decision, Test $test): ?string
     {
         if ($decision->kind === Decision::EXCLUDED) {
-            return self::UNCOUNTED;
+            return Decision::UNCOUNTED;
         }
         if ($decision->kind !== Decision::VISITOR || $decision->isFormAnswer || $decision->isFramePrefetch) {
             return null;
@@ -391,20 +388,6 @@ class ReadyPagesService extends Component
         $mayJoin = $decision->mayJoin && !($decision->isCascaded() && $plugin->pageVisits->isGoalPage($test));
         $version = $plugin->assignment->expectedVersion($test, $mayJoin);
 
-        return $version !== null && $test->isVersionActive($version) ? $version : self::UNCOUNTED;
-    }
-
-    private static function labelOf(Decision $decision): ?string
-    {
-        // What they get now isn't what they, or others, get next
-        if ($decision->isFormAnswer || $decision->isFramePrefetch || $decision->previewLink !== null) {
-            return null;
-        }
-
-        return match ($decision->kind) {
-            Decision::IN_TEST => $decision->version,
-            Decision::EXCLUDED, Decision::NOT_JOINING, Decision::SWITCHED_OFF => self::UNCOUNTED,
-            default => null,
-        };
+        return $version !== null && $test->isVersionActive($version) ? $version : Decision::UNCOUNTED;
     }
 }

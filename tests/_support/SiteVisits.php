@@ -55,6 +55,7 @@ trait SiteVisits
             $this->markTestSkipped('Set ABTESTCRAFT_TEST_SITE_URL to run the front-end tests (see tests/ci/setup-site.sh)');
         }
         $this->baseUrl = rtrim((string) $url, '/');
+        $this->useSitesCache();
 
         foreach (['original-page', 'variant-page', 'contact'] as $slug) {
             $entry = Entry::find()->section('pages')->slug($slug)->status(null)->one();
@@ -94,6 +95,17 @@ trait SiteVisits
                 Craft::$app->getElements()->deleteElement($draft, true);
             }
         }
+    }
+
+    /** One site, one cache: what a test saves here, the site knows of at once */
+    private function useSitesCache(): void
+    {
+        $env = (string) @file_get_contents(CRAFT_ROOT_PATH . '/.env');
+        $id = preg_match('/^CRAFT_APP_ID=["\']?([^"\'\s]+)/m', $env, $m) === 1 ? $m[1] : 'CraftCMS';
+        Craft::configure(Craft::$app->getCache(), [
+            'cachePath' => CRAFT_ROOT_PATH . '/storage/runtime/cache',
+            'keyPrefix' => $id,
+        ]);
     }
 
     private function createTest(array $attributes = []): Test

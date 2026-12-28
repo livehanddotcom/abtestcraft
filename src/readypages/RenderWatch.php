@@ -13,6 +13,7 @@ use craft\web\Response;
 use craft\web\View;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\ShoppingCart;
+use livehand\abtestcraft\helpers\VersionBlocks;
 use livehand\abtestcraft\readypages\own\CsrfToken;
 use yii\base\Event;
 use yii\db\Connection;
@@ -312,8 +313,9 @@ final class RenderWatch
             $this->problem ??= 'tags';
         }
         // (Stored pages are for visitors without a cart: what others put in theirs is on none of them)
-        $isTheirCart = $this->hasOrders === false;
-        $this->tags = array_values(array_diff($tags, [self::MARK, ...($isTheirCart ? [ShoppingCart::TAG] : [])]));
+        $isTheirCart = $this->hasOrders === false && !in_array(VersionBlocks::ORDERS, $tags, true);
+        $left = [self::MARK, VersionBlocks::ORDERS, ...($isTheirCart ? [ShoppingCart::TAG] : [])];
+        $this->tags = array_values(array_diff($tags, $left));
     }
 
     /** Ours, Craft's for its form token, an empty session, a number for a cart that doesn't exist yet */

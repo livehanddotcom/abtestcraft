@@ -365,6 +365,11 @@ class Settings extends Model
     {
         $this->invalidSettings = [];
         $file = Craft::$app->getConfig()->getConfigFromFile('abtestcraft');
+        // Nearly always they're all fine: checked together, as this runs in every request
+        $hasNoValue = is_array($file) && in_array(null, $file, true);
+        if (!$hasNoValue && $this->validate([...self::FALLBACK_SETTINGS, ...self::REPORTED_SETTINGS])) {
+            return;
+        }
         $fromFile = $this->configFileSettings();
         $defaults = null;
         foreach (array_unique([...$fromFile, ...self::FALLBACK_SETTINGS]) as $name) {

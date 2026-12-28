@@ -24,6 +24,7 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\PageLocalized;
 use livehand\abtestcraft\helpers\PrivatePage;
+use livehand\abtestcraft\helpers\VersionBlocks;
 
 /**
  * Routing service - handles template/content swapping for split tests
@@ -113,6 +114,7 @@ class RoutingService extends Component
             $this->variantEntry(...)
         );
         $excluded = false;
+        $hasBlocks = VersionBlocks::areOn();
         if ($result instanceof \Closure) {
             // As in 1.10.1, exclude before the generator, entry and filter checks
             $plugin->pageCache->excludeCurrentRequest();
@@ -121,6 +123,9 @@ class RoutingService extends Component
         }
         $this->decision = $result;
         $this->decision = $this->apply($this->decision, $event, $element, $excluded);
+        if ($hasBlocks) {
+            VersionBlocks::keepFor($this->decision, $element, $this->variantEntry(...));
+        }
         $plugin->readyPages->decided($this->decision, $element);
     }
 
@@ -483,7 +488,7 @@ class RoutingService extends Component
         }
 
         // The winning variant's entry takes the tested page's place among the page's ancestors
-        $variantParent = $test->getVariantEntry((string) $test->winnerVariant);
+        $variantParent = $this->variantEntry($test, (string) $test->winnerVariant);
         if ($variantParent) {
             $this->overrideTestedPageAsParent($element, $variantParent, (int) $cascadeInfo['depth']);
             $this->servedTest = $test;

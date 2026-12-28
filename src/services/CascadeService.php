@@ -10,10 +10,10 @@ use craft\db\Query;
 use craft\elements\Entry;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\QueuedJobs;
+use livehand\abtestcraft\helpers\TestedPages;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestDescendantRecord;
-use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\jobs\RebuildCascadeJob;
 
@@ -195,7 +195,7 @@ class CascadeService extends Component
                 $rows
             )->execute();
         }
-        PageCacheService::forgetTestedPages();
+        TestedPages::forget();
 
         return $count;
     }
@@ -298,7 +298,7 @@ class CascadeService extends Component
     {
         $cleared = (bool) TestDescendantRecord::deleteAll(['testId' => $testId]);
         // The pages kept out of Blitz before routing (and again by replaceDescendants() once there are new ones)
-        PageCacheService::forgetTestedPages();
+        TestedPages::forget();
 
         return $cleared;
     }
@@ -524,7 +524,7 @@ class CascadeService extends Component
             }
         }
 
-        PageCacheService::forgetTestedPages();
+        TestedPages::forget();
         $this->rebuildLive(array_map('intval', array_merge($below, $variantOf)));
     }
 
