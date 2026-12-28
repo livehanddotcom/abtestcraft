@@ -816,6 +816,7 @@ Visitors are assigned, counted and given their cookies exactly as before: result
 **A page is made again:**
 
 - when something on it changes: an entry, asset, category, global set, product, price or form, the test or its goals, a template, a config file, or anything else that was read from the database for it;
+- after a deployment. If PHP is set not to look for changed files (`opcache.validate_timestamps=0`), it runs the old code until it's restarted or its cache is cleared, which deployments to such a server do last. Pages get ready again from then on;
 - when an entry on the site goes live or expires, and at every full and half hour;
 - earlier if the page says how long it's right (`{% expires in 5 minutes %}`, Craft 5.2 or later).
 

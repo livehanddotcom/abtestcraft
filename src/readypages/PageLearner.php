@@ -135,6 +135,15 @@ final class PageLearner
                 $hasChanged = true;
             }
         }
+        $isRunning = RunningCode::ofThisServer()->isOf($files->all, $this->watch->askedSince);
+        if ($isRunning !== true) {
+            $isNews = $isRunning === false && ($known->notes['problem'] ?? null) !== 'code';
+            if ($isNews) {
+                $known->notes['problem'] = 'code';
+            }
+
+            return $isNews || $hasChanged;
+        }
         $known->seen->ask($this->asked($files));
         $secret = $known->seen->secretAskedOf($this->view->visitor);
         if ($secret !== null) {

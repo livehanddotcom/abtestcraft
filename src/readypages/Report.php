@@ -49,6 +49,7 @@ final class Report
         'cache' => 'Craft\'s cache didn\'t keep it',
         'call' => 'it asks another server for something',
         'chance' => 'it\'s made with chance',
+        'code' => 'the site\'s files changed, and PHP may run the old ones until it\'s restarted',
         'content' => 'something changes it after its template was rendered',
         'cookie' => 'it sets the cookie %s',
         'database' => 'it reads another database than Craft\'s',

@@ -58,6 +58,9 @@ final class RenderWatch
     /** When the page was begun, less that */
     public readonly float $since;
 
+    /** When its visitor asked for it, less the first of them: some of the site's code runs before the page is begun */
+    public readonly float $askedSince;
+
     /** The page as it was made; null if none was */
     public ?string $html = null;
 
@@ -103,6 +106,7 @@ final class RenderWatch
         // (Opened now: Craft picks one of several by chance)
         $hasCopies = $db->getSlave(false) !== null;
         $this->since = microtime(true) - ($hasCopies ? self::$copiesBehind : self::$clocksDiffer);
+        $this->askedSince = (float) ($_SERVER['REQUEST_TIME_FLOAT'] ?? microtime(true)) - self::$clocksDiffer;
 
         if (WatchedCommand::install()) {
             WatchedCommand::$listener = $this->sawStatement(...);
