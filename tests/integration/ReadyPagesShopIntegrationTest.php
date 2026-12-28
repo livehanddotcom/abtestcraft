@@ -13,6 +13,7 @@ use craft\commerce\Plugin as Commerce;
 use livehand\abtestcraft\readypages\CacheTags;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
+use livehand\abtestcraft\tests\Support\Stock;
 
 /**
  * Tested pages kept ready (ReadyPagesService) in a shop: prices and stock as they are now, and everyone their own cart
@@ -50,7 +51,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
             if ((float) $mug->basePrice !== 10.0) {
                 $this->setPrice(10);
             }
-            Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($mug, 5);
+            Stock::set($mug, 5);
         }
         $this->workOutPrices();
         $this->leaveReadyPages();
@@ -103,8 +104,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $order->setEmail('visitor@example.com');
         $this->orders[] = $order;
         $this->assertTrue(Craft::$app->getElements()->saveElement($order), json_encode($order->getErrors()));
-        $line = $commerce->getLineItems()->create($order, ['purchasableId' => $this->mug($sku)->id, 'qty' => 1]);
-        $order->setLineItems([$line]);
+        $order->setLineItems([$commerce->getLineItems()->resolveLineItem($order, (int) $this->mug($sku)->id)]);
         $this->assertTrue(Craft::$app->getElements()->saveElement($order), json_encode($order->getErrors()));
 
         return $order;
@@ -116,13 +116,19 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->assertTrue($this->cart($sku)->markAsComplete());
     }
 
+    /** Commerce draws a number for each price rule, and its first versions for each cart: that takes six visitors */
+    private function makeShopReady(): array
+    {
+        return $this->makeReady(visitors: 6);
+    }
+
     /** @dataProvider changes */
     public function testAPageShowsThePriceAndStockOfNow(\Closure $change, string $after): void
     {
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage(self::MUG);
-        $this->assertSame('10.00, 5 in stock', $this->extra($this->makeReady()));
+        $this->assertSame('10.00, 5 in stock', $this->extra($this->makeShopReady()));
         $this->assertTrue(self::isReady($this->visit(1)));
 
         $change->call($this);
@@ -131,8 +137,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
             $this->assertFalse(self::isReady($response));
             $this->assertSame($after, $this->extra($response));
         }
-        // (Commerce draws a number for each price rule: such a page takes six visitors. And the first one found a table
-        // that no page was read from before.)
+        // (Six again, and the first one found a table that no page was read from before)
         $this->later(61);
         array_map($this->visit(...), [4, 5, 6, 7, 8]);
         $ready = $this->visit(9);
@@ -159,7 +164,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage(self::MUG);
-        $this->makeReady();
+        $this->makeShopReady();
         $this->order('red-mug');
         $ready = $this->visit(1);
         $this->assertTrue(self::isReady($ready));
@@ -174,7 +179,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage(self::MUG);
-        $this->makeReady();
+        $this->makeShopReady();
         // (Not in a page view, which this would be taken for)
         $_SERVER['REQUEST_METHOD'] = 'POST';
         try {
@@ -198,7 +203,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage('<p id="extra">{{ craft.orders.isCompleted(false).count() }} carts</p>');
         $carts = Order::find()->isCompleted(false)->count();
-        $this->assertSame("$carts carts", $this->extra($this->makeReady()));
+        $this->assertSame("$carts carts", $this->extra($this->makeShopReady()));
         $this->assertTrue(self::isReady($this->visit(1)));
 
         $cache = self::cacheWithPages();
@@ -216,7 +221,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->addPriceRule(8, new \DateTime('@' . (time() + (int) file_get_contents($this->clock()) + 150)));
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage(self::MUG);
-        $this->assertSame('8.00, 5 in stock', $this->extra($this->makeReady(visitors: 6)));
+        $this->assertSame('8.00, 5 in stock', $this->extra($this->makeShopReady()));
         $this->later(70);
         $this->assertTrue(self::isReady($this->visit(1)));
         $this->later(25);
@@ -233,7 +238,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
             <form method="post">{{ csrfInput() }}{{ actionInput('commerce/cart/update-cart') }}
             {{ hiddenInput('purchasableId', craft.variants.sku('blue-mug').one().id) }}</form>
             TWIG);
-        $this->assertSame('0 in your cart', $this->extra($this->makeReady()));
+        $this->assertSame('0 in your cart', $this->extra($this->makeShopReady()));
         $page = $this->visit(1);
         $this->assertTrue(self::isReady($page));
 
@@ -262,7 +267,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
             TWIG);
         // (The block is there before the page is)
         $this->visit(50);
-        $before = $this->extra($this->makeReady());
+        $before = $this->extra($this->makeShopReady());
         $this->assertTrue(self::isReady($this->visit(1)));
 
         $this->order('red-mug');

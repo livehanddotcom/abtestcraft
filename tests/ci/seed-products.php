@@ -14,6 +14,7 @@ use craft\commerce\elements\Variant;
 use craft\commerce\models\ProductType;
 use craft\commerce\models\ProductTypeSite;
 use craft\commerce\Plugin as Commerce;
+use livehand\abtestcraft\tests\Support\Stock;
 
 $siteDir = $argv[1] ?? null;
 if (!$siteDir || !is_file($siteDir . '/bootstrap.php')) {
@@ -22,6 +23,7 @@ if (!$siteDir || !is_file($siteDir . '/bootstrap.php')) {
 }
 
 require $siteDir . '/bootstrap.php';
+require dirname(__DIR__) . '/_support/Stock.php';
 /** @var craft\console\Application $app */
 $app = require CRAFT_VENDOR_PATH . '/craftcms/cms/bootstrap/console.php';
 
@@ -66,7 +68,7 @@ foreach (['blue-mug' => 'Blue mug', 'red-mug' => 'Red mug'] as $sku => $title) {
         $fail("the $title", $product->getErrors());
     }
     $variant = Variant::find()->sku($sku)->one();
-    $commerce->getInventory()->updatePurchasableInventoryLevel($variant, 5);
+    Stock::set($variant, 5);
     $commerce->getCatalogPricing()->generateCatalogPrices([$variant->id]);
 
     $variant = Variant::find()->sku($sku)->one();
