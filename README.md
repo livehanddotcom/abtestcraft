@@ -254,7 +254,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Track Email Clicks | `trackEmailClicks` | On | Automatically track mailto: links |
 | Track Form Submissions | `trackFormSubmissions` | On | Automatically track form submits |
 | Track File Downloads | `trackFileDownloads` | On | Automatically track file downloads |
-| Conversion Rate Limit | `conversionRateLimit` | 10/min | Max conversions per visitor per test per minute (the page-visit beacon has its own limit of 120 page views per visitor per minute) |
+| Conversion Rate Limit | `conversionRateLimit` | 10/min | Max conversions per visitor per test per minute (the page-visit beacon has its own limit of about 240 page views per visitor per minute) |
 | Conversion Counting | `conversionCountingMode` | Per Goal Type (`per_goal_type`) | How to count multiple conversions: the first conversion only (`first_only`), one per goal type, or every conversion (`unlimited`). Only the raw totals change, not the result |
 | Significance Threshold | `significanceThreshold` | 95% (`0.95`) | How sure a result must be. A winner needs a little more: see [How Results Are Calculated](#how-results-are-calculated) |
 | Minimum Test Duration | `minimumTestDays` | 7 days | Days a test must run before a winner is called |
@@ -729,7 +729,7 @@ POST /actions/abtestcraft/track/page
 Parameters:
 - `url` (string, required): The page URL
 
-Sent by the page-visit beacon. Records page-visit goals for the requesting visitor's running tests and returns `{"success": true, "events": [...]}`, where `events` holds the dataLayer events to push when the dataLayer is enabled. For running tests whose goals count on any page, it also returns `tests` (their tracking settings) and `script` (the tracking script's URL). Same CSRF and cookie rules as above; it's rate limited to 120 page views per visitor per minute.
+Sent by the page-visit beacon. Records page-visit goals for the requesting visitor's running tests and returns `{"success": true, "events": [...]}`, where `events` holds the dataLayer events to push when the dataLayer is enabled. For running tests whose goals count on any page, it also returns `tests` (their tracking settings) and `script` (the tracking script's URL). Same CSRF and cookie rules as above; it's rate limited to about 240 page views per visitor per minute.
 
 ## Console Commands
 

@@ -11,6 +11,7 @@ use craft\events\TemplateEvent;
 use craft\helpers\StringHelper;
 use craft\models\Site;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\controllers\TrackController;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
@@ -19,6 +20,7 @@ use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\PageVisitService;
+use livehand\abtestcraft\tests\Support\Statements;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -465,6 +467,54 @@ class PageVisitServiceIntegrationTest extends Unit
         [$many, $configs] = $queries();
         $this->assertSame(4, $configs, 'The ended ones are left out');
         $this->assertSame($one, $many);
+    }
+
+    /**
+     * The page script's request needs the visitor's tests twice: for the goals reached, and for those that count on any
+     * page. Everywhere else they're read each time, as a request may change them in between.
+     */
+    public function testThePageScriptsRequestReadsTheVisitorsTestsOnce(): void
+    {
+        $id = $this->createTest('/thank-you');
+        TestRecord::updateAll(['goalScope' => Test::GOAL_SCOPE_ANY], ['id' => $id]);
+        $goal = new GoalRecord();
+        $goal->setAttributes(['testId' => $id, 'goalType' => Goal::TYPE_PHONE, 'isEnabled' => true, 'sortOrder' => 1], false);
+        $goal->save(false);
+        $this->assignVisitor($id, 'variant');
+
+        $request = Craft::$app->getRequest();
+        [$console, $cookieKey, $controller] = [$request->getIsConsoleRequest(), $request->cookieValidationKey, Craft::$app->controller];
+        $reads = function () use ($id): array {
+            $service = new PageVisitService();
+            $sent = Statements::ofThePlugin(function () use ($service): void {
+                $this->assertSame([], $service->recordPageVisit('https://example.com/about'));
+                $this->assertSame(['page', 'phone'], array_keys($service->getAnyPageTrackingConfigs()[0]['goals']));
+            });
+            // The version's own values are remembered for the request in any case
+            $counts = array_map(
+                fn(string $table): int => count(preg_grep("/FROM [`\"]?\w*{$table}[`\"]?/", $sent) ?: []),
+                ['visitors' => 'abtestcraft_visitors', 'tests' => 'abtestcraft_tests', 'goals' => 'abtestcraft_goals']
+            );
+            TestRecord::updateAll(['status' => Test::STATUS_PAUSED], ['id' => $id]);
+            $this->assertCount(
+                Craft::$app->controller instanceof TrackController ? 1 : 0,
+                $service->getAnyPageTrackingConfigs()
+            );
+            TestRecord::updateAll(['status' => Test::STATUS_RUNNING], ['id' => $id]);
+
+            return $counts;
+        };
+        try {
+            $request->setIsConsoleRequest(false);
+            $request->cookieValidationKey = 'abtestcraft-test-cookie-key';
+            $this->assertSame(['visitors' => 2, 'tests' => 2, 'goals' => 2], $reads());
+            Craft::$app->controller = new TrackController('track', ABTestCraft::getInstance());
+            $this->assertSame(['visitors' => 1, 'tests' => 1, 'goals' => 1], $reads());
+        } finally {
+            $request->setIsConsoleRequest($console);
+            $request->cookieValidationKey = $cookieKey;
+            Craft::$app->controller = $controller;
+        }
     }
 
     private function createFormTest(string $successMethod, string $successSelector, string $status = Test::STATUS_RUNNING): int
