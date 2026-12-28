@@ -29,6 +29,8 @@ namespace {
     // (There's one server. Otherwise what a test just saved would have changed while its first visitor's page was made)
     RenderWatch::$clocksDiffer = 0;
     CommittedChanges::$toldFor = 0;
+    // (In one page view of 100,000 Craft collects garbage and then drops everything in its cache. Ready pages too.)
+    Craft::$app->getGc()->probability = 0;
     // (One in a hundred visitors gets the page made again, which would fail one in a hundred tests)
     Craft::$app->getPlugins()->on(Plugins::EVENT_AFTER_LOAD_PLUGINS, static function () {
         $isForEveryone = is_file(dirname(__DIR__, 2) . '/_output/check-everyone');
