@@ -322,6 +322,42 @@ final class ReadyPagesChangesIntegrationTest extends Unit
     }
 
     /**
+     * In a folder that no template on the page comes from
+     *
+     * @dataProvider newTemplates
+     */
+    public function testANewTemplateIsUsedAtOnce(string $template): void
+    {
+        $template = strtr($template, ['<site>' => Craft::$app->getSites()->getPrimarySite()->handle]);
+        $folder = CRAFT_ROOT_PATH . '/templates/' . dirname($template);
+        $this->assertDirectoryDoesNotExist($folder);
+        try {
+            FileHelper::writeToFile("$folder/another.twig", 'Not used');
+            $this->keepReady();
+            $this->createTest(['trafficSplit' => 100]);
+            $this->addToPage('{% include "notices/today" ignore missing %}');
+            $this->makeReady();
+            $this->assertTrue(self::isReady($this->visit(1)));
+
+            $this->addToPage('<p id="extra">Closed today</p>', $template);
+            $response = $this->visit(2);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame('Closed today', $this->extra($response));
+        } finally {
+            FileHelper::removeDirectory($folder);
+        }
+    }
+
+    /** @return array<string, string[]> */
+    public static function newTemplates(): array
+    {
+        return [
+            'the first of its name' => ['notices/today'],
+            "one of the site's own" => ['<site>/_extras'],
+        ];
+    }
+
+    /**
      * A table of a plugin's or the site's own, that an import writes to, or a queue job
      *
      * @dataProvider writes

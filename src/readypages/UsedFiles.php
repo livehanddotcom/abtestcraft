@@ -16,6 +16,9 @@ final class UsedFiles
 {
     private const MAX_ASSETS = 30;
 
+    /** With more folders of templates, looking at all of them for each page takes too long: the upper ones, then */
+    private const MAX_FOLDERS = 300;
+
     /** Composer's list of packages: another once one is updated */
     private const PACKAGES = '/composer/installed.php';
 
@@ -65,6 +68,7 @@ final class UsedFiles
         return new self(array_values(array_unique([
             ...$templates,
             ...array_map('dirname', $templates),
+            ...self::templateFolders(),
             ...self::ownCode(),
             ...self::assetsIn($html),
             ...self::translationFolders(),
@@ -187,6 +191,26 @@ final class UsedFiles
         }
 
         return self::withoutPackages(array_unique(array_filter($files, static fn(string $file) => $file !== '')));
+    }
+
+    /**
+     * All folders the site can have templates in. A new one can take another's place (Craft takes `<site>/page.twig`
+     * before `page.twig`), or be the first of its name (`{% include 'banner' ignore missing %}`).
+     *
+     * @return string[]
+     */
+    private static function templateFolders(): array
+    {
+        $roots = Craft::$app->getView()->getSiteTemplateRoots();
+        $folders = self::withoutPackages(array_filter(
+            [Craft::$app->getPath()->getSiteTemplatesPath(), ...array_merge([], ...array_values($roots))],
+            'is_dir',
+        ));
+        for ($i = 0; $i < count($folders) && $i < self::MAX_FOLDERS; $i++) {
+            array_push($folders, ...(glob("$folders[$i]/*", GLOB_ONLYDIR) ?: []));
+        }
+
+        return array_slice($folders, 0, self::MAX_FOLDERS);
     }
 
     /** @return string[] The PHP files that ran: modules, config, translations */
