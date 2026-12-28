@@ -19,9 +19,12 @@ use livehand\abtestcraft\readypages\OtherTables;
 use livehand\abtestcraft\services\StateService;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 use livehand\abtestcraft\tests\Support\RequestEnd;
+use yii\base\Event;
 use yii\caching\ArrayCache;
 use yii\caching\CacheInterface;
 use yii\caching\FileCache;
+use yii\queue\ExecEvent;
+use yii\queue\Queue;
 
 /**
  * Tested pages kept ready (ReadyPagesService) on servers that don't share Craft's cache, and with commands that have
@@ -269,6 +272,11 @@ final class ReadyPagesCachesIntegrationTest extends Unit
             'when the request is over' => [function (\Closure $add): void {
                 $add();
                 RequestEnd::reach();
+            }],
+            // (A worker's request isn't over for days)
+            'when the queue job is over' => [function (\Closure $add): void {
+                $add();
+                Event::trigger(Queue::class, Queue::EVENT_AFTER_EXEC, new ExecEvent());
             }],
         ];
     }

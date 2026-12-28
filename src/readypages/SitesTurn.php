@@ -50,7 +50,7 @@ final class SitesTurn
     }
 
     /**
-     * The site goes on, or is done
+     * The site goes on, or is done (also with a queue job: ReadyPagesService::listenToChanges())
      *
      * @param Connection|null $db Where it's about to send a statement. (A new row's ID is there on its own connection.)
      */

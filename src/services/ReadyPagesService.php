@@ -34,6 +34,7 @@ use livehand\abtestcraft\readypages\PageStore;
 use livehand\abtestcraft\readypages\Questions;
 use livehand\abtestcraft\readypages\RenderWatch;
 use livehand\abtestcraft\readypages\Report;
+use livehand\abtestcraft\readypages\SitesTurn;
 use livehand\abtestcraft\readypages\WatchedCommand;
 use yii\base\Application;
 use yii\base\Event;
@@ -114,12 +115,13 @@ class ReadyPagesService extends Component
             Elements::EVENT_INVALIDATE_CACHES,
             static fn(InvalidateElementCachesEvent $event) => CommittedChanges::ofElements($event),
         );
-        // Craft's utility "Find and Replace" changes titles and fields without telling (one that fails, some of them)
         foreach ([Queue::EVENT_AFTER_EXEC, Queue::EVENT_AFTER_ERROR] as $end) {
             Event::on(Queue::class, $end, static function (ExecEvent $event): void {
+                // Craft's utility "Find and Replace" changes titles and fields without telling (one that fails, some)
                 if ($event->job instanceof FindAndReplace) {
                     TestedPages::forget();
                 }
+                SitesTurn::end();
             });
         }
     }
