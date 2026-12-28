@@ -114,9 +114,7 @@ trait ReadyVisits
         // (Every full and half hour ready pages are made again: five minutes after one, whenever the test runs)
         file_put_contents($this->clock(), 1800 - time() % 1800 + 300);
         $cache = Craft::$app->getCache();
-        // (Freeform queues a job of its own in someone's page view now and then, and that page isn't kept)
-        $cache->set('freeform-activity-cleanup', true, 3600);
-        $cache->set('freeform-feed-job-pending', true, 3600);
+        self::withoutFreeformsJobs($cache);
         $before = sprintf(
             '$cache = %s; require_once %s; %s',
             var_export(['cachePath' => $cache->cachePath, 'keyPrefix' => $cache->keyPrefix], true),
@@ -129,6 +127,13 @@ trait ReadyVisits
         $plugin = ABTestCraft::getInstance();
         $plugin->getSettings()->versionCache = true;
         $plugin->readyPages->listenToChanges();
+    }
+
+    /** (Freeform queues a job of its own in someone's page view now and then, and that page isn't kept) */
+    private static function withoutFreeformsJobs(CacheInterface $cache): void
+    {
+        $cache->set('freeform-activity-cleanup', true, 3600);
+        $cache->set('freeform-feed-job-pending', true, 3600);
     }
 
     /** Ready pages go by a clock that's this much further on from now on */
@@ -261,8 +266,10 @@ trait ReadyVisits
             'data' => $isMysql ? 'mediumblob' : 'binary',
         ]);
         Craft::$app->getDb()->getSchema()->refreshTableSchema(Table::CACHE);
+        $cache = new DbCache(['gcProbability' => 0]);
+        self::withoutFreeformsJobs($cache);
 
-        return new DbCache(['gcProbability' => 0]);
+        return $cache;
     }
 
     /** What addToPage() put in `<p id="extra">` */
