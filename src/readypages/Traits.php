@@ -7,14 +7,13 @@ namespace livehand\abtestcraft\readypages;
 /**
  * What about a visit could change the page it gets, apart from the test's version. Worked out from the request alone.
  *
- * A stored page is only sent to someone if every one of their traits was seen to give that same page (SeenPages). So
- * a trait may say more than needed (more visitors then get the page the ordinary way first), but never less:
- * - a value a person or a site chose ("popup=closed", "de", "b2b") counts as it is;
+ * A stored page is only sent to someone who'd give the same answers to all its page asks about visitors, together
+ * (answers; Questions notices what's asked). And as not everything can be noticed, each of their traits must have been
+ * seen to give that page too, one by one (values, SeenPages). A trait may say more than needed (more visitors then get
+ * the page the ordinary way first), but never less:
+ * - a value a person or a site chose ("popup=closed", "de", "b2b") counts as it is, and so does a campaign's;
  * - an ID or a time from a tool no page is made from (KnownNames) counts as being there, and the page mustn't have it;
  * - any other ID, and any parameter that isn't an ad's, sends the visitor the ordinary way.
- *
- * What a site is likely to decide on together (DECISIVE) counts by twos. A cookie notice for one country, until its
- * cookie is there, wouldn't be noticed from someone in that country with the cookie and someone elsewhere without.
  */
 final class Traits
 {
@@ -28,217 +27,270 @@ final class Traits
     /** Server variables that say who signed in, where the web server itself asks for it */
     private const SIGNED_IN = '/^(?:REMOTE_USER|SSL_CLIENT_\w*DN|SHIB[-_]SESSION[-_]ID)$/i';
 
-    private const DECISIVE = ['platform', 'place', 'cookies', 'campaign'];
+    /** The campaign, which every page can look at without that being noticed */
+    private const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign'];
 
-    /** @var array<string, string> Every trait this visit has, by name */
+    /** @var array<string, string> Every trait this visit has, by name. (Names come from lists, or there'd be no end) */
     public array $values = [];
+
+    /**
+     * What they'd answer, by question: `header referer`, `cookie popup`, `parameter utm_term`, `server OFFICE`, each
+     * also with `*` for all of them; `mobile`; `campaign`; `ip`. Null for what only they can answer.
+     *
+     * @var array<string, string|null>
+     */
+    public array $answers = [];
 
     /** @var string[] Their own values that don't count as traits: a page with one of these in it is theirs alone */
     public array $secrets = [];
 
+    /** @var string[] IDs in their cookies and the address: whoever else comes with one of them is the same person */
+    public array $ids = [];
+
     /** What sends them the ordinary way, if anything: `cookie x`, `parameter x` or `header x` */
     public ?string $refusal = null;
+
+    /** @var array<string, array<array-key, string>> By trait: what's in it, by name */
+    private array $parts = ['place' => [], 'headers' => [], 'server' => [], 'cookies' => [], 'campaign' => []];
+
+    /** @var array<string, string> Other server variables: the site's own settings, mostly, the same for everyone */
+    private array $settings = [];
 
     /**
      * @param array<string, string> $headers By name in lower case
      * @param array<array-key, mixed> $cookies
-     * @param array<array-key, mixed> $query
+     * @param string $query As it's in the address: `name=value`, each name once
      * @param array<array-key, mixed> $server
      * @param string[] $languages The languages of this install's sites
-     * @param string[] $handled Cookies looked at elsewhere (the session, Craft's form token)
+     * @param string[] $handled Cookies looked at elsewhere (the session, Craft's form token, the plugin's ID)
      * @param string[] $harmless Names the site says no page is made from (config/abtestcraft.php)
      * @param string[] $address The request's own host and address: a proxy's header that repeats it says nothing new
+     * @param string[] $signed Cookies whose value Craft signed. The same value typed by hand is another one.
+     * @param string $isMobile What Craft takes the browser for
      */
     public function __construct(
         array $headers,
         array $cookies = [],
-        array $query = [],
+        string $query = '',
         array $server = [],
         ?string $ip = null,
         array $languages = [],
-        array $handled = [],
+        private readonly array $handled = [],
         private readonly array $harmless = [],
         private readonly array $address = [],
+        private readonly array $signed = [],
+        string $isMobile = '',
     ) {
         $agent = $headers['user-agent'] ?? '';
-        $this->values['device'] = self::device($agent) . ' ' . ($headers['sec-ch-ua-mobile'] ?? '');
+        $accepted = $headers['accept-language'] ?? '';
+        $this->values['device'] = Browser::device($agent) . ' ' . ($headers['sec-ch-ua-mobile'] ?? '');
         $this->values['accept'] = (string) preg_replace('/;[^,]*|\s+/', '', strtolower($headers['accept'] ?? ''));
-        $this->hide($agent, $ip, $headers['accept-language'] ?? '');
-
-        $place = $this->readHeaders($headers) + $this->readServer($server);
-        // A city's coordinates say nothing more than its name
-        if (preg_grep('/city$/i', array_keys($place)) !== []) {
-            $place = array_filter($place, static fn($name) => !preg_match('/l[ao][tn]/i', $name), ARRAY_FILTER_USE_KEY);
-        }
-        ksort($place);
-        $language = self::language($headers['accept-language'] ?? '', $languages);
+        $this->hide($agent, $ip, $accepted);
         $this->values['referrer'] = $this->referrer($headers['referer'] ?? '');
 
-        $this->addByTwos([
-            'platform' => self::platform($agent)[0],
-            'place' => $language . ' ' . serialize($place),
-            'cookies' => $this->readCookies($cookies, $handled),
-            'campaign' => $this->readQuery($query),
-        ]);
-    }
-
-    /** @param array<value-of<self::DECISIVE>, string> $values */
-    private function addByTwos(array $values): void
-    {
-        foreach (self::DECISIVE as $i => $one) {
-            foreach (array_slice(self::DECISIVE, $i + 1) as $other) {
-                $this->values["$one and $other"] = "$values[$one]\0$values[$other]";
-            }
+        foreach ($headers as $name => $value) {
+            $this->readHeader($name, $value);
         }
+        $this->readServer($server, $headers);
+        $this->readCookies($cookies);
+        $clicks = $this->readQuery($query);
+        // A city's coordinates say nothing more than its name
+        if (preg_grep('/city$/i', array_keys($this->parts['place'])) !== []) {
+            $isNoCoordinate = static fn(string $name) => preg_match('/l[ao][tn]/i', $name) !== 1;
+            $this->parts['place'] = array_filter($this->parts['place'], $isNoCoordinate, ARRAY_FILTER_USE_KEY);
+        }
+        foreach ($this->parts as $trait => $parts) {
+            $this->values[$trait] = self::together($parts);
+        }
+        $this->values['place'] .= Browser::language($accepted, $languages);
+
+        $of = fn(string $trait): array => array_filter(
+            $this->values,
+            static fn(string $name) => str_starts_with($name, $trait),
+            ARRAY_FILTER_USE_KEY,
+        );
+        $ofHeaders = ['agent' => $agent, 'languages' => $accepted, 'referrer' => $this->values['referrer']]
+            + $of('accept') + $of('place') + $of('header');
+        $this->answers = [
+            Questions::TOO_MANY => null,
+            'ip' => null,
+            'campaign' => self::together($this->parts['campaign'] + $clicks),
+            'mobile' => $isMobile,
+            'header referer' => $this->values['referrer'],
+            'header *' => self::together($ofHeaders),
+            'server *' => self::together($ofHeaders + $of('server') + $this->settings),
+            'cookie *' => self::together($of('cookie')),
+            'parameter *' => self::together($of('parameter') + $of('campaign')),
+        ] + $this->answers;
     }
 
     /**
-     * @param array<string, string> $headers
-     * @return array<string, string> What they say about where the visitor is
+     * What a page is likely to choose something by: for telling an ID that's another one for each visitor from one
+     * that's chosen for a kind of them (SeenPages)
      */
-    private function readHeaders(array $headers): array
+    public function kind(): string
     {
-        $place = [];
-        foreach ($headers as $name => $value) {
-            if (KnownNames::isBrowserHeader($name)) {
-                continue;
+        $isLikely = static fn(string $name) => !in_array($name, ['device', 'accept', 'referrer'], true)
+            && preg_match('/^(?:cookie|header) /', $name) !== 1;
+
+        return $this->answers['mobile']
+            . self::together(array_filter($this->values, $isLikely, ARRAY_FILTER_USE_KEY));
+    }
+
+    private function readHeader(string $name, string $value): void
+    {
+        $this->answers["header $name"] = $value;
+        if (KnownNames::isBrowserHeader($name)) {
+            return;
+        }
+        if (preg_match(self::PLACE, $name) === 1) {
+            $this->parts['place'][$name] = $value;
+
+            return;
+        }
+        if ($name === 'authorization' && stripos($value, 'Basic ') === 0) {
+            // A staging site's one password for everyone, or someone's own: it only goes with the same
+            $this->parts['headers'][$name] = $value;
+            $this->hide($value);
+
+            return;
+        }
+        $isPlain = self::isPlain($value);
+        $known = KnownNames::networkHeader($name) ?? KnownNames::listed($name, $this->harmless);
+        if ($known !== null) {
+            if (in_array($value, $this->address, true)) {
+                return;
             }
-            if (preg_match(self::PLACE, $name) === 1) {
-                $place[$name] = $value;
-                continue;
-            }
-            if ($name === 'authorization' && stripos($value, 'Basic ') === 0) {
-                // A staging site's one password for everyone, or someone's own: it only goes with the same
-                $this->values["header $name"] = $value;
-                $this->hide($value);
-                continue;
-            }
-            $isNetwork = KnownNames::isNetworkHeader($name) || KnownNames::isListed($name, $this->harmless);
-            if ($isNetwork && in_array($value, $this->address, true)) {
-                continue;
-            }
-            if ($isNetwork && !self::isPlain($value)) {
-                $this->values["header $name"] = '+';
+            $this->parts["header $known"][$name] = $isPlain ? $value : '+';
+            if (!$isPlain) {
+                $this->answers["header $name"] = null;
                 // (Often a list: a page can show one part of it)
                 $parts = preg_split('/[\s,;=]+/', $value) ?: [];
                 $this->hide($value, ...preg_grep('/[\d<>"\']/', $parts) ?: []);
-            } elseif (self::isPlain($value) || strlen($value) < self::SEARCHABLE) {
-                $this->values["header $name"] = $value;
-            } else {
-                $this->refusal ??= "header $name";
             }
+        } elseif ($isPlain || strlen($value) < self::SEARCHABLE) {
+            $this->parts['headers'][$name] = $value;
+        } else {
+            $this->refusal ??= "header $name";
         }
-
-        return $place;
     }
 
     /**
-     * What the web server's own rules add for a visitor (`SetEnvIf`, `fastcgi_param`), and who signed in there
+     * What the web server's own rules add for a visitor (`SetEnvIf`, `fastcgi_param`), and who signed in there. Also
+     * headers Craft doesn't pass on, as it doesn't trust who sent them: code that looks here still sees them.
      *
      * @param array<array-key, mixed> $server
-     * @return array<string, string> What it says about where the visitor is
+     * @param array<string, string> $headers
      */
-    private function readServer(array $server): array
+    private function readServer(array $server, array $headers): void
     {
-        $place = $others = [];
         foreach ($server as $key => $value) {
             // (Apache puts `REDIRECT_` before them once it has gone from one address to another itself)
             $name = (string) preg_replace('/^(?:REDIRECT_)+/', '', (string) $key);
-            if (!is_scalar($value) || KnownNames::isServerVariable($name)) {
+            $value = is_scalar($value) ? (string) $value : '';
+            if (str_starts_with($name, 'HTTP_')) {
+                $header = strtolower(strtr(substr($name, 5), '_', '-'));
+                if (($headers[$header] ?? '') !== $value) {
+                    $this->readHeader($header, $value);
+                }
                 continue;
             }
-            $value = (string) $value;
-            if (preg_match(self::PLACE, strtr($name, '_', '-')) === 1) {
-                $place[$name] = $value;
-            } elseif (preg_match(self::SIGNED_IN, $name) === 1) {
-                $others[$name] = $value;
-                $this->hide($value);
-            } elseif (self::isPlain($value)) {
-                $others[$name] = $value;
+            if ($value === '' || KnownNames::isServerVariable($name)) {
+                continue;
+            }
+            $isPlace = preg_match(self::PLACE, strtr($name, '_', '-')) === 1;
+            $isSignedIn = preg_match(self::SIGNED_IN, $name) === 1;
+            $this->answers["server $name"] = $value;
+            if ($isPlace || $isSignedIn || self::isPlain($value)) {
+                $this->parts[$isPlace ? 'place' : 'server'][$name] = $value;
+                $this->hide($isSignedIn ? $value : null);
+            } else {
+                $this->settings[$name] = $value;
             }
         }
-        ksort($others);
-        $this->values['server'] = serialize($others);
-
-        return $place;
     }
 
     /**
-     * @param array<array-key, mixed> $query
-     * @return string The campaign it names
+     * (A page can show its own address: so the order counts too, and how a value is written)
+     *
+     * @return array<string, string> Which ads and newsletters it came from, by their IDs
      */
-    private function readQuery(array $query): string
+    private function readQuery(string $query): array
     {
-        $campaign = [];
-        foreach ($query as $name => $value) {
-            $name = (string) $name;
-            $isKnown = KnownNames::isParameter($name) || KnownNames::isListed($name, $this->harmless);
-            if (!is_string($value)) {
-                $this->refusal ??= "parameter $name";
-            } elseif (in_array($name, ['utm_source', 'utm_medium', 'utm_campaign'], true)) {
-                $campaign[$name] = $value;
-            } elseif (preg_match('/^utm_[a-z_]+$/i', $name) === 1) {
-                $this->values["parameter $name"] = $value;
-            } elseif ($isKnown) {
-                $this->addKnown("parameter $name", $value);
+        $clicks = [];
+        foreach ($query === '' ? [] : explode('&', $query) as $pair) {
+            [$name, $written] = array_pad(explode('=', $pair, 2), 2, '');
+            $value = urldecode($written);
+            $id = KnownNames::clickId($name) ?? KnownNames::listed($name, $this->harmless);
+            $campaign = $id === null ? KnownNames::campaign($name) : null;
+            if ($id !== null) {
+                $value = $clicks[$name] = $this->parts["parameter $id"][$name] = $this->withoutId($name, $value);
+            } elseif ($campaign !== null) {
+                $isMain = in_array($name, self::CAMPAIGN, true);
+                $this->parts[$isMain ? 'campaign' : "parameter $campaign"][$name] = $written;
             } else {
                 $this->refusal ??= "parameter $name";
             }
+            $this->values['parameters'] = ($this->values['parameters'] ?? '') . "$name&";
+            $this->answers["parameter $name"] = $value;
         }
-        ksort($campaign);
 
-        return serialize($campaign);
+        return $clicks;
     }
 
-    /**
-     * @param array<array-key, mixed> $cookies
-     * @param string[] $handled
-     * @return string What the site itself, and the visitor through its consent banner, chose
-     */
-    private function readCookies(array $cookies, array $handled): string
+    /** @param array<array-key, mixed> $cookies */
+    private function readCookies(array $cookies): void
     {
-        $chosen = [];
         foreach ($cookies as $name => $value) {
             $name = (string) $name;
-            if (str_starts_with($name, '_abtestcraft_') || in_array($name, $handled, true)) {
+            $isHandled = in_array($name, $this->handled, true);
+            if ($isHandled || str_starts_with($name, '_abtestcraft_')) {
+                if ($isHandled && is_string($value) && !self::isPlain($value)) {
+                    $this->ids[] = "$name=$value";
+                }
+                // (No page is made from these. One that looks at them all the same is only for this visitor.)
+                $this->answers["cookie $name"] = null;
                 continue;
             }
-            $isPlain = is_string($value) && (self::isPlain($value) || strlen($value) < self::SEARCHABLE);
             if (!is_string($value)) {
                 $this->refusal ??= "cookie $name";
-            } elseif (KnownNames::isConsentCookie($name)) {
-                $chosen[$name] = $isPlain ? $value : self::answers($value);
+                continue;
+            }
+            $isPlain = self::isPlain($value) || strlen($value) < self::SEARCHABLE;
+            // (What Craft signed can only come from the site itself)
+            $answer = in_array($name, $this->signed, true) ? "signed $value" : $value;
+            $known = KnownNames::cookie($name) ?? KnownNames::listed($name, $this->harmless);
+            if (KnownNames::consentCookie($name) !== null) {
+                $this->parts['cookies'][$name] = $isPlain ? $answer : ConsentAnswers::in($value);
+                $answer = $isPlain ? $answer : ConsentAnswers::all($value);
                 $this->hide($isPlain ? null : $value);
-            } elseif (KnownNames::isCookie($name) || KnownNames::isListed($name, $this->harmless)) {
-                $this->addKnown("cookie $name", $value);
+            } elseif ($known !== null) {
+                $this->parts["cookie $known"][] = $this->withoutId($name, $value);
+                $answer = $isPlain ? $answer : null;
             } elseif ($isPlain) {
-                $chosen[$name] = $value;
+                $this->parts['cookies'][$name] = $answer;
             } else {
                 $this->refusal ??= "cookie $name";
             }
+            $this->answers["cookie $name"] = $answer;
         }
-        ksort($chosen);
-
-        return serialize($chosen);
     }
 
-    /** What a consent banner's cookie says yes and no to, without its ID and time */
-    private static function answers(string $value): string
+    /**
+     * What counts of a value no page is made from: that it's there, or itself if it's as short as a yes or no. As a
+     * long one it's an ID, unless many visitors have the same.
+     */
+    private function withoutId(string $name, string $value): string
     {
-        $yesOrNo = 'true|false|yes|no|allow|deny|granted|denied|0|1';
-        $pattern = "/([\\w.-]{1,40})[\"']?\\s*[:=]\\s*[\"']?($yesOrNo)(?![\\w.-])/i";
-        preg_match_all($pattern, $value, $answers, PREG_SET_ORDER);
-        preg_match('/"categories"\s*:\s*\[[^\]]*\]/', $value, $categories);
+        if (self::isPlain($value) || strlen($value) < self::SEARCHABLE) {
+            return $value;
+        }
+        $this->hide($value);
+        if (!KnownNames::isCommonCookie($name)) {
+            $this->ids[] = "$name=$value";
+        }
 
-        return implode(',', array_map(static fn(array $m) => "$m[1]:$m[2]", $answers)) . ($categories[0] ?? '');
-    }
-
-    /** Of what no page is made from: that it's there, or its value if that's as short as a yes or no */
-    private function addKnown(string $trait, string $value): void
-    {
-        $isPlain = self::isPlain($value) || strlen($value) < self::SEARCHABLE;
-        $this->values[$trait] = $isPlain ? $value : '+';
-        $this->hide($isPlain ? null : $value);
+        return '+';
     }
 
     private function hide(?string ...$values): void
@@ -248,6 +300,19 @@ final class Traits
                 $this->secrets[] = $value;
             }
         }
+    }
+
+    /** @param array<array-key, string> $values */
+    private static function together(array $values): string
+    {
+        if (array_is_list($values)) {
+            $values = array_unique($values);
+            sort($values);
+        } else {
+            ksort($values);
+        }
+
+        return serialize($values);
     }
 
     /**
@@ -269,80 +334,18 @@ final class Traits
         return true;
     }
 
-    /** @return array{string, string} The kind of device, and an iPhone's or iPad's version of iOS */
-    private static function platform(string $agent): array
-    {
-        return match (true) {
-            preg_match('/(iPad|iPhone|iPod).*?(?: OS (\d+)|$)/', $agent, $m) === 1 => [$m[1], $m[2] ?? ''],
-            str_contains($agent, 'Android') && str_contains($agent, 'Mobile') => ['Android phone', ''],
-            str_contains($agent, 'Android') => ['Android tablet', ''],
-            preg_match('/Windows Phone|Windows|Macintosh|CrOS|Linux|X11/', $agent, $m) === 1 => [$m[0], ''],
-            default => ['other', ''],
-        };
-    }
-
-    /**
-     * The kind of device with its browser or app: every name the user agent gives, without most version numbers. An
-     * app's own name stays (a site can leave out its header in its own app), and so does a crawler's.
-     */
-    private static function device(string $agent): string
-    {
-        $platform = trim(implode(' ', self::platform($agent)));
-
-        preg_match_all('/\((?:[^()]++|\([^()]*+\))*+\)|\[[^\]]*+\]/', $agent, $notes);
-        $names = str_replace($notes[0], ' ', $agent);
-        foreach ($notes[0] as $note) {
-            if ($note[0] === '[') {
-                $names .= ' ' . strtok($note, '/;]');
-            } elseif (preg_match('/compatible|\+?http|bot|crawl|spider/i', $note) === 1) {
-                $names .= " $note";
-            }
-        }
-        $names = trim((string) preg_replace(['~/[^\s;)]+~', '/[\d._]+/', '/\s+/'], ['', '', ' '], $names));
-
-        // Safari's by the number, others by tens (a page made for old browsers draws the line somewhere)
-        $version = '';
-        if (preg_match('~Version/(\d+)[\d.]*(?: Mobile/\w+)? Safari~', $agent, $m) === 1) {
-            $version = $m[1];
-        } elseif (preg_match('~(?:SamsungBrowser|FxiOS|CriOS|Firefox|Chrome|MSIE|rv)[/ :](\d+)~', $agent, $m) === 1) {
-            $version = intdiv((int) $m[1], 10) . 'x';
-        }
-
-        return "$platform $names $version";
-    }
-
-    /**
-     * The language the visitor's browser asks for first, and the order it puts this install's languages in
-     *
-     * @param string[] $languages
-     */
-    private static function language(string $accepted, array $languages): string
-    {
-        $weights = [];
-        foreach (explode(',', strtolower($accepted)) as $part) {
-            [$tag, $weight] = array_pad(explode(';q=', str_replace(' ', '', $part), 2), 2, '1');
-            if ($tag !== '') {
-                $weights[$tag] ??= (float) $weight;
-            }
-        }
-        arsort($weights);
-        $primary = static fn(string $tag): string => explode('-', strtolower($tag))[0];
-        $order = array_intersect(array_map($primary, array_keys($weights)), array_map($primary, $languages));
-
-        return array_key_first($weights) . ' ' . implode('>', array_unique($order));
-    }
-
-    /** The page the visitor came from; of an ad's ID in its address only that it's there */
+    /** The page the visitor came from; of an ID in its address only that it's there */
     private function referrer(string $address): string
     {
         [$page, $query] = array_pad(explode('?', explode('#', $address)[0], 2), 2, '');
         $kept = [];
         foreach (array_diff(explode('&', $query), ['']) as $pair) {
-            [$name, $value] = array_pad(explode('=', $pair, 2), 2, '');
-            $isId = KnownNames::isParameter(urldecode($name)) && !self::isPlain(urldecode($value));
+            [$name, $value] = array_map(urldecode(...), array_pad(explode('=', $pair, 2), 2, ''));
+            $isId = KnownNames::clickId($name) !== null && !self::isPlain($value);
             $kept[] = $isId ? $name : $pair;
             if ($isId) {
-                $this->hide($address, urldecode($value));
+                $this->hide($address);
+                $this->withoutId($name, $value);
             }
         }
 

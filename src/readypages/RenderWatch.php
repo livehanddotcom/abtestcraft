@@ -22,6 +22,7 @@ use yii\mutex\DbMutex;
 /**
  * Watches a page being made the ordinary way, from before Craft looks up its entry until the request ends:
  * - what it's made from: Craft's cache tags, how long it may be kept, the headers it sends;
+ * - what it asks about its visitor (Questions);
  * - whether it does more than show something: write to the database, set a cookie, ask another server. A stored page
  *   does none of that, so such a page is made for each visitor as it always was.
  */
@@ -90,10 +91,14 @@ final class RenderWatch
 
     /**
      * @param ResponseHeaders $before What the response said before anything was done for the page
+     * @param Questions $questions What's asked of the visitor: listened to until the page is made
      * @param bool $mayCall Whether the site says that asking other servers needn't be done for each visitor
      */
-    public function __construct(private readonly ResponseHeaders $before, private readonly bool $mayCall = false)
-    {
+    public function __construct(
+        private readonly ResponseHeaders $before,
+        public readonly Questions $questions,
+        private readonly bool $mayCall = false,
+    ) {
         $db = Craft::$app->getDb();
         // (Opened now: Craft picks one of several by chance)
         $hasCopies = $db->getSlave(false) !== null;
@@ -148,6 +153,7 @@ final class RenderWatch
     public function stop(): void
     {
         WatchedCommand::$listener = null;
+        Questions::$listener = null;
         foreach ($this->listeners as [$class, $event, $handler]) {
             Event::off($class, $event, $handler);
         }
@@ -192,6 +198,7 @@ final class RenderWatch
             return;
         }
         $this->html = $event->output;
+        Questions::$listener = null;
         $this->drawn = $this->chance->drawn();
         $this->stopCollecting();
         // (Commerce notes it in the cart whenever a page shows that)

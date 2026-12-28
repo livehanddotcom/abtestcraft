@@ -75,14 +75,15 @@ final class PageLearner
         }
         $lines = array_map(static fn(array $lines) => array_map(ScriptNonce::withoutNonces(...), $lines), $headers);
         $same = $page['same'] . "\0" . serialize($lines);
+        $made = Fingerprint::of($same);
         $isKnown = ($this->store->versions()[$label] ?? null)
-            ?->seen->isFromOthers(Fingerprint::of($same), $this->view->visitor) ?? false;
+            ?->seen->isFromOthers($made, $this->view->visitor) ?? false;
         $problem = match (true) {
             $this->isByChance($files) => 'chance',
             // (Something others got too is on the page by coincidence)
             !$isKnown && $this->isPersonal($page['html'], serialize($headers)) => 'personal',
             $this->isMadeForIp($files) => 'ip',
-            !$this->view->isHarmless('call') && UsedFiles::mentionCall($files) => 'call',
+            !$this->view->isHarmless('call') && $files->mentionCall() => 'call',
             default => null,
         };
         if ($problem !== null) {
@@ -97,6 +98,7 @@ final class PageLearner
             $label,
             ['html' => $page['html'], 'values' => $page['values'], 'headers' => $headers],
             $same,
+            $made,
             $tags,
             $files,
         )));
@@ -105,8 +107,8 @@ final class PageLearner
     /**
      * @param array<string, mixed> $page To store
      * @param string $same What to compare it by
+     * @param Fingerprint $made The same, in short
      * @param string[] $tags
-     * @param string[] $files
      * @return bool Whether anything is known now that wasn't before
      */
     private function add(
@@ -114,8 +116,9 @@ final class PageLearner
         string $label,
         array $page,
         string $same,
+        Fingerprint $made,
         array $tags,
-        array $files,
+        UsedFiles $files,
     ): bool {
         $cache = Craft::$app->getCache();
         OtherCaches::hasMissedOne($cache->get(OtherCaches::LAST_CHANGE));
@@ -132,14 +135,21 @@ final class PageLearner
                 $hasChanged = true;
             }
         }
-        $sources = Sources::of($cache, $tags, $files, $this->watch->since, $known->sources);
+        $known->seen->ask($this->asked($files));
+        $secret = $known->seen->secretAskedOf($this->view->visitor);
+        if ($secret !== null) {
+            $known->noteSecret($secret);
+
+            return true;
+        }
+        $sources = Sources::of($cache, $tags, $files->all, $this->watch->since, $known->sources);
         if ($sources === null) {
             return $hasChanged;
         }
         $known->sources = $sources;
 
-        $isByChance = fn(): bool => $this->watch->drawn !== 0 || UsedFiles::mentionChance($files);
-        $place = $known->seen->learn(Fingerprint::of($same), $this->view->visitor, $this->now, $isByChance);
+        $isByChance = fn(): bool => $this->watch->drawn !== 0 || $files->mentionChance();
+        $place = $known->seen->learn($made, $this->view->visitor, $this->now, $isByChance);
         if ($place !== null) {
             $end = PageLife::end($this->watch->duration, $this->now, $statements);
             $seen = $known->seen->keepUntil($place, $end, $this->now);
@@ -152,6 +162,18 @@ final class PageLearner
         }
 
         return true;
+    }
+
+    /** @return string[] What the page asked about its visitor, apart from what the site says no page depends on */
+    private function asked(UsedFiles $files): array
+    {
+        $questions = $this->watch->questions;
+        $name = static fn(string $question): string => explode(' ', $question, 2)[1] ?? $question;
+
+        return array_filter(
+            [...$questions->asked(), ...$files->questions($questions->filesBefore())],
+            fn(string $question) => !$this->view->isHarmless($name($question)),
+        );
     }
 
     private function refuse(string $label, string $why): void
@@ -192,21 +214,18 @@ final class PageLearner
     /**
      * Whether the site gave the page more by chance than IDs for its elements. (Craft and plugins use chance for what
      * isn't seen on a page too, as Commerce does for each of its price rules: then it only takes more visitors.)
-     *
-     * @param string[] $files What the page was made from
      */
-    private function isByChance(array $files): bool
+    private function isByChance(UsedFiles $files): bool
     {
         $drawn = $this->watch->drawn;
         $isMore = $drawn === null || $drawn > Fingerprint::countRandomIds((string) $this->watch->html);
 
-        return $isMore && UsedFiles::mentionChance($files);
+        return $isMore && $files->mentionChance();
     }
 
-    /** @param string[] $files What the page was made from */
-    private function isMadeForIp(array $files): bool
+    private function isMadeForIp(UsedFiles $files): bool
     {
-        return !$this->view->isHarmless('ip') && ($this->watch->askedForIp || UsedFiles::mentionIp($files));
+        return !$this->view->isHarmless('ip') && ($this->watch->askedForIp || $files->mentionIp());
     }
 
     /**

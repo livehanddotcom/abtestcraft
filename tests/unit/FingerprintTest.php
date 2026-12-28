@@ -8,10 +8,15 @@ use livehand\abtestcraft\readypages\Fingerprint;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Two pages count as the same when only the random IDs of their elements differ, and for nothing else.
+ * Two pages have the same hash when only the random IDs of their elements differ, and for nothing else.
  */
 class FingerprintTest extends TestCase
 {
+    private static function hash(string $page): string
+    {
+        return Fingerprint::of($page)->hash;
+    }
+
     /**
      * What templates and plugins write with a new ID each time: `%s` is the ID
      */
@@ -43,8 +48,8 @@ class FingerprintTest extends TestCase
     {
         foreach ([['4821', '90377'], ['a8f3k2', 'zz19qx'], ['0f2b6c81d3', '9b77aa01cc']] as [$one, $two]) {
             $this->assertSame(
-                Fingerprint::of(str_replace('%s', $one, $html)),
-                Fingerprint::of(str_replace('%s', $two, $html)),
+                self::hash(str_replace('%s', $one, $html)),
+                self::hash(str_replace('%s', $two, $html)),
                 "$one and $two",
             );
         }
@@ -58,8 +63,8 @@ class FingerprintTest extends TestCase
 
         // (Six letters, without a digit)
         $this->assertSame(
-            Fingerprint::of(str_replace('%s', 'qwerty', $form)),
-            Fingerprint::of(str_replace('%s', 'asdfgh', $form)),
+            self::hash(str_replace('%s', 'qwerty', $form)),
+            self::hash(str_replace('%s', 'asdfgh', $form)),
         );
     }
 
@@ -74,15 +79,15 @@ class FingerprintTest extends TestCase
         ] as $drawing) {
             $page = "<p>One</p>$drawing<p>Two</p>";
             $this->assertSame(
-                Fingerprint::of(str_replace('%s', 'qwertyuiop', $page)),
-                Fingerprint::of(str_replace('%s', 'asdfghjklz', $page)),
+                self::hash(str_replace('%s', 'qwertyuiop', $page)),
+                self::hash(str_replace('%s', 'asdfghjklz', $page)),
                 $drawing,
             );
         }
         // Each has its own
         $this->assertSame(
-            Fingerprint::of('<svg id="aaaaaaaaaa-x"></svg><svg id="bbbbbbbbbb-x"></svg>'),
-            Fingerprint::of('<svg id="cccccccccc-x"></svg><svg id="dddddddddd-x"></svg>'),
+            self::hash('<svg id="aaaaaaaaaa-x"></svg><svg id="bbbbbbbbbb-x"></svg>'),
+            self::hash('<svg id="cccccccccc-x"></svg><svg id="dddddddddd-x"></svg>'),
         );
     }
 
@@ -114,8 +119,34 @@ class FingerprintTest extends TestCase
             '<div id="n-4821">Your number: n-4821</div>' => '<div id="n-9037">Your number: n-9037</div>',
         ];
         foreach ($pages as $one => $two) {
-            $this->assertFalse(Fingerprint::of($one) === Fingerprint::of($two), "$one\n$two");
+            $this->assertFalse(self::hash($one) === self::hash($two), "$one\n$two");
         }
+    }
+
+    /**
+     * Which of them are random, only several pages can tell (SeenPages): so each is kept by what's before it
+     */
+    public function testTheValuesAreKeptByTheirNames(): void
+    {
+        $page = fn(string $a, string $b, string $form) => Fingerprint::of(
+            "<i id=\"tab-$a\"></i><i id=\"tab-$b-head\"></i><div id=\"hs-form-$form\"></div><i id=\"$a-x\"></i>",
+        )->ids;
+        $form = '3f2504e0-4f89-11d3-9a0c-0305e82c3301';
+        $ids = $page('4821', 'a8f3k2', $form);
+        $this->assertSame(['tab- 1', 'tab- 2', 'hs-form- 1', ' 1'], array_keys($ids));
+        $this->assertSame(['hs-form- 1' => $ids['hs-form- 1']], array_intersect_assoc($ids, $page('9037', 'zz19qx', $form)));
+        $this->assertNotSame($ids['hs-form- 1'], $page('4821', 'a8f3k2', '9b77aa01-4f89-11d3-9a0c-0305e82c3301')['hs-form- 1']);
+
+        // Known to be random: Formie's, and the letters Craft puts in a drawing
+        $this->assertSame([], Fingerprint::of('<form id="fui-contact-qwerty"><i id="fui-contact-qwerty-p-1"></i></form>')->ids);
+        $drawing = fn(string $letters) => Fingerprint::of("<svg><g id=\"$letters-shape-1234\"></g></svg>")->ids;
+        $this->assertCount(1, $drawing('qwertyuiop'));
+        $this->assertSame($drawing('qwertyuiop'), $drawing('asdfghjklz'));
+
+        // However many there are
+        $many = implode('', array_map(static fn(int $i) => "<i id=\"item-$i\"></i>", range(1000, 3000)));
+        $this->assertCount(61, Fingerprint::of($many)->ids);
+        $this->assertNotSame(Fingerprint::of($many)->ids, Fingerprint::of(str_replace('item-2999', 'item-9999', $many))->ids);
     }
 
     public function testRandomIdsKeepTheirPlaces(): void
@@ -124,15 +155,15 @@ class FingerprintTest extends TestCase
 
         // The label belongs to the first, then to the second
         $this->assertFalse(
-            Fingerprint::of(sprintf($page, 1111, 2222, 'a-1111')) === Fingerprint::of(sprintf($page, 3333, 4444, 'b-4444'))
+            self::hash(sprintf($page, 1111, 2222, 'a-1111')) === self::hash(sprintf($page, 3333, 4444, 'b-4444'))
         );
         $this->assertSame(
-            Fingerprint::of(sprintf($page, 1111, 2222, 'b-2222')),
-            Fingerprint::of(sprintf($page, 3333, 4444, 'b-4444')),
+            self::hash(sprintf($page, 1111, 2222, 'b-2222')),
+            self::hash(sprintf($page, 3333, 4444, 'b-4444')),
         );
         // One ID twice isn't the same as two
-        $this->assertFalse(Fingerprint::of('<i id="a-1111"></i><i id="a-1111"></i>')
-            === Fingerprint::of('<i id="a-1111"></i><i id="a-2222"></i>'));
+        $this->assertFalse(self::hash('<i id="a-1111"></i><i id="a-1111"></i>')
+            === self::hash('<i id="a-1111"></i><i id="a-2222"></i>'));
     }
 
     /**
@@ -148,7 +179,7 @@ class FingerprintTest extends TestCase
 
     public function testNoContentPassesForANumberedId(): void
     {
-        $this->assertFalse(Fingerprint::of('<i id="a-1111"></i>') === Fingerprint::of("<i id=\"\0" . "0\0\"></i>")
+        $this->assertFalse(self::hash('<i id="a-1111"></i>') === self::hash("<i id=\"\0" . "0\0\"></i>")
             && Fingerprint::difference('<i id="a-1111"></i>', "<i id=\"\0" . "0\0\"></i>") !== null);
     }
 
@@ -181,14 +212,14 @@ class FingerprintTest extends TestCase
         }
         $page .= '<script>' . str_repeat('var a = 1 < 2; ', 20000) . '</script>';
         $start = microtime(true);
-        $this->assertSame(32, strlen(Fingerprint::of($page)));
+        $this->assertSame(32, strlen(self::hash($page)));
         $this->assertLessThan(1.0, microtime(true) - $start);
 
         // Unclosed quotes and tags, as broken pages have them
         $start = microtime(true);
-        Fingerprint::of('<i id="a-1111"></i>' . str_repeat('<div data-x="', 20000));
-        Fingerprint::of('<i id="a-1111"></i>' . str_repeat('<script ', 20000));
-        Fingerprint::of('<i id="a-1111"></i>' . str_repeat('<script>x ', 20000));
+        self::hash('<i id="a-1111"></i>' . str_repeat('<div data-x="', 20000));
+        self::hash('<i id="a-1111"></i>' . str_repeat('<script ', 20000));
+        self::hash('<i id="a-1111"></i>' . str_repeat('<script>x ', 20000));
         $this->assertLessThan(1.0, microtime(true) - $start);
     }
 }

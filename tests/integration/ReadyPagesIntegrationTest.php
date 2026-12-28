@@ -73,11 +73,10 @@ final class ReadyPagesIntegrationTest extends Unit
     {
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
-        foreach ([100, 101, 102] as $i => $who) {
+        foreach ([100, 101, 102, 103] as $i => $who) {
             $this->makeChecksDue();
             $this->later($i === 2 ? 61 : 0);
-            $response = $this->visit($who);
-            $this->assertFalse(self::isReady($response));
+            $this->visit($who);
         }
         $this->makeChecksDue();
         $ready = $this->visit(1);
@@ -239,22 +238,16 @@ final class ReadyPagesIntegrationTest extends Unit
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage('<p id="extra">' . $twig . '</p>');
-        $visit = function (int $who, array $kind): array {
-            $cookies = $kind['cookies'] ?? [];
-            $path = self::PAGE . ($kind['query'] ?? '');
-
-            return $this->visit($who, $cookies, $path, $kind['browser'] ?? self::BROWSER, $kind['headers'] ?? []);
-        };
         foreach ([1 => [$first, $a], 2 => [$second, $b]] as $round => [$kind, $expected]) {
             foreach ([100, 101, 102, 103, 104] as $i => $who) {
                 $this->later($i === 2 ? 61 : 0);
-                $response = $visit($who * $round, $kind);
+                $response = $this->visitAs($kind, $who * $round);
                 $this->assertSame($expected, $this->extra($response));
             }
             $this->assertTrue(self::isReady($response), "Ready for them ($expected)");
         }
         foreach ([[$first, $a], [$second, $b], [$first, $a]] as $i => [$kind, $expected]) {
-            $response = $visit(1 + $i, $kind);
+            $response = $this->visitAs($kind, 1 + $i);
             $this->assertTrue(self::isReady($response));
             $this->assertSame($expected, $this->extra($response));
         }
@@ -308,12 +301,13 @@ final class ReadyPagesIntegrationTest extends Unit
                 ['cookies' => ['banner' => 'closed']],
                 'closed',
             ],
-            'a newsletter cookie of the visitor' => [
-                "{{ craft.app.request.rawCookies.has('_ga') ? 'back' : 'new' }}",
-                [],
-                'new',
-                ['cookies' => ['_ga' => 'GA1.1.1234567890.1700000000']],
-                'back',
+            // (With an ID and a time of the visitor's own, as consent banners keep them)
+            'what they told the consent banner' => [
+                "{{ 'marketing:true' in craft.app.request.rawCookies.getValue('CookieConsent') ? 'video' : 'none' }}",
+                ['cookies' => ['CookieConsent' => "{stamp:'%s',necessary:true,marketing:false,utc:1798466%d}"]],
+                'none',
+                ['cookies' => ['CookieConsent' => "{stamp:'%s',necessary:true,marketing:true,utc:1798466%d}"]],
+                'video',
             ],
         ];
     }

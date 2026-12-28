@@ -9,7 +9,8 @@ use Twig\Environment;
 
 /**
  * The site's own files a page was made from: once one of them changes, the page is made again. A plugin's don't need
- * looking at, they change with Composer's list of packages.
+ * looking at, they change with Composer's list of packages. Also what the site's own code does that can only be found
+ * by reading it.
  */
 final class UsedFiles
 {
@@ -32,8 +33,16 @@ final class UsedFiles
     private const CALL = '/\b(?:curl_exec|curl_multi_exec|fsockopen|stream_socket_client|SoapClient)\b'
         . '|\bfile_get_contents\(\s*["\']https?:/i';
 
-    /** @return string[]|null Files and folders. Null when Twig keeps its templates another way than it's known to. */
-    public static function of(string $html): ?array
+    /** @var array<string, string>|null What's in the files that are code, once it's asked for */
+    private ?array $code = null;
+
+    /** @param string[] $all Files and folders */
+    private function __construct(public readonly array $all)
+    {
+    }
+
+    /** Null when Twig keeps its templates another way than it's known to */
+    public static function of(string $html): ?self
     {
         $templates = self::templates();
         if ($templates === null) {
@@ -42,61 +51,76 @@ final class UsedFiles
         $packages = Craft::$app->getPath()->getVendorPath() . self::PACKAGES;
         $settings = (string) Craft::getAlias('@dotenv', false);
 
-        return array_values(array_unique([
+        return new self(array_values(array_unique([
             ...$templates,
             ...array_map('dirname', $templates),
             ...self::ownCode(),
             ...self::assetsIn($html),
             Craft::$app->getConfig()->configDir,
             ...array_filter([$packages, $settings], 'is_file'),
-        ]));
+        ])));
     }
 
-    /**
-     * Whether one of them mentions chance
-     *
-     * @param string[] $files
-     */
-    public static function mentionChance(array $files): bool
+    /** Whether one of them mentions chance */
+    public function mentionChance(): bool
     {
-        return self::mention(self::CHANCE, $files);
+        return preg_grep(self::CHANCE, $this->code()) !== [];
     }
 
     /**
      * Whether one of them mentions the visitor's IP address. Not what runs before Craft: there it's put right for a
      * proxy, if anything.
-     *
-     * @param string[] $files
      */
-    public static function mentionIp(array $files): bool
+    public function mentionIp(): bool
     {
         $start = [realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')), Craft::getAlias('@root') . '/bootstrap.php'];
 
-        return self::mention(self::IP_ADDRESS, array_diff($files, $start));
+        return preg_grep(self::IP_ADDRESS, array_diff_key($this->code(), array_flip(array_filter($start)))) !== [];
+    }
+
+    /** Whether one of them asks another server for something */
+    public function mentionCall(): bool
+    {
+        return preg_grep(self::CALL, $this->code()) !== [];
     }
 
     /**
-     * Whether one of them asks another server for something
+     * What the visitor is asked in them that nothing told of (Questions), and in the packages' files
      *
-     * @param string[] $files
+     * @param string[] $filesBefore Files that ran before anyone listened
+     * @return string[]
      */
-    public static function mentionCall(array $files): bool
+    public function questions(array $filesBefore): array
     {
-        return self::mention(self::CALL, $files);
+        $asked = AskingCode::inPackages();
+        foreach ($this->code() as $file => $code) {
+            $parameters = array_map(static fn(string $name) => "parameter $name", KnownNames::parametersIn($code));
+            array_push($asked, ...AskingCode::inFile($file, $code), ...$parameters);
+        }
+        $before = array_intersect_key($this->code(), array_flip($filesBefore));
+        foreach (AskingCode::packageFiles($filesBefore) as $file) {
+            $before[$file] = (string) @file_get_contents($file);
+        }
+        foreach ($before as $code) {
+            array_push($asked, ...AskingCode::askingCraft($code));
+        }
+
+        return array_values(array_unique($asked));
     }
 
-    /** @param string[] $files */
-    private static function mention(string $words, array $files): bool
+    /** @return array<string, string> */
+    private function code(): array
     {
-        foreach ($files as $file) {
-            $isCode = preg_match('/\.(?:twig|html|php)$/', $file) === 1 && !str_ends_with($file, self::PACKAGES)
-                && is_file($file);
-            if ($isCode && preg_match($words, (string) @file_get_contents($file)) === 1) {
-                return true;
+        if ($this->code === null) {
+            $this->code = [];
+            foreach (preg_grep('/\.(?:twig|html|php)$/', $this->all) ?: [] as $file) {
+                if (!str_ends_with($file, self::PACKAGES) && is_file($file)) {
+                    $this->code[$file] = (string) @file_get_contents($file);
+                }
             }
         }
 
-        return false;
+        return $this->code;
     }
 
     /** @return string[]|null */

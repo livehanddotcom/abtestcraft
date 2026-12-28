@@ -10,6 +10,7 @@ use craft\elements\User;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\OtherCaches;
+use livehand\abtestcraft\services\ReadyPagesService;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 
 /**
@@ -233,6 +234,22 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->visit(3);
         $this->assertStringContainsString('not ready yet: ', $this->report());
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
+    }
+
+    public function testItHasWordsForWhateverRulesItOut(): void
+    {
+        $this->keepReady();
+        $obstacles = [
+            ReadyPagesService::DEV_MODE, ReadyPagesService::NO_CACHE, ReadyPagesService::OWN_RULES,
+            ReadyPagesService::OWN_CODE, ReadyPagesService::PRELOADED,
+        ];
+        foreach ($obstacles as $obstacle) {
+            Craft::$app->getCache()->set('abtestcraft.readyPages.obstacle', $obstacle);
+            $said = $this->report();
+            $this->assertStringStartsWith('- On, but every page is made for each visitor: ', $said);
+            $this->assertStringNotContainsString($obstacle, $said);
+            $this->assertStringContainsString('pages are made for every visitor.', $this->settingsPage(), $obstacle);
+        }
     }
 
     public function testItSaysWhenItsOff(): void

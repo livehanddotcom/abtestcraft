@@ -19,7 +19,7 @@ final class TraitsTest extends Unit
         . '(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
 
     /** @param array<string, string> $headers */
-    private function traits(array $headers = [], array $cookies = [], array $query = [], mixed ...$more): Traits
+    private function traits(array $headers = [], array $cookies = [], string $query = '', mixed ...$more): Traits
     {
         return new Traits($headers + [
             'user-agent' => self::CHROME,
@@ -50,27 +50,89 @@ final class TraitsTest extends Unit
     }
 
     /**
-     * A cookie notice only for visitors from Germany, until they've answered it: made for one of these four only
+     * What a visitor would say if a page asked: exactly what's in the request, or nothing where only they have it
      */
-    public function testWhatASiteDecidesOnTogetherCountsByTwos(): void
+    public function testWhatAVisitorWouldAnswer(): void
     {
-        $visit = fn(string $country, array $cookies) => $this->traits(['cf-ipcountry' => $country], $cookies)->values;
-        $answered = ['notice' => 'done'];
-        $new = $visit('DE', []);
-        $seen = [$visit('US', []), $visit('US', $answered), $visit('DE', $answered)];
-
-        $unseen = array_filter(
-            $new,
-            fn(string $value, string $name) => !in_array($value, array_column($seen, $name), true),
-            ARRAY_FILTER_USE_BOTH,
+        $visit = $this->traits(
+            ['referer' => 'https://partner.example/?gclid=Cj0KCQiA1234567890', 'cf-ray' => '8f3b21c9d0e1-IAD', 'dnt' => '1'],
+            ['popup' => 'closed', '_ga' => 'GA1.1.1234567890.1703700000', 'CraftSessionId' => '8f3b21c9d0e1f2a3'],
+            'utm_source=news&utm_term=red%20shoes&gclid=Cj0KCQiA1234567890',
+            server: ['OFFICE' => 'yes', 'REMOTE_ADDR' => '203.0.113.7', 'HTTP_DNT' => '1'],
+            ip: '203.0.113.7',
+            handled: ['CraftSessionId'],
+            isMobile: '01',
         );
-        $this->assertSame(['place and cookies'], array_keys($unseen));
+        $answers = $visit->answers;
 
-        // ... and so for the device and the campaign
-        $agents = [self::CHROME, self::IPHONE];
-        $visit = fn(int $agent, array $query) => $this->traits(['user-agent' => $agents[$agent]], [], $query)->values;
-        $seen = [$visit(0, ['utm_source' => 'app']), $visit(1, [])];
-        $this->assertNotContains($visit(1, ['utm_source' => 'app'])['platform and campaign'], array_column($seen, 'platform and campaign'));
+        $this->assertSame('closed', $answers['cookie popup']);
+        $this->assertSame('1', $answers['header dnt']);
+        $this->assertSame(self::CHROME, $answers['header user-agent']);
+        $this->assertSame('en-US,en;q=0.9', $answers['header accept-language']);
+        $this->assertSame('https://partner.example/?gclid', $answers['header referer']);
+        $this->assertSame('news', $answers['parameter utm_source']);
+        $this->assertSame('red shoes', $answers['parameter utm_term']);
+        $this->assertSame('+', $answers['parameter gclid'], 'That it\'s there: many pages look at that');
+        $this->assertSame('yes', $answers['server OFFICE']);
+        $this->assertSame('01', $answers['mobile']);
+        $this->assertArrayNotHasKey('cookie theme', $answers);
+        foreach (['ip', 'cookie _ga', 'cookie CraftSessionId', 'header cf-ray'] as $secret) {
+            $this->assertArrayHasKey($secret, $answers);
+            $this->assertNull($answers[$secret], $secret);
+        }
+        foreach (['header *', 'cookie *', 'server *', 'parameter *', 'campaign'] as $all) {
+            $this->assertIsString($answers[$all], $all);
+        }
+        $other = $this->traits(['dnt' => '1'], ['popup' => 'open'], 'utm_source=news&utm_term=red%20shoes')->answers;
+        $this->assertNotSame($answers['cookie *'], $other['cookie *']);
+        $this->assertNotSame($answers['parameter *'], $other['parameter *']);
+        $this->assertNotSame($answers['campaign'], $other['campaign'], 'One came from an ad');
+    }
+
+    /** `access=granted` typed by hand isn't what the site gave a visitor who may see it */
+    public function testWhatCraftSignedIsAnotherValue(): void
+    {
+        $given = $this->traits([], ['access' => 'granted'], signed: ['access']);
+        $typed = $this->traits([], ['access' => 'granted']);
+
+        $this->assertNotSame($given->values, $typed->values);
+        $this->assertNotSame($given->answers['cookie access'], $typed->answers['cookie access']);
+        $this->assertNotSame($given->answers['cookie *'], $typed->answers['cookie *']);
+    }
+
+    /** Who's the same person in another network or browser: the same analytics ID, the same link from a newsletter */
+    public function testIdsTellWhoSomeoneIs(): void
+    {
+        $visit = $this->traits(
+            ['referer' => 'https://example.com/?fbclid=IwAR0123456789'],
+            ['_ga' => 'GA1.1.1234567890.1703700000', 'AWSALB' => 'kJ8s72hQ0v1n', '_gat' => '1', 'CraftSessionId' => '8f3b21c9d0e1f2a3'],
+            'mc_eid=4a5b6c7d8e&utm_campaign=1234567890',
+            handled: ['CraftSessionId'],
+        );
+        $this->assertSame([
+            'fbclid=IwAR0123456789', '_ga=GA1.1.1234567890.1703700000', 'CraftSessionId=8f3b21c9d0e1f2a3', 'mc_eid=4a5b6c7d8e',
+        ], $visit->ids, 'Not what many have: a server they were sent to, a campaign');
+
+        // Everyone in the same version of a test has this one
+        $this->assertSame([], $this->traits([], ['_abtestcraft_1_pricing' => 'control.3f2504e04f89', '_abtestcraft_on' => '1'])->ids);
+    }
+
+    /** Thousands of names someone makes up would make each page's list longer, for everyone */
+    public function testThereIsAnEndToTraits(): void
+    {
+        $headers = $cookies = $query = [];
+        foreach (range(1000, 3000) as $i) {
+            $headers["x-b3-name$i"] = 'x';
+            $headers["x-plain$i"] = 'x';
+            $cookies["_ga_$i"] = 'GS1.1.1234567890';
+            $cookies["plain$i"] = 'x';
+            $query[] = "hsa_x$i=1";
+        }
+        $visit = $this->traits($headers, $cookies, implode('&', $query), harmless: ['mine*']);
+        $this->assertNull($visit->refusal);
+        $this->assertLessThan(20, count($visit->values));
+        $this->assertArrayHasKey('cookie _ga_*', $visit->values);
+        $this->assertArrayHasKey('header x-b3-*', $visit->values);
     }
 
     public function testAnalyticsCountAsBeingThereAndMustNotBeInThePage(): void
@@ -88,17 +150,19 @@ final class TraitsTest extends Unit
     {
         $this->assertSame('cookie customer', $this->traits([], ['customer' => '8f3b21c9d0'])->refusal);
         $this->assertSame('cookie list', $this->traits([], ['list' => ['a']])->refusal);
-        $this->assertSame('parameter category', $this->traits([], [], ['category' => 'shoes'])->refusal);
+        $this->assertSame('parameter category', $this->traits([], [], 'category=shoes')->refusal);
         $this->assertSame('header x-customer', $this->traits(['x-customer' => '8f3b21c9d0'])->refusal);
 
-        $harmless = $this->traits(
+        $harmless = fn(string $category) => $this->traits(
             ['x-customer' => '8f3b21c9d0'],
             ['customer' => '8f3b21c9d0'],
-            ['category' => 'shoes'],
+            "category=$category",
             harmless: ['x-cust*', 'customer', 'category'],
         );
-        $this->assertNull($harmless->refusal, 'Unless the site says it changes nothing');
-        $this->assertSame('shoes', $harmless->values['parameter category']);
+        $this->assertNull($harmless('shoes')->refusal, 'Unless the site says it changes nothing');
+        $this->assertNotSame($harmless('shoes')->values, $harmless('hats')->values, 'As short as a word it still counts');
+        $this->assertSame($harmless('1234567890')->values, $harmless('9876543210')->values);
+        $this->assertArrayHasKey('header x-cust*', $harmless('shoes')->values);
     }
 
     /**
@@ -113,12 +177,13 @@ final class TraitsTest extends Unit
             'cf-access-jwt-assertion', 'x-forwarded-client-cert', 'x-arr-clientcert', 'ssl-client-s-dn', 'remote-user',
         ];
         foreach ($names as $name) {
-            $this->assertFalse(KnownNames::isNetworkHeader($name), $name);
+            $this->assertNull(KnownNames::networkHeader($name), $name);
             $this->assertFalse(KnownNames::isBrowserHeader($name), $name);
         }
         $this->assertSame('header x-amzn-oidc-data', $this->traits(['x-amzn-oidc-data' => 'eyJ0eXAi0123.abc'])->refusal);
         $visit = $this->traits(['x-forwarded-user' => 'jane']);
-        $this->assertSame('jane', $visit->values['header x-forwarded-user']);
+        $this->assertNotSame($visit->values, $this->traits(['x-forwarded-user' => 'john'])->values);
+        $this->assertNotSame($visit->values, $this->traits()->values);
     }
 
     public function testWhatHostsAddToEveryRequestDoesNotSetVisitorsApart(): void
@@ -171,8 +236,27 @@ final class TraitsTest extends Unit
         // `SetEnvIf Remote_Addr ... OFFICE=yes`, which Apache renames once it has gone to index.php itself
         $this->assertNotSame($from($usual)->values, $from($usual + ['OFFICE' => 'yes'])->values);
         $this->assertSame($from(['OFFICE' => 'yes'])->values, $from(['REDIRECT_REDIRECT_OFFICE' => 'yes'])->values);
-        // Another each time: no rule gives that
-        $this->assertSame($from($usual)->values, $from($usual + ['TRACE' => '7f3a9c1e5b2d4f60'])->values);
+        // What's mostly a setting of the site's own, as `.env` puts it there: it only counts for a page that asks
+        [$one, $same, $other] = array_map(
+            fn(string $id) => $from($usual + ['CRAFT_APP_ID' => $id, 'HOSTNAME' => "web-$id"]),
+            ['CraftCMS--7f3a9c1e', 'CraftCMS--7f3a9c1e', 'CraftCMS--5b2d4f60'],
+        );
+        $this->assertSame($from($usual)->values, $one->values);
+        $this->assertSame('CraftCMS--7f3a9c1e', $one->answers['server CRAFT_APP_ID']);
+        $this->assertSame($one->answers, $same->answers);
+        $this->assertNotSame($one->answers['server *'], $other->answers['server *']);
+        $this->assertArrayNotHasKey('server HOSTNAME', $one->answers);
+    }
+
+    /** Craft drops `X-Forwarded-Country` from a server it doesn't trust. Code that asks PHP still sees it. */
+    public function testAHeaderCraftDoesNotPassOnCountsToo(): void
+    {
+        $dropped = $this->traits(server: ['HTTP_X_FORWARDED_COUNTRY' => 'CH', 'HTTP_USER_AGENT' => self::CHROME]);
+
+        $this->assertNotSame($this->traits()->values, $dropped->values);
+        $this->assertSame('CH', $dropped->answers['header x-forwarded-country']);
+        $passedOn = $this->traits(['x-forwarded-country' => 'CH'], server: ['HTTP_X_FORWARDED_COUNTRY' => 'CH']);
+        $this->assertSame($passedOn->values, $dropped->values);
     }
 
     public function testWhoSignedInAtTheWebServerCounts(): void
@@ -219,7 +303,7 @@ final class TraitsTest extends Unit
     public function testWhereAVisitorIsAndTheirLanguageCountTogether(): void
     {
         $place = fn(array $headers, array $server = []) => $this
-            ->traits($headers, server: $server, languages: ['en-US', 'de'])->values['platform and place'];
+            ->traits($headers, server: $server, languages: ['en-US', 'de'])->values['place'];
 
         $all = [
             $place([]),
@@ -237,7 +321,7 @@ final class TraitsTest extends Unit
         ];
         $this->assertCount(count($all), array_unique($all));
 
-        $this->assertSame($place([]), $place([], ['GEOIP_ADDR' => '203.0.113.7', 'HTTP_CF_IPCOUNTRY' => 'DE']));
+        $this->assertSame($place([]), $place([], ['GEOIP_ADDR' => '203.0.113.7']));
         $this->assertSame($place(['accept-language' => 'en-us']), $place(['accept-language' => 'en-US,fr;q=0.4']));
         $this->assertSame(
             $place(['cf-ipcity' => 'Bern', 'cf-iplatitude' => '46.94']),
@@ -247,20 +331,33 @@ final class TraitsTest extends Unit
 
     public function testOfAnAdOnlyItsCampaignCounts(): void
     {
-        $from = fn(array $query) => $this->traits([], [], $query);
-        $visit = $from(['utm_source' => 'news', 'utm_campaign' => 'spring', 'gclid' => 'Cj0KCQiA1234567890']);
+        $from = fn(string $query) => $this->traits([], [], $query);
+        $visit = $from('utm_source=news&utm_campaign=spring&gclid=Cj0KCQiA1234567890');
 
         $this->assertNull($visit->refusal);
         $this->assertContains('Cj0KCQiA1234567890', $visit->secrets);
-        $this->assertSame(
-            $visit->values,
-            $from(['gclid' => 'EAIaIQob0987654321', 'utm_campaign' => 'spring', 'utm_source' => 'news'])->values,
-        );
-        $this->assertNotSame(
-            $visit->values,
-            $from(['utm_source' => 'news', 'utm_campaign' => 'winter', 'gclid' => 'Cj0KCQiA1234567890'])->values,
-        );
-        $this->assertNotSame($visit->values, $from(['utm_source' => 'news', 'utm_campaign' => 'spring'])->values);
+        $this->assertSame($visit->values, $from('utm_source=news&utm_campaign=spring&gclid=EAIaIQob0987654321')->values);
+        $others = [
+            'utm_source=news&utm_campaign=winter&gclid=Cj0KCQiA1234567890',
+            'utm_source=news&utm_campaign=spring',
+            // A page can show its own address
+            'utm_campaign=spring&utm_source=news&gclid=Cj0KCQiA1234567890',
+            'utm_source=ne%77s&utm_campaign=spring&gclid=Cj0KCQiA1234567890',
+        ];
+        foreach ($others as $other) {
+            $this->assertNotSame($visit->values, $from($other)->values, $other);
+        }
+    }
+
+    /** A landing page can be made for one campaign: its number isn't an ID like the click's */
+    public function testACampaignsNumberCounts(): void
+    {
+        foreach (['gad_campaignid', 'mc_cid', 'hsa_cam', 'utm_id', 'utm_campaign', '_hsmi', 'mtm_campaign'] as $name) {
+            $visits = array_map(fn(string $id) => $this->traits([], [], "$name=$id"), ['21234567890', '29876543210']);
+            $this->assertNull($visits[0]->refusal, $name);
+            $this->assertNotSame($visits[0]->values, $visits[1]->values, $name);
+            $this->assertNotSame($visits[0]->answers["parameter $name"], $visits[1]->answers["parameter $name"], $name);
+        }
     }
 
     public function testTheReferrerCountsWithoutAnAdsId(): void

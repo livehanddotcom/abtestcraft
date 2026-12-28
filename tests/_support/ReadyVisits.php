@@ -162,6 +162,27 @@ trait ReadyVisits
         return $this->request('GET', $path, [], $cookies, $browser, $headers, meanwhile: $whileItsMade);
     }
 
+    /**
+     * A visitor of a kind opens the page
+     *
+     * @param array{cookies?: array<string, string>, query?: string, browser?: string, headers?: string[]} $kind With %s
+     *        for an ID and %d for a number of the visitor's own
+     * @return array<string, mixed>
+     */
+    private function visitAs(array $kind, int $who): array
+    {
+        $own = ['%s' => md5((string) $who), '%d' => (string) (100_000 + $who)];
+        $withOwn = static fn(string $text): string => strtr($text, $own);
+
+        return $this->visit(
+            $who,
+            array_map($withOwn, $kind['cookies'] ?? []),
+            self::PAGE . $withOwn($kind['query'] ?? ''),
+            $kind['browser'] ?? self::BROWSER,
+            array_map($withOwn, $kind['headers'] ?? []),
+        );
+    }
+
     /** @return array<string, string> The cookie of someone who has this version */
     private function in(Test $test, string $version): array
     {

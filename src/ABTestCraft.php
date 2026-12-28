@@ -204,6 +204,7 @@ class ABTestCraft extends BasePlugin
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
             PageCacheService::registerBlitzRequestHandler();
         }
+        ReadyPagesService::listenToQuestions();
         VisitorRequest::registerEventHandlers();
 
         // Defer most setup tasks until Craft is fully initialized

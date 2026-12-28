@@ -12,39 +12,44 @@ namespace livehand\abtestcraft\readypages;
  * A name belongs here only if its value can't choose what a page shows. One that's missing costs speed (its visitors
  * get the page as it's always been made); a wrong one could show someone the wrong page. So no name that can say who
  * is signed in: `X-Forwarded-User`, `X-Amzn-Oidc-Identity`, `X-MS-Client-Principal-Name`, a client certificate's.
+ * A campaign's own name or number in an ad's link does choose pages: those are on a list of their own (CAMPAIGNS).
  *
- * `*` stands for anything, `#` for a number.
+ * `*` stands for anything, `#` for a number. Names are known by the entry they're like: there's no end to `_ga_*`.
  */
 final class KnownNames
 {
     private const COOKIES = [
         // Google, Meta, Microsoft, LinkedIn, TikTok, Pinterest, X, Reddit, Snap
         '_ga', '_ga_*', '_gid', '_gat*', '_gac_*', '_gcl_*', '_dc_gtm_*', '__utm*', '__gads', '__gpi', '__gpi_optout',
-        '__eoi', 'FPID', 'FPLC', 'FPAU', 'FPGCLAW', 'FPGSID', 'AMP_TOKEN', '_gaexp', '_opt_*', '_fbp', '_fbc',
-        '_uetsid*', '_uetvid*', '_uetmsclkid*', 'MUID', '_clck', '_clsk', 'li_gc', 'li_sugr', 'li_fat_id', 'li_giant',
-        '_li_ss', '_li_dcdm_c', 'ln_or', '_ttp', '_tt_*', 'ttcsid*', '_pin_unauth', '_pinterest_*', '_derived_epik',
-        '_epik', '_twpid', '_rdt_uuid', '_rdt_cid', '_rdt_em', '_scid*', '_ScCbts', '_sctr',
+        '__eoi', 'FPID', 'FPLC', 'FPAU', 'FPGCLAW', 'FPGSID', '_fbp', '_fbc', '_uetsid*',
+        '_uetvid*', '_uetmsclkid*', 'MUID', '_clck', '_clsk', 'li_gc', 'li_sugr', 'li_fat_id', 'li_giant', '_li_ss',
+        '_li_dcdm_c', 'ln_or', '_ttp', '_tt_*', 'ttcsid*', '_pin_unauth', '_pinterest_*', '_derived_epik', '_epik',
+        '_twpid', '_rdt_uuid', '_rdt_cid', '_rdt_em', '_scid*', '_ScCbts', '_sctr',
         // Analytics, heatmaps, recordings, monitoring, testing tools that work in the browser
         '_hj*', '_pk_*', 'ajs_*', 'amplitude_*', 'amp_*', 'mp_*_mixpanel', '_hp2_*', '_sp_id*', '_sp_ses*', '_ce.*',
-        '_CEFT', 'cebs*', '_lfa*', '_lr_*', 's_cc', 's_sq', 's_vi*', 's_fid', 's_nr*', 's_ppv*', 's_ecid', 'AMCV_*',
-        'AMCVS_*', '_dd_s', '_mf_*', 'mouseflow', 'fs_uid', 'fs_lua', '_vwo_*', '_vis_opt_*', '_shopify_y',
-        '_shopify_s', 'crisp-client*', 'ph_*_posthog', '_pendo_*', '__qca', '__rtbh.*', '_cs_*', '__cuid',
-        '_conv_v', '_conv_s', '_conv_r', '_biz_*', '_gd_*', 'sbjs_*', '_ym_*',
+        '_CEFT', 'cebs*', '_lfa*', '_lr_*', 's_vi*', 's_fid', 's_ecid', 'AMCV_*', 'AMCVS_*', '_dd_s', '_mf_*',
+        'mouseflow', 'fs_uid', 'fs_lua', '_vwo_*', '_shopify_y', '_shopify_s', 'crisp-client*', 'ph_*_posthog',
+        '_pendo_*', '__qca', '__rtbh.*', '_cs_*', '__cuid', '_conv_v', '_conv_s', '_biz_*', '_gd_*', '_ym_*',
         // Marketing and chat
         '__hstc', '__hssc', '__hssrc', 'hubspotutk', 'messagesUtk', '_mkto_trk', 'intercom-*', 'drift_*', 'driftt_*',
-        '__zlcmid', '__kla_id', '_mailmunch_*', 'mailmunch_*', '_omappv*', 'omSeen*', 'omCount*', 'visitor_id#',
-        'visitor_id#-hash', 'pardot', 'lpv#', '__tawkuuid', 'twk_*', 'TawkConnectionTime', '_attn_*', '__attentive_*',
-        '_ok', '_okac', '_okbk', '_okdetect', '_okgid', '_oklv', '_okla', '__leadinfo*', '_zitok', '_calltrk*',
-        'calltrk_*', '__ctmid', '_cioid', '_cioanonid', '__adroll*', '__ar_v4', '_te_', 'cto_*', 'criteo*',
-        'taboola*', 'outbrain*',
+        '__zlcmid', '__kla_id', '_mailmunch_*', 'mailmunch_*', '_omappv*', 'visitor_id#', 'visitor_id#-hash',
+        'pardot', '__tawkuuid', 'twk_*', 'TawkConnectionTime', '_attn_*', '__attentive_*', '_ok', '_okac', '_okbk',
+        '_okdetect', '_okgid', '_oklv', '_okla', '__leadinfo*', '_zitok', '_calltrk*', 'calltrk_*', '__ctmid',
+        '_cioid', '_cioanonid', '__adroll*', '__ar_v4', '_te_', 'cto_*', 'criteo*', 'taboola*', 'outbrain*',
         // Payment and spam protection
         '__stripe_mid', '__stripe_sid', '_GRECAPTCHA', 'cf_chl_*', 'cf_clearance', 'datadome', '_abck', 'bm_*',
         'ak_bmsc', '_px*', 'pxcts',
-        // Load balancers and firewalls
-        '__cf_bm', '__cfduid', '__cfruid', '__cfseq*', '__cflb', '__cfwaitingroom', '_cfuvid', 'AWSALB*', 'AWSELB*',
-        'ARRAffinity*', 'BIGipServer*', 'SERVERID*', 'ROUTEID*', 'incap_ses_*', 'visid_incap_*', 'nlbi_*', 'TS01*',
-        'GCLB', 'GAESA', 'INGRESSCOOKIE', 'sticky*', 'DO-LB', 'sucuri_*', 'akavpau_*', 'akaalb_*', 'AKA_A2',
-        'fly-*', 'platform_affinity*', 'dtCookie*', 'rxVisitor*', 'rxvt*', 'dtPC*', 'dtSa*',
+        // Firewalls
+        '__cf_bm', '__cfduid', '__cfruid', '__cfseq*', '__cfwaitingroom', '_cfuvid', 'incap_ses_*', 'visid_incap_*',
+        'TS01*', 'sucuri_*', 'akavpau_*', 'dtCookie*', 'rxVisitor*', 'rxvt*', 'dtPC*', 'dtSa*',
+    ];
+
+    /** The same kind of cookies, but with one value for many visitors: load balancers', a page's or a day's */
+    private const COMMON_COOKIES = [
+        'AWSALB*', 'AWSELB*', 'ARRAffinity*', 'BIGipServer*', 'SERVERID*', 'ROUTEID*', '__cflb', 'nlbi_*', 'GCLB',
+        'GAESA', 'INGRESSCOOKIE', 'sticky*', 'DO-LB', 'akaalb_*', 'AKA_A2', 'fly-*', 'platform_affinity*',
+        '_gaexp', '_opt_*', '_vis_opt_*', 's_cc', 's_sq', 's_nr*', 's_ppv*', 'sbjs_*', 'lpv#', 'ajs_group*',
+        'AMP_TOKEN', 'omSeen*', 'omCount*', '_conv_r',
     ];
 
     /** Consent banners: what a visitor agreed to counts, their ID and its time don't */
@@ -58,14 +63,23 @@ final class KnownNames
         '_evidon_*', 'real_cookie_banner*', '_swb_*', 'FCCDCF', 'FCNEC', 'FCOEC',
     ];
 
-    /** Click and message IDs in the links of ads and newsletters */
-    private const PARAMETERS = [
-        'gclid', 'gclsrc', 'gbraid', 'wbraid', 'dclid', 'gad', 'gad_source', 'gad_campaignid', 'gadid', 'srsltid',
-        '_ga', '_gl', 'fbclid', 'fbadid', 'msclkid', 'ttclid', 'twclid', 'li_fat_id', 'epik', 'rdt_cid', 'ScCid',
-        'yclid', '_openstat', 'igshid', 'igsh', 'irclickid', 'irgwc', 'cjevent', 'awc', 'tduid', 'mc_cid', 'mc_eid',
-        '_hsenc', '_hsmi', '__hstc', '__hssc', '__hsfp', 'hsa_*', 'hsCtaTracking', 'mkt_tok', '_kx', 'vero_id',
-        'vero_conv', 'oly_enc_id', 'oly_anon_id', '_bta_tid', '_bta_c', 's_kwcid', 'ef_id', 'wickedid', 'pk_cid',
-        'mtm_cid', 'gdfms', 'gdftrk', 'gdffi', 'obclid', 'tblci', 'dicbo', 'ml_subscriber', 'ml_subscriber_hash',
+    /** IDs of a click or a person in the links of ads and newsletters */
+    private const CLICK_IDS = [
+        'gclid', 'gbraid', 'wbraid', 'dclid', 'srsltid', '_ga', '_gl', 'fbclid', 'msclkid', 'ttclid', 'twclid',
+        'li_fat_id', 'epik', 'rdt_cid', 'ScCid', 'yclid', 'igshid', 'igsh', 'irclickid', 'cjevent', 'awc', 'tduid',
+        'mc_eid', '_hsenc', '__hstc', '__hssc', '__hsfp', 'mkt_tok', '_kx', 'vero_id', 'vero_conv', 'oly_enc_id',
+        'oly_anon_id', '_bta_tid', 'ef_id', 'wickedid', 'obclid', 'tblci', 'dicbo', 'ml_subscriber',
+        'ml_subscriber_hash', 'pk_vid', 'mtm_vid', 'matomo_vid',
+    ];
+
+    /** ... and what says which campaign, ad or search word it was: a page can be made for one */
+    private const CAMPAIGNS = [
+        'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'utm_id', 'utm_source_platform',
+        'utm_creative_format', 'utm_marketing_tactic', 'utm_*', 'gclsrc', 'gad', 'gad_source', 'gad_campaignid',
+        'gadid', 'fbadid', '_openstat', 'irgwc', 'mc_cid', '_hsmi', 'hsCtaTracking', 'hsa_acc', 'hsa_cam', 'hsa_grp',
+        'hsa_ad', 'hsa_src', 'hsa_tgt', 'hsa_kw', 'hsa_mt', 'hsa_net', 'hsa_ver', 'hsa_la', 'hsa_ol', 'hsa_*',
+        's_kwcid', '_bta_c', 'gdfms', 'gdftrk', 'gdffi', 'pk_campaign', 'pk_cpn', 'pk_kwd', 'pk_keyword',
+        'pk_source', 'pk_medium', 'pk_content', 'pk_cid', 'pk_id', 'mtm_*', 'matomo_*', 'piwik_*',
     ];
 
     /** The browser's part of any request (Traits looks at some itself) */
@@ -112,24 +126,54 @@ final class KnownNames
         'DOCUMENT_*', 'PATH_*', 'ORIG_*', 'PHP_SELF', 'PHP_AUTH_*', 'AUTH_TYPE', 'GATEWAY_INTERFACE', '*_ADDR',
         'REMOTE_PORT', 'REMOTE_HOST', 'STATUS', 'URL', 'UNIQUE_ID', 'SSL_TLS_SNI', 'SSL_VERSION*', 'SSL_PROTOCOL',
         'SSL_SECURE_RENEG', 'SSL_COMPRESS_METHOD', 'SSL_CIPHER*', 'SSL_SESSION_*', 'SSL_SERVER_*', 'argc', 'argv',
+        // The server's own, another for each of a site's: containers, AWS Lambda
+        'HOSTNAME', 'LAMBDA_*', '_X_AMZN_*', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN',
+        'AWS_CONTAINER_*', 'AWS_LAMBDA_*', 'AWS_REQUEST_ID',
     ];
 
     /** @var array<string, string> The pattern made from each list */
     private static array $patterns = [];
 
-    public static function isCookie(string $name): bool
+    /** The entry a cookie's name is like; null for any other cookie */
+    public static function cookie(string $name): ?string
     {
-        return preg_match(self::$patterns['cookies'] ??= self::pattern(self::COOKIES), $name) === 1;
+        return self::entry([...self::COOKIES, ...self::COMMON_COOKIES], $name, 'cookies');
     }
 
-    public static function isConsentCookie(string $name): bool
+    /** Whether many visitors have the same value in it */
+    public static function isCommonCookie(string $name): bool
     {
-        return preg_match(self::$patterns['consent'] ??= self::pattern(self::CONSENT_COOKIES), $name) === 1;
+        return self::entry(self::COMMON_COOKIES, $name, 'common') !== null;
     }
 
-    public static function isParameter(string $name): bool
+    public static function consentCookie(string $name): ?string
     {
-        return preg_match(self::$patterns['parameters'] ??= self::pattern(self::PARAMETERS), $name) === 1;
+        return self::entry(self::CONSENT_COOKIES, $name, 'consent');
+    }
+
+    public static function clickId(string $name): ?string
+    {
+        return self::entry(self::CLICK_IDS, $name, 'clicks');
+    }
+
+    public static function campaign(string $name): ?string
+    {
+        return self::entry(self::CAMPAIGNS, $name, 'campaigns');
+    }
+
+    /**
+     * Which of the parameters are mentioned in a template or a site's own code. (Craft gives out all of an address's
+     * parameters at once: which one is looked at, can't be noticed.)
+     *
+     * @return string[]
+     */
+    public static function parametersIn(string $code): array
+    {
+        self::$patterns['mentioned'] ??= '~(?<![\w-])(?:'
+            . implode('|', array_map(self::part(...), [...self::CLICK_IDS, ...self::CAMPAIGNS])) . ')(?![\w-])~';
+        preg_match_all(self::$patterns['mentioned'], $code, $found);
+
+        return array_values(array_unique($found[0]));
     }
 
     /** @param string $name In lower case */
@@ -139,34 +183,50 @@ final class KnownNames
     }
 
     /** @param string $name In lower case */
-    public static function isNetworkHeader(string $name): bool
+    public static function networkHeader(string $name): ?string
     {
-        return preg_match(self::$patterns['network'] ??= self::pattern(self::NETWORK_HEADERS), $name) === 1;
+        return self::entry(self::NETWORK_HEADERS, $name, 'network');
     }
 
     public static function isServerVariable(string $name): bool
     {
-        return preg_match(self::$patterns['server'] ??= self::pattern(self::SERVER_VARIABLES), $name) === 1;
+        return self::entry(self::SERVER_VARIABLES, $name, 'server') !== null;
     }
 
     /**
-     * Whether a name is on a site's own list (config/abtestcraft.php)
+     * The entry of a site's own list (config/abtestcraft.php) a name is like
      *
      * @param string[] $names
      */
-    public static function isListed(string $name, array $names): bool
+    public static function listed(string $name, array $names): ?string
     {
-        return $names !== [] && preg_match(self::pattern($names), $name) === 1;
+        return $names === [] ? null : self::entry(array_values($names), $name);
     }
 
-    /** @param string[] $names */
-    private static function pattern(array $names): string
+    /**
+     * @param list<string> $entries
+     * @param string|null $key To keep the pattern for the next name
+     */
+    private static function entry(array $entries, string $name, ?string $key = null): ?string
     {
-        $parts = array_map(
-            static fn($name) => strtr(preg_quote((string) $name, '~'), ['\*' => '.*', '\#' => '\d+']),
-            $names,
-        );
+        $pattern = $key === null ? null : self::$patterns[$key] ?? null;
+        if ($pattern === null) {
+            $parts = array_map(
+                static fn(int $i, string $entry) => self::part($entry, '.*') . "(*MARK:$i)",
+                array_keys($entries),
+                $entries,
+            );
+            $pattern = '~^(?:' . implode('|', $parts) . ')$~Dsi';
+            if ($key !== null) {
+                self::$patterns[$key] = $pattern;
+            }
+        }
 
-        return '~^(?:' . implode('|', $parts) . ')$~Di';
+        return preg_match($pattern, $name, $found) === 1 ? $entries[(int) $found['MARK']] : null;
+    }
+
+    private static function part(string $entry, string $anything = '\w+'): string
+    {
+        return strtr(preg_quote($entry, '~'), ['\*' => $anything, '\#' => '\d+']);
     }
 }

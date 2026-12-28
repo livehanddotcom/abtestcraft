@@ -55,6 +55,7 @@
     noCache: 'Craft’s cache doesn’t keep anything on this site, so pages are made for every visitor.'|t('abtestcraft'),
     ownRules: 'This site’s own code chooses the versions, so pages are made for every visitor.'|t('abtestcraft'),
     ownCode: 'This site runs its own code before each page, so pages are made for every visitor.'|t('abtestcraft'),
+    preloaded: 'PHP loads code before each request on this server (opcache.preload), so pages are made for every visitor.'|t('abtestcraft'),
 } %}
 {% set ready = plugin.readyPages.summary() %}
 {{ forms.lightswitchField({

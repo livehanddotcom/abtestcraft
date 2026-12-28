@@ -11,6 +11,7 @@ use craft\elements\Entry;
 use craft\events\InvalidateElementCachesEvent;
 use craft\services\Elements;
 use craft\web\Application as WebApplication;
+use craft\web\Request;
 use craft\web\Response;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\controllers\ReadyPageController;
@@ -28,6 +29,7 @@ use livehand\abtestcraft\readypages\OwnValues;
 use livehand\abtestcraft\readypages\PageLearner;
 use livehand\abtestcraft\readypages\PageRequest;
 use livehand\abtestcraft\readypages\PageStore;
+use livehand\abtestcraft\readypages\Questions;
 use livehand\abtestcraft\readypages\RenderWatch;
 use livehand\abtestcraft\readypages\Report;
 use livehand\abtestcraft\readypages\WatchedCommand;
@@ -62,6 +64,7 @@ class ReadyPagesService extends Component
     public const NO_CACHE = 'noCache';
     public const OWN_RULES = 'ownRules';
     public const OWN_CODE = 'ownCode';
+    public const PRELOADED = 'preloaded';
 
     /** What ruled it out when a tested page was last viewed (obstacleOnSite()) */
     private const FOUND_OBSTACLE = 'abtestcraft.readyPages.obstacle';
@@ -78,6 +81,21 @@ class ReadyPagesService extends Component
     private string|false|null $version = null;
 
     private ?Test $test = null;
+
+    /**
+     * As early as the plugin can: what's asked about the visitor from now on, a page may be made from. (Static: the
+     * plugin's services aren't used before Craft is ready.)
+     */
+    public static function listenToQuestions(): void
+    {
+        $request = Craft::$app->getRequest();
+        $settings = ABTestCraft::getInstance()?->getSettings();
+        $isOn = $settings instanceof Settings && $settings->versionCache
+            && !Craft::$app->getConfig()->getGeneral()->devMode;
+        if ($isOn && $request instanceof Request && $request->getIsSiteRequest() && $request->getIsGet()) {
+            Questions::listen($request);
+        }
+    }
 
     /** In every request, queue job and command: what changes on the site drops the pages it's on */
     public function listenToChanges(): void
@@ -113,6 +131,8 @@ class ReadyPagesService extends Component
             Craft::$app->getConfig()->getGeneral()->devMode => self::DEV_MODE,
             $cache instanceof DummyCache, $cache instanceof ArrayCache => self::NO_CACHE,
             $hasOwnRules => self::OWN_RULES,
+            // (PHP doesn't say which of that code a page used)
+            (string) ini_get('opcache.preload') !== '' => self::PRELOADED,
             // What a module does before Craft shows a page, it wouldn't do before a stored one
             Event::hasHandlers(TemplatesController::class, Controller::EVENT_BEFORE_ACTION)
                 !== Event::hasHandlers(ReadyPageController::class, Controller::EVENT_BEFORE_ACTION) => self::OWN_CODE,
@@ -159,6 +179,9 @@ class ReadyPagesService extends Component
             $obstacle = $view === null ? null : $this->obstacle();
             if ($obstacle !== null) {
                 Craft::$app->getCache()->add(self::FOUND_OBSTACLE, $obstacle, self::FOUND_FOR);
+            }
+            if ($view === null || $view->refusal !== null || $obstacle !== null) {
+                Questions::$listener = null;
             }
             if ($view === null || $obstacle !== null) {
                 return;
@@ -246,12 +269,12 @@ class ReadyPagesService extends Component
      */
     public function besidesThePage(\Closure $do): mixed
     {
-        $listener = WatchedCommand::$listener;
-        WatchedCommand::$listener = null;
+        [$ofDatabase, $ofVisitor] = [WatchedCommand::$listener, Questions::$listener];
+        WatchedCommand::$listener = Questions::$listener = null;
         try {
             return $do();
         } finally {
-            WatchedCommand::$listener = $listener;
+            [WatchedCommand::$listener, Questions::$listener] = [$ofDatabase, $ofVisitor];
         }
     }
 
@@ -389,16 +412,23 @@ class ReadyPagesService extends Component
     /** Watch the page being made, unless all that's known here is left alone for now */
     private function startWatching(): void
     {
-        if ($this->view === null || $this->store === null) {
+        $request = Craft::$app->getRequest();
+        if ($this->view === null || $this->store === null || !$request instanceof Request) {
             return;
         }
         // (Whether the visitor is counted, isn't known yet: decided())
         $isWorthIt = fn(array $labels): bool => $this->store
             ->isWorthWatchingInEach($labels, $this->view->visitor, $this->view->now);
         if (!$isWorthIt($this->versionsSeen($this->store)) && !$isWorthIt([Decision::UNCOUNTED])) {
+            Questions::$listener = null;
+
             return;
         }
-        $this->watch = new RenderWatch($this->view->before, $this->view->isHarmless('call'));
+        $questions = Questions::$listener;
+        if ($questions === null || !$questions->isAbout($request)) {
+            $questions = Questions::listen($request);
+        }
+        $this->watch = new RenderWatch($this->view->before, $questions, $this->view->isHarmless('call'));
         // After everything else that waits for the end of the request: what counts views often does it there
         register_shutdown_function(fn() => register_shutdown_function(fn() => $this->finish()));
     }

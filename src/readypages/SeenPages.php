@@ -5,17 +5,20 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\readypages;
 
 /**
- * What's known about one version of a page at one address: the pages visitors were seen to get, and which visitors'
- * traits gave each. Only decides; PageStore keeps it in Craft's cache.
+ * What's known about one version of a page at one address: the pages visitors were seen to get, and which visitors
+ * got each. Only decides; PageStore keeps it in Craft's cache.
  *
- * - A page is sent to others once two different visitors got exactly the same one, a minute or more apart (or it could
+ * - A page is sent to others once two different people got exactly the same one, a minute or more apart (or it could
  *   show the time). Only then is it stored. One made with chance (`random()`) takes more of them.
- * - A visitor gets it only if every trait they have was seen to give it, and every trait they lack was seen lacking.
- *   A site that shows phones another page so gets two pages, on its own.
+ * - A visitor gets it only if someone was seen to get it who'd answer everything the page asks about its visitor
+ *   (Questions) as they would, all of it together. A page has nothing else to choose by. In case something was asked
+ *   that wasn't noticed: every trait they have must have been seen to give it too, and every one they lack lacking.
  * - It stays within the networks it was seen in until there are three of them: what a site shows only to its office's
  *   IP address is the same page for two colleagues too.
  * - Someone who should have got a known page and was made another: that page is wrong or old, and goes. When this
  *   keeps happening the page differs by itself (a random quote, a clock), and it's left alone for an hour.
+ * - Pages that differ in nothing but an ID that looks random count as different too, until visitors of the same kind
+ *   were seen to get another one each time.
  */
 final class SeenPages
 {
@@ -44,17 +47,35 @@ final class SeenPages
     private const MAX_TRAITS = 2000;
     private const HASH_BYTES = 6;
 
+    /** Pages that ask more than this are for nobody else. (Each of a site's settings its code asks for is one too.) */
+    private const MAX_QUESTIONS = 200;
+
+    /** What one person is known by, at most */
+    private const MAX_IDS = 20;
+
+    /** Times an element's ID was another one for the same kind of visitor, before it counts as random */
+    private const RANDOM_AFTER = 2;
+    private const MAX_RANDOM = 200;
+
     public const PAUSED_VARIES = 'varies';
     public const PAUSED_DIFFERS = 'differs';
 
     /** @var string[] Every trait's name seen so far */
     private array $names;
 
+    /** @var string[] What the pages here ask about their visitors */
+    private array $asked;
+
+    /** @var array<string, int> How often an ID that looks random was another one, by its place (Fingerprint) */
+    private array $random;
+
     /**
      * @var array<int, array{
-     *     id: string, hash: string, by: string[], networks: string[], shared: bool, made: int, until: int, same: string
-     * }> By the place the page is stored in. `by`: who got it so far; `networks`: where they were; `same`: the traits
-     *    seen to give it (as hashes)
+     *     id: string, hash: string, ids: array<string, string>, kind: string, by: list<string[]>, networks: string[],
+     *     shared: bool, made: int, until: int, same: string
+     * }> By the place the page is stored in. `ids`: the values of IDs that may not be random; `kind`: of its first
+     *    visitor; `by`: who got it so far; `networks`: where they were; `same`: the traits and answers seen to give it
+     *    (as hashes)
      */
     private array $pages;
 
@@ -70,6 +91,8 @@ final class SeenPages
     public function __construct(array $state, private readonly string $salt)
     {
         $this->names = $state['names'] ?? [];
+        $this->asked = $state['asked'] ?? ['campaign'];
+        $this->random = $state['random'] ?? [];
         $this->pages = $state['pages'] ?? [];
         $this->misses = $state['misses'] ?? 0;
         $this->wrong = $state['wrong'] ?? [];
@@ -81,6 +104,8 @@ final class SeenPages
     {
         return [
             'names' => $this->names,
+            'asked' => $this->asked,
+            'random' => $this->random,
             'pages' => $this->pages,
             'misses' => $this->misses,
             'wrong' => $this->wrong,
@@ -90,12 +115,36 @@ final class SeenPages
 
     /**
      * @return array<int, array{
-     *     id: string, hash: string, by: string[], networks: string[], shared: bool, made: int, until: int
+     *     id: string, hash: string, by: list<string[]>, networks: string[], shared: bool, made: int, until: int
      * }> By place
      */
     public function pages(): array
     {
         return $this->pages;
+    }
+
+    /** @return string[] */
+    public function asked(): array
+    {
+        return $this->asked;
+    }
+
+    /**
+     * What a page asked about its visitor, before anything else is learned from it. (Someone who got a page before
+     * that wasn't asked this: it takes another one who'd answer it before the page is sent to anyone again.)
+     *
+     * @param string[] $questions
+     */
+    public function ask(array $questions): void
+    {
+        $asked = array_values(array_unique([...$this->asked, ...$questions]));
+        $this->asked = count($asked) > self::MAX_QUESTIONS ? [Questions::TOO_MANY] : $asked;
+    }
+
+    /** What the pages here ask that only this visitor can answer: a page made for them is never for others */
+    public function secretAskedOf(Visitor $visitor): ?string
+    {
+        return $visitor->secretAskedIn($this->asked);
     }
 
     /** Whether there's any page to send to others */
@@ -119,7 +168,10 @@ final class SeenPages
     /** Where the page is that this visitor gets, if one is known to be theirs */
     public function placeFor(Visitor $visitor): ?int
     {
-        $theirs = $this->hashes($visitor->traits, [...$this->names, ...array_keys($visitor->traits)]);
+        if ($this->secretAskedOf($visitor) !== null) {
+            return null;
+        }
+        $theirs = $this->hashes($visitor);
         foreach ($this->pages as $place => $page) {
             $isForTheirNetwork = count($page['networks']) >= self::NETWORKS
                 || in_array($visitor->network, $page['networks'], true);
@@ -132,11 +184,11 @@ final class SeenPages
     }
 
     /** Whether a page is known that someone else got */
-    public function isFromOthers(string $hash, Visitor $visitor): bool
+    public function isFromOthers(Fingerprint $page, Visitor $visitor): bool
     {
-        foreach ($this->pages as $page) {
-            if ($page['hash'] === $hash) {
-                return $page['shared'] || array_diff($page['by'], [$visitor->id]) !== [];
+        foreach ($this->pages as $known) {
+            if ($this->isSame($known, $page)) {
+                return $known['shared'] || count(self::withPerson($known['by'], $visitor->ids)) > 1;
             }
         }
 
@@ -146,40 +198,43 @@ final class SeenPages
     /** Whether anything would be learned from this visitor's page, made the ordinary way */
     public function isWorthWatching(Visitor $visitor, int $now): bool
     {
-        return $this->pausedAt($now) === null || $this->placeFor($visitor) !== null;
+        return $this->secretAskedOf($visitor) === null
+            && ($this->pausedAt($now) === null || $this->placeFor($visitor) !== null);
     }
 
     /**
      * This visitor's page was made the ordinary way.
      *
-     * @param string $hash The page, without what's this visitor's own in it
+     * @param Fingerprint $made The page, without what's this visitor's own in it
      * @param (\Closure(): bool)|null $isByChance Whether chance had a part in it, asked only when it matters
      * @return int|null Where to store the page, when it's shared from now on or was due to be made again. How long
      *         for is said with keepUntil().
      */
-    public function learn(string $hash, Visitor $visitor, int $now, ?\Closure $isByChance = null): ?int
+    public function learn(Fingerprint $made, Visitor $visitor, int $now, ?\Closure $isByChance = null): ?int
     {
         if (!$this->isWorthWatching($visitor, $now)) {
             return null;
         }
         $isFirst = $this->pages === [];
-        $theirs = $this->withNames($visitor->traits);
-        $this->drop($theirs, $now, $hash);
+        $theirs = $this->withNames($visitor);
+        $kind = $this->hash($visitor->kind . $visitor->answersTo($this->asked));
+        $this->compareIds($made, $visitor, $kind, $theirs);
+        $this->drop($theirs, $now, $made);
         if ($this->pausedAt($now) !== null && $this->pages === []) {
             return null;
         }
 
         foreach ($this->pages as $at => $page) {
-            if ($page['hash'] !== $hash) {
+            if (!$this->isSame($page, $made)) {
                 continue;
             }
             $this->misses = 0;
-            $visitors = $page['shared'] ? [] : array_values(array_unique([...$page['by'], $visitor->id]));
+            $people = $page['shared'] ? [] : self::withPerson($page['by'], $visitor->ids);
             $networks = array_values(array_unique([...$page['networks'], $visitor->network]));
-            $isNew = count($visitors) >= self::VISITORS && $now - $page['made'] >= self::APART
-                && (count($visitors) >= self::VISITORS_BY_CHANCE || $isByChance === null || !$isByChance());
+            $isNew = count($people) >= self::VISITORS && $now - $page['made'] >= self::APART
+                && (count($people) >= self::VISITORS_BY_CHANCE || $isByChance === null || !$isByChance());
             $this->pages[$at]['same'] = self::add($page['same'], $theirs);
-            $this->pages[$at]['by'] = array_slice($visitors, 0, self::VISITORS_BY_CHANCE);
+            $this->pages[$at]['by'] = array_slice($people, 0, self::VISITORS_BY_CHANCE);
             $this->pages[$at]['networks'] = array_slice($networks, 0, self::NETWORKS);
             if (!$isNew && (!$page['shared'] || $page['until'] > $now)) {
                 return null;
@@ -191,13 +246,17 @@ final class SeenPages
             return $at;
         }
 
-        if (!$isFirst && $this->miss(self::PAUSED_DIFFERS, $now)) {
+        // (Another one only by an ID: that may turn out to be random)
+        $isMiss = !$isFirst && !in_array($made->hash, array_column($this->pages, 'hash'), true);
+        if ($isMiss && $this->miss(self::PAUSED_DIFFERS, $now)) {
             return null;
         }
         $this->pages[$this->freePlace()] = [
             'id' => bin2hex(random_bytes(6)),
-            'hash' => $hash,
-            'by' => [$visitor->id],
+            'hash' => $made->hash,
+            'ids' => $this->withoutRandom($made->ids),
+            'kind' => $kind,
+            'by' => self::withPerson([], $visitor->ids),
             'networks' => [$visitor->network],
             'shared' => false,
             'made' => $now,
@@ -228,7 +287,9 @@ final class SeenPages
      */
     public function refuse(string $why, Visitor $visitor, int $now): void
     {
-        $this->drop($this->withNames($visitor->traits), $now);
+        if ($this->secretAskedOf($visitor) === null) {
+            $this->drop($this->withNames($visitor), $now);
+        }
         $this->miss($why, $now);
     }
 
@@ -252,23 +313,128 @@ final class SeenPages
     }
 
     /**
-     * A visitor's traits as hashes, after what's new about them is added to what's known: no one before had it, so
-     * every page was seen without it
+     * A visitor's hashes, after what's new about them is added to what's known: no one before had it, so every page
+     * was seen without it
      *
-     * @param array<string, string> $traits
      * @return string[]
      */
-    private function withNames(array $traits): array
+    private function withNames(Visitor $visitor): array
     {
-        $new = array_values(array_diff(array_keys($traits), $this->names));
+        $new = array_values(array_diff(array_keys($visitor->traits), $this->names));
         if ($new !== []) {
             array_push($this->names, ...$new);
             foreach ($this->pages as $place => $page) {
-                $this->pages[$place]['same'] = self::add($page['same'], $this->hashes([], $new));
+                $this->pages[$place]['same'] = self::add($page['same'], array_map($this->hash(...), $new));
             }
         }
 
-        return $this->hashes($traits, $this->names);
+        return $this->hashes($visitor);
+    }
+
+    /**
+     * The same page, but with other IDs for its elements: were they chosen, or are they others each time? If visitors
+     * of the same kind get others again and again, they're random. Not where two people got the same ones.
+     *
+     * @param string[] $theirs
+     */
+    private function compareIds(Fingerprint $made, Visitor $visitor, string $kind, array $theirs): void
+    {
+        $alike = array_filter($this->pages, static fn(array $page) => $page['hash'] === $made->hash);
+        $ids = $this->withoutRandom($made->ids);
+        if ($alike === [] || in_array(true, array_column($alike, 'shared'), true)) {
+            return;
+        }
+        foreach ($alike as $place => $page) {
+            $others = array_diff_assoc($page['ids'] + $ids, array_intersect_assoc($page['ids'], $ids));
+            if ($others === [] || $page['kind'] !== $kind || count($page['by']) > 1) {
+                continue;
+            }
+            foreach (array_keys($others) as $id) {
+                $this->random[$id] = ($this->random[$id] ?? 0) + 1;
+            }
+            $this->random = array_slice($this->random, -self::MAX_RANDOM, null, true);
+            foreach ($this->pages as $at => $known) {
+                $this->pages[$at]['ids'] = $this->withoutRandom($known['ids']);
+            }
+            if (!$this->isSame($this->pages[$place], $made)) {
+                // (To compare the next one with. The text was seen since then.)
+                $this->pages[$place] = [
+                    'ids' => $this->withoutRandom($ids),
+                    'by' => [],
+                    'networks' => [],
+                    'same' => implode('', $theirs),
+                ] + $page;
+            }
+        }
+        $this->mergeSame(array_keys($alike));
+    }
+
+    /**
+     * Pages that turned out to be one, as only random IDs set them apart. None of them is shared yet.
+     *
+     * @param int[] $places
+     */
+    private function mergeSame(array $places): void
+    {
+        while (($place = array_shift($places)) !== null) {
+            foreach ($places as $i => $other) {
+                [$page, $same] = [$this->pages[$place], $this->pages[$other]];
+                if ($page['ids'] !== $same['ids']) {
+                    continue;
+                }
+                foreach ($same['by'] as $ids) {
+                    $page['by'] = self::withPerson($page['by'], $ids);
+                }
+                $page['networks'] = array_values(array_unique([...$page['networks'], ...$same['networks']]));
+                $page['same'] = self::add($page['same'], str_split($same['same'], self::HASH_BYTES));
+                $page['made'] = min($page['made'], $same['made']);
+                $this->pages[$place] = $page;
+                unset($this->pages[$other], $places[$i]);
+            }
+        }
+    }
+
+    /** @param array{hash: string, ids: array<string, string>} $page */
+    private function isSame(array $page, Fingerprint $made): bool
+    {
+        return $page['hash'] === $made->hash
+            && $this->withoutRandom($page['ids']) === $this->withoutRandom($made->ids);
+    }
+
+    /**
+     * @param array<string, string> $ids
+     * @return array<string, string>
+     */
+    private function withoutRandom(array $ids): array
+    {
+        return array_filter(
+            $ids,
+            fn(string $id) => ($this->random[$id] ?? 0) < self::RANDOM_AFTER,
+            ARRAY_FILTER_USE_KEY,
+        );
+    }
+
+    /**
+     * People, with one more: whoever shares an ID with them is them
+     *
+     * @param list<string[]> $people
+     * @param string[] $ids
+     * @return list<string[]>
+     */
+    private static function withPerson(array $people, array $ids): array
+    {
+        $others = [];
+        foreach ($people as $known) {
+            if (array_intersect($known, $ids) === []) {
+                $others[] = $known;
+            } else {
+                $ids = [...$ids, ...$known];
+            }
+        }
+        // (The first is their address and browser)
+        $others[] = array_slice(array_values(array_unique($ids)), 0, self::MAX_IDS);
+
+        return $others;
     }
 
     /**
@@ -276,10 +442,11 @@ final class SeenPages
      *
      * @param string[] $theirs
      */
-    private function drop(array $theirs, int $now, ?string $hash = null): void
+    private function drop(array $theirs, int $now, ?Fingerprint $made = null): void
     {
         foreach ($this->pages as $place => $page) {
-            if ($page['hash'] !== $hash && self::has($page['same'], $theirs)) {
+            $isOther = $made === null || !$this->isSame($page, $made);
+            if ($isOther && self::has($page['same'], $theirs)) {
                 if ($page['shared'] && $page['until'] > $now) {
                     $this->wrong[] = $now;
                 }
@@ -312,6 +479,8 @@ final class SeenPages
     {
         $this->names = $this->pages = $this->wrong = [];
         if ($isNewCode) {
+            $this->asked = ['campaign'];
+            $this->random = [];
             $this->misses = 0;
             $this->pause = null;
         }
@@ -337,21 +506,25 @@ final class SeenPages
     }
 
     /**
-     * What a visitor has and lacks, one hash each
+     * What a visitor has and lacks, one hash each, and one for all their answers
      *
-     * @param array<string, string> $traits
-     * @param string[] $names
      * @return string[]
      */
-    private function hashes(array $traits, array $names): array
+    private function hashes(Visitor $visitor): array
     {
-        $hashes = [];
-        foreach ($names as $name) {
-            $trait = isset($traits[$name]) ? "$name=$traits[$name]" : $name;
-            $hashes[$name] = substr(hash_hmac('sha256', $trait, $this->salt, true), 0, self::HASH_BYTES);
-        }
+        $names = array_unique([...$this->names, ...array_keys($visitor->traits)]);
+        $traits = $visitor->traits;
+        $hashes = array_map(
+            fn(string $name) => $this->hash(isset($traits[$name]) ? "$name=$traits[$name]" : $name),
+            $names,
+        );
 
-        return $hashes;
+        return [...$hashes, $this->hash('=' . $visitor->answersTo($this->asked))];
+    }
+
+    private function hash(string $text): string
+    {
+        return substr(hash_hmac('sha256', $text, $this->salt, true), 0, self::HASH_BYTES);
     }
 
     /** @param string[] $hashes */

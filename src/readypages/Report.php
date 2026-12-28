@@ -29,7 +29,20 @@ final class Report
         ReadyPagesService::OWN_RULES => 'the site has its own version of the plugin\'s decider or routing service',
         ReadyPagesService::OWN_CODE => 'the site\'s own code runs before each page (EVENT_BEFORE_ACTION of Craft\'s '
             . 'TemplatesController)',
+        ReadyPagesService::PRELOADED => 'PHP loads code before any request (opcache.preload), so it can\'t be told '
+            . 'what a page uses',
     ];
+
+    /** What a page can ask about its visitor (Questions), in words. By its name otherwise: `cookie popup`. */
+    private const QUESTIONS = [
+        'mobile' => 'whether it\'s a phone', 'ip' => 'the IP address', 'header *' => 'all headers',
+        'cookie *' => 'all cookies', 'server *' => 'all of $_SERVER', 'parameter *' => 'all parameters',
+        Questions::TOO_MANY => 'more than can be kept',
+    ];
+
+    /** What Craft looks at for every page, and settings of the site's (`App::env('X')`), the same for everyone */
+    private const USUAL_QUESTIONS = '/^campaign$|^header (?:x-craft-|x-registered-|x-debug|x-http-method'
+        . '|x-forwarded-proto|front-end-https|content-type)|^server (?!\*|\w*(?:COUNTRY|REGION|CITY|GEO|USER))/';
 
     /** What RenderWatch, PageLearner and SeenPages give as the reason */
     private const REASONS = [
@@ -211,12 +224,27 @@ final class Report
         if ($waitedFor !== [] && count($waitedFor) < count(ReadyPagesService::versionsOf($test))) {
             $lines[] = '  - None of the versions is sent before all are ready, so that none loads faster than another';
         }
-        if ($refused !== []) {
-            $lines[] = '  - Made for each visitor who has: ' . implode(', ', $refused)
+        $asked = array_map(static fn(KnownVersion $known) => $known->seen->asked(), array_values($versions));
+        $asked = preg_grep(self::USUAL_QUESTIONS, array_unique(array_merge(...$asked)), PREG_GREP_INVERT) ?: [];
+        if ($asked !== []) {
+            $lines[] = '  - The page can look at these, so visitors share one only if all of them are the same: '
+                . self::inWords($asked);
+        }
+        $secrets = array_map(static fn(KnownVersion $known) => $known->notes['secret'] ?? [], array_values($versions));
+        $secrets = array_unique(array_merge(...$secrets));
+        if ($refused !== [] || $secrets !== []) {
+            $lines[] = '  - Made for each visitor who has: '
+                . implode(', ', array_filter([implode(', ', $refused), self::inWords($secrets)]))
                 . ' (versionCacheIgnore can list what no page depends on)';
         }
 
         return $lines;
+    }
+
+    /** @param string[] $questions */
+    private static function inWords(array $questions): string
+    {
+        return implode(', ', array_map(static fn(string $asked) => self::QUESTIONS[$asked] ?? $asked, $questions));
     }
 
     private static function stateOf(KnownVersion $known, bool $hideNames): string

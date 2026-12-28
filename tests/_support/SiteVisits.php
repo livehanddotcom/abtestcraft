@@ -300,9 +300,10 @@ trait SiteVisits
         if ($method === 'HEAD') {
             curl_setopt($curl, CURLOPT_NOBODY, true);
         }
-        if ($method === 'POST') {
+        if ($method === 'POST' || $data !== []) {
             curl_setopt($curl, CURLOPT_POST, true);
             curl_setopt($curl, CURLOPT_POSTFIELDS, http_build_query($data));
+            curl_setopt($curl, CURLOPT_CUSTOMREQUEST, $method);
         }
 
         $body = $meanwhile === null ? curl_exec($curl) : self::executeWhile($curl, $meanwhile);

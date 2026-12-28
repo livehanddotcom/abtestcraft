@@ -11,8 +11,10 @@ use craft\web\Request;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\ShoppingCart;
 use livehand\abtestcraft\helpers\TestedPages;
+use livehand\abtestcraft\services\AssignmentService;
 use livehand\abtestcraft\services\ShareLinksService;
 use livehand\abtestcraft\services\VisitorFilterService;
+use yii\web\Cookie;
 
 /**
  * A plain view of a tested page: which page it is, and what about the visitor could change it. Worked out before Craft
@@ -21,7 +23,7 @@ use livehand\abtestcraft\services\VisitorFilterService;
 final class PageRequest
 {
     /** Raised when what's stored has another form or meaning: pages stored before are then never found */
-    private const FORMAT = 1;
+    private const FORMAT = 2;
 
     /**
      * @param int $testId The page's test; negative when it's a page below the tested one
@@ -70,7 +72,8 @@ final class PageRequest
             return null;
         }
         $address = self::address($request, $site);
-        if ($address === null) {
+        $query = self::query($request);
+        if ($address === null || $query === null || $request->getRawBody() !== '') {
             return null;
         }
 
@@ -80,17 +83,27 @@ final class PageRequest
         $headers = array_map(static fn($lines) => implode(', ', (array) $lines), $headers);
         $session = Craft::$app->getSession();
         $ip = $request->getUserIP();
+        $signed = array_map(static fn(Cookie $cookie) => $cookie->value, $request->getCookies()->toArray());
         $traits = new Traits(
             $headers,
-            self::cookies($request),
-            $request->getQueryParamsWithoutPath(),
+            array_map(static fn(mixed $value) => is_scalar($value) ? (string) $value : $value, $signed) + $_COOKIE,
+            $query,
             $_SERVER,
             $ip,
             array_map(static fn(Site $site) => $site->language, Craft::$app->getSites()->getAllSites()),
-            array_filter([$session->getName(), $request->csrfParam, ShoppingCart::cookieName()]),
-            $harmless,
+            handled: array_filter([
+                $session->getName(),
+                $request->csrfParam,
+                ShoppingCart::cookieName(),
+                AssignmentService::VISITOR_ID_COOKIE,
+            ]),
+            harmless: $harmless,
             // (That's where the page is found: in the key)
-            [$request->getHostInfo(), $request->getHostName(), $request->getAbsoluteUrl(), $request->getUrl()],
+            address: [
+                $request->getHostInfo(), $request->getHostName(), $request->getAbsoluteUrl(), $request->getUrl(),
+            ],
+            signed: array_map('strval', array_keys($signed)),
+            isMobile: Questions::isMobile($request),
         );
         $refusal = $traits->refusal;
         if ($refusal === null && $session->getHasSessionId()) {
@@ -114,7 +127,13 @@ final class PageRequest
             $page[0],
             self::keyOf((int) $site->id, $address, ...$page),
             $salt,
-            new Visitor($traits->values, $hash(implode("\n", $who)), $hash(self::network((string) $ip))),
+            new Visitor(
+                $traits->values,
+                array_map($hash, [implode("\n", $who), ...$traits->ids]),
+                $hash(self::network((string) $ip)),
+                $traits->answers,
+                $traits->kind(),
+            ),
             $traits->secrets,
             $refusal,
             $before,
@@ -123,10 +142,10 @@ final class PageRequest
         );
     }
 
-    /** Whether the site says that this isn't different for each visitor: `ip`, `call` */
-    public function isHarmless(string $what): bool
+    /** Whether the site says that no page depends on this: `ip`, `call`, or a header's, cookie's or parameter's name */
+    public function isHarmless(string $name): bool
     {
-        return KnownNames::isListed($what, $this->harmless);
+        return KnownNames::listed($name, $this->harmless) !== null;
     }
 
     /** The part of the internet an IP address is in: wider than any office */
@@ -234,6 +253,29 @@ final class PageRequest
         return $isItsOwn ? $origin . $path : null;
     }
 
+    /**
+     * The address's parameters as they're written in it. Null when they aren't what Craft gives out: one there twice
+     * (only the last counts, but the page's address has both), one that says which page it is, one written so that PHP
+     * calls it something else.
+     */
+    private static function query(Request $request): ?string
+    {
+        $url = $request->getUrl();
+        [, $query] = explode('?', $url, 2) + [1 => null];
+        $values = [];
+        foreach ($query === null ? [] : explode('&', $query) as $pair) {
+            if (preg_match('/^([\w-]+)=(.*)$/s', $pair, $parts) !== 1 || isset($values[$parts[1]])) {
+                return null;
+            }
+            $values[$parts[1]] = urldecode($parts[2]);
+        }
+        $given = $request->getQueryParamsWithoutPath();
+        ksort($values);
+        ksort($given);
+
+        return $values === $given && $url === ($_SERVER['REQUEST_URI'] ?? null) ? (string) $query : null;
+    }
+
     /** The site's host, with its port if it has one of its own; null when its address doesn't say */
     private static function hostOf(Site $site): ?string
     {
@@ -263,16 +305,5 @@ final class PageRequest
 
             return preg_match('/[\w.~-]/', $character) === 1 ? $character : strtoupper($m[0]);
         }, $path);
-    }
-
-    /** @return array<array-key, mixed> The visitor's cookies; those Craft signed without the signature */
-    private static function cookies(Request $request): array
-    {
-        $cookies = $_COOKIE;
-        foreach ($request->getCookies()->toArray() as $name => $cookie) {
-            $cookies[$name] = is_scalar($cookie->value) ? (string) $cookie->value : $cookie->value;
-        }
-
-        return $cookies;
     }
 }

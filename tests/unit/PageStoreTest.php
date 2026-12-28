@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\unit;
 
 use Codeception\Test\Unit;
+use livehand\abtestcraft\readypages\Fingerprint;
 use livehand\abtestcraft\readypages\KnownVersion;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\PageStore;
@@ -89,7 +90,7 @@ final class PageStoreTest extends Unit
         foreach (['ann' => $now - 60, 'bob' => $now] as $by => $at) {
             $store->change($label, function (KnownVersion $known) use ($store, $html, $tags, $files, $by, $at, $now, $label): bool {
                 $known->sources = Sources::of($this->cache, $tags, $files, microtime(true) + 1, $known->sources);
-                $place = $known->seen->learn(md5($html), new Visitor(self::TRAITS, $by, 'network'), $at);
+                $place = $known->seen->learn(new Fingerprint(md5($html)), new Visitor(self::TRAITS, [$by], 'network'), $at);
                 if ($place !== null) {
                     $seen = $known->seen->keepUntil($place, $now + 1800, $now);
                     $this->assertTrue($store->keep($label, $place, ['html' => $html, 'values' => []], $seen, $now));
@@ -102,7 +103,7 @@ final class PageStoreTest extends Unit
 
     private function html(PageStore $store, ?int $now = null, string $label = 'control', array $traits = self::TRAITS): ?string
     {
-        return $store->pageFor($label, new Visitor($traits, 'someone', 'network'), $now ?? time())['html'] ?? null;
+        return $store->pageFor($label, new Visitor($traits, ['someone'], 'network'), $now ?? time())['html'] ?? null;
     }
 
     public function testAPageIsThereForVisitorsLikeThoseWhoGotIt(): void
@@ -122,7 +123,7 @@ final class PageStoreTest extends Unit
     {
         $now = time();
         $isReady = fn(array $labels, array $traits = self::TRAITS, int $later = 0): bool => $this->store()
-            ->isReadyInEach($labels, new Visitor($traits, 'someone', 'network'), $now + $later);
+            ->isReadyInEach($labels, new Visitor($traits, ['someone'], 'network'), $now + $later);
         $this->share($this->store());
         $this->assertTrue($isReady(['control']));
         $this->assertFalse($isReady(['control', 'variant']));
@@ -141,7 +142,7 @@ final class PageStoreTest extends Unit
     {
         $now = time();
         $isWorthIt = fn(array $labels, array $traits = self::TRAITS): bool => $this->store()
-            ->isWorthWatchingInEach($labels, new Visitor($traits, 'someone', 'network'), $now);
+            ->isWorthWatchingInEach($labels, new Visitor($traits, ['someone'], 'network'), $now);
         $this->assertTrue($isWorthIt(['control', 'variant']), 'Nothing is known yet');
         $this->share($this->store());
         $this->store()->change('variant', function (KnownVersion $known) use ($now): bool {

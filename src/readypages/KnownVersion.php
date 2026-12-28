@@ -10,8 +10,9 @@ namespace livehand\abtestcraft\readypages;
  */
 final class KnownVersion
 {
-    /** Names that sent visitors the ordinary way, for Diagnostics */
+    /** Names that sent visitors the ordinary way, for Diagnostics: how many, and how long */
     private const MAX_NAMES = 10;
+    private const MAX_LENGTH = 60;
 
     public readonly SeenPages $seen;
 
@@ -27,9 +28,10 @@ final class KnownVersion
 
     /**
      * What Diagnostics says about it: `refused` (cookies, parameters and headers), `problem` (what a page did),
-     * `difference` (what's just before two pages differ)
+     * `difference` (what's just before two pages differ), `secret` (what a page asked that only one visitor can
+     * answer)
      *
-     * @var array{refused?: string[], problem?: string, difference?: string}
+     * @var array{refused?: string[], problem?: string, difference?: string, secret?: string[]}
      */
     public array $notes;
 
@@ -66,11 +68,24 @@ final class KnownVersion
     /** @return bool Whether it's news */
     public function noteRefused(string $name): bool
     {
-        $names = $this->notes['refused'] ?? [];
+        return $this->noteName('refused', $name);
+    }
+
+    /** @return bool Whether it's news */
+    public function noteSecret(string $question): bool
+    {
+        return $this->noteName('secret', $question);
+    }
+
+    /** @param 'refused'|'secret' $as */
+    private function noteName(string $as, string $name): bool
+    {
+        $name = mb_substr(mb_scrub($name, 'UTF-8'), 0, self::MAX_LENGTH);
+        $names = $this->notes[$as] ?? [];
         if (in_array($name, $names, true) || count($names) >= self::MAX_NAMES) {
             return false;
         }
-        $this->notes['refused'] = [...$names, $name];
+        $this->notes[$as] = [...$names, $name];
 
         return true;
     }

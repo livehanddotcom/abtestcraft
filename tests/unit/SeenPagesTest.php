@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\unit;
 
 use Codeception\Test\Unit;
+use livehand\abtestcraft\readypages\Fingerprint;
+use livehand\abtestcraft\readypages\Questions;
 use livehand\abtestcraft\readypages\SeenPages;
 use livehand\abtestcraft\readypages\Visitor;
 
@@ -25,7 +27,7 @@ final class SeenPagesTest extends Unit
     /** Where the page of a visitor is, someone from a network that wasn't seen yet */
     private function placeFor(SeenPages $seen, array $traits, string $network = 'elsewhere'): ?int
     {
-        return $seen->placeFor(new Visitor($traits, 'someone', $network));
+        return $seen->placeFor(new Visitor($traits, ['someone'], $network));
     }
 
     /** One render: what a visitor got, and who they were (each in a network of their own, by default) */
@@ -37,7 +39,7 @@ final class SeenPagesTest extends Unit
         int $after = 0,
         ?string $network = null,
     ): ?int {
-        $place = $seen->learn($page, new Visitor($traits, $id, $network ?? $id), self::NOW + $after);
+        $place = $seen->learn(new Fingerprint($page), new Visitor($traits, [$id], $network ?? $id), self::NOW + $after);
         if ($place !== null) {
             $seen->keepUntil($place, self::NOW + $after + 1800, self::NOW + $after);
         }
@@ -123,22 +125,191 @@ final class SeenPagesTest extends Unit
     public function testWhetherSomeoneElseGotAPage(): void
     {
         $seen = $this->seen();
-        [$ann, $bob] = [new Visitor(self::MAC, 'ann', 'home'), new Visitor(self::MAC, 'bob', 'office')];
-        $this->assertFalse($seen->isFromOthers('page', $ann));
+        [$ann, $bob] = [new Visitor(self::MAC, ['ann'], 'home'), new Visitor(self::MAC, ['bob'], 'office')];
+        $this->assertFalse($seen->isFromOthers(new Fingerprint('page'), $ann));
         $this->render($seen, 'page', self::MAC, 'ann');
-        $this->assertFalse($seen->isFromOthers('page', $ann), 'Only they did');
-        $this->assertTrue($seen->isFromOthers('page', $bob));
-        $this->assertFalse($seen->isFromOthers('another', $bob));
+        $this->assertFalse($seen->isFromOthers(new Fingerprint('page'), $ann), 'Only they did');
+        $this->assertTrue($seen->isFromOthers(new Fingerprint('page'), $bob));
+        $this->assertFalse($seen->isFromOthers(new Fingerprint('another'), $bob));
         $this->render($seen, 'page', self::MAC, 'bob', 60);
-        $this->assertTrue($seen->isFromOthers('page', $ann), 'It\'s shared');
+        $this->assertTrue($seen->isFromOthers(new Fingerprint('page'), $ann), 'It\'s shared');
+    }
+
+    /**
+     * A name from their profile on the page, found by an analytics ID: Ann at home and in the train is one person
+     */
+    public function testOnePersonInTwoPlacesIsOne(): void
+    {
+        $seen = $this->seen();
+        $visit = fn(array $ids, string $network, int $after) => $seen->learn(
+            new Fingerprint('Hello Ann'),
+            new Visitor(self::MAC, $ids, $network),
+            self::NOW + $after,
+        );
+        $this->assertNull($visit(['ann at home', '_ga=1'], 'home', 0));
+        $this->assertNull($visit(['ann in the train', '_ga=1', 'mc_eid=7'], 'train', 60));
+        $this->assertNull($visit(['ann at work', 'mc_eid=7'], 'work', 120), 'From the newsletter, in another browser');
+        $this->assertFalse($seen->isFromOthers(new Fingerprint('Hello Ann'), new Visitor(self::MAC, ['ann at work'], 'work')));
+        $this->assertCount(1, $seen->pages()[0]['by']);
+
+        $this->assertSame(0, $visit(['bob', '_ga=2'], 'cafe', 180));
+    }
+
+    /** Two seen as two people, until a third visit shows that they're one */
+    public function testPeopleTurnOutToBeOne(): void
+    {
+        $seen = $this->seen();
+        foreach ([['a'], ['b'], ['a', 'b'], ['c', 'b']] as $i => $ids) {
+            $seen->learn(new Fingerprint('page'), new Visitor(self::MAC, $ids, 'home'), self::NOW + $i);
+        }
+        $this->assertCount(1, $seen->pages()[0]['by']);
+        $this->assertNull($seen->learn(new Fingerprint('page'), new Visitor(self::MAC, ['c'], 'home'), self::NOW + 99));
+    }
+
+    /**
+     * `{% if fromAd and not popupClosed %}`: each half was seen without the popup, both together never
+     */
+    public function testWhatAPageAsksIsAnsweredAlikeTogether(): void
+    {
+        $visitor = static fn(string $id, string $from, ?string $popup) => new Visitor(
+            ['campaign' => $from] + ($popup === null ? [] : ['cookies' => $popup]),
+            [$id],
+            $id,
+            ['campaign' => $from, 'cookie popup' => $popup ?? ''],
+        );
+        $seen = $this->seen();
+        $visit = function (string $id, string $from, ?string $popup, int $after) use ($seen, $visitor): ?int {
+            $isShown = $from === 'ad' && $popup === null;
+            $seen->ask(['cookie popup']);
+            $place = $seen->learn(new Fingerprint($isShown ? 'with it' : 'without'), $visitor($id, $from, $popup), self::NOW + $after);
+            if ($place !== null) {
+                $seen->keepUntil($place, self::NOW + 5000, self::NOW + $after);
+            }
+
+            return $place;
+        };
+        $visit('ann', 'home', null, 0);
+        $visit('bob', 'home', null, 60);
+        $visit('cid', 'ad', 'closed', 61);
+        $visit('dan', 'home', 'closed', 62);
+        $this->assertSame(0, $seen->placeFor($visitor('eve', 'home', null)));
+        $this->assertSame(0, $seen->placeFor($visitor('eve', 'ad', 'closed')));
+        $this->assertNull($seen->placeFor($visitor('eve', 'ad', null)), 'She\'d get the popup');
+
+        $visit('fay', 'ad', null, 63);
+        $visit('gus', 'ad', null, 123);
+        $visit('hal', 'ad', null, 124);
+        $this->assertSame(1, $seen->placeFor($visitor('eve', 'ad', null)));
+        $this->assertSame(0, $seen->placeFor($visitor('eve', 'home', null)));
+    }
+
+    /** What a page asks is found out while it's made: whoever got it before wasn't asked that */
+    public function testANewQuestionTakesAnotherVisitorWithTheSameAnswer(): void
+    {
+        $visitor = static fn(string $id, string $referrer) => new Visitor(self::MAC, [$id], 'home', ['header referer' => $referrer]);
+        $seen = $this->seen();
+        foreach (['ann' => 0, 'bob' => 60] as $id => $after) {
+            $place = $seen->learn(new Fingerprint('page'), $visitor($id, 'https://partner.example/'), self::NOW + $after);
+        }
+        $seen->keepUntil((int) $place, self::NOW + 5000, self::NOW + 60);
+        $this->assertSame(0, $seen->placeFor($visitor('eve', '')));
+
+        $seen->ask(['header referer']);
+        $this->assertNull($seen->placeFor($visitor('eve', '')));
+        $seen->learn(new Fingerprint('page'), $visitor('cid', ''), self::NOW + 61);
+        $this->assertSame(0, $seen->placeFor($visitor('eve', '')));
+        $this->assertNull($seen->placeFor($visitor('eve', 'https://partner.example/')));
+
+        // An edit of its text doesn't change what it asks
+        $seen->forget();
+        $this->assertSame(['campaign', 'header referer'], $seen->asked());
+        $seen->forget(isNewCode: true);
+        $this->assertSame(['campaign'], $seen->asked());
+    }
+
+    /** `{{ craft.app.request.cookies.getValue('_ga') }}`: whoever has one gets a page of their own, others share */
+    public function testAPageThatAsksForAnIdIsForOneVisitor(): void
+    {
+        $seen = $this->seen();
+        $seen->ask(['cookie _ga']);
+        $with = new Visitor(self::MAC, ['ann'], 'home', ['cookie _ga' => null]);
+        $without = new Visitor(self::MAC, ['bob'], 'home');
+        $this->assertSame('cookie _ga', $seen->secretAskedOf($with));
+        $this->assertFalse($seen->isWorthWatching($with, self::NOW));
+        $this->assertTrue($seen->isWorthWatching($without, self::NOW));
+
+        $this->share($seen, 'page', self::MAC);
+        $this->assertSame(0, $seen->placeFor($without));
+        $this->assertNull($seen->placeFor($with));
+
+        // More than can be kept: for nobody else
+        $seen->ask(array_map(static fn(int $i) => "header x-$i", range(1, 250)));
+        $this->assertCount(1, $seen->asked());
+        $this->assertNotNull($seen->secretAskedOf(new Visitor(self::MAC, ['bob'], 'home', [Questions::TOO_MANY => null])));
+    }
+
+    /** One visit to a page of an accordion, whose ID is $id */
+    private function visitWithId(SeenPages $seen, string $id, string $who, string $kind, int $after, string $text = 'page'): ?int
+    {
+        $visitor = new Visitor(['campaign' => $kind], [$who], $who, kind: $kind);
+        $place = $seen->learn(new Fingerprint($text, ['accordion- 1' => $id]), $visitor, self::NOW + $after);
+        if ($place !== null) {
+            $seen->keepUntil($place, self::NOW + $after + 5000, self::NOW + $after);
+        }
+
+        return $place;
+    }
+
+    public function testRandomIdsAreFoundOut(): void
+    {
+        $seen = $this->seen();
+        $this->assertNull($this->visitWithId($seen, 'a', 'ann', 'home', 0));
+        $this->assertNull($this->visitWithId($seen, 'b', 'bob', 'ad', 10), 'It could be the ad\'s');
+        $this->assertCount(2, $seen->pages());
+        $this->assertNull($this->visitWithId($seen, 'c', 'cid', 'home', 20), 'Another one for the same kind of visitor: once');
+        $this->assertCount(2, $seen->pages());
+        $this->assertSame(0, $this->visitWithId($seen, 'd', 'dan', 'home', 60), 'Twice');
+        $this->assertCount(1, $seen->pages(), 'So the ad\'s was the same page');
+        $this->assertSame(0, $seen->placeFor(new Visitor(['campaign' => 'home'], ['eve'], 'dan')));
+        $this->assertSame(0, $seen->placeFor(new Visitor(['campaign' => 'ad'], ['eve'], 'dan')));
+        $this->assertSame(0, $seen->missed());
+
+        // It's known from now on, whatever the page says
+        $seen->forget();
+        $this->assertNull($this->visitWithId($seen, 'e', 'fay', 'home', 100, 'edited'));
+        $this->assertSame(0, $this->visitWithId($seen, 'f', 'gus', 'ad', 160, 'edited'));
+    }
+
+    /** `<div id="hs-form-{{ form }}">`: the form for one campaign, though everything else is the same */
+    public function testAnIdThatOnlyLooksRandomMakesAnotherPage(): void
+    {
+        $seen = $this->seen();
+        $forms = ['home' => 'a', 'ad' => 'b'];
+        foreach (['ann' => 'home', 'bob' => 'ad', 'cid' => 'home', 'dan' => 'ad', 'eve' => 'ad'] as $who => $kind) {
+            $this->visitWithId($seen, $forms[$kind], $who, $kind, $who === 'ann' ? 0 : 60 + ord($who));
+        }
+        $this->visitWithId($seen, 'b', 'fay', 'ad', 300);
+        $places = array_map(
+            static fn(string $kind) => $seen->placeFor(new Visitor(['campaign' => $kind], ['guy'], 'cid')),
+            ['home', 'mail'],
+        );
+        $this->assertSame([0, null], $places);
+        $this->assertSame(1, $seen->placeFor(new Visitor(['campaign' => 'ad'], ['guy'], 'dan')));
+        $this->assertSame(['a', 'b'], array_column(array_column($seen->pages(), 'ids'), 'accordion- 1'));
+
+        // The home page's form is another one from now on: that says nothing about the ad's
+        $this->visitWithId($seen, 'c', 'hal', 'home', 400);
+        $this->visitWithId($seen, 'c', 'ian', 'home', 410);
+        $this->assertSame(1, $seen->placeFor(new Visitor(['campaign' => 'ad'], ['guy'], 'dan')));
+        $this->assertNull($seen->placeFor(new Visitor(['campaign' => 'home'], ['guy'], 'cid')));
     }
 
     public function testAPageMadeWithChanceTakesMoreVisitors(): void
     {
         $seen = $this->seen();
         $byChance = fn(string $page, int $i) => $seen->learn(
-            $page,
-            new Visitor(self::MAC, "visitor $i", "network $i"),
+            new Fingerprint($page),
+            new Visitor(self::MAC, ["visitor $i"], "network $i"),
             self::NOW + $i * 60,
             static fn() => true,
         );
@@ -216,8 +387,8 @@ final class SeenPagesTest extends Unit
         }
         $this->assertSame(SeenPages::PAUSED_VARIES, $seen->pausedAt(self::NOW + 600)['why'] ?? null);
         $this->assertNull($this->placeFor($seen, self::MAC));
-        $this->assertFalse($seen->isWorthWatching(new Visitor(self::MAC, 'someone', 'elsewhere'), self::NOW + 600), 'No work for it meanwhile');
-        $this->assertTrue($seen->isWorthWatching(new Visitor(self::MAC, 'someone', 'elsewhere'), self::NOW + 4600), 'Then it gets another chance');
+        $this->assertFalse($seen->isWorthWatching(new Visitor(self::MAC, ['someone'], 'elsewhere'), self::NOW + 600), 'No work for it meanwhile');
+        $this->assertTrue($seen->isWorthWatching(new Visitor(self::MAC, ['someone'], 'elsewhere'), self::NOW + 4600), 'Then it gets another chance');
     }
 
     public function testAPageOnlyOnePersonGetsIsNeverShared(): void
@@ -241,14 +412,14 @@ final class SeenPagesTest extends Unit
         $this->assertSame(0, $this->placeFor($seen, self::PHONE));
 
         // Phones are sent to another page from now on
-        $seen->refuse('redirect', new Visitor(self::PHONE, 'cid', 'cid'), self::NOW + 1);
+        $seen->refuse('redirect', new Visitor(self::PHONE, ['cid'], 'cid'), self::NOW + 1);
         $this->assertNull($this->placeFor($seen, self::PHONE));
         $this->assertNull($this->placeFor($seen, self::MAC), 'And whatever else that page was thought to be for');
         foreach (range(2, 7) as $i) {
-            $seen->refuse('redirect', new Visitor(self::PHONE, 'cid', 'cid'), self::NOW + $i);
+            $seen->refuse('redirect', new Visitor(self::PHONE, ['cid'], 'cid'), self::NOW + $i);
         }
         $this->assertNull($seen->pausedAt(self::NOW + 8));
-        $seen->refuse('redirect', new Visitor(self::PHONE, 'cid', 'cid'), self::NOW + 8);
+        $seen->refuse('redirect', new Visitor(self::PHONE, ['cid'], 'cid'), self::NOW + 8);
         $this->assertSame('redirect', $seen->pausedAt(self::NOW + 8)['why'] ?? null);
     }
 
@@ -277,8 +448,8 @@ final class SeenPagesTest extends Unit
         $this->assertSame(SeenPages::PAUSED_DIFFERS, $seen->pausedAt(self::NOW + 8)['why'] ?? null);
         $this->assertCount(SeenPages::MAX_PAGES, $seen->pages());
         $this->assertSame('page', $seen->pages()[$this->placeFor($seen, self::MAC)]['hash'], 'Still sent to everyone else');
-        $this->assertTrue($seen->isWorthWatching(new Visitor(self::MAC, 'someone', 'elsewhere'), self::NOW + 9), 'And made again when it is time');
-        $this->assertFalse($seen->isWorthWatching(new Visitor(self::MAC + ['campaign' => 'c9'], 'someone', 'elsewhere'), self::NOW + 9));
+        $this->assertTrue($seen->isWorthWatching(new Visitor(self::MAC, ['someone'], 'elsewhere'), self::NOW + 9), 'And made again when it is time');
+        $this->assertFalse($seen->isWorthWatching(new Visitor(self::MAC + ['campaign' => 'c9'], ['someone'], 'elsewhere'), self::NOW + 9));
     }
 
     public function testAPageIsMadeAgainInTimeAndKeptLongerWhenItIsTheSame(): void
