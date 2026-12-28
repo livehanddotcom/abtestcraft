@@ -553,10 +553,9 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $queue->push(new FindAndReplace(['find' => $text, 'replace' => 'Replaced']));
         $response = $this->visit(2);
         $this->assertFalse(self::isReady($response));
-        if (Entry::find()->title($text)->status(null)->exists()) {
-            $this->markTestSkipped('Craft 5.0.0 stops at an entry without fields');
-        }
-        $this->assertSame('Replaced', $this->title($response));
+        // (Craft 5.0.0 stops at an entry without fields, before it comes to this one)
+        $isReplaced = !Entry::find()->title($text)->status(null)->exists();
+        $this->assertSame($isReplaced ? 'Replaced' : $text, $this->title($response));
     }
 
     public function testWhatAMigrationChangesIsSeenAtOnce(): void
