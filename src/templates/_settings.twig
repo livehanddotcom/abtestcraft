@@ -60,7 +60,7 @@
 {% set ready = plugin.readyPages.summary() %}
 {{ forms.lightswitchField({
     label: 'Keep tested pages ready (new)'|t('abtestcraft'),
-    instructions: 'Most visitors get a page that’s already made, so tested pages load faster. What’s different for each visitor, like a form’s security token, is put in when it’s sent. A page that’s different in other ways is made for every visitor, as before.'|t('abtestcraft'),
+    instructions: 'Most visitors of a busy tested page get one that’s already made, so it loads faster. What’s different for each visitor, like a form’s security token, is put in when it’s sent. A page that’s different in other ways is made for every visitor, as before.'|t('abtestcraft'),
     id: 'versionCache',
     name: 'versionCache',
     on: settings.versionCache,

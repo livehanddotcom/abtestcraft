@@ -7,7 +7,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 ## Features
 
 - **Server-Side Testing**: No page flicker. Visitors are assigned variants before the page renders
-- **Fast Tested Pages**: Most visitors can get a tested page that's already made, on any site, with nothing to set up (new, off by default: see [Keeping Tested Pages Ready](#keeping-tested-pages-ready))
+- **Fast Tested Pages**: Most visitors of a busy tested page can get one that's already made, on any site, with nothing to set up (new, off by default: see [Keeping Tested Pages Ready](#keeping-tested-pages-ready))
 - **Change This Page**: Test changes to a page without copying it: the variant is a draft of the page, edited in Craft's own entry editor, and the winner is published with one click
 - **Entry-Based Variants**: Or show visitors an entirely different entry, for a different template or a page built separately
 - **Multi-Goal Tracking**: Track multiple conversion types per test (forms, phone clicks, emails, downloads, page visits), counted on any page of the site or only on the tested page
@@ -270,7 +270,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Require Consent | `requireConsent` | Off | Only include visitors who've given consent. Its options are `consentModeSignal`, `consentCookie` (`auto`, `cookiebot`, `cookieyes`, `complianz`, `onetrust`, `cookieconsent`, `custom` or `none`), `consentOneTrustGroup`, `consentCookieName` and `consentCookieValue` (see [Consent Mode](#consent-mode)) |
 | Revenue Counts (Commerce) | `revenueCounts` | Products after discounts (`net`) | Or the order total (`total`); see [What counts as revenue](#what-counts-as-revenue) |
 | Don't count orders with these statuses (Commerce) | `excludedOrderStatuses` | None | Order statuses (their UIDs, as a list or separated by commas) whose orders don't count, such as Cancelled |
-| Keep tested pages ready | `versionCache` | Off | Send most visitors of a tested page one that's already made (see [Keeping Tested Pages Ready](#keeping-tested-pages-ready)) |
+| Keep tested pages ready | `versionCache` | Off | Send most visitors of a busy tested page one that's already made (see [Keeping Tested Pages Ready](#keeping-tested-pages-ready)) |
 | (no field) | `versionCacheIgnore` | None | Cookies, URL parameters and request headers that none of your pages depend on (see [When a page could be ready but isn't](#when-a-page-could-be-ready-but-isnt)) |
 
 ### Settings in `config/abtestcraft.php`
@@ -801,11 +801,11 @@ When a newer version of ABTestCraft is out, the Tests page shows admins a note w
 
 ## Keeping Tested Pages Ready
 
-While a test runs, its pages can't come from a full-page cache such as Blitz's (see [below](#static--full-page-caching-blitz-cdns)), so Craft makes them for every visitor. With **Keep tested pages ready** on (in **ABTestCraft > Settings**, or `versionCache` in `config/abtestcraft.php`), most visitors get a page that's already made. It works on any site, with or without Blitz, and there's nothing to set up. It's new, so it's off by default.
+While a test runs, its pages can't come from a full-page cache such as Blitz's (see [below](#static--full-page-caching-blitz-cdns)), so Craft makes them for every visitor. With **Keep tested pages ready** on (in **ABTestCraft > Settings**, or `versionCache` in `config/abtestcraft.php`), most visitors of a busy tested page get one that's already made. It works on any site, with or without Blitz, and there's nothing to set up. It's new, so it's off by default.
 
 Visitors are assigned, counted and given their cookies exactly as before: results are the same with it on or off. Only the making of the page is left out. On our test sites the server takes about a third of the time it took with 1.11, and about half of what it takes without ABTestCraft: 18 to 28 ms, most of it for starting Craft. The longer a page takes to make, the more that saves.
 
-**How a page gets ready.** Once two people got exactly the same page, a minute or more apart, ABTestCraft keeps it in Craft's cache for others like them. (It takes a third when the page's elements get new random IDs each time, as some templates and plugins make them.)
+**How a page gets ready.** Once two people got exactly the same page, a minute or more apart, ABTestCraft keeps it in Craft's cache for others like them. (It takes a third when the page's elements get new random IDs each time, as some templates and plugins make them.) So the more visitors a page has, the more of them get it ready: in our simulation about half with 300 visits a day, four in five with 1,000 and nearly all with 3,000, and fewer when something on the page is edited every few hours. With 20 visits a day hardly anyone does.
 
 **Who gets it.** ABTestCraft notices what a page looks at to choose what it shows: a cookie of your site, the visitor's language, whether they're on a phone, the campaign they came from. Two visitors only share a page if they have the same of all these. And someone with anything new about them that could change a page gets theirs made first: another kind of device or browser, language, referrer, campaign, choice in the consent banner, or cookie of your site. If it's the same page, the next visitor like them gets the ready one. If it's another (a menu made for phones, say), that one is kept as well. One visitor in a hundred still gets theirs made, to check that the ready page is right.
 
