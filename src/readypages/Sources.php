@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\readypages;
 
 use yii\caching\CacheInterface;
-use yii\caching\TagDependency;
 
 /**
  * What a version's pages were made from, to see that it's all still as it was:
@@ -72,11 +71,11 @@ final class Sources
      */
     public static function of(CacheInterface $cache, array $tags, array $files, float $since, ?self $others): ?self
     {
-        $tags = array_values(array_unique([...($others->tags ?? []), ...$tags]));
-        if ($tags === [] || count($tags) > self::MAX_TAGS) {
+        $tags = array_values(array_unique([OtherCaches::TAG, ...($others->tags ?? []), ...$tags]));
+        if (count($tags) > self::MAX_TAGS) {
             return null;
         }
-        $keys = self::keysOf($cache, $tags);
+        $keys = CacheTags::keys($cache, $tags);
         $times = array_replace(array_fill_keys($keys, false), $cache->multiGet($keys));
         $missing = array_keys(array_filter($times, static fn($time) => !is_string($time)));
         if ($missing !== []) {
@@ -86,8 +85,7 @@ final class Sources
             return null;
         }
         foreach ($times as $time) {
-            // (As microtime() has it: "0.12345600 1767000000")
-            if (array_sum(array_map('floatval', explode(' ', $time))) >= $since) {
+            if (CacheTags::seconds($time) >= $since) {
                 return null;
             }
         }
@@ -102,7 +100,7 @@ final class Sources
     /** @return string[] The cache entries to read for isCurrent() */
     public function keys(CacheInterface $cache): array
     {
-        return self::keysOf($cache, $this->tags);
+        return CacheTags::keys($cache, $this->tags);
     }
 
     /**
@@ -135,17 +133,6 @@ final class Sources
         unset($this->hosts[self::host()]);
         $this->hosts = array_slice($this->hosts, 1 - self::MAX_HOSTS, null, true);
         $this->hosts[self::host()] = self::timesOf($this->files);
-    }
-
-    /**
-     * The entries Yii's TagDependency keeps for tags
-     *
-     * @param string[] $tags
-     * @return string[]
-     */
-    private static function keysOf(CacheInterface $cache, array $tags): array
-    {
-        return array_map(static fn(string $tag) => $cache->buildKey([TagDependency::class, $tag]), $tags);
     }
 
     /** @param array<string, mixed> $times */

@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\unit;
 
 use Codeception\Test\Unit;
 use livehand\abtestcraft\readypages\KnownVersion;
+use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\PageStore;
 use livehand\abtestcraft\readypages\Sources;
 use livehand\abtestcraft\readypages\Visitor;
@@ -25,6 +26,9 @@ final class PageStoreTest extends Unit
 
     /** @var string[] */
     private array $files = [];
+
+    /** Whether something changed that only another server's cache was told of */
+    private bool $hasMissedChange = false;
 
     protected function _before(): void
     {
@@ -57,7 +61,7 @@ final class PageStoreTest extends Unit
             }
         };
 
-        return new PageStore($cache ?? $this->cache, $mutex, 'key', 'salt');
+        return new PageStore($cache ?? $this->cache, $mutex, 'key', 'salt', fn() => $this->hasMissedChange);
     }
 
     private function file(string $content = 'a template'): string
@@ -73,7 +77,7 @@ final class PageStoreTest extends Unit
     {
         $now ??= time();
         TagDependency::invalidate($this->cache, array_values(array_filter(
-            $tags,
+            [OtherCaches::TAG, ...$tags],
             fn(string $tag) => $this->cache->get($this->cache->buildKey([TagDependency::class, $tag])) === false,
         )));
         foreach (['ann' => $now - 60, 'bob' => $now] as $by => $at) {
@@ -139,6 +143,23 @@ final class PageStoreTest extends Unit
         $this->assertNull($known->sources);
     }
 
+    /**
+     * With a cache on each server, only the database says so
+     */
+    public function testAnEditOnAServerWithAnotherCacheDropsIt(): void
+    {
+        $this->share($this->store());
+        $this->assertSame('page', $this->html($this->store()));
+
+        $this->hasMissedChange = true;
+        $this->assertNull($this->html($this->store()));
+        $this->hasMissedChange = false;
+        $this->assertNull($this->html($this->store()));
+        $this->assertSame([], $this->store()->versions()['control']->seen->pages());
+        $this->share($this->store());
+        $this->assertSame('page', $this->html($this->store()));
+    }
+
     public function testATagTheCacheLostCountsAsAnEdit(): void
     {
         $this->share($this->store(), tags: ['element::1', 'element::2']);
@@ -152,7 +173,7 @@ final class PageStoreTest extends Unit
     public function testWhatChangedWhileAPageWasMadeIsNoticed(): void
     {
         $of = fn(float $since) => Sources::of($this->cache, ['element::1', 'element::2'], [], $since, null);
-        TagDependency::invalidate($this->cache, ['element::1', 'element::2']);
+        TagDependency::invalidate($this->cache, [OtherCaches::TAG, 'element::1', 'element::2']);
         $this->assertNotNull($of(microtime(true) + 0.01));
         $this->assertNull($of(microtime(true) - 1), 'Changed since');
 
@@ -164,10 +185,10 @@ final class PageStoreTest extends Unit
     public function testAPageKnowsEverythingThatWasEverOnIt(): void
     {
         $since = microtime(true) + 1;
-        TagDependency::invalidate($this->cache, ['element::1', 'element::2', 'element::3']);
+        TagDependency::invalidate($this->cache, [OtherCaches::TAG, 'element::1', 'element::2', 'element::3']);
         $sources = Sources::of($this->cache, ['element::1', 'element::2'], [], $since, null);
         $sources = Sources::of($this->cache, ['element::2', 'element::3'], [], $since, $sources);
-        $this->assertCount(3, $sources->keys($this->cache));
+        $this->assertCount(4, $sources->keys($this->cache));
 
         $read = fn(?Sources $sources) => $sources->isCurrent($this->cache->multiGet($sources->keys($this->cache)));
         $sources = Sources::fromArray(unserialize(serialize($sources->toArray())));

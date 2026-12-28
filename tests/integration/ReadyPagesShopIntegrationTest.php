@@ -10,6 +10,8 @@ use craft\commerce\elements\Order;
 use craft\commerce\elements\Variant;
 use craft\commerce\models\CatalogPricingRule;
 use craft\commerce\Plugin as Commerce;
+use livehand\abtestcraft\readypages\CacheTags;
+use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 
 /**
@@ -91,8 +93,8 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->workOutPrices();
     }
 
-    /** Someone buys one */
-    private function order(string $sku): void
+    /** Someone puts one in their cart */
+    private function cart(string $sku): Order
     {
         $commerce = Commerce::getInstance();
         $order = new Order(['storeId' => $commerce->getStores()->getPrimaryStore()->id]);
@@ -104,7 +106,14 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $line = $commerce->getLineItems()->create($order, ['purchasableId' => $this->mug($sku)->id, 'qty' => 1]);
         $order->setLineItems([$line]);
         $this->assertTrue(Craft::$app->getElements()->saveElement($order), json_encode($order->getErrors()));
-        $this->assertTrue($order->markAsComplete());
+
+        return $order;
+    }
+
+    /** ... and buys it */
+    private function order(string $sku): void
+    {
+        $this->assertTrue($this->cart($sku)->markAsComplete());
     }
 
     /** @dataProvider changes */
@@ -155,6 +164,50 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $ready = $this->visit(1);
         $this->assertTrue(self::isReady($ready));
         $this->assertSame('10.00, 5 in stock', $this->extra($ready));
+    }
+
+    /**
+     * With a cache on each server, each only knows that something changed on another. A cart changes nobody else's page.
+     */
+    public function testACartOnAnotherServerLeavesThePageReady(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(self::MUG);
+        $this->makeReady();
+        // (Not in a page view, which this would be taken for)
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        try {
+            $this->elsewhere(fn() => $this->cart('blue-mug'), self::cacheWithPages());
+            $this->assertTrue(self::isReady($this->visit(1)));
+            $this->elsewhere(fn() => end($this->orders)->markAsComplete(), self::cacheWithPages());
+        } finally {
+            unset($_SERVER['REQUEST_METHOD']);
+        }
+        $response = $this->visit(2);
+        $this->assertFalse(self::isReady($response));
+        $this->assertSame('10.00, 4 in stock', $this->extra($response));
+    }
+
+    /**
+     * That server knows what's on its own pages
+     */
+    public function testACartOnAnotherServerIsSeenWhereAPageShowsThose(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<p id="extra">{{ craft.orders.isCompleted(false).count() }} carts</p>');
+        $carts = Order::find()->isCompleted(false)->count();
+        $this->assertSame("$carts carts", $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $cache = self::cacheWithPages();
+        $cache->set(CacheTags::keys($cache, [OtherCaches::ORDERS_TAG])[0], microtime());
+        $this->elsewhere(fn() => $this->cart('blue-mug'), $cache);
+        $response = $this->visit(2);
+        $this->assertFalse(self::isReady($response));
+        $this->assertSame($carts + 1 . ' carts', $this->extra($response));
+        $this->assertNotSame('', CacheTags::timeOf(OtherCaches::ORDERS_TAG), 'And so does this one');
     }
 
     public function testAnOfferEndsOnTime(): void

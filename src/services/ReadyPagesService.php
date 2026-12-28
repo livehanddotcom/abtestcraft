@@ -22,6 +22,7 @@ use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\CommittedChanges;
 use livehand\abtestcraft\readypages\KnownVersion;
+use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\own\ScriptNonce;
 use livehand\abtestcraft\readypages\OwnValues;
 use livehand\abtestcraft\readypages\PageLearner;
@@ -81,11 +82,10 @@ class ReadyPagesService extends Component
             return;
         }
         WatchedCommand::install();
-        // (Craft says what changed as soon as it's written)
         Event::on(
             Elements::class,
             Elements::EVENT_INVALIDATE_CACHES,
-            static fn(InvalidateElementCachesEvent $event) => CommittedChanges::dropAfterCommit($event->tags),
+            static fn(InvalidateElementCachesEvent $event) => CommittedChanges::ofElements($event),
         );
     }
 
@@ -132,6 +132,7 @@ class ReadyPagesService extends Component
                 Craft::$app->getMutex(),
                 $this->view->key,
                 $this->view->salt,
+                OtherCaches::hasMissedOne(...),
             );
             if ($this->view->refusal !== null) {
                 $this->noteRefusal($this->view->refusal);

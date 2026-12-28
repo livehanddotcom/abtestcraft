@@ -12,6 +12,7 @@ use craft\elements\Entry;
 use craft\helpers\StringHelper;
 use craft\web\Request as WebRequest;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\readypages\OtherCaches;
 use yii\db\Expression;
 
 /**
@@ -115,8 +116,13 @@ final class TestedPages
         } catch (\Throwable $e) {
             FailOpen::log('Forgetting which pages are tested', $e);
         }
-        if (Craft::$app->getDb()->getTransaction() !== null) {
-            FailOpen::afterCommit('Forgetting which pages are tested', $forget);
+        if (Craft::$app->getDb()->getTransaction() === null) {
+            OtherCaches::tell();
+        } else {
+            FailOpen::afterCommit('Forgetting which pages are tested', static function () use ($forget): void {
+                $forget();
+                OtherCaches::tell();
+            });
         }
     }
 

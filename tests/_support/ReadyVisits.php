@@ -7,7 +7,11 @@ namespace livehand\abtestcraft\tests\Support;
 use Craft;
 use craft\elements\Entry;
 use livehand\abtestcraft\ABTestCraft;
-use livehand\abtestcraft\readypages\OtherTables;
+use livehand\abtestcraft\readypages\CacheTags;
+use livehand\abtestcraft\readypages\CommittedChanges;
+use livehand\abtestcraft\readypages\OtherCaches;
+use yii\caching\ArrayCache;
+use yii\caching\CacheInterface;
 
 /**
  * Visits to a site that keeps tested pages ready (ReadyPagesService)
@@ -87,7 +91,7 @@ trait ReadyVisits
         );
         $this->useSiteConfig($settings + ['versionCache' => true], $before);
         // (What a test changes here, another of the site's processes would: a queue job, a command)
-        OtherTables::$toldFor = 0;
+        CommittedChanges::$toldFor = 0;
         $plugin = ABTestCraft::getInstance();
         $plugin->getSettings()->versionCache = true;
         $plugin->readyPages->listenToChanges();
@@ -153,6 +157,27 @@ trait ReadyVisits
         };
 
         return $this->request('GET', $path, [], $cookies, $browser, $headers, meanwhile: $whileItsMade);
+    }
+
+    /** Something done by another server, or by a command, with a cache of its own */
+    private function elsewhere(\Closure $do, ?CacheInterface $cache = null): void
+    {
+        $ours = Craft::$app->getCache();
+        Craft::$app->set('cache', $cache ?? new ArrayCache());
+        try {
+            $do();
+        } finally {
+            Craft::$app->set('cache', $ours);
+        }
+    }
+
+    /** The cache of a server that shows the site to visitors too, so that it has ready pages */
+    private static function cacheWithPages(): ArrayCache
+    {
+        $cache = new ArrayCache();
+        $cache->set(CacheTags::keys($cache, [OtherCaches::TAG])[0], microtime());
+
+        return $cache;
     }
 
     /** What addToPage() put in `<p id="extra">` */

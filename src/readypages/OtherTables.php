@@ -51,17 +51,8 @@ final class OtherTables
     private const UNKNOWN_CHANGE = '/(?:^|;)[\s(]*(?:alter|call|copy|drop|exec|execute|load|refresh|rename)\b'
         . '(?!\s+temporary)/i';
 
-    /**
-     * How long a change needn't be told again, in seconds: an import can write thousands of rows. (No page begun this
-     * soon after a change is kept: RenderWatch::$clocksDiffer.)
-     */
-    public static float $toldFor = 1;
-
     /** @var array<string, bool>|null */
     private static ?array $craftsOwn = null;
-
-    /** @var array<string, float> When a change to each table was last told */
-    private static array $told = [];
 
     private static bool $isTelling = false;
     private static bool $isToldAtTheEnd = false;
@@ -157,11 +148,16 @@ final class OtherTables
         if ($isTold) {
             return;
         }
-        $tags = self::tags([$table]);
-        if (!CommittedChanges::dropAfterCommit($tags) && !self::wasJustTold($tags[0])) {
-            CommittedChanges::drop($tags);
-        }
-        if (!$isCrafts && preg_match(self::ORDERS, $name) !== 1 && self::isPluginsControlPanel()) {
+        [$tag] = self::tags([$table]);
+        $isOrders = preg_match(self::ORDERS, $name) === 1;
+        CommittedChanges::of($tag, match (true) {
+            // (That an element changed is told to other caches anyway, but not what's written for a draft or a cart)
+            $isCrafts => CacheTags::timeOf($tag) !== '',
+            $isOrders => OtherCaches::mayShow($tag),
+            // (With a plugin that counts views, every one of them would drop their pages)
+            default => !self::isPageView(),
+        });
+        if (!$isCrafts && !$isOrders && self::isPluginsControlPanel()) {
             self::forgetAll();
         }
     }
@@ -230,22 +226,14 @@ final class OtherTables
         return $commerce !== null && version_compare($commerce->getVersion(), '5.4.0', '>=');
     }
 
-    private static function wasJustTold(string $what): bool
-    {
-        $now = hrtime(true) / 1e9;
-        if ($now - (self::$told[$what] ?? -INF) < self::$toldFor) {
-            return true;
-        }
-        self::$told[$what] = $now;
-
-        return false;
-    }
-
     private static function isPageView(): bool
     {
         $request = Craft::$app->getRequest();
 
-        return $request instanceof Request && $request->getIsSiteRequest() && $request->getIsGet();
+        return $request instanceof Request
+            && $request->getIsSiteRequest()
+            && $request->getIsGet()
+            && !$request->getIsActionRequest();
     }
 
     /** Whether someone is changing something on a plugin's (or the site's own) page in the control panel */
@@ -268,7 +256,7 @@ final class OtherTables
      */
     private static function forgetAll(): void
     {
-        if (!self::wasJustTold('')) {
+        if (CommittedChanges::isNews(self::class)) {
             TestedPages::forget();
         }
         // ... and once the rest of it is saved

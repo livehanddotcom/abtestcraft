@@ -30,11 +30,13 @@ final class PageStore
     /** @var array<string, array<string, mixed>>|null */
     private ?array $known = null;
 
+    /** @param \Closure(mixed): bool $hasMissedChange OtherCaches::hasMissedOne() */
     public function __construct(
         private readonly CacheInterface $cache,
         private readonly Mutex $mutex,
         private readonly string $key,
         private readonly string $salt,
+        private readonly \Closure $hasMissedChange,
     ) {
     }
 
@@ -68,11 +70,16 @@ final class PageStore
         }
 
         $tags = $version->sources->keys($this->cache);
-        $found = $this->multiGet([$key, ...$tags]);
+        $found = $this->multiGet([$key, OtherCaches::LAST_CHANGE, ...$tags]);
         $page = $found[$key] ?? null;
-        unset($found[$key]);
+        $lastChange = $found[OtherCaches::LAST_CHANGE] ?? null;
+        unset($found[$key], $found[OtherCaches::LAST_CHANGE]);
         $hasSameFiles = $version->sources->hasSameFiles();
-        if ($hasSameFiles === false || !$version->sources->isCurrent($found)) {
+        // (The database is asked last)
+        $isCurrent = $hasSameFiles !== false
+            && $version->sources->isCurrent($found)
+            && !($this->hasMissedChange)($lastChange);
+        if (!$isCurrent) {
             $seen = $version->sources->changes;
             $this->change($label, static function (KnownVersion $known) use ($seen, $hasSameFiles): bool {
                 // (Unless another visitor's page already began it anew)

@@ -8,6 +8,8 @@ use Craft;
 use craft\elements\GlobalSet;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\EarlyEnd;
+use livehand\abtestcraft\helpers\LockWait;
+use livehand\abtestcraft\helpers\ShoppingCart;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\readypages\own\ScriptNonce;
@@ -88,14 +90,16 @@ final class PageLearner
 
             return;
         }
-        $this->store->change($label, fn(KnownVersion $known): bool => $this->add(
+        $hasOrders = in_array(ShoppingCart::TAG, $this->watch->tags, true);
+        $tags = [...$this->watch->tags, ...self::tagsOf($test), ...($hasOrders ? [OtherCaches::ORDERS_TAG] : [])];
+        LockWait::bounded(fn() => $this->store->change($label, fn(KnownVersion $known): bool => $this->add(
             $known,
             $label,
             ['html' => $page['html'], 'values' => $page['values'], 'headers' => $headers],
             $same,
-            [...$this->watch->tags, ...self::tagsOf($test)],
+            $tags,
             $files,
-        ));
+        )));
     }
 
     /**
@@ -114,6 +118,7 @@ final class PageLearner
         array $files,
     ): bool {
         $cache = Craft::$app->getCache();
+        OtherCaches::hasMissedOne($cache->get(OtherCaches::LAST_CHANGE));
         $statements = $this->watch->statements();
         $tables = OtherTables::in($statements);
         $hasChanged = array_diff($tables, $known->tables) !== [];
