@@ -24,8 +24,15 @@ use livehand\abtestcraft\services\StateService;
  */
 final class OtherCaches
 {
-    /** The name of the last change in the database (StateService), and the names a cache knows */
+    /** The name of the last change in the database (StateService), and the last one a cache knows */
     public const LAST_CHANGE = 'abtestcraft.lastChange';
+
+    /**
+     * A cache also knows each new name by itself, for as long as naming a change can take, in seconds: others can be
+     * named at the same moment. (Not longer: a backup that's put back has the name of the change before the last one.)
+     */
+    private const NEW_CHANGE = 'abtestcraft.newChange.';
+    private const NAMING = 10;
 
     /** The last change a cache missed, for Diagnostics */
     private const MISSED = 'abtestcraft.missedChange';
@@ -39,9 +46,6 @@ final class OtherCaches
 
     /** How often to try again when another change is named at the same moment */
     private const TRIES = 5;
-
-    /** While a change is being named, in seconds, a cache that knows the new name goes by the one before it as well */
-    private const NAMING = 10;
 
     /** Something changed, and it's there for everyone. $isToldHere: whether this process's cache was told of it. */
     public static function tell(bool $isToldHere = true): void
@@ -79,7 +83,7 @@ final class OtherCaches
     /**
      * Whether this cache missed a change. If so its ready pages are dropped, and those being made aren't kept.
      *
-     * @param mixed $known What the cache has for LAST_CHANGE
+     * @param mixed $known What the cache had for LAST_CHANGE, a moment ago
      */
     public static function hasMissedOne(mixed $known): bool
     {
@@ -88,9 +92,15 @@ final class OtherCaches
             return false;
         }
         self::catchUp($last, $known);
-        Craft::$app->getCache()->set(self::LAST_CHANGE, [$last], 0);
+        self::writeDown($last);
 
         return true;
+    }
+
+    /** Where a cache has a new name (two letters tell those of one moment apart, and there aren't many such entries) */
+    public static function keyOfNew(string $name): string
+    {
+        return self::NEW_CHANGE . substr($name, 0, 2);
     }
 
     /** @return array{at: int, by: string}|null When this cache last missed a change, and the server that made it */
@@ -126,13 +136,26 @@ final class OtherCaches
         return (string) Craft::$app->getDb()->usePrimary(static fn() => $state->get(self::LAST_CHANGE));
     }
 
-    /** @param mixed $known What a cache has for LAST_CHANGE: a name, or two and when the second was new */
+    /** @param mixed $known What this cache had for LAST_CHANGE before the last change was looked up */
     private static function isKnown(string $last, mixed $known): bool
     {
-        [$name, $newer, $since] = (is_array($known) ? $known : ['']) + ['', null, 0];
+        return $last === (is_array($known) ? $known[0] : '') || self::isNew($last);
+    }
 
-        // (Later than that it's a backup from before the newer change that was put back)
-        return $last === ($newer ?? $name) || ($last === $name && time() - $since <= self::NAMING);
+    /** Whether this cache was told of a change just now */
+    private static function isNew(string $name): bool
+    {
+        return Craft::$app->getCache()->get(self::keyOfNew($name)) === $name;
+    }
+
+    /** What this cache knows. (By now there can be a newer one that was written down before this.) */
+    private static function writeDown(string $name): void
+    {
+        do {
+            $written = $name;
+            Craft::$app->getCache()->set(self::LAST_CHANGE, [$written], 0);
+            $name = self::last();
+        } while ($name !== $written && self::isNew($name));
     }
 
     /** This cache missed the last change, or was just emptied */
@@ -149,18 +172,22 @@ final class OtherCaches
     {
         $cache = Craft::$app->getCache();
         for ($try = 0; $try < self::TRIES; $try++) {
+            $known = $cache->get(self::LAST_CHANGE);
             $last = self::last();
             $name = self::newName();
             if ($isToldHere) {
-                $known = $cache->get(self::LAST_CHANGE);
                 if (!self::isKnown($last, $known)) {
                     // (It was told of this one, but not of an earlier one)
                     self::catchUp($last, $known);
                 }
                 // It knows the name before anyone can ask for it
-                $cache->set(self::LAST_CHANGE, [$last, $name, time()], 0);
+                $cache->set(self::keyOfNew($name), $name, self::NAMING);
             }
             if (self::replace($last, $name)) {
+                if ($isToldHere) {
+                    self::writeDown($name);
+                }
+
                 return;
             }
         }

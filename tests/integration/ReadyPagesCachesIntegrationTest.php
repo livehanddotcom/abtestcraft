@@ -254,6 +254,8 @@ final class ReadyPagesCachesIntegrationTest extends Unit
         $title('Before');
         $state = ABTestCraft::getInstance()->state;
         $backup = $state->get(OtherCaches::LAST_CHANGE);
+        // (That's more than a moment ago)
+        Craft::$app->getCache()->delete(OtherCaches::keyOfNew($backup));
         $title('After');
         $this->makeReady();
         $this->assertTrue(self::isReady($this->visit(1)));
@@ -269,12 +271,79 @@ final class ReadyPagesCachesIntegrationTest extends Unit
     public function testChangesOnTwoServersAtTheSameTimeAreBothNoticed(): void
     {
         $this->keepReady();
-        $plugin = ABTestCraft::getInstance();
-        $state = $plugin->state;
         [$a, $b] = [self::cacheWithPages(), self::cacheWithPages()];
         array_map($this->hasMissedOne(...), [$a, $b]);
         // B's change gets its name just after A read the last one
-        $plugin->set('state', new class (fn() => $this->elsewhere(static fn() => OtherCaches::tell(), $b)) extends StateService {
+        $this->meanwhile(fn() => $this->elsewhere(static fn() => OtherCaches::tell(), $b), function () use ($a): void {
+            $this->elsewhere(function (): void {
+                $before = CacheTags::timeOf(OtherCaches::TAG);
+                OtherCaches::tell();
+                $this->assertNotSame($before, CacheTags::timeOf(OtherCaches::TAG), 'B\'s change');
+            }, $a);
+        });
+        $this->assertFalse($this->hasMissedOne($a));
+        $this->assertTrue($this->hasMissedOne($b), 'A\'s change');
+    }
+
+    /**
+     * ... and on one server nobody missed anything: two orders in a shop, or two processes of an import
+     *
+     * @dataProvider moments
+     */
+    public function testChangesOnOneServerAtTheSameTimeArentMissed(bool $isWhileLooking): void
+    {
+        $this->keepReady();
+        $another = static fn() => OtherCaches::tell();
+        $cache = new class () extends ArrayCache {
+            public ?\Closure $beforeWriting = null;
+
+            public function set($key, $value, $duration = null, $dependency = null)
+            {
+                if ($key === OtherCaches::LAST_CHANGE) {
+                    [$do, $this->beforeWriting] = [$this->beforeWriting, null];
+                    $do?->__invoke();
+                }
+
+                return parent::set($key, $value, $duration, $dependency);
+            }
+        };
+        $cache->set(CacheTags::keys($cache, [OtherCaches::TAG])[0], microtime());
+        $other = self::cacheWithPages();
+        array_map($this->hasMissedOne(...), [$cache, $other]);
+
+        $this->elsewhere(function () use ($cache, $another, $isWhileLooking): void {
+            $before = CacheTags::timeOf(OtherCaches::TAG);
+            if ($isWhileLooking) {
+                $this->meanwhile($another, $another);
+            } else {
+                $cache->beforeWriting = $another;
+                $another();
+            }
+            $this->assertSame($before, CacheTags::timeOf(OtherCaches::TAG), 'Its pages were dropped');
+            $this->assertNull(OtherCaches::lastMissed());
+            $last = ABTestCraft::getInstance()->state->get(OtherCaches::LAST_CHANGE);
+            $this->assertSame([$last], $cache->get(OtherCaches::LAST_CHANGE));
+
+            // Someone opens a page: what the cache knows is read first, and then the database
+            $known = $cache->get(OtherCaches::LAST_CHANGE);
+            $another();
+            $this->assertFalse(OtherCaches::hasMissedOne($known));
+        }, $cache);
+        $this->assertTrue($this->hasMissedOne($other), 'Another server still did');
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function moments(): array
+    {
+        return ['as it looks what the last one was' => [true], 'as it writes down its own' => [false]];
+    }
+
+    /** Something else happens right after the last change's name was read once */
+    private function meanwhile(\Closure $something, \Closure $do): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $state = $plugin->state;
+        $plugin->set('state', new class ($something) extends StateService {
             public function __construct(private ?\Closure $meanwhile)
             {
                 parent::__construct();
@@ -290,16 +359,10 @@ final class ReadyPagesCachesIntegrationTest extends Unit
             }
         });
         try {
-            $this->elsewhere(function (): void {
-                $before = CacheTags::timeOf(OtherCaches::TAG);
-                OtherCaches::tell();
-                $this->assertNotSame($before, CacheTags::timeOf(OtherCaches::TAG), 'B\'s change');
-            }, $a);
+            $do();
         } finally {
             $plugin->set('state', $state);
         }
-        $this->assertFalse($this->hasMissedOne($a));
-        $this->assertTrue($this->hasMissedOne($b), 'A\'s change');
     }
 
     /**
