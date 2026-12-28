@@ -7,6 +7,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 ## Features
 
 - **Server-Side Testing**: No page flicker. Visitors are assigned variants before the page renders
+- **Fast Tested Pages**: Most visitors can get a tested page that's already made, on any site, with nothing to set up (new, off by default: see [Keeping Tested Pages Ready](#keeping-tested-pages-ready))
 - **Change This Page**: Test changes to a page without copying it: the variant is a draft of the page, edited in Craft's own entry editor, and the winner is published with one click
 - **Entry-Based Variants**: Or show visitors an entirely different entry, for a different template or a page built separately
 - **Multi-Goal Tracking**: Track multiple conversion types per test (forms, phone clicks, emails, downloads, page visits), counted on any page of the site or only on the tested page
@@ -269,7 +270,8 @@ Configure global settings in **ABTestCraft > Settings**:
 | Require Consent | `requireConsent` | Off | Only include visitors who've given consent. Its options are `consentModeSignal`, `consentCookie` (`auto`, `cookiebot`, `cookieyes`, `complianz`, `onetrust`, `cookieconsent`, `custom` or `none`), `consentOneTrustGroup`, `consentCookieName` and `consentCookieValue` (see [Consent Mode](#consent-mode)) |
 | Revenue Counts (Commerce) | `revenueCounts` | Products after discounts (`net`) | Or the order total (`total`); see [What counts as revenue](#what-counts-as-revenue) |
 | Don't count orders with these statuses (Commerce) | `excludedOrderStatuses` | None | Order statuses (their UIDs, as a list or separated by commas) whose orders don't count, such as Cancelled |
-| Cache each version of tested pages (Blitz, admins only) | `versionCache` | Off | Let Blitz keep a copy of each version of a tested page (see [Caching each version of a tested page](#caching-each-version-of-a-tested-page)) |
+| Keep tested pages ready | `versionCache` | Off | Send most visitors of a tested page one that's already made (see [Keeping Tested Pages Ready](#keeping-tested-pages-ready)) |
+| (no field) | `versionCacheIgnore` | None | Cookies, URL parameters and request headers that none of your pages depend on (see [When a page could be ready but isn't](#when-a-page-could-be-ready-but-isnt)) |
 
 ### Settings in `config/abtestcraft.php`
 
@@ -761,7 +763,7 @@ Test IDs are shown by `abtestcraft/tests/list`. Before 1.0.2 the commands were `
 
 1. **Visitor arrives**: Plugin checks if there's an active test for the requested URL
 2. **Assignment**: Visitor is assigned to control or variant (persisted in cookie)
-3. **Template swap**: If assigned to variant, the variant draft (or the variant entry, with its template) is rendered instead
+3. **Template swap**: If assigned to variant, the variant draft (or the variant entry, with its template) is rendered instead (or sent at once, if it's [ready](#keeping-tested-pages-ready))
 4. **Tracking**: JavaScript tracks click goals (phone, email, downloads, custom events) on the tested page, and on other pages for tests whose goals count on any page; Easy-mode form goals are counted on the server when the form plugin accepts a submission, and page-visit goals by a small beacon on every page
 5. **Statistics**: per-visitor conversion rates on the primary goal, with a chi-squared test once the planned sample and minimum duration are reached (see [How Results Are Calculated](#how-results-are-calculated))
 6. **Notification**: Email sent when a test has a winner
@@ -795,13 +797,72 @@ A license is $99 per site, including a year of updates. Renewals are $99 a year.
 
 When a newer version of ABTestCraft is out, the Tests page shows admins a note with a link to what's new and an **Update** button where the site allows updating from the control panel (or a renewal link, when your year of updates has ended). It can be hidden until the next version.
 
+<a id="caching-each-version-of-a-tested-page"></a>
+
+## Keeping Tested Pages Ready
+
+While a test runs, its pages can't come from a full-page cache such as Blitz's (see [below](#static--full-page-caching-blitz-cdns)), so Craft makes them for every visitor. With **Keep tested pages ready** on (in **ABTestCraft > Settings**, or `versionCache` in `config/abtestcraft.php`), most visitors get a page that's already made. It works on any site, with or without Blitz, and there's nothing to set up. It's new, so it's off by default.
+
+Visitors are assigned, counted and given their cookies exactly as before: results are the same with it on or off. Only the making of the page is left out. On our test sites the server takes about a third of the time it took with 1.11, and about half of what it takes without ABTestCraft: 18 to 28 ms, most of it for starting Craft. The longer a page takes to make, the more that saves.
+
+**How a page gets ready.** Once two people got exactly the same page, a minute or more apart, ABTestCraft keeps it in Craft's cache for others like them. (It takes a third when the page's elements get new random IDs each time, as some templates and plugins make them.)
+
+**Who gets it.** ABTestCraft notices what a page looks at to choose what it shows: a cookie of your site, the visitor's language, whether they're on a phone, the campaign they came from. Two visitors only share a page if they have the same of all these. And someone with anything new about them that could change a page gets theirs made first: another kind of device or browser, language, referrer, campaign, choice in the consent banner, or cookie of your site. If it's the same page, the next visitor like them gets the ready one. If it's another (a menu made for phones, say), that one is kept as well. One visitor in a hundred still gets theirs made, to check that the ready page is right.
+
+**No version is faster than another.** A page that loads sooner would seem to be the better one. So a visitor in the test only gets a ready page if they'd have got one in every version. While one version isn't ready, or can't be, the others are made for each visitor too.
+
+**What's each visitor's own is put in as the page is sent:** Craft's CSRF token (`csrfInput()`), the nonces of a Content Security Policy, and the hidden values in Freeform's and Formie's forms. So forms on a ready page work as usual, also without JavaScript.
+
+**A page is made again:**
+
+- when something on it changes: an entry, asset, category, global set, product, price or form, the test or its goals, a template, a config file, or anything else that was read from the database for it;
+- when an entry on the site goes live or expires, and at every full and half hour;
+- earlier if the page says how long it's right (`{% expires in 5 minutes %}`, Craft 5.2 or later).
+
+**These are made for each visitor, as before:**
+
+- pages for people who are signed in, have something in their cart or session, or have just answered a form;
+- pages for a visitor with a cookie, URL parameter or request header that could be their own ID, or with a parameter such as `?sort=price`. ABTestCraft knows those of analytics tools, ads, chat widgets, consent banners, hosts and CDNs, and they don't count, unless the page looks at one: then it's made for each visitor who has it;
+- previews, share links, and the second and later pages of a paginated list;
+- pages that do more than show something: they set a cookie, write to the database (a view counter), keep something in the session, ask another server, read another database, choose by chance (`random()`, `shuffle`), use the visitor's IP address or location, or say that they're for one visitor (`Cache-Control: private`);
+- all pages in dev mode, on sites whose own code runs before each page or chooses the versions, and where PHP loads code before any request (`opcache.preload`).
+
+**To see how it's doing**, open **Get help** (at the bottom of a test's results page, and in the settings). Under "Ready pages" it says which tested pages are ready, and why another one isn't. The settings page counts them. A ready page is sent with the header `X-ABTestCraft-Page: ready`, unless Craft's `sendPoweredByHeader` is off.
+
+If anything about a ready page fails, the visitor gets the page made as usual, and the error is logged.
+
+### When a page could be ready but isn't
+
+**Get help** names what keeps a page from being ready. If none of your pages depend on it, list it as `versionCacheIgnore` in `config/abtestcraft.php`:
+
+```php
+return [
+    'versionCache' => true,
+    'versionCacheIgnore' => ['customer_id', 'ref_*', 'ip'],
+];
+```
+
+- **A cookie, URL parameter or request header**, by its name (`*` stands for anything): what a visitor has in it no longer counts, even if a page looks at it. A page with that value in it still isn't given to others.
+- **`ip`**: your site uses the visitor's IP address, but not for what a page shows (it logs it, for example).
+- **`call`**: your pages ask another server for something that's the same for everyone. Don't list it if that server counts your visitors: a ready page doesn't ask it.
+
+### What ABTestCraft can't see
+
+Some things change a page without telling Craft or its database: a file your own code reads, data another system writes to the database, the time of day. A ready page can show them as they were up to half an hour ago. If that's too long for a page, let it say how long it's right (`{% expires in 5 minutes %}`), or that it's for one visitor only (`{% header "Cache-Control: private" %}`). It's then made for each visitor, as before.
+
+Sending a ready page doesn't run its templates. ABTestCraft notices a page that counts its views in the database, and makes that for each visitor. It can't see one that counts them in Craft's cache, in Redis or in a file: those views would be missing. Let such a page say it's for one visitor only, too.
+
+### Updating from 1.11
+
+In 1.11, the same setting (**Cache each version of tested pages**) let Blitz keep the copies. Blitz isn't needed for it any more, and the update deletes those copies. If you added a rule for addresses with `__abtestcraft-` to your web server, you can remove it.
+
 ## Static & Full-Page Caching (Blitz, CDNs)
 
 Variant assignment happens on the server when a page renders, so a page must not be served from a shared full-page cache while it's being tested. ABTestCraft handles this automatically:
 
 - **All setups**: pages with a running test (the tested page, and for **Use a different entry** tests its child pages) are sent with `Cache-Control: private, no-cache` (or Craft's own `no-store`, when Craft has already sent that, for example on a page that sets a cookie), so CDNs and reverse proxies won't share one visitor's variant with everyone. A winner shown only to phones or only to computers is sent with `Vary: User-Agent, Sec-CH-UA-Mobile`.
-- **Craft's `{% cache %}` tag**: blocks are stored by URL, and every version of a tested page has the original's URL, so on a page with a running test they're rendered fresh for each visitor instead of read from the cache. Other pages keep their caches.
-- **Blitz**: detected automatically, no configuration needed. ABTestCraft tells Blitz not to cache tested pages (the tested page, its child pages for **Use a different entry** tests, and the variant entry's own URL while it carries the test's `noindex`/canonical tags), unless you let it keep a copy of each version (see [Caching each version of a tested page](#caching-each-version-of-a-tested-page)). Whenever a running test is started or saved, it clears their existing Blitz cache, including query-string and paginated versions, and purges them through any configured purger such as Cloudflare. Blitz's cache generator is never assigned a variant or counted as an impression. Blitz is told as each request starts, before it looks for a cached copy, so tested pages don't pay for Blitz's bookkeeping on a page it won't keep (about a fifth of their time). ABTestCraft keeps the list of tested addresses in Craft's data cache and refreshes it whenever a test changes; a tested page that gets a new address is covered within 5 minutes, and is kept out of Blitz during its render meanwhile, as before.
+- **Craft's `{% cache %}` tag**: blocks are stored by URL, and every version of a tested page has the original's URL. So on a page with a running test, ABTestCraft keeps them for each version separately, also those that are cached `globally`. In previews, and for a visitor who has just answered a form, they're rendered fresh. Other pages keep their caches.
+- **Blitz**: detected automatically, no configuration needed. ABTestCraft tells Blitz not to cache tested pages (the tested page, its child pages for **Use a different entry** tests, and the variant entry's own URL while it carries the test's `noindex`/canonical tags). Whenever a running test is started or saved, it clears their existing Blitz cache, including query-string and paginated versions, and purges them through any configured purger such as Cloudflare. Blitz's cache generator is never assigned a variant or counted as an impression. Blitz is told as each request starts, before it looks for a cached copy, so tested pages don't pay for Blitz's bookkeeping on a page it won't keep (about a fifth of their time). ABTestCraft keeps the list of tested addresses in Craft's data cache and refreshes it whenever a test changes; a tested page that gets a new address is covered within 5 minutes, and is kept out of Blitz during its render meanwhile, as before.
 - **Craft Cloud**: no configuration needed. Cloud's static cache keeps serving a page it cached before a test started, without the test ever running. So whenever a test is started, its pages change while it runs, or you start or stop showing a winner, ABTestCraft invalidates Craft's caches for the tested page, the variant entry and (for **Use a different entry** tests) the tested page's child pages, the same way saving those entries does, and Cloud drops its copies. This also clears Craft's `{% cache %}` blocks for them, and works for any other page cache that follows Craft's cache invalidation.
 
 When the small script ABTestCraft adds to every page changes (after an update that changes it, or when consent settings change, including in `config/abtestcraft.php`), Blitz's whole cache is cleared and purged once, within a minute, so cached pages get the new script.
@@ -820,65 +881,13 @@ This matters most with a cache that serves an expired copy while it fetches a ne
 
 Pages that were cached before you updated to 1.1.0 don't include the page-visit beacon yet. Refresh your Blitz cache (or purge your CDN) once after updating, so page-visit goals are counted on cached pages too.
 
-### Caching each version of a tested page
-
-By default, a tested page is rendered fresh for every visitor while its test runs. With Blitz 5.12.10 or later and its file storage, Blitz can keep a copy of each version instead. Switch on **Cache each version of tested pages** in **ABTestCraft > Settings**. It's shown to admins on sites with Blitz; in `config/abtestcraft.php` the key is `versionCache`.
-
-**Before switching it on**, check that every version and the original give the same HTML to everyone who will share that copy. For example, some consent banners leave out their script when a visitor has already declined. If that visitor fills the original, a new visitor could miss the prompt. Put the banner decision in the browser or exclude the page's ordinary address in Blitz. Clear existing copies after changing the page.
-
-**What changes:**
-- ABTestCraft still runs on every request to a tested page. It decides the visitor's version, sets their cookie and counts them exactly as before, so results are the same with the setting on or off.
-- Only the page's templates are skipped. The first visitor to get a version renders it and Blitz stores the result. Later visitors who get the same version are sent that copy.
-- Visitors who aren't in the test (bots, excluded people, visitors outside its traffic share) get a copy of the original.
-
-**Always rendered as usual, and never stored:**
-- logged-in users, visitors with a session and pages that start a session while rendering, even if they close it again;
-- previews and share links;
-- a visitor who has just answered a form that's being tested;
-- paginated pages;
-- Turbo and htmx frame requests;
-- POST and AJAX requests;
-- pages whose HTML contains a Content Security Policy nonce.
-
-**When copies are replaced:** when a test or its goals change, when a tested entry, its variant or the site changes, and when ABTestCraft's settings or page script change. The rest of the page (globals, related entries) follows Blitz's own refresh rules, as on any cached page.
-
-**What Blitz needs:**
-- caching switched on;
-- URI patterns that allow both the tested page and its copies (for example, `campaign` and paths beginning with `campaign/__abtestcraft-`);
-- file storage;
-- no server-side or edge-side includes on those pages.
-
-The setting explains site-wide problems, such as an empty list of included URI patterns. Blitz checks the patterns for individual pages and copies at request time. A pattern that only allows the exact page address can leave the setting on while that page always renders fresh.
-
-**Server rewrites.** Blitz's server rewrite looks up a page's own address. Blitz never stores that address for a tested page, so tested pages still reach PHP. The copies are stored under addresses containing `__abtestcraft-`. ABTestCraft refuses those addresses, but a rewrite that serves Blitz's files directly would serve one to anyone who guessed it. That person would see one version, uncounted. We recommend blocking those addresses ahead of Blitz's rewrite.
-
-nginx:
-
-```nginx
-location ~ /__abtestcraft- {
-    return 404;
-}
-```
-
-Apache (`.htaccess`, before Blitz's rules):
-
-```apache
-RewriteRule __abtestcraft- - [R=404,L]
-```
-
-**Checking it:** Diagnostics shows whether the setting is on, whether it's in effect and why not, and today's approximate hits, misses and bypasses with the last few reasons. In dev mode, tested pages also carry `X-ABTestCraft-Cache` and `X-ABTestCraft-Cache-Reason` headers.
-
-If Diagnostics keeps reporting `session`, check the layout as well as the page template. Even checking for a flash message or reading a banner preference from the session can open one for every new visitor. A form that renders a CSRF token can also cause a `no-store` or `session` bypass. Keep these checks wherever the page needs them. Only cache pages that are safe to share.
-
-If Diagnostics reports `private`, check whether a layout, module or plugin sets its own `Cache-Control: private`. ABTestCraft's usual `private, no-cache` response still allows a version copy. Replacing that line with exactly the same value looks unchanged. To keep a page out of Blitz, exclude its URI or disable caching for that page in Blitz. Clear existing copies after changing a template, since a hit skips the template.
-
-**Turning it off** takes effect at once: copies stop being used. If you later switch it back on in `config/abtestcraft.php` rather than on the settings page, clear Blitz's cache when you do. Changes made to a variant draft while the setting was off aren't noticed otherwise.
-
 ## Several Servers
 
 Tests work the same on a site that runs on several web servers with one database. Visitors don't need to stay on one server. A few things to set up, most of which Craft asks for anyway:
 
-- **Cache:** let the servers share it (Redis, or Craft's database cache). When caching each version, use a shared Craft data cache so every server sees a change to a test or its entries at the same time. With a cache on each server, clear Craft's data caches on all of them after you start or stop showing a winner: `{% cache %}` blocks on the other servers can keep the old version for up to a day.
+- **Cache:** let the servers share it (Redis, or Craft's database cache). Tests also work with a cache on each server, but then:
+  - Clear Craft's data caches on all servers after you start or stop showing a winner: `{% cache %}` blocks on the other servers can keep the old version for up to a day.
+  - Each server has [ready pages](#keeping-tested-pages-ready) of its own. When something changes on one server, the others notice it with their next visitor and make all their ready pages again.
 - **Locks:** keep Craft's default (the database), or use Redis. With a file lock on each server, two of them can start, end or change the same test at once.
 - **Cron:** `abtestcraft/tests/run-scheduled` can run on one server or on all of them.
 - **Clocks:** keep them in step (NTP), as Craft's own dates need. A difference of up to 10 seconds doesn't matter.
@@ -915,6 +924,7 @@ The plugin creates the following tables that should be included in your backup s
 - **What a visitor's record holds**: the random ID in their `_abtestcraft_vid` cookie, the test and version, when they joined, the first goal they converted on and when, whether they were on a phone or a computer, new or returning, and the `utm_campaign` and `utm_source` they came with. There's no name, IP address, page history or browser details. It can be linked to a person only through their cookie, or a Craft Commerce order while its test runs (see [Privacy](#privacy)).
 - **One visitor's data**: ask them for the value of their `_abtestcraft_vid` cookie (browser developer tools show it), and look it up as `visitorId` in `abtestcraft_visitors`, `abtestcraft_visitor_goals`, `abtestcraft_orders` and `abtestcraft_carts`. Withdrawing consent removes their cookies, which are the only link to them; the anonymous records stay, so the results don't change.
 - **Statistics**: Aggregated daily, raw impressions not stored
+- **[Ready pages](#keeping-tested-pages-ready)**: In Craft's cache, without anything that's one visitor's own. To know that different people got the same page, ABTestCraft keeps hashes of the first ones' IP address and browser and of the IDs in their cookies (made with your site's security key) until the page is ready, or for a week at most.
 - **Completed tests**: Remain in database for historical reference
 - **Deleted pages and sites**: A test belongs to its original page and that page's site. If the page (or the site) is deleted, the test stays but can't show anything until the page is restored. Deleting the page or the site for good deletes the test and all its results with it; Craft does this by itself once a deleted entry or site has been in its trash longer than the `softDeleteDuration` setting (30 days by default). The Tests list says when a page a test needs is gone, also for an ended test, and that its results go with it. Export a test's results first (`./craft abtestcraft/tests/export <testId>`) if you'll want them.
 - **Deleted tests**: **Delete test** (on a test's settings page) moves it to the **Trash** tab, where it stops running and its data is kept. If its winner is being shown to visitors, they go back to the original page: publish the variant first to keep it. From there you can **Restore** it (a test that was running comes back paused. A start time that passed meanwhile is cleared, and so is the end time of a test that comes back paused: see [Scheduling](#scheduling)) or **Delete permanently**, which removes the test and all its results and can't be undone.

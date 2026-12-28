@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+This version has a small database update: it drops two indexes that nothing used, so new visitors are written faster. Run `./craft up` right after updating. The new setting is off by default.
+
+### Added
+- **Keep tested pages ready**: most visitors of a tested page can get one that's already made. While a test runs, its pages can't come from a page cache, so Craft made them for every visitor. Now ABTestCraft keeps a page in Craft's cache once two visitors got exactly the same one, for each version, and sends it to others like them. It notices what a page looks at to choose what it shows (a cookie, the language, whether it's a phone), and visitors only share one if they have the same of all these. On our test sites the server takes about a third of the time for it that 1.11 took, and about half of what Craft takes without ABTestCraft. It works on every site, with or without Blitz, also with forms (Freeform, Formie and your own) and in shops, and there's nothing to set up. Visitors are assigned and counted as before, and what's their own on the page, such as a form's security token, is put in as it's sent. When something on the page changes, it's made again. A page that isn't the same for everyone is made for each visitor, as before. No version is sent ready before the others are, as one that loads faster would seem to be the better one. The switch is in **ABTestCraft > Settings** (`versionCache` in `config/abtestcraft.php`). See [Keeping Tested Pages Ready](https://github.com/livehanddotcom/abtestcraft/blob/main/README.md#keeping-tested-pages-ready).
+- **Get help** says which tested pages are ready, and why another one isn't. The settings page counts them.
+- `versionCacheIgnore` in `config/abtestcraft.php`: cookies, URL parameters and request headers that none of your pages depend on, for sites where they keep pages from being ready.
+
+### Changed
+- **Keep tested pages ready** takes the place of 1.11's **Cache each version of tested pages**, which needed Blitz. If you had that on, the new one is on. The update deletes the copies Blitz kept, and you can remove the web server rule for addresses with `__abtestcraft-`.
+- Viewing a page that's in no test takes ABTestCraft one question to the database: 4 short statements with its limit for waiting, instead of 9 on PostgreSQL and 15 on MySQL.
+- Tested pages are faster with the new setting off, too. For a visitor who's been there before, ABTestCraft adds 12 to 14 database statements instead of 36 to 44.
+- Craft's `{% cache %}` blocks work on tested pages: they're kept for each version. They were made again for every visitor before.
+- The script on every page reports the page views of visitors who are in a test. Answering it takes 12 database statements instead of up to 19. Its limit is now about 240 page views a minute for each visitor instead of 120.
+- The Tests page loads faster, above all with many tests: with 18 tests it takes 17 database statements instead of 179. From ten minutes after a test's end, its results are kept instead of being worked out for every view.
+
+### Fixed
+- Visitors of a tested page could get the other version's `{% cache %}` blocks, if the site's own code had used such a block earlier in the same request (in a module, for example).
+- When a shop's orders couldn't be read just then (a locked table, say), an ended test's results were kept without their revenue, until Craft's data cache was cleared. They're now worked out again at the next view.
+- In a **Change this page** test on a site in several languages, the cards inside one of the variant's blocks keep their order when an entry is added inside one of them. A card that only the variant has went back to its old place (Craft 5.12.6 and later).
+
 ## [1.11.1] - 2026-12-27
 
 No database changes and no new settings.
