@@ -45,7 +45,16 @@ final class OtherTables
         'usergroups_users' => '/^/',
         'users' => '/\bset\b.*[`"\s](?:active|pending|suspended|username|email)[`"]?\s*=/is',
     ];
+
+    /** What a page looks out for, after the table's name: any change, or those Craft's cache tags don't tell of */
+    private const ANY = '';
     private const UNTOLD = '.untold';
+
+    /**
+     * On the pages of tests whose variants are drafts: the plugin itself changes something about these past Craft (a
+     * block that's added to the original comes to the variant too, in its place)
+     */
+    public const VARIANTS = 'abtestcraft.variantDrafts';
 
     /** Craft notes each migration here. A site's own can change content in the database, and nobody is told. */
     private const MIGRATIONS = 'migrations';
@@ -85,14 +94,14 @@ final class OtherTables
             // (Every element query reads both of these)
             $names = array_map(static fn(string $table) => self::nameOf($table), $tables);
             $isOfElements = array_diff(['elements', 'elements_sites'], $names) === [] || Sql::isByElement($sql);
-            foreach (array_combine($tables, $names) as $table => $name) {
-                $isLookedOutFor[$table] = ($isLookedOutFor[$table] ?? false)
-                    || self::isToLookOutFor((string) $table, $isOfElements);
-                $isLookedOutFor[$table . self::UNTOLD] = isset(self::NOT_TOLD[$name]);
+            foreach ($tables as $table) {
+                foreach (self::changesToLookOutFor($table, $isOfElements) as $kind) {
+                    $isLookedOutFor[$table . $kind] = true;
+                }
             }
         }
 
-        return array_map('strval', array_keys(array_filter($isLookedOutFor)));
+        return array_map('strval', array_keys($isLookedOutFor));
     }
 
     /**
@@ -139,21 +148,25 @@ final class OtherTables
         if ($tables === []) {
             return;
         }
+        $sender = Sender::ofThis();
         if (Craft::$app->getCache() instanceof DbCache) {
             // (What's looked up in it is a statement too)
-            SitesTurn::after(static fn() => self::tellOf($tables, $sql));
+            SitesTurn::after(static fn() => self::tellOf($tables, $sql, $sender));
         } else {
-            self::tellOf($tables, $sql);
+            self::tellOf($tables, $sql, $sender);
         }
     }
 
-    /** @param string[] $tables */
-    private static function tellOf(array $tables, string $sql): void
+    /**
+     * @param string[] $tables
+     * @param string $sender Who sent it (Sender)
+     */
+    private static function tellOf(array $tables, string $sql, string $sender): void
     {
         self::$isTelling = true;
         try {
             foreach ($tables as $table) {
-                self::tell($table, $sql);
+                self::tell($table, $sql, $sender);
             }
         } catch (\Throwable $e) {
             FailOpen::log('Dropping pages made from a changed table', $e);
@@ -162,7 +175,7 @@ final class OtherTables
         }
     }
 
-    private static function tell(string $table, string $sql): void
+    private static function tell(string $table, string $sql, string $sender): void
     {
         if ($table === '') {
             // (Not in a page view: a site that calls its database's own procedures there does so every time)
@@ -183,11 +196,16 @@ final class OtherTables
         if ($isTold) {
             return;
         }
+        if ($isCrafts && $sender === Sender::PLUGIN) {
+            CommittedChanges::of(self::VARIANTS, true);
+        }
         $isOrders = preg_match(self::ORDERS, $name) === 1;
-        $isUntold = isset(self::NOT_TOLD[$name]) && preg_match(self::NOT_TOLD[$name], $sql) === 1;
-        foreach (self::tags($isUntold ? [$table, $table . self::UNTOLD] : [$table]) as $tag) {
+        $isUntold = isset(self::NOT_TOLD[$name])
+            ? preg_match(self::NOT_TOLD[$name], $sql) === 1
+            : !$isCrafts && !$isOrders && $sender !== Sender::CRAFT;
+        foreach (self::tags([$table . self::ANY, ...($isUntold ? [$table . self::UNTOLD] : [])]) as $tag) {
             CommittedChanges::of($tag, match (true) {
-                $isUntold => true,
+                $isUntold && $isCrafts => true,
                 // (That an element changed is told to other caches anyway; not what's written for a draft or a cart)
                 $isCrafts => CacheTags::timeOf($tag) !== '',
                 $isOrders => OtherCaches::mayShow($tag),
@@ -201,28 +219,32 @@ final class OtherTables
     }
 
     /**
-     * Whether nothing else tells when a page's table changes
+     * The changes in a page's table that nothing else tells of
      *
      * @param bool $isOfElements Whether it was read for elements that have cache tags. A plugin's table of elements
      *        takes its IDs from Craft's.
+     * @return string[] ANY, UNTOLD or both
      */
-    private static function isToLookOutFor(string $table, bool $isOfElements): bool
+    private static function changesToLookOutFor(string $table, bool $isOfElements): array
     {
         $name = self::nameOf($table);
         if (self::isCraftsOwn($name)) {
-            return $name === self::SEARCH || (!$isOfElements && in_array($name, self::OF_ELEMENTS, true));
+            $isAny = $name === self::SEARCH || (!$isOfElements && in_array($name, self::OF_ELEMENTS, true));
+
+            return [...($isAny ? [self::ANY] : []), ...(isset(self::NOT_TOLD[$name]) ? [self::UNTOLD] : [])];
         }
         $schema = $name === self::CUSTOMERS ? null : self::schemaOf($table);
         if ($schema === null) {
-            return false;
+            return [];
         }
         foreach ($schema->foreignKeys as $key) {
-            if (isset($key['id']) && self::nameOf((string) $key[0]) === 'elements') {
-                return !$isOfElements;
+            if (isset($key['id']) && self::nameOf((string) $key[0]) === 'elements' && $isOfElements) {
+                // (Orders change all day, and no stored page shows a visitor's own)
+                return preg_match(self::ORDERS, $name) === 1 ? [] : [self::UNTOLD];
             }
         }
 
-        return true;
+        return [self::ANY];
     }
 
     /** Null for a word in the statement that isn't a table */

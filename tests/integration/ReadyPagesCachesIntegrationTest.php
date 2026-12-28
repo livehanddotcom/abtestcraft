@@ -66,7 +66,7 @@ final class ReadyPagesCachesIntegrationTest extends Unit
         $this->assertTrue(self::isReady($this->visit(1)));
 
         $this->elsewhere(fn() => $change->call($this, $test));
-        foreach ([2, 3] as $who) {
+        foreach (self::NEXT_VISITORS as $who) {
             $response = $this->visit($who);
             $this->assertFalse(self::isReady($response));
             $this->assertStringContainsString($after, $response['body']);
@@ -162,10 +162,11 @@ final class ReadyPagesCachesIntegrationTest extends Unit
         foreach ($changes as $new => $change) {
             $this->assertTrue(self::isReady($this->visit(1)));
             $this->elsewhere($change, $readOnly);
-            $response = $this->visit(2);
-            $this->assertFalse(self::isReady($response));
-            $this->assertStringContainsString(">$new<", $response['body']);
-            $this->visit(3);
+            foreach (self::NEXT_VISITORS as $who) {
+                $response = $this->visit($who);
+                $this->assertFalse(self::isReady($response));
+                $this->assertStringContainsString(">$new<", $response['body']);
+            }
             $this->later(61);
             $this->visit(4);
         }
@@ -431,8 +432,9 @@ final class ReadyPagesCachesIntegrationTest extends Unit
         $this->assertTrue(self::isReady($this->visit(1)));
 
         $state->set(OtherCaches::LAST_CHANGE, $backup);
-        $this->assertFalse(self::isReady($this->visit(2)));
-        $this->visit(3);
+        foreach (self::NEXT_VISITORS as $who) {
+            $this->assertFalse(self::isReady($this->visit($who)));
+        }
         $this->later(61);
         $this->visit(4);
         $this->assertTrue(self::isReady($this->visit(5)));

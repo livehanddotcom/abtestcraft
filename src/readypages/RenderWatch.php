@@ -47,9 +47,6 @@ final class RenderWatch
         'geoiprecord',
     ];
 
-    /** In our own collection of cache tags, to tell it from someone else's */
-    private const MARK = 'abtestcraft.watch';
-
     /** The plugin's header the other way round: a page that sets the same one is noticed */
     private const CACHE_CONTROL = 'no-cache, private';
     private const PLUGIN_CACHE_CONTROL = 'private, no-cache';
@@ -58,7 +55,7 @@ final class RenderWatch
     public static float $clocksDiffer = 2;
     public static float $copiesBehind = 15;
 
-    /** When the page was begun, less that */
+    /** When what the page is made from began to be read, less that */
     public readonly float $since;
 
     /** When its visitor asked for it, less the first of them: some of the site's code runs before the page is begun */
@@ -105,10 +102,11 @@ final class RenderWatch
         public readonly Questions $questions,
         private readonly bool $mayCall = false,
     ) {
+        $startUp = StartUp::handOver();
         $db = Craft::$app->getDb();
         // (Opened now: Craft picks one of several by chance)
         $hasCopies = $db->getSlave(false) !== null;
-        $this->since = microtime(true) - ($hasCopies ? self::$copiesBehind : self::$clocksDiffer);
+        $this->since = ($startUp->since ?? microtime(true)) - ($hasCopies ? self::$copiesBehind : self::$clocksDiffer);
         $this->askedSince = (float) ($_SERVER['REQUEST_TIME_FLOAT'] ?? microtime(true)) - self::$clocksDiffer;
 
         if (WatchedCommand::install()) {
@@ -129,9 +127,12 @@ final class RenderWatch
             $this->hasOrders = ($this->hasOrders ?? false) || empty($event->sender->number);
         });
 
-        $elements = Craft::$app->getElements();
-        $elements->startCollectingCacheInfo();
-        $elements->collectCacheTags([self::MARK]);
+        if ($startUp === null) {
+            CollectedTags::start();
+        }
+        foreach ($startUp?->statements() ?? [] as $sql) {
+            $this->safely(fn() => $this->sawStatement($sql));
+        }
         $this->chance = new Chance();
     }
 
@@ -332,23 +333,16 @@ final class RenderWatch
 
     private function stopCollecting(): void
     {
-        $elements = Craft::$app->getElements();
-        if (!$elements->getIsCollectingCacheInfo()) {
+        $collected = CollectedTags::stop();
+        if ($collected === null) {
             $this->problem ??= 'tags';
 
             return;
         }
-        [$dependency, $this->duration] = $elements->stopCollectingCacheInfo();
-        $tags = $dependency->tags ?? [];
-        if (!in_array(self::MARK, $tags, true)) {
-            // Someone else's, begun after ours and not ended: theirs again
-            $elements->startCollectingCacheInfo();
-            $elements->collectCacheTags($tags);
-            $this->problem ??= 'tags';
-        }
+        ['tags' => $tags, 'duration' => $this->duration] = $collected;
         // (Stored pages are for visitors without a cart: what others put in theirs is on none of them)
         $isTheirCart = $this->hasOrders === false && !in_array(VersionBlocks::ORDERS, $tags, true);
-        $left = [self::MARK, VersionBlocks::ORDERS, ...($isTheirCart ? [ShoppingCart::TAG] : [])];
+        $left = [VersionBlocks::ORDERS, ...($isTheirCart ? [ShoppingCart::TAG] : [])];
         $this->tags = array_values(array_diff($tags, $left));
     }
 

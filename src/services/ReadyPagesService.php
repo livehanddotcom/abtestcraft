@@ -35,6 +35,7 @@ use livehand\abtestcraft\readypages\Questions;
 use livehand\abtestcraft\readypages\RenderWatch;
 use livehand\abtestcraft\readypages\Report;
 use livehand\abtestcraft\readypages\SitesTurn;
+use livehand\abtestcraft\readypages\StartUp;
 use livehand\abtestcraft\readypages\WatchedCommand;
 use yii\base\Application;
 use yii\base\Event;
@@ -88,8 +89,8 @@ class ReadyPagesService extends Component
     private ?Test $test = null;
 
     /**
-     * As early as the plugin can: what's asked about the visitor from now on, a page may be made from. (Static: the
-     * plugin's services aren't used before Craft is ready.)
+     * As early as the plugin can: a page may be made from what's asked about the visitor from now on, and from what's
+     * read from the database. (Static: the plugin's services aren't used before Craft is ready.)
      */
     public static function listenToQuestions(): void
     {
@@ -99,6 +100,7 @@ class ReadyPagesService extends Component
             && !Craft::$app->getConfig()->getGeneral()->devMode;
         if ($isOn && $request instanceof Request && $request->getIsSiteRequest() && $request->getIsGet()) {
             Questions::listen($request);
+            StartUp::listen();
         }
     }
 
@@ -195,7 +197,7 @@ class ReadyPagesService extends Component
                 Craft::$app->getCache()->add(self::FOUND_OBSTACLE, $obstacle, self::FOUND_FOR);
             }
             if ($view === null || $view->refusal !== null || $obstacle !== null) {
-                Questions::$listener = null;
+                self::stopListening();
             }
             if ($view === null || $obstacle !== null) {
                 return;
@@ -217,8 +219,16 @@ class ReadyPagesService extends Component
             }
         } catch (\Throwable $e) {
             $this->view = null;
+            self::stopListening();
             FailOpen::log('Looking for a ready page', $e);
         }
+    }
+
+    /** No page is going to be watched */
+    private static function stopListening(): void
+    {
+        Questions::$listener = null;
+        StartUp::stop();
     }
 
     /** The answer to a request prepare() found a page for; null for any other */
@@ -445,7 +455,7 @@ class ReadyPagesService extends Component
         $isWorthIt = fn(array $labels): bool => $this->store
             ->isWorthWatchingInEach($labels, $this->view->visitor, $this->view->now);
         if (!$isWorthIt($this->versionsSeen($this->store)) && !$isWorthIt([Decision::UNCOUNTED])) {
-            Questions::$listener = null;
+            self::stopListening();
 
             return;
         }

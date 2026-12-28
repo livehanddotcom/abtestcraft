@@ -126,7 +126,8 @@ final class PageLearner
     ): bool {
         $cache = Craft::$app->getCache();
         OtherCaches::hasMissedOne($cache->get(OtherCaches::LAST_CHANGE));
-        $statements = $this->watch->statements();
+        $before = $this->watch->questions->filesBefore();
+        $statements = [...$this->watch->statements(), ...$files->statements($before)];
         $tables = OtherTables::in($statements);
         $hasChanged = array_diff($tables, $known->tables) !== [];
         $known->tables = array_values(array_unique([...$known->tables, ...$tables]));
@@ -275,6 +276,7 @@ final class PageLearner
 
         return [
             ...array_map(static fn(int $id) => "element::$id", array_filter($ids)),
+            ...($test->isDraftVariant() ? [OtherTables::VARIANTS] : []),
             'element::' . GlobalSet::class . '::*',
             'element',
             'template',

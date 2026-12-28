@@ -33,6 +33,9 @@ final class UsedFiles
     private const CALL = '/\b(?:curl_exec|curl_multi_exec|fsockopen|stream_socket_client|SoapClient)\b'
         . '|\bfile_get_contents\(\s*["\']https?:/i';
 
+    /** A table it reads: `->from('{{%opening_hours}}')`, or the one of a record */
+    private const READS = '/(?:from|join|\btableName)\b[^;]{0,300}?\{\{%(\w+)\}\}/i';
+
     /** @var array<string, string>|null What's in the files that are code, once it's asked for */
     private ?array $code = null;
 
@@ -107,6 +110,25 @@ final class UsedFiles
         }
 
         return array_values(array_unique($asked));
+    }
+
+    /**
+     * What the site's own code asks the database before anyone listens (a module, as Craft starts it), as far as that
+     * can be told by reading it
+     *
+     * @param string[] $filesBefore Files that ran before
+     * @return string[] A statement for each table
+     */
+    public function statements(array $filesBefore): array
+    {
+        $code = implode("\n", array_intersect_key($this->code(), array_flip($filesBefore)));
+        preg_match_all(self::READS, $code, $found);
+        $schema = Craft::$app->getDb()->getSchema();
+
+        return array_map(
+            static fn(string $table) => 'SELECT * FROM ' . $schema->getRawTableName("{{%$table}}"),
+            array_values(array_unique($found[1])),
+        );
     }
 
     /** @return array<string, string> */

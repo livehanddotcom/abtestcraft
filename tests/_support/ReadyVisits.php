@@ -8,6 +8,7 @@ use Craft;
 use craft\cache\DbCache;
 use craft\db\Table;
 use craft\elements\Entry;
+use craft\helpers\FileHelper;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\CacheTags;
@@ -46,6 +47,20 @@ trait ReadyVisits
         });
         PHP;
 
+    /**
+     * The site's code for keepReady(): its templates are in another folder, where addToPage() puts PLAIN_PAGE. (The
+     * seeded one shows the pages below, and for a list like that Craft's cache tags say that any entry can be in it.)
+     */
+    private const PLAIN = 'Craft::setAlias("@templates", CRAFT_BASE_PATH . "/templates/plain");'
+        . ' Craft::$app->getView()->setTemplatesPath(CRAFT_BASE_PATH . "/templates/plain");';
+    private const PLAIN_PAGE = 'plain/_page';
+
+    /**
+     * Who comes next after a change that this site's cache wasn't told of. The first of them notices that something
+     * is missing, as their request begins: so what they get isn't kept. It takes the others' three networks.
+     */
+    private const NEXT_VISITORS = [2, 3, 6];
+
     /** @var string[] Tables made for a test */
     private array $tables = [];
 
@@ -58,6 +73,7 @@ trait ReadyVisits
     protected function _after(): void
     {
         array_map('unlink', array_filter(array_unique($this->templates), 'is_file'));
+        @rmdir(CRAFT_ROOT_PATH . '/templates/' . dirname(self::PLAIN_PAGE));
         @unlink($this->clock());
         $this->checkEveryone(false);
         foreach ($this->titles as $id => $title) {
@@ -164,7 +180,7 @@ trait ReadyVisits
     private function addToPage(string $twig, string $template = '_extras'): void
     {
         $file = CRAFT_ROOT_PATH . "/templates/$template.twig";
-        file_put_contents($file, $twig);
+        FileHelper::writeToFile($file, $twig);
         // (Twig only sees a change in a later second than the one it last read the template in. A folder has the time
         // of the last change to its list of files.)
         $later = time() + 1 + count($this->templates);

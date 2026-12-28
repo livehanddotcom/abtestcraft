@@ -13,6 +13,7 @@ use craft\helpers\Db;
 use craft\helpers\FileHelper;
 use craft\helpers\StringHelper;
 use craft\queue\jobs\FindAndReplace;
+use craft\services\Elements;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\PageLife;
@@ -175,6 +176,53 @@ final class ReadyPagesChangesIntegrationTest extends Unit
     }
 
     /**
+     * Someone is saving something somewhere all day on many sites: a page that has nothing to do with it stays ready
+     *
+     * @dataProvider variants
+     */
+    public function testAnotherPagesChangeLeavesItReady(bool $isDraft): void
+    {
+        $this->keepReady([], self::PLAIN);
+        $this->addToPage('<h1 id="page-title">{{ entry.title }}</h1>', self::PLAIN_PAGE);
+        $draft = $isDraft ? (int) $this->variantDraft('Our variant')->draftId : null;
+        $this->createTest(['trafficSplit' => 100] + ($isDraft ? ['variantDraftId' => $draft] : []));
+        $article = (int) $this->guidePage('An article')->id;
+        $this->makeReady();
+        $ready = $this->visit(1);
+        $this->assertTrue(self::isReady($ready));
+        $this->assertSame($isDraft ? 'Our variant' : 'Variant page', $this->title($ready));
+
+        $this->changeTitle($article, 'Edited');
+        $this->assertTrue(self::isReady($this->visit(2)), 'An article was edited');
+        Craft::$app->getDrafts()->createDraft(Entry::find()->id($article)->one(), null, 'Someone is writing');
+        $this->assertTrue(self::isReady($this->visit(3)), 'A draft was saved');
+    }
+
+    /**
+     * The plugin puts right what Craft leaves out of a variant's draft, some of it with statements of its own
+     *
+     * @dataProvider variants
+     */
+    public function testWhatThePluginChangesInADraftIsSeenAtOnce(bool $isDraft): void
+    {
+        $this->keepReady([], self::PLAIN);
+        $this->addToPage('<h1 id="page-title">{{ entry.title }}</h1>', self::PLAIN_PAGE);
+        $draft = $isDraft ? (int) $this->variantDraft('Our variant')->draftId : null;
+        $this->createTest(['trafficSplit' => 100] + ($isDraft ? ['variantDraftId' => $draft] : []));
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+        // (This test's code counts as the plugin's)
+        Db::update(Table::ELEMENTS_OWNERS, ['sortOrder' => 1], ['ownerId' => 0], updateTimestamp: false);
+        $this->assertSame(!$isDraft, self::isReady($this->visit(2)));
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function variants(): array
+    {
+        return ['the variant, another entry' => [false], 'the variant, a draft of the page' => [true]];
+    }
+
+    /**
      * What a page was made from can change before it's stored: someone saves while it's being made
      */
     public function testAnEditWhileThePageIsBeingMadeIsntMissed(): void
@@ -309,6 +357,108 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             'a row changed' => ["UPDATE %s SET [[hours]] = 'second'"],
             'a row added' => ["INSERT INTO %s ([[hours]]) VALUES ('second')"],
         ];
+    }
+
+    /**
+     * What a module or plugin reads as the site starts, for all templates
+     *
+     * @dataProvider startUps
+     */
+    public function testWhatIsReadAsTheSiteStartsIsSeenAtOnce(string $code, bool $isEntry = false): void
+    {
+        $page = $this->guidePage('first');
+        $this->createTable(self::TABLE, ['id' => 'pk', 'hours' => 'string']);
+        $db = Craft::$app->getDb();
+        $db->createCommand('INSERT INTO ' . self::TABLE . " ([[hours]]) VALUES ('first')")->execute();
+        $this->keepReady([], sprintf($code, (int) $page->id) . self::PLAIN);
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<p id="extra">{{ hours }}</p>', self::PLAIN_PAGE);
+        $this->assertSame('first', $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $isEntry
+            ? $this->changeTitle((int) $page->id, 'second')
+            : $db->createCommand('UPDATE ' . self::TABLE . " SET [[hours]] = 'second'")->execute();
+        $response = $this->visit(2);
+        $this->assertFalse(self::isReady($response));
+        $this->assertSame('second', $this->extra($response));
+    }
+
+    /** @return array<string, array{0: string, 1?: bool}> */
+    public static function startUps(): array
+    {
+        $read = '$hours = (new \craft\db\Query())->select("hours")->from("{{%%opening_hours}}")->scalar();';
+        $give = 'Craft::$app->getView()->getTwig()->addGlobal("hours", $hours);';
+
+        return [
+            'a table, once Craft has started' => ["Craft::\$app->onInit(function () { $read $give });"],
+            'a table, before the plugin is there' => ["$read Craft::\$app->onInit(function () use (\$hours) { $give });"],
+            'an entry' => [
+                'Craft::$app->onInit(function () { $hours = \craft\elements\Entry::find()->id(%d)->one()->title;'
+                    . " $give });",
+                true,
+            ],
+            'an entry, before the plugin is there' => [
+                '$hours = \craft\elements\Entry::find()->id(%d)->one()->title;'
+                    . " Craft::\$app->onInit(function () use (\$hours) { $give });",
+                true,
+            ],
+            'an entry, in a list' => [
+                'Craft::$app->onInit(function () { $hours = \craft\elements\Entry::find()->section("guides")'
+                    . "->orderBy('elements.id desc')->one()->title; $give });",
+                true,
+            ],
+        ];
+    }
+
+    /**
+     * A plugin's or the site's own elements: Craft tells when it saves one, but nobody when a statement of the site's
+     * own changes something about them (places taken, say)
+     */
+    public function testAStatementThatChangesElementsIsSeenAtOnce(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $db = Craft::$app->getDb();
+        $page = $this->guidePage('A course');
+        $seats = '{{%opening_hours}}';
+        $this->createTable($seats, ['id' => 'integer NOT NULL PRIMARY KEY', 'hours' => 'string']);
+        $db->createCommand()->addForeignKey('opening_hours_id', $seats, 'id', Table::ELEMENTS, 'id', 'CASCADE')->execute();
+        $db->createCommand()->insert($seats, ['id' => $page->id, 'hours' => 'first'])->execute();
+        // (As an element query asks for them)
+        [$table, $elements, $sites] = array_map(
+            $db->getSchema()->getRawTableName(...),
+            [$seats, Table::ELEMENTS, Table::ELEMENTS_SITES],
+        );
+        $this->addToPage("<p id=\"extra\">{{ craft.query().select('seats.hours').from({elements: '$elements'})"
+            . ".innerJoin({elements_sites: '$sites'}, '[[elements_sites.elementId]] = [[elements.id]]')"
+            . ".innerJoin({seats: '$table'}, '[[seats.id]] = [[elements.id]]').scalar() }}</p>");
+        $this->assertSame('first', $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        // Craft saves one, and tells which
+        $elements = new class extends Elements {
+            public function saveSeats(string $table): void
+            {
+                Craft::$app->getDb()->createCommand()->update($table, ['hours' => 'saved'])->execute();
+            }
+        };
+        $elements->saveSeats($seats);
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        // The same from what a module does once an element was saved: about another one, for all Craft knows
+        $elements->on('saved', static fn() => Craft::$app->getDb()->createCommand()
+            ->update($seats, ['hours' => 'second'])->execute());
+        $elements->trigger('saved');
+        $response = $this->visit(2);
+        $this->assertFalse(self::isReady($response));
+        $this->assertSame('second', $this->extra($response));
+        $this->later(61);
+        array_map($this->visit(...), [3, 4]);
+        $this->assertTrue(self::isReady($this->visit(5)));
+
+        $db->createCommand()->update($seats, ['hours' => 'third'])->execute();
+        $this->assertSame('third', $this->extra($this->visit(6)));
     }
 
     /**
