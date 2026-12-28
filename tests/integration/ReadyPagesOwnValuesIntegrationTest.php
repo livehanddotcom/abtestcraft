@@ -66,17 +66,20 @@ final class ReadyPagesOwnValuesIntegrationTest extends Unit
     /** The page's script asks for the token: nothing on the page is anyone's own */
     public function testAFormThatGetsItsTokenLaterIsTheSameForEveryone(): void
     {
-        if (!property_exists(Craft::$app->getConfig()->getGeneral(), 'asyncCsrfInputs')) {
-            $this->markTestSkipped('This Craft version always puts the token in the page');
-        }
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage('<form method="post">{{ csrfInput({async: true}) }}</form>');
         $made = $this->makeReady();
         $ready = $this->visit(1);
         $this->assertTrue(self::isReady($ready));
-        $this->assertStringContainsString('users/session-info', stripslashes($ready['body']));
-        $this->assertSame($made['body'], $ready['body']);
+        if (property_exists(Craft::$app->getConfig()->getGeneral(), 'asyncCsrfInputs')) {
+            $this->assertStringContainsString('users/session-info', stripslashes($ready['body']));
+            $this->assertSame($made['body'], $ready['body']);
+        } else {
+            // (Older versions of Craft put the token in the page all the same)
+            $tokens = array_map(fn(array $page) => $this->inputs($page)['CRAFT_CSRF_TOKEN'], [$made, $ready]);
+            $this->assertCount(2, array_unique($tokens));
+        }
     }
 
     /** `{{ svg(entry.icon.one()) }}`: Craft gives the drawing's parts other names each time */

@@ -137,9 +137,8 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
             'it counts its views' => ["{% do craft.app.db.createCommand('$write').execute() %}"],
             'it keeps something for the visitor' => ["{% do craft.app.session.set('seen', 'yes') %}"],
             'it leaves the visitor a message' => ["{% do craft.app.session.setNotice('Hello') %}"],
-            'it asks another server' => [
-                "{% do craft.app.api.client.get(craft.app.request.hostInfo ~ '/none', {http_errors: false}) %}",
-            ],
+            // (It doesn't wait for the answer, as nobody's there)
+            'it asks another server' => ["{% do craft.app.api.client.getAsync('http://127.0.0.1:9') %}"],
             'the database picks by chance' => [
                 "{% do craft.app.db.createCommand('SELECT ' ~ (craft.app.db.isMysql ? 'RAND()' : 'RANDOM()')).queryScalar() %}",
             ],
