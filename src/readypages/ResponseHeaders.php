@@ -13,12 +13,13 @@ use Craft;
 final class ResponseHeaders
 {
     /**
-     * Not part of a page: worked out anew for each visitor (what caches may do), about the connection, or another each
-     * time without the page being another
+     * Not part of a page: worked out anew for each visitor (what caches may do), about the connection or the server, or
+     * another each time without the page being another
      */
-    private const NOT_KEPT = '/^(?:set-cookie|cache-control|pragma|expires|surrogate-control|edge-control'
-        . '|x-accel-expires|x-litespeed-cache-control|.*cdn-cache-control|content-length|content-type|date|age'
-        . '|x-powered-by|x-debug-.*|server-timing|(?:.*-)?request-?id|(?:.*-)?trace-?id|traceparent)$/';
+    private const NOT_KEPT = '/^(?:set-cookie|cache-control|pragma|expires|surrogate-(?:control|key)|edge-control'
+        . '|cache-tag|x-accel-expires|x-litespeed-cache-control|.*cdn-cache-control|content-(?:length|type|encoding)'
+        . '|date|age|etag|x-powered-by|x-served-by|x-backend(?:-server)?|x-debug-.*|server-timing|x-runtime'
+        . '|x-(?:response|render|execution)-time|(?:.*-)?request-?id|(?:.*-)?trace-?id|traceparent)$/';
 
     /** What PHP sends by itself once a session is opened (`session.cache_limiter`), whatever the page is */
     private const OF_SESSIONS = [
@@ -78,11 +79,32 @@ final class ResponseHeaders
     /** @return array<string, string[]> The headers set since then that belong to the page */
     public function ofPage(self $before): array
     {
-        return array_filter(
+        $ofPage = array_filter(
             $this->values,
             static fn(array $lines, string $name) => $lines !== ($before->values[$name] ?? null)
                 && preg_match(self::NOT_KEPT, $name) !== 1,
             ARRAY_FILTER_USE_BOTH,
         );
+        ksort($ofPage);
+
+        return $ofPage;
+    }
+
+    /** Whether they say the same about a page as others do. (Whatever compresses it adds a Vary.) */
+    public function saySameAs(self $others, self $before): bool
+    {
+        $without = static fn(self $headers): array => array_diff_key($headers->ofPage($before), ['vary' => true]);
+
+        return $without($this) === $without($others);
+    }
+
+    /** What's sent with them, uncompressed. Null when that can't be told. */
+    public function uncompressed(string $content): ?string
+    {
+        return match (strtolower($this->get('content-encoding'))) {
+            '' => $content,
+            'gzip' => @gzdecode($content) ?: null,
+            default => null,
+        };
     }
 }

@@ -41,19 +41,16 @@ final class StartUp
                 $noted->statements[$sql] = true;
             };
             CollectedTags::start();
-            Craft::$app->getElements()->collectCacheTags(self::elementsBefore());
+            // If any elements were asked for before, which ones can't be told
+            Craft::$app->getElements()->collectCacheTags(self::allElements());
             self::$current = $noted;
         } catch (\Throwable $e) {
             FailOpen::log('Looking at what the site reads as it starts', $e);
         }
     }
 
-    /**
-     * If any elements were asked for before, which ones can't be told
-     *
-     * @return string[] Craft's cache tags of all there could be
-     */
-    private static function elementsBefore(): array
+    /** @return string[] Craft's cache tags of all the elements that could have been asked for so far */
+    public static function allElements(): array
     {
         $types = class_exists(ElementQuery::class, false)
             ? array_filter(get_declared_classes(), static fn(string $class) => is_subclass_of($class, Element::class))

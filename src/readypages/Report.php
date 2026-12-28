@@ -53,7 +53,7 @@ final class Report
         'call' => 'it asks another server for something',
         'chance' => 'it\'s made with chance',
         'code' => 'the site\'s files changed, and PHP may run the old ones until it\'s restarted',
-        'content' => 'something changes it after its template was rendered',
+        'content' => 'something replaces it once it\'s made, in a way the plugin can\'t follow',
         'cookie' => 'it sets the cookie %s',
         'database' => 'it reads another database than Craft\'s',
         SeenPages::PAUSED_DIFFERS => 'it was another one each time',

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\readypages;
 
 use Craft;
+use craft\db\Table;
 use craft\elements\db\ElementQuery;
 use craft\events\TemplateEvent;
 use craft\helpers\StringHelper;
@@ -16,6 +17,7 @@ use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\ShoppingCart;
 use livehand\abtestcraft\helpers\VersionBlocks;
 use livehand\abtestcraft\readypages\own\CsrfToken;
+use yii\base\Configurable;
 use yii\base\Event;
 use yii\db\Connection;
 use yii\mutex\DbMutex;
@@ -61,8 +63,17 @@ final class RenderWatch
     /** When its visitor asked for it, less the first of them: some of the site's code runs before the page is begun */
     public readonly float $askedSince;
 
-    /** The page as it was made; null if none was */
+    /** The page as it was made, and in the end as it's sent; null if none was */
     public ?string $html = null;
+
+    /** Whether the site's code did something to it once it was made (responseDone()) */
+    public bool $isChangedAtTheEnd = false;
+
+    /** Whether the browser was told that it has the page already (status 304): nothing to learn from */
+    public bool $isNotModified = false;
+
+    /** @var string[] What it asked about its visitor (Questions) */
+    public array $asked = [];
 
     /** @var string[] Craft's cache tags of what's on the page */
     public array $tags = [];
@@ -70,7 +81,7 @@ final class RenderWatch
     /** How long the page can be kept, as Craft works it out (an entry on it expires, say), in seconds */
     public ?int $duration = null;
 
-    /** The response once the page was made */
+    /** The response once the page was made, and in the end as it's sent */
     public ?ResponseHeaders $after = null;
 
     /** How many numbers chance gave the page; null for too many to tell */
@@ -87,14 +98,19 @@ final class RenderWatch
 
     private ?string $problem = null;
     private int $pages = 0;
-    private readonly Chance $chance;
+    private Chance $chance;
+
+    /** How many of the statements the page itself took */
+    private int $statementsOfPage = 0;
+
+    private bool $isResponseDone = false;
 
     /** @var list<array{string, string, \Closure}> What's listened to until stop(): class, event, handler */
     private array $listeners = [];
 
     /**
      * @param ResponseHeaders $before What the response said before anything was done for the page
-     * @param Questions $questions What's asked of the visitor: listened to until the page is made
+     * @param Questions $questions What's asked of the visitor: listened to until the page is sent
      * @param bool $mayCall Whether the site says that asking other servers needn't be done for each visitor
      */
     public function __construct(
@@ -147,7 +163,7 @@ final class RenderWatch
         $this->safely(fn() => $this->checkCacheControl(''));
         // On Yii's class, whose handlers run after the ones on Craft's: the page as it's sent
         $this->listen(\yii\base\View::class, View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, $this->pageMade(...));
-        // Before any other that's told the response is ready: those are told of a stored page too
+        // Before any other that's told the response is ready
         $isReady = fn() => $this->safely($this->responseReady(...));
         Craft::$app->getResponse()->on(Response::EVENT_AFTER_PREPARE, $isReady, null, false);
     }
@@ -180,7 +196,7 @@ final class RenderWatch
         if ($this->html === null) {
             return $this->problem ?? 'noPage';
         }
-        $this->problem ??= $this->after === null ? 'content' : null;
+        $this->problem ??= $this->isResponseDone ? null : 'content';
         $this->checkClasses();
         foreach (Craft::$app->getComponents(false) as $component) {
             $this->checkConnection($component);
@@ -211,24 +227,90 @@ final class RenderWatch
             return;
         }
         $this->html = $event->output;
-        Questions::$listener = null;
+        $this->asked = $this->questions->asked();
+        $this->statementsOfPage = count($this->statements);
         $this->drawn = $this->chance->drawn();
+        $this->chance = new Chance();
         $this->stopCollecting();
-        // (Commerce notes it in the cart whenever a page shows that)
-        $this->askedForIp = VisitorIp::wasAsked() && !ShoppingCart::wasFetched();
+        $this->askedForIp = self::wasAskedForIp();
     }
 
+    /** What's done to the page from here on (Craft adds a script that runs its queue) is done to a stored one too */
     private function responseReady(): void
+    {
+        $this->checkCacheControl((string) $this->html);
+        $this->checkResponse();
+        if (Craft::$app->getResponse()->content !== $this->html) {
+            $this->problem ??= 'content';
+        }
+        // On an interface of Yii's, whose handlers run after those on any class: when all of it is done
+        $this->listen(Configurable::class, Response::EVENT_AFTER_PREPARE, function (Event $event): void {
+            if ($event->sender === Craft::$app->getResponse()) {
+                $this->responseDone();
+            }
+        });
+    }
+
+    /**
+     * If any of it changed the page, that's compared and stored as it's sent now, and goes by what this took too. The
+     * same can't be done to a stored one: what it takes is often collected while the page is made (the styles of its
+     * components, the hashes of its scripts for a Content Security Policy). ReadyPage puts it back as it was.
+     */
+    private function responseDone(): void
+    {
+        $this->isResponseDone = true;
+        Questions::$listener = null;
+        $drawn = $this->chance->drawn();
+        $response = Craft::$app->getResponse();
+        if ($response->getStatusCode() === 304) {
+            $this->isNotModified = true;
+
+            return;
+        }
+        $headers = ResponseHeaders::now();
+        $html = $headers->uncompressed((string) $response->content);
+        if ($html === $this->html && $this->after !== null && $headers->saySameAs($this->after, $this->before)) {
+            return;
+        }
+
+        $this->isChangedAtTheEnd = true;
+        $this->html = (string) $html;
+        if ($this->html === '') {
+            $this->problem ??= 'content';
+        }
+        if ($headers->get('cache-control') !== self::PLUGIN_CACHE_CONTROL) {
+            $this->checkCacheControl($this->html);
+        }
+        $this->checkResponse();
+        $this->asked = $this->questions->asked();
+        $this->askedForIp = self::wasAskedForIp();
+        $this->drawn = $this->drawn === null || $drawn === null ? null : $this->drawn + $drawn;
+        if ($this->hasReadElements(array_slice($this->statements(), $this->statementsOfPage))) {
+            $this->tags = [...$this->tags, ...StartUp::allElements()];
+        }
+    }
+
+    /** @param string[] $statements */
+    private function hasReadElements(array $statements): bool
+    {
+        $elements = Craft::$app->getDb()->getSchema()->getRawTableName(Table::ELEMENTS);
+        $tables = array_map(static fn(string $sql) => Sql::readTables($sql), $statements);
+
+        return in_array($elements, array_merge([], ...$tables), true);
+    }
+
+    /** (Commerce notes it in the cart whenever a page shows that) */
+    private static function wasAskedForIp(): bool
+    {
+        return VisitorIp::wasAsked() && !ShoppingCart::wasFetched();
+    }
+
+    private function checkResponse(): void
     {
         $response = Craft::$app->getResponse();
         if ($response->getStatusCode() !== 200 || $response->stream !== null) {
             $this->problem ??= 'status';
         }
-        // (What's done to it from here on, as Craft adds a script that runs its queue, is done to a stored page too)
-        if ($response->content !== $this->html) {
-            $this->problem ??= 'content';
-        }
-        $this->checkCacheControl((string) $this->html);
         $this->after = ResponseHeaders::now();
         // `{% expires in 5 minutes %}`: that's how long it's right
         preg_match_all('/\b(?:s-)?max-?age\s*=\s*"?(\d+)/i', $this->after->get('cache-control'), $ages);

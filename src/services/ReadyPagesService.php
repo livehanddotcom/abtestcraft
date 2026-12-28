@@ -26,12 +26,11 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\CommittedChanges;
 use livehand\abtestcraft\readypages\KnownVersion;
 use livehand\abtestcraft\readypages\OtherCaches;
-use livehand\abtestcraft\readypages\own\ScriptNonce;
-use livehand\abtestcraft\readypages\OwnValues;
 use livehand\abtestcraft\readypages\PageLearner;
 use livehand\abtestcraft\readypages\PageRequest;
 use livehand\abtestcraft\readypages\PageStore;
 use livehand\abtestcraft\readypages\Questions;
+use livehand\abtestcraft\readypages\ReadyPage;
 use livehand\abtestcraft\readypages\RenderWatch;
 use livehand\abtestcraft\readypages\Report;
 use livehand\abtestcraft\readypages\SitesTurn;
@@ -347,21 +346,12 @@ class ReadyPagesService extends Component
             return null;
         }
 
-        $nonces = new ScriptNonce($view->before->policies());
-        $html = (new OwnValues($nonces))->putIn($page['html'], $page['values']);
-        $response->format = Response::FORMAT_HTML;
-        $response->data = $html;
-        // When a page made the ordinary way has its headers too: what a site adds once a response is ready, comes after
-        $response->on(
-            Response::EVENT_AFTER_PREPARE,
-            static fn() => self::putHeaders($response, $page['headers'], $nonces),
-            null,
-            false,
-        );
+        $ready = new ReadyPage($page, $view->before);
         if ($decision->counted && $decision->version !== null) {
             $plugin->assignment->countNewVisitors();
             $plugin->tracking->recordImpression($test, $decision->version);
         }
+        $ready->putIn($response);
 
         return $response;
     }
@@ -384,27 +374,6 @@ class ReadyPagesService extends Component
         $shares = array_intersect_key($test->getTrafficShares(), array_flip($test->getActiveVersionKeys()));
 
         return array_keys(array_filter($shares));
-    }
-
-    /** @param array<string, string[]> $headers */
-    private static function putHeaders(Response $response, array $headers, ScriptNonce $nonces): void
-    {
-        foreach ($headers as $name => $lines) {
-            if (!headers_sent()) {
-                header_remove($name);
-            }
-            $response->getHeaders()->remove($name);
-            foreach ($lines as $line) {
-                $response->getHeaders()->add($name, $nonces->inPolicy($line));
-            }
-        }
-        $config = Craft::$app->getConfig()->getGeneral();
-        if ($config->sendPoweredByHeader) {
-            $response->getHeaders()->set('X-ABTestCraft-Page', 'ready');
-        }
-        if ($config->sendContentLengthHeader) {
-            $response->getHeaders()->setDefault('content-length', (string) strlen((string) $response->content));
-        }
     }
 
     /** The page the ordinary way after all: Craft looks it up, as if prepare() had never found one */
@@ -489,7 +458,8 @@ class ReadyPagesService extends Component
         $this->cancel();
         try {
             // (An error says nothing about the page)
-            if (Craft::$app->getErrorHandler()->exception !== null || $this->version === false) {
+            $hasError = Craft::$app->getErrorHandler()->exception !== null;
+            if ($hasError || $this->version === false || $watch->isNotModified) {
                 return;
             }
             $learner = new PageLearner($view, $store, $watch);

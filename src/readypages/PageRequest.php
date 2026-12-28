@@ -23,7 +23,7 @@ use yii\web\Cookie;
 final class PageRequest
 {
     /** Raised when what's stored has another form or meaning: pages stored before are then never found */
-    private const FORMAT = 2;
+    private const FORMAT = 3;
 
     /**
      * @param int $testId The page's test; negative when it's a page below the tested one

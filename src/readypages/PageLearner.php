@@ -78,7 +78,8 @@ final class PageLearner
             return;
         }
         $lines = array_map(static fn(array $lines) => array_map(ScriptNonce::withoutNonces(...), $lines), $headers);
-        $same = $page['same'] . "\0" . serialize($lines);
+        $isChanged = $this->watch->isChangedAtTheEnd;
+        $same = $page['same'] . "\0" . serialize($lines) . ($isChanged ? "\0changed" : '');
         $made = Fingerprint::of($same);
         $isKnown = ($this->store->versions()[$label] ?? null)
             ?->seen->isFromOthers($made, $this->view->visitor) ?? false;
@@ -100,7 +101,7 @@ final class PageLearner
         LockWait::bounded(fn() => $this->store->change($label, fn(KnownVersion $known): bool => $this->add(
             $known,
             $label,
-            ['html' => $page['html'], 'values' => $page['values'], 'headers' => $headers],
+            ['html' => $page['html'], 'values' => $page['values'], 'headers' => $headers, 'isChanged' => $isChanged],
             $same,
             $made,
             $tags,
@@ -191,7 +192,7 @@ final class PageLearner
         $name = static fn(string $question): string => explode(' ', $question, 2)[1] ?? $question;
 
         return array_filter(
-            [...$questions->asked(), ...$files->questions($questions->filesBefore())],
+            [...$this->watch->asked, ...$files->questions($questions->filesBefore())],
             fn(string $question) => !$this->view->isHarmless($name($question)),
         );
     }

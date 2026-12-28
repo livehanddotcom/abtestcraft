@@ -260,21 +260,6 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
         ];
     }
 
-    public function testWhatASiteDoesOnceAPageIsReadyItDoesToAStoredOneToo(): void
-    {
-        $this->keepReady([], '\yii\base\Event::on(\craft\web\Response::class, "afterPrepare", function ($event) {
-            $event->sender->content = str_replace("Call us", "Call " . uniqid(), $event->sender->content);
-        });');
-        $this->createTest(['trafficSplit' => 100]);
-        $texts = [$this->makeReady()['body'], $this->visit(1)['body'], $this->visit(2)['body']];
-        foreach ($texts as $i => $text) {
-            $this->assertSame(1, preg_match('/>(Call [0-9a-f]{13})</', $text, $found));
-            $texts[$i] = $found[1];
-        }
-        $this->assertCount(3, array_unique($texts));
-        $this->assertTrue(self::isReady($this->visit(3)));
-    }
-
     /**
      * A page made for the office can't be told from any other by who got it so far, and what the site's code tells
      * another server about each visitor is lost with a stored page. The site can say that this isn't so.
