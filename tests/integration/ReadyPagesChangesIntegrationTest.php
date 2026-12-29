@@ -565,30 +565,56 @@ final class ReadyPagesChangesIntegrationTest extends Unit
     }
 
     /**
-     * A site can show what another application keeps next to Craft, in tables that can be called like Craft's
+     * A site can show what another application keeps next to Craft, in tables that can be called like Craft's: in a
+     * schema of its own, or a database on MySQL
      *
-     * @dataProvider otherApplications
+     * @dataProvider otherApplicationsTables
      */
-    public function testAnotherApplicationsTableIsntTakenForOneOfCrafts(bool $isInSchema, string $name): void
+    public function testAnotherApplicationsTableIsntTakenForOneOfCrafts(string $table): void
     {
         $db = Craft::$app->getDb();
-        if (!$isInSchema && (string) $db->tablePrefix === '') {
+        $place = ($db->getIsPgsql() ? 'SCHEMA' : 'DATABASE') . ' abtestcraft_shop';
+        try {
+            $db->createCommand("CREATE $place")->execute();
+        } catch (DbException) {
+            $this->markTestSkipped("Mayn't create another one");
+        }
+        try {
+            $this->showAnothersTable("abtestcraft_shop.$table");
+        } finally {
+            $db->createCommand("DROP $place")->execute();
+        }
+    }
+
+    /** @return array<string, array{string}> */
+    public static function otherApplicationsTables(): array
+    {
+        return [
+            'with a name of its own' => ['notices'],
+            'with a name of Craft\'s' => ['users'],
+        ];
+    }
+
+    /**
+     * ... or among Craft's own, without the site's prefix
+     *
+     * @group needs-table-prefix
+     */
+    public function testATableWithoutTheSitesPrefixIsntTakenForOneOfCrafts(): void
+    {
+        if ((string) Craft::$app->getDb()->tablePrefix === '') {
             $this->markTestSkipped('Craft\'s tables have the same names here');
         }
-        $schema = 'abtestcraft_shop';
-        $kind = $db->getIsPgsql() ? 'SCHEMA' : 'DATABASE';
-        $send = static fn(string $sql) => $db->createCommand($sql)->execute();
-        if ($isInSchema) {
-            try {
-                $send("CREATE $kind $schema");
-            } catch (DbException) {
-                $this->markTestSkipped("Mayn't create another one");
-            }
-        }
-        $table = $isInSchema ? "$schema.$name" : $name;
+        $this->showAnothersTable('announcements');
+    }
+
+    /** A page shows what's in this table, and that changes */
+    private function showAnothersTable(string $table): void
+    {
+        $send = static fn(string $sql) => Craft::$app->getDb()->createCommand($sql)->execute();
+        // (Fails if there is one)
+        $send("CREATE TABLE $table (id integer NOT NULL PRIMARY KEY, hours varchar(20))");
         try {
-            // (Fails if there is one)
-            $send("CREATE TABLE $table (id integer NOT NULL PRIMARY KEY, hours varchar(20))");
             $send("INSERT INTO $table VALUES (1, 'first')");
             $this->keepReady();
             $this->createTest(['trafficSplit' => 100]);
@@ -601,18 +627,8 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             $this->assertFalse(self::isReady($response));
             $this->assertSame('second', $this->extra($response));
         } finally {
-            $send($isInSchema ? "DROP $kind $schema" . ($db->getIsPgsql() ? ' CASCADE' : '') : "DROP TABLE $table");
+            $send("DROP TABLE $table");
         }
-    }
-
-    /** @return array<string, array{bool, string}> */
-    public static function otherApplications(): array
-    {
-        return [
-            'in a schema of its own' => [true, 'notices'],
-            '... with a name of Craft\'s' => [true, 'users'],
-            'in the same, without the site\'s prefix' => [false, 'announcements'],
-        ];
     }
 
     public function testATablesNameSaysWhoseItIs(): void

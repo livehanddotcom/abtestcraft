@@ -215,6 +215,11 @@ jobs:
           COMMERCE: ${{ matrix.commerce }}
         run: tests/ci/setup-site.sh "$RUNNER_TEMP/site"
 
+      # The image's user may only use the site's own database. A test shows another application's tables, in one next to it
+      - name: Let the tests create a second database
+        if: matrix.db == 'mysql'
+        run: docker exec ${{ job.services.mysql.id }} mysql -uroot -pcraft -e 'GRANT ALL ON abtestcraft_shop.* TO craft'
+
       # For the front-end tests (it keeps running for the later steps)
       - name: Start a web server for the site
         shell: bash
@@ -234,6 +239,7 @@ jobs:
         env:
           COMMERCE: ${{ matrix.commerce }}
           DB: ${{ matrix.db }}
+          PREFIX: ${{ matrix.prefix }}
           CRAFT: ${{ matrix.craft }}
         run: |
           cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
@@ -243,6 +249,8 @@ jobs:
           if [ -z "$COMMERCE" ]; then SKIP+=(--skip-group commerce); fi
           # (a deadlock undoes the whole transaction on MySQL and MariaDB only)
           if [ "$DB" = pgsql ]; then SKIP+=(--skip-group needs-mysql); fi
+          # (a table next to Craft's can only be called like one of them if those have a prefix)
+          if [ -z "$PREFIX" ]; then SKIP+=(--skip-group needs-table-prefix); fi
           # (a block opened in a slideout is saved in another way since Craft 5.5. Content blocks came with 5.8)
           if [ "$CRAFT" = 5.0.0 ]; then SKIP+=(--skip-group needs-slideouts --skip-group needs-content-blocks); fi
           ../../vendor/bin/codecept run integration --no-colors "${SKIP[@]}" | tee integration-tests.log
