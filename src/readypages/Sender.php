@@ -24,9 +24,11 @@ final class Sender
 
     /**
      * Where Craft writes about elements itself: nested ones that are saved or deleted in the control panel (then their
-     * owner changed, too: VariantDraftsService), a new draft's blocks, and what it clears away for good later on
+     * owner changed, too: VariantDraftsService) or along with what they're in (CKEditor does that in an event), a new
+     * draft's blocks, and what it clears away for good later on
      */
-    private const CRAFTS_OWN = '~^craft/(?:controllers/|elements/actions/|services/(?:Drafts|Gc)$)~';
+    private const CRAFTS_OWN = '~^craft/(?:controllers/|elements/(?:actions/|NestedElementManager$)'
+        . '|services/(?:Drafts|Gc)$)~';
 
     /**
      * @return string One of the above, or the class of a plugin's element that writes about itself: Formie gives what

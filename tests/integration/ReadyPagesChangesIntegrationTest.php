@@ -10,7 +10,9 @@ use craft\base\Element;
 use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Entry;
+use craft\elements\NestedElementManager;
 use craft\elements\User;
+use craft\events\ModelEvent;
 use craft\helpers\Db;
 use craft\helpers\FileHelper;
 use craft\helpers\StringHelper;
@@ -203,10 +205,21 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->assertTrue(self::isReady($ready));
         $this->assertSame($isDraft ? 'Our variant' : 'Variant page', $this->title($ready));
 
-        $this->changeTitle($article, 'Edited');
-        $this->assertTrue(self::isReady($this->visit(2)), 'An article was edited');
-        Craft::$app->getDrafts()->createDraft(Entry::find()->id($article)->one(), null, 'Someone is writing');
-        $this->assertTrue(self::isReady($this->visit(3)), 'A draft was saved');
+        // (The entries in a text are saved in an event, once the entry they're in is: CKEditor)
+        $config = ['attribute' => 'inText', 'valueSetter' => false];
+        $inText = new NestedElementManager(Entry::class, static fn() => Entry::find()->id(false), $config);
+        $save = static fn(ModelEvent $event) => $inText->maintainNestedElements($event->sender, $event->isNew);
+        Event::on(Entry::class, Element::EVENT_AFTER_PROPAGATE, $save);
+        try {
+            $this->changeTitle($article, 'Edited');
+            $edited = Entry::find()->id($article)->one();
+            Craft::$app->getRevisions()->createRevision($edited, force: true);
+            $this->assertTrue(self::isReady($this->visit(2)), 'An article was edited');
+            Craft::$app->getDrafts()->createDraft($edited, null, 'Someone is writing');
+            $this->assertTrue(self::isReady($this->visit(3)), 'A draft was saved');
+        } finally {
+            Event::off(Entry::class, Element::EVENT_AFTER_PROPAGATE, $save);
+        }
     }
 
     /**
