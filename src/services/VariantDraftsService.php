@@ -11,8 +11,12 @@ use craft\base\ElementInterface;
 use craft\base\NestedElementInterface;
 use craft\behaviors\DraftBehavior;
 use craft\controllers\ElementsController;
+use craft\controllers\NestedElementsController;
 use craft\db\Table;
+use craft\elements\actions\Delete;
+use craft\elements\db\AddressQuery;
 use craft\elements\db\ElementQuery;
+use craft\elements\db\EntryQuery;
 use craft\elements\Entry;
 use craft\elements\NestedElementManager;
 use craft\elements\User;
@@ -21,6 +25,7 @@ use craft\events\AuthorizationCheckEvent;
 use craft\events\DeleteElementEvent;
 use craft\events\DraftEvent;
 use craft\events\DuplicateNestedElementsEvent;
+use craft\events\ElementActionEvent;
 use craft\events\ElementEvent;
 use craft\events\ModelEvent;
 use craft\events\RevisionEvent;
@@ -1419,6 +1424,19 @@ class VariantDraftsService extends Component
                 );
             }
         );
+
+        // Deleting a block by its card's menu, or in a field that's shown as a list
+        Event::on(NestedElementsController::class, Controller::EVENT_AFTER_ACTION, function (ActionEvent $event) {
+            if ($event->action->id === 'delete') {
+                $this->afterTakenOutOf(Craft::$app->getRequest()->getBodyParam('ownerId'));
+            }
+        });
+        Event::on(Elements::class, Elements::EVENT_AFTER_PERFORM_ACTION, function (ElementActionEvent $event) {
+            $deleted = $event->action instanceof Delete ? $event->criteria : null;
+            if ($deleted instanceof EntryQuery || $deleted instanceof AddressQuery) {
+                $this->afterTakenOutOf($deleted->ownerId);
+            }
+        });
 
         // Safeguards: a variant draft can't be deleted or applied while its test holds it
         $refuse = function (AuthorizationCheckEvent $event) {
@@ -2873,6 +2891,32 @@ class VariantDraftsService extends Component
         if ($test->isServingWinner()) {
             ABTestCraft::getInstance()->pageCache->clearTestPages($test);
         }
+    }
+
+    /**
+     * Blocks were deleted by their own button. If they're still the page's, a draft just doesn't have them any more:
+     * Craft tells nobody of that. Its editor saves the draft right after, but only from 5.6.5 on. Before that, what
+     * was made from a variant (`{% cache %}` blocks, pages kept ready, Blitz's) went on showing them.
+     *
+     * @param mixed $ownerIds What they were in: the draft, or a block in it
+     */
+    private function afterTakenOutOf(mixed $ownerIds): void
+    {
+        FailOpen::run('Telling that a draft has fewer blocks', function () use ($ownerIds): void {
+            $elements = Craft::$app->getElements();
+            foreach (array_filter((array) $ownerIds, 'is_numeric') as $id) {
+                $owner = $elements->getElementById((int) $id, null, '*');
+                if ($owner === null) {
+                    continue;
+                }
+                $elements->invalidateCachesForElement($owner);
+                $draft = ElementHelper::rootElement($owner);
+                $test = $draft instanceof Entry ? $this->getLockingTest($draft) : null;
+                if ($test?->isServingWinner()) {
+                    ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+                }
+            }
+        });
     }
 
     /**

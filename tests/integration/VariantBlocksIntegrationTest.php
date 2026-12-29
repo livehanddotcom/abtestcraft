@@ -22,12 +22,14 @@ use livehand\abtestcraft\helpers\NestedElements;
 use livehand\abtestcraft\migrations\Install;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
+use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\tests\Support\Clock;
 use livehand\abtestcraft\tests\Support\EntryForm;
 use livehand\abtestcraft\tests\Support\RequestEnd;
 use livehand\abtestcraft\tests\Support\SwitchedOff;
 use livehand\abtestcraft\tests\Support\TestedPages;
 use yii\base\Event;
+use yii\caching\TagDependency;
 
 /**
  * Blocks of tested pages and their variants that are opened in a slideout and saved there, as with fields shown as cards
@@ -119,6 +121,52 @@ class VariantBlocksIntegrationTest extends Unit
             $this->publishWinner($test);
             $this->assertSame($variant, $this->shown($page, $on));
         }
+    }
+
+    /**
+     * R52-K6: someone deletes a card from a variant that's still the page's. Up to 5.6.4, Craft's editor doesn't save
+     * the draft after that, and nobody was told: what was made from the variant went on showing the card
+     *
+     * @dataProvider buttons
+     */
+    public function testEveryoneIsToldOfACardDeletedFromAVariant(string $button): void
+    {
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix] = $this->testOnAPageWithAGroup();
+        $plugin = ABTestCraft::getInstance();
+        $pageCache = $plugin->get('pageCache');
+        $plugin->set('pageCache', $recorder = new class extends PageCacheService {
+            /** @var int[] */
+            public array $cleared = [];
+
+            public function clearTestPages(Test $test): void
+            {
+                $this->cleared[] = (int) $test->id;
+            }
+        });
+        $this->undo[] = fn() => $plugin->set('pageCache', $pageCache);
+        $draft = $test->getVariantEntry();
+        $cache = Craft::$app->getCache();
+        $dependency = new TagDependency(['tags' => ["element::{$draft->id}"]]);
+
+        $cache->set('r52-k6', 'made from the variant', 60, $dependency);
+        EntryForm::of($draft, $this->admin)->$button($matrix, 'K');
+        $this->assertSame(['X'], $this->blockTitles($test->getVariantEntry(), $matrix));
+        $this->assertSame(['X', 'K'], $this->blockTitles($page, $matrix));
+        $this->assertFalse($cache->get('r52-k6'));
+        $this->assertSame([], $recorder->cleared, 'Blitz keeps no copies while the test is running');
+
+        // Shown to everyone since it won
+        $won = ['status' => Test::STATUS_COMPLETED, 'serveWinner' => true, 'winnerVariant' => Test::VARIANT_VARIANT];
+        Db::update('{{%abtestcraft_tests}}', $won, ['id' => $test->id]);
+        EntryForm::of($draft, $this->admin)->$button($matrix, 'X');
+        $this->assertSame([], $this->blockTitles($test->getVariantEntry(), $matrix));
+        $this->assertSame([(int) $test->id], $recorder->cleared);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function buttons(): array
+    {
+        return ["the card's menu" => ['takeOut'], 'a field shown as a list' => ['takeOutOfList']];
     }
 
     /**

@@ -26,6 +26,7 @@ This version has a small database update: it drops two indexes that nothing used
 - Visitors of a tested page could get the other version's `{% cache %}` blocks, if the site's own code had used such a block earlier in the same request (in a module, for example).
 - When a shop's orders couldn't be read just then (a locked table, say), an ended test's results were kept without their revenue, until Craft's data cache was cleared. They're now worked out again at the next view.
 - In a **Change this page** test on a site in several languages, the cards inside one of the variant's blocks keep their order when an entry is added inside one of them. A card that only the variant has went back to its old place (Craft 5.12.6 and later).
+- When the variant of a **Change this page** test has won and is shown to everyone, a card deleted from it is gone from the page at once. Blitz's copies of the page and its `{% cache %}` blocks could go on showing the card until the draft was saved (up to Craft 5.6.4).
 
 ## [1.11.1] - 2026-12-27
 
