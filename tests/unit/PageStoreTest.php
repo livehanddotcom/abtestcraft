@@ -140,6 +140,24 @@ final class PageStoreTest extends Unit
         $this->assertFalse($isReady(['control', 'variant'], later: 360), 'Nobody did');
     }
 
+    /** One that a visitor has made just before a price ends shows that price: whoever comes next has it made again */
+    public function testAPageThatsDueAgainASecondLaterIsTheNextVisitorsTurn(): void
+    {
+        $now = time();
+        $this->share($this->store());
+        $until = $now + 300;
+        $this->assertNull($this->html($this->store(), $until), 'The first one has it made');
+        $this->assertSame('page', $this->html($this->store(), $until), 'And nobody else');
+        $this->store()->change('control', function (KnownVersion $known) use ($until): bool {
+            $known->seen->keepUntil(0, $until + 1, $until);
+
+            return true;
+        });
+        $this->assertSame('page', $this->html($this->store(), $until));
+        $this->assertNull($this->html($this->store(), $until + 1));
+        $this->assertSame('page', $this->html($this->store(), $until + 1));
+    }
+
     public function testNoneIsWatchedWhileAnyVersionIsLeftAlone(): void
     {
         $now = time();

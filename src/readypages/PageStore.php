@@ -63,7 +63,8 @@ final class PageStore
         ['id' => $id, 'until' => $until] = $version->seen->pages()[$place];
         $key = $this->pageKey($label, $place);
         if ($until <= $now) {
-            $isTheirTurn = $until + self::GRACE <= $now || $this->cache->add("$key.again", 1, self::MAKING_IT_AGAIN);
+            $isTheirTurn = $until + self::GRACE <= $now
+                || $this->cache->add($this->turnKey($label, $place, $until), 1, self::MAKING_IT_AGAIN);
             if ($isTheirTurn) {
                 return null;
             }
@@ -190,10 +191,14 @@ final class PageStore
         return $this->set($key, $page, $life) && ($this->multiGet([$key])[$key] ?? null) === $page;
     }
 
-    /** The visitor whose turn it was to have a page made again got one that can't be kept */
-    public function letNextMakeIt(string $label, int $place): void
+    /**
+     * The visitor whose turn it was to have a page made again got one that can't be kept
+     *
+     * @param int $until When it was due
+     */
+    public function letNextMakeIt(string $label, int $place, int $until): void
     {
-        $this->cache->delete($this->pageKey($label, $place) . '.again');
+        $this->cache->delete($this->turnKey($label, $place, $until));
     }
 
     /** @return array{who: string, page: string}|null What keepLastPage() was given last, for an hour */
@@ -247,5 +252,11 @@ final class PageStore
     private function pageKey(string $label, int $place): string
     {
         return "$this->key.$label.$place";
+    }
+
+    /** Whose turn it is to have it made again. (The page they get can be due a second later: then it's another's.) */
+    private function turnKey(string $label, int $place, int $until): string
+    {
+        return $this->pageKey($label, $place) . ".again.$until";
     }
 }

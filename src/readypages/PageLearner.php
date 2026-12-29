@@ -169,7 +169,7 @@ final class PageLearner
             $end = PageLife::end($this->watch->duration, $this->begun, $statements, $tags);
             if ($end <= $this->now) {
                 // It shows what was there before that
-                $this->store->letNextMakeIt($label, $place);
+                $this->store->letNextMakeIt($label, $place, $known->seen->pages()[$place]['until']);
 
                 return true;
             }
