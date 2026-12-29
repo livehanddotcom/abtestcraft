@@ -6,7 +6,6 @@ namespace livehand\abtestcraft\readypages;
 
 use Craft;
 use craft\db\Table;
-use craft\helpers\StringHelper;
 use craft\web\Request;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
@@ -104,10 +103,6 @@ final class OtherTables
     /** What a shop works on all day in the control panel: no setting that could change every page */
     private const ORDERS = '/^commerce_(?:orders|order(?:adjustments|histories|notices)|lineitems|transactions'
         . '|customers|subscriptions|paymentsources|\w+_discountuses)$/';
-
-    /** What can change tables without saying which, or in a way that isn't looked into */
-    private const UNKNOWN_CHANGE = '/(?:^|;)[\s(]*(?:alter|call|copy|drop|exec|execute|load|refresh|rename)\b'
-        . '(?!\s+temporary)/i';
 
     /** @var array<string, bool>|null */
     private static ?array $craftsOwn = null;
@@ -239,7 +234,7 @@ final class OtherTables
     {
         if ($table === '') {
             // (Not in a page view: a site that calls its database's own procedures there does so every time)
-            if (preg_match(self::UNKNOWN_CHANGE, $sql) === 1 && !self::isPageView()) {
+            if (Sql::changesAny($sql) && !self::isPageView()) {
                 self::forgetAll();
             }
 
@@ -354,10 +349,16 @@ final class OtherTables
         return isset(self::$craftsOwn[$name]) || str_starts_with($name, 'abtestcraft_');
     }
 
-    /** A table's name without the prefix the site gives all of them */
-    private static function nameOf(string $table): string
+    /**
+     * What Craft or a plugin calls a table: its name without the prefix the site gives all of them. One that hasn't got
+     * that, or that's in another schema, is none of theirs, even if it's called the same: it has a `.` in front.
+     */
+    public static function nameOf(string $table): string
     {
-        return strtolower(StringHelper::removeLeft($table, (string) Craft::$app->getDb()->tablePrefix));
+        $prefix = (string) Craft::$app->getDb()->tablePrefix;
+        $isTheirs = !str_contains($table, '.') && stripos($table, $prefix) === 0;
+
+        return strtolower($isTheirs ? substr($table, strlen($prefix)) : ".$table");
     }
 
     /**

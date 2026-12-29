@@ -34,6 +34,7 @@ use yii\base\Controller;
 use yii\base\Event;
 use yii\base\Module;
 use yii\caching\TagDependency;
+use yii\db\Exception as DbException;
 use yii\queue\Queue;
 
 /**
@@ -522,7 +523,7 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->showTable('first');
-        $sql = sprintf($sql, self::TABLE);
+        $sql = sprintf($sql, self::TABLE, $this->ownSchema());
         $this->addToPage("<p id=\"extra\">{{ craft.app.db.createCommand('$sql').queryScalar() }}</p>");
         $this->assertSame('first', $this->extra($this->makeReady()));
         $this->assertTrue(self::isReady($this->visit(1)));
@@ -539,7 +540,85 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             'joined in parentheses' => ['SELECT [[hours]] FROM ({{%%sites}} CROSS JOIN %s)'],
             'in a list' => ['SELECT [[hours]] FROM {{%%sites}}, %s'],
             'after a remark' => ['SELECT [[hours]] FROM /* our own */ %s'],
+            "with the schema or database it's in" => ['SELECT [[hours]] FROM %2$s.%1$s'],
         ];
+    }
+
+    /** Where Craft's tables are: a schema on Postgres, a database on MySQL */
+    private function ownSchema(): string
+    {
+        $db = Craft::$app->getDb();
+
+        return $db->getIsPgsql() ? $db->getSchema()->defaultSchema : $db->createCommand('SELECT DATABASE()')->queryScalar();
+    }
+
+    /**
+     * A site can show what another application keeps next to Craft, in tables that can be called like Craft's
+     *
+     * @dataProvider otherApplications
+     */
+    public function testAnotherApplicationsTableIsntTakenForOneOfCrafts(bool $isInSchema, string $name): void
+    {
+        $db = Craft::$app->getDb();
+        if (!$isInSchema && (string) $db->tablePrefix === '') {
+            $this->markTestSkipped('Craft\'s tables have the same names here');
+        }
+        $schema = 'abtestcraft_shop';
+        $kind = $db->getIsPgsql() ? 'SCHEMA' : 'DATABASE';
+        $send = static fn(string $sql) => $db->createCommand($sql)->execute();
+        if ($isInSchema) {
+            try {
+                $send("CREATE $kind $schema");
+            } catch (DbException) {
+                $this->markTestSkipped("Mayn't create another one");
+            }
+        }
+        $table = $isInSchema ? "$schema.$name" : $name;
+        try {
+            // (Fails if there is one)
+            $send("CREATE TABLE $table (id integer NOT NULL PRIMARY KEY, hours varchar(20))");
+            $send("INSERT INTO $table VALUES (1, 'first')");
+            $this->keepReady();
+            $this->createTest(['trafficSplit' => 100]);
+            $this->addToPage("<p id=\"extra\">{{ craft.query().select('hours').from('$table').scalar() }}</p>");
+            $this->assertSame('first', $this->extra($this->makeReady()));
+            $this->assertTrue(self::isReady($this->visit(1)));
+
+            $send("UPDATE $table SET hours = 'second'");
+            $response = $this->visit(2);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame('second', $this->extra($response));
+        } finally {
+            $send($isInSchema ? "DROP $kind $schema" . ($db->getIsPgsql() ? ' CASCADE' : '') : "DROP TABLE $table");
+        }
+    }
+
+    /** @return array<string, array{bool, string}> */
+    public static function otherApplications(): array
+    {
+        return [
+            'in a schema of its own' => [true, 'notices'],
+            '... with a name of Craft\'s' => [true, 'users'],
+            'in the same, without the site\'s prefix' => [false, 'announcements'],
+        ];
+    }
+
+    public function testATablesNameSaysWhoseItIs(): void
+    {
+        $db = Craft::$app->getDb();
+        $before = $db->tablePrefix;
+        $names = [
+            '' => ['users' => 'users', 'Craft_Users' => 'craft_users', 'public.users' => '.public.users'],
+            'craft_' => ['users' => '.users', 'craft_Users' => 'users', 'CRAFT_USERS' => 'users', 'public.craft_users' => '.public.craft_users'],
+        ];
+        try {
+            foreach ($names as $prefix => $expected) {
+                $db->tablePrefix = $prefix;
+                $this->assertSame(array_values($expected), array_map(OtherTables::nameOf(...), array_keys($expected)));
+            }
+        } finally {
+            $db->tablePrefix = $before;
+        }
     }
 
     /**

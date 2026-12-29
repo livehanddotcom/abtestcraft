@@ -8,7 +8,6 @@ use Craft;
 use craft\db\Table;
 use craft\elements\db\ElementQuery;
 use craft\events\TemplateEvent;
-use craft\helpers\StringHelper;
 use craft\mutex\Mutex;
 use craft\web\Response;
 use craft\web\View;
@@ -391,10 +390,11 @@ final class RenderWatch
             $statement->sentWith($values, $age);
             $this->readWith($statement);
         }
-        foreach ($tables as $table) {
-            $table = StringHelper::removeLeft($table, (string) Craft::$app->getDb()->tablePrefix);
-            if (preg_match(self::HARMLESS_TABLES, $table) !== 1) {
-                $this->problem ??= 'write ' . ($table === '' ? Sql::verb($sql) : $table);
+        // (`public.sessions` comes as `sessions` too)
+        foreach (preg_grep('/\./', $tables, PREG_GREP_INVERT) ?: [] as $table) {
+            $name = OtherTables::nameOf($table);
+            if (preg_match(self::HARMLESS_TABLES, $name) !== 1) {
+                $this->problem ??= 'write ' . ($table === '' ? Sql::verb($sql) : ltrim($name, '.'));
             }
         }
     }

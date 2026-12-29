@@ -28,15 +28,19 @@ final class SqlTest extends Unit
             // As Craft writes them
             ['INSERT INTO "forms" ("name") VALUES (:qp0)', ['forms']],
             ['INSERT INTO `craft_forms` (`name`) VALUES (:qp0) ON DUPLICATE KEY UPDATE `name`=VALUES(`name`)', ['craft_forms']],
+            ['UPDATE öffnungszeiten SET von = 9', ['öffnungszeiten']],
             ['UPDATE "forms" SET "name"=:qp0 WHERE "id"=:qp1', ['forms']],
             ['DELETE FROM `forms` WHERE `id`=1', ['forms']],
-            ['TRUNCATE TABLE "public"."forms"', ['forms']],
+            // (With the schema or database it says a table is in: that can be another one than the site's)
+            ['TRUNCATE TABLE "public"."forms"', ['forms', 'public.forms']],
             ['WITH "EXCLUDED" AS (SELECT 1) INSERT INTO "forms" ("id") SELECT * FROM "EXCLUDED"', ['forms']],
             // As people do
             ["update forms\n  set name = 'x'", ['forms']],
             ['UPDATE LOW_PRIORITY IGNORE forms f SET f.name = 1', ['forms']],
             ['UPDATE ONLY forms SET name = 1', ['forms']],
-            ['INSERT IGNORE INTO shop.forms VALUES (1)', ['forms']],
+            ['INSERT IGNORE INTO shop.forms VALUES (1)', ['forms', 'shop.forms']],
+            ['UPDATE `shop` . `forms` f, answers SET f.name = answers.name', ['forms', 'shop.forms', 'answers']],
+            ['DELETE FROM site.public.forms', ['forms', 'public.forms']],
             ['REPLACE INTO forms VALUES (1)', ['forms']],
             ['INSERT forms SET name = 1', ['forms']],
             ['REPLACE LOW_PRIORITY forms (name) VALUES (1)', ['forms']],
@@ -56,6 +60,13 @@ final class SqlTest extends Unit
             ['WITH gone AS (DELETE FROM forms RETURNING id) INSERT INTO old SELECT id FROM gone', ['old', 'forms']],
             ['WITH old AS (SELECT id FROM forms) DELETE FROM answers USING old WHERE old.id = form', ['answers']],
             ["SET NAMES utf8; UPDATE a SET b = 1;\nDELETE FROM c; /* and */ DELETE FROM d", ['a', 'c', 'd']],
+            // Whatever a text or remark says between them
+            ["INSERT INTO forms VALUES ('Write; call us; update it'); DELETE FROM answers", ['forms', 'answers']],
+            ["INSERT INTO forms VALUES ('C:\\'); UPDATE answers SET note = 'x'", ['forms', 'answers']],
+            ["-- the shop's\nUPDATE forms SET name = 1;\n-- it's done\nDELETE FROM answers", ['forms', 'answers']],
+            ["# the shop's\nUPDATE forms SET name = 1;\n# it's done\nDELETE FROM answers", ['forms', 'answers']],
+            ["UPDATE forms SET size = 5--3; UPDATE answers SET size = 1", ['forms', 'answers']],
+            ["UPDATE forms SET data = data #- '{size}'; UPDATE answers SET size = 1", ['forms', 'answers']],
             // Which ones can't be told
             ['CREATE TABLE forms (id int)', ['']],
             ['ALTER TABLE forms ADD name text', ['']],
@@ -97,6 +108,7 @@ final class SqlTest extends Unit
                 ['elements', 'forms', 'answers'],
             ],
             ['select name from forms, answers a,questions as q where 1', ['forms', 'answers', 'questions']],
+            ['SELECT ö.von FROM öffnungszeiten ö JOIN läden ON läden.id = ö.laden', ['öffnungszeiten', 'läden']],
             ['SELECT (SELECT COUNT(*) FROM answers WHERE form = f.id) FROM forms f', ['answers', 'forms']],
             ['WITH some AS (SELECT * FROM forms) SELECT * FROM some', ['forms']],
             ["SELECT *\nFROM\n\tforms\nNATURAL JOIN answers", ['forms', 'answers']],
@@ -158,12 +170,65 @@ final class SqlTest extends Unit
         $this->assertSame('', Sql::verb(''));
     }
 
+    /** @dataProvider changesOfAny */
+    public function testWhetherItCanChangeAnyTable(string $sql, bool $isAny): void
+    {
+        $this->assertSame($isAny, Sql::changesAny($sql), $sql);
+    }
+
+    /** @return array<int, array{string, bool}> */
+    public static function changesOfAny(): array
+    {
+        return [
+            ['CALL work_out_prices()', true],
+            ["/* every night */ CALL work_out_prices()", true],
+            ["-- every night\nCALL work_out_prices()", true],
+            ['UPDATE forms SET name = 1; CALL work_out_prices()', true],
+            ["DO $$ BEGIN UPDATE prices SET price = 1; END $$", true],
+            ["DO LANGUAGE plpgsql 'BEGIN UPDATE prices SET price = 1; END'", true],
+            ['ALTER TABLE forms ADD name text', true],
+            ['DROP TABLE forms', true],
+            ["LOAD DATA INFILE 'forms.csv' INTO TABLE forms", true],
+            ['CREATE OR REPLACE TABLE forms AS SELECT * FROM new_forms', true],
+            ['create or replace view forms as select * from new_forms', true],
+            ['CREATE OR REPLACE TEMP VIEW forms AS SELECT 1', false],
+            ['DROP TEMPORARY TABLE forms', false],
+            ['CREATE TABLE forms (id int)', false],
+            ["DO RELEASE_LOCK('import')", false],
+            ['DO SLEEP(1)', false],
+            ["INSERT INTO forms VALUES ('Write; call us')", false],
+            ["INSERT INTO forms VALUES ('&nbsp;Load more')", false],
+        ];
+    }
+
+    public function testWhetherItCanDeleteRows(): void
+    {
+        foreach (['DELETE FROM a', "/* old */ truncate a", 'REPLACE INTO a VALUES (1)', 'UPDATE a SET b = 1; DELETE FROM c'] as $sql) {
+            $this->assertTrue(Sql::canDelete($sql), $sql);
+        }
+        foreach (['UPDATE a SET b = 1', "INSERT INTO a VALUES ('No; delete it')"] as $sql) {
+            $this->assertFalse(Sql::canDelete($sql), $sql);
+        }
+    }
+
+    public function testWhatTablesAreCalled(): void
+    {
+        $sql = 'SELECT * FROM (SELECT * FROM "forms" "f" INNER JOIN `shop`.`answers` AS a ON 1 WHERE 1) "sub"'
+            . ' LEFT JOIN questions USING (id) JOIN topics WHERE 1';
+        $this->assertSame(
+            [['forms', 'f'], ['answers', 'a'], ['shop.answers', 'a'], ['questions', ''], ['topics', '']],
+            Sql::namedTables($sql),
+        );
+    }
+
     /** An import can send megabytes at once. (What follows is done for each table: so each is named once.) */
     public function testALongStatementIsQuick(): void
     {
         $long = 'INSERT INTO "forms" ("name") VALUES ' . str_repeat("('Some text; update it from here'), ", 50_000) . "('x')";
         $started = microtime(true);
-        $this->assertSame(['forms', ''], Sql::writtenTables($long));
+        $this->assertSame(['forms'], Sql::writtenTables($long));
+        // (Where it isn't sure what's in quotes)
+        $this->assertSame(['forms', ''], Sql::writtenTables("$long, ('It is a \\')"));
         $this->assertSame([], Sql::writtenTables('SELECT ' . str_repeat('a, ', 300_000) . 'b FROM c'));
         $this->assertSame(['c'], Sql::readTables('SELECT ' . str_repeat('(a), ', 100_000) . 'b FROM c'));
         $many = implode(', ', range(1, 50_000));

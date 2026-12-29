@@ -16,9 +16,12 @@ final class Sql
     private const READING = '/^(?:(?:select|show|set|savepoint|release|rollback|begin|start|commit|explain|describe'
         . '|values|table)\b|\z)/i';
 
-    /** A name in quotes, or a word that isn't a number */
-    private const WORD = '(?:`[^`]+`|"[^"]+"|(?!\d+\b)[\w$]+)';
+    /** A name in quotes, or a word that isn't a number. (Both databases take letters of any language for a name) */
+    private const WORD = '(?:`[^`]+`|"[^"]+"|(?!\d+\b)[\w$\x80-\xff]+)';
     private const NAME = '(?:' . self::WORD . '\s*\.\s*){0,2}' . self::WORD;
+
+    /** What the database itself keeps there: nothing of a site's */
+    private const OF_DATABASE = '/^(?:information_schema|pg_catalog|performance_schema|mysql|sys)$/i';
 
     /** What tables come after. (Not a column that's called so: `"from"`. And `TABLE forms` is short for a SELECT) */
     private const FROM = '(?<![\w`"$.])(?:from|table)(?![\w$])';
@@ -34,12 +37,25 @@ final class Sql
     private const READ = '/(?:' . self::FROM . '|' . self::JOIN . ')[\s(]*+(' . self::TABLE
         . '(?:\s*,\s*' . self::TABLE . ')*)/i';
 
+    /** What can come after a table that isn't given another name */
+    private const GOES_ON = '(?:on|using|where|set|natural|inner|cross|left|right|full|outer|join|straight_join|group'
+        . '|order|having|limit|offset|fetch|for|union|except|intersect|window|returning|use|force|ignore|partition'
+        . '|tablesample)\b';
+
     /** What comes between FROM and the statement's next part, if there's nothing in parentheses */
     private const LIST = '/' . self::FROM . '([^;]*?)(?=(?<![\w`"$.])(?:from|where|group|order|having|limit|offset'
         . '|fetch|union|except|intersect|window|for|set|returning)(?![\w`"$])|;|\z)/i';
 
     private const TEXT = "'(?:[^'\\\\]++|\\\\.)*+'";
     private const REMARK = '/\*.*?\*/|--[^\n]*+';
+
+    /** One of them that both databases take for one, and what's left when they weren't told apart */
+    private const SURE_REMARK = '/\*.*?\*/|--(?=\s|\z)[^\n]*+';
+    private const UNSURE = "~'|#|--|/\*|\*/~";
+
+    /** What can change tables without saying which, or in a way that isn't looked into */
+    private const CHANGING_ANY = '/^(?:(?:alter|call|copy|create\s+or\s+replace|drop|execute|exec|load|refresh'
+        . '|rename)\b(?!\s+temp(?:orary)?\b)|do\b(?!\s+(?:sleep|\w+_locks?)\s*\())/i';
 
     /** What can stand between a verb and its table */
     private const HOW = '(?:(?:ignore|low_priority|high_priority|delayed|quick|only|or\s+\w+)\s+)*+';
@@ -63,10 +79,7 @@ final class Sql
     public static function writtenTables(string $sql): array
     {
         $tables = [];
-        // (A site's own code can send several at once)
-        $statements = str_contains($sql, ';') ? preg_split('~;\s*(?=[\w(/#-])~', $sql) : null;
-        foreach ($statements ?: [$sql] as $statement) {
-            $statement = preg_replace('~' . self::BEFORE . '~s', '', $statement) ?? $statement;
+        foreach (self::statements($sql) as $statement) {
             if (preg_match(self::READING, $statement) === 1) {
                 continue;
             }
@@ -78,6 +91,37 @@ final class Sql
         }
 
         return array_values(array_unique($tables));
+    }
+
+    /** Whether it can change any table: a procedure in the database, say, or how a table is built */
+    public static function changesAny(string $sql): bool
+    {
+        return preg_grep(self::CHANGING_ANY, self::statements($sql)) !== [];
+    }
+
+    /** Whether it can delete rows. (The database can delete those of another table with them: `ON DELETE CASCADE`.) */
+    public static function canDelete(string $sql): bool
+    {
+        return preg_grep('/^(?:delete|truncate|replace|merge|with)\b/i', self::statements($sql)) !== [];
+    }
+
+    /** @return string[] Each from its first word on: a site's own code can send several at once */
+    private static function statements(string $sql): array
+    {
+        $statements = str_contains($sql, ';') ? preg_split('~;\s*(?=[\w(/#-])~', self::withoutTexts($sql)) : null;
+
+        return array_map(
+            static fn(string $one): string => preg_replace('~' . self::BEFORE . '~s', '', $one) ?? $one,
+            $statements ?: [$sql],
+        );
+    }
+
+    /** ... without what's in quotes, where anything can be. (With it if that isn't sure.) */
+    private static function withoutTexts(string $sql): string
+    {
+        $without = preg_replace('~' . self::TEXT . '|' . self::SURE_REMARK . '~s', ' ', $sql) ?? $sql;
+
+        return preg_match(self::UNSURE, $without) === 1 ? $sql : $without;
     }
 
     /** @return string[] */
@@ -97,7 +141,7 @@ final class Sql
         $one = '/^(?:' . self::ADDED . '|' . self::ADDED_SHORT . '|' . self::DELETED . ')/i';
 
         return match (true) {
-            preg_match($one, $statement, $found) === 1 => [self::name((string) end($found))],
+            preg_match($one, $statement, $found) === 1 => self::names((string) end($found)),
             preg_match('/^' . self::UPDATED . '/i', $statement, $found) === 1 => self::readTables("from $found[1]"),
             preg_match('/^' . self::TRUNCATED . '/i', $statement, $found) === 1 => self::namesIn([$found[1]]),
             default => [''],
@@ -118,6 +162,22 @@ final class Sql
         preg_match_all(self::READ, $sql, $found);
 
         return array_values(array_unique(self::namesIn([...$found[1], ...$lists])));
+    }
+
+    /**
+     * The tables in a statement that Craft built
+     *
+     * @return list<array{string, string}> Each with the name it's given there, '' if none
+     */
+    public static function namedTables(string $sql): array
+    {
+        preg_match_all(self::READ, $sql, $found);
+        $named = [];
+        foreach (self::tablesIn($found[1]) as [$table, $as]) {
+            array_push($named, ...array_map(static fn(string $name) => [$name, $as], self::names($table)));
+        }
+
+        return $named;
     }
 
     /**
@@ -157,16 +217,27 @@ final class Sql
      */
     private static function namesIn(array $lists): array
     {
-        $names = [];
+        return array_merge([], ...array_map(static fn(array $table) => self::names($table[0]), self::tablesIn($lists)));
+    }
+
+    /**
+     * @param string[] $lists
+     * @return list<array{string, string}> Each table, and the name it's given; '' if none
+     */
+    private static function tablesIn(array $lists): array
+    {
+        $tables = [];
+        $one = '/^[\s(]*+' . self::TO_NAME . '(' . self::NAME . ')(?:\s+(?:as\s+)?(?!' . self::GOES_ON . ')('
+            . self::WORD . '))?/i';
         foreach ($lists as $list) {
             foreach (preg_split('/,|' . self::JOIN . '/i', $list) ?: [] as $table) {
-                if (preg_match('/^[\s(]*+' . self::TO_NAME . '(' . self::NAME . ')/i', $table, $found) === 1) {
-                    $names[] = self::name($found[1]);
+                if (preg_match($one, $table, $found) === 1) {
+                    $tables[] = [$found[1], trim($found[2] ?? '', '`"')];
                 }
             }
         }
 
-        return $names;
+        return $tables;
     }
 
     /** What it does, in a word: `create`, `call` */
@@ -181,10 +252,16 @@ final class Sql
         return preg_match('/\brand(?:om)?\s*\(/i', $sql) === 1;
     }
 
-    private static function name(string $quoted): string
+    /**
+     * @return string[] A table's name, and the one with the schema (with MySQL: the database) it says that it's in.
+     *         That can be the site's own, or another next to it.
+     */
+    private static function names(string $quoted): array
     {
-        $parts = explode('.', strtr($quoted, ['`' => '', '"' => '']));
+        $parts = array_map('trim', explode('.', strtr($quoted, ['`' => '', '"' => ''])));
+        $name = (string) array_pop($parts);
+        $schema = (string) array_pop($parts);
 
-        return trim((string) end($parts));
+        return $schema === '' || preg_match(self::OF_DATABASE, $schema) === 1 ? [$name] : [$name, "$schema.$name"];
     }
 }
