@@ -849,6 +849,8 @@ return [
 - **`ip`**: your site uses the visitor's IP address, but not for what a page shows (it logs it, for example).
 - **`call`**: your pages ask another server for something that's the same for everyone. Don't list it if that server counts your visitors: a ready page doesn't ask it.
 
+Give every [Sprig](https://plugins.craftcms.com/sprig) component on a tested page an ID: `{{ sprig('_components/news', {}, {id: 'latest-news'}) }}`. Without one, Sprig makes up a new one for each visitor, so no two of them get the same page and it's never ready.
+
 ### What ABTestCraft can't see
 
 Some things change a page without telling Craft or its database: a file your own code reads (one that closes the site for maintenance, say), data another system writes to the database, the time of day. A ready page can show them as they were up to half an hour ago. If that's too long for a page, let it say how long it's right (`{% expires in 5 minutes %}`), or that it's for one visitor only (`{% header "Cache-Control: private" %}`). It's then made for each visitor, as before.
