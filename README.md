@@ -817,6 +817,7 @@ Visitors are assigned, counted and given their cookies exactly as before: result
 
 - when something on it changes: an entry, asset, category, global set, product, price or form, the test or its goals, a template, a config file, or anything else that was read from the database for it (so a page with a list of the most read articles is made again each time someone reads one);
 - when any entry or draft is saved, if it has a list that any entry could be in (one without a section, the pages below it, `relatedTo`). While an editor is writing, that's every few seconds, so until they're done such a page is made for each visitor as before;
+- when any entry, category or product is saved, if you use SEOmatic: it then updates a table that it reads for every page;
 - after a deployment. If PHP is set not to look for changed files (`opcache.validate_timestamps=0`), it runs the old code until it's restarted or its cache is cleared, which deployments to such a server do last. Pages get ready again from then on;
 - when an entry on the site goes live or expires, and at every full and half hour;
 - earlier if the page says how long it's right (`{% expires in 5 minutes %}`, Craft 5.2 or later).
