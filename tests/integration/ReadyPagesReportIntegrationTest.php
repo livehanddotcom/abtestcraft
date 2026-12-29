@@ -87,7 +87,7 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $site = Craft::$app->getSites()->getSiteById((int) $test->siteId);
         $page = "- /pages/original-page on {$site->handle} (test #{$test->id})";
         // (Whoever comes to another address than this one has the page made for them. Get help never has IP addresses)
-        $base = str_replace('127.0.0.1', '[ip]', rtrim((string) $site->getBaseUrl(), '/'));
+        $base = str_replace('127.0.0.1', '[ip]', $this->baseUrl);
         $none = 'in the last hour, or since the last change to it';
         $this->assertStringContainsString("\n$page: no visitors at $base $none", $this->report());
         $said = $this->report('hidden');
