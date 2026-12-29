@@ -99,6 +99,8 @@ jobs:
             port: 5432
             craft: ''
             commerce: '1'
+            # Many older sites have one: here and on one with MySQL
+            prefix: craft_
           # MySQL too: Craft Cloud, and most Commerce hosts, run it
           - label: Commerce, MySQL, PHP 8.2, newest Craft
             php: '8.2'
@@ -118,6 +120,7 @@ jobs:
             db: mysql
             port: 3306
             craft: '5.9.6'
+            prefix: craft_
           # From 5.9.18 to 5.9.23, the last 5.9, Craft saved what's inside a draft's own blocks in a way of its own
           - label: Postgres, PHP 8.3, Craft 5.9.23
             php: '8.3'
@@ -206,6 +209,7 @@ jobs:
           DB_NAME: craft
           DB_USER: craft
           DB_PASSWORD: craft
+          DB_TABLE_PREFIX: ${{ matrix.prefix }}
           CRAFT_VERSION: ${{ matrix.craft }}
           UPGRADE_FROM: ${{ matrix.upgrade }}
           COMMERCE: ${{ matrix.commerce }}

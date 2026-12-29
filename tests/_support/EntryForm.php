@@ -320,6 +320,9 @@ class EntryForm
         $isCpRequest = $request->getIsCpRequest();
         // (which these ask for)
         $request->setIsCpRequest($isCpRequest || $controller !== null);
+        // (Craft 5.9 has a CSRF token in its answers to the control panel, and looks at the cookies for it)
+        $cookieKey = $request->cookieValidationKey;
+        $request->cookieValidationKey = $cookieKey ?: 'abtestcraft-test-cookie-key';
 
         Craft::$app->getUser()->setIdentity($this->user);
         $_SERVER['REQUEST_METHOD'] = 'POST';
@@ -347,6 +350,7 @@ class EntryForm
         } finally {
             [$identity, Craft::$app->controller, $method] = $before;
             $request->setIsCpRequest($isCpRequest);
+            $request->cookieValidationKey = $cookieKey;
             Craft::$app->getUser()->setIdentity($identity);
             $request->setBodyParams([]);
             $request->getHeaders()->remove('Accept');

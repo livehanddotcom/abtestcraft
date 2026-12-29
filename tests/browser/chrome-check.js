@@ -140,6 +140,13 @@ async function submitForm(v, how) {
   const fx = php('setup');
   submitForm.testId = fx.testId;
   const counts = () => php('count', String(fx.testId));
+  // A form that has to be counted: GitHub's machines can take longer than submitForm() waits. Then a moment more, as
+  // it mustn't be counted twice.
+  const countsOnce = async before => {
+    for (let i = 0; i < 10 && (counts().form || 0) === (before.form || 0); i++) await sleep(500);
+    await sleep(800);
+    return counts();
+  };
   const chrome = await startChrome();
   let v;
   const title = () => v.js("var h=document.getElementById('page-title');return h?h.textContent:null;");
@@ -182,8 +189,7 @@ async function submitForm(v, how) {
     await submitForm(v, 'already');
     const c4i = counts();
     check('…nor one that fails while an earlier message is still shown', (c4i.form || 0) === (c4f.form || 0), JSON.stringify([c4f, c4i]));
-    await submitForm(v, 'hidden');
-    const c4h = counts();
+    const c4h = await countsOnce(await submitForm(v, 'hidden'));
     check('…and is counted once its message appears (shown by removing the hidden attribute)', (c4h.form || 0) === (c4g.form || 0) + 1, JSON.stringify([c4g, c4h]));
 
     // Back to the tested page: no new visitor; restored from the back/forward cache means no new impression
@@ -204,7 +210,7 @@ async function submitForm(v, how) {
     v = await newVisitor(chrome.port);
     await v.go(fx.tested);
     const t0 = await submitForm(v, 'toast');
-    const t1 = counts();
+    const t1 = await countsOnce(t0);
     check('a form whose thank-you message is a fixed-position toast is counted', (t1.form || 0) === (t0.form || 0) + 1, JSON.stringify([t0, t1]));
     await v.close();
 
@@ -212,7 +218,7 @@ async function submitForm(v, how) {
     v = await newVisitor(chrome.port);
     await v.go(fx.tested);
     const f0 = await submitForm(v, 'fade');
-    const f1 = counts();
+    const f1 = await countsOnce(f0);
     check('a transparent toast fading in counts once', (f1.form || 0) === (f0.form || 0) + 1, JSON.stringify([f0, f1]));
     await v.close();
 
@@ -220,7 +226,7 @@ async function submitForm(v, how) {
     v = await newVisitor(chrome.port);
     await v.go(fx.tested);
     const a0 = await submitForm(v, 'animate');
-    const a1 = counts();
+    const a1 = await countsOnce(a0);
     check('a message a script fades in after a delay counts once', (a1.form || 0) === (a0.form || 0) + 1, JSON.stringify([a0, a1]));
     await v.close();
 

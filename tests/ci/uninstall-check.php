@@ -38,6 +38,7 @@ $expected = [
     'abtestcraft_visitor_goals',
     'abtestcraft_visitors',
 ];
+$expected = array_map(static fn(string $name) => Craft::$app->getDb()->tablePrefix . $name, $expected);
 
 $craft = function(string ...$args) use ($siteDir): void {
     $command = array_merge([PHP_BINARY, $siteDir . '/craft'], $args, ['--interactive=0']);

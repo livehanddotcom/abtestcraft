@@ -8,6 +8,7 @@
 # Environment:
 #   DB_DRIVER      pgsql or mysql
 #   DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD
+#   DB_TABLE_PREFIX  optional; what all tables' names begin with (e.g. craft_, as on many older sites)
 #   CRAFT_VERSION  optional Craft version to install (e.g. 5.0.0); default is the newest
 #   UPGRADE_FROM   optional ABTestCraft release to start from (e.g. 1.0.0): installs it
 #                  from Packagist, records visitor traffic with it, upgrades to this
@@ -129,7 +130,7 @@ CRAFT_DB_DATABASE=${DB_NAME}
 CRAFT_DB_USER=${DB_USER}
 CRAFT_DB_PASSWORD=${DB_PASSWORD}
 CRAFT_DB_SCHEMA=${DB_SCHEMA}
-CRAFT_DB_TABLE_PREFIX=
+CRAFT_DB_TABLE_PREFIX=${DB_TABLE_PREFIX:-}
 ENV
 # Variables already in the environment win over .env (ddev sets its own CRAFT_DB_*),
 # so export these too
@@ -191,7 +192,7 @@ CRAFT_DB_DSN="${DB_DRIVER}:host=${DB_HOST};port=${DB_PORT};dbname=${DB_NAME}"
 CRAFT_DB_USER=${DB_USER}
 CRAFT_DB_PASSWORD=${DB_PASSWORD}
 CRAFT_DB_SCHEMA=${DB_SCHEMA}
-CRAFT_DB_TABLE_PREFIX=
+CRAFT_DB_TABLE_PREFIX=${DB_TABLE_PREFIX:-}
 SECURITY_KEY=${SECURITY_KEY}
 DEFAULT_SITE_URL=${SITE_URL}
 # A disposable site at this URL: turns on the front-end and console command tests
