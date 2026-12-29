@@ -179,8 +179,9 @@ final class PageRequest
             Craft::$app->getVersion(),
             $plugin->getVersion(),
             $plugin->getSettings()?->toArray(),
-            // (A new version of the site is often put in a folder of its own)
+            // (A new version of the site is often put in a folder of its own. On Craft Cloud, its built files are.)
             realpath((string) Craft::getAlias('@config')),
+            Craft::getAlias('@artifactBaseUrl', false),
             $values,
         ], JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
     }

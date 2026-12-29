@@ -50,11 +50,11 @@ final class UsedFiles
     /** A table it reads: `->from('{{%opening_hours}}')`, or the one of a record */
     private const READS = '/(?:from|join|\btableName)\b[^;]{0,300}?\{\{%(\w+)\}\}/i';
 
-    /** @var array<string, string>|null What's in the files that are code, once it's asked for */
-    private ?array $code = null;
-
-    /** @param string[] $all Files and folders */
-    private function __construct(public readonly array $all)
+    /**
+     * @param string[] $all Files and folders
+     * @param array<string, string>|null $code What's in the ones that are code, once it's asked for
+     */
+    private function __construct(public readonly array $all, private ?array $code = null)
     {
     }
 
@@ -68,7 +68,7 @@ final class UsedFiles
         $packages = Craft::$app->getPath()->getVendorPath() . self::PACKAGES;
         $settings = (string) Craft::getAlias('@dotenv', false);
 
-        return new self(array_values(array_unique([
+        $files = new self(array_values(array_unique([
             ...$templates,
             ...array_map('dirname', $templates),
             ...self::templateFolders(),
@@ -78,6 +78,9 @@ final class UsedFiles
             Craft::$app->getConfig()->configDir,
             ...array_filter([$packages, $settings], 'is_file'),
         ])));
+        $named = self::withoutPackages(NamedFiles::in($files->code()));
+
+        return new self(array_values(array_unique([...$files->all, ...$named])), $files->code);
     }
 
     /** Whether the site's own code that ran so far can start PHP's row of chance numbers itself */

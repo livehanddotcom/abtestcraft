@@ -390,6 +390,91 @@ final class ReadyPagesChangesIntegrationTest extends Unit
     }
 
     /**
+     * One that isn't code, and that the page doesn't link to
+     *
+     * @dataProvider files
+     * @param string $name In the web root
+     * @param string $before What it begins with
+     * @param string $after What's in it later (shorter: a file's time is in whole seconds)
+     * @param string $code The site's, which reads it
+     */
+    public function testWhatAPageTakesFromAFileIsSeenAtOnce(
+        string $name,
+        string $before,
+        string $after,
+        string $code,
+        string $twig = '{{ craft.app.params.read }}',
+    ): void {
+        $file = CRAFT_ROOT_PATH . "/web/$name";
+        $this->assertDirectoryDoesNotExist(dirname($file));
+        try {
+            FileHelper::writeToFile($file, "$before for now");
+            $this->keepReady(code: $code);
+            $this->createTest(['trafficSplit' => 100]);
+            $this->addToPage("<p id=\"extra\">$twig</p>");
+            $this->makeReady();
+            $response = $this->visit(1);
+            $this->assertTrue(self::isReady($response));
+            $this->assertStringContainsString($before, $this->extra($response));
+
+            FileHelper::writeToFile($file, $after);
+            $response = $this->visit(2);
+            $this->assertFalse(self::isReady($response));
+            $this->assertStringContainsString($after, $this->extra($response));
+        } finally {
+            FileHelper::removeDirectory(dirname($file));
+        }
+    }
+
+    /** @return array<string, string[]> */
+    public static function files(): array
+    {
+        return [
+            'a picture that is put into the page' => [
+                'icons/clock.svg',
+                '<svg><title>Open</title></svg>',
+                '<svg><title>Closed</title></svg>',
+                '',
+                "{{ svg('@webroot/icons/clock.svg') }}",
+            ],
+            'one that a module reads' => [
+                'prices/today.txt',
+                'Yoga 20',
+                'Yoga 25',
+                "Craft::\$app->params['read'] = file_get_contents(dirname(__DIR__) . '/web/prices/today.txt');",
+            ],
+            // (Their names on the page are new ones, then. A plugin knows where the list is.)
+            "the list of the site's built files" => [
+                'built/.vite/manifest.json',
+                'app.1a2b.css',
+                'app.3c4d.css',
+                "Craft::\$app->params['read'] = file_get_contents("
+                    . "implode('/', [dirname(__DIR__), 'web', 'built', '.vite', 'manifest' . '.json']));",
+                '<link rel="stylesheet" href="https://static.example.com/built/{{ craft.app.params.read }}">',
+            ],
+        ];
+    }
+
+    /** There they're in a folder of their own for each version of the site, and often nothing else is new */
+    public function testNewBuiltFilesOnCraftCloudAreUsedAtOnce(): void
+    {
+        $file = CRAFT_TESTS_PATH . '/_output/version';
+        file_put_contents($file, '1');
+        $address = "'https://cdn.example.com/builds/' . file_get_contents('$file')";
+        $this->keepReady(code: "Craft::setAlias('@artifactBaseUrl', $address);");
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<p id="extra">{{ alias("@artifactBaseUrl/app.css") }}</p>');
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        file_put_contents($file, '2');
+        $response = $this->visit(2);
+        unlink($file);
+        $this->assertFalse(self::isReady($response));
+        $this->assertSame('https://cdn.example.com/builds/2/app.css', $this->extra($response));
+    }
+
+    /**
      * A table of a plugin's or the site's own, that an import writes to, or a queue job
      *
      * @dataProvider writes
