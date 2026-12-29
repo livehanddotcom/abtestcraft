@@ -91,6 +91,12 @@ class ReadStatementTest extends Unit
                 "SELECT title FROM elements_sites WHERE slug <> 'this or (that -- it''s' AND elementId = 5 -- or any",
                 [5],
             ],
+            'the titles of the blocks of a page' => [
+                'SELECT es.title FROM elements_owners o JOIN elements_sites es ON es.elementId = o.elementId WHERE o.ownerId = 5',
+                [5],
+            ],
+            'in parentheses of its own' => ["select title from elements_sites where ((siteId = 1) and (elementId in (5)))", [5]],
+            "a text in MySQL's other quotes" => ['SELECT title FROM elements_sites WHERE slug <> "this or it\'s" AND elementId = "5"', [5]],
             'none' => ['SELECT price FROM offers WHERE id = 5', []],
         ];
     }
@@ -127,6 +133,21 @@ class ReadStatementTest extends Unit
             'by another column' => ["$title elementId = siteId"],
             'by another statement' => ["$title elementId IN (SELECT id FROM entries WHERE id = 5)"],
             'two statements' => ["$title elementId = 5 UNION SELECT title FROM elements_sites"],
+            'all but one, compared' => ["$title (elementId = 5 AND siteId = 1) = 0"],
+            'all but one, the other way round' => ["$title 0 = (siteId = 1 AND elementId = 5)"],
+            'all but one, in words' => ["$title (siteId = 1 AND elementId = 5) IS NOT TRUE"],
+            "all but one, with MySQL's sign" => ["$title siteId = 1 AND !(siteId = 1 AND elementId = 5)"],
+            // (Only MySQL takes the backslash for part of what comes next, so there this isn't a statement)
+            'or others, after a backslash' => ["$title elementId = 5 AND uri = 'a\\' OR slug = 'news'"],
+            "or others, between apostrophes in MySQL's other quotes" => [
+                "$title elementId = 5 AND slug <> \"it's\" OR slug = \"that's\"",
+            ],
+            'or others, after what MySQL takes for a sum' => ["$title elementId = 5 AND siteId = 2--1 OR slug = 'news'"],
+            "only in one of MySQL's remarks" => ["$title siteId = 1 # AND elementId = 5"],
+            'the blocks in the blocks of a page' => [
+                'SELECT es.title FROM elements_owners o JOIN elements_owners inside ON inside.ownerId = o.elementId'
+                    . ' JOIN elements_sites es ON es.elementId = inside.elementId WHERE o.ownerId = 5',
+            ],
             'only in a remark' => ["SELECT title FROM elements_sites -- WHERE elementId = 5"],
             'only in a remark, further on' => ["$title siteId = 1 /* AND elementId = 5 */"],
             'by a value it was sent without' => ["$title elementId = :id", ['other' => 5]],

@@ -10,8 +10,13 @@ namespace livehand\abtestcraft\readypages;
  */
 final class SureConditions
 {
-    /** Texts (but a number is one), and remarks */
-    private const TEXTS = "~'(\d+)'|('(?:[^'\\\\]++|\\\\.|'')*+')|--[^\n]*|/\*.*?\*/~s";
+    /** A number (1) or another text (2), a name or, with MySQL, a text (3), and remarks */
+    private const TEXTS = "~'(\d+)'|('(?:[^'\\\\]++|\\\\.|'')*+')|\"((?:[^\"\\\\]++|\\\\.|\"\")*+)\"|--(?=\s|$)[^\n]*"
+        . '|/\*.*?\*/~s';
+
+    /** What's in parentheses (2) with what's before them (1); and nothing after them that they're only a part of (3) */
+    private const PARENTHESES = '/(\w+|[^\s\w])?\s*\(([^()]*)\)(?=(\s*(?:$|[);]|(?:and|x?or|on|where|group|order|having'
+        . '|limit|offset|for|union|natural|inner|cross|left|right|full|join)\b))?)/i';
 
     /** What the statement's parts begin with */
     private const PARTS = '/\b((?:(?:natural|inner|cross|left|right|full)\s+)*(?:outer\s+)?join|where|group\s+by|having'
@@ -19,6 +24,9 @@ final class SureConditions
 
     /** A table, the name it's given, and what it's joined by */
     private const TABLE = '/^(?:only\s+)?(?:\w+\.)?(\w+)(?:\s+(?:as\s+)?(?!on\b)(\w+))?(?:\s+on\b(.*))?$/is';
+
+    /** In parentheses after one of these is something that has to be true like the rest */
+    private const BEFORE_CONDITIONS = ['', '(', 'and', 'on', 'where'];
 
     private const SAME = '/^(\w+\.\w+)\s*=\s*(\w+\.\w+)$/';
     private const VALUE = '/^(?:(\w+)\.)?(\w+)\s*(?:=\s*([^\s.]+)|\bin\s*\[([^\]]*)\])$/i';
@@ -42,9 +50,10 @@ final class SureConditions
         $sql = self::withoutParentheses($sql);
         $parts = preg_split(self::PARTS, $sql, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [];
         $first = preg_split('/\bfrom\b/i', (string) array_shift($parts)) ?: [];
+        // (A quote or remark that's left means that the texts were taken for something else)
         $isSimple = count($first) === 2
             && preg_match_all('/\bselect\b/i', $sql) === 1
-            && preg_match('/\b(?:x?or|case)\b|\|\|/i', $sql) !== 1;
+            && preg_match('~\b(?:x?or|case)\b|\|\||[\'"#]|--|/\*|\*/~i', $sql) !== 1;
         if (!$isSimple) {
             return null;
         }
@@ -67,29 +76,43 @@ final class SureConditions
      */
     public function valuesOf(array $columns): ?array
     {
-        [$known, $links] = [$this->values, $this->links];
-        foreach ($this->tables as $as => $table) {
-            foreach (array_slice($columns[$table] ?? [], 1) as $other) {
-                $links[] = ["$as.$other", "$as.{$columns[$table][0]}"];
-            }
+        $tables = array_filter($this->tables, static fn(string $table) => isset($columns[$table]));
+        $known = $this->withLinks($this->values);
+        // Whose they are will do as well. (But not whose those are in turn: only an element's own owner is told)
+        $whose = [];
+        foreach ($tables as $as => $table) {
+            $owners = array_map(static fn(string $column) => $known["$as.$column"] ?? [], $columns[$table]);
+            $whose["$as.{$columns[$table][0]}"] = array_replace(...$owners);
         }
+        $whose = $this->withLinks($whose);
+
+        $values = [];
+        foreach ($tables as $as => $table) {
+            $id = "$as.{$columns[$table][0]}";
+            $value = ($known[$id] ?? []) ?: $whose[$id] ?? [];
+            if ($value === []) {
+                return null;
+            }
+            $values += $value;
+        }
+
+        return array_diff(array_keys($columns), $tables) === [] ? array_map('strval', array_keys($values)) : null;
+    }
+
+    /**
+     * @param array<string, array<string, true>> $known What columns have to be
+     * @return array<string, array<string, true>> And what others are then
+     */
+    private function withLinks(array $known): array
+    {
         // (Each can follow from another)
-        for ($i = count($links); $i > 0; $i--) {
-            foreach ($links as [$one, $same]) {
+        for ($i = count($this->links); $i > 0; $i--) {
+            foreach ($this->links as [$one, $same]) {
                 $known[$same] = ($known[$same] ?? []) + ($known[$one] ?? []);
             }
         }
 
-        $values = [];
-        foreach ($this->tables as $as => $table) {
-            $value = isset($columns[$table]) ? $known["$as.{$columns[$table][0]}"] ?? [] : null;
-            if ($value === []) {
-                return null;
-            }
-            $values += $value ?? [];
-        }
-
-        return array_diff(array_keys($columns), $this->tables) === [] ? array_map('strval', array_keys($values)) : null;
+        return $known;
     }
 
     /** @return bool False if a part isn't understood */
@@ -135,21 +158,29 @@ final class SureConditions
     {
         $sql = (string) preg_replace_callback(
             self::TEXTS,
-            static fn(array $found) => isset($found[2]) ? ' ? ' : " $found[1] ",
+            static fn(array $found) => match (true) {
+                isset($found[1]) => " $found[1] ",
+                isset($found[3]) && preg_match('/^\w+$/', $found[3]) === 1 => $found[3],
+                default => isset($found[2]) || isset($found[3]) ? ' ? ' : ' ',
+            },
             $sql,
             flags: PREG_UNMATCHED_AS_NULL,
         );
-        $sql = strtr($sql, ['`' => '', '"' => '', '[' => '(', ']' => ')']);
+        $sql = strtr($sql, ['`' => '', '[' => '(', ']' => ')']);
         do {
             // From the inside out
             $sql = (string) preg_replace_callback(
-                '/(?:\b(\w+)\s*)?\(([^()]*)\)/',
-                static fn(array $found) => match (strtolower($found[1])) {
-                    'in' => "in [$found[2]]",
-                    '', 'and', 'on', 'or', 'where' => "$found[1] "
-                        . (preg_match('/\bx?or\b|\|\|/i', $found[2]) === 1 ? '?' : $found[2]) . ' ',
-                    // (A function, or NOT)
-                    default => preg_match('/\bselect\b/i', $found[2]) === 1 ? ' select select ' : ' ? ',
+                self::PARENTHESES,
+                static function (array $found): string {
+                    [, $before, $inside, $isWhole] = [...$found, false];
+                    $isWhole = $isWhole !== false && in_array(strtolower($before), self::BEFORE_CONDITIONS, true);
+
+                    return match (true) {
+                        strtolower($before) === 'in' => "in [$inside]",
+                        preg_match('/\bselect\b/i', $inside) === 1 => ' select select ',
+                        $isWhole && preg_match('/\bx?or\b|\|\|/i', $inside) !== 1 => "$before $inside ",
+                        default => "$before ? ",
+                    };
                 },
                 $sql,
                 -1,
