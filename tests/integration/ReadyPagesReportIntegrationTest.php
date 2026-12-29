@@ -7,10 +7,12 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\elements\User;
+use craft\helpers\Db;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\services\ReadyPagesService;
+use livehand\abtestcraft\services\StateService;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 
 /**
@@ -291,5 +293,9 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->assertStringContainsString('(by ' . gethostname() . ' (cli))', $said);
         $this->assertStringContainsString('not ready: something on it changed', $said);
         $this->assertStringNotContainsString((string) gethostname(), $this->report('hidden'));
+
+        // A backup from before the first change was put back
+        $this->assertSame(1, Db::delete(StateService::TABLE, ['key' => OtherCaches::LAST_CHANGE]));
+        $this->assertStringContainsString("wasn't told of, last seen", $this->report());
     }
 }

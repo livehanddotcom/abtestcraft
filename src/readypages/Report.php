@@ -195,7 +195,8 @@ final class Report
         if ($missed === null) {
             return [];
         }
-        $by = $hideNames ? '' : " (by {$missed['by']})";
+        // (not known once a backup from before the first change was put back)
+        $by = $hideNames || $missed['by'] === '' ? '' : " (by {$missed['by']})";
 
         return [
             '- Something changed that this server\'s cache wasn\'t told of' . $by . ', last seen '
