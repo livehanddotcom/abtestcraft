@@ -215,7 +215,8 @@ trait SiteVisits
      * Settings in the site's config/abtestcraft.php (read on every request)
      *
      * @param array<string, mixed> $settings
-     * @param string $before PHP to run first
+     * @param string $before PHP to run first, once a request, as a site's own module does. (The file is read twice as
+     *        the plugin starts, and once more in the middle of a page when its once-a-minute checks are due.)
      */
     private function useSiteConfig(array $settings, string $before = ''): void
     {
@@ -223,7 +224,9 @@ trait SiteVisits
         if (file_exists($file) && $file !== $this->configFile) {
             $this->markTestSkipped("The site already has {$file}");
         }
-        file_put_contents($file, "<?php {$before} return " . var_export($settings, true) . ';');
+        $isRead = "'config-" . bin2hex(random_bytes(8)) . "'";
+        $return = 'return ' . var_export($settings, true) . ';';
+        file_put_contents($file, "<?php if (defined($isRead)) { $return } define($isRead, true); $before $return");
         $this->configFile = $file;
     }
 

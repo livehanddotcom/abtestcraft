@@ -388,8 +388,7 @@ final class ReadyPagesIntegrationTest extends Unit
      */
     public function testATipOfTheDayIsTheSameForEveryone(): void
     {
-        // (Once a request, as a module does: the plugin reads its config file again when its checks are due)
-        $seed = 'if (!defined("TIP")) { define("TIP", true); mt_srand(20270104); }';
+        $seed = 'mt_srand(20270104);';
         $this->addToPage('<p id="extra">{{ random(1, 1000000) }}</p>');
         $this->keepReady(['versionCache' => false], $seed);
         $this->createTest(['trafficSplit' => 100]);
