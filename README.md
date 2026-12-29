@@ -815,7 +815,7 @@ Visitors are assigned, counted and given their cookies exactly as before: result
 
 **A page is made again:**
 
-- when something on it changes: an entry, asset, category, global set, product, price or form, the test or its goals, a template, a config file, or anything else that was read from the database for it (so a page with a list of the most read articles is made again each time someone reads one);
+- when something on it changes: an entry, asset, category, global set, product, price or form, the test or its goals, a template, a config file, a file that your templates or modules name (`svg('@webroot/icons/logo.svg')`), or anything else that was read from the database for it (so a page with a list of the most read articles is made again each time someone reads one);
 - when any entry or draft is saved, if it has a list that any entry could be in (one without a section, the pages below it, `relatedTo`). While an editor is writing, that's every few seconds, so until they're done such a page is made for each visitor as before;
 - when any entry, category or product is saved, if you use SEOmatic: it then updates a table that it reads for every page;
 - after a deployment. If PHP is set not to look for changed files (`opcache.validate_timestamps=0`), it runs the old code until it's restarted or its cache is cleared, which deployments to such a server do last. Pages get ready again from then on;
@@ -854,9 +854,9 @@ Give every [Sprig](https://plugins.craftcms.com/sprig) component on a tested pag
 
 ### What ABTestCraft can't see
 
-Some things change a page without telling Craft or its database: a file your own code reads (one that closes the site for maintenance, say), data another system writes to the database, the time of day. A ready page can show them as they were up to half an hour ago. If that's too long for a page, let it say how long it's right (`{% expires in 5 minutes %}`), or that it's for one visitor only (`{% header "Cache-Control: private" %}`). It's then made for each visitor, as before.
+Some things change a page without anyone being told: a file your own code looks for (one that closes the site for maintenance, say), what another system or a trigger writes to the database, the tables behind a database view, the time of day. A ready page can show them as they were up to half an hour ago. If that's too long for a page, let it say how long it's right (`{% expires in 5 minutes %}`), or that it's for one visitor only (`{% header "Cache-Control: private" %}`). It's then made for each visitor, as before.
 
-Sending a ready page doesn't run its templates. ABTestCraft notices a page that counts its views in the database, and makes that for each visitor. It can't see one that counts them in Craft's cache, in Redis or in a file: those views would be missing. Let such a page say it's for one visitor only, too.
+Sending a ready page doesn't run its templates. ABTestCraft notices a page that counts its views in the database, and makes that for each visitor. It can't see one that counts them in Craft's cache, in Redis, in a file or with a function of the database's own: those views would be missing. Let such a page say it's for one visitor only, too.
 
 ### Updating from 1.11
 
