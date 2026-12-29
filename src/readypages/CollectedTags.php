@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\readypages;
 
 use Craft;
+use craft\services\Gql;
+use yii\base\Event;
 
 /**
  * Craft's cache tags of the elements that are asked for from start() to stop(). Craft can be collecting them for
@@ -14,11 +16,28 @@ final class CollectedTags
 {
     private const MARK = 'abtestcraft.watch';
 
+    /** Craft keeps what `gql()` gave. Before this version it doesn't say which elements are in that. */
+    private const TELLS_OF_GRAPHQL = '5.11.0';
+
+    /** Gql::EVENT_AFTER_EXECUTE_GQL_QUERY (without loading that class for each page) */
+    private const GRAPHQL_DONE = 'afterExecuteGqlQuery';
+
+    /** Listens for GraphQL that may not say what's in it */
+    private static ?\Closure $listener = null;
+    private static bool $hasUntold = false;
+
     public static function start(): void
     {
         $elements = Craft::$app->getElements();
         $elements->startCollectingCacheInfo();
         $elements->collectCacheTags([self::MARK]);
+        self::$hasUntold = false;
+        if (self::$listener === null && version_compare(Craft::$app->getVersion(), self::TELLS_OF_GRAPHQL, '<')) {
+            self::$listener = static function (): void {
+                self::$hasUntold = true;
+            };
+            Event::on(Gql::class, self::GRAPHQL_DONE, self::$listener);
+        }
     }
 
     /**
@@ -27,6 +46,10 @@ final class CollectedTags
      */
     public static function stop(): ?array
     {
+        if (self::$listener !== null) {
+            Event::off(Gql::class, self::GRAPHQL_DONE, self::$listener);
+            self::$listener = null;
+        }
         $elements = Craft::$app->getElements();
         if (!$elements->getIsCollectingCacheInfo()) {
             return null;
@@ -41,6 +64,17 @@ final class CollectedTags
             return null;
         }
 
-        return ['tags' => array_values(array_diff($tags, [self::MARK])), 'duration' => $duration];
+        $tags = array_values(array_diff($tags, [self::MARK]));
+
+        return ['tags' => self::$hasUntold ? [...$tags, ...self::ofAnyElement()] : $tags, 'duration' => $duration];
+    }
+
+    /** @return string[] One of these goes with each change to an element */
+    private static function ofAnyElement(): array
+    {
+        return array_map(
+            static fn(string $type) => "element::$type::*",
+            array_values(Craft::$app->getElements()->getAllElementTypes()),
+        );
     }
 }

@@ -595,6 +595,39 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         ];
     }
 
+    /** Craft keeps what `gql()` gave, for any page. Before 5.11 it didn't say which elements are in that. */
+    public function testWhatGraphqlGaveIsSeenAtOnce(): void
+    {
+        $this->keepReady([], self::PLAIN);
+        $this->createTest(['trafficSplit' => 100]);
+        $shown = $this->guidePage('first');
+        $this->addToPage(
+            "<p id=\"extra\">{{ gql('{ entry(id: $shown->id) { title } }').data.entry.title ?? 'gone' }}</p>",
+            self::PLAIN_PAGE,
+        );
+        $other = "/$shown->uri";
+        $this->assertSame('first', $this->extra($this->visit(9, path: $other)));
+        $this->assertSame('first', $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        foreach (['second', 'third'] as $title) {
+            $this->changeTitle((int) $shown->id, $title);
+            $this->assertSame($title, $this->extra($this->visit(9, path: $other)));
+            $response = $this->visit(2);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame($title, $this->extra($response));
+            $this->later(61);
+            array_map($this->visit(...), [3, 4]);
+            $response = $this->visit(5);
+            $this->assertTrue(self::isReady($response));
+            $this->assertSame($title, $this->extra($response));
+        }
+        $shown = Entry::find()->id($shown->id)->one();
+        $shown->enabled = false;
+        $this->assertTrue(Craft::$app->getElements()->saveElement($shown));
+        $this->assertSame('gone', $this->extra($this->visit(2)));
+    }
+
     /**
      * The site keeps what it reads for two minutes, so for that long it can show what was there before a change. A
      * ready page doesn't for any longer.
