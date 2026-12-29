@@ -163,10 +163,9 @@ final class Questions
         $cookies = new AskedCookies($request->getCookies()->toArray(), ['readOnly' => true]);
         $raw = new \ReflectionProperty(Request::class, '_rawCookies');
         $lookUp = new \ReflectionMethod($request, 'loadRawCookies');
-        $rawCookies = new AskedCookies($raw->getValue($request)?->toArray() ?? [], [
-            'readOnly' => true,
-            'source' => $raw->getValue($request) === null ? static fn(): array => $lookUp->invoke($request) : null,
-        ]);
+        $rawCookies = $raw->isInitialized($request)
+            ? new AskedCookies($raw->getValue($request)->toArray(), ['readOnly' => true])
+            : new AskedCookies([], ['readOnly' => true, 'source' => static fn(): array => $lookUp->invoke($request)]);
         (new \ReflectionProperty(BaseRequest::class, '_headers'))->setValue($request, $headers);
         (new \ReflectionProperty(BaseRequest::class, '_cookies'))->setValue($request, $cookies);
         $raw->setValue($request, $rawCookies);
