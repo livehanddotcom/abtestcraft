@@ -136,7 +136,7 @@ class VariantDraftsService extends Component
      */
     public function pagesEverTested(): array
     {
-        if ($this->pagesEverTested === null || self::isLongRunning()) {
+        if ($this->pagesEverTested === null || VisitorRequest::isLongRunning()) {
             $this->pagesEverTested = TestsService::pagesEverTested();
         }
 
@@ -148,7 +148,7 @@ class VariantDraftsService extends Component
      */
     private function variantDraftIds(): array
     {
-        if ($this->variantDraftIds !== null && !self::isLongRunning()) {
+        if ($this->variantDraftIds !== null && !VisitorRequest::isLongRunning()) {
             return $this->variantDraftIds;
         }
         $ids = (new Query())->select(['draftId'])->from(VariantsService::TABLE)
@@ -156,20 +156,11 @@ class VariantDraftsService extends Component
         $ids = array_flip(array_map('intval', $ids));
         // Remembered for one web request only: console commands and queue workers run for long enough
         // that a test created meanwhile (in the control panel) must be noticed
-        if (!self::isLongRunning()) {
+        if (!VisitorRequest::isLongRunning()) {
             $this->variantDraftIds = $ids;
         }
 
         return $ids;
-    }
-
-    /**
-     * (A queue job doesn't use what's remembered either: a browser running a long queue does all its jobs in one
-     * request, R19-Q3)
-     */
-    private static function isLongRunning(): bool
-    {
-        return Craft::$app->getRequest()->getIsConsoleRequest() || VisitorRequest::inJob();
     }
 
     /**
@@ -994,7 +985,7 @@ class VariantDraftsService extends Component
                 // Craft records what this changed on the page at the end of the request, and a save goes by that record
                 // to keep it: one that got its turn before then put the old content back after all. (Except in a
                 // queue worker, whose request can end hours later.)
-                $result === true && !self::isLongRunning()
+                $result === true && !VisitorRequest::isLongRunning()
                     ? Craft::$app->onAfterRequest($unlockPage)
                     : $unlockPage();
             }
@@ -1072,7 +1063,7 @@ class VariantDraftsService extends Component
             return;
         }
         $unlock = $this->takeLock(self::SAVED_LOCK . $pageId);
-        if ($unlock !== null && self::isLongRunning()) {
+        if ($unlock !== null && VisitorRequest::isLongRunning()) {
             // (a queue worker's request can end hours later)
             $unlock();
         }
@@ -1516,7 +1507,7 @@ class VariantDraftsService extends Component
             return null;
         }
         $isNoVariant = $this->variantDraftIds !== null && !isset($this->variantDraftIds[(int) $entry->draftId]);
-        if ($isForList && $isNoVariant && !self::isLongRunning()) {
+        if ($isForList && $isNoVariant && !VisitorRequest::isLongRunning()) {
             return null;
         }
 

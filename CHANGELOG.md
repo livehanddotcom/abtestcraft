@@ -27,6 +27,7 @@ This version has a small database update: it drops two indexes that nothing used
 - When a shop's orders couldn't be read just then (a locked table, say), an ended test's results were kept without their revenue, until Craft's data cache was cleared. They're now worked out again at the next view.
 - In a **Change this page** test on a site in several languages, the cards inside one of the variant's blocks keep their order when an entry is added inside one of them. A card that only the variant has went back to its old place (Craft 5.12.6 and later).
 - When the variant of a **Change this page** test has won and is shown to everyone, a card deleted from it is gone from the page at once. Blitz's copies of the page and its `{% cache %}` blocks could go on showing the card until the draft was saved (up to Craft 5.6.4).
+- A command of your own that sets how long it waits for a locked row or table (`innodb_lock_wait_timeout`, `lock_timeout`) keeps that limit. Once it had saved an entry, the one from before was back.
 
 ## [1.11.1] - 2026-12-27
 
