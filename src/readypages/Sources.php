@@ -74,7 +74,7 @@ final class Sources
      */
     public static function of(CacheInterface $cache, array $tags, array $files, float $since, ?self $others): ?self
     {
-        $tags = array_values(array_unique([OtherCaches::TAG, ...($others->tags ?? []), ...$tags]));
+        $tags = self::allTags($tags, $others);
         if (count($tags) > self::MAX_TAGS) {
             return null;
         }
@@ -97,6 +97,25 @@ final class Sources
         sort($files);
 
         return new self($tags, self::hash($times), $files, self::contentsOf($files), [self::timesOf($files)]);
+    }
+
+    /**
+     * Whether that's why it can't be told: there's too much on the page
+     *
+     * @param string[] $tags
+     */
+    public static function areTooMany(array $tags, ?self $others): bool
+    {
+        return count(self::allTags($tags, $others)) > self::MAX_TAGS;
+    }
+
+    /**
+     * @param string[] $tags
+     * @return string[]
+     */
+    private static function allTags(array $tags, ?self $others): array
+    {
+        return array_values(array_unique([OtherCaches::TAG, ...($others->tags ?? []), ...$tags]));
     }
 
     /** @return string[] The cache entries to read for isCurrent() */

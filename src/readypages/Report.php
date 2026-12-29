@@ -56,9 +56,11 @@ final class Report
         'call' => 'it asks another server for something',
         'chance' => 'it\'s made with chance',
         'code' => 'the site\'s files changed, and PHP may run the old ones until it\'s restarted',
+        'command' => 'the site has a database command of its own (commandClass)',
         'content' => 'something replaces it once it\'s made, in a way the plugin can\'t follow',
         'cookie' => 'it sets the cookie %s',
         'database' => 'it reads another database than Craft\'s',
+        'elements' => 'there\'s more on it than can be looked after (thousands of entries)',
         SeenPages::PAUSED_DIFFERS => 'it was another one each time',
         self::HAS_ERRORS => 'something failed while it was made (Craft\'s log says what), so it takes ten minutes '
             . 'instead of one, and it\'s made again every five',
@@ -67,7 +69,7 @@ final class Report
         'location' => 'it looks up where the visitor is',
         'noPage' => 'visitors were sent to another page',
         'pages' => 'a second page is rendered with it',
-        'personal' => 'something only one visitor has is on it (their IP address, an ID from a link)',
+        'personal' => 'something only one visitor has is on it (their IP address or browser, an ID from a link)',
         'private' => 'it says it\'s for one visitor (Cache-Control)',
         'session' => 'something is in the visitor\'s session',
         'status' => 'its status isn\'t 200',
@@ -277,8 +279,7 @@ final class Report
             $ready !== [] => self::readyTill($ready, $now),
             $paused !== null => 'made for each visitor until ' . gmdate('H:i', $paused['until']) . ' UTC, as '
                 . self::reason($paused['why']),
-            $visitors !== [] => 'not ready yet: ' . max($visitors)
-                . (max($visitors) === 1 ? ' visitor' : ' visitors') . ' so far got the same',
+            $visitors !== [] => 'not ready yet: ' . self::many(max($visitors)) . ' so far got the same',
             default => $problem === null ? 'not ready yet' : null,
         }]);
         if ($problem !== null && $problem !== ($paused['why'] ?? null)) {
@@ -290,6 +291,16 @@ final class Report
         }
 
         return implode('; ', $said);
+    }
+
+    /** Visitors who got the same page. (No more than these are remembered.) */
+    private static function many(int $visitors): string
+    {
+        return match ($visitors) {
+            1 => '1 visitor',
+            SeenPages::VISITORS_BY_CHANCE => "$visitors visitors or more",
+            default => "$visitors visitors",
+        };
     }
 
     /** @param non-empty-list<array{until: int, networks: string[]}> $ready */

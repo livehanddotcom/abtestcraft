@@ -148,7 +148,7 @@ final class RenderWatch
                 $this->safely(fn() => $this->sawStatement($sql, $values, $age));
             };
         } else {
-            $this->problem = 'database';
+            $this->problem = 'command';
         }
         // (Used before the page is even begun: what the page itself does with it can't be told)
         $this->checkClasses();

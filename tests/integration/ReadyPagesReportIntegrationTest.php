@@ -123,6 +123,25 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
     }
 
+    public function testItSaysThatThereIsTooMuchOnAPage(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage("{% do craft.app.elements.collectCacheTags(range(1, 3100)|map(id => 'element::' ~ id)) %}");
+        $this->makeReady();
+        $this->assertFalse(self::isReady($this->visit(1)));
+        $this->assertStringContainsString("there's more on it than can be looked after", $this->report());
+    }
+
+    /** (No more than these are remembered) */
+    public function testItSaysThatThereAreSixVisitorsOrMore(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        array_map($this->visit(...), range(100, 108));
+        $this->assertStringEndsWith(': 6 visitors or more so far got the same', $this->report());
+    }
+
     /** The control panel can be opened on https, and the site on http, or the other way round */
     public function testItFindsThePagesOfVisitorsWhoComeByAnotherScheme(): void
     {

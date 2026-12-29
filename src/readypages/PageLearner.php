@@ -166,7 +166,13 @@ final class PageLearner
         }
         $sources = Sources::of($cache, $tags, $files->all, $this->watch->since, $known->sources);
         if ($sources === null) {
-            return $hasChanged;
+            $isTooMuch = Sources::areTooMany($tags, $known->sources);
+            if ($isTooMuch) {
+                $known->seen->miss('elements', $this->now);
+                $known->notes['problem'] = 'elements';
+            }
+
+            return $isTooMuch || $hasChanged;
         }
         $known->sources = $sources;
 
