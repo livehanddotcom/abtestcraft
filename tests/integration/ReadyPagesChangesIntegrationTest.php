@@ -23,6 +23,11 @@ use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\tests\Support\Clock;
 use livehand\abtestcraft\tests\Support\ContentMigration;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
+use yii\base\Action;
+use yii\base\ActionEvent;
+use yii\base\Controller;
+use yii\base\Event;
+use yii\base\Module;
 use yii\queue\Queue;
 
 /**
@@ -312,6 +317,13 @@ final class ReadyPagesChangesIntegrationTest extends Unit
                 },
             ],
             'everything, with Clear Caches' => [fn() => Craft::$app->getElements()->invalidateAllCaches()],
+            // (The images it has made: their addresses are on the pages)
+            "a plugin's command that clears a cache" => [
+                function (): void {
+                    $clear = static fn(string $name) => new Action($name, new Controller('clear-caches', new Module('images')));
+                    Event::trigger(Controller::class, Controller::EVENT_AFTER_ACTION, new ActionEvent($clear('all')));
+                },
+            ],
             'an emptied cache' => [
                 function (): void {
                     Craft::$app->getCache()->flush();

@@ -36,7 +36,9 @@ use livehand\abtestcraft\readypages\Report;
 use livehand\abtestcraft\readypages\SitesTurn;
 use livehand\abtestcraft\readypages\StartUp;
 use livehand\abtestcraft\readypages\WatchedCommand;
+use yii\base\ActionEvent;
 use yii\base\Application;
+use yii\base\Controller as BaseController;
 use yii\base\Event;
 use yii\caching\ArrayCache;
 use yii\caching\DummyCache;
@@ -125,6 +127,25 @@ class ReadyPagesService extends Component
                 SitesTurn::end();
             });
         }
+        // A plugin that deletes the images it has made, say (a command, or a button in the control panel): their
+        // addresses are on the pages, and it tells nobody
+        $forget = static function (ActionEvent $event): void {
+            if (self::isClearing($event->action->getUniqueId())) {
+                TestedPages::forget();
+            }
+        };
+        Event::on(BaseController::class, BaseController::EVENT_AFTER_ACTION, $forget);
+    }
+
+    /** Whether an action clears a cache of some kind, by its name */
+    private static function isClearing(string $action): bool
+    {
+        $request = Craft::$app->getRequest();
+        // (Visitors have carts and lists to clear)
+        $isOnSite = $request instanceof Request && $request->getIsSiteRequest();
+
+        return preg_match('/\b(?:clear|clean|flush|purge)/', $action) === 1
+            && (!$isOnSite || str_contains($action, 'cache'));
     }
 
     /** On the site: a tested page that's ready is sent before Craft looks the page up */
