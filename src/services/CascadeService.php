@@ -476,24 +476,32 @@ class CascadeService extends Component
             return;
         }
 
+        $this->rebuildLive(self::testsOf($entry->id));
+        $this->handleEntryMoved($entry);
+    }
+
+    /** @return int[] The tests an entry is the original or a variant of */
+    private static function testsOf(int $entryId): array
+    {
         $testIds = (new Query())
             ->select(['id'])
             ->from('{{%abtestcraft_tests}}')
-            ->where(['controlEntryId' => $entry->id, 'dateDeleted' => null])
+            ->where(['controlEntryId' => $entryId, 'dateDeleted' => null])
             ->union((new Query())
                 ->select(['testId'])
                 ->from(VariantsService::TABLE)
-                ->where(['entryId' => $entry->id]))
+                ->where(['entryId' => $entryId]))
             ->column();
 
-        $this->rebuildLive(array_map('intval', $testIds));
-        $this->handleEntryMoved($entry);
+        return array_map('intval', $testIds);
     }
 
     /**
      * Handle entry deletion - clean up cascade mappings
+     *
+     * @param bool $isBlock Whether it was in a field of another entry: hardly ever a page then
      */
-    public function handleEntryDeleted(int $entryId): void
+    public function handleEntryDeleted(int $entryId, bool $isBlock = false): void
     {
         // Tests it was below: the pages under it move up a level (R13-A6)
         $below = (new Query())
@@ -524,7 +532,9 @@ class CascadeService extends Component
             }
         }
 
-        TestedPages::forget();
+        if (!$isBlock || $below !== [] || $variantOf !== [] || self::testsOf($entryId) !== []) {
+            TestedPages::forget();
+        }
         $this->rebuildLive(array_map('intval', array_merge($below, $variantOf)));
     }
 

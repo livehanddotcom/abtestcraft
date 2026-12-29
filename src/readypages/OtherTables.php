@@ -37,6 +37,7 @@ final class OtherTables
         'entries_authors' => ['entryId'],
         'users' => ['id'],
         'usergroups_users' => ['userId'],
+        'userpermissions_users' => ['userId'],
         'assets' => ['id'],
         'assets_sites' => ['assetId'],
         'categories' => ['id'],
@@ -59,13 +60,15 @@ final class OtherTables
 
     /**
      * What Craft changes there without telling its cache, by the statement: an asset folder's name, which is in its
-     * files' addresses; who's in a user group; and from 5.7 on, who's suspended or isn't active any more. Pages with
-     * these elements look out for that too. (Not for all that's written there: someone signed in, a new customer. A
-     * name and a picture are here for a site that takes them from somewhere else, past Craft.)
+     * files' addresses; who's in a user group, or has a permission of their own; and from 5.7 on, who's suspended or
+     * isn't active any more. Pages with these elements look out for that too. (Not for all that's written there:
+     * someone signed in, a new customer. A name and a picture are here for a site that takes them from somewhere else,
+     * past Craft.)
      */
     private const NOT_TOLD = [
         'volumefolders' => '/\bset\b.*\bpath\b/is',
         'usergroups_users' => '/^/',
+        'userpermissions_users' => '/^/',
         'users' => '/\bset\b.*[`"\s](?:active|pending|suspended|username|email|(?:full|first|last)name|photoid)[`"]?'
             . '\s*=/is',
     ];

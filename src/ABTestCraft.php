@@ -793,9 +793,13 @@ class ABTestCraft extends BasePlugin
             Elements::class,
             Elements::EVENT_AFTER_DELETE_ELEMENT,
             function (ElementEvent $event) {
-                if ($event->element instanceof Entry) {
-                    $id = $event->element->id;
-                    FailOpen::run('Updating a test\'s pages below', fn() => $this->cascade->handleEntryDeleted($id));
+                $entry = $event->element;
+                // (With every save goes what Craft kept while someone edited the page, and maybe an old revision)
+                if ($entry instanceof Entry && !$entry->isProvisionalDraft && !$entry->getIsRevision()) {
+                    FailOpen::run(
+                        'Updating a test\'s pages below',
+                        fn() => $this->cascade->handleEntryDeleted($entry->id, isset($entry->fieldId))
+                    );
                 }
             }
         );

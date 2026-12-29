@@ -224,6 +224,15 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         } finally {
             Event::off(Entry::class, Element::EVENT_AFTER_PROPAGATE, $save);
         }
+
+        // (As the form in the control panel does it. An old revision goes later on.)
+        $form = Craft::$app->getDrafts()->createDraft($edited, provisional: true);
+        $form->title = 'Edited in the form';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($form));
+        Craft::$app->getDrafts()->applyDraft($form);
+        $revision = Entry::find()->revisionOf($article)->status(null)->one();
+        Craft::$app->getElements()->deleteElement($revision, true);
+        $this->assertTrue(self::isReady($this->visit(4)), 'An article was saved in its form');
     }
 
     /**
@@ -1204,6 +1213,10 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             "who's in a group" => [
                 '{{ craft.users.groupId(1).count() }}',
                 'DELETE FROM {{%usergroups_users}} WHERE [[id]] = 0',
+            ],
+            'who may do something' => [
+                '{{ craft.users.can(1).count() }}',
+                'DELETE FROM {{%userpermissions_users}} WHERE [[id]] = 0',
             ],
             "someone's name, from another system" => [
                 '{{ craft.users.count() }}',
