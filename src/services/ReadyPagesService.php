@@ -129,7 +129,7 @@ class ReadyPagesService extends Component
                 if ($event->job instanceof FindAndReplace) {
                     TestedPages::forget();
                 }
-                SitesTurn::end();
+                SitesTurn::isOver();
             });
         }
         // A plugin that deletes the images it has made, say (a command, or a button in the control panel): their

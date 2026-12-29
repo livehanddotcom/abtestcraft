@@ -8,9 +8,7 @@ use Craft;
 use craft\db\Table;
 use craft\web\Request;
 use livehand\abtestcraft\ABTestCraft;
-use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\TestedPages;
-use yii\base\Application;
 use yii\caching\DbCache;
 use yii\db\ColumnSchema;
 use yii\db\TableSchema;
@@ -108,7 +106,6 @@ final class OtherTables
     private static ?array $craftsOwn = null;
 
     private static bool $isTelling = false;
-    private static bool $isToldAtTheEnd = false;
 
     /**
      * @param ReadStatement[] $statements What a page asked the database
@@ -224,7 +221,7 @@ final class OtherTables
                 self::tell($table, $sql, $sender);
             }
         } catch (\Throwable $e) {
-            FailOpen::log('Dropping pages made from a changed table', $e);
+            CommittedChanges::failed('Dropping pages made from a changed table', $e);
         } finally {
             self::$isTelling = false;
         }
@@ -408,9 +405,6 @@ final class OtherTables
             TestedPages::forget();
         }
         // ... and once the rest of it is saved
-        if (!self::$isToldAtTheEnd) {
-            self::$isToldAtTheEnd = true;
-            Craft::$app->on(Application::EVENT_AFTER_REQUEST, static fn() => TestedPages::forget());
-        }
+        SitesTurn::atTheEnd(TestedPages::class, static fn() => TestedPages::forget());
     }
 }

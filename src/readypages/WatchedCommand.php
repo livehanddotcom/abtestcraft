@@ -7,7 +7,6 @@ namespace livehand\abtestcraft\readypages;
 use Craft;
 use craft\cache\ElementQueryTagDependency;
 use craft\db\Command;
-use livehand\abtestcraft\helpers\FailOpen;
 
 /**
  * Craft's own database command, which tells RenderWatch what a page does, and OtherTables what changed
@@ -64,8 +63,9 @@ final class WatchedCommand extends Command
     {
         try {
             OtherTables::changed($sql);
+            SitesTurn::checkTransaction();
         } catch (\Throwable $e) {
-            FailOpen::log('Looking at what a statement changed', $e);
+            CommittedChanges::failed('Looking at what a statement changed', $e);
         }
     }
 

@@ -34,6 +34,7 @@ use yii\base\Controller;
 use yii\base\Event;
 use yii\base\Module;
 use yii\caching\TagDependency;
+use yii\db\Connection;
 use yii\db\Exception as DbException;
 use yii\queue\Queue;
 
@@ -1132,31 +1133,57 @@ final class ReadyPagesChangesIntegrationTest extends Unit
     /**
      * An import, a draft that's published: other visitors see it once the transaction is committed, and until then
      * their pages are made from what was there before
+     *
+     * @dataProvider transactions
+     * @param \Closure(Connection): mixed $begin
+     * @param \Closure(Connection): mixed $commit
      */
-    public function testWhatChangesInATransactionIsSeenOnceItsCommitted(): void
-    {
+    public function testWhatChangesInATransactionIsSeenOnceItsCommitted(
+        \Closure $begin,
+        \Closure $commit,
+        \Closure $change,
+        string $new,
+    ): void {
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->showTable('first');
         $this->makeReady();
         $db = Craft::$app->getDb();
-        foreach ([
-            'Edited' => fn() => $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited'),
-            'second' => fn() => $db->createCommand('UPDATE ' . self::TABLE . " SET [[hours]] = 'second'")->execute(),
-        ] as $new => $change) {
-            $transaction = $db->beginTransaction();
-            $change();
-            $this->visit(1);
-            $this->later(61);
-            array_map($this->visit(...), [2, 3]);
-            $response = $this->visit(4);
-            $this->assertTrue(self::isReady($response));
-            $this->assertStringNotContainsString(">$new<", $response['body']);
 
-            $transaction->commit();
-            $response = $this->visit(5);
-            $this->assertFalse(self::isReady($response));
-            $this->assertStringContainsString(">$new<", $response['body']);
+        $begin($db);
+        $change->call($this, $db);
+        $this->visit(1);
+        $this->later(61);
+        array_map($this->visit(...), [2, 3]);
+        $response = $this->visit(4);
+        $this->assertTrue(self::isReady($response));
+        $this->assertStringNotContainsString(">$new<", $response['body']);
+
+        $commit($db);
+        $response = $this->visit(5);
+        $this->assertFalse(self::isReady($response));
+        $this->assertStringContainsString(">$new<", $response['body']);
+    }
+
+    /** @return iterable<string, array{\Closure, \Closure, \Closure, string}> */
+    public static function transactions(): iterable
+    {
+        $yiis = [
+            static fn(Connection $db) => $db->beginTransaction(),
+            static fn(Connection $db) => $db->getTransaction()->commit(),
+        ];
+        $row = [
+            fn(Connection $db) => $db->createCommand('UPDATE ' . self::TABLE . " SET [[hours]] = 'second'")->execute(),
+            'second',
+        ];
+        yield 'an entry' => [
+            ...$yiis,
+            fn() => $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited'),
+            'Edited',
+        ];
+        yield 'a row' => [...$yiis, ...$row];
+        foreach (self::ownTransactions() as $how => $own) {
+            yield "a row, in one the site begins $how" => [...$own, ...$row];
         }
     }
 

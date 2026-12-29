@@ -53,10 +53,21 @@ final class OtherCaches
     /** Something changed, and it's there for everyone. $isToldHere: whether this process's cache was told of it. */
     public static function tell(bool $isToldHere = true): void
     {
-        if (self::isOn() && CommittedChanges::isNews($isToldHere ? self::class : self::class . ' (also here)')) {
-            $name = static fn() => self::name($isToldHere);
-            SitesTurn::after(static fn() => FailOpen::run('Telling other servers that something changed', $name));
+        $what = $isToldHere ? self::class : self::class . ' (also here)';
+        if (!self::isOn() || !CommittedChanges::isNews($what)) {
+            return;
         }
+        $isNamed = static fn(): bool => FailOpen::run(
+            'Telling other servers that something changed',
+            static fn() => self::name($isToldHere),
+            false,
+        );
+        SitesTurn::afterCommit(static function () use ($isNamed, $what): void {
+            if (!$isNamed()) {
+                // (The plugin's table can be out of reach only for now: while the site has others locked, say)
+                SitesTurn::atTheEnd($what, $isNamed);
+            }
+        });
     }
 
     /**
@@ -70,7 +81,7 @@ final class OtherCaches
         if (!self::isOn() || !CommittedChanges::isNews(self::class . ' ' . implode(' ', $ids))) {
             return;
         }
-        SitesTurn::after(static function () use ($ids): void {
+        SitesTurn::afterCommit(static function () use ($ids): void {
             if (FailOpen::run('Looking for a changed variant', static fn() => self::areShown($ids), true)) {
                 self::tell();
             }
@@ -176,7 +187,7 @@ final class OtherCaches
         CacheTags::drop([self::TAG]);
     }
 
-    private static function name(bool $isToldHere): void
+    private static function name(bool $isToldHere): true
     {
         $cache = Craft::$app->getCache();
         for ($try = 0; $try < self::TRIES; $try++) {
@@ -196,11 +207,13 @@ final class OtherCaches
                     self::writeDown($name);
                 }
 
-                return;
+                return true;
             }
         }
         // Someone else is quicker each time: then no cache knows it
         self::update(self::newName());
+
+        return true;
     }
 
     private static function newName(): string

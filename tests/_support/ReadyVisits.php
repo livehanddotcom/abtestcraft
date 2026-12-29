@@ -17,6 +17,7 @@ use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\SitesTurn;
 use yii\caching\ArrayCache;
 use yii\caching\CacheInterface;
+use yii\db\Connection;
 
 /**
  * Visits to a site that keeps tested pages ready (ReadyPagesService)
@@ -72,6 +73,12 @@ trait ReadyVisits
 
     protected function _after(): void
     {
+        $db = Craft::$app->getDb();
+        // (One that failed in the middle of a transaction)
+        $db->getTransaction()?->rollBack();
+        if ($db->pdo?->inTransaction()) {
+            $db->pdo->rollBack();
+        }
         array_map('unlink', array_filter(array_unique($this->templates), 'is_file'));
         @rmdir(CRAFT_ROOT_PATH . '/templates/' . dirname(self::PLAIN_PAGE));
         @unlink($this->clock());
@@ -80,7 +87,7 @@ trait ReadyVisits
             $this->changeTitle($id, $title);
         }
         foreach ($this->tables as $table) {
-            Craft::$app->getDb()->createCommand()->dropTableIfExists($table)->execute();
+            $db->createCommand()->dropTableIfExists($table)->execute();
         }
         ABTestCraft::getInstance()->getSettings()->versionCache = false;
         // What "Get help" would still say about this test's site in the next one
@@ -266,6 +273,24 @@ trait ReadyVisits
         } finally {
             Craft::$app->set('cache', $ours);
         }
+    }
+
+    /**
+     * How a site begins and ends a transaction without Yii, as an import that sends its own statements does
+     *
+     * @return array<string, array{\Closure(Connection): mixed, \Closure(Connection): mixed}>
+     */
+    public static function ownTransactions(): array
+    {
+        $send = static fn(string $sql) => static fn(Connection $db) => $db->createCommand($sql)->execute();
+
+        return [
+            'with a statement' => [$send('BEGIN'), $send('COMMIT')],
+            "with PDO's own method" => [
+                static fn(Connection $db) => $db->pdo->beginTransaction(),
+                static fn(Connection $db) => $db->pdo->commit(),
+            ],
+        ];
     }
 
     /** The cache of a server that shows the site to visitors too, so that it has ready pages */

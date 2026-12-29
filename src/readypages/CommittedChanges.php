@@ -9,6 +9,8 @@ use craft\events\InvalidateElementCachesEvent;
 use craft\helpers\ElementHelper;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\ShoppingCart;
+use livehand\abtestcraft\helpers\TestedPages;
+use yii\caching\DbCache;
 use yii\db\Transaction;
 
 /**
@@ -29,6 +31,9 @@ final class CommittedChanges
 
     /** @var \WeakMap<Transaction, self>|null What changed in each */
     private static ?\WeakMap $waiting = null;
+
+    /** What changed in one that the site began by itself (SitesTurn) */
+    private static ?self $uncommitted = null;
 
     /**
      * @param array<string, true> $tags The cache tags of what changed
@@ -60,7 +65,7 @@ final class CommittedChanges
                 $change->tellOthers(CacheTags::wereDropped($event->tags));
             }
         } catch (\Throwable $e) {
-            FailOpen::log('Telling that something changed', $e);
+            self::failed('Telling that something changed', $e);
         }
     }
 
@@ -72,9 +77,45 @@ final class CommittedChanges
     public static function of(string $tag, bool $isForOthers): void
     {
         $change = new self([$tag => true], $isForOthers);
-        if (!self::isWaiting($change) && self::isNews($tag)) {
-            $change->tell();
+        if (!self::isWaiting($change)) {
+            if (self::isNews($tag)) {
+                $change->tell();
+            }
+        } elseif (self::mayBeCommitted()) {
+            self::tellNow([$tag]);
         }
+    }
+
+    /**
+     * Whether what waits for the site's own transaction is told now as well: with PDO's own methods, the site can have
+     * begun the next one before this is found out
+     */
+    private static function mayBeCommitted(): bool
+    {
+        return self::$uncommitted !== null && !Craft::$app->getCache() instanceof DbCache;
+    }
+
+    /**
+     * @param string[] $tags
+     * @return bool Whether this process's cache was told
+     */
+    private static function tellNow(array $tags): bool
+    {
+        $news = array_filter($tags, static fn(string $tag): bool => self::isNews($tag));
+
+        return $news === [] || CacheTags::drop(array_values($news));
+    }
+
+    /**
+     * Telling what changed failed: so everything is forgotten once the request is over. (Craft's cache can be in the
+     * database, and out of reach while the site has other tables locked.)
+     */
+    public static function failed(string $what, \Throwable $e): void
+    {
+        if (self::isNews($what)) {
+            FailOpen::log($what, $e);
+        }
+        SitesTurn::atTheEnd(TestedPages::class, static fn() => TestedPages::forget());
     }
 
     /** Whether a change wasn't told a moment ago. It counts as told from now on. */
@@ -92,28 +133,46 @@ final class CommittedChanges
     /** Whether it's told later, when the transaction it was changed in is committed */
     private static function isWaiting(self $change): bool
     {
+        $what = 'Dropping pages made before a change was there';
         $transaction = Craft::$app->getDb()->getTransaction();
-        if ($transaction === null) {
+        if ($transaction !== null) {
+            self::$waiting ??= new \WeakMap();
+            $waiting = self::$waiting[$transaction] ?? null;
+            if ($waiting === null) {
+                self::$waiting[$transaction] = $change;
+                FailOpen::afterCommit($what, static fn() => $change->tell());
+            }
+        } elseif (SitesTurn::isInTransaction()) {
+            $waiting = self::$uncommitted;
+            if ($waiting === null) {
+                self::$uncommitted = $change;
+                SitesTurn::afterCommit(static function () use ($what): void {
+                    [$change, self::$uncommitted] = [self::$uncommitted, null];
+                    FailOpen::run($what, static fn() => $change?->tell());
+                });
+            }
+        } else {
             return false;
         }
-        self::$waiting ??= new \WeakMap();
-        $waiting = self::$waiting[$transaction] ?? null;
-        if ($waiting === null) {
-            self::$waiting[$transaction] = $change;
-            FailOpen::afterCommit('Dropping pages made before a change was there', fn() => $change->tell());
-
-            return true;
-        }
-        $waiting->tags += $change->tags;
-        $waiting->isForOthers = $waiting->isForOthers || $change->isForOthers;
-        $waiting->drafts += $change->drafts;
+        $waiting?->add($change);
 
         return true;
     }
 
+    private function add(self $change): void
+    {
+        $this->tags += $change->tags;
+        $this->isForOthers = $this->isForOthers || $change->isForOthers;
+        $this->drafts += $change->drafts;
+    }
+
     private function tell(): void
     {
-        $this->tellOthers(CacheTags::drop(array_map('strval', array_keys($this->tags))));
+        try {
+            $this->tellOthers(CacheTags::drop(array_map('strval', array_keys($this->tags))));
+        } catch (\Throwable $e) {
+            self::failed('Dropping pages made from something that changed', $e);
+        }
     }
 
     /** @param bool $isToldHere Whether this process's cache was told */

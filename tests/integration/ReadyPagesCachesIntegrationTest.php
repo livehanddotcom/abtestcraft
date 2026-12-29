@@ -24,6 +24,7 @@ use yii\base\Event;
 use yii\caching\ArrayCache;
 use yii\caching\CacheInterface;
 use yii\caching\FileCache;
+use yii\db\Connection;
 use yii\queue\ExecEvent;
 use yii\queue\Queue;
 
@@ -36,6 +37,9 @@ final class ReadyPagesCachesIntegrationTest extends Unit
     use ReadyVisits;
 
     private const ADDS_A_ROW = "INSERT INTO %s ([[hours]]) VALUES ('second')";
+
+    /** The site's code for keepReady(): Craft's cache is where cacheInDatabase() puts it */
+    private const CACHE_IN_DATABASE = "Craft::\$app->set('cache', new craft\\cache\\DbCache(['gcProbability' => 0]));";
 
     /** @param string $sql With %s for the table showTable() made */
     private function changeTable(string $sql = "UPDATE %s SET [[hours]] = 'second'"): void
@@ -179,7 +183,7 @@ final class ReadyPagesCachesIntegrationTest extends Unit
     public function testPagesAreReadyWithTheCacheInTheDatabase(): void
     {
         $cache = $this->cacheInDatabase();
-        $this->keepReady([], "Craft::\$app->set('cache', new craft\\cache\\DbCache(['gcProbability' => 0]));");
+        $this->keepReady([], self::CACHE_IN_DATABASE);
         $this->elsewhere(function (): void {
             $this->createTest(['trafficSplit' => 100]);
             $this->showTable('first');
@@ -306,6 +310,18 @@ final class ReadyPagesCachesIntegrationTest extends Unit
                 $add();
                 Event::trigger(Queue::class, Queue::EVENT_AFTER_EXEC, new ExecEvent());
             }],
+            'with the end of a transaction that it began itself' => [function (\Closure $add): void {
+                $send = static fn(string $sql) => Craft::$app->getDb()->createCommand($sql)->execute();
+                $send('START TRANSACTION');
+                $add();
+                $send('COMMIT');
+            }],
+            "... with PDO's own methods, when the request is over" => [function (\Closure $add): void {
+                Craft::$app->getDb()->pdo->beginTransaction();
+                $add();
+                Craft::$app->getDb()->pdo->commit();
+                RequestEnd::reach();
+            }],
         ];
     }
 
@@ -322,6 +338,80 @@ final class ReadyPagesCachesIntegrationTest extends Unit
         }
         $rows = (new Query())->from(self::TABLE)->count();
         $this->assertSame(3, (int) $rows);
+    }
+
+    /**
+     * Whatever the plugin wrote in a transaction that the site began by itself would keep everyone else's changes
+     * waiting until it's over. And if one of its statements waited too long, Postgres would undo all the site did.
+     *
+     * @dataProvider ownTransactions
+     * @param \Closure(Connection): mixed $begin
+     * @param \Closure(Connection): mixed $commit
+     */
+    public function testNothingIsWrittenInATransactionOfTheSites(\Closure $begin, \Closure $commit): void
+    {
+        $this->keepReady();
+        $this->showTable('first');
+        OtherCaches::tell();
+        foreach ([new ArrayCache(), $this->cacheInDatabase()] as $cache) {
+            $this->elsewhere(fn() => $this->notInAPageView(function () use ($begin, $commit, $cache): void {
+                $db = Craft::$app->getDb();
+                $rows = (new Query())->from(self::TABLE);
+                $count = (int) $rows->count();
+                $before = $this->lastChange();
+                // Another server is telling of a change just now
+                $theirs = clone $db;
+                $telling = $theirs->beginTransaction();
+                $isLast = ['key' => OtherCaches::LAST_CHANGE];
+                $theirs->createCommand()->update(StateService::TABLE, ['value' => 'Theirs'], $isLast)->execute();
+
+                $begin($db);
+                $this->changeTable();
+                $this->changeTable(self::ADDS_A_ROW);
+                $this->changeTable();
+                $telling->rollBack();
+                $this->assertSame($before, $this->lastChange(), 'Not yet');
+                $commit($db);
+                $this->assertSame($count + 1, (int) $rows->count());
+                $this->assertNotSame($before, $this->lastChange());
+                $this->assertNotSame('0 0', $cache->get($this->tableKey($cache)), "This one's pages too");
+                $theirs->close();
+            }), $this->withPages($cache));
+        }
+    }
+
+    /**
+     * While a site has a table of its own locked, MySQL lets it reach no other one, Craft's cache there included
+     *
+     * @group needs-mysql
+     * @dataProvider whereTheCacheIs
+     */
+    public function testWhatCouldntBeToldIsMadeGoodInTheEnd(bool $isInDatabase): void
+    {
+        $this->keepReady([], $isInDatabase ? self::CACHE_IN_DATABASE : '');
+        $this->elsewhere(function (): void {
+            $this->createTest(['trafficSplit' => 100]);
+            $this->showTable('first');
+            $this->makeReady();
+            $this->assertTrue(self::isReady($this->visit(1)));
+
+            $before = $this->lastChange();
+            $db = Craft::$app->getDb();
+            $db->createCommand('LOCK TABLES ' . self::TABLE . ' WRITE')->execute();
+            $this->changeTable();
+            $db->createCommand('UNLOCK TABLES')->execute();
+            $this->notInAPageView(static fn() => RequestEnd::reach());
+            $this->assertNotSame($before, $this->lastChange());
+            $response = $this->visit(2);
+            $this->assertFalse(self::isReady($response));
+            $this->assertStringContainsString('>second<', $response['body']);
+        }, $isInDatabase ? $this->cacheInDatabase() : Craft::$app->getCache());
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function whereTheCacheIs(): array
+    {
+        return ['cache in files' => [false], 'cache in the database' => [true]];
     }
 
     /** The name of the last change others were told of, as they ask for it: on another connection */
