@@ -57,6 +57,7 @@ final class Report
         'cookie' => 'it sets the cookie %s',
         'database' => 'it reads another database than Craft\'s',
         SeenPages::PAUSED_DIFFERS => 'it was another one each time',
+        'error' => 'something failed while it was made (Craft\'s log says what)',
         'images' => 'images on it are still to be made',
         'ip' => 'it\'s made from the visitor\'s IP address',
         'location' => 'it looks up where the visitor is',

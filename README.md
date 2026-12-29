@@ -827,6 +827,7 @@ Visitors are assigned, counted and given their cookies exactly as before: result
 - pages for a visitor with a cookie, URL parameter or request header that could be their own ID, or with a parameter such as `?sort=price`. ABTestCraft knows those of analytics tools, ads, chat widgets, consent banners, hosts and CDNs, and they don't count, unless the page looks at one: then it's made for each visitor who has it;
 - previews, share links, and the second and later pages of a paginated list;
 - pages that do more than show something: they set a cookie, write to the database (a view counter), keep something in the session, ask another server, read another database, choose by chance (`random()`, `shuffle`), use the visitor's IP address or location, or say that they're for one visitor (`Cache-Control: private`);
+- a page during which something failed, by the errors in Craft's log: a picture that couldn't be made just then, say, would otherwise be missing for the next visitors as well;
 - all pages in dev mode, on sites whose own code runs right before Craft shows a page (it listens to Craft's `TemplatesController`) or chooses the versions, and where PHP loads code before any request (`opcache.preload`).
 
 **To see how it's doing**, open **Get help** (at the bottom of a test's results page, and in the settings). Under "Ready pages" it says which tested pages are ready, and why another one isn't. The settings page counts them. A ready page is sent with the header `X-ABTestCraft-Page: ready`, unless Craft's `sendPoweredByHeader` is off.

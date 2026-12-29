@@ -20,6 +20,7 @@ use livehand\abtestcraft\readypages\own\CsrfToken;
 use yii\base\Configurable;
 use yii\base\Event;
 use yii\db\Connection;
+use yii\log\Logger;
 use yii\mutex\DbMutex;
 
 /**
@@ -27,7 +28,8 @@ use yii\mutex\DbMutex;
  * - what it's made from: Craft's cache tags, how long it may be kept, the headers it sends;
  * - what it asks about its visitor (Questions);
  * - whether it does more than show something: write to the database, set a cookie, ask another server. A stored page
- *   does none of that, so such a page is made for each visitor as it always was.
+ *   does none of that, so such a page is made for each visitor as it always was;
+ * - whether something failed: the next visitor may get the page whole.
  *
  * Whatever is done here is done in the middle of the visitor's page, so none of it may break that: safely().
  */
@@ -109,6 +111,8 @@ final class RenderWatch
     /** How many of the statements the page itself took */
     private int $statementsOfPage = 0;
 
+    private readonly float $begun;
+
     private bool $isResponseDone = false;
 
     /** @var list<array{string, string, \Closure}> What's listened to until stop(): class, event, handler */
@@ -124,11 +128,12 @@ final class RenderWatch
         public readonly Questions $questions,
         private readonly bool $mayCall = false,
     ) {
+        $this->begun = microtime(true);
         $startUp = StartUp::handOver();
         $db = Craft::$app->getDb();
         // (Opened now: Craft picks one of several by chance)
         $hasCopies = $db->getSlave(false) !== null;
-        $this->since = ($startUp->since ?? microtime(true)) - ($hasCopies ? self::$copiesBehind : self::$clocksDiffer);
+        $this->since = ($startUp->since ?? $this->begun) - ($hasCopies ? self::$copiesBehind : self::$clocksDiffer);
         $this->askedSince = (float) ($_SERVER['REQUEST_TIME_FLOAT'] ?? microtime(true)) - self::$clocksDiffer;
 
         if (WatchedCommand::install()) {
@@ -246,6 +251,7 @@ final class RenderWatch
         $this->chance = new Chance();
         $this->stopCollecting();
         $this->askedForIp = self::wasAskedForIp();
+        $this->checkLog();
     }
 
     /** What's done to the page from here on (Craft adds a script that runs its queue) is done to a stored one too */
@@ -273,6 +279,7 @@ final class RenderWatch
     {
         $this->isResponseDone = true;
         Questions::$listener = null;
+        $this->checkLog();
         $drawn = $this->chance->drawn();
         $response = Craft::$app->getResponse();
         if ($response->getStatusCode() === 304) {
@@ -316,6 +323,16 @@ final class RenderWatch
     private static function wasAskedForIp(): bool
     {
         return VisitorIp::wasAsked() && !ShoppingCart::wasFetched();
+    }
+
+    /** A picture that can't be made just then, say, isn't on the page, and all that tells is Craft's log */
+    private function checkLog(): void
+    {
+        foreach (Craft::getLogger()->messages as [, $level, , $time]) {
+            if ($level === Logger::LEVEL_ERROR && $time >= $this->begun) {
+                $this->problem ??= 'error';
+            }
+        }
     }
 
     private function checkResponse(): void

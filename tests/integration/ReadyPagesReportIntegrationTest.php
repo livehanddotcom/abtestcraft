@@ -202,6 +202,16 @@ final class ReadyPagesReportIntegrationTest extends Unit
                 'Made for each visitor who has: cookie customer (versionCacheIgnore can list what no page depends on)',
                 ['customer' => 'c-%d'],
             ],
+            'something on it fails' => [
+                "{% do craft.app.log.logger.log('Not writeable', 1, 'pictures') %}",
+                "as something failed while it was made (Craft's log says what)",
+            ],
+            "something fails as it's sent" => [
+                '',
+                "as something failed while it was made (Craft's log says what)",
+                [],
+                '\yii\base\Event::on(\craft\web\Response::class, "afterPrepare", static fn() => Craft::error("No policy"));',
+            ],
             'the plugin itself fails' => [
                 '',
                 "as the plugin failed to see how it's made (Craft's log says why)",

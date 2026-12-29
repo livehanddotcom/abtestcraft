@@ -247,6 +247,29 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
         ];
     }
 
+    /** A picture that can't be made just then isn't on the page: the next visitor may get it whole */
+    public function testAPageOnWhichSomethingFailedIsntKept(): void
+    {
+        // (What fails at every start has nothing to do with the page)
+        $this->keepReady([], 'Craft::error("No connection", "newsletter");');
+        $this->createTest(['trafficSplit' => 100]);
+        $fails = 'abtestcraft.test.fails';
+        Craft::$app->getCache()->set($fails, true);
+        $this->addToPage("<p id=\"extra\">{% if craft.app.cache.get('$fails') %}"
+            . "{% do craft.app.log.logger.log('Not writeable', 1, 'pictures') %}{% else %}A picture{% endif %}</p>");
+        foreach ([1, 2, 3, 4] as $who) {
+            $this->later($who === 3 ? 61 : 0);
+            $response = $this->visit($who);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame('', $this->extra($response));
+        }
+        Craft::$app->getCache()->delete($fails);
+        $this->assertSame('A picture', $this->extra($this->makeReady()));
+        $response = $this->visit(5);
+        $this->assertTrue(self::isReady($response));
+        $this->assertSame('A picture', $this->extra($response));
+    }
+
     // The site around it
     // ========================================
 
