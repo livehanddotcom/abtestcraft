@@ -46,6 +46,7 @@ use yii\db\Exception as DbException;
 use yii\queue\ExecEvent;
 use yii\queue\Queue;
 use yii\web\Controller;
+use yii\web\HttpException;
 use yii\web\Response as BaseResponse;
 
 /**
@@ -72,6 +73,10 @@ class ReadyPagesService extends Component
     public const OWN_RULES = 'ownRules';
     public const OWN_CODE = 'ownCode';
     public const PRELOADED = 'preloaded';
+
+    /** Answers that mean there's no page for this visitor, and those for nobody (any more): its entry expired, say */
+    private const NO_PAGE = [401, 403, ...self::GONE];
+    private const GONE = [404, 410];
 
     /** What ruled it out when a tested page was last viewed (obstacleOnSite()) */
     private const FOUND_OBSTACLE = 'abtestcraft.readyPages.obstacle';
@@ -478,14 +483,17 @@ class ReadyPagesService extends Component
         }
         $this->cancel();
         try {
-            // (An error says nothing about the page)
-            $hasError = Craft::$app->getErrorHandler()->exception !== null;
-            if ($hasError || $this->version === false || $watch->isNotModified) {
+            $error = Craft::$app->getErrorHandler()->exception;
+            $status = $error instanceof HttpException ? $error->statusCode : null;
+            $isRefused = in_array($status, self::NO_PAGE, true);
+            // (Any other error says nothing about the page)
+            if (($error !== null && !$isRefused) || $this->version === false || $watch->isNotModified) {
                 return;
             }
             $learner = new PageLearner($view, $store, $watch);
-            if ($this->version === null || $this->test === null) {
-                $learner->refuseAll();
+            if ($isRefused || $this->version === null || $this->test === null) {
+                // (Its template can say so, too: there's no page 99 of a list. That's for those who ask for it.)
+                $learner->refuseAll(isGone: $this->version === null && in_array($status, self::GONE, true));
             } else {
                 $learner->learn($this->version, $this->test);
             }

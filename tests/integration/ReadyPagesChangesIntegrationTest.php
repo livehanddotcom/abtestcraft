@@ -1151,6 +1151,49 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->assertTrue(Craft::$app->getElements()->saveElement($child));
     }
 
+    /**
+     * Nobody is told when an entry expires. The first visitor who's told that the page isn't there is the last one that
+     * anyone could be sent a stored one meanwhile.
+     */
+    public function testAnExpiredPageIsGoneForEveryone(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage("{{ craft.app.request.isMobileBrowser ? 'phone' : 'computer' }}");
+        foreach ([self::BROWSER, self::PHONE] as $browser) {
+            $this->makeReady(browser: $browser);
+            $this->assertTrue(self::isReady($this->visit(1, browser: $browser)));
+        }
+        $db = Craft::$app->getDb();
+        // (Past Craft's own command, which would tell that something changed)
+        $expire = fn(string $date) => $db->getMasterPdo()->exec($db->quoteSql(
+            "UPDATE {{%entries}} SET [[expiryDate]] = $date WHERE [[id]] = {$this->pages['original-page']->id}",
+        ));
+        $expire("'2020-01-01 00:00:00'");
+        try {
+            $this->assertTrue(self::isReady($this->visit(1)), 'Not due yet');
+            $this->later(310);
+            foreach (self::NEXT_VISITORS as $who) {
+                $this->assertSame(404, $this->visit($who)['status']);
+                $this->assertSame(404, $this->visit($who, browser: self::PHONE)['status']);
+            }
+        } finally {
+            $expire('NULL');
+        }
+        $this->assertSame(200, $this->visit(1)['status']);
+    }
+
+    /** ... but one that its template hasn't got is only missing for those who ask for that */
+    public function testAPageOfAListThatIsntThereLeavesTheOthersReady(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage("{% if craft.app.request.getQueryParam('page') > 9 %}{% exit 404 %}{% endif %}");
+        $this->makeReady();
+        $this->assertSame(404, $this->visit(1, path: self::PAGE . '?page=99')['status']);
+        $this->assertTrue(self::isReady($this->visit(2)));
+    }
+
     /** An offer or an event from a table of the site's own: the page is made again at each date and time in it */
     public function testWhatBeginsInAnotherTableIsSeenOnTime(): void
     {

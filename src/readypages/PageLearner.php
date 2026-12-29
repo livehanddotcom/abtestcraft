@@ -40,11 +40,19 @@ final class PageLearner
     /**
      * No tested page was shown: this visitor was sent elsewhere, or another page has the address. So none of the
      * pages known here is for the likes of them.
+     *
+     * @param bool $isGone Whether there's none for anyone any more
      */
-    public function refuseAll(): void
+    public function refuseAll(bool $isGone): void
     {
         foreach ($this->store->versions() as $label => $known) {
-            if ($known->seen->placeFor($this->view->visitor) !== null) {
+            if ($isGone) {
+                $this->store->change($label, static function (KnownVersion $known): bool {
+                    $known->forget(isNewCode: false);
+
+                    return true;
+                });
+            } elseif ($known->seen->placeFor($this->view->visitor) !== null) {
                 $this->refuse($label, 'noPage');
             }
         }
