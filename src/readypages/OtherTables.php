@@ -30,27 +30,32 @@ final class OtherTables
      * What Craft keeps about elements, by table: the column with the ID of the element that's told to have changed when
      * a row does, and others that say whose it is. Craft's cache tags tell of a change, but only a page that asked with
      * an element query has those. A list of years with how many articles each has is often made with a statement of its
-     * own. (The number of an asset's folder isn't an element's. That does no harm.)
+     * own. (When a page's blocks are moved, it's the page that is told to have changed.)
      */
     private const OF_ELEMENTS = [
         'elements' => ['id'],
         'elements_sites' => ['elementId'],
-        'elements_owners' => ['elementId', 'ownerId'],
+        'elements_owners' => ['elementId', 'ownerId', SureConditions::TOLD_BY => 'ownerId'],
         'entries' => ['id', 'primaryOwnerId'],
         'entries_authors' => ['entryId'],
         'users' => ['id'],
         'usergroups_users' => ['userId'],
         'assets' => ['id'],
-        'volumefolders' => ['id'],
+        'assets_sites' => ['assetId'],
         'categories' => ['id'],
         'tags' => ['id'],
         'globalsets' => ['id'],
         'addresses' => ['id', 'primaryOwnerId'],
+        'contentblocks' => ['id', 'primaryOwnerId'],
         'relations' => ['sourceId'],
     ];
 
-    /** Where elements are among others: when one is moved, the rows of those after it change, too */
-    private const PLACES = 'structureelements';
+    /**
+     * ... and what isn't about one of them only: where they are in a structure (when one is moved, the rows of those
+     * after it change, too), which folders there are, what's a draft or a revision. An element query has Craft's cache
+     * tags for that, a statement of its own has nothing.
+     */
+    private const OF_SEVERAL = ['structureelements', 'volumefolders', 'drafts', 'revisions'];
 
     /** In a statement of Commerce's, how many there are of a product. Elements only say whether it's deleted. */
     private const STOCK = '/\binventoryItemId\b/';
@@ -58,17 +63,25 @@ final class OtherTables
     /**
      * What Craft changes there without telling its cache, by the statement: an asset folder's name, which is in its
      * files' addresses; who's in a user group; and from 5.7 on, who's suspended or isn't active any more. Pages with
-     * these elements look out for that too. (Not for all that's written there: someone signed in, a new customer.)
+     * these elements look out for that too. (Not for all that's written there: someone signed in, a new customer. A
+     * name and a picture are here for a site that takes them from somewhere else, past Craft.)
      */
     private const NOT_TOLD = [
         'volumefolders' => '/\bset\b.*\bpath\b/is',
         'usergroups_users' => '/^/',
-        'users' => '/\bset\b.*[`"\s](?:active|pending|suspended|username|email)[`"]?\s*=/is',
+        'users' => '/\bset\b.*[`"\s](?:active|pending|suspended|username|email|(?:full|first|last)name|photoid)[`"]?'
+            . '\s*=/is',
     ];
 
     /** What a page looks out for, after the table's name: any change, or those Craft's cache tags don't tell of */
     private const ANY = '';
     private const UNTOLD = '.untold';
+
+    /**
+     * ... and in place of a name: something else than Craft wrote to any of its tables about elements, as a site's own
+     * import can do, for which there are no cache tags. With a plugin's class after it: only about elements like that.
+     */
+    private const PAST_CRAFT = 'elements.pastCraft';
 
     /**
      * On the pages of tests whose variants are drafts: the plugin itself changes something about these past Craft (a
@@ -110,18 +123,29 @@ final class OtherTables
     {
         [$looksOutFor, $elements] = [[], []];
         foreach ($statements as $statement) {
-            $tables = Sql::readTables($statement->sql);
-            $ids = self::elementsIn($statement, $tables);
-            foreach ($tables as $table) {
-                foreach (self::changesToLookOutFor($table, $ids !== null, $statement->isOfQuery) as $kind) {
-                    $looksOutFor[] = $table . $kind;
-                }
+            $ids = self::elementsIn($statement);
+            foreach ($statement->tables() as $table) {
+                array_push($looksOutFor, ...self::changesOf($table, $ids !== null, $statement->isOfQuery));
             }
             array_push($elements, ...$ids ?? []);
         }
         $ofElements = array_map(static fn(int $id) => "element::$id", array_unique($elements));
 
         return [...self::tags(array_unique($looksOutFor)), ...$ofElements];
+    }
+
+    /**
+     * @param string[] $tags Craft's cache tags of a page
+     * @return string[] Those for what plugins' elements that are on it write about themselves
+     */
+    public static function ofPluginsElements(array $tags): array
+    {
+        $kinds = preg_grep('/^element::(?!craft\\\\elements\\\\)[a-z_][\w\\\\]*$/i', $tags) ?: [];
+
+        return self::tags(array_map(
+            static fn(string $tag) => self::PAST_CRAFT . '.' . substr($tag, strlen('element::')),
+            array_values($kinds),
+        ));
     }
 
     /**
@@ -133,14 +157,11 @@ final class OtherTables
         return array_map(static fn(string $table) => self::TAG . strtolower($table), $tables);
     }
 
-    /**
-     * @param string[] $tables What the statement reads
-     * @return int[]|null The elements it asked for by their IDs; null if what it read can be about any
-     */
-    private static function elementsIn(ReadStatement $statement, array $tables): ?array
+    /** @return int[]|null The elements it asked for by their IDs; null if what it read can be about any */
+    private static function elementsIn(ReadStatement $statement): ?array
     {
         $columns = [];
-        foreach ($statement->isOfQuery ? [] : $tables as $table) {
+        foreach ($statement->isOfQuery ? [] : $statement->tables() as $table) {
             $name = self::nameOf($table);
             $isPlugins = !self::isCraftsOwn($name) && self::isOfElements(self::schemaOf($table));
             $columns[$table] = $isPlugins ? ['id', 'primaryOwnerId'] : self::OF_ELEMENTS[$name] ?? [];
@@ -155,13 +176,13 @@ final class OtherTables
     /**
      * The tables a page was read from that say when something begins or ends: an offer, a product, an event
      *
-     * @param string[] $statements What a page asked the database
+     * @param ReadStatement[] $statements What a page asked the database
      * @return array<string, string[]> Their columns with a date and time
      */
     public static function withDates(array $statements): array
     {
         $dates = [];
-        $tables = array_map(static fn(string $sql) => Sql::readTables($sql), $statements);
+        $tables = array_map(static fn(ReadStatement $statement) => $statement->tables(), $statements);
         foreach (array_unique(array_merge([], ...$tables)) as $table) {
             $name = self::nameOf($table);
             // (An order's dates say when something happened, and a shop can have many orders to look through)
@@ -232,13 +253,20 @@ final class OtherTables
         }
         $isCrafts = self::isCraftsOwn($name);
         $isTold = $isCrafts
-            ? !isset(self::OF_ELEMENTS[$name]) && !in_array($name, [self::PLACES, self::SEARCH], true)
+            ? !isset(self::OF_ELEMENTS[$name]) && !in_array($name, [...self::OF_SEVERAL, self::SEARCH], true)
             : self::isStock($name, $sql);
         if ($isTold) {
             return;
         }
         if ($isCrafts && $sender === Sender::PLUGIN) {
             CommittedChanges::of(self::VARIANTS, true);
+        }
+        // (Craft writes to some of them in other places too: what matters of that is in the list)
+        $isPastCraft = isset(self::OF_ELEMENTS[$name]) && !isset(self::NOT_TOLD[$name])
+            && !in_array($sender, [Sender::CRAFT, Sender::PLUGIN], true);
+        if ($isPastCraft) {
+            $kind = $sender === Sender::OTHER ? '' : ".$sender";
+            CommittedChanges::of(self::tags([self::PAST_CRAFT . $kind])[0], !self::isPageView());
         }
         $isOrders = preg_match(self::ORDERS, $name) === 1;
         $isUntold = isset(self::NOT_TOLD[$name])
@@ -264,19 +292,23 @@ final class OtherTables
      *
      * @param bool $isOfElements Whether it was read for elements that the page has the cache tags of
      * @param bool $isOfQuery ... by an element query
-     * @return string[] ANY, UNTOLD or both
+     * @return string[] The table's name with ANY or UNTOLD, PAST_CRAFT
      */
-    private static function changesToLookOutFor(string $table, bool $isOfElements, bool $isOfQuery): array
+    private static function changesOf(string $table, bool $isOfElements, bool $isOfQuery): array
     {
         $name = self::nameOf($table);
         if (self::isCraftsOwn($name)) {
-            $isAny = match ($name) {
-                self::SEARCH => true,
-                self::PLACES => !$isOfQuery,
-                default => !$isOfElements && isset(self::OF_ELEMENTS[$name]),
-            };
+            $isAbout = isset(self::OF_ELEMENTS[$name]);
 
-            return [...($isAny ? [self::ANY] : []), ...(isset(self::NOT_TOLD[$name]) ? [self::UNTOLD] : [])];
+            return array_keys(array_filter([
+                $table . self::ANY => match (true) {
+                    $name === self::SEARCH => true,
+                    in_array($name, self::OF_SEVERAL, true) => !$isOfQuery,
+                    default => $isAbout && !$isOfElements,
+                },
+                $table . self::UNTOLD => isset(self::NOT_TOLD[$name]),
+                self::PAST_CRAFT => $isAbout,
+            ]));
         }
         $schema = $name === self::CUSTOMERS ? null : self::schemaOf($table);
         if ($schema === null) {
@@ -284,10 +316,10 @@ final class OtherTables
         }
         if ($isOfElements && self::isOfElements($schema)) {
             // (Orders change all day, and no stored page shows a visitor's own)
-            return preg_match(self::ORDERS, $name) === 1 ? [] : [self::UNTOLD];
+            return preg_match(self::ORDERS, $name) === 1 ? [] : [$table . self::UNTOLD];
         }
 
-        return [self::ANY];
+        return [$table . self::ANY];
     }
 
     /** Whether it's a plugin's table for elements of its own, which take their IDs from Craft's */

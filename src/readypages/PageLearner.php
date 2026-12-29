@@ -100,7 +100,12 @@ final class PageLearner
             return;
         }
         $hasOrders = in_array(ShoppingCart::TAG, $this->watch->tags, true);
-        $tags = [...$this->watch->tags, ...self::tagsOf($test), ...($hasOrders ? [OtherCaches::ORDERS_TAG] : [])];
+        $tags = [
+            ...$this->watch->tags,
+            ...OtherTables::ofPluginsElements($this->watch->tags),
+            ...self::tagsOf($test),
+            ...($hasOrders ? [OtherCaches::ORDERS_TAG] : []),
+        ];
         LockWait::bounded(fn() => $this->store->change($label, fn(KnownVersion $known): bool => $this->add(
             $known,
             $label,
@@ -169,7 +174,7 @@ final class PageLearner
         $isByChance = fn(): bool => $this->watch->drawn !== 0 || $files->mentionChance();
         $place = $known->seen->learn($made, $this->view->visitor, $this->now, $isByChance);
         if ($place !== null) {
-            $end = PageLife::end($this->watch->duration, $this->begun, $statements);
+            $end = PageLife::end($this->watch->duration, $this->begun, $statements, $tags);
             if ($end <= $this->now) {
                 // It shows what was there before that
                 $this->store->letNextMakeIt($label, $place);

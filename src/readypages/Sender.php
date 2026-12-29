@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\readypages;
 
+use craft\base\ElementInterface;
 use craft\elements\db\ElementQuery;
 use craft\services\Elements;
 
@@ -21,28 +22,48 @@ final class Sender
     private const PASSING_ON = '~^(?:yii/db/|craft/db/|craft/helpers/Db$|livehand/abtestcraft/readypages/)~';
     private const PLUGINS_OWN = 'livehand/abtestcraft/';
 
+    /**
+     * Where Craft writes about elements itself: nested ones that are saved or deleted in the control panel (then their
+     * owner changed, too: VariantDraftsService), a new draft's blocks, and what it clears away for good later on
+     */
+    private const CRAFTS_OWN = '~^craft/(?:controllers/|elements/actions/|services/(?:Drafts|Gc)$)~';
+
+    /**
+     * @return string One of the above, or the class of a plugin's element that writes about itself: Formie gives what
+     *         a visitor sent a title once it's saved
+     */
     public static function ofThis(): string
     {
-        $isSender = true;
-        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $call) {
+        $sender = null;
+        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS | DEBUG_BACKTRACE_PROVIDE_OBJECT) as $call) {
             $class = $call['class'] ?? '';
             $name = strtr($class, '\\', '/');
-            if ($isSender && preg_match(self::PASSING_ON, $name) !== 1) {
+            if ($sender === null && preg_match(self::PASSING_ON, $name) !== 1) {
                 if (str_starts_with($name, self::PLUGINS_OWN)) {
                     return self::PLUGIN;
                 }
-                $isSender = false;
+                if (preg_match(self::CRAFTS_OWN, $name) === 1) {
+                    return self::CRAFT;
+                }
+                $object = $call['object'] ?? null;
+                $sender = self::isPluginsElement($object) ? $object::class : self::OTHER;
             }
             // (What someone does once an element is saved can be about another one)
             if ($call['function'] === 'trigger') {
-                return self::OTHER;
+                break;
             }
             if (is_a($class, Elements::class, true)) {
                 return self::CRAFT;
             }
         }
 
-        return self::OTHER;
+        return $sender ?? self::OTHER;
+    }
+
+    /** @phpstan-assert-if-true ElementInterface $object */
+    private static function isPluginsElement(?object $object): bool
+    {
+        return $object instanceof ElementInterface && !str_starts_with($object::class, 'craft\\elements\\');
     }
 
     /** Whether it's an element query's, or Craft looks for whatever has an address (which it then asks for with one) */

@@ -10,6 +10,9 @@ namespace livehand\abtestcraft\readypages;
  */
 final class SureConditions
 {
+    /** Among a table's columns: the only one that says who's told to have changed when one of its rows does */
+    public const TOLD_BY = 'toldBy';
+
     /** A number (1) or another text (2), a name or, with MySQL, a text (3), and remarks */
     private const TEXTS = "~'(\d+)'|('(?:[^'\\\\]++|\\\\.|'')*+')|\"((?:[^\"\\\\]++|\\\\.|\"\")*+)\"|--(?=\s|$)[^\n]*"
         . '|/\*.*?\*/~s';
@@ -71,7 +74,8 @@ final class SureConditions
     /**
      * What some of its tables' columns have to be
      *
-     * @param array<string, string[]> $columns By table: the column with the ID asked for, then others that will do
+     * @param array<string, array<int|string, string>> $columns By table: the column with the ID asked for, then others
+     *        that will do. With TOLD_BY, for the table itself only that one will.
      * @return string[]|null As the statement puts them; null if a row of any of these tables can have another
      */
     public function valuesOf(array $columns): ?array
@@ -82,14 +86,16 @@ final class SureConditions
         $whose = [];
         foreach ($tables as $as => $table) {
             $owners = array_map(static fn(string $column) => $known["$as.$column"] ?? [], $columns[$table]);
-            $whose["$as.{$columns[$table][0]}"] = array_replace(...$owners);
+            $whose["$as.{$columns[$table][0]}"] = array_replace(...array_values($owners));
         }
         $whose = $this->withLinks($whose);
 
         $values = [];
         foreach ($tables as $as => $table) {
             $id = "$as.{$columns[$table][0]}";
-            $value = ($known[$id] ?? []) ?: $whose[$id] ?? [];
+            $value = isset($columns[$table][self::TOLD_BY])
+                ? $known["$as.{$columns[$table][self::TOLD_BY]}"] ?? []
+                : (($known[$id] ?? []) ?: $whose[$id] ?? []);
             if ($value === []) {
                 return null;
             }

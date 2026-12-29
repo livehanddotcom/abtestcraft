@@ -307,7 +307,7 @@ final class RenderWatch
     private function hasReadElements(array $statements): bool
     {
         $elements = Craft::$app->getDb()->getSchema()->getRawTableName(Table::ELEMENTS);
-        $tables = array_map(static fn(ReadStatement $statement) => Sql::readTables($statement->sql), $statements);
+        $tables = array_map(static fn(ReadStatement $statement) => $statement->tables(), $statements);
 
         return in_array($elements, array_merge([], ...$tables), true);
     }

@@ -15,6 +15,7 @@ use craft\commerce\Plugin as Commerce;
 use livehand\abtestcraft\readypages\CacheTags;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\OtherTables;
+use livehand\abtestcraft\readypages\ReadStatement;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 use livehand\abtestcraft\tests\Support\Stock;
 use yii\db\Exception as DbException;
@@ -272,7 +273,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $tables = array_map($schema->getRawTableName(...), ['{{%commerce_orders}}', '{{%commerce_discounts}}']);
         $this->assertSame(
             [$tables[1] => ['dateFrom', 'dateTo']],
-            OtherTables::withDates(array_map(static fn(string $table) => "SELECT * FROM $table", $tables)),
+            OtherTables::withDates(array_map(static fn(string $table) => new ReadStatement("SELECT * FROM $table"), $tables)),
         );
     }
 

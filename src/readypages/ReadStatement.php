@@ -29,6 +29,9 @@ final class ReadStatement
     /** @var list<array<int|string, mixed>>|null The values it was sent with, each time; null if they say nothing */
     private ?array $values;
 
+    /** @var string[]|null */
+    private ?array $tables = null;
+
     /** @param string $sql If it's being sent just now, made meanwhile: who sends it is looked at */
     public function __construct(public readonly string $sql)
     {
@@ -37,21 +40,27 @@ final class ReadStatement
         $this->values = $this->isOfQuery && !str_contains($sql, self::LINKS) ? null : [];
     }
 
+    /** @return string[] The tables it reads (Sql::readTables()) */
+    public function tables(): array
+    {
+        return $this->tables ??= Sql::readTables($this->sql, $this->isOfQuery);
+    }
+
     /** @param array<int|string, mixed> $values */
     public function sentWith(array $values, int $age = 0): void
     {
         if ($this->values !== null) {
-            $this->values[] = $values;
+            // (Not as references: with bindParam(), one command can be sent again and again for the next one)
+            $this->values[] = array_map(static fn(mixed $value) => $value, $values);
         }
-        // (An element query that's kept is dropped with Craft's cache tags)
-        $this->age = $this->isOfQuery ? 0 : max($this->age, $age);
+        $this->age = max($this->age, $age);
     }
 
     /**
      * The elements it asked for by their IDs, that Craft may have collected no cache tag for
      *
-     * @param array<string, string[]> $columns The tables about elements that it reads, and which of their columns say
-     *        whose a row is (SureConditions::valuesOf())
+     * @param array<string, array<int|string, string>> $columns The tables about elements that it reads, and which of
+     *        their columns say whose a row is (SureConditions::valuesOf())
      * @return int[]|null Null if what it read there can be about any element
      */
     public function elementIds(array $columns): ?array

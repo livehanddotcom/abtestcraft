@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\readypages;
 
 use Craft;
+use craft\cache\ElementQueryTagDependency;
 use craft\db\Command;
 use livehand\abtestcraft\helpers\FailOpen;
 
@@ -77,10 +78,12 @@ final class WatchedCommand extends Command
         SitesTurn::end($this->db);
         $sql = (string) $this->getSql();
         if (self::$listener !== null) {
-            $kept = $mayBeKept
+            [, $keptFor, $until] = ($mayBeKept
                 ? $this->db->getQueryCacheInfo($this->queryCacheDuration, $this->queryCacheDependency)
-                : null;
-            (self::$listener)($sql, $this->params, (int) ($kept[1] ?? 0));
+                : null) ?? [null, 0, null];
+            // (What an element query keeps by itself is dropped with Craft's cache tags)
+            $age = $until instanceof ElementQueryTagDependency ? 0 : (int) $keptFor;
+            (self::$listener)($sql, $this->params, $age);
         }
 
         return $sql;

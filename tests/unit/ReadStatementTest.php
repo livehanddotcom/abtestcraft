@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\tests\unit;
 use Codeception\Test\Unit;
 use livehand\abtestcraft\readypages\ReadStatement;
 use livehand\abtestcraft\readypages\Sql;
+use livehand\abtestcraft\readypages\SureConditions;
 
 /**
  * Whose rows a statement reads: only when it's certain that they're all about the elements it names, a page needs to
@@ -18,7 +19,7 @@ class ReadStatementTest extends Unit
     private const COLUMNS = [
         'elements' => ['id'],
         'elements_sites' => ['elementId'],
-        'elements_owners' => ['elementId', 'ownerId'],
+        'elements_owners' => ['elementId', 'ownerId', SureConditions::TOLD_BY => 'ownerId'],
         'entries' => ['id', 'primaryOwnerId'],
         'entries_authors' => ['entryId'],
         'relations' => ['sourceId'],
@@ -89,6 +90,10 @@ class ReadStatementTest extends Unit
             ],
             'words in a text, and a remark' => [
                 "SELECT title FROM elements_sites WHERE slug <> 'this or (that -- it''s' AND elementId = 5 -- or any",
+                [5],
+            ],
+            'the place of a block on its page' => [
+                'SELECT sortOrder FROM elements_owners WHERE elementId = 6 AND ownerId = 5',
                 [5],
             ],
             'the titles of the blocks of a page' => [
@@ -170,6 +175,7 @@ class ReadStatementTest extends Unit
                 'SELECT es.title FROM relations r JOIN elements_sites es ON es.elementId = r.targetId WHERE r.sourceId = 5',
             ],
             'the one that links to it' => ['SELECT * FROM relations WHERE targetId = 5'],
+            'the place of a block, whatever page it is on' => ['SELECT sortOrder FROM elements_owners WHERE elementId = 5'],
             'the page that a block is on' => [
                 'SELECT es.title FROM elements_owners o JOIN elements_sites es ON es.elementId = o.ownerId'
                     . ' WHERE o.elementId = 5',
@@ -196,16 +202,26 @@ class ReadStatementTest extends Unit
         $this->assertNull($statement->elementIds($columns));
     }
 
+    /** `bindParam()`: the command is the same, and what's in the variable changes */
+    public function testAValueThatChangesLaterCountsAsItWas(): void
+    {
+        $statement = new ReadStatement('SELECT title FROM elements_sites WHERE elementId = :id');
+        $values = [':id' => &$id];
+        foreach ([5, 6, 7] as $id) {
+            $statement->sentWith($values);
+        }
+        $this->assertSame([5, 6, 7], $statement->elementIds(['elements_sites' => ['elementId']]));
+    }
+
     /** What it finds has cache tags of its own; whose links it goes by has none */
     public function testWhoseLinksAnElementQueryGoesBy(): void
     {
         $query = 'SELECT "elements"."id" FROM (SELECT "elements_sites"."id" AS "siteSettingsId" FROM "elements" "elements"'
             . ' INNER JOIN "elements_sites" "elements_sites" ON "elements_sites"."elementId" = "elements"."id" WHERE %s) "s"';
         $statement = new ReadStatement(sprintf($query, '"elements"."id"=:qp0'));
-        $statement->sentWith([':qp0' => 5], 60);
+        $statement->sentWith([':qp0' => 5]);
         $this->assertTrue($statement->isOfQuery);
         $this->assertSame([], $statement->elementIds([]));
-        $this->assertSame(0, $statement->age, "It's dropped when one of them changes");
 
         $statement = new ReadStatement(sprintf($query, '"elements"."id" IN (SELECT "sources"."targetId" FROM "relations"'
             . ' "sources" WHERE ("sources"."sourceId"=:qp0) AND ("sources"."fieldId"=:qp1)) OR "elements"."id" IN'

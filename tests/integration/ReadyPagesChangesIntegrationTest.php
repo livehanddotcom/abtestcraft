@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\base\Element;
 use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Entry;
@@ -17,8 +18,10 @@ use craft\queue\jobs\FindAndReplace;
 use craft\services\Elements;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\readypages\OtherTables;
 use livehand\abtestcraft\readypages\PageLife;
 use livehand\abtestcraft\readypages\ReadStatement;
+use livehand\abtestcraft\readypages\Sender;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\tests\Support\Clock;
 use livehand\abtestcraft\tests\Support\ContentMigration;
@@ -28,6 +31,7 @@ use yii\base\ActionEvent;
 use yii\base\Controller;
 use yii\base\Event;
 use yii\base\Module;
+use yii\caching\TagDependency;
 use yii\queue\Queue;
 
 /**
@@ -411,6 +415,36 @@ final class ReadyPagesChangesIntegrationTest extends Unit
     }
 
     /**
+     * ... however the statement that reads it names it
+     *
+     * @dataProvider namings
+     */
+    public function testATableIsFoundInAStatementOfTheSitesOwn(string $sql): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->showTable('first');
+        $sql = sprintf($sql, self::TABLE);
+        $this->addToPage("<p id=\"extra\">{{ craft.app.db.createCommand('$sql').queryScalar() }}</p>");
+        $this->assertSame('first', $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        Craft::$app->getDb()->createCommand('UPDATE ' . self::TABLE . " SET [[hours]] = 'second'")->execute();
+        $this->assertSame('second', $this->extra($this->visit(2)));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function namings(): array
+    {
+        return [
+            'joined to one without a short name' => ['SELECT [[hours]] FROM {{%%sites}} JOIN %s ON 1 = 1'],
+            'joined in parentheses' => ['SELECT [[hours]] FROM ({{%%sites}} CROSS JOIN %s)'],
+            'in a list' => ['SELECT [[hours]] FROM {{%%sites}}, %s'],
+            'after a remark' => ['SELECT [[hours]] FROM /* our own */ %s'],
+        ];
+    }
+
+    /**
      * What a module or plugin reads as the site starts, for all templates
      *
      * @dataProvider startUps
@@ -663,6 +697,33 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->assertFalse(self::isReady($this->visit(7)));
     }
 
+    /** ... nor when it keeps entries by itself: what Craft tells when one changes doesn't reach those */
+    public function testAnEntryTheSiteKeepsIsntOldForLonger(): void
+    {
+        $page = $this->guidePage('first');
+        $this->keepReady();
+        $this->keepAgain([], sprintf(
+            'Craft::$app->onInit(function () { $title = Craft::$app->getDb()->cache('
+                . 'static fn() => \craft\elements\Entry::find()->id(%d)->one()->title, %d);'
+                . ' Craft::$app->getView()->getTwig()->addGlobal("kept", $title); });',
+            $page->id,
+            $this->now() - time() + 120,
+        ));
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<p id="extra">{{ kept }}</p>');
+        $this->assertSame('first', $this->extra($this->visit(1)));
+        $this->changeTitle((int) $page->id, 'second');
+
+        array_map($this->visit(...), [2, 3]);
+        $this->later(61);
+        array_map($this->visit(...), [4, 5]);
+        $response = $this->visit(6);
+        $this->assertTrue(self::isReady($response));
+        $this->assertSame('first', $this->extra($response), 'As the site has it');
+        $this->later(60);
+        $this->assertFalse(self::isReady($this->visit(7)));
+    }
+
     /** The entry is only named by its ID, in an element query for something else */
     public function testWhatAnEntryLinksToIsSeenAtOnce(): void
     {
@@ -688,6 +749,29 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->assertSame('0', $this->extra($response));
     }
 
+    /** When a page's blocks are moved, Craft tells that the page changed, not which of them */
+    public function testABlocksPlaceIsSeenAtOnce(): void
+    {
+        $this->keepReady([], self::PLAIN);
+        $this->createTest(['trafficSplit' => 100]);
+        // (Any two elements will do)
+        [$page, $block] = array_map($this->guidePage(...), ['A page', 'Its block']);
+        $place = ['elementId' => $block->id, 'ownerId' => $page->id];
+        $db = Craft::$app->getDb();
+        $db->createCommand()->insert(Table::ELEMENTS_OWNERS, $place + ['sortOrder' => 1])->execute();
+        $this->addToPage(
+            "<p id=\"extra\">{{ craft.query().select('sortOrder').from('{{%elements_owners}}')"
+                . ".where({elementId: $block->id, ownerId: $page->id}).scalar() }}</p>",
+            self::PLAIN_PAGE,
+        );
+        $this->assertSame('1', $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $db->createCommand()->update(Table::ELEMENTS_OWNERS, ['sortOrder' => 2], $place)->execute();
+        Craft::$app->getElements()->invalidateCachesForElement($page);
+        $this->assertSame('2', $this->extra($this->visit(2)));
+    }
+
     /**
      * What Craft changes about users and asset folders without telling its cache
      *
@@ -699,12 +783,16 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage("<p>$shown</p>");
         $this->makeReady();
-        $db = Craft::$app->getDb();
+        // (What this test's own code sends counts as the plugin's)
+        $send = static function (string $sql): void {
+            $command = Craft::$app->getDb()->createCommand($sql);
+            (new \ReflectionMethod($command, 'execute'))->invoke($command);
+        };
         if ($nothing !== null) {
-            $db->createCommand($nothing)->execute();
+            $send($nothing);
         }
         $this->assertTrue(self::isReady($this->visit(1)));
-        $db->createCommand($change)->execute();
+        $send($change);
         $this->assertFalse(self::isReady($this->visit(2)));
     }
 
@@ -721,9 +809,25 @@ final class ReadyPagesChangesIntegrationTest extends Unit
                 '{{ craft.app.assets.findFolders({name: "Downloads"})|length }}',
                 'DELETE FROM {{%volumefolders}} WHERE [[id]] = 0',
             ],
+            'one folder' => [
+                "{{ craft.query().select('name').from('{{%volumefolders}}').where({id: 1}).scalar() }}",
+                'DELETE FROM {{%volumefolders}} WHERE [[id]] = 0',
+            ],
+            "an entry's drafts" => [
+                "{{ craft.query().from('{{%drafts}}').where({canonicalId: 1}).count() }}",
+                'DELETE FROM {{%drafts}} WHERE [[id]] = 0',
+            ],
+            "what a site's own import writes past Craft" => [
+                '{{ craft.entries.count() }}',
+                'UPDATE {{%elements_sites}} SET [[title]] = [[title]] WHERE [[id]] = 0',
+            ],
             "who's in a group" => [
                 '{{ craft.users.groupId(1).count() }}',
                 'DELETE FROM {{%usergroups_users}} WHERE [[id]] = 0',
+            ],
+            "someone's name, from another system" => [
+                '{{ craft.users.count() }}',
+                'UPDATE {{%users}} SET [[fullName]] = [[fullName]] WHERE [[id]] = 0',
             ],
             "who's suspended" => [
                 '{{ craft.users.count() }}',
@@ -731,6 +835,50 @@ final class ReadyPagesChangesIntegrationTest extends Unit
                 'UPDATE {{%users}} SET [[lastLoginDate]] = NULL, [[unverifiedEmail]] = NULL WHERE [[id]] = 0',
             ],
         ];
+    }
+
+    /**
+     * A plugin's element can write about itself past Craft: Formie gives what a visitor sent a title once it's saved.
+     * That's news for pages with elements like it, not for all of them.
+     */
+    public function testWhatAPluginsElementWritesIsAboutItsKind(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->makeReady();
+        $element = new class extends Element {
+            public function name(): string
+            {
+                $sql = 'UPDATE {{%elements_sites}} SET [[title]] = [[title]] WHERE [[id]] = 0';
+                Craft::$app->getDb()->createCommand($sql)->execute();
+
+                return Sender::ofThis();
+            }
+        };
+        $craft = new class extends Elements {
+            public function save(callable $saved): string
+            {
+                return $saved();
+            }
+        };
+        $kind = 'elements.pastCraft.' . $element::class;
+        $cache = Craft::$app->getCache();
+        $cache->set('a page with it', true, 0, new TagDependency(['tags' => OtherTables::tags([$kind])]));
+
+        $this->assertSame(Sender::CRAFT, $craft->save([$element, 'name']));
+        $this->assertTrue($cache->get('a page with it'), 'Craft tells of it');
+        $this->assertSame($element::class, $element->name());
+        $this->assertFalse($cache->get('a page with it'));
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $submission = 'verbb\formie\elements\Submission';
+        $entry = Entry::class;
+        $tags = ['element', "element::$entry", "element::$entry::section:1", 'element::5'];
+        $this->assertSame([], OtherTables::ofPluginsElements($tags));
+        $this->assertSame(
+            OtherTables::tags(["elements.pastCraft.$submission"]),
+            OtherTables::ofPluginsElements([...$tags, "element::$submission", "element::$submission::*"]),
+        );
     }
 
     public function testASuspendedUserIsGoneAtOnce(): void
