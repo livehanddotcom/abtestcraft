@@ -815,7 +815,7 @@ Visitors are assigned, counted and given their cookies exactly as before: result
 
 **A page is made again:**
 
-- when something on it changes: an entry, asset, category, global set, product, price or form, the test or its goals, a template, a config file, or anything else that was read from the database for it. (So a page with a list of the most read articles is made again each time a view of one is counted there);
+- when something on it changes: an entry, asset, category, global set, product, price or form, the test or its goals, a template, a config file, or anything else that was read from the database for it (so a page with a list of the most read articles is made again each time someone reads one);
 - when any entry or draft is saved, if it has a list that any entry could be in (one without a section, the pages below it, `relatedTo`). While an editor is writing, that's every few seconds, so until they're done such a page is made for each visitor as before;
 - after a deployment. If PHP is set not to look for changed files (`opcache.validate_timestamps=0`), it runs the old code until it's restarted or its cache is cleared, which deployments to such a server do last. Pages get ready again from then on;
 - when an entry on the site goes live or expires, and at every full and half hour;
@@ -827,7 +827,7 @@ Visitors are assigned, counted and given their cookies exactly as before: result
 - pages for a visitor with a cookie, URL parameter or request header that could be their own ID, or with a parameter such as `?sort=price`. ABTestCraft knows those of analytics tools, ads, chat widgets, consent banners, hosts and CDNs, and they don't count, unless the page looks at one: then it's made for each visitor who has it;
 - previews, share links, and the second and later pages of a paginated list;
 - pages that do more than show something: they set a cookie, write to the database (a view counter), keep something in the session, ask another server, read another database, choose by chance (`random()`, `shuffle`), use the visitor's IP address or location, or say that they're for one visitor (`Cache-Control: private`);
-- all pages in dev mode, on sites whose own code runs before each page or chooses the versions, and where PHP loads code before any request (`opcache.preload`).
+- all pages in dev mode, on sites whose own code runs right before Craft shows a page (it listens to Craft's `TemplatesController`) or chooses the versions, and where PHP loads code before any request (`opcache.preload`).
 
 **To see how it's doing**, open **Get help** (at the bottom of a test's results page, and in the settings). Under "Ready pages" it says which tested pages are ready, and why another one isn't. The settings page counts them. A ready page is sent with the header `X-ABTestCraft-Page: ready`, unless Craft's `sendPoweredByHeader` is off.
 
@@ -850,7 +850,7 @@ return [
 
 ### What ABTestCraft can't see
 
-Some things change a page without telling Craft or its database: a file your own code reads, data another system writes to the database, the time of day. A ready page can show them as they were up to half an hour ago. If that's too long for a page, let it say how long it's right (`{% expires in 5 minutes %}`), or that it's for one visitor only (`{% header "Cache-Control: private" %}`). It's then made for each visitor, as before.
+Some things change a page without telling Craft or its database: a file your own code reads (one that closes the site for maintenance, say), data another system writes to the database, the time of day. A ready page can show them as they were up to half an hour ago. If that's too long for a page, let it say how long it's right (`{% expires in 5 minutes %}`), or that it's for one visitor only (`{% header "Cache-Control: private" %}`). It's then made for each visitor, as before.
 
 Sending a ready page doesn't run its templates. ABTestCraft notices a page that counts its views in the database, and makes that for each visitor. It can't see one that counts them in Craft's cache, in Redis or in a file: those views would be missing. Let such a page say it's for one visitor only, too.
 
