@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\readypages;
 
+use yii\web\Cookie;
 use yii\web\CookieCollection;
 
 /**
@@ -11,30 +12,36 @@ use yii\web\CookieCollection;
  */
 final class AskedCookies extends CookieCollection
 {
+    /**
+     * @var (\Closure(): array<string, Cookie>)|null Looks them up once someone asks for one, as Craft does: until then
+     *      code can add to them (`$_COOKIE`)
+     */
+    public ?\Closure $source = null;
+
     public function get($name)
     {
-        Questions::note('cookie', $name);
+        $this->asked($name);
 
         return parent::get($name);
     }
 
     public function getValue($name, $defaultValue = null)
     {
-        Questions::note('cookie', $name);
+        $this->asked($name);
 
         return parent::getValue($name, $defaultValue);
     }
 
     public function has($name)
     {
-        Questions::note('cookie', $name);
+        $this->asked($name);
 
         return parent::has($name);
     }
 
     public function toArray()
     {
-        Questions::note('cookie');
+        $this->asked();
 
         return parent::toArray();
     }
@@ -42,7 +49,7 @@ final class AskedCookies extends CookieCollection
     #[\ReturnTypeWillChange]
     public function getIterator()
     {
-        Questions::note('cookie');
+        $this->asked();
 
         return parent::getIterator();
     }
@@ -50,8 +57,18 @@ final class AskedCookies extends CookieCollection
     #[\ReturnTypeWillChange]
     public function getCount()
     {
-        Questions::note('cookie');
+        $this->asked();
 
         return parent::getCount();
+    }
+
+    /** @param mixed $name Null when all of them were looked at */
+    private function asked(mixed $name = null): void
+    {
+        Questions::note('cookie', $name);
+        if ($this->source !== null) {
+            [$source, $this->source] = [$this->source, null];
+            $this->fromArray($source());
+        }
     }
 }

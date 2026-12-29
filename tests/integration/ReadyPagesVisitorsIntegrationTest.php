@@ -296,6 +296,17 @@ final class ReadyPagesVisitorsIntegrationTest extends Unit
         ];
     }
 
+    /** Code can add to PHP's cookies for whatever comes after it, as the plugin does with its own on the first page */
+    public function testACookieThatsNotSentYetIsThereForThePage(): void
+    {
+        $this->keepReady([], 'Craft::$app->onInit(static fn() => $_COOKIE["region"] = "north");');
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<p id="extra">{% set cookies = craft.app.request.rawCookies %}'
+            . '{{ cookies.getValue("region") }} {{ cookies.getValue("_abtestcraft_on") }} {{ cookies.has("none") ? 1 : 0 }}</p>');
+        $this->assertSame('north 1 0', $this->extra($this->visit(1)));
+        $this->assertSame('north 1 0', $this->extra($this->makeReady()));
+    }
+
     /**
      * Someone's page has something of theirs on it, written so that it isn't found. It's the same page wherever they are.
      */

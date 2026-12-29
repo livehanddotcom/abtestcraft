@@ -161,10 +161,15 @@ final class Questions
         $headers = new AskedHeaders();
         $headers->fromArray($request->getHeaders()->toOriginalArray());
         $cookies = new AskedCookies($request->getCookies()->toArray(), ['readOnly' => true]);
-        $rawCookies = new AskedCookies($request->getRawCookies()->toArray(), ['readOnly' => true]);
+        $raw = new \ReflectionProperty(Request::class, '_rawCookies');
+        $lookUp = new \ReflectionMethod($request, 'loadRawCookies');
+        $rawCookies = new AskedCookies($raw->getValue($request)?->toArray() ?? [], [
+            'readOnly' => true,
+            'source' => $raw->getValue($request) === null ? static fn(): array => $lookUp->invoke($request) : null,
+        ]);
         (new \ReflectionProperty(BaseRequest::class, '_headers'))->setValue($request, $headers);
         (new \ReflectionProperty(BaseRequest::class, '_cookies'))->setValue($request, $cookies);
-        (new \ReflectionProperty(Request::class, '_rawCookies'))->setValue($request, $rawCookies);
+        $raw->setValue($request, $rawCookies);
         $isReplaced = $request->getHeaders() === $headers && $request->getCookies() === $cookies
             && $request->getRawCookies() === $rawCookies;
         if (!$isReplaced) {
