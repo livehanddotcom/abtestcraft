@@ -62,7 +62,7 @@ use yii\web\Response as BaseResponse;
  */
 class ReadyPagesService extends Component
 {
-    private const ROUTE = 'abtestcraft/ready-page/send';
+    private const ROUTE = 'abtestcraft/ready-page/render';
 
     /** Where names that send visitors the ordinary way are noted, whatever their version */
     public const ANY_VERSION = '*';

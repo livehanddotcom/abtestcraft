@@ -382,6 +382,25 @@ final class ReadyPagesIntegrationTest extends Unit
         }
     }
 
+
+    /** ... or say what guests may ask for, by the names of Craft's own actions */
+    public function testASiteThatOnlyLetsGuestsSeePagesLetsThemSeeReadyOnes(): void
+    {
+        $this->keepReady([], <<<'PHP'
+            \yii\base\Event::on(\craft\web\Controller::class, 'beforeAction', static function ($event) {
+                $names = [$event->action->getUniqueId(), Craft::$app->controller->getRoute(), Craft::$app->requestedRoute];
+                if (array_diff($names, ['templates/render']) !== [] && Craft::$app->getUser()->getIsGuest()) {
+                    throw new \yii\web\ForbiddenHttpException(implode(' ', $names));
+                }
+            });
+            PHP);
+        $this->createTest(['trafficSplit' => 100]);
+        $made = $this->makeReady();
+        $ready = $this->visit(1);
+        $this->assertSame([200, $made['body']], [$ready['status'], $ready['body']]);
+        $this->assertTrue(self::isReady($ready));
+    }
+
     private function makeChecksDue(): void
     {
         Craft::$app->getCache()->delete('abtestcraft_rules_tick');
