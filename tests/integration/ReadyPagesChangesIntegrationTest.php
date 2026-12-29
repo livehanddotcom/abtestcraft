@@ -326,16 +326,16 @@ final class ReadyPagesChangesIntegrationTest extends Unit
      *
      * @dataProvider newTemplates
      */
-    public function testANewTemplateIsUsedAtOnce(string $template): void
+    public function testANewTemplateIsUsedAtOnce(string $template, ?string $asked = null): void
     {
         $template = strtr($template, ['<site>' => Craft::$app->getSites()->getPrimarySite()->handle]);
-        $folder = CRAFT_ROOT_PATH . '/templates/' . dirname($template);
+        $folder = CRAFT_ROOT_PATH . '/templates/' . strtok($template, '/');
         $this->assertDirectoryDoesNotExist($folder);
         try {
-            FileHelper::writeToFile("$folder/another.twig", 'Not used');
+            FileHelper::writeToFile(CRAFT_ROOT_PATH . '/templates/' . dirname($template) . '/another.twig', 'Not used');
             $this->keepReady();
             $this->createTest(['trafficSplit' => 100]);
-            $this->addToPage('{% include "notices/today" ignore missing %}');
+            $this->addToPage('{% include "' . ($asked ?? $template) . '" ignore missing %}');
             $this->makeReady();
             $this->assertTrue(self::isReady($this->visit(1)));
 
@@ -353,7 +353,8 @@ final class ReadyPagesChangesIntegrationTest extends Unit
     {
         return [
             'the first of its name' => ['notices/today'],
-            "one of the site's own" => ['<site>/_extras'],
+            'the same, below a folder with brackets in its name' => ['notices [2027]/spring/today'],
+            "one of the site's own" => ['<site>/_extras', 'notices/today'],
         ];
     }
 

@@ -207,7 +207,7 @@ final class UsedFiles
             'is_dir',
         ));
         for ($i = 0; $i < count($folders) && $i < self::MAX_FOLDERS; $i++) {
-            array_push($folders, ...(glob("$folders[$i]/*", GLOB_ONLYDIR) ?: []));
+            array_push($folders, ...self::foldersIn($folders[$i]));
         }
 
         return array_slice($folders, 0, self::MAX_FOLDERS);
@@ -224,7 +224,14 @@ final class UsedFiles
     {
         $folder = (string) Craft::getAlias('@translations', false);
 
-        return $folder === '' ? [] : [$folder, ...(glob("$folder/*", GLOB_ONLYDIR) ?: [])];
+        return $folder === '' ? [] : [$folder, ...self::foldersIn($folder)];
+    }
+
+    /** @return string[] */
+    private static function foldersIn(string $folder): array
+    {
+        // (A path can have brackets in it, which would be a pattern)
+        return glob(addcslashes($folder, '*?[]{}\\') . '/*', GLOB_ONLYDIR) ?: [];
     }
 
     /**
