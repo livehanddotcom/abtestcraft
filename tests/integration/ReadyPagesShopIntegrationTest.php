@@ -12,6 +12,7 @@ use craft\commerce\elements\Variant;
 use craft\commerce\models\CatalogPricingRule;
 use craft\commerce\models\Discount;
 use craft\commerce\Plugin as Commerce;
+use craft\helpers\Db;
 use livehand\abtestcraft\readypages\CacheTags;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\OtherTables;
@@ -99,6 +100,22 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->workOutPrices();
     }
 
+    /** What an import from a shop's warehouse can do: a statement of its own, which Commerce tells nobody of */
+    private function addDelivery(int $quantity): void
+    {
+        $mug = $this->mug();
+        Craft::$app->getDb()->createCommand()->batchInsert('{{%commerce_inventorytransactions}}', [
+            'inventoryItemId', 'inventoryLocationId', 'movementHash', 'quantity', 'type', 'dateCreated',
+        ], [[
+            $mug->getInventoryItem()->id,
+            $mug->getStore()->getInventoryLocations()->first()->id,
+            md5((string) random_int(0, PHP_INT_MAX)),
+            $quantity,
+            'available',
+            Db::prepareDateForDb(new \DateTime()),
+        ]])->execute();
+    }
+
     /** Someone puts one in their cart */
     private function cart(string $sku): Order
     {
@@ -157,11 +174,16 @@ final class ReadyPagesShopIntegrationTest extends Unit
             'another price' => [fn() => $this->setPrice(12.5), '12.50, 5 in stock'],
             'a new offer' => [fn() => $this->addPriceRule(8), '8.00, 5 in stock'],
             'one was sold' => [fn() => $this->order('blue-mug'), '10.00, 4 in stock'],
+            "a delivery that the site's own import adds" => [fn() => $this->addDelivery(3), '10.00, 8 in stock'],
         ];
     }
 
-    /** The page isn't about a product that isn't on it: nothing there tells of that one */
-    public function testAProductThatsBackInStockIsSeenAtOnce(): void
+    /**
+     * The page isn't about a product that isn't on it: nothing there tells of that one
+     *
+     * @dataProvider backInStock
+     */
+    public function testAProductThatsBackInStockIsSeenAtOnce(\Closure $change): void
     {
         try {
             Product::find()->hasVariant(['hasStock' => true])->count();
@@ -176,11 +198,78 @@ final class ReadyPagesShopIntegrationTest extends Unit
             TWIG);
         $this->assertSame('Red mug ', $this->extra($this->makeShopReady()));
         $this->assertTrue(self::isReady($this->visit(1)));
-        Stock::set($this->mug(), 3);
+        $change->call($this);
         $this->assertSame('Blue mug Red mug ', $this->extra($this->visit(2)));
     }
 
-    /** In a busy shop no page would ever be ready otherwise */
+    /** @return array<string, array{\Closure}> */
+    public static function backInStock(): array
+    {
+        return [
+            'in Commerce' => [fn() => Stock::set($this->mug(), 3)],
+            "by the site's own import" => [fn() => Craft::$app->getDb()->createCommand()->update(
+                '{{%commerce_purchasables_stores}}',
+                ['stock' => 3],
+                ['purchasableId' => $this->mug()->id],
+            )->execute()],
+        ];
+    }
+
+    /**
+     * Only the variant is on the page, but it says something of its product, or is there because of it
+     *
+     * @dataProvider ofProducts
+     */
+    public function testWhatAVariantTakesFromItsProductIsSeenAtOnce(
+        string $twig,
+        string $before,
+        string $after,
+        \Closure $change,
+        \Closure $undo,
+    ): void {
+        $save = function (\Closure $edit): void {
+            $product = $this->mug()->getProduct();
+            $edit($product);
+            $this->assertTrue(Craft::$app->getElements()->saveElement($product), json_encode($product->getErrors()));
+        };
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage("<p id=\"extra\">$twig</p>");
+        $this->assertSame($before, $this->extra($this->makeShopReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+        try {
+            $save($change);
+            $this->assertSame($after, $this->extra($this->visit(2)));
+        } finally {
+            $save($undo);
+        }
+    }
+
+    /** @return array<string, array{string, string, string, \Closure, \Closure}> */
+    public static function ofProducts(): array
+    {
+        return [
+            "whether it's for sale" => [
+                "{{ craft.variants.sku('blue-mug').productStatus('live').count() }}",
+                '1',
+                '0',
+                static fn(Product $mug) => $mug->enabled = false,
+                static fn(Product $mug) => $mug->enabled = true,
+            ],
+            'its address' => [
+                "{{ craft.variants.sku('blue-mug').one().productSlug }}",
+                'blue-mug',
+                'large-mug',
+                static fn(Product $mug) => $mug->slug = 'large-mug',
+                static fn(Product $mug) => $mug->slug = 'blue-mug',
+            ],
+        ];
+    }
+
+    /**
+     * In a busy shop no page would ever be ready otherwise: also not one with a list that goes by other elements than
+     * those in it
+     */
     public function testAnOrderOfAnotherProductLeavesThePageReady(): void
     {
         if (version_compare(Commerce::getInstance()->getVersion(), '5.4.0', '<')) {
@@ -188,12 +277,28 @@ final class ReadyPagesShopIntegrationTest extends Unit
         }
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
-        $this->addToPage(self::MUG);
+        $this->addToPage(self::MUG . "{{ craft.entries.section('articles').blocks(':notempty:').count() }}");
         $this->makeShopReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
         $this->order('red-mug');
-        $ready = $this->visit(1);
+        $ready = $this->visit(2);
         $this->assertTrue(self::isReady($ready));
         $this->assertSame('10.00, 5 in stock', $this->extra($ready));
+    }
+
+    /** It has nothing of the product that Craft or Commerce would tell of */
+    public function testAnOrderIsSeenAtOnceWhereAPageReadsTheStockItself(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(sprintf(<<<'TWIG'
+            {%% set inStores = craft.query().from('{{%%commerce_purchasables_stores}}') %%}
+            <p id="extra">{{ inStores.where({purchasableId: %d}).sum('stock') }}</p>
+            TWIG, $this->mug()->id));
+        $this->assertSame('5', $this->extra($this->makeShopReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $this->order('blue-mug');
+        $this->assertSame('4', $this->extra($this->visit(2)));
     }
 
     /** Commerce looks for a product's stock in the table of all elements too, and each cart is written there */

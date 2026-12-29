@@ -16,12 +16,17 @@ final class ReadStatement
     private const OF_QUERY = 'siteSettingsId';
     private const LIKE_A_QUERY = '/\bfrom\s+[`"]?\w*elements[`"]?\s.*\bjoin\s+[`"]?\w*elements_sites\b/is';
 
-    /** In an element query: whose links it looks for (`relatedTo({sourceElement: 5})`), also those in its blocks */
-    private const LINKS = 'relations';
-    private const LINKING = '/\b(?:sourceId|primaryOwnerId|ownerId)[`"]?\s*(?:=\s*(:\w+|\d+)|in\s*\(([^()]*)\))/i';
+    private const GIVEN = '[`"]?\s*(?:=\s*(:\w+|\d+)|in\s*\(([^()]*)\))/i';
+
+    /** In an element query: whose blocks it looks for, and whose links or authors (`relatedTo({sourceElement: 5})`) */
+    private const OWNED = '/\b(?:primaryOwnerId|ownerId)' . self::GIVEN;
+    private const LINKED = '/\b(?:primaryOwnerId|ownerId|sourceId|entryId)' . self::GIVEN;
 
     /** Whether an element query sent it. (Craft's cache tags say what that can find.) */
     public readonly bool $isOfQuery;
+
+    /** What that element query reads besides the elements it finds */
+    public readonly ?JoinedTables $joined;
 
     /** How old what it gave can be, in seconds: a site can keep it in Craft's cache (`craft.query()…cache(60)`) */
     public int $age = 0;
@@ -37,7 +42,8 @@ final class ReadStatement
     {
         $this->isOfQuery = str_contains($sql, self::OF_QUERY)
             || (preg_match(self::LIKE_A_QUERY, $sql) === 1 && Sender::isElementQuery());
-        $this->values = $this->isOfQuery && !str_contains($sql, self::LINKS) ? null : [];
+        $this->joined = $this->isOfQuery ? new JoinedTables($sql, preg_match(self::OWNED, $sql) === 1) : null;
+        $this->values = $this->isOfQuery && preg_match(self::LINKED, $sql) !== 1 ? null : [];
     }
 
     /** @return string[] The tables it reads (Sql::readTables()) */
@@ -66,7 +72,7 @@ final class ReadStatement
     public function elementIds(array $columns): ?array
     {
         if ($this->isOfQuery) {
-            preg_match_all(self::LINKING, $this->values === null ? '' : $this->sql, $found);
+            preg_match_all(self::LINKED, $this->values === null ? '' : $this->sql, $found);
 
             return array_filter($this->numbersFor([...$found[1], ...$found[2]]), is_int(...));
         }

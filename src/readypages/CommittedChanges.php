@@ -6,9 +6,7 @@ namespace livehand\abtestcraft\readypages;
 
 use Craft;
 use craft\events\InvalidateElementCachesEvent;
-use craft\helpers\ElementHelper;
 use livehand\abtestcraft\helpers\FailOpen;
-use livehand\abtestcraft\helpers\ShoppingCart;
 use livehand\abtestcraft\helpers\TestedPages;
 use yii\caching\DbCache;
 use yii\db\Transaction;
@@ -51,18 +49,25 @@ final class CommittedChanges
     public static function ofElements(InvalidateElementCachesEvent $event): void
     {
         try {
-            $isOf = static fn(string $kind): bool => preg_grep("/::$kind$/", $event->tags) !== [];
-            $draftId = $isOf('drafts') ? self::draftOf($event) : null;
+            $element = new ChangedElement($event);
+            $draftId = $element->draftId();
             $isForOthers = match (true) {
-                $draftId !== null, $isOf('revisions') => false,
+                $draftId !== null, $element->isRevision => false,
                 // (Every visitor who puts something in their cart changes an order)
-                in_array(ShoppingCart::TAG, $event->tags, true) => OtherCaches::mayShow(OtherCaches::ORDERS_TAG),
+                $element->isOrder => OtherCaches::mayShow(OtherCaches::ORDERS_TAG),
                 default => true,
             };
-            $drafts = $draftId === null ? [] : [$draftId => true];
-            $change = new self(array_fill_keys($event->tags, true), $isForOthers, $drafts);
+            $untold = $element->alsoChanged();
+            $change = new self(
+                array_fill_keys([...$event->tags, ...$untold], true),
+                $isForOthers,
+                $draftId === null ? [] : [$draftId => true],
+            );
             if (!self::isWaiting($change)) {
-                $change->tellOthers(CacheTags::wereDropped($event->tags));
+                $isToldHere = self::tellNow($untold) && CacheTags::wereDropped($event->tags);
+                $change->tellOthers($isToldHere);
+            } elseif (self::mayBeCommitted()) {
+                self::tellNow($untold);
             }
         } catch (\Throwable $e) {
             self::failed('Telling that something changed', $e);
@@ -182,17 +187,6 @@ final class CommittedChanges
             OtherCaches::tell($isToldHere);
         } elseif ($this->drafts !== []) {
             OtherCaches::tellOfDrafts(array_keys($this->drafts));
-        }
-    }
-
-    /** The draft a changed element is, or is in. Null when it can't be told (before Craft 5.2). */
-    private static function draftOf(InvalidateElementCachesEvent $event): ?int
-    {
-        $element = $event->element ?? null;
-        try {
-            return $element === null ? null : ElementHelper::rootElement($element)->draftId;
-        } catch (\Throwable) {
-            return null;
         }
     }
 }

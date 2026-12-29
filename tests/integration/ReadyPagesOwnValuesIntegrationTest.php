@@ -157,7 +157,8 @@ final class ReadyPagesOwnValuesIntegrationTest extends Unit
     ): void {
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
-        $this->addToPage($twig);
+        // (With a list that goes by other elements than those in it, which could be any)
+        $this->addToPage($twig . "{{ craft.entries.section('articles').blocks(':notempty:').count() }}");
         $made = $this->makeReady();
         $first = $this->visit(1);
         $second = $this->visit(2);

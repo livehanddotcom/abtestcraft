@@ -70,15 +70,25 @@ final class OtherTables
             . '\s*=/is',
     ];
 
-    /** What a page looks out for, after the table's name: any change, or those Craft's cache tags don't tell of */
+    /**
+     * What a page looks out for, after the table's name: any change, those Craft's cache tags don't tell of, and rows
+     * that are gone (the database can delete some of the page's own table with them: `ON DELETE CASCADE`)
+     */
     private const ANY = '';
     private const UNTOLD = '.untold';
+    private const DELETED = '.deleted';
+
+    /** ... and for a list that goes by what's in stock: Commerce only tells of the product that was sold */
+    private const IN_STOCK = '.stock';
 
     /**
      * ... and in place of a name: something else than Craft wrote to any of its tables about elements, as a site's own
      * import can do, for which there are no cache tags. With a plugin's class after it: only about elements like that.
      */
     private const PAST_CRAFT = 'elements.pastCraft';
+
+    /** ... or, for a list that goes by other elements than those in it, any of the site's changed: CommittedChanges */
+    public const ANOTHER = 'elements.another';
 
     /**
      * On the pages of tests whose variants are drafts: the plugin itself changes something about these past Craft (a
@@ -94,6 +104,9 @@ final class OtherTables
 
     /** Commerce reads this one along with any user, an article's author say, and each new customer is added to it */
     private const CUSTOMERS = 'commerce_customers';
+
+    /** How many there are of each product, among other things */
+    private const STOCKS = 'commerce_purchasables_stores';
 
     /** Commerce's prices, one by one. (The rules they're made by have the same dates.) */
     private const PRICES = 'commerce_catalogpricing';
@@ -118,6 +131,17 @@ final class OtherTables
             $ids = self::elementsIn($statement);
             foreach ($statement->tables() as $table) {
                 array_push($looksOutFor, ...self::changesOf($table, $ids !== null, $statement->isOfQuery));
+                // (Commerce's queries read this one for every product, but the stock only to go by it)
+                $mayAskForStock = !$statement->isOfQuery || preg_match('/\bstock\b/i', $statement->sql) === 1;
+                if ($mayAskForStock && self::nameOf($table) === self::STOCKS) {
+                    $looksOutFor[] = $table . self::IN_STOCK;
+                }
+            }
+            foreach ($statement->joined->added ?? [] as $table) {
+                array_push($looksOutFor, ...self::changesOf($table, false, false));
+            }
+            foreach ($statement->joined->ofOthers ?? [] as $table) {
+                array_push($looksOutFor, ...self::changesOf($table, false, true));
             }
             array_push($elements, ...$ids ?? []);
         }
@@ -246,8 +270,12 @@ final class OtherTables
         $isCrafts = self::isCraftsOwn($name);
         $isTold = $isCrafts
             ? !isset(self::OF_ELEMENTS[$name]) && !in_array($name, [...self::OF_SEVERAL, self::SEARCH], true)
-            : self::isStock($name, $sql);
+            : ($sender === Sender::CRAFT || Sender::isCommerce($sender)) && self::isStock($name, $sql);
         if ($isTold) {
+            if ($name === self::STOCKS) {
+                CommittedChanges::of(self::tags([$table . self::IN_STOCK])[0], false);
+            }
+
             return;
         }
         if ($isCrafts && $sender === Sender::PLUGIN) {
@@ -257,14 +285,19 @@ final class OtherTables
         $isPastCraft = isset(self::OF_ELEMENTS[$name]) && !isset(self::NOT_TOLD[$name])
             && !in_array($sender, [Sender::CRAFT, Sender::PLUGIN], true);
         if ($isPastCraft) {
-            $kind = $sender === Sender::OTHER ? '' : ".$sender";
+            $kind = in_array($sender, [Sender::OTHER, Sender::COMMERCE], true) ? '' : ".$sender";
             CommittedChanges::of(self::tags([self::PAST_CRAFT . $kind])[0], !self::isPageView());
         }
         $isOrders = preg_match(self::ORDERS, $name) === 1;
         $isUntold = isset(self::NOT_TOLD[$name])
             ? preg_match(self::NOT_TOLD[$name], $sql) === 1
             : !$isCrafts && !$isOrders && $sender !== Sender::CRAFT;
-        foreach (self::tags([$table . self::ANY, ...($isUntold ? [$table . self::UNTOLD] : [])]) as $tag) {
+        $changes = array_keys(array_filter([
+            $table . self::ANY => true,
+            $table . self::UNTOLD => $isUntold,
+            $table . self::DELETED => !$isCrafts && Sql::canDelete($sql),
+        ]));
+        foreach (self::tags($changes) as $tag) {
             CommittedChanges::of($tag, match (true) {
                 $isUntold && $isCrafts => true,
                 // (That an element changed is told to other caches anyway; not what's written for a draft or a cart)
@@ -283,8 +316,8 @@ final class OtherTables
      * The changes in a page's table that nothing else tells of
      *
      * @param bool $isOfElements Whether it was read for elements that the page has the cache tags of
-     * @param bool $isOfQuery ... by an element query
-     * @return string[] The table's name with ANY or UNTOLD, PAST_CRAFT
+     * @param bool $isOfQuery Whether an element query did, by itself
+     * @return string[] The table's name with ANY or UNTOLD, others' with DELETED, PAST_CRAFT, ANOTHER
      */
     private static function changesOf(string $table, bool $isOfElements, bool $isOfQuery): array
     {
@@ -296,8 +329,9 @@ final class OtherTables
                 $table . self::ANY => match (true) {
                     $name === self::SEARCH => true,
                     in_array($name, self::OF_SEVERAL, true) => !$isOfQuery,
-                    default => $isAbout && !$isOfElements,
+                    default => $isAbout && !$isOfElements && !$isOfQuery,
                 },
+                self::ANOTHER => $isOfQuery && !$isOfElements,
                 $table . self::UNTOLD => isset(self::NOT_TOLD[$name]),
                 self::PAST_CRAFT => $isAbout,
             ]));
@@ -306,12 +340,34 @@ final class OtherTables
         if ($schema === null) {
             return [];
         }
+        $deleted = array_map(static fn(string $parent) => $parent . self::DELETED, self::parentsOf($schema));
         if ($isOfElements && self::isOfElements($schema)) {
             // (Orders change all day, and no stored page shows a visitor's own)
-            return preg_match(self::ORDERS, $name) === 1 ? [] : [$table . self::UNTOLD];
+            return preg_match(self::ORDERS, $name) === 1 ? [] : [$table . self::UNTOLD, ...$deleted];
         }
 
-        return [$table . self::ANY];
+        return [$table . self::ANY, ...$deleted];
+    }
+
+    /**
+     * The tables whose rows can take some of this one's with them when they're deleted, and those that can take them.
+     * (Craft tells of its own.)
+     *
+     * @param string[] $known
+     * @return string[]
+     */
+    private static function parentsOf(?TableSchema $schema, array $known = []): array
+    {
+        foreach ($schema->foreignKeys ?? [] as $key) {
+            $parent = (string) $key[0];
+            $name = self::nameOf($parent);
+            $isLeftOut = self::isCraftsOwn($name) || preg_match(self::ORDERS, $name) === 1;
+            if (!$isLeftOut && !in_array($parent, $known, true)) {
+                $known = self::parentsOf(self::schemaOf($parent), [...$known, $parent]);
+            }
+        }
+
+        return $known;
     }
 
     /** Whether it's a plugin's table for elements of its own, which take their IDs from Craft's */
@@ -360,11 +416,11 @@ final class OtherTables
 
     /**
      * What every order writes for each product in it. Commerce tells which products' stock changed, as Craft does when
-     * an entry changed. (Before 5.4 it didn't.)
+     * an entry changed. (Before 5.4 it didn't. And nothing tells of what a site's own import writes there.)
      */
     private static function isStock(string $name, string $sql): bool
     {
-        $isIt = $name === 'commerce_inventorytransactions' || ($name === 'commerce_purchasables_stores'
+        $isIt = $name === 'commerce_inventorytransactions' || ($name === self::STOCKS
             && preg_match('/\sset\s+[`"]?stock[`"]?\s*=/i', $sql) === 1);
         $commerce = $isIt ? Craft::$app->getPlugins()->getPlugin('commerce') : null;
 

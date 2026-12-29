@@ -12,6 +12,7 @@ use craft\db\Table;
 use craft\elements\Entry;
 use craft\elements\NestedElementManager;
 use craft\elements\User;
+use craft\events\InvalidateElementCachesEvent;
 use craft\events\ModelEvent;
 use craft\helpers\Db;
 use craft\helpers\FileHelper;
@@ -20,6 +21,7 @@ use craft\queue\jobs\FindAndReplace;
 use craft\services\Elements;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\readypages\ChangedElement;
 use livehand\abtestcraft\readypages\OtherTables;
 use livehand\abtestcraft\readypages\PageLife;
 use livehand\abtestcraft\readypages\ReadStatement;
@@ -622,6 +624,213 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         }
     }
 
+    /** Craft's cache tags of a list say nothing about what the site's own template joins to it */
+    public function testWhatsJoinedToAnElementQueryIsSeenAtOnce(): void
+    {
+        $response = $this->visitOnceVenueChanged("craft.entries().section('pages').slug('contact')"
+            . ".leftJoin({venue: '%s'}, '[[venue.elementId]] = %d').andWhere({'venue.title': 'first'})", '1');
+        $this->assertFalse(self::isReady($response));
+        $this->assertSame('0', $this->extra($response));
+    }
+
+    /** ... and one that nothing is joined to isn't made again for any change */
+    public function testAListIsReadyWhateverIsntInIt(): void
+    {
+        $response = $this->visitOnceVenueChanged("craft.entries().section('pages').slug('contact')", '1');
+        $this->assertTrue(self::isReady($response));
+    }
+
+    /** @param string $entries With %s for Craft's table of titles, and %d for the ID of an entry that gets another one */
+    private function visitOnceVenueChanged(string $entries, string $count): array
+    {
+        $this->keepReady([], self::PLAIN);
+        $this->createTest(['trafficSplit' => 100]);
+        $venue = (int) $this->guidePage('first')->id;
+        $sites = Craft::$app->getDb()->getSchema()->getRawTableName(Table::ELEMENTS_SITES);
+        $entries = sprintf($entries, $sites, $venue);
+        $this->addToPage("<p id=\"extra\">{{ $entries.all()|length }}</p>", self::PLAIN_PAGE);
+        $this->assertSame($count, $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $this->changeTitle($venue, 'second');
+
+        return $this->visit(2);
+    }
+
+    /**
+     * What a list goes by can be something about an entry that isn't in it. When that changes, Craft doesn't tell of
+     * anything the list could find.
+     *
+     * @dataProvider listsByOthers
+     * @param string $entries With %d for the other entry's ID
+     */
+    public function testAListThatGoesByAnotherEntryIsSeenAtOnce(string $entries): void
+    {
+        $fieldId = (int) (new Query())->from(Table::FIELDS)->min('[[id]]');
+        $this->keepReady([], self::PLAIN . sprintf('Craft::$app->onInit(static function () {'
+            . ' $field = new \craft\fields\Entries(["id" => %d, "handle" => "topics"]); $params = [];'
+            . ' Craft::$app->params["hasTopic"] = $field::queryCondition([$field], ":notempty:", $params); });', $fieldId));
+        $this->createTest(['trafficSplit' => 100]);
+        // (Not one with a place in a structure: when that's saved, Craft tells every page with an entry on it)
+        $topic = $this->article();
+        $link = ['fieldId' => $fieldId, 'sourceId' => $this->pages['contact']->id, 'targetId' => $topic->id];
+        Craft::$app->getDb()->createCommand()->insert(Table::RELATIONS, $link + ['sortOrder' => 1])->execute();
+        $this->addToPage('<p id="extra">{{ ' . sprintf($entries, $topic->id) . '.count() }}</p>', self::PLAIN_PAGE);
+        $this->assertSame('1', $this->extra($this->makeReady()));
+        Craft::$app->getDrafts()->createDraft($topic, null, 'Someone is writing');
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        foreach (['0' => false, '1' => true] as $count => $isEnabled) {
+            // (As "Set status" does it in a list in the control panel)
+            $topic->enabled = $isEnabled;
+            $this->assertTrue(Craft::$app->getElements()->saveElement($topic));
+            $this->assertSame((string) $count, $this->extra($this->visit(2)));
+            $this->later(61);
+            array_map($this->visit(...), [3, 4]);
+            $this->assertTrue(self::isReady($this->visit(1)));
+        }
+    }
+
+    /** @return array<string, array{string}> */
+    public static function listsByOthers(): array
+    {
+        $contact = "craft.entries().section('pages').slug('contact')";
+
+        return [
+            'one of its topics is there' => ["$contact.andWhere(craft.app.params.hasTopic)"],
+            'another list finds something' => ["$contact.andWhere(['exists', craft.entries().id(%d)])"],
+        ];
+    }
+
+    /** ... or something in one that is: when a block changes, Craft tells of what it's in by its ID only */
+    public function testAListThatGoesByItsBlocksIsSeenAtOnce(): void
+    {
+        $this->keepReady([], self::PLAIN);
+        $this->createTest(['trafficSplit' => 100]);
+        $article = $this->article();
+        $count = "craft.entries().section('articles').blocks(':notempty:').slug('$article->slug').count()";
+        $this->addToPage("<p id=\"extra\">{{ $count }}</p>", self::PLAIN_PAGE);
+        $this->assertSame('0', $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $block = $this->addBlockTo($article);
+        $this->assertSame('1', $this->extra($this->visit(2)));
+        $this->later(61);
+        array_map($this->visit(...), [3, 4]);
+        $this->assertTrue(self::isReady($this->visit(1)));
+        Craft::$app->getElements()->deleteElement($block);
+        $this->assertSame('0', $this->extra($this->visit(2)));
+    }
+
+    /** What Craft doesn't say when an element changes */
+    public function testWhatElseChangesWithAnElement(): void
+    {
+        $told = [];
+        $listen = static function (InvalidateElementCachesEvent $event) use (&$told): void {
+            array_push($told, ...(new ChangedElement($event))->alsoChanged());
+        };
+        $toldFor = static function (\Closure $do) use (&$told): array {
+            $told = [];
+            $do();
+
+            return $told;
+        };
+        $request = Craft::$app->getRequest();
+        [$isOnPanel, $elements] = [$request->getIsCpRequest(), Craft::$app->getElements()];
+        $lists = OtherTables::tags([OtherTables::ANOTHER]);
+        $isKnown = property_exists(InvalidateElementCachesEvent::class, 'element');
+        Event::on(Elements::class, Elements::EVENT_INVALIDATE_CACHES, $listen);
+        try {
+            $this->assertSame($lists, $toldFor($this->article(...)));
+            $article = Entry::find()->section('articles')->orderBy('elements.id desc')->one();
+            $this->assertSame([], $toldFor(static fn() => Craft::$app->getDrafts()->createDraft($article)));
+            // The article itself was changed too
+            $any = 'element::' . Entry::class;
+            $owner = ["element::$article->id", "$any::*", "$any::section:$article->sectionId", "$any::entryType:$article->typeId"];
+            $added = $toldFor(fn() => $this->addBlockTo($article));
+            $this->assertSame([], array_diff([...$lists, ...$isKnown ? $owner : []], $added));
+            // Nothing goes by someone who registered just now
+            foreach ([[false, $isKnown ? [] : $lists], [true, $lists]] as [$isEditor, $expected]) {
+                $request->setIsCpRequest($isEditor);
+                $name = 'new' . strtolower(StringHelper::randomString(6));
+                $user = new User(['username' => $name, 'email' => "$name@example.com"]);
+                $this->assertSame($expected, $toldFor(static fn() => $elements->saveElement($user, false)));
+                $this->assertSame($lists, $toldFor(static fn() => $elements->deleteElement($user, true)));
+            }
+        } finally {
+            $request->setIsCpRequest($isOnPanel);
+            Event::off(Elements::class, Elements::EVENT_INVALIDATE_CACHES, $listen);
+        }
+    }
+
+    private function article(): Entry
+    {
+        $section = Craft::$app->getEntries()->getSectionByHandle('articles');
+        $article = new Entry([
+            'sectionId' => $section->id,
+            'typeId' => $section->getEntryTypes()[0]->id,
+            'siteId' => (int) $this->pages['original-page']->siteId,
+            'title' => 'An article',
+        ]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($article), json_encode($article->getErrors()));
+        $this->guidePageIds[] = (int) $article->id;
+
+        return $article;
+    }
+
+    /** By itself, not with the article's form */
+    private function addBlockTo(Entry $article): Entry
+    {
+        $field = Craft::$app->getFields()->getFieldByHandle('blocks');
+        $block = new Entry([
+            'fieldId' => $field->id,
+            'typeId' => $field->getEntryTypes()[0]->id,
+            'siteId' => $article->siteId,
+            'title' => 'A block',
+        ]);
+        $block->setPrimaryOwner($article);
+        $block->setOwner($article);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($block), json_encode($block->getErrors()));
+
+        return $block;
+    }
+
+    /** The database deletes a club's members with it. Nothing says so but how the tables are built. */
+    public function testRowsThatGoWithAnothersAreGoneAtOnce(): void
+    {
+        $db = Craft::$app->getDb();
+        [$leagues, $clubs, $members] = ['{{%test_leagues}}', '{{%test_clubs}}', '{{%test_members}}'];
+        $this->createTable($leagues, ['id' => 'pk']);
+        $this->createTable($clubs, ['id' => 'pk', 'leagueId' => 'integer']);
+        $this->createTable($members, ['id' => 'pk', 'clubId' => 'integer']);
+        // (Dropped the other way round)
+        $this->tables = array_reverse($this->tables);
+        foreach ([[$clubs, 'leagueId', $leagues], [$members, 'clubId', $clubs]] as [$table, $column, $parent]) {
+            $db->createCommand()->addForeignKey("test_$column", $table, $column, $parent, 'id', 'CASCADE')->execute();
+        }
+        foreach ([1, 2, 3] as $id) {
+            $db->createCommand()->insert($leagues, ['id' => $id])->execute();
+            $db->createCommand()->insert($clubs, ['id' => $id, 'leagueId' => $id])->execute();
+            $db->createCommand()->insert($members, ['id' => $id, 'clubId' => $id])->execute();
+        }
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $table = $db->getSchema()->getRawTableName($members);
+        $this->addToPage("<p id=\"extra\">{{ craft.query().from('$table').count() }}</p>");
+        $this->assertSame('3', $this->extra($this->makeReady()));
+        $db->createCommand()->update($clubs, ['leagueId' => 1], ['id' => 1])->execute();
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        foreach (['2' => $clubs, '1' => $leagues] as $left => $parent) {
+            $db->createCommand()->delete($parent, ['id' => $left])->execute();
+            $response = $this->visit(2);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame((string) $left, $this->extra($response));
+            $this->visit(3);
+            $this->later(61);
+            array_map($this->visit(...), [4, 5]);
+            $this->assertTrue(self::isReady($this->visit(1)));
+        }
+    }
+
     /**
      * What a module or plugin reads as the site starts, for all templates
      *
@@ -680,7 +889,8 @@ final class ReadyPagesChangesIntegrationTest extends Unit
      */
     public function testAStatementThatChangesElementsIsSeenAtOnce(): void
     {
-        $this->keepReady();
+        $courses = var_export(CRAFT_TESTS_PATH . '/_support/site/courses.php', true);
+        $this->keepReady([], "Craft::\$app->onInit(static fn() => require_once $courses);");
         $this->createTest(['trafficSplit' => 100]);
         $db = Craft::$app->getDb();
         $page = $this->guidePage('A course');
@@ -688,15 +898,7 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->createTable($seats, ['id' => 'integer NOT NULL PRIMARY KEY', 'hours' => 'string']);
         $db->createCommand()->addForeignKey('opening_hours_id', $seats, 'id', Table::ELEMENTS, 'id', 'CASCADE')->execute();
         $db->createCommand()->insert($seats, ['id' => $page->id, 'hours' => 'first'])->execute();
-        // (As an element query asks for them)
-        [$table, $elements, $sites] = array_map(
-            $db->getSchema()->getRawTableName(...),
-            [$seats, Table::ELEMENTS, Table::ELEMENTS_SITES],
-        );
-        $this->addToPage("<p id=\"extra\">{{ craft.query()"
-            . ".select({hours: 'seats.hours', siteSettingsId: 'elements_sites.id'}).from({elements: '$elements'})"
-            . ".innerJoin({elements_sites: '$sites'}, '[[elements_sites.elementId]] = [[elements.id]]')"
-            . ".innerJoin({seats: '$table'}, '[[seats.id]] = [[elements.id]]').scalar() }}</p>");
+        $this->addToPage('<p id="extra">{{ clone(craft.app.params.courses).select("opening_hours.hours").scalar() }}</p>');
         $this->assertSame('first', $this->extra($this->makeReady()));
         $this->assertTrue(self::isReady($this->visit(1)));
 
