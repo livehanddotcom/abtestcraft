@@ -28,6 +28,9 @@ final class UsedFiles
      */
     private const CHANCE = '/(?<!Math\.)\b(?:random|shuffle|random_int|random_bytes|inRandomOrder|Randomizer)\b/';
 
+    /** ... or that start PHP's row of chance numbers: from today's date, say, for a tip that's the same for everyone */
+    private const STARTS_CHANCE = '/\b(?:mt_)?srand\s*\(/i';
+
     /** ... or for the visitor's IP address, without asking Craft for it (`$_SERVER['REMOTE_ADDR']`) */
     private const IP_ADDRESS = '/(?:user|client|visitor|remote|real|connecting)[-_]?ip\b'
         . '|(?:remote|user)_?(?:addr|host)\b|forwarded[-_]for\b|gethostbyaddr/i';
@@ -75,6 +78,18 @@ final class UsedFiles
             Craft::$app->getConfig()->configDir,
             ...array_filter([$packages, $settings], 'is_file'),
         ])));
+    }
+
+    /** Whether the site's own code that ran so far can start PHP's row of chance numbers itself */
+    public static function startChance(): bool
+    {
+        foreach (self::ownCode() as $file) {
+            if (preg_match(self::STARTS_CHANCE, (string) @file_get_contents($file)) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Whether one of them mentions chance */

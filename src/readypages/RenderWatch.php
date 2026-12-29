@@ -169,7 +169,7 @@ final class RenderWatch
             $this->safely(fn() => $this->readWith($statement));
         }
         $this->problem ??= $startUp?->hasFailed ? 'watch' : null;
-        $this->chance = new Chance();
+        $this->chance = new Chance(UsedFiles::startChance());
     }
 
     /** A page template is about to render, and the plugin hasn't done anything for it yet */
@@ -261,7 +261,7 @@ final class RenderWatch
         $this->asked = $this->questions->asked();
         $this->statementsOfPage = count($this->statements);
         $this->drawn = $this->chance->drawn();
-        $this->chance = new Chance();
+        $this->chance = $this->chance->next();
         $this->stopCollecting();
         $this->askedForIp = self::wasAskedForIp();
         $this->checkLog();

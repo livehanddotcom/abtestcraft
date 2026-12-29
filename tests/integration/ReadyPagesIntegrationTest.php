@@ -382,6 +382,27 @@ final class ReadyPagesIntegrationTest extends Unit
         }
     }
 
+    /**
+     * A site's module can start PHP's row of chance numbers itself: from today's date, for a tip that's the same for
+     * everyone
+     */
+    public function testATipOfTheDayIsTheSameForEveryone(): void
+    {
+        // (Once a request, as a module does: the plugin reads its config file again when its checks are due)
+        $seed = 'if (!defined("TIP")) { define("TIP", true); mt_srand(20270104); }';
+        $this->addToPage('<p id="extra">{{ random(1, 1000000) }}</p>');
+        $this->keepReady(['versionCache' => false], $seed);
+        $this->createTest(['trafficSplit' => 100]);
+        $this->makeChecksDue();
+        $tip = $this->extra($this->visit(1));
+        $this->assertSame($tip, $this->extra($this->visit(2)));
+
+        $this->keepReady([], $seed);
+        $this->assertSame($tip, $this->extra($this->makeReady(visitors: 6)));
+        foreach ([1, 2, 3] as $who) {
+            $this->assertSame($tip, $this->extra($this->visit($who)));
+        }
+    }
 
     /** ... or say what guests may ask for, by the names of Craft's own actions */
     public function testASiteThatOnlyLetsGuestsSeePagesLetsThemSeeReadyOnes(): void
