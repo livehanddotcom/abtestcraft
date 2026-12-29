@@ -21,6 +21,9 @@ final class ResponseHeaders
         . '|date|age|etag|x-powered-by|x-served-by|x-backend(?:-server)?|x-debug-.*|server-timing|x-runtime'
         . '|x-(?:response|render|execution)-time|(?:.*-)?request-?id|(?:.*-)?trace-?id|traceparent)$/';
 
+    /** In Surrogate-Control: what has a CDN fill in the page's dynamic parts (`content="ESI/1.0"`) */
+    private const FILLED_IN = '/\bcontent\s*=\s*("[^"]*"|[^\s,;]+)/i';
+
     /** What PHP sends by itself once a session is opened (`session.cache_limiter`), whatever the page is */
     private const OF_SESSIONS = [
         'cache-control: no-store, no-cache, must-revalidate',
@@ -94,6 +97,10 @@ final class ResponseHeaders
                 && preg_match(self::NOT_KEPT, $name) !== 1,
             ARRAY_FILTER_USE_BOTH,
         );
+        if (preg_match(self::FILLED_IN, $this->get('surrogate-control'), $says) === 1) {
+            // (As PageCacheService leaves it)
+            $ofPage['surrogate-control'] = ["no-store, $says[0]"];
+        }
         ksort($ofPage);
 
         return $ofPage;

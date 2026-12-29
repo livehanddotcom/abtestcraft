@@ -10,7 +10,8 @@ use yii\base\Event;
 
 /**
  * Craft's cache tags of the elements that are asked for from start() to stop(). Craft can be collecting them for
- * several at once, one within the other (`{% cache %}` does it for each block): ours has a mark.
+ * several at once, one within the other (`{% cache %}` does it for each block, Craft Cloud for each response): ours has
+ * a mark.
  */
 final class CollectedTags
 {
@@ -51,22 +52,40 @@ final class CollectedTags
             self::$listener = null;
         }
         $elements = Craft::$app->getElements();
-        if (!$elements->getIsCollectingCacheInfo()) {
+        $ours = null;
+        $others = $durations = [];
+        try {
+            while ($ours === null && $elements->getIsCollectingCacheInfo()) {
+                [$dependency, $duration] = $elements->stopCollectingCacheInfo();
+                $tags = $dependency->tags ?? [];
+                if ($duration !== null) {
+                    $durations[] = $duration;
+                }
+                if (in_array(self::MARK, $tags, true)) {
+                    $ours = $tags;
+                } else {
+                    array_unshift($others, [$tags, $duration]);
+                }
+            }
+        } finally {
+            // Begun after ours, and they go on: Craft Cloud's ends with the response
+            foreach ($others as [$tags, $duration]) {
+                $elements->startCollectingCacheInfo();
+                $elements->collectCacheTags($tags);
+                if ($duration !== null) {
+                    $elements->setCacheExpiryDate(new \DateTime("+$duration seconds"));
+                }
+            }
+        }
+        if ($ours === null) {
             return null;
         }
-        [$dependency, $duration] = $elements->stopCollectingCacheInfo();
-        $tags = $dependency->tags ?? [];
-        if (!in_array(self::MARK, $tags, true)) {
-            // Someone else's, begun after ours and not ended: theirs again
-            $elements->startCollectingCacheInfo();
-            $elements->collectCacheTags($tags);
+        $tags = array_values(array_diff($ours, [self::MARK]));
 
-            return null;
-        }
-
-        $tags = array_values(array_diff($tags, [self::MARK]));
-
-        return ['tags' => self::$hasUntold ? [...$tags, ...self::ofAnyElement()] : $tags, 'duration' => $duration];
+        return [
+            'tags' => self::$hasUntold ? [...$tags, ...self::ofAnyElement()] : $tags,
+            'duration' => $durations === [] ? null : min($durations),
+        ];
     }
 
     /** @return string[] One of these goes with each change to an element */

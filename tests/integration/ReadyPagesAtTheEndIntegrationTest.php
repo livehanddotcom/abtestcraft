@@ -25,6 +25,29 @@ final class ReadyPagesAtTheEndIntegrationTest extends Unit
         $response->headers->set("X-Components", (string) count($parts));
         PHP;
 
+    /**
+     * The site's code for atTheEnd(): it collects Craft's cache tags of the page, as Craft Cloud does, from when Craft
+     * has started until the response is ready. (The second begins and ends within that.)
+     */
+    private const COLLECT_TAGS = <<<'PHP'
+        foreach ([["craft\\web\\Application", "init", 300], ["craft\\web\\View", "beforeRenderPageTemplate", 900]] as $its) {
+            \yii\base\Event::on($its[0], $its[1], static function () use ($its) {
+                $elements = Craft::$app->getElements();
+                $elements->startCollectingCacheInfo();
+                $elements->collectCacheTags([$its[1]]);
+                $elements->setCacheExpiryDate(new \DateTime("+$its[2] seconds"));
+                Craft::$app->get("parts")->append($its[1]);
+            });
+        }
+        PHP;
+    private const GIVE_TAGS = <<<'PHP'
+        foreach (array_reverse($parts) as $part) {
+            [$dependency, $duration] = Craft::$app->getElements()->stopCollectingCacheInfo();
+            $name = $part === "init" ? "Cache-Tag" : "Surrogate-Key";
+            $response->headers->set($name, implode(" ", [$duration, ...$dependency->tags]));
+        }
+        PHP;
+
     /** The site's code for keepReady(), which Craft can load more than once */
     private static function atTheEnd(string $do, string $before = ''): string
     {
@@ -85,6 +108,18 @@ final class ReadyPagesAtTheEndIntegrationTest extends Unit
                 '$response->content = preg_replace("/>\s+</", "><", $response->content) . "<!-- " .'
                     . ' strlen($response->content) . " -->"; $response->headers->set("X-Frame-Options", "DENY");',
                 ['<p><b> 1 </b></p>', '"x-frame-options":"DENY"'],
+            ],
+            // (Without the header, visitors would get the bare tag. Caches that go by it aren't to keep the page.)
+            'parts that a CDN fills in' => [
+                "{% header 'Surrogate-Control: max-age=60, content=\"ESI/1.0\"' %}<esi:include src=\"/cart\"/>",
+                '',
+                ['<esi:include src="/cart"/>', '"surrogate-control":"no-store, content=\\"ESI/1.0\\""'],
+            ],
+            'such a part, added at the end' => [
+                '',
+                '$response->content = str_replace("</body>", "<esi:include src=\"/cart\"/></body>", $response->content);'
+                    . ' $response->headers->add("Surrogate-Control", "content=\"ESI/1.0\"");',
+                ['<esi:include src="/cart"/></body>', '"surrogate-control":"no-store, content=\\"ESI/1.0\\""'],
             ],
         ];
     }
@@ -248,6 +283,49 @@ final class ReadyPagesAtTheEndIntegrationTest extends Unit
         $after = $this->visit(1);
         $this->assertFalse(self::isReady($after));
         $this->assertStringContainsString('>New opening hours<', $after['body']);
+    }
+
+    /** (Craft Cloud does it for each page: they go with the copy at its edge) */
+    public function testOthersCanCollectCacheTagsUntilTheEnd(): void
+    {
+        $page = $this->guidePage('Opening hours');
+        $this->keepReady([], self::atTheEnd(self::GIVE_TAGS, self::COLLECT_TAGS));
+        $this->addToPage("<p>{{ craft.entries.id($page->id).one().title }}</p>");
+        $inNoTest = $this->visit(50);
+        $this->createTest(['trafficSplit' => 100]);
+        $made = $this->makeReady();
+        $ready = $this->visit(1);
+        $this->assertTrue(self::isReady($ready));
+        $this->assertSame($made['body'], $ready['body']);
+        foreach ([$inNoTest, $made] as $response) {
+            $all = explode(' ', $response['headers']['cache-tag']);
+            $ofPage = explode(' ', $response['headers']['surrogate-key']);
+            $this->assertEqualsWithDelta(300, (int) array_shift($all), 30);
+            $this->assertEqualsWithDelta(900, (int) array_shift($ofPage), 30);
+            $this->assertSame(['init', 'beforeRenderPageTemplate'], [$all[0], $ofPage[0]]);
+            $this->assertNotContains('init', $ofPage);
+            $this->assertSame([], array_diff($ofPage, $all));
+            $this->assertContains("element::$page->id", $ofPage);
+            $this->assertStringNotContainsString('abtestcraft', implode(' ', [...$all, ...$ofPage]));
+        }
+
+        $this->changeTitle($page->id, 'New opening hours');
+        $after = $this->visit(1);
+        $this->assertFalse(self::isReady($after));
+        $this->assertStringContainsString('>New opening hours<', $after['body']);
+    }
+
+    /** ... also if the plugin fails in between */
+    public function testOthersStillHaveTheirCacheTagsAfterAnError(): void
+    {
+        $this->keepReady([], self::BROKEN_WATCH . self::atTheEnd(self::GIVE_TAGS, self::COLLECT_TAGS));
+        $this->createTest(['trafficSplit' => 100]);
+        foreach ([1, 2] as $who) {
+            $response = $this->visit($who);
+            $this->assertSame(200, $response['status']);
+            $this->assertStringContainsString(' init ', $response['headers']['cache-tag']);
+            $this->assertStringContainsString(' beforeRenderPageTemplate ', $response['headers']['surrogate-key']);
+        }
     }
 
     /**
