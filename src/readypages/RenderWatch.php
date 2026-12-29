@@ -58,6 +58,9 @@ final class RenderWatch
     /** Craft's for a page with a form token */
     private const TOKENS_CACHE_CONTROL = 'no-cache, no-store, must-revalidate';
 
+    /** How long a page is kept on which something failed, in seconds: it may be whole by then */
+    private const LIFE_WITH_ERRORS = 300;
+
     /** What the clocks of a site's servers may differ by, and a copy of the database be behind by, in seconds */
     public static float $clocksDiffer = 2;
     public static float $copiesBehind = 15;
@@ -97,6 +100,9 @@ final class RenderWatch
 
     /** Whether Craft was asked for the visitor's IP address for it */
     public bool $askedForIp = false;
+
+    /** Whether something failed on it, by the errors in Craft's log: a picture that can't be made just then is missing */
+    public bool $hasErrors = false;
 
     /** @var array<string, ReadStatement> What was read from the database for it, by the statements' text */
     private array $statements = [];
@@ -325,12 +331,13 @@ final class RenderWatch
         return VisitorIp::wasAsked() && !ShoppingCart::wasFetched();
     }
 
-    /** A picture that can't be made just then, say, isn't on the page, and all that tells is Craft's log */
+    /** (What failed as the site started has nothing to do with the page) */
     private function checkLog(): void
     {
         foreach (Craft::getLogger()->messages as [, $level, , $time]) {
             if ($level === Logger::LEVEL_ERROR && $time >= $this->begun) {
-                $this->problem ??= 'error';
+                $this->hasErrors = true;
+                $this->endsAfter(self::LIFE_WITH_ERRORS);
             }
         }
     }

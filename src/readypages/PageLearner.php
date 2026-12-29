@@ -172,7 +172,8 @@ final class PageLearner
         $known->sources = $sources;
 
         $isByChance = fn(): bool => $this->watch->drawn !== 0 || $files->mentionChance();
-        $place = $known->seen->learn($made, $this->view->visitor, $this->now, $isByChance);
+        $hasErrors = $this->watch->hasErrors;
+        $place = $known->seen->learn($made, $this->view->visitor, $this->now, $isByChance, $hasErrors);
         if ($place !== null) {
             $end = PageLife::end($this->watch->duration, $this->begun, $statements, $tags);
             if ($end <= $this->now) {
@@ -188,6 +189,9 @@ final class PageLearner
             unset($known->notes['difference'], $known->notes['problem']);
         } elseif ($known->seen->missed() >= self::COMPARE_AFTER && !isset($known->notes['difference'])) {
             $known->notes['difference'] = $this->differenceFromLast($label, $same);
+        }
+        if ($hasErrors) {
+            $known->notes['problem'] = 'error';
         }
 
         return true;

@@ -9,7 +9,8 @@ namespace livehand\abtestcraft\readypages;
  * got each. Only decides; PageStore keeps it in Craft's cache.
  *
  * - A page is sent to others once two different people got exactly the same one, a minute or more apart (or it could
- *   show the time). Only then is it stored. One made with chance (`random()`) takes more of them.
+ *   show the time). Only then is it stored. One made with chance (`random()`) takes more of them, and one on which
+ *   something failed ten minutes.
  * - A visitor gets it only if someone was seen to get it who'd answer everything the page asks about its visitor
  *   (Questions) as they would, all of it together. A page has nothing else to choose by. In case something was asked
  *   that wasn't noticed: every trait they have must have been seen to give it too, and every one they lack lacking.
@@ -33,6 +34,12 @@ final class SeenPages
 
     /** ... and how far apart the first and the last of them, in seconds */
     private const APART = 60;
+
+    /**
+     * ... if something failed on it. That's over soon (PHP takes two minutes to see that a folder is there again), or
+     * it fails at each visit: then that's what the page is like.
+     */
+    private const APART_WITH_ERRORS = 600;
 
     /** Renders in a row that gave none of the known pages, before nothing new is remembered for a while */
     private const MISSES = 8;
@@ -207,11 +214,17 @@ final class SeenPages
      *
      * @param Fingerprint $made The page, without what's this visitor's own in it
      * @param (\Closure(): bool)|null $isByChance Whether chance had a part in it, asked only when it matters
+     * @param bool $hasErrors Whether something failed on it
      * @return int|null Where to store the page, when it's shared from now on or was due to be made again. How long
      *         for is said with keepUntil().
      */
-    public function learn(Fingerprint $made, Visitor $visitor, int $now, ?\Closure $isByChance = null): ?int
-    {
+    public function learn(
+        Fingerprint $made,
+        Visitor $visitor,
+        int $now,
+        ?\Closure $isByChance = null,
+        bool $hasErrors = false,
+    ): ?int {
         if (!$this->isWorthWatching($visitor, $now)) {
             return null;
         }
@@ -231,7 +244,8 @@ final class SeenPages
             $this->misses = 0;
             $people = $page['shared'] ? [] : self::withPerson($page['by'], $visitor->ids);
             $networks = array_values(array_unique([...$page['networks'], $visitor->network]));
-            $isNew = count($people) >= self::VISITORS && $now - $page['made'] >= self::APART
+            $apart = $hasErrors ? self::APART_WITH_ERRORS : self::APART;
+            $isNew = count($people) >= self::VISITORS && $now - $page['made'] >= $apart
                 && (count($people) >= self::VISITORS_BY_CHANCE || $isByChance === null || !$isByChance());
             $this->pages[$at]['same'] = self::add($page['same'], $theirs);
             $this->pages[$at]['by'] = array_slice($people, 0, self::VISITORS_BY_CHANCE);

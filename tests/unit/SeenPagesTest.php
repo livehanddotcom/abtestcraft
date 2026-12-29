@@ -38,8 +38,10 @@ final class SeenPagesTest extends Unit
         string $id,
         int $after = 0,
         ?string $network = null,
+        bool $hasErrors = false,
     ): ?int {
-        $place = $seen->learn(new Fingerprint($page), new Visitor($traits, [$id], $network ?? $id), self::NOW + $after);
+        $visitor = new Visitor($traits, [$id], $network ?? $id);
+        $place = $seen->learn(new Fingerprint($page), $visitor, self::NOW + $after, hasErrors: $hasErrors);
         if ($place !== null) {
             $seen->keepUntil($place, self::NOW + $after + 1800, self::NOW + $after);
         }
@@ -117,6 +119,33 @@ final class SeenPagesTest extends Unit
             $this->render($seen, 'page', self::MAC, $by, $after);
         }
         $this->assertSame(0, $this->render($seen, 'page', self::MAC, 'ann', 60), 'The first one again will do');
+    }
+
+    /**
+     * A picture that can't be made just then is missing for everyone who comes within these minutes. What fails at
+     * each visit is how the page is: many a site has an error of long ago in its log every time.
+     */
+    public function testAPageOnWhichSomethingFailedHasToStayTheSameForLonger(): void
+    {
+        $seen = $this->seen();
+        foreach (['ann' => 0, 'bob' => 61, 'cid' => 599] as $by => $after) {
+            $this->assertNull($this->render($seen, 'page', self::MAC, $by, $after, hasErrors: true));
+        }
+        $this->assertNull($this->placeFor($seen, self::MAC));
+        $this->assertSame(0, $this->render($seen, 'page', self::MAC, 'dan', 600, hasErrors: true));
+        $this->assertSame(0, $this->placeFor($seen, self::MAC));
+
+        // The picture is there again: that's another page
+        $seen = $this->seen();
+        $this->render($seen, 'page without a picture', self::MAC, 'ann', 0, hasErrors: true);
+        $this->assertNull($this->render($seen, 'page', self::MAC, 'bob', 120));
+        $this->assertCount(1, $seen->pages());
+        $this->assertNotNull($this->render($seen, 'page', self::MAC, 'cid', 180));
+
+        // The same page without the failure: nothing was missing on it
+        $seen = $this->seen();
+        $this->render($seen, 'page', self::MAC, 'ann', 0, hasErrors: true);
+        $this->assertSame(0, $this->render($seen, 'page', self::MAC, 'bob', 60));
     }
 
     /**

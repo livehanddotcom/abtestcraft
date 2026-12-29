@@ -204,11 +204,11 @@ final class ReadyPagesReportIntegrationTest extends Unit
             ],
             'something on it fails' => [
                 "{% do craft.app.log.logger.log('Not writeable', 1, 'pictures') %}",
-                "as something failed while it was made (Craft's log says what)",
+                "so far got the same; something failed while it was made (Craft's log says what), so it takes ten minutes",
             ],
             "something fails as it's sent" => [
                 '',
-                "as something failed while it was made (Craft's log says what)",
+                "so far got the same; something failed while it was made (Craft's log says what), so it takes ten minutes",
                 [],
                 '\yii\base\Event::on(\craft\web\Response::class, "afterPrepare", static fn() => Craft::error("No policy"));',
             ],
@@ -219,6 +219,25 @@ final class ReadyPagesReportIntegrationTest extends Unit
                 self::BROKEN_WATCH,
             ],
         ];
+    }
+
+    /** ... also once it's ready: whoever puts it right has it ready for longer */
+    public function testItSaysThatSomethingFailsOnAReadyPage(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage("{% do craft.app.log.logger.log('Not writeable', 1, 'pictures') %}");
+        $this->makeReady();
+        $this->later(600);
+        $this->visit(1);
+        $this->assertMatchesRegularExpression(
+            '/ - Variant: ready until \d\d:\d\d UTC; something failed while it was made \(.*, and it\'s made again every five$/',
+            $this->report(),
+        );
+
+        $this->addToPage('');
+        $this->makeReady();
+        $this->assertMatchesRegularExpression('/ - Variant: ready until \d\d:\d\d UTC$/', $this->report());
     }
 
     /** What differs can be a visitor's own: only what's just before it is shown, and nothing of the page without names */

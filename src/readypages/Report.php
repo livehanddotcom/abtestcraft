@@ -47,6 +47,9 @@ final class Report
     private const USUAL_QUESTIONS = '/^unnoticed$|^header (?:x-craft-|x-registered-|x-debug|x-http-method'
         . '|x-forwarded-proto|front-end-https|content-type)|^server (?!\*|\w*(?:COUNTRY|REGION|CITY|GEO|USER))/';
 
+    /** The one of the reasons below that a page can be kept with */
+    private const HAS_ERRORS = 'error';
+
     /** What RenderWatch, PageLearner and SeenPages give as the reason */
     private const REASONS = [
         'cache' => 'Craft\'s cache didn\'t keep it',
@@ -57,7 +60,8 @@ final class Report
         'cookie' => 'it sets the cookie %s',
         'database' => 'it reads another database than Craft\'s',
         SeenPages::PAUSED_DIFFERS => 'it was another one each time',
-        'error' => 'something failed while it was made (Craft\'s log says what)',
+        self::HAS_ERRORS => 'something failed while it was made (Craft\'s log says what), so it takes ten minutes '
+            . 'instead of one, and it\'s made again every five',
         'images' => 'images on it are still to be made',
         'ip' => 'it\'s made from the visitor\'s IP address',
         'location' => 'it looks up where the visitor is',
@@ -275,7 +279,8 @@ final class Report
             default => $problem === null ? 'not ready yet' : null,
         }]);
         if ($problem !== null && $problem !== ($paused['why'] ?? null)) {
-            $said[] = 'a visitor\'s page couldn\'t be kept, as ' . self::reason($problem);
+            $said[] = ($problem === self::HAS_ERRORS ? '' : 'a visitor\'s page couldn\'t be kept, as ')
+                . self::reason($problem);
         }
         if ($difference !== null && !$hideNames) {
             $said[] = "two visitors' pages differed after \"$difference\"";
