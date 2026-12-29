@@ -21,8 +21,8 @@
 #
 # The plugin is copied to <site-dir>/local/craft-abtestcraft (where the test
 # bootstrap expects it, as in local development). To run the tests, serve the
-# site at SITE_URL (php -S 127.0.0.1:8080 -t <site-dir>/web) and run the site's
-# Codeception from the plugin copy: ../../vendor/bin/codecept run integration
+# site at SITE_URL (php -S 127.0.0.1:8080 -t <site-dir>/web) and run
+# tests/ci/integration-tests.sh <site-dir> <log>
 set -euo pipefail
 
 SITE="${1:?Usage: setup-site.sh <site-dir>}"
@@ -200,4 +200,4 @@ ABTESTCRAFT_TEST_SITE_URL=${SITE_URL}
 ENV
 echo "::endgroup::"
 
-echo "Site ready. Serve it at ${SITE_URL} and run the tests from $SITE/local/craft-abtestcraft with ../../vendor/bin/codecept"
+echo "Site ready. Serve it at ${SITE_URL} and run the tests with tests/ci/integration-tests.sh $SITE <log>"
