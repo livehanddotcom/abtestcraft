@@ -8,13 +8,17 @@ use Craft;
 use craft\cache\DbCache;
 use craft\db\Table;
 use craft\elements\Entry;
+use craft\helpers\Db;
 use craft\helpers\FileHelper;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\CacheTags;
 use livehand\abtestcraft\readypages\CommittedChanges;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\SitesTurn;
+use livehand\abtestcraft\services\TestRulesService;
+use livehand\abtestcraft\services\VariantRepairsService;
 use yii\caching\ArrayCache;
 use yii\caching\CacheInterface;
 use yii\db\Connection;
@@ -143,6 +147,7 @@ trait ReadyVisits
         file_put_contents($this->clock(), 1800 - time() % 1800 + 300);
         $cache = Craft::$app->getCache();
         self::withoutFreeformsJobs($cache);
+        self::checksHaveRun();
         $before = sprintf(
             '$cache = %s; require_once %s; %s',
             var_export(['cachePath' => $cache->cachePath, 'keyPrefix' => $cache->keyPrefix], true),
@@ -155,6 +160,20 @@ trait ReadyVisits
         $plugin = ABTestCraft::getInstance();
         $plugin->getSettings()->versionCache = true;
         $plugin->readyPages->listenToChanges();
+    }
+
+    /**
+     * The plugin's checks ran just now, and the first one of this version a while ago. In that one it looks through all
+     * variants, and what it looks up counts as on the page of whoever comes just then: it's made again after the next
+     * edit of any entry. (Other tests leave the site as if it has just been updated.)
+     */
+    private static function checksHaveRun(): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $state->set(TestRulesService::TICK_STATE_KEY, time() . TestRulesService::TICK_MARK);
+        if (UpdateTime::of1111() === null) {
+            $state->set(VariantRepairsService::REPAIRED_KEY, (string) Db::prepareDateForDb(new \DateTime()));
+        }
     }
 
     /** (Freeform queues a job of its own in someone's page view now and then, and that page isn't kept) */
