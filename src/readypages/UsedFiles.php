@@ -149,7 +149,7 @@ final class UsedFiles
      * can be told by reading it
      *
      * @param string[] $filesBefore Files that ran before
-     * @return string[] A statement for each table
+     * @return ReadStatement[] One for each table
      */
     public function statements(array $filesBefore): array
     {
@@ -158,7 +158,9 @@ final class UsedFiles
         $schema = Craft::$app->getDb()->getSchema();
 
         return array_map(
-            static fn(string $table) => 'SELECT * FROM ' . $schema->getRawTableName("{{%$table}}"),
+            static fn(string $table) => new ReadStatement(
+                'SELECT * FROM ' . $schema->getRawTableName("{{%$table}}"),
+            ),
             array_values(array_unique($found[1])),
         );
     }

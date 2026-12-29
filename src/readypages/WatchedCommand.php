@@ -13,7 +13,10 @@ use livehand\abtestcraft\helpers\FailOpen;
  */
 final class WatchedCommand extends Command
 {
-    /** @var (\Closure(string): void)|null */
+    /**
+     * @var (\Closure(string, array<int|string, mixed>, int): void)|null Told of each statement, with its values, and
+     *      how old what it gives can be, in seconds
+     */
     public static ?\Closure $listener = null;
 
     /** Use it for everything the site asks its database from now on. False when that has a command of its own. */
@@ -48,7 +51,7 @@ final class WatchedCommand extends Command
     /** (A new record on Postgres is saved with a query: `INSERT ... RETURNING`) */
     protected function queryInternal($method, $fetchMode = null)
     {
-        $sql = $this->begin();
+        $sql = $this->begin($method !== '');
         $result = parent::queryInternal($method, $fetchMode);
         self::wasSent($sql);
 
@@ -65,13 +68,19 @@ final class WatchedCommand extends Command
         }
     }
 
-    /** @return string The statement that's about to be sent */
-    private function begin(): string
+    /**
+     * @param bool $mayBeKept Whether what it gives can come from Craft's cache (`craft.query()…cache(60)`)
+     * @return string The statement that's about to be sent
+     */
+    private function begin(bool $mayBeKept = false): string
     {
         SitesTurn::end($this->db);
         $sql = (string) $this->getSql();
         if (self::$listener !== null) {
-            (self::$listener)($sql);
+            $kept = $mayBeKept
+                ? $this->db->getQueryCacheInfo($this->queryCacheDuration, $this->queryCacheDependency)
+                : null;
+            (self::$listener)($sql, $this->params, (int) ($kept[1] ?? 0));
         }
 
         return $sql;

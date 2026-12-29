@@ -27,13 +27,33 @@ final class OtherTables
     private const TAG = 'abtestcraft.table::';
 
     /**
-     * What Craft keeps about elements. Its cache tags tell of a change, but only a page that asked with an element
-     * query has those. A list of years with how many articles each has is often made with a statement of its own.
+     * What Craft keeps about elements, by table: the column with the ID of the element that's told to have changed when
+     * a row does, and others that say whose it is. Craft's cache tags tell of a change, but only a page that asked with
+     * an element query has those. A list of years with how many articles each has is often made with a statement of its
+     * own. (The number of an asset's folder isn't an element's. That does no harm.)
      */
     private const OF_ELEMENTS = [
-        'elements', 'elements_sites', 'elements_owners', 'entries', 'entries_authors', 'users', 'usergroups_users',
-        'assets', 'volumefolders', 'categories', 'tags', 'globalsets', 'addresses', 'relations', 'structureelements',
+        'elements' => ['id'],
+        'elements_sites' => ['elementId'],
+        'elements_owners' => ['elementId', 'ownerId'],
+        'entries' => ['id', 'primaryOwnerId'],
+        'entries_authors' => ['entryId'],
+        'users' => ['id'],
+        'usergroups_users' => ['userId'],
+        'assets' => ['id'],
+        'volumefolders' => ['id'],
+        'categories' => ['id'],
+        'tags' => ['id'],
+        'globalsets' => ['id'],
+        'addresses' => ['id', 'primaryOwnerId'],
+        'relations' => ['sourceId'],
     ];
+
+    /** Where elements are among others: when one is moved, the rows of those after it change, too */
+    private const PLACES = 'structureelements';
+
+    /** In a statement of Commerce's, how many there are of a product. Elements only say whether it's deleted. */
+    private const STOCK = '/\binventoryItemId\b/';
 
     /**
      * What Craft changes there without telling its cache, by the statement: an asset folder's name, which is in its
@@ -83,25 +103,25 @@ final class OtherTables
     private static bool $isToldAtTheEnd = false;
 
     /**
-     * @param string[] $statements What a page asked the database
-     * @return string[] The tables to look out for
+     * @param ReadStatement[] $statements What a page asked the database
+     * @return string[] The cache tags to look out for: those of tables, and Craft's of elements asked for by their IDs
      */
     public static function in(array $statements): array
     {
-        $isLookedOutFor = [];
-        foreach ($statements as $sql) {
-            $tables = Sql::readTables($sql);
-            // (Every element query reads both of these)
-            $names = array_map(static fn(string $table) => self::nameOf($table), $tables);
-            $isOfElements = array_diff(['elements', 'elements_sites'], $names) === [] || Sql::isByElement($sql);
+        [$looksOutFor, $elements] = [[], []];
+        foreach ($statements as $statement) {
+            $tables = Sql::readTables($statement->sql);
+            $ids = self::elementsIn($statement, $tables);
             foreach ($tables as $table) {
-                foreach (self::changesToLookOutFor($table, $isOfElements) as $kind) {
-                    $isLookedOutFor[$table . $kind] = true;
+                foreach (self::changesToLookOutFor($table, $ids !== null, $statement->isOfQuery) as $kind) {
+                    $looksOutFor[] = $table . $kind;
                 }
             }
+            array_push($elements, ...$ids ?? []);
         }
+        $ofElements = array_map(static fn(int $id) => "element::$id", array_unique($elements));
 
-        return array_map('strval', array_keys($isLookedOutFor));
+        return [...self::tags(array_unique($looksOutFor)), ...$ofElements];
     }
 
     /**
@@ -111,6 +131,25 @@ final class OtherTables
     public static function tags(array $tables): array
     {
         return array_map(static fn(string $table) => self::TAG . strtolower($table), $tables);
+    }
+
+    /**
+     * @param string[] $tables What the statement reads
+     * @return int[]|null The elements it asked for by their IDs; null if what it read can be about any
+     */
+    private static function elementsIn(ReadStatement $statement, array $tables): ?array
+    {
+        $columns = [];
+        foreach ($statement->isOfQuery ? [] : $tables as $table) {
+            $name = self::nameOf($table);
+            $isPlugins = !self::isCraftsOwn($name) && self::isOfElements(self::schemaOf($table));
+            $columns[$table] = $isPlugins ? ['id', 'primaryOwnerId'] : self::OF_ELEMENTS[$name] ?? [];
+        }
+        $columns = array_filter($columns);
+        $isStock = count($columns) === 1 && self::nameOf((string) key($columns)) === 'elements'
+            && preg_match(self::STOCK, $statement->sql) === 1;
+
+        return $isStock ? [] : $statement->elementIds($columns);
     }
 
     /**
@@ -192,7 +231,9 @@ final class OtherTables
             return;
         }
         $isCrafts = self::isCraftsOwn($name);
-        $isTold = $isCrafts ? !in_array($name, [...self::OF_ELEMENTS, self::SEARCH], true) : self::isStock($name, $sql);
+        $isTold = $isCrafts
+            ? !isset(self::OF_ELEMENTS[$name]) && !in_array($name, [self::PLACES, self::SEARCH], true)
+            : self::isStock($name, $sql);
         if ($isTold) {
             return;
         }
@@ -221,15 +262,19 @@ final class OtherTables
     /**
      * The changes in a page's table that nothing else tells of
      *
-     * @param bool $isOfElements Whether it was read for elements that have cache tags. A plugin's table of elements
-     *        takes its IDs from Craft's.
+     * @param bool $isOfElements Whether it was read for elements that the page has the cache tags of
+     * @param bool $isOfQuery ... by an element query
      * @return string[] ANY, UNTOLD or both
      */
-    private static function changesToLookOutFor(string $table, bool $isOfElements): array
+    private static function changesToLookOutFor(string $table, bool $isOfElements, bool $isOfQuery): array
     {
         $name = self::nameOf($table);
         if (self::isCraftsOwn($name)) {
-            $isAny = $name === self::SEARCH || (!$isOfElements && in_array($name, self::OF_ELEMENTS, true));
+            $isAny = match ($name) {
+                self::SEARCH => true,
+                self::PLACES => !$isOfQuery,
+                default => !$isOfElements && isset(self::OF_ELEMENTS[$name]),
+            };
 
             return [...($isAny ? [self::ANY] : []), ...(isset(self::NOT_TOLD[$name]) ? [self::UNTOLD] : [])];
         }
@@ -237,14 +282,24 @@ final class OtherTables
         if ($schema === null) {
             return [];
         }
-        foreach ($schema->foreignKeys as $key) {
-            if (isset($key['id']) && self::nameOf((string) $key[0]) === 'elements' && $isOfElements) {
-                // (Orders change all day, and no stored page shows a visitor's own)
-                return preg_match(self::ORDERS, $name) === 1 ? [] : [self::UNTOLD];
-            }
+        if ($isOfElements && self::isOfElements($schema)) {
+            // (Orders change all day, and no stored page shows a visitor's own)
+            return preg_match(self::ORDERS, $name) === 1 ? [] : [self::UNTOLD];
         }
 
         return [self::ANY];
+    }
+
+    /** Whether it's a plugin's table for elements of its own, which take their IDs from Craft's */
+    private static function isOfElements(?TableSchema $schema): bool
+    {
+        foreach ($schema->foreignKeys ?? [] as $key) {
+            if (isset($key['id']) && self::nameOf((string) $key[0]) === 'elements') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Null for a word in the statement that isn't a table */

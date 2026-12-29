@@ -96,7 +96,7 @@ final class RenderWatch
     /** Whether Craft was asked for the visitor's IP address for it */
     public bool $askedForIp = false;
 
-    /** @var array<string, true> What was read from the database for it, by statement */
+    /** @var array<string, ReadStatement> What was read from the database for it, by the statements' text */
     private array $statements = [];
 
     /** Whether orders were looked for other than by a number, as Commerce looks for the visitor's cart */
@@ -132,8 +132,8 @@ final class RenderWatch
         $this->askedSince = (float) ($_SERVER['REQUEST_TIME_FLOAT'] ?? microtime(true)) - self::$clocksDiffer;
 
         if (WatchedCommand::install()) {
-            WatchedCommand::$listener = function (string $sql): void {
-                $this->safely(fn() => $this->sawStatement($sql));
+            WatchedCommand::$listener = function (string $sql, array $values, int $age): void {
+                $this->safely(fn() => $this->sawStatement($sql, $values, $age));
             };
         } else {
             $this->problem = 'database';
@@ -152,9 +152,10 @@ final class RenderWatch
         if ($startUp === null) {
             CollectedTags::start();
         }
-        foreach ($startUp?->statements() ?? [] as $sql) {
-            $this->safely(fn() => $this->sawStatement($sql));
+        foreach ($startUp?->statements() ?? [] as $statement) {
+            $this->safely(fn() => $this->readWith($statement));
         }
+        $this->problem ??= $startUp?->hasFailed ? 'watch' : null;
         $this->chance = new Chance();
     }
 
@@ -227,10 +228,10 @@ final class RenderWatch
         $this->duration = $lifetime === null ? $this->duration : min($this->duration ?? $lifetime, $lifetime);
     }
 
-    /** @return string[] What was read from the database for it */
+    /** @return ReadStatement[] What was read from the database for it */
     public function statements(): array
     {
-        return array_map('strval', array_keys($this->statements));
+        return array_values($this->statements);
     }
 
     private function pageMade(TemplateEvent $event): void
@@ -302,11 +303,11 @@ final class RenderWatch
         }
     }
 
-    /** @param string[] $statements */
+    /** @param ReadStatement[] $statements */
     private function hasReadElements(array $statements): bool
     {
         $elements = Craft::$app->getDb()->getSchema()->getRawTableName(Table::ELEMENTS);
-        $tables = array_map(static fn(string $sql) => Sql::readTables($sql), $statements);
+        $tables = array_map(static fn(ReadStatement $statement) => Sql::readTables($statement->sql), $statements);
 
         return in_array($elements, array_merge([], ...$tables), true);
     }
@@ -350,15 +351,17 @@ final class RenderWatch
         }
     }
 
-    private function sawStatement(string $sql): void
+    /** @param array<int|string, mixed> $values */
+    private function sawStatement(string $sql, array $values, int $age): void
     {
         if ($this->problem !== null) {
             return;
         }
-        $tables = Sql::writtenTables($sql);
+        $tables = isset($this->statements[$sql]) ? [] : Sql::writtenTables($sql);
         if ($tables === []) {
-            $this->problem = Sql::isByChance($sql) ? 'chance' : null;
-            $this->statements[$sql] = true;
+            $statement = $this->statements[$sql] ?? new ReadStatement($sql);
+            $statement->sentWith($values, $age);
+            $this->readWith($statement);
         }
         foreach ($tables as $table) {
             $table = StringHelper::removeLeft($table, (string) Craft::$app->getDb()->tablePrefix);
@@ -366,6 +369,12 @@ final class RenderWatch
                 $this->problem ??= 'write ' . ($table === '' ? Sql::verb($sql) : $table);
             }
         }
+    }
+
+    private function readWith(ReadStatement $statement): void
+    {
+        $this->problem ??= Sql::isByChance($statement->sql) ? 'chance' : null;
+        $this->statements[$statement->sql] = $statement;
     }
 
     /** Another database than Craft's was asked for something: when that changes, nothing tells */

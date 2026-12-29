@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Entry;
 use craft\elements\User;
@@ -17,6 +18,7 @@ use craft\services\Elements;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\PageLife;
+use livehand\abtestcraft\readypages\ReadStatement;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\tests\Support\Clock;
 use livehand\abtestcraft\tests\Support\ContentMigration;
@@ -467,7 +469,8 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             $db->getSchema()->getRawTableName(...),
             [$seats, Table::ELEMENTS, Table::ELEMENTS_SITES],
         );
-        $this->addToPage("<p id=\"extra\">{{ craft.query().select('seats.hours').from({elements: '$elements'})"
+        $this->addToPage("<p id=\"extra\">{{ craft.query()"
+            . ".select({hours: 'seats.hours', siteSettingsId: 'elements_sites.id'}).from({elements: '$elements'})"
             . ".innerJoin({elements_sites: '$sites'}, '[[elements_sites.elementId]] = [[elements.id]]')"
             . ".innerJoin({seats: '$table'}, '[[seats.id]] = [[elements.id]]').scalar() }}</p>");
         $this->assertSame('first', $this->extra($this->makeReady()));
@@ -496,6 +499,148 @@ final class ReadyPagesChangesIntegrationTest extends Unit
 
         $db->createCommand()->update($seats, ['hours' => 'third'])->execute();
         $this->assertSame('third', $this->extra($this->visit(6)));
+    }
+
+    /**
+     * An entry that a template or module looks up by its ID without an element query: Craft doesn't know that the page
+     * shows it
+     *
+     * @dataProvider lookUps
+     * @param string $change What's changed about it: `title` or `slug`
+     * @param bool $isAny Whether a change to any other entry could show there too
+     */
+    public function testAnEntryLookedUpByHandIsSeenAtOnce(
+        string $twig,
+        string $change = 'title',
+        bool $isAny = false,
+    ): void {
+        $this->keepReady([], self::PLAIN);
+        $this->createTest(['trafficSplit' => 100]);
+        [$shown, $linking, $another] = array_map($this->guidePage(...), ['first', 'Linking to it', 'Another']);
+        $db = Craft::$app->getDb();
+        $db->createCommand()->insert(Table::RELATIONS, [
+            'fieldId' => (new Query())->from(Table::FIELDS)->min('[[id]]'),
+            'sourceId' => $linking->id,
+            'targetId' => $shown->id,
+            'sortOrder' => 1,
+        ])->execute();
+        $names = ['%shown' => $shown->id, '%linking' => $linking->id, '%site' => $shown->siteId];
+        foreach ([Table::ELEMENTS, Table::ELEMENTS_SITES, Table::RELATIONS, Table::STRUCTUREELEMENTS] as $table) {
+            $names["%$table"] = $db->getSchema()->getRawTableName($table);
+        }
+        $this->addToPage('<p id="extra">' . strtr($twig, $names) . '</p>', self::PLAIN_PAGE);
+        $first = $this->extra($this->makeReady());
+        $this->assertNotSame('', $first);
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $this->changeTitle((int) $another->id, 'Not on the page');
+        $this->assertSame(!$isAny, self::isReady($this->visit(1)));
+        $shown = Entry::find()->id($shown->id)->one();
+        $shown->$change = 'second';
+        $this->assertTrue(Craft::$app->getElements()->saveElement($shown));
+        $response = $this->visit(2);
+        $this->assertFalse(self::isReady($response));
+        $this->assertNotSame($first, $this->extra($response));
+    }
+
+    /** @return array<string, array{0: string, 1?: string, 2?: bool}> */
+    public static function lookUps(): array
+    {
+        $title = "craft.query().select('es.title').from({es: '%{{%elements_sites}}'})";
+        $join = "innerJoin({es: '%{{%elements_sites}}'}, '[[es.elementId]]";
+
+        return [
+            'its title' => ["{{ $title.where({'es.elementId': %shown}).scalar() }}"],
+            'its title, among others' => ["{{ $title.where({'es.elementId': [%shown, 1]}).orderBy('es.elementId desc').scalar() }}"],
+            "in a statement of the site's own" => [
+                "{{ craft.app.db.createCommand('SELECT [[title]] FROM {{%elements_sites}} WHERE [[elementId]] = :id"
+                    . " AND ([[slug]] IS NULL OR [[siteId]] = %site)', {id: %shown}).queryScalar() }}",
+            ],
+            "its address, as Craft's service tells it" => [
+                '{{ craft.app.elements.getElementUriForSite(%shown, %site) }}',
+                'slug',
+            ],
+            'its title, joined' => [
+                "{{ craft.query().select('es.title').from({e: '%{{%elements}}'}).$join = [[e.id]]')"
+                    . ".where({'e.id': %shown, 'e.dateDeleted': null}).scalar() }}",
+            ],
+            'its title, joined with its place' => [
+                "{{ craft.query().select('es.title').from({es: '%{{%elements_sites}}'}).innerJoin({s: '%{{%structureelements}}'},"
+                    . " '[[s.elementId]] = [[es.elementId]]').where({'s.elementId': [%shown]}).scalar() }}",
+            ],
+            'the title of the one another links to' => [
+                "{{ craft.query().select('es.title').from({r: '%{{%relations}}'}).$join = [[r.targetId]]')"
+                    . ".where({'r.sourceId': %linking}).scalar() }}",
+                'title',
+                true,
+            ],
+            'the titles of all but one' => [
+                "{{ $title.where(['not', {'es.elementId': %linking}]).orderBy('es.elementId desc').column()|join }}",
+                'title',
+                true,
+            ],
+            'the titles of one and some others' => [
+                "{{ $title.where(['or', {'es.elementId': %linking}, {'es.title': ['first', 'second']}])"
+                    . ".orderBy('es.title').column()|join }}",
+                'title',
+                true,
+            ],
+            'a list, asked for as an element query does' => [
+                "{{ craft.query().select('elements_sites.title').from({elements: '%{{%elements}}'})"
+                    . ".innerJoin({elements_sites: '%{{%elements_sites}}'}, '[[elements_sites.elementId]] = [[elements.id]]')"
+                    . ".orderBy('elements.id').column()|join }}",
+                'title',
+                true,
+            ],
+        ];
+    }
+
+    /**
+     * The site keeps what it reads for two minutes, so for that long it can show what was there before a change. A
+     * ready page doesn't for any longer.
+     */
+    public function testWhatTheSiteKeepsIsntOldForLonger(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        // (By the clock ready pages go by, which is ahead of the one that changes go by)
+        $this->showTable('first', $this->now() - time() + 120);
+        $this->assertSame('first', $this->extra($this->visit(1)));
+        Craft::$app->getDb()->createCommand()->update(self::TABLE, ['hours' => 'second'])->execute();
+
+        array_map($this->visit(...), [2, 3]);
+        $this->later(61);
+        array_map($this->visit(...), [4, 5]);
+        $response = $this->visit(6);
+        $this->assertTrue(self::isReady($response));
+        $this->assertSame('first', $this->extra($response), 'As the site has it');
+        $this->later(60);
+        $this->assertFalse(self::isReady($this->visit(7)));
+    }
+
+    /** The entry is only named by its ID, in an element query for something else */
+    public function testWhatAnEntryLinksToIsSeenAtOnce(): void
+    {
+        $this->keepReady([], self::PLAIN);
+        $this->createTest(['trafficSplit' => 100]);
+        $linking = $this->guidePage('Linking');
+        $db = Craft::$app->getDb();
+        $user = (new Query())->from(Table::USERS)->min('[[id]]');
+        $link = ['fieldId' => (new Query())->from(Table::FIELDS)->min('[[id]]'), 'sourceId' => $linking->id];
+        $db->createCommand()->insert(Table::RELATIONS, $link + ['targetId' => $user, 'sortOrder' => 1])->execute();
+        $this->addToPage(
+            "<p id=\"extra\">{{ craft.users.relatedTo({sourceElement: $linking->id}).status(null).count() }}</p>",
+            self::PLAIN_PAGE,
+        );
+        $this->assertSame('1', $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        // (As Craft saves an entry without the link)
+        $db->createCommand()->delete(Table::RELATIONS, $link)->execute();
+        $this->changeTitle((int) $linking->id, 'Linking to nobody');
+        $response = $this->visit(2);
+        $this->assertFalse(self::isReady($response));
+        $this->assertSame('0', $this->extra($response));
     }
 
     /**
@@ -868,7 +1013,7 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $table = $db->getSchema()->getRawTableName(self::TABLE);
         $end = static fn(string $begun, ?int $duration = null): string => gmdate(
             'H:i:s',
-            PageLife::end($duration, (int) strtotime("2051-05-06 $begun UTC"), ["SELECT * FROM $table"]),
+            PageLife::end($duration, (int) strtotime("2051-05-06 $begun UTC"), [new ReadStatement("SELECT * FROM $table")]),
         );
         $this->assertSame('10:00:00', $end('09:40:00'));
         $this->assertSame('09:41:00', $end('09:40:00', 60));

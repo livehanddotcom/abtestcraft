@@ -23,7 +23,10 @@ final class StartUp
     /** When it began */
     public readonly float $since;
 
-    /** @var array<string, true> */
+    /** Whether something it read couldn't be noted */
+    public bool $hasFailed = false;
+
+    /** @var array<string, ReadStatement> By their text */
     private array $statements = [];
 
     private function __construct()
@@ -37,9 +40,7 @@ final class StartUp
         try {
             $noted = new self();
             WatchedCommand::install();
-            WatchedCommand::$listener = static function (string $sql) use ($noted): void {
-                $noted->statements[$sql] = true;
-            };
+            WatchedCommand::$listener = $noted->noteStatement(...);
             CollectedTags::start();
             // If any elements were asked for before, which ones can't be told
             Craft::$app->getElements()->collectCacheTags(self::allElements());
@@ -76,11 +77,24 @@ final class StartUp
         }
     }
 
-    /** @return string[] What was asked. (What was written is written each time, also when a ready page is sent.) */
+    /** @return ReadStatement[] What was asked. (What was written is, too, when a ready page is sent.) */
     public function statements(): array
     {
-        $statements = array_map('strval', array_keys($this->statements));
+        return array_filter(
+            array_values($this->statements),
+            static fn(ReadStatement $statement) => Sql::writtenTables($statement->sql) === [],
+        );
+    }
 
-        return array_values(array_filter($statements, static fn(string $sql) => Sql::writtenTables($sql) === []));
+    /** @param array<int|string, mixed> $values */
+    private function noteStatement(string $sql, array $values, int $age): void
+    {
+        try {
+            $this->statements[$sql] ??= new ReadStatement($sql);
+            $this->statements[$sql]->sentWith($values, $age);
+        } catch (\Throwable $e) {
+            $this->hasFailed = true;
+            FailOpen::log('Looking at what the site reads as it starts', $e);
+        }
     }
 }

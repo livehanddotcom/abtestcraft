@@ -20,7 +20,7 @@ final class PageLife
     /**
      * @param int|null $duration How long Craft would keep it, in seconds
      * @param int $begun When the page was begun: what begins or ends while it's being made may not be on it
-     * @param string[] $statements What was read from the database for it
+     * @param ReadStatement[] $statements What was read from the database for it
      * @return int Not after now if something did
      */
     public static function end(?int $duration, int $begun, array $statements): int
@@ -31,7 +31,8 @@ final class PageLife
             $ends[] = $begun + $duration;
         }
         // (Entries always: the next to go live or expire could belong in a list on the page)
-        $dates = [Table::ENTRIES => ['postDate', 'expiryDate']] + OtherTables::withDates($statements);
+        $dates = [Table::ENTRIES => ['postDate', 'expiryDate']]
+            + OtherTables::withDates(array_column($statements, 'sql'));
         foreach ($dates as $table => $columns) {
             // (An entry that went live in this minute is on the page already)
             $from = $table === Table::ENTRIES ? $begun + 1 : $begun - $begun % 60;
@@ -42,6 +43,17 @@ final class PageLife
                     $date = (new \DateTime($next, new \DateTimeZone('UTC')))->getTimestamp();
                     $ends[] = self::nextChange($date, $begun);
                 }
+            }
+        }
+        foreach ($statements as $statement) {
+            // If it's kept for a minute, it can be from before the last change until that's a minute ago
+            $changes = $statement->age === 0 ? [] : array_map(
+                static fn(string $tag) => CacheTags::seconds(CacheTags::timeOf($tag)),
+                OtherTables::in([$statement]),
+            );
+            $isRight = (int) ceil(max([0, ...$changes])) + $statement->age;
+            if ($isRight > $begun) {
+                $ends[] = $isRight;
             }
         }
 

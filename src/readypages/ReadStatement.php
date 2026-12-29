@@ -1,0 +1,87 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\readypages;
+
+/**
+ * A statement a page was made with. Craft collects cache tags for what an element query finds, but not for what's
+ * looked up without one: `SELECT title FROM elements_sites WHERE elementId = 5` in a template, or in Craft's own
+ * getElementUriForSite(). When that element changes, Craft tells by its ID. So its tag is all the page needs, if
+ * nothing that the statement reads can be about another element.
+ */
+final class ReadStatement
+{
+    /** In every element query's statement, apart from those that only count or look whether there are any */
+    private const OF_QUERY = 'siteSettingsId';
+    private const LIKE_A_QUERY = '/\bfrom\s+[`"]?\w*elements[`"]?\s.*\bjoin\s+[`"]?\w*elements_sites\b/is';
+
+    /** In an element query: whose links it looks for (`relatedTo({sourceElement: 5})`), also those in its blocks */
+    private const LINKS = 'relations';
+    private const LINKING = '/\b(?:sourceId|primaryOwnerId|ownerId)[`"]?\s*(?:=\s*(:\w+|\d+)|in\s*\(([^()]*)\))/i';
+
+    /** Whether an element query sent it. (Craft's cache tags say what that can find.) */
+    public readonly bool $isOfQuery;
+
+    /** How old what it gave can be, in seconds: a site can keep it in Craft's cache (`craft.query()…cache(60)`) */
+    public int $age = 0;
+
+    /** @var list<array<int|string, mixed>>|null The values it was sent with, each time; null if they say nothing */
+    private ?array $values;
+
+    /** @param string $sql If it's being sent just now, made meanwhile: who sends it is looked at */
+    public function __construct(public readonly string $sql)
+    {
+        $this->isOfQuery = str_contains($sql, self::OF_QUERY)
+            || (preg_match(self::LIKE_A_QUERY, $sql) === 1 && Sender::isElementQuery());
+        $this->values = $this->isOfQuery && !str_contains($sql, self::LINKS) ? null : [];
+    }
+
+    /** @param array<int|string, mixed> $values */
+    public function sentWith(array $values, int $age = 0): void
+    {
+        if ($this->values !== null) {
+            $this->values[] = $values;
+        }
+        // (An element query that's kept is dropped with Craft's cache tags)
+        $this->age = $this->isOfQuery ? 0 : max($this->age, $age);
+    }
+
+    /**
+     * The elements it asked for by their IDs, that Craft may have collected no cache tag for
+     *
+     * @param array<string, string[]> $columns The tables about elements that it reads, and which of their columns say
+     *        whose a row is (SureConditions::valuesOf())
+     * @return int[]|null Null if what it read there can be about any element
+     */
+    public function elementIds(array $columns): ?array
+    {
+        if ($this->isOfQuery) {
+            preg_match_all(self::LINKING, $this->values === null ? '' : $this->sql, $found);
+
+            return array_filter($this->numbersFor([...$found[1], ...$found[2]]), is_int(...));
+        }
+        $asked = $columns === [] ? [] : SureConditions::of($this->sql)?->valuesOf($columns);
+        $ids = $asked === null ? [null] : $this->numbersFor($asked);
+
+        return in_array(null, $ids, true) ? null : $ids;
+    }
+
+    /**
+     * @param string[] $asked What the statement says instead: `5`, `:qp0`, `:qp1, :qp2`
+     * @return array<int|null> Null for what isn't a number
+     */
+    private function numbersFor(array $asked): array
+    {
+        $names = preg_split('/[\s,]+/', implode(',', $asked), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $numbers = [];
+        foreach ($this->values ?: [[]] as $values) {
+            foreach ($names as $name) {
+                $value = $name[0] === ':' ? $values[$name] ?? $values[substr($name, 1)] ?? null : $name;
+                $numbers[] = is_numeric($value) ? (int) $value : null;
+            }
+        }
+
+        return array_values(array_unique($numbers));
+    }
+}

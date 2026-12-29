@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\readypages;
 
+use craft\elements\db\ElementQuery;
 use craft\services\Elements;
 
 /**
@@ -42,5 +43,18 @@ final class Sender
         }
 
         return self::OTHER;
+    }
+
+    /** Whether it's an element query's, or Craft looks for whatever has an address (which it then asks for with one) */
+    public static function isElementQuery(): bool
+    {
+        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $call) {
+            $class = $call['class'] ?? '';
+            if (preg_match(self::PASSING_ON, strtr($class, '\\', '/')) !== 1) {
+                return is_a($class, ElementQuery::class, true) || is_a($class, Elements::class, true);
+            }
+        }
+
+        return false;
     }
 }

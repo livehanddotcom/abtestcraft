@@ -132,10 +132,10 @@ final class PageLearner
         OtherCaches::hasMissedOne($cache->get(OtherCaches::LAST_CHANGE));
         $before = $this->watch->questions->filesBefore();
         $statements = [...$this->watch->statements(), ...$files->statements($before)];
-        $tables = OtherTables::in($statements);
-        $hasChanged = array_diff($tables, $known->tables) !== [];
-        $known->tables = array_values(array_unique([...$known->tables, ...$tables]));
-        $tags = [...$tags, ...OtherTables::tags($known->tables)];
+        $read = array_diff(OtherTables::in($statements), $known->read, $this->watch->tags);
+        $hasChanged = $read !== [];
+        $known->read = [...$known->read, ...array_values($read)];
+        $tags = [...$tags, ...$known->read];
         if ($known->sources !== null) {
             $hasSameFiles = $known->sources->hasSameFiles();
             $times = $cache->multiGet($known->sources->keys($cache));

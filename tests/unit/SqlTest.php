@@ -96,28 +96,6 @@ final class SqlTest extends Unit
         $this->assertSame([], Sql::readTables('SELECT 1'));
     }
 
-    public function testWhetherElementsAreAskedForByTheirIds(): void
-    {
-        foreach ([
-            'SELECT * FROM "relations" WHERE "sourceId"=:qp0',
-            'SELECT * FROM `entries` WHERE `id` IN (1, 2)',
-            'SELECT * FROM "entries" WHERE ("entries"."id"=12)',
-            // Commerce, for a product's stock
-            'SELECT SUM("it"."quantity") FROM "commerce_inventoryitems" "ii" LEFT JOIN "elements" ON "ii"."purchasableId"'
-                . ' = "elements"."id" WHERE ("elements"."dateDeleted" IS NULL) AND (("inventoryLocationId"=:qp0) AND'
-                . ' ("inventoryItemId"=:qp1))',
-        ] as $sql) {
-            $this->assertTrue(Sql::isByElement($sql), $sql);
-        }
-        foreach ([
-            'SELECT COUNT(*) FROM "entries"',
-            'SELECT * FROM "entries" INNER JOIN "elements" ON "elements"."id" = "entries"."id"',
-            'SELECT * FROM "entries" WHERE "sectionId"=3 AND "postDate" < :qp0',
-        ] as $sql) {
-            $this->assertFalse(Sql::isByElement($sql), $sql);
-        }
-    }
-
     public function testWhetherTheDatabasePicksByChance(): void
     {
         $this->assertTrue(Sql::isByChance('SELECT * FROM `entries` ORDER BY RAND() LIMIT 3'));

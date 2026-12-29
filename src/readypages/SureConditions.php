@@ -1,0 +1,162 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\readypages;
+
+/**
+ * What has to be true for every row that a statement reads, by its text: `a.elementId = 5`, `b.id = a.elementId`. For
+ * the simple ones that sites write: what isn't understood counts for nothing, so it's never thought to be true.
+ */
+final class SureConditions
+{
+    /** Texts (but a number is one), and remarks */
+    private const TEXTS = "~'(\d+)'|('(?:[^'\\\\]++|\\\\.|'')*+')|--[^\n]*|/\*.*?\*/~s";
+
+    /** What the statement's parts begin with */
+    private const PARTS = '/\b((?:(?:natural|inner|cross|left|right|full)\s+)*(?:outer\s+)?join|where|group\s+by|having'
+        . '|order\s+by|limit|offset|for\s+\w+)\b/i';
+
+    /** A table, the name it's given, and what it's joined by */
+    private const TABLE = '/^(?:only\s+)?(?:\w+\.)?(\w+)(?:\s+(?:as\s+)?(?!on\b)(\w+))?(?:\s+on\b(.*))?$/is';
+
+    private const SAME = '/^(\w+\.\w+)\s*=\s*(\w+\.\w+)$/';
+    private const VALUE = '/^(?:(\w+)\.)?(\w+)\s*(?:=\s*([^\s.]+)|\bin\s*\[([^\]]*)\])$/i';
+
+    /** @var array<string, string> Its tables, by the names they have in it */
+    private array $tables = [];
+
+    /** @var array<string, array<string, true>> What a column has to be, as the statement puts it: `5`, `:qp0, :qp1` */
+    private array $values = [];
+
+    /** @var list<array{string, string}> Two columns: when it's known what the first is, the second is the same */
+    private array $links = [];
+
+    private function __construct()
+    {
+    }
+
+    /** Null for a statement that can't be told anything of */
+    public static function of(string $sql): ?self
+    {
+        $sql = self::withoutParentheses($sql);
+        $parts = preg_split(self::PARTS, $sql, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [];
+        $first = preg_split('/\bfrom\b/i', (string) array_shift($parts)) ?: [];
+        $isSimple = count($first) === 2
+            && preg_match_all('/\bselect\b/i', $sql) === 1
+            && preg_match('/\b(?:x?or|case)\b|\|\|/i', $sql) !== 1;
+        if (!$isSimple) {
+            return null;
+        }
+
+        $conditions = new self();
+        foreach ([['from', $first[1]], ...array_chunk($parts, 2)] as [$word, $text]) {
+            if (!$conditions->add(strtolower($word), trim($text))) {
+                return null;
+            }
+        }
+
+        return $conditions;
+    }
+
+    /**
+     * What some of its tables' columns have to be
+     *
+     * @param array<string, string[]> $columns By table: the column with the ID asked for, then others that will do
+     * @return string[]|null As the statement puts them; null if a row of any of these tables can have another
+     */
+    public function valuesOf(array $columns): ?array
+    {
+        [$known, $links] = [$this->values, $this->links];
+        foreach ($this->tables as $as => $table) {
+            foreach (array_slice($columns[$table] ?? [], 1) as $other) {
+                $links[] = ["$as.$other", "$as.{$columns[$table][0]}"];
+            }
+        }
+        // (Each can follow from another)
+        for ($i = count($links); $i > 0; $i--) {
+            foreach ($links as [$one, $same]) {
+                $known[$same] = ($known[$same] ?? []) + ($known[$one] ?? []);
+            }
+        }
+
+        $values = [];
+        foreach ($this->tables as $as => $table) {
+            $value = isset($columns[$table]) ? $known["$as.{$columns[$table][0]}"] ?? [] : null;
+            if ($value === []) {
+                return null;
+            }
+            $values += $value ?? [];
+        }
+
+        return array_diff(array_keys($columns), $this->tables) === [] ? array_map('strval', array_keys($values)) : null;
+    }
+
+    /** @return bool False if a part isn't understood */
+    private function add(string $word, string $text): bool
+    {
+        $as = '';
+        if ($word === 'from' || str_ends_with($word, 'join')) {
+            // (Of a RIGHT JOIN, nothing is sure for the rows that are joined)
+            if (preg_match('/\b(?:right|full)\b/', $word) === 1 || preg_match(self::TABLE, $text, $found) !== 1) {
+                return false;
+            }
+            $as = ($found[2] ?? '') ?: $found[1];
+            $this->tables[$as] = $found[1];
+            $text = $found[3] ?? '';
+        } elseif ($word !== 'where') {
+            return true;
+        }
+
+        // Of a LEFT JOIN, only what it says about the rows that are joined: the others are there without them
+        $isLeft = str_contains($word, 'left');
+        foreach (preg_split('/\band\b/i', $text) ?: [] as $condition) {
+            $condition = trim($condition);
+            if (preg_match(self::SAME, $condition, $found) === 1) {
+                foreach ([[$found[1], $found[2]], [$found[2], $found[1]]] as [$one, $same]) {
+                    if (!$isLeft || (str_starts_with($same, "$as.") && !str_starts_with($one, "$as."))) {
+                        $this->links[] = [$one, $same];
+                    }
+                }
+            } elseif (!$isLeft && preg_match(self::VALUE, $condition, $found) === 1) {
+                $of = $found[1] === '' && count($this->tables) === 1 ? array_key_first($this->tables) : $found[1];
+                $this->values["$of.$found[2]"][$found[4] ?? $found[3]] = true;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * The statement without quotes, and without what's in parentheses unless it has to be true as well. A list of
+     * values is in brackets then.
+     */
+    private static function withoutParentheses(string $sql): string
+    {
+        $sql = (string) preg_replace_callback(
+            self::TEXTS,
+            static fn(array $found) => isset($found[2]) ? ' ? ' : " $found[1] ",
+            $sql,
+            flags: PREG_UNMATCHED_AS_NULL,
+        );
+        $sql = strtr($sql, ['`' => '', '"' => '', '[' => '(', ']' => ')']);
+        do {
+            // From the inside out
+            $sql = (string) preg_replace_callback(
+                '/(?:\b(\w+)\s*)?\(([^()]*)\)/',
+                static fn(array $found) => match (strtolower($found[1])) {
+                    'in' => "in [$found[2]]",
+                    '', 'and', 'on', 'or', 'where' => "$found[1] "
+                        . (preg_match('/\bx?or\b|\|\|/i', $found[2]) === 1 ? '?' : $found[2]) . ' ',
+                    // (A function, or NOT)
+                    default => preg_match('/\bselect\b/i', $found[2]) === 1 ? ' select select ' : ' ? ',
+                },
+                $sql,
+                -1,
+                $count,
+            );
+        } while ($count > 0);
+
+        return rtrim($sql, "; \n\r\t");
+    }
+}

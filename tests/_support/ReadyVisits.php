@@ -88,14 +88,19 @@ trait ReadyVisits
         $this->leaveSite();
     }
 
-    /** A table of the site's own, and what the page shows from it */
-    private function showTable(string $hours): void
+    /**
+     * A table of the site's own, and what the page shows from it
+     *
+     * @param int $keptFor How long the site keeps what it read, in seconds: 0 for not at all
+     */
+    private function showTable(string $hours, int $keptFor = 0): void
     {
         $db = Craft::$app->getDb();
         $this->createTable(self::TABLE, ['id' => 'pk', 'hours' => 'string', 'begins' => 'datetime']);
         $db->createCommand('INSERT INTO ' . self::TABLE . ' ([[hours]]) VALUES (:hours)', [':hours' => $hours])->execute();
         $table = $db->getSchema()->getRawTableName(self::TABLE);
-        $this->addToPage("<p id=\"extra\">{{ craft.query().select('hours').from('$table').orderBy('id desc').scalar() }}</p>");
+        $isKept = $keptFor > 0 ? ".cache($keptFor)" : '';
+        $this->addToPage("<p id=\"extra\">{{ craft.query().select('hours').from('$table').orderBy('id desc')$isKept.scalar() }}</p>");
     }
 
     /**

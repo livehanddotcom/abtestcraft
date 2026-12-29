@@ -30,10 +30,6 @@ final class Sql
 
     private const READ = '/\b(?:from|join)\s+(?:only\s+)?(' . self::TABLE . '(?:\s*,\s*' . self::TABLE . ')*)/i';
 
-    /** Columns with an element's ID (or that of a product's stock), asked for with a value */
-    private const BY_ELEMENT = '/\b(?:id|(?:element|entry|asset|user|source|owner|primaryOwner|canonical|purchasable'
-        . '|product|variant|inventoryItem)Id)[`"]?\s*(?:=|\bin\s*\()\s*(?::\w|\d|\')/i';
-
     /**
      * @return string[] The tables it writes to, each once; none if it only reads. An empty name is for what can't be
      *         told (`CREATE TABLE`, `CALL`), and for text in it that looks like the start of another statement.
@@ -87,12 +83,6 @@ final class Sql
     public static function isByChance(string $sql): bool
     {
         return preg_match('/\brand(?:om)?\s*\(/i', $sql) === 1;
-    }
-
-    /** Whether it asks for certain elements by their IDs, not for whichever fit */
-    public static function isByElement(string $sql): bool
-    {
-        return preg_match(self::BY_ELEMENT, $sql) === 1;
     }
 
     private static function name(string $quoted): string

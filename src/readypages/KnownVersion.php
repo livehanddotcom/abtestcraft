@@ -19,12 +19,13 @@ final class KnownVersion
     public ?Sources $sources;
 
     /**
-     * The database tables any of its pages was read from, besides Craft's own (OtherTables). They stay known when
-     * the pages go: a plugin can keep what it read in a cache, and not read it again for the next one.
+     * What any of its pages was read from in the database that Craft may not say (OtherTables::in()), as cache tags.
+     * They stay known when the pages go: a plugin can keep what it read in a cache, and not read it again for the next
+     * one.
      *
      * @var string[]
      */
-    public array $tables;
+    public array $read;
 
     /**
      * What Diagnostics says about it: `refused` (cookies, parameters and headers), `problem` (what a page did),
@@ -40,7 +41,7 @@ final class KnownVersion
     {
         $this->seen = new SeenPages($data['seen'] ?? [], $salt);
         $this->sources = Sources::fromArray($data['sources'] ?? null);
-        $this->tables = $data['tables'] ?? [];
+        $this->read = $data['read'] ?? [];
         $this->notes = $data['notes'] ?? [];
     }
 
@@ -50,7 +51,7 @@ final class KnownVersion
         return [
             'seen' => $this->seen->toArray(),
             'sources' => $this->sources?->toArray(),
-            'tables' => $this->tables,
+            'read' => $this->read,
             'notes' => $this->notes,
         ];
     }
