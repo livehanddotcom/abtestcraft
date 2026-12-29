@@ -16,11 +16,11 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\ShoppingCart;
 use livehand\abtestcraft\helpers\VersionBlocks;
+use livehand\abtestcraft\log\LoggedErrors;
 use livehand\abtestcraft\readypages\own\CsrfToken;
 use yii\base\Configurable;
 use yii\base\Event;
 use yii\db\Connection;
-use yii\log\Logger;
 use yii\mutex\DbMutex;
 
 /**
@@ -117,7 +117,8 @@ final class RenderWatch
     /** How many of the statements the page itself took */
     private int $statementsOfPage = 0;
 
-    private readonly float $begun;
+    /** (What failed as the site started has nothing to do with the page) */
+    private readonly LoggedErrors $errors;
 
     private bool $isResponseDone = false;
 
@@ -134,12 +135,13 @@ final class RenderWatch
         public readonly Questions $questions,
         private readonly bool $mayCall = false,
     ) {
-        $this->begun = microtime(true);
+        $begun = microtime(true);
+        $this->errors = new LoggedErrors($begun);
         $startUp = StartUp::handOver();
         $db = Craft::$app->getDb();
         // (Opened now: Craft picks one of several by chance)
         $hasCopies = $db->getSlave(false) !== null;
-        $this->since = ($startUp->since ?? $this->begun) - ($hasCopies ? self::$copiesBehind : self::$clocksDiffer);
+        $this->since = ($startUp->since ?? $begun) - ($hasCopies ? self::$copiesBehind : self::$clocksDiffer);
         $this->askedSince = (float) ($_SERVER['REQUEST_TIME_FLOAT'] ?? microtime(true)) - self::$clocksDiffer;
 
         if (WatchedCommand::install()) {
@@ -203,6 +205,7 @@ final class RenderWatch
             Event::off($class, $event, $handler);
         }
         $this->listeners = [];
+        $this->errors->stop();
         if ($this->html === null) {
             $this->safely(fn() => $this->stopCollecting());
         }
@@ -335,14 +338,11 @@ final class RenderWatch
         return VisitorIp::wasAsked() && !ShoppingCart::wasFetched();
     }
 
-    /** (What failed as the site started has nothing to do with the page) */
     private function checkLog(): void
     {
-        foreach (Craft::getLogger()->messages as [, $level, , $time]) {
-            if ($level === Logger::LEVEL_ERROR && $time >= $this->begun) {
-                $this->hasErrors = true;
-                $this->endsAfter(self::LIFE_WITH_ERRORS);
-            }
+        if ($this->errors->isAny()) {
+            $this->hasErrors = true;
+            $this->endsAfter(self::LIFE_WITH_ERRORS);
         }
     }
 

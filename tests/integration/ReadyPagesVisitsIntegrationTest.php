@@ -246,11 +246,21 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
         ];
     }
 
-    /** A picture that can't be made just then isn't on the page: the next visitor may get it whole */
-    public function testAPageOnWhichSomethingFailedIsntKeptAtOnce(): void
+    /** @return array<string, array{int}> After how many messages Craft writes out its log */
+    public static function logsWrittenOut(): array
+    {
+        return ['in the end' => [1000], 'at once' => [1]];
+    }
+
+    /**
+     * A picture that can't be made just then isn't on the page: the next visitor may get it whole
+     *
+     * @dataProvider logsWrittenOut
+     */
+    public function testAPageOnWhichSomethingFailedIsntKeptAtOnce(int $after): void
     {
         // (What fails at every start has nothing to do with the page)
-        $this->keepReady([], 'Craft::error("No connection", "newsletter");');
+        $this->keepReady([], "Craft::getLogger()->flushInterval = $after; Craft::error('No connection', 'newsletter');");
         $this->createTest(['trafficSplit' => 100]);
         $this->failOnPage();
         foreach ([1, 2, 3, 4] as $who) {
