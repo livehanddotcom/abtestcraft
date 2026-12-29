@@ -294,7 +294,8 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage(self::GREETING);
-        foreach (range(1, 9) as $who) {
+        // (One more than it takes: a new cache, as after an update, doesn't count the first)
+        foreach (range(1, 10) as $who) {
             $this->visit($who);
         }
         $said = $this->report();
@@ -327,8 +328,7 @@ final class ReadyPagesReportIntegrationTest extends Unit
 
         // Someone takes that code out
         $this->keepReady();
-        $this->visit(2);
-        $this->visit(3);
+        array_map($this->visit(...), [2, 3, 4]);
         $this->assertStringContainsString('not ready yet: ', $this->report());
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
     }
