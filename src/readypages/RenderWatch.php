@@ -214,6 +214,10 @@ final class RenderWatch
         if ($this->html === null) {
             return $this->problem ?? 'noPage';
         }
+        // (Craft puts a job in its queue for each of them, which would be the reason otherwise)
+        if ($this->hasImagesToMake()) {
+            return SeenPages::PAUSED_FOR_IMAGES;
+        }
         $this->problem ??= $this->isResponseDone ? null : 'content';
         $this->checkClasses();
         foreach (Craft::$app->getComponents(false) as $component) {
@@ -227,8 +231,8 @@ final class RenderWatch
         return $this->problem;
     }
 
-    /** Whether images on the page are still to be made: once they are, their addresses are others */
-    public function isUnfinished(): bool
+    /** Images on the page are still to be made: once they are, their addresses are others */
+    private function hasImagesToMake(): bool
     {
         return preg_match('~assets\\\\*/generate-transform~', (string) $this->html) === 1;
     }

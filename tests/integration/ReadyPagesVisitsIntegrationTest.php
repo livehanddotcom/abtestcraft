@@ -266,6 +266,29 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
         $this->assertSame('A picture', $this->extra($response));
     }
 
+    /** Craft's queue makes the sizes of a new picture in a minute or so. Until then each view puts jobs in it. */
+    public function testAPageIsReadySoonOnceItsImagesAreMade(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $cache = Craft::$app->getCache();
+        $cache->set('abtestcraft.test.images', 'to be made');
+        $this->addToPage("{% if craft.app.cache.get('abtestcraft.test.images') %}"
+            . "{% do craft.app.db.createCommand('UPDATE {{%queue}} SET [[priority]] = 1 WHERE 1 = 0').execute() %}"
+            . "<img src=\"{{ actionUrl('assets/generate-transform', {transformId: 1}) }}\">"
+            . '{% else %}<img src="/uploads/_320/picture.jpg">{% endif %}');
+        foreach (range(1, 8) as $who) {
+            $this->assertFalse(self::isReady($this->visit($who)));
+        }
+        $cache->delete('abtestcraft.test.images');
+        $this->makeReady();
+        $this->assertFalse(self::isReady($this->visit(9)), 'It was left alone after that');
+
+        $this->later(240);
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(10)));
+    }
+
     /** Many a site has an error of long ago in its log at each visit: that's what the page is like */
     public function testAPageOnWhichSomethingAlwaysFailsIsReadyLater(): void
     {

@@ -51,6 +51,10 @@ final class SeenPages
     private const FIRST_LIFE = 300;
 
     private const PAUSE = 3600;
+
+    /** ... or only this long for images that are still to be made: Craft's queue does that in a minute or so */
+    private const PAUSE_FOR_IMAGES = 300;
+
     private const MAX_TRAITS = 2000;
     private const HASH_BYTES = 6;
 
@@ -66,6 +70,7 @@ final class SeenPages
 
     public const PAUSED_VARIES = 'varies';
     public const PAUSED_DIFFERS = 'differs';
+    public const PAUSED_FOR_IMAGES = 'images';
 
     /** @var string[] Every trait's name seen so far */
     private array $names;
@@ -318,10 +323,11 @@ final class SeenPages
         return true;
     }
 
-    /** Leave the page alone for an hour. What's known stays: visitors who fit a known page still get it. */
+    /** Leave the page alone for a while. What's known stays: visitors who fit a known page still get it. */
     public function pause(string $why, int $now): void
     {
-        $this->pause = ['until' => $now + self::PAUSE, 'why' => $why];
+        $until = $now + ($why === self::PAUSED_FOR_IMAGES ? self::PAUSE_FOR_IMAGES : self::PAUSE);
+        $this->pause = ['until' => $until, 'why' => $why];
         $this->misses = 0;
         $this->wrong = [];
     }

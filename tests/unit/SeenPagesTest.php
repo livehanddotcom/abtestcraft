@@ -452,6 +452,20 @@ final class SeenPagesTest extends Unit
         $this->assertSame('redirect', $seen->pausedAt(self::NOW + 8)['why'] ?? null);
     }
 
+    /** Craft's queue makes images in a minute or so, and nothing tells when it's done */
+    public function testAPageWithImagesStillToBeMadeIsTriedAgainSooner(): void
+    {
+        foreach (['cookie seen' => 3600, SeenPages::PAUSED_FOR_IMAGES => 300] as $why => $seconds) {
+            $seen = $this->seen();
+            foreach (range(1, 8) as $i) {
+                $this->assertNull($seen->pausedAt(self::NOW));
+                $seen->refuse($why, new Visitor(self::MAC, ["visitor $i"], 'cid'), self::NOW);
+            }
+            $this->assertSame($why, $seen->pausedAt(self::NOW + $seconds - 1)['why'] ?? null);
+            $this->assertNull($seen->pausedAt(self::NOW + $seconds), $why);
+        }
+    }
+
     public function testOnlyPagesSentToOthersCountAsFoundWrong(): void
     {
         $seen = $this->seen();

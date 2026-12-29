@@ -164,7 +164,8 @@ final class PageRequest
     {
         $config = Craft::$app->getConfig()->getGeneral();
         $values = array_filter(get_object_vars($config), static fn($value) => !is_object($value));
-        unset($values['securityKey']);
+        // (Craft goes by the request's scheme for the second one, and Report's can be another than the visitors')
+        unset($values['securityKey'], $values['useSecureCookies']);
         $plugin = ABTestCraft::getInstance();
 
         return 'abtestcraft.ready.' . md5((string) json_encode([

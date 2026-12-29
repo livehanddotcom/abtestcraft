@@ -61,15 +61,6 @@ final class PageLearner
 
             return;
         }
-        if ($this->watch->isUnfinished()) {
-            $this->store->change($label, function (KnownVersion $known): bool {
-                $known->seen->miss('images', $this->now);
-
-                return true;
-            });
-
-            return;
-        }
 
         $headers = $this->watch->after?->ofPage($this->view->before) ?? [];
         $page = $this->withoutOwnValues();

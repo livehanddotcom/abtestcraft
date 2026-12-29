@@ -62,7 +62,7 @@ final class Report
         SeenPages::PAUSED_DIFFERS => 'it was another one each time',
         self::HAS_ERRORS => 'something failed while it was made (Craft\'s log says what), so it takes ten minutes '
             . 'instead of one, and it\'s made again every five',
-        'images' => 'images on it are still to be made',
+        SeenPages::PAUSED_FOR_IMAGES => 'images on it are still to be made',
         'ip' => 'it\'s made from the visitor\'s IP address',
         'location' => 'it looks up where the visitor is',
         'noPage' => 'visitors were sent to another page',
@@ -224,8 +224,11 @@ final class Report
         $refused = $versions[ReadyPagesService::ANY_VERSION]->notes['refused'] ?? [];
         unset($versions[ReadyPagesService::ANY_VERSION]);
         if ($versions === [] && $refused === []) {
-            // (PageStore::FIRST_LIFE)
-            return ["- $name: no visitors in the last hour, or since the last change to it"];
+            // (PageStore::FIRST_LIFE. Whoever comes to another address than the site's own isn't looked at.)
+            $base = $hideNames ? '' : rtrim((string) $site->getBaseUrl(), '/');
+            $at = $base === '' ? 'the site\'s own address' : $base;
+
+            return ["- $name: no visitors at $at in the last hour, or since the last change to it"];
         }
         $lines = ["- $name:"];
         // (The original first)

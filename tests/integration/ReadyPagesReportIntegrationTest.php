@@ -41,21 +41,28 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->leaveReadySite();
     }
 
-    private function inControlPanel(string $path, string $accept): array
+    /** @param string[] $headers */
+    private function inControlPanel(string $path, string $accept, array $headers = []): array
     {
         if ($this->admin === null) {
             [$this->session, $this->admin] = $this->editorSession();
         }
-        $response = $this->request('GET', "/admin/$path", [], $this->session, self::BROWSER, ["Accept: $accept"]);
+        $headers = ["Accept: $accept", ...$headers];
+        $response = $this->request('GET', "/admin/$path", [], $this->session, self::BROWSER, $headers);
         $this->assertSame(200, $response['status'], substr($response['body'], 0, 500));
 
         return $response;
     }
 
-    /** What "Get help" says about ready pages */
-    private function report(string $which = 'full'): string
+    /**
+     * What "Get help" says about ready pages
+     *
+     * @param string[] $headers
+     */
+    private function report(string $which = 'full', array $headers = []): string
     {
-        $text = $this->inControlPanel('actions/abtestcraft/tests/diagnostics', 'application/json')['json'][$which];
+        $page = $this->inControlPanel('actions/abtestcraft/tests/diagnostics', 'application/json', $headers);
+        $text = $page['json'][$which];
         $this->assertSame(1, preg_match('/^## Ready pages\n(.*?)\n\n/ms', $text, $found), $text);
 
         return $found[1];
@@ -79,7 +86,13 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $test = $this->createTest(['trafficSplit' => 100]);
         $site = Craft::$app->getSites()->getSiteById((int) $test->siteId);
         $page = "- /pages/original-page on {$site->handle} (test #{$test->id})";
-        $this->assertStringContainsString("\n$page: no visitors in the last hour, or since the last change to it", $this->report());
+        // (Whoever comes to another address than this one has the page made for them. Get help never has IP addresses)
+        $base = str_replace('127.0.0.1', '[ip]', rtrim((string) $site->getBaseUrl(), '/'));
+        $none = 'in the last hour, or since the last change to it';
+        $this->assertStringContainsString("\n$page: no visitors at $base $none", $this->report());
+        $said = $this->report('hidden');
+        $this->assertStringContainsString(": no visitors at the site's own address $none", $said);
+        $this->assertStringNotContainsString($base, $said);
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages. A page is ready once', $this->settingsPage());
 
         $this->visit(100);
@@ -108,6 +121,16 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited');
         $this->assertStringEndsWith('  - Variant: not ready: something on it changed', $this->report());
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
+    }
+
+    /** The control panel can be opened on https, and the site on http, or the other way round */
+    public function testItFindsThePagesOfVisitorsWhoComeByAnotherScheme(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $this->assertStringContainsString('  - Variant: ready until ', $this->report('full', ['X-Forwarded-Proto: https']));
     }
 
     /** Until every version is, none is sent: one that's there sooner than the others would seem the better one */
@@ -193,6 +216,12 @@ final class ReadyPagesReportIntegrationTest extends Unit
                     .execute() %}",
                 'as it writes to the database (systemmessages)',
             ],
+            // (Craft puts a job in its queue for each of them, too)
+            'images still to be made' => [
+                "{% do craft.app.db.createCommand('UPDATE {{%queue}} SET [[priority]] = 1 WHERE 1 = 0').execute() %}"
+                    . "<img src=\"{{ actionUrl('assets/generate-transform', {transformId: 1}) }}\">",
+                "a visitor's page couldn't be kept, as images on it are still to be made",
+            ],
             "the visitor's IP address" => [
                 "{{ craft.app.request.userIP == '1.2.3.4' ? 'office' : 'other' }}",
                 "as it's made from the visitor's IP address (if it's the same page for everyone, put `ip` in versionCacheIgnore)",
@@ -266,7 +295,7 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->keepReady([], 'if (Craft::$app->getRequest()->getIsSiteRequest()) {
             \yii\base\Event::on(\craft\controllers\TemplatesController::class, "beforeAction", fn() => null); }');
         $this->createTest(['trafficSplit' => 100]);
-        $this->assertStringContainsString('no visitors in the last hour, or since the last change to it', $this->report());
+        $this->assertStringContainsString(' in the last hour, or since the last change to it', $this->report());
 
         $this->visit(1);
         $this->assertStringStartsWith(
