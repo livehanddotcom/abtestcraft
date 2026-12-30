@@ -63,6 +63,7 @@ final class WatchedCommand extends Command
     {
         try {
             OtherTables::changed($sql);
+            CommittedChanges::checkTransaction();
             SitesTurn::checkTransaction();
         } catch (\Throwable $e) {
             CommittedChanges::failed('Looking at what a statement changed', $e);

@@ -612,6 +612,40 @@ final class ReadyPagesCachesIntegrationTest extends Unit
         ];
     }
 
+    /**
+     * An import empties its table and fails while it fills it again. MySQL ended its transaction as it was emptied, so
+     * nothing is undone.
+     *
+     * @group needs-mysql
+     */
+    public function testWhatMysqlCommitsByItselfIsSeenAtOnce(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->showTable('first');
+        $this->createTable('{{%new_hours}}', ['id' => 'pk']);
+        $this->makeReady();
+        $db = Craft::$app->getDb();
+        $import = $db->beginTransaction();
+        $this->changeTable();
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $db->createCommand()->truncateTable('{{%new_hours}}')->execute();
+        foreach (['second' => null, 'third' => "UPDATE %s SET [[hours]] = 'third'"] as $new => $sql) {
+            if ($sql !== null) {
+                $this->changeTable($sql);
+            }
+            foreach (self::NEXT_VISITORS as $who) {
+                $response = $this->visit($who);
+                $this->assertFalse(self::isReady($response));
+                $this->assertStringContainsString(">$new<", $response['body']);
+            }
+            $this->later(61);
+            $this->visit(4);
+            $this->assertTrue(self::isReady($this->visit(5)));
+        }
+        $import->rollBack();
+    }
+
     /** @return array<string, array{bool}> */
     public static function whereTheCacheIs(): array
     {

@@ -145,8 +145,9 @@ final class CommittedChanges
     private static function isWaiting(self $change): bool
     {
         $what = 'Dropping pages made before a change was there';
-        $transaction = Craft::$app->getDb()->getTransaction();
-        if ($transaction !== null) {
+        $db = Craft::$app->getDb();
+        $transaction = $db->getTransaction();
+        if ($transaction !== null && $db->pdo?->inTransaction() === true) {
             self::$waiting ??= new \WeakMap();
             $waiting = self::$waiting[$transaction] ?? null;
             if ($waiting === null) {
@@ -168,6 +169,21 @@ final class CommittedChanges
         $waiting?->add($change);
 
         return true;
+    }
+
+    /**
+     * MySQL ends a transaction by itself when a table is emptied (`TRUNCATE`) or changed, and Yii doesn't know. Once
+     * the statement just sent was one of these, whatever was changed before it is there, even if the rest fails.
+     */
+    public static function checkTransaction(): void
+    {
+        $db = Craft::$app->getDb();
+        $transaction = $db->getTransaction();
+        $change = $transaction === null ? null : self::$waiting[$transaction] ?? null;
+        if ($change !== null && $db->pdo?->inTransaction() !== true) {
+            unset(self::$waiting[$transaction]);
+            SitesTurn::after(static fn() => $change->tell());
+        }
     }
 
     private function add(self $change): void
