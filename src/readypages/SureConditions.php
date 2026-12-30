@@ -21,9 +21,9 @@ final class SureConditions
     private const PARENTHESES = '/(\w+|[^\s\w])?\s*\(([^()]*)\)(?=(\s*(?:$|[);]|(?:and|x?or|on|where|group|order|having'
         . '|limit|offset|for|union|natural|inner|cross|left|right|full|join)\b))?)/i';
 
-    /** What the statement's parts begin with */
-    private const PARTS = '/\b((?:(?:natural|inner|cross|left|right|full)\s+)*(?:outer\s+)?join|where|group\s+by|having'
-        . '|order\s+by|limit|offset|for\s+\w+)\b/i';
+    /** What the statement's parts begin with. (After a point, it's a column that's called so) */
+    private const PARTS = '/(?<!\.)\b((?:(?:natural|inner|cross|left|right|full)\s+)*(?:outer\s+)?join|where|having'
+        . '|group\s+by|order\s+by|limit|offset|for\s+\w+)\b/i';
 
     /** A table, the name it's given, and what it's joined by */
     private const TABLE = '/^(?:only\s+)?(?:\w+\.)?(\w+)(?:\s+(?:as\s+)?(?!on\b)(\w+))?(?:\s+on\b(.*))?$/is';
@@ -31,7 +31,11 @@ final class SureConditions
     /** In parentheses after one of these is something that has to be true like the rest */
     private const BEFORE_CONDITIONS = ['', '(', 'and', 'on', 'where'];
 
+    /** With one of these, not all of a part has to be true. (A quote or remark: the texts were taken for something else) */
+    private const UNCLEAR = '~\b(?:x?or|case)\b|\|\||[\'"#]|--|/\*|\*/~i';
+
     private const SAME = '/^(\w+\.\w+)\s*=\s*(\w+\.\w+)$/';
+    private const NUMBERS = '/^\s*(?::\w+|\d+)(?:\s*,\s*(?::\w+|\d+))*\s*$/';
     private const VALUE = '/^(?:(\w+)\.)?(\w+)\s*(?:=\s*([^\s.]+)|\bin\s*\[([^\]]*)\])$/i';
 
     /** @var array<string, string> Its tables, by the names they have in it */
@@ -51,24 +55,74 @@ final class SureConditions
     public static function of(string $sql): ?self
     {
         $sql = self::withoutParentheses($sql);
-        $parts = preg_split(self::PARTS, $sql, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [];
-        $first = preg_split('/\bfrom\b/i', (string) array_shift($parts)) ?: [];
-        // (A quote or remark that's left means that the texts were taken for something else)
-        $isSimple = count($first) === 2
+        $parts = self::parts($sql);
+        $isSimple = $parts !== []
             && preg_match_all('/\bselect\b/i', $sql) === 1
-            && preg_match('~\b(?:x?or|case)\b|\|\||[\'"#]|--|/\*|\*/~i', $sql) !== 1;
+            && preg_match(self::UNCLEAR, $sql) !== 1;
         if (!$isSimple) {
             return null;
         }
 
         $conditions = new self();
-        foreach ([['from', $first[1]], ...array_chunk($parts, 2)] as [$word, $text]) {
-            if (!$conditions->add(strtolower($word), trim($text))) {
+        foreach ($parts as [$word, $text]) {
+            if (!$conditions->add($word, $text)) {
                 return null;
             }
         }
 
         return $conditions;
+    }
+
+    /**
+     * What's sure about the tables that a SELECT reads, one by one: whatever else it does needn't be understood
+     *
+     * @param string $select With nothing but conditions in parentheses (Sql::selects())
+     */
+    public static function ofTablesIn(string $select): self
+    {
+        $conditions = new self();
+        $sql = self::withoutParentheses($select);
+        // (Of `SELECT ... UNION SELECT ...` it isn't known which condition is for which of them)
+        $parts = preg_match_all('/\bselect\b/i', $sql) === 1 ? self::parts($sql) : [];
+        foreach ($parts as [$word, $text]) {
+            if (preg_match(self::UNCLEAR, $text) !== 1) {
+                $conditions->add($word, $text);
+            }
+        }
+
+        return $conditions;
+    }
+
+    /**
+     * @return list<array{string, string}> What the statement reads, by the word before it: `from`, `left join`,
+     *         `where`. None if that can't be told.
+     */
+    private static function parts(string $sql): array
+    {
+        $parts = preg_split(self::PARTS, $sql, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [];
+        $first = preg_split('/(?<!\.)\bfrom\b/i', (string) array_shift($parts)) ?: [];
+
+        return count($first) !== 2 ? [] : array_map(
+            static fn(array $part) => [strtolower($part[0]), trim($part[1])],
+            [['from', $first[1]], ...array_chunk($parts, 2)],
+        );
+    }
+
+    /**
+     * @param string[] $columns
+     * @return string[] Those that have to be the same as one of these, with these
+     */
+    public function sameAs(array $columns): array
+    {
+        return array_keys(array_filter($this->withLinks(array_fill_keys($columns, ['' => true]))));
+    }
+
+    /** Whether the statement says by numbers what a column has to be */
+    public function isGiven(string $column): bool
+    {
+        $values = array_keys($this->values[$column] ?? []);
+
+        return $values !== [] && preg_grep(self::NUMBERS, $values, PREG_GREP_INVERT) === [];
     }
 
     /**

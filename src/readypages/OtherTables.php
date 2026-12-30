@@ -29,7 +29,7 @@ final class OtherTables
      * an element query has those. A list of years with how many articles each has is often made with a statement of its
      * own. (When a page's blocks are moved, it's the page that is told to have changed.)
      */
-    private const OF_ELEMENTS = [
+    public const OF_ELEMENTS = [
         'elements' => ['id'],
         'elements_sites' => ['elementId'],
         'elements_owners' => ['elementId', 'ownerId', SureConditions::TOLD_BY => 'ownerId'],
@@ -140,10 +140,10 @@ final class OtherTables
                     $looksOutFor[] = $table . self::IN_STOCK;
                 }
             }
-            foreach ($statement->joined->added ?? [] as $table) {
+            foreach ($statement->joined?->added() ?? [] as $table) {
                 array_push($looksOutFor, ...self::changesOf($table, false, false));
             }
-            foreach ($statement->joined->ofOthers ?? [] as $table) {
+            foreach ($statement->joined?->ofOthers() ?? [] as $table) {
                 array_push($looksOutFor, ...self::changesOf($table, false, true));
             }
             array_push($elements, ...$ids ?? []);

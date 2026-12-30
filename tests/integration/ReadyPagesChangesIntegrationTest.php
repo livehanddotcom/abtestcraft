@@ -9,8 +9,14 @@ use Craft;
 use craft\base\Element;
 use craft\db\Query;
 use craft\db\Table;
+use craft\elements\Address;
+use craft\elements\Asset;
+use craft\elements\Category;
+use craft\elements\db\EntryQuery;
 use craft\elements\Entry;
+use craft\elements\GlobalSet;
 use craft\elements\NestedElementManager;
+use craft\elements\Tag;
 use craft\elements\User;
 use craft\events\InvalidateElementCachesEvent;
 use craft\events\ModelEvent;
@@ -22,10 +28,13 @@ use craft\services\Elements;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\ChangedElement;
+use livehand\abtestcraft\readypages\CollectedTags;
 use livehand\abtestcraft\readypages\OtherTables;
 use livehand\abtestcraft\readypages\PageLife;
 use livehand\abtestcraft\readypages\ReadStatement;
 use livehand\abtestcraft\readypages\Sender;
+use livehand\abtestcraft\readypages\StartUp;
+use livehand\abtestcraft\readypages\WatchedCommand;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\tests\Support\Clock;
 use livehand\abtestcraft\tests\Support\ContentMigration;
@@ -745,6 +754,135 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->assertSame('0', $this->extra($this->visit(2)));
     }
 
+    /**
+     * A site can read Craft's tables by the names they have, as Craft does, but for something else: who has written
+     * anything. An article that's written changes that, not the user.
+     *
+     * @dataProvider listsOfAuthors
+     * @param string $code Of a module that takes part in Craft's own queries
+     */
+    public function testAListOfThoseWhoHaveWrittenIsSeenAtOnce(string $condition, string $code = ''): void
+    {
+        $this->keepReady([], self::PLAIN . $code);
+        $this->createTest(['trafficSplit' => 100]);
+        $name = 'author' . strtolower(StringHelper::randomString(6));
+        // (Some versions of Craft ask whether they may write articles)
+        $author = new User(['username' => $name, 'email' => "$name@example.com", 'active' => true, 'admin' => true]);
+        $this->assertTrue(Craft::$app->getElements()->saveElement($author, false));
+        try {
+            // (An article's revisions have authors, too)
+            $list = "craft.users().username('$name')$condition";
+            $this->addToPage("<p id=\"extra\">{{ $list.exists() ? $list.ids()|unique|length : 0 }}</p>", self::PLAIN_PAGE);
+            $this->assertSame('0', $this->extra($this->makeReady()));
+            $this->assertTrue(self::isReady($this->visit(1)));
+            $this->article($author);
+            $this->assertSame('1', $this->extra($this->visit(2)));
+        } finally {
+            Craft::$app->getElements()->deleteElement($author, true);
+        }
+    }
+
+    /** @return array<string, array{0: string, 1?: string}> */
+    public static function listsOfAuthors(): array
+    {
+        $module = static fn(string $do): string => 'yii\base\Event::on(craft\elements\db\UserQuery::class,'
+            . " 'beforePrepare', static function(\$event) { \$query = \$event->sender; if (\$query->username) { $do } });";
+        // (With Craft's name for it, not the table's own: that would be enough by itself)
+        $join = "\$query->subQuery->innerJoin(['entries_authors' => craft\\db\\Table::ENTRIES_AUTHORS],"
+            . " '[[entries_authors.authorId]] = [[elements.id]]');";
+
+        return [
+            'with a condition' => [
+                ".andWhere(['exists', craft.query().from({entries_authors: '{{%entries_authors}}'})"
+                    . ".where('[[entries_authors.authorId]] = [[elements.id]]')])",
+            ],
+            'by their IDs' => [
+                ".andWhere({'elements.id': craft.query().select('entries_authors.authorId')"
+                    . ".from({entries_authors: '{{%entries_authors}}'})})",
+            ],
+            'joined by a module' => ['', $module($join)],
+        ];
+    }
+
+    /**
+     * What Craft reads by itself for the options its lists have isn't taken for something like that: a page would be
+     * made again after whatever someone types anywhere.
+     */
+    public function testWhatCraftsOwnListsReadIsAboutWhatsInThem(): void
+    {
+        $page = $this->guidePage('Above');
+        $below = $this->guidePage('Below', $page);
+        $article = $this->article();
+        $block = $this->addBlockTo($article);
+        $entries = static fn(): EntryQuery => Entry::find()->section(['articles', 'guides']);
+        $lists = [
+            'a section' => $entries(),
+            'a type, newest first' => Entry::find()->typeId($article->typeId)->orderBy('postDate desc')->limit(3),
+            'an author' => $entries()->authorId([1, 2]),
+            'not an author' => $entries()->authorId(['not', 1]),
+            'a group' => $entries()->authorGroupId(1),
+            'who wrote it' => User::find()->status(null)->authorOf($article),
+            'by its place' => $entries()->section('guides')->level(2)->hasDescendants(false),
+            'below another' => $entries()->section('guides')->descendantOf($page),
+            'above another' => $entries()->section('guides')->ancestorOf($below),
+            'next to another' => $entries()->section('guides')->siblingOf($below),
+            'by its address' => Entry::find()->uri($below->uri),
+            'an ID' => Entry::find()->id([$article->id, $page->id])->fixedOrder(),
+            'on any site' => $entries()->site('*')->unique(),
+            'on any site, by an author' => $entries()->site('*')->unique()->authorId(1),
+            'drafts' => $entries()->drafts(),
+            'drafts and others' => $entries()->drafts(null)->provisionalDrafts(false),
+            'revisions' => $entries()->revisions(),
+            'deleted' => $entries()->trashed(),
+            'blocks' => Entry::find()->ownerId($article->id),
+            'blocks in a field' => Entry::find()->field('blocks'),
+            'blocks of the original' => Entry::find()->primaryOwnerId($article->id)->status(null),
+            'one block' => Entry::find()->id($block->id),
+            'linked to' => $entries()->relatedTo($page),
+            'linked from' => $entries()->relatedTo(['sourceElement' => $page]),
+            'someone' => User::find()->id(1),
+            'in a group' => User::find()->groupId([1, 2]),
+            'who may' => User::find()->can(1),
+            'files' => Asset::find()->kind('image'),
+            'files in a folder' => Asset::find()->folderId(1)->includeSubfolders(),
+            'files with a text' => Asset::find()->hasAlt(),
+            'categories' => Category::find()->level(1),
+            'tags' => Tag::find(),
+            'globals' => GlobalSet::find()->handle('site'),
+            'addresses' => Address::find()->ownerId(1),
+        ];
+        $elements = [Table::ELEMENTS, Table::ELEMENTS_SITES, Table::ELEMENTS_OWNERS, Table::ENTRIES, Table::USERS,
+            Table::ENTRIES_AUTHORS, Table::ASSETS, Table::ASSETS_SITES, Table::CATEGORIES, Table::TAGS, Table::ADDRESSES,
+            Table::GLOBALSETS, Table::RELATIONS, Table::STRUCTUREELEMENTS, Table::DRAFTS, Table::REVISIONS];
+        $schema = Craft::$app->getDb()->getSchema();
+        $any = OtherTables::tags([OtherTables::ANOTHER, ...array_map($schema->getRawTableName(...), $elements)]);
+        foreach ($lists as $what => $list) {
+            foreach (['all', 'ids', 'count', 'exists'] as $how) {
+                $statements = array_filter(
+                    self::statementsOf(static fn() => (clone $list)->$how()),
+                    static fn(ReadStatement $statement) => $statement->isOfQuery,
+                );
+                $this->assertNotSame([], $statements, "$what: $how");
+                $this->assertSame([], array_values(array_intersect(OtherTables::in($statements), $any)), "$what: $how");
+            }
+        }
+    }
+
+    /** @return ReadStatement[] What a page asks the database, as the plugin sees it */
+    private static function statementsOf(\Closure $do): array
+    {
+        StartUp::listen();
+        try {
+            $do();
+        } finally {
+            $statements = StartUp::handOver()?->statements() ?? [];
+            WatchedCommand::$listener = null;
+            CollectedTags::stop();
+        }
+
+        return $statements;
+    }
+
     /** What Craft doesn't say when an element changes */
     public function testWhatElseChangesWithAnElement(): void
     {
@@ -786,7 +924,7 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         }
     }
 
-    private function article(): Entry
+    private function article(?User $author = null): Entry
     {
         $section = Craft::$app->getEntries()->getSectionByHandle('articles');
         $article = new Entry([
@@ -795,6 +933,9 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             'siteId' => (int) $this->pages['original-page']->siteId,
             'title' => 'An article',
         ]);
+        if ($author !== null) {
+            $article->setAuthorIds([$author->id]);
+        }
         $this->assertTrue(Craft::$app->getElements()->saveElement($article), json_encode($article->getErrors()));
         $this->guidePageIds[] = (int) $article->id;
 

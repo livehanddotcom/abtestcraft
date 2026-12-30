@@ -13,7 +13,7 @@ namespace livehand\abtestcraft\readypages;
 final class ReadStatement
 {
     /** In every element query's statement, apart from those that only count or look whether there are any */
-    private const OF_QUERY = 'siteSettingsId';
+    public const OF_QUERY = 'siteSettingsId';
     private const LIKE_A_QUERY = '/\bfrom\s+[`"]?\w*elements[`"]?\s.*\bjoin\s+[`"]?\w*elements_sites\b/is';
 
     private const GIVEN = '[`"]?\s*(?:=\s*(:\w+|\d+)|in\s*\(([^()]*)\))/i';

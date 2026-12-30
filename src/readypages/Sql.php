@@ -172,12 +172,18 @@ final class Sql
     public static function namedTables(string $sql): array
     {
         preg_match_all(self::READ, $sql, $found);
-        $named = [];
-        foreach (self::tablesIn($found[1]) as [$table, $as]) {
-            array_push($named, ...array_map(static fn(string $name) => [$name, $as], self::names($table)));
-        }
 
-        return $named;
+        return self::named($found[1]);
+    }
+
+    /**
+     * ... and in one SELECT, without those inside it (selects())
+     *
+     * @return list<array{string, string}>
+     */
+    public static function tablesOf(string $select): array
+    {
+        return self::named(self::listsOf($select));
     }
 
     /**
@@ -188,27 +194,42 @@ final class Sql
      */
     private static function lists(string $sql): array
     {
-        $sql = preg_replace('~' . self::TEXT . '|' . self::REMARK . '~s', ' ', $sql) ?? $sql;
-        $levels = [];
-        $withoutParentheses = static function (array $found) use (&$levels): string {
-            if (preg_match('/^\s*(?:select|with|values)\b/i', $found[1]) !== 1) {
-                return " $found[1] ";
-            }
-            $levels[] = $found[1];
+        $lists = array_map(static fn(string $select) => self::listsOf($select), self::selects($sql));
 
-            return ' ? ';
+        return array_merge([], ...$lists);
+    }
+
+    /** @return string[] ... in one of them */
+    private static function listsOf(string $select): array
+    {
+        preg_match_all(self::LIST, strtr($select, '()', '  '), $found);
+
+        return $found[1];
+    }
+
+    /**
+     * Each SELECT of a statement by itself, from the inside out, with no texts or remarks
+     *
+     * @return list<string> In place of one inside it, its number in this list: `elements.id IN  ?0? `
+     */
+    public static function selects(string $sql): array
+    {
+        $sql = preg_replace('~' . self::TEXT . '|' . self::REMARK . '~s', ' ', $sql) ?? $sql;
+        $selects = [];
+        $takeOut = static function (array $found) use (&$selects): string {
+            if (preg_match('/^\s*(?:select|with|values)\b/i', $found[1]) !== 1) {
+                // (Parentheses that have been looked at)
+                return "\x01$found[1]\x02";
+            }
+            $selects[] = $found[1];
+
+            return ' ?' . (count($selects) - 1) . '? ';
         };
         do {
-            // From the inside out
-            $sql = (string) preg_replace_callback('/\(([^()]*)\)/', $withoutParentheses, $sql, -1, $count);
+            $sql = (string) preg_replace_callback('/\(([^()]*)\)/', $takeOut, $sql, -1, $count);
         } while ($count > 0);
-        $lists = [];
-        foreach ([...$levels, $sql] as $level) {
-            preg_match_all(self::LIST, $level, $found);
-            array_push($lists, ...$found[1]);
-        }
 
-        return $lists;
+        return array_map(static fn(string $select) => strtr($select, "\x01\x02", '()'), [...$selects, $sql]);
     }
 
     /**
@@ -218,6 +239,20 @@ final class Sql
     private static function namesIn(array $lists): array
     {
         return array_merge([], ...array_map(static fn(array $table) => self::names($table[0]), self::tablesIn($lists)));
+    }
+
+    /**
+     * @param string[] $lists
+     * @return list<array{string, string}> The name of each table (names()), and the one it's given
+     */
+    private static function named(array $lists): array
+    {
+        $named = [];
+        foreach (self::tablesIn($lists) as [$table, $as]) {
+            array_push($named, ...array_map(static fn(string $name) => [$name, $as], self::names($table)));
+        }
+
+        return $named;
     }
 
     /**

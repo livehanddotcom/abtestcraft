@@ -14,10 +14,18 @@ use craft\elements\db\ElementQuery;
  */
 final class JoinedTables
 {
-    /** What Craft (5.0 to 5.12) calls the tables it reads about the elements themselves */
-    private const CRAFTS = '/^(?:elements(?:_sites|_owners)?|subElements|owners|structure(?:element)?s|drafts|revisions'
-        . '|searchindex|g_u|ugu\d+|relations_[a-z]{10}|target_(?:nested|container)elements\d+'
-        . '|sources|(?:sources|targets)\d+|(?:entries_authors|usergroups_users)\d*)$/';
+    /**
+     * Names that only Craft (5.0 to 5.12) gives to tables, for something about the elements themselves. (The last two
+     * needn't be looked at: a structure is part of the site's setup, and every page looks out for the search index.)
+     */
+    private const CRAFTS = '/^(?:subElements|g_u|ugu\d+|relations_[a-z]{10}|target_(?:nested|container)elements\d+'
+        . '|(?:sources|targets|entries_authors|usergroups_users)\d+|structures|searchindex)$/';
+
+    /** ... and that a site can give, too, like the tables' own names. Then the conditions say what it's for (OwnRows). */
+    private const ANYONES = ['owners', 'sources'];
+
+    /** Craft only asks of what an element is in whether that's a draft or a revision */
+    private const MORE_OF_OWNERS = '/\bowners[`"]?\.[`"]?+(?!(?:id|draftId|revisionId)\b)/i';
 
     /** ... and about others: blocks that link to something, whether what a block is in is there */
     private const CRAFTS_OTHERS = '/^(?:source_(?:nested|container)elements\d+|nestedelement_targets\d+'
@@ -26,64 +34,86 @@ final class JoinedTables
     /** ... and whether a field has something in it: after the table's name its handle, and five letters by chance */
     private const FOR_FIELD = '/^_[a-zA-Z]\w*_[a-z]{5}$/';
 
+    /** ... or what's in such a block of fields. Craft calls the block then what it calls the elements themselves. */
+    private const IN_BLOCK = '/\belements_sites[`"]?\.[`"]?id[`"]?\s*=\s*[`"]?elements_sites_\w+_[a-z]{5}[`"]?\.'
+        . '[`"]?id\b/';
+
     private const CRAFTS_QUERIES = 'craft\\elements\\db\\';
 
-    /** `events.id = elements.id`: what a plugin has about its elements */
-    private const BY_ID = '~(?|\b(\w+)[`"]?\.[`"]?id[`"]?\s*=\s*[`"]?'
-        . '(?:elements[`"]?\.[`"]?id|subquery[`"]?\.[`"]?elementsId)\b'
-        . '|\belements[`"]?\.[`"]?id[`"]?\s*=\s*[`"]?(\w+)[`"]?\.[`"]?id\b)~';
+    /** Whether one of Craft's own queries sends it */
+    private readonly bool $isCrafts;
 
-    /** @var string[] Those the site's own code added. What's read there can be about anything. */
-    public readonly array $added;
+    /** Whether it's an element query's as a whole. (One can be in a statement of the site's own, too.) */
+    private readonly bool $isAbout;
 
-    /** @var string[] Those with something about other elements, which an option of Craft's or a plugin's goes by */
-    public readonly array $ofOthers;
+    /** @var string[] What the tables that the site's own code joined are called in it */
+    private readonly array $joined;
+
+    /** @var array{string[], string[]}|null */
+    private ?array $tables = null;
 
     /**
      * @param string $sql An element query's statement that's about to be sent
      * @param bool $hasOwners Whether it says whose elements it's about: when one of the owners changes is known then
      */
-    public function __construct(string $sql, bool $hasOwners)
+    public function __construct(private readonly string $sql, private readonly bool $hasOwners)
     {
         $query = Sender::elementQuery();
-        $isCrafts = $query === null || str_starts_with($query::class, self::CRAFTS_QUERIES);
-        $names = self::addedTo($query);
-        preg_match_all(self::BY_ID, $sql, $byId);
-        $tables = Sql::namedTables($sql);
-        $prefix = self::prefixIn($tables);
-        [$added, $ofOthers] = [[], []];
-        foreach ($tables as [$table, $as]) {
-            $crafts = str_starts_with($table, $prefix) ? substr($table, strlen($prefix)) : ".$table";
-            $isOfOthers = preg_match(self::CRAFTS_OTHERS, $as) === 1 || self::isForField($as, $crafts);
-            $isKnown = $isOfOthers || strcasecmp($as, $crafts) === 0 || preg_match(self::CRAFTS, $as) === 1;
-            // (A plugin's own query can call the ones it reads anything)
-            $isPlugins = !$isCrafts && !$hasOwners && !in_array($as ?: $table, $byId[1], true)
-                && preg_match(self::CRAFTS, $as ?: $crafts) !== 1;
-            if (in_array($as ?: $table, $names, true) || ($isCrafts && !$isKnown)) {
-                $added[] = $table;
-            } elseif ($isOfOthers || $isPlugins) {
-                $ofOthers[] = $table;
-            }
-        }
-        // (A query of the site's own inside it. One of Craft's has its cache tags.)
-        $elements = $prefix . 'elements';
-        if (count(array_keys($tables, [$elements, 'elements'], true)) > self::timesRead($sql)) {
-            $ofOthers[] = $elements;
-        }
-        $this->added = array_values(array_unique($added));
-        $this->ofOthers = array_values(array_unique($ofOthers));
+        $this->isCrafts = $query === null || str_starts_with($query::class, self::CRAFTS_QUERIES);
+        $this->isAbout = $query !== null || !str_contains($sql, ReadStatement::OF_QUERY);
+        $this->joined = self::addedTo($query);
     }
 
-    /**
-     * How often Craft's table of all elements is read by the element queries in a statement: twice by each, once to
-     * find some, as `elementsId`, and once for all there is about them. One that only counts reads it once.
-     */
-    private static function timesRead(string $sql): int
+    /** @return string[] Those the site's own code added. What's read there can be about anything. */
+    public function added(): array
     {
-        preg_match('/\bfrom\s*(\(?)/i', $sql, $first);
-        $isCounted = ($first[1] ?? '') === '';
+        return $this->tables()[0];
+    }
 
-        return 2 * (int) preg_match_all('/\bas\s+[`"]?elementsId\b/i', $sql) + (int) $isCounted;
+    /** @return string[] Those with something about other elements, which an option of Craft's or a plugin's goes by */
+    public function ofOthers(): array
+    {
+        return $this->tables()[1];
+    }
+
+    /** @return array{string[], string[]} Both, looked for when someone asks: by then, the visitor has their page */
+    private function tables(): array
+    {
+        if ($this->tables !== null) {
+            return $this->tables;
+        }
+        $tables = Sql::namedTables($this->sql);
+        $prefix = self::prefixIn($tables);
+        $own = OwnRows::in($this->sql, $prefix, $this->isAbout, !$this->isCrafts && $this->hasOwners);
+        $asksMore = preg_match(self::MORE_OF_OWNERS, $this->sql) === 1;
+        $inBlocks = preg_match_all(self::IN_BLOCK, $this->sql);
+        [$added, $ofOthers] = [[], []];
+        foreach (array_unique($tables, SORT_REGULAR) as [$table, $as]) {
+            $name = self::nameOf($table, $prefix);
+            // (Each time it's read by this name. A plugin's own query can call the tables anything.)
+            $asked = count(array_keys($tables, [$table, $as], true)) - count(array_keys($own, [$table, $as], true));
+            $isOwn = $asked <= 0
+                && (!$this->isCrafts || strcasecmp($as, $name) === 0 || in_array($as, self::ANYONES, true))
+                && ($as !== 'owners' || !$asksMore);
+            if (in_array($as ?: $table, $this->joined, true)) {
+                $added[] = $table;
+            } elseif (preg_match(self::CRAFTS_OTHERS, $as) === 1 || self::isForField($as, $name)) {
+                $ofOthers[] = $table;
+            } elseif (!$isOwn && preg_match(self::CRAFTS, $as ?: $name) !== 1) {
+                // (Elements: a query of the site's own inside it. One of Craft's has its cache tags.)
+                $isOfOthers = !$this->isCrafts || ($name === $as
+                    && ($name === 'elements' || ($name === 'elements_sites' && $asked <= $inBlocks)));
+                $isOfOthers ? $ofOthers[] = $table : $added[] = $table;
+            }
+        }
+
+        return $this->tables = [array_values(array_unique($added)), array_values(array_unique($ofOthers))];
+    }
+
+    /** What Craft or a plugin calls a table: another one with the same name has a point before it */
+    public static function nameOf(string $table, string $prefix): string
+    {
+        return str_starts_with($table, $prefix) ? substr($table, strlen($prefix)) : ".$table";
     }
 
     /** @return string[] What the tables that were joined to a query are called in it. (It joins its own as it's sent.) */
