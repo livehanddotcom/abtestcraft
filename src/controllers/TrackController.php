@@ -39,6 +39,12 @@ class TrackController extends Controller
     protected array|int|bool $allowAnonymous = ['convert', 'page', 'script'];
 
     /**
+     * For Snaptcha: it refuses everything visitors send without the field that it puts into the site's forms, and what
+     * the page script reports comes from no form
+     */
+    public bool $enableSnaptchaValidation = false;
+
+    /**
      * Skip CSRF validation for the anonymous conversion beacon.
      *
      * A CSRF token embedded in the page goes stale when the page is served
