@@ -1382,6 +1382,8 @@ class VariantRepairsIntegrationTest extends Unit
             $typeText($test->getVariantEntry(), 'Variant');
             $entry = $groupIn($page)->getFieldValue($field->handle)->getEntries()->title('C1')->one();
             $this->saveAs($entry, ['title' => 'C1 (variant)']);
+            // (or the plugin repairs it as soon as that request is over)
+            RequestEnd::reach();
             Db::update('{{%entries}}', ['primaryOwnerId' => $groupIn($test->getVariantEntry())->id], ['id' => $entry->id], [], false);
             if ($words === 'Typed') {
                 $typeText($test->getVariantEntry(), $words, isSaved: false);
