@@ -3,11 +3,10 @@
  #
  # data-abtc-usable: kept working on a read-only settings page (production, admin changes off). Nothing is in an `input`
  # box, which Craft fades there. No field has a name: they aren't settings, so they aren't saved with the page.
- # Variables: plugin, settings, ready (ReadyPagesService::summary())
+ # Variables: plugin, settings, ready (ReadyPagesService::summary()), cloudflare (Status::forSettings())
  #}
-{% set hosts = create('livehand\\abtestcraft\\cloudflare\\Status').ofHosts() %}
-{% set rules = create('livehand\\abtestcraft\\cloudflare\\Rules') %}
-{% set canSignIn = create('livehand\\abtestcraft\\cloudflare\\Login').isOffered() %}
+{% set hosts = cloudflare.hosts %}
+{% set canSignIn = cloudflare.canSignIn %}
 {% set isConnected = hosts|filter(host => host.since) is not empty %}
 {% set hasProblem = hosts|filter(host => host.since and host.isPassed is same as(false)) is not empty %}
 {# (Hosts that were added later, or that Cloudflare refused) #}
@@ -105,8 +104,8 @@
         <details>
             <summary>{{ isConnected ? 'See the two rules' : 'Add the two rules by hand' }}</summary>
             <p style="margin: 8px 0 0;"><strong>1.</strong> At Cloudflare, open the domain, then <a href="https://dash.cloudflare.com/?to=/:account/:zone/rules/overview" target="_blank" rel="noopener">Rules → Overview</a> → Create rule → <strong>URL Rewrite Rule</strong>. Choose <strong>Custom filter expression</strong> → <strong>Edit expression</strong>. Leave Path on <strong>Preserve</strong>, and set Query to <strong>Rewrite to</strong> → <strong>Dynamic</strong>.</p>
-            {{ _self.text('The filter expression', rules.rewriteWhen(), 4) }}
-            {{ _self.text('The query', rules.rewriteTo(), 1) }}
+            {{ _self.text('The filter expression', cloudflare.rewriteWhen, 4) }}
+            {{ _self.text('The query', cloudflare.rewriteTo, 1) }}
             <p style="margin: 14px 0 0;"><strong>2.</strong> Then <a href="https://dash.cloudflare.com/?to=/:account/:zone/caching/cache-rules" target="_blank" rel="noopener">Caching → Cache Rules</a> → Create rule. Choose <strong>Custom filter expression</strong> → <strong>Edit expression</strong>, then:</p>
             <ul style="margin: 4px 0 0 18px; list-style: disc;">
                 <li>Cache eligibility: <strong>Eligible for cache</strong></li>
@@ -114,7 +113,7 @@
                 <li>Browser TTL: <strong>Respect origin</strong></li>
                 <li>Place at: <strong>Last</strong></li>
             </ul>
-            {{ _self.text('The filter expression', rules.cacheWhen(), 1) }}
+            {{ _self.text('The filter expression', cloudflare.cacheWhen, 1) }}
             <p style="margin: 8px 0;">For Terraform or the API: <code>php craft abtestcraft/cloudflare/rules --json</code></p>
             {% if not isConnected %}
                 <button type="button" class="btn" data-abtc-usable data-abtc-do="check">I’ve added them: check and connect</button>

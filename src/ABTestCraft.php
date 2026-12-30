@@ -28,6 +28,7 @@ use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\cloudflare\Check;
 use livehand\abtestcraft\cloudflare\Copies;
+use livehand\abtestcraft\cloudflare\Status;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
 use livehand\abtestcraft\helpers\AddedSites;
 use livehand\abtestcraft\helpers\FailOpen;
@@ -390,6 +391,7 @@ class ABTestCraft extends BasePlugin
             'plugin' => $this,
             'settings' => $this->getSettings(),
             'licenseInfo' => $this->license->getStatusInfo(),
+            'cloudflare' => Status::forSettings(),
         ]);
     }
 

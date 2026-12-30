@@ -12,6 +12,23 @@ use livehand\abtestcraft\ABTestCraft;
 final class Status
 {
     /**
+     * What the settings page's part about Cloudflare shows. Finished values, as the template can't make them itself:
+     * which classes Twig's create() accepts depends on the Craft version (5.9.0 to 5.9.18 accept none of these).
+     *
+     * @return array<string, mixed>
+     */
+    public static function forSettings(): array
+    {
+        return [
+            'hosts' => self::ofHosts(),
+            'canSignIn' => Login::isOffered(),
+            'rewriteWhen' => Rules::rewriteWhen(),
+            'rewriteTo' => Rules::rewriteTo(),
+            'cacheWhen' => Rules::cacheWhen(),
+        ];
+    }
+
+    /**
      * Each host the sites are on: since when it's connected, and its last check
      *
      * @param bool $isDetailed Whether the text may have an address or an answer of Cloudflare's in it

@@ -123,6 +123,7 @@ if ($mode === 'finish') {
         }
     }
     Connection::end($host);
+    $plugin->cloudflareCheck->forget();
     foreach (array_filter(array_keys($files), $isOurs) as $file) {
         unlink($file);
     }

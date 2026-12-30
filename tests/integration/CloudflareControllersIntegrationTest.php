@@ -18,6 +18,7 @@ use livehand\abtestcraft\cloudflare\Check;
 use livehand\abtestcraft\cloudflare\Connection;
 use livehand\abtestcraft\cloudflare\Login;
 use livehand\abtestcraft\cloudflare\Setup;
+use livehand\abtestcraft\cloudflare\Status;
 use livehand\abtestcraft\console\controllers\CloudflareController as Commands;
 use livehand\abtestcraft\controllers\CloudflareController;
 use livehand\abtestcraft\tests\Support\FakeCloudflare;
@@ -512,6 +513,7 @@ class CloudflareControllersIntegrationTest extends Unit
         $plugin = ABTestCraft::getInstance();
         $html = Craft::$app->getView()->renderTemplate('abtestcraft/_cloudflare', [
             'plugin' => $plugin, 'settings' => $plugin->getSettings(), 'ready' => [],
+            'cloudflare' => Status::forSettings(),
         ]);
 
         return html_entity_decode($html, ENT_QUOTES);
