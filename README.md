@@ -893,7 +893,7 @@ Tests work the same on a site that runs on several web servers with one database
 
 - **Cache:** let the servers share it (Redis, or Craft's database cache). Tests also work with a cache on each server, but then:
   - Clear Craft's data caches on all servers after you start or stop showing a winner: `{% cache %}` blocks on the other servers can keep the old version for up to a day.
-  - Each server has [ready pages](#keeping-tested-pages-ready) of its own. When something changes on one server, the others notice it with their next visitor and make all their ready pages again.
+  - Each server has [ready pages](#keeping-tested-pages-ready) of its own. When something changes on one server, the others notice it with their next visitor and make all their ready pages again. (Not what a page view itself writes to the database, such as a view counter: a list of the most read articles can be up to half an hour behind on the others.)
 - **Locks:** keep Craft's default (the database), or use Redis. With a file lock on each server, two of them can start, end or change the same test at once.
 - **Cron:** `abtestcraft/tests/run-scheduled` can run on one server or on all of them.
 - **Clocks:** keep them in step (NTP), as Craft's own dates need. A difference of up to 10 seconds doesn't matter.
