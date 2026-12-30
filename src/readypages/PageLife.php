@@ -31,32 +31,36 @@ final class PageLife
         if ($duration !== null) {
             $ends[] = $begun + $duration;
         }
+        $kept = array_filter($statements, static fn(ReadStatement $statement) => $statement->age > 0);
+        $lastDate = 0;
         // (Entries always: the next to go live or expire could belong in a list on the page)
         $dates = [Table::ENTRIES => ['postDate', 'expiryDate']] + OtherTables::withDates($statements);
         foreach ($dates as $table => $columns) {
             // (An entry that went live in this minute is on the page already)
             $from = $table === Table::ENTRIES ? $begun + 1 : $begun - $begun % 60;
-            $from = Db::prepareDateForDb(new \DateTime("@$from"));
             foreach ($columns as $column) {
-                $next = (new Query())->from($table)->where(['>=', $column, $from])->min("[[$column]]");
-                if (is_string($next)) {
-                    $date = (new \DateTime($next, new \DateTimeZone('UTC')))->getTimestamp();
-                    $ends[] = self::nextChange($date, $begun);
+                $next = self::changesAt(self::rowsBy($table, $column, '>=', $from)->min("[[$column]]"));
+                $ends = [...$ends, ...array_filter($next, static fn(int $change) => $change > $begun)];
+                if ($kept !== []) {
+                    $last = self::changesAt(self::rowsBy($table, $column, '<=', $begun)->max("[[$column]]"));
+                    $lastDate = max([$lastDate, ...array_filter($last, static fn(int $change) => $change <= $begun)]);
                 }
             }
         }
-        // If something's kept for a minute, it can be from before the last change until that's a minute ago
+        // If something's kept for a minute, it can be from before the last change until that's a minute ago. (Nobody
+        // tells of one that comes with time.)
         $lastChange = static fn(array $tags): int => (int) ceil(max([0, ...array_map(
             static fn(string $tag) => CacheTags::seconds(CacheTags::timeOf($tag)),
             $tags,
         )]));
-        foreach (array_filter($statements, static fn(ReadStatement $statement) => $statement->age > 0) as $statement) {
-            // (The tags of what an element query finds are among the page's)
-            $changed = $lastChange(OtherTables::in([$statement]));
-            $isRight = $statement->age
-                + ($statement->isOfQuery ? max($changed, $ofPage ??= $lastChange($tags)) : $changed);
-            if ($isRight > $begun) {
-                $ends[] = $isRight;
+        foreach ($kept as $statement) {
+            $changed = max($lastDate, $lastChange(OtherTables::in([$statement])));
+            if ($statement->isOfQuery) {
+                // (The tags of what an element query finds are among the page's)
+                $changed = max($changed, $ofPage ??= $lastChange($tags));
+            }
+            if ($statement->age + $changed > $begun) {
+                $ends[] = $statement->age + $changed;
             }
         }
 
@@ -64,18 +68,26 @@ final class PageLife
     }
 
     /**
-     * When something with this date next begins or ends. Not everything does so in that very second: an entry goes live
-     * as its minute begins, a price in Commerce is right until that second is over, and a discount until the minute is.
+     * When something with this date begins or ends. Not everything does so in that very second: an entry goes live as
+     * its minute begins, a price in Commerce is right until that second is over, and a discount until the minute is.
+     *
+     * @param mixed $date As the database gave it
+     * @return int[] None without a date
      */
-    private static function nextChange(int $date, int $after): int
+    private static function changesAt(mixed $date): array
     {
-        $minute = $date - $date % 60;
-        foreach ([$minute, $date, $date + 1] as $change) {
-            if ($change > $after) {
-                return $change;
-            }
+        if (!is_string($date)) {
+            return [];
         }
+        $date = (new \DateTime($date, new \DateTimeZone('UTC')))->getTimestamp();
+        $minute = $date - $date % 60;
 
-        return $minute + 60;
+        return [$minute, $date, $date + 1, $minute + 60];
+    }
+
+    /** @param string $is `>=` or `<=` */
+    private static function rowsBy(string $table, string $column, string $is, int $time): Query
+    {
+        return (new Query())->from($table)->where([$is, $column, Db::prepareDateForDb(new \DateTime("@$time"))]);
     }
 }

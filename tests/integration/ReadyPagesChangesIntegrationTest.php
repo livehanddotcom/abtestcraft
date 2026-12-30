@@ -1868,10 +1868,12 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $db = Craft::$app->getDb();
         $db->createCommand('UPDATE ' . self::TABLE . " SET [[begins]] = '2051-05-06 10:10:20'")->execute();
         $table = $db->getSchema()->getRawTableName(self::TABLE);
-        $end = static fn(string $begun, ?int $duration = null): string => gmdate(
-            'H:i:s',
-            PageLife::end($duration, (int) strtotime("2051-05-06 $begun UTC"), [new ReadStatement("SELECT * FROM $table")]),
-        );
+        $end = static function (string $begun, ?int $duration = null, int $keptFor = 0) use ($table): string {
+            $statement = new ReadStatement("SELECT * FROM $table");
+            $statement->sentWith([], $keptFor);
+
+            return gmdate('H:i:s', PageLife::end($duration, (int) strtotime("2051-05-06 $begun UTC"), [$statement]));
+        };
         $this->assertSame('10:00:00', $end('09:40:00'));
         $this->assertSame('09:41:00', $end('09:40:00', 60));
         $this->assertSame('10:10:00', $end('10:05:00'), 'Craft shows an entry from the beginning of its minute on');
@@ -1879,6 +1881,11 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->assertSame('10:10:21', $end('10:10:20'), 'A price can be right until that second is over');
         $this->assertSame('10:11:00', $end('10:10:21'), 'And a discount until the minute is');
         $this->assertSame('10:30:00', $end('10:11:00'));
+
+        // If the site keeps for a minute what it reads, that can be from before the offer ended until a minute after
+        $this->assertSame('10:12:00', $end('10:11:00', keptFor: 60));
+        $this->assertSame('10:12:00', $end('10:11:59', keptFor: 60));
+        $this->assertSame('10:30:00', $end('10:12:00', keptFor: 60));
 
         // (Any page can list it, whatever it was read from)
         $entry = $this->guidePage('Not live yet');

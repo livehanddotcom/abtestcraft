@@ -10,6 +10,7 @@ use craft\helpers\Db;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\tests\Support\Clock;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 
 /**
@@ -25,6 +26,19 @@ class VersionBlocksIntegrationTest extends Unit
     private const MADE = '{{ "now"|date("U.u") }}';
     private const BLOCK = '<p id="extra">{% cache using key "block" %}' . self::MADE . '{% endcache %}</p>';
     private const MOBILE_ONLY = ['device' => 'mobile', 'visitorType' => 'all', 'campaigns' => [], 'sources' => []];
+
+    /** A key that no block has yet, whoever asks */
+    private const NEW_KEY = '("new" ~ "now"|date("U.u"))';
+
+    /** The site's code for keepReady(): its cache has blocks for a minute longer than they're right */
+    private const LASTING_BLOCKS = <<<'PHP'
+        Craft::$app->set('cache', new class($cache) extends \yii\caching\FileCache {
+            protected function setValue($key, $value, $duration) {
+                $isBlock = str_contains($value, 'expiryDate');
+                return parent::setValue($key, $value, $duration + ($isBlock && $duration > 0 ? 60 : 0));
+            }
+        });
+        PHP;
 
     public function testEachVersionHasItsOwn(): void
     {
@@ -259,11 +273,19 @@ class VersionBlocksIntegrationTest extends Unit
 
     /**
      * What a block says about how long it's right is so for the ready page it's on
+     *
+     * @dataProvider lives
+     * @param bool $isForTwoMinutes If not, it's right until something in it changes
+     * @param string $code The site's
      */
-    public function testAReadyPageLivesAsLongAsItsBlocks(): void
-    {
-        $this->keepReady();
-        $this->addToPage('<p id="extra">{% cache using key "block" for 2 minutes %}' . self::MADE . '{% endcache %}</p>');
+    public function testAReadyPageLivesAsLongAsItsBlocks(
+        string $block,
+        bool $isForTwoMinutes,
+        string $code = '',
+        string $template = '_extras',
+    ): void {
+        $this->keepReady(code: $code);
+        $this->addToPage("<p id=\"extra\">$block</p>", $template);
         $this->createTest(['trafficSplit' => 100]);
         $made = $this->extra($this->makeReady());
         $this->assertTrue(self::isReady($this->visit(1)));
@@ -273,7 +295,77 @@ class VersionBlocksIntegrationTest extends Unit
         $this->assertTrue(self::isReady($this->visit(3)));
         // (Five minutes, for a new page that says nothing of this)
         $this->later(40);
-        $this->assertFalse(self::isReady($this->visit(4)));
+        $this->assertSame(!$isForTwoMinutes, self::isReady($this->visit(4)));
+    }
+
+    /** @return array<string, array{string, bool, 2?: string, 3?: string}> */
+    public static function lives(): array
+    {
+        $withoutLimit = 'Craft::$app->getConfig()->getGeneral()->cacheDuration = 0;';
+        $short = '{% cache using key "block" for 2 minutes %}' . self::MADE . '{% endcache %}';
+        $long = '{% cache using key "block" %}' . self::MADE . '{% endcache %}';
+
+        return [
+            'one that says so' => [$short, true],
+            '... where Craft keeps blocks for good' => [$short, true, $withoutLimit],
+            '... in another one, both made for this page, which has no others' => [
+                '{% cache using key ' . self::NEW_KEY . ' %}{% cache using key ' . self::NEW_KEY . ' for 2 minutes %}'
+                    . 'Hello{% endcache %}{% endcache %}',
+                true,
+                self::PLAIN,
+                self::PLAIN_PAGE,
+            ],
+            "one that doesn't" => [$long, false],
+            '... where Craft keeps blocks for good either' => [$long, false, $withoutLimit],
+        ];
+    }
+
+    /**
+     * A block can be in the cache for a moment longer than it's right: Redis counts from when it got it. Who comes just
+     * then gets it, as on any other page of the site. But the ready page doesn't keep it.
+     *
+     * @dataProvider blocksWithAnEnd
+     */
+    public function testABlockWhoseTimeIsUpEndsTheReadyPage(string $block): void
+    {
+        $this->keepReady(code: self::LASTING_BLOCKS);
+        $this->createTest(['trafficSplit' => 100]);
+        $page = $this->pages['contact'];
+        $this->addToPage('<p id="extra">' . sprintf($block, $page->id) . '</p>');
+        $page->expiryDate = new \DateTime('+3 seconds');
+        $this->assertTrue(Craft::$app->getElements()->saveElement($page));
+        try {
+            $made = $this->extra($this->visit(100));
+            $this->visit(101);
+            $this->later(61);
+            // (Blocks go by the real time)
+            for ($i = 0; $i < 4; $i++) {
+                Clock::nextSecond();
+            }
+            $this->assertSame($made, $this->extra($this->visit(102)), "It's still there");
+            $this->assertSame($made, $this->extra($this->visit(103)));
+            $this->later(5);
+            $this->assertFalse(self::isReady($this->visit(1)));
+        } finally {
+            $page->expiryDate = null;
+            Craft::$app->getElements()->saveElement($page);
+        }
+    }
+
+    /** @return array<string, array{string}> With %d for the ID of an entry that expires */
+    public static function blocksWithAnEnd(): array
+    {
+        $inner = '{%% cache using key "block" for 2 seconds %%}' . self::MADE . '{%% endcache %%}';
+
+        return [
+            'for so long' => [$inner],
+            'with an entry that expires' => [
+                // (Craft leaves it out of its lists from the beginning of that minute on)
+                '{%% cache using key "block" %%}{{ craft.entries.id(%d).status(null).one().title }}, ' . self::MADE
+                    . '{%% endcache %%}',
+            ],
+            'in one made for this page' => ['{%% cache using key ' . self::NEW_KEY . " %%}$inner{%% endcache %%}"],
+        ];
     }
 
     public function testAReadyPageKnowsWhatItsBlocksAreMadeFrom(): void

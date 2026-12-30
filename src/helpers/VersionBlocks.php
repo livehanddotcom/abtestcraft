@@ -30,6 +30,12 @@ final class VersionBlocks extends TemplateCaches
     /** Goes with Craft's cache tag of all orders on a block that has it: a page can't tell what the block looked for */
     public const ORDERS = 'abtestcraft.orders';
 
+    /**
+     * How long what has a block in it is right once the block's time is up, in seconds. (Craft says nothing of a time
+     * that's here by the time it looks: with one second, that could be.)
+     */
+    private const OVER = 2;
+
     /** What the keys end in */
     private string $version = '';
 
@@ -181,17 +187,20 @@ final class VersionBlocks extends TemplateCaches
         }
 
         // The block's tags, by themselves, before they go to what it's in
+        $html = null;
         $elements->startCollectingCacheInfo();
         try {
-            return parent::getTemplateCache(...$this->withVersion($arguments));
+            return $html = parent::getTemplateCache(...$this->withVersion($arguments));
         } finally {
             [$dependency, $seconds] = $elements->stopCollectingCacheInfo();
             if (in_array(ShoppingCart::TAG, $dependency->tags ?? [], true)) {
                 $elements->collectCacheTags([self::ORDERS]);
             }
-            // (Craft passes on how long it's right only to what has a shorter time already)
-            if ($seconds) {
-                $elements->setCacheExpiryDate(new DateTime("+$seconds seconds"));
+            if ($html !== null) {
+                // A cache can have a block a moment longer than it's right: Redis counts from when it got it. Every
+                // block says until when that is (startTemplateCache()), and Craft passes nothing on once that's over.
+                $isOver = $seconds === null || $seconds >= self::longest();
+                self::isRightFor($isOver ? self::OVER : max(self::OVER, $seconds));
             }
         }
     }
@@ -201,7 +210,10 @@ final class VersionBlocks extends TemplateCaches
         if (!$this->isAsDecided()) {
             return;
         }
+        // (Craft passes on how long a block is right only to what has a longer time already)
+        self::isRightFor(self::longest() - 1);
         parent::startTemplateCache(...$arguments);
+        self::isRightFor(self::longest() - 1);
         Craft::$app->getElements()->collectCacheTags($this->tags);
     }
 
@@ -214,14 +226,22 @@ final class VersionBlocks extends TemplateCaches
         $duration = $arguments['duration'] ?? $arguments[2] ?? null;
         $expiration = $arguments['expiration'] ?? $arguments[3] ?? null;
         $until = $duration !== null ? new DateTime($duration) : DateTimeHelper::toDateTime($expiration);
-        $elements = Craft::$app->getElements();
         if ($until instanceof DateTime) {
-            $elements->setCacheExpiryDate($until);
+            Craft::$app->getElements()->setCacheExpiryDate($until);
         }
         parent::endTemplateCache(...$this->withVersion($arguments));
-        if ($until instanceof DateTime) {
-            $elements->setCacheExpiryDate($until);
-        }
+    }
+
+    /** The block that's being made, or else what it's in, is right for this many seconds at most */
+    private static function isRightFor(int $seconds): void
+    {
+        Craft::$app->getElements()->setCacheExpiryDate(new DateTime("+$seconds seconds"));
+    }
+
+    /** How long Craft keeps a block that says nothing else, in seconds (a year on a site without a limit) */
+    private static function longest(): int
+    {
+        return (int) Craft::$app->getConfig()->getGeneral()->cacheDuration ?: 365 * 86400;
     }
 
     /**
