@@ -10,6 +10,7 @@ use craft\web\Response;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\PageRequest;
 use livehand\abtestcraft\readypages\PageStore;
 use livehand\abtestcraft\services\ReadyPagesService;
@@ -100,7 +101,7 @@ final class Copies extends Component
         if ($address === null || !$plugin->cloudflareCheck->hasPassed($address)) {
             return false;
         }
-        $page = (new Mark(Mark::COPY, "$test->id.$label", $address))->putIn($page);
+        $page = (new Mark(Mark::COPY, "$test->id.$label.$this->asked", $address))->putIn($page);
         (new Copy($page, $view->before, $left))->putIn($response);
 
         return true;
@@ -172,12 +173,14 @@ final class Copies extends Component
         if ($mark === null) {
             return;
         }
-        $isOn = Connection::isOn();
+        $isRight = $mark->kind === Mark::NEXT || $this->copyShown($mark, $isView);
+        // (After that, which can doubt the check. A page that's always there needs it every day too.)
+        $hasPassed = Connection::isOn() && ABTestCraft::getInstance()->cloudflareCheck->refresh($mark->address);
         if ($mark->kind === Mark::COPY) {
-            if (!$this->copyShown($mark, $isView) || !$isOn) {
+            if (!$isRight || !$hasPassed) {
                 $this->take($mark->address);
             }
-        } elseif ($isOn && ABTestCraft::getInstance()->cloudflareCheck->refresh($mark->address)) {
+        } elseif ($hasPassed) {
             $path = Address::path($mark->address);
             $this->sendCookie($path, Rules::shape($path) . "~$mark->what~", time() + self::REMEMBERED);
         }
@@ -196,11 +199,11 @@ final class Copies extends Component
      * A copy was shown: it's counted now, and the visitor's cookies are renewed, as their page does otherwise. (It
      * doesn't put anyone in the test.)
      *
-     * @return bool Whether it was the visitor's version
+     * @return bool Whether they can get it again: it was their version, as it is now
      */
     private function copyShown(Mark $mark, bool $isView): bool
     {
-        [$testId, $label] = explode('.', $mark->what, 2);
+        [$testId, $label, $copy] = explode('.', $mark->what) + ['', '', ''];
         $plugin = ABTestCraft::getInstance();
         $test = $plugin->tests->getTestById((int) $testId);
         if (!$test?->isRunning() || !$test->isVersionActive($label)) {
@@ -219,7 +222,28 @@ final class Copies extends Component
             Craft::$app->getCache()->set(self::VIEWS . date('Ymd'), $this->viewsToday() + 1, 2 * 86400);
         }
 
-        return true;
+        return self::isCurrent($mark->address, $test, $label, $copy);
+    }
+
+    /** Whether nothing on the page changed since a copy was made of it. (Cloudflare isn't told when something does.) */
+    private static function isCurrent(string $address, Test $test, string $label, string $copy): bool
+    {
+        [$request, $cache] = [Craft::$app->getRequest(), Craft::$app->getCache()];
+        $site = Craft::$app->getSites()->getSiteById((int) $test->siteId);
+        // (As the page's own request had it: the site can go by another scheme than the one it names)
+        $key = $site === null || !$request instanceof Request
+            ? null
+            : PageRequest::keyAt($site, $request->getHostInfo() . Address::path($address));
+        if ($key === null) {
+            return false;
+        }
+        $store = new PageStore($cache, Craft::$app->getMutex(), $key, '', static fn() => false);
+        $known = $store->versions()[$label] ?? null;
+
+        return $known !== null
+            && Names::isOf($known, $copy, ReadyPagesService::sharesOf($test), $label, self::visitorId())
+            && $known->isCurrent($cache)
+            && !OtherCaches::hasMissedOne($cache->get(OtherCaches::LAST_CHANGE));
     }
 
     public function viewsToday(): int

@@ -178,7 +178,8 @@ final class Report
     private static function versionsWaitedFor(array $page): array
     {
         $now = time();
-        $isReady = static fn(?KnownVersion $known): bool => $known !== null && self::isCurrent($known)
+        $cache = Craft::$app->getCache();
+        $isReady = static fn(?KnownVersion $known): bool => $known !== null && $known->isCurrent($cache)
             && max([0, ...array_column(self::readyPagesOf($known), 'until')]) > $now;
 
         return array_values(array_filter(
@@ -347,7 +348,7 @@ final class Report
         $difference = $known->notes['difference'] ?? null;
         $visitors = array_map(static fn(array $page) => count($page['by']), $known->seen->pages());
         $said = array_filter([match (true) {
-            $ready !== [] && !self::isCurrent($known) => 'not ready: something on it changed',
+            $ready !== [] && !$known->isCurrent(Craft::$app->getCache()) => 'not ready: something on it changed',
             $ready !== [] => self::readyTill($ready, $now),
             $paused !== null => 'made for each visitor until ' . gmdate('H:i', $paused['until']) . ' UTC, as '
                 . self::reason($paused['why']),
@@ -391,16 +392,6 @@ final class Report
     private static function readyPagesOf(KnownVersion $known): array
     {
         return array_values(array_filter($known->seen->pages(), static fn(array $page) => $page['shared']));
-    }
-
-    /** Whether nothing its pages were made from changed since */
-    private static function isCurrent(KnownVersion $known): bool
-    {
-        $cache = Craft::$app->getCache();
-
-        return $known->sources !== null
-            && $known->sources->hasSameFiles() !== false
-            && $known->sources->isCurrent($cache->multiGet($known->sources->keys($cache)));
     }
 
     /** @param string $why One of REASONS, some with a name: `cookie x` */

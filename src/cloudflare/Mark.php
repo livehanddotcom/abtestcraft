@@ -10,7 +10,7 @@ use livehand\abtestcraft\ABTestCraft;
  * What a tested page says on the tag of the plugin's script, for the script to report once the page has been shown:
  * - from the server, which copy its visitor gets the next time. Only they can report it: if something on the way hands
  *   their page to others, that gives nobody else their version's copy;
- * - in a copy, which test and version it's of.
+ * - in a copy, which test and version it's of, and which copy it is.
  */
 final class Mark
 {
@@ -19,7 +19,7 @@ final class Mark
 
     /**
      * @param string $kind NEXT or COPY
-     * @param string $what The copy's name (Names), or `<test ID>.<version>`
+     * @param string $what The copy's name (Names); in one after `<test ID>.<version>.`
      * @param string $address The page's own
      */
     public function __construct(

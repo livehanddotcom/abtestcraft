@@ -189,6 +189,18 @@ final class PageRequest
         ], JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
+    /** The same for an address someone was at before. Null when no page in a running test is there (any more). */
+    public static function keyAt(Site $site, string $address): ?string
+    {
+        $path = trim(rawurldecode((string) preg_replace('~^https?://[^/]*|[?#].*$~i', '', $address)), '/');
+        $base = self::pathOf($site, '');
+        $isOnSite = $base === '' || str_starts_with("$path/", "$base/");
+        $uri = $base === '' ? $path : substr($path, strlen($base) + 1);
+        $page = $isOnSite ? TestedPages::testAt((int) $site->id, $uri) : null;
+
+        return $page === null ? null : self::keyOf((int) $site->id, $address, ...$page);
+    }
+
     /**
      * Where what's known about a page can be kept, for Report. Which one it is depends on how visitors get there: a
      * site behind a proxy can take their address for one with http, and links can end in a slash.

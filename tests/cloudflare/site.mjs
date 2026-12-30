@@ -1,0 +1,63 @@
+// The site under test, for site.test.mjs and chrome.test.mjs: its pages and settings (fixture.php), and its zone
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { Visitor } from './visitor.mjs';
+
+export const BASE = (process.env.BASE ?? 'http://127.0.0.1:8080').replace(/\/$/, '');
+export const isReal = process.env.REAL === '1';
+const run = promisify(execFile);
+const quoted = value => `'${String(value).replaceAll("'", `'\\''`)}'`;
+export async function fixture(...args) {
+  const { stdout } = await run('sh', ['-c', `${process.env.FIXTURE} ${args.map(quoted).join(' ')}`], { maxBuffer: 1 << 26 });
+  return JSON.parse(/^fixture-result:(.*)$/m.exec(stdout)[1]);
+}
+
+const SETTINGS = { versionCache: true, requireConsent: false, enableDataLayer: true };
+export const settings = more => fixture('settings', JSON.stringify({ ...SETTINGS, ...more }));
+/** New pages, a test each, on a site that's connected to Cloudflare */
+export const setUp = () => fixture('setup');
+/** Leave the site as it was, for whatever is tested on it next */
+export const finish = () => fixture('finish');
+
+/** The stand-in's settings, and what it did */
+export const zone = async change => (await fetch(`${BASE}/__proxy`, change && { method: 'POST', body: JSON.stringify(change) })).json();
+/** No results of earlier checks, and nothing kept */
+export async function fresh(change) {
+  await fixture('forget');
+  if (!isReal) await zone({ clear: true, ...change });
+}
+
+export const total = (counts, what) => ['control', 'variant'].reduce((sum, version) => sum + (counts[version]?.[what] ?? 0), 0);
+
+/**
+ * Have a page ready for everyone in both versions: seen by two visitors of each, a minute apart, and in three networks
+ *
+ * @param {object} of What the visitors are like (their headers)
+ */
+export async function makeReady(page, of = {}) {
+  for (const minute of [0, 1]) {
+    if (minute) await fixture('later', 61);
+    const seen = { control: 0, variant: 0 };
+    for (let i = 0; i < 60 && Math.min(...Object.values(seen)) < 3; i++) {
+      const { version, mark } = await new Visitor(BASE, of).open(page.path, { isReported: false });
+      if (mark) return;
+      seen[version]++;
+    }
+  }
+}
+
+/** Open a page until its copies are there, with a visitor of each version who gets one. */
+export async function warm(page, of = {}) {
+  await makeReady(page, of);
+  const found = {};
+  for (let i = 0; i < 40 && Object.keys(found).length < 2; i++) {
+    const visitor = new Visitor(BASE, of);
+    const { version } = await visitor.open(page.path);
+    found[version] ??= visitor;
+  }
+  for (const visitor of Object.values(found)) {
+    for (let i = 0; i < 6 && !visitor.pointer(page.path); i++) await visitor.open(page.path);
+    await visitor.open(page.path);
+  }
+  return found;
+}

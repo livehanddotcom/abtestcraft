@@ -30,13 +30,13 @@ final class Names
     private const MOST = 10;
 
     /**
-     * Headers with the same value the next time a visitor opens the page: it's in the address, or about their browser,
-     * or only a script sends it, and copies are for pages opened in a tab. (Not "do not track": someone can switch
-     * that on between two visits.)
+     * Headers with the same value the next time a visitor opens the page in a tab: it's in the address, or what their
+     * browser can show, or only a script sends it. Not the browser's name ("Request desktop site" changes that), its
+     * language, dark mode or "do not track": someone can switch those between two visits.
      */
     private const HEADERS = '/^(?:host|x-forwarded-(?:proto|host|port)|x-original-host|front-end-https'
         . '|x-http-method-override|x-craft-.*|x-registered-.*|x-debug.*|content-type|authorization'
-        . '|user-agent|accept(?:-(?:language|encoding|charset))?|sec-(?:ch|fetch)-.*'
+        . '|accept(?:-(?:encoding|charset))?|sec-fetch-(?:dest|mode)'
         . '|x-requested-with|origin|x-p?jax.*|hx-.*|turbo-.*|x-inertia.*|x-livewire.*|x-up-.*)$/';
 
     /**
@@ -88,13 +88,37 @@ final class Names
             }
             $names[$version] = $known->seen->pages()[$place]['name'] ?? '';
         }
-        if (!isset($names[$label])) {
-            return null;
-        }
+
+        return isset($names[$label]) ? self::ofCopy($names[$label], $shares, $label, $visitorId) : null;
+    }
+
+    /**
+     * Whether a copy a visitor was shown is still of a page their version has, and can have copies of
+     *
+     * @param array<string, int> $shares See forVisitor()
+     */
+    public static function isOf(
+        KnownVersion $known,
+        string $copy,
+        array $shares,
+        string $label,
+        string $visitorId,
+    ): bool {
+        $copies = array_map(
+            static fn(string $name) => isset($shares[$label]) ? self::ofCopy($name, $shares, $label, $visitorId) : null,
+            array_column($known->seen->pages(), 'name'),
+        );
+
+        return self::askedAgain($known) === [] && in_array($copy, $copies, true);
+    }
+
+    /** @param array<string, int> $shares */
+    private static function ofCopy(string $page, array $shares, string $label, string $visitorId): string
+    {
         $copies = min(self::MOST, max(1, (int) round($shares[$label] / min($shares))));
         $number = hexdec(substr(hash('sha256', $visitorId), 0, 8)) % $copies;
 
-        return 'c' . substr(hash('sha256', "$names[$label].$number"), 0, 19);
+        return 'c' . substr(hash('sha256', "$page.$number"), 0, 19);
     }
 
     /** Why a version of a page that's ready has no copies, for people. Null if it has some. */
@@ -112,7 +136,7 @@ final class Names
         };
     }
 
-    /** @return string[] What the page asks that can have another answer the next time: a cookie, where they came from */
+    /** @return string[] What the page asks that can have another answer the next time: a cookie, whether it's a phone */
     public static function askedAgain(KnownVersion $known): array
     {
         return array_values(array_filter(
@@ -133,7 +157,7 @@ final class Names
 
         return match ($of) {
             // (Only addresses without parameters have copies)
-            Questions::UNNOTICED, 'mobile', 'parameter' => true,
+            Questions::UNNOTICED, 'parameter' => true,
             'header' => preg_match(self::HEADERS, strtolower($name)) === 1,
             // (Mostly a setting of the site's)
             'server' => $name !== '*' && !Traits::isAboutVisitor($name),
