@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\readypages;
 
 use Craft;
+use craft\controllers\TemplatesController;
 use craft\db\Table;
 use craft\web\Request;
 use livehand\abtestcraft\ABTestCraft;
@@ -432,14 +433,22 @@ final class OtherTables
         return $commerce !== null && version_compare($commerce->getVersion(), '5.4.0', '>=');
     }
 
+    /**
+     * Whether a page is being shown, and nothing more. (An import can be started by opening an address of the site's
+     * own, as a scheduled job does: then a controller of its own is at work, not Craft's for pages or a template.)
+     */
     private static function isPageView(): bool
     {
         $request = Craft::$app->getRequest();
+        $controller = Craft::$app->controller;
 
         return $request instanceof Request
             && $request->getIsSiteRequest()
-            && $request->getIsGet()
-            && !$request->getIsActionRequest();
+            && ($request->getIsGet() || $request->getIsHead())
+            && !$request->getIsActionRequest()
+            && ($controller === null
+                || $controller instanceof TemplatesController
+                || Craft::$app->getView()->getIsRenderingPageTemplate());
     }
 
     /** Whether someone is changing something on a plugin's (or the site's own) page in the control panel */

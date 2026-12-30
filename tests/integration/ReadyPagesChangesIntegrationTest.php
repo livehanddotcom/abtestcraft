@@ -1642,6 +1642,24 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         }
     }
 
+    /** An import that's started by opening an address of the site's own puts a new table in the old one's place */
+    public function testAnotherTableInThePlaceOfAPagesIsSeenAtOnce(): void
+    {
+        $this->keepReady([], sprintf('require_once %s;', var_export(CRAFT_TESTS_PATH . '/_support/site/hours.php', true)));
+        $this->createTest(['trafficSplit' => 100]);
+        $this->showTable('first');
+        $this->createTable('{{%new_hours}}', ['id' => 'pk', 'hours' => 'string', 'begins' => 'datetime']);
+        $this->tables[] = '{{%closing_hours}}';
+        Craft::$app->getDb()->createCommand("INSERT INTO {{%new_hours}} ([[hours]]) VALUES ('second')")->execute();
+        $this->assertSame('first', $this->extra($this->makeReady()));
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $this->assertSame(['did' => 'swapped'], $this->get('/hours/swap')['json']);
+        $response = $this->visit(2);
+        $this->assertFalse(self::isReady($response));
+        $this->assertSame('second', $this->extra($response));
+    }
+
     /** @dataProvider ends */
     public function testATestThatEndsIsOverAtOnce(\Closure $end, string $title): void
     {

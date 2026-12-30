@@ -41,6 +41,13 @@ final class ReadyPagesCachesIntegrationTest extends Unit
     /** The site's code for keepReady(): Craft's cache is where cacheInDatabase() puts it */
     private const CACHE_IN_DATABASE = "Craft::\$app->set('cache', new craft\\cache\\DbCache(['gcProbability' => 0]));";
 
+    /** ... and for addresses with `server=2`, another server's */
+    private const SECOND_SERVER = <<<'PHP'
+        if (str_contains($_SERVER['QUERY_STRING'] ?? '', 'server=2')) {
+            Craft::$app->set('cache', new yii\caching\ArrayCache());
+        }
+        PHP;
+
     /** @param string $sql With %s for the table showTable() made */
     private function changeTable(string $sql = "UPDATE %s SET [[hours]] = 'second'"): void
     {
@@ -141,6 +148,30 @@ final class ReadyPagesCachesIntegrationTest extends Unit
 
         $this->elsewhere(fn() => $this->changeTitle((int) $guide->id, 'Now they saved it'));
         $this->assertFalse(self::isReady($this->visit(2)), 'It could be on the page');
+    }
+
+    /**
+     * An address of the site's own can start an import, as a scheduled job opens it. That's no page view. (In one of
+     * those, a plugin may count how often the page was seen: the other server's pages stay as they are.)
+     */
+    public function testWhatAnAddressOfTheSitesOwnChangesIsSeenAtOnce(): void
+    {
+        $module = var_export(CRAFT_TESTS_PATH . '/_support/site/hours.php', true);
+        $this->keepReady([], "require_once $module; " . self::SECOND_SERVER);
+        $this->createTest(['trafficSplit' => 100]);
+        $this->showTable('first');
+        $counts = "UPDATE {{%opening_hours}} SET [[hours]] = [[hours]]";
+        $this->addToPage(file_get_contents(end($this->templates))
+            . "{% if craft.app.request.getQueryParam('counts') %}"
+            . "{% do craft.app.db.createCommand('$counts').execute() %}{% endif %}");
+        $this->assertSame('first', $this->extra($this->makeReady()));
+
+        $this->assertSame(200, $this->get('/pages/contact?counts=1&server=2')['status']);
+        $this->assertTrue(self::isReady($this->visit(1)));
+        $this->assertSame(['did' => 'added', 'id' => 2], $this->get('/hours/add?server=2')['json']);
+        $response = $this->visit(2);
+        $this->assertFalse(self::isReady($response));
+        $this->assertSame('added', $this->extra($response));
     }
 
     /**
