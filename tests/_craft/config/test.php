@@ -8,6 +8,7 @@
 use craft\test\TestSetup;
 use craft\db\Connection;
 use craft\helpers\App;
+use craft\services\Gc;
 
 $testConfig = TestSetup::createTestCraftObjectConfig();
 
@@ -39,5 +40,9 @@ if (str_starts_with($dsn, 'pgsql:')) {
         ],
     ];
 }
+
+// Craft collects garbage in one of 100,000 of its starts, by chance. Not in a test: this one may count on what's
+// deleted then, and on MySQL Craft doesn't have its own schema classes yet (Helper\Integration)
+$testConfig['components']['gc'] = ['class' => Gc::class, 'probability' => 0];
 
 return $testConfig;

@@ -46,6 +46,15 @@ final class VisitorRequest
     }
 
     /**
+     * Whether what's true now can be another thing later in the same process: a command, or a browser that runs a long
+     * queue in one request (R19-Q3)
+     */
+    public static function isLongRunning(): bool
+    {
+        return Craft::$app->getRequest()->getIsConsoleRequest() || self::inJob();
+    }
+
+    /**
      * Run work that was left for later as whoever left it: a job's work can wait for a transaction of the visitor's
      * that commits after the job (R19-Q1)
      */

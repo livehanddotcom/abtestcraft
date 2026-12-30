@@ -48,6 +48,7 @@ use livehand\abtestcraft\services\NotificationService;
 use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\services\PageVisitService;
+use livehand\abtestcraft\services\ReadyPagesService;
 use livehand\abtestcraft\services\RecipientsService;
 use livehand\abtestcraft\services\SegmentsService;
 use livehand\abtestcraft\services\VariantsService;
@@ -70,9 +71,6 @@ use livehand\abtestcraft\services\TestsService;
 use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\services\LicenseService;
 use livehand\abtestcraft\variables\ABTestCraftVariable;
-use livehand\abtestcraft\versioncache\VersionCache;
-use livehand\abtestcraft\versioncache\VersionSupport;
-use livehand\abtestcraft\versioncache\VersionInvalidation;
 use livehand\abtestcraft\widgets\TestsWidget;
 use craft\events\RegisterComponentTypesEvent;
 use craft\services\Dashboard;
@@ -108,6 +106,7 @@ use yii\base\Event;
  * @property LicenseService $license
  * @property PageCacheService $pageCache
  * @property PageVisitService $pageVisits
+ * @property ReadyPagesService $readyPages
  * @property SegmentsService $segments
  * @property VariantsService $variants
  * @property VisitorFilterService $visitorFilter
@@ -123,7 +122,7 @@ use yii\base\Event;
  */
 class ABTestCraft extends BasePlugin
 {
-    public string $schemaVersion = '1.14.0';
+    public string $schemaVersion = '1.15.0';
     public bool $hasCpSettings = true;
     public bool $hasCpSection = true;
 
@@ -133,7 +132,11 @@ class ABTestCraft extends BasePlugin
     /** Whether the plugin failed while this request's page was rendering: the page is then served without it */
     private bool $renderFailed = false;
 
-    private ?VersionCache $versionCache = null;
+    /** Whether it failed before the page was even looked up: then it isn't asked again (leavePageAsItIs()) */
+    private bool $requestFailed = false;
+
+    /** Whether the page rendering now is in no test: then there's nothing to ask the database when it has rendered */
+    private bool $isInNoTest = false;
 
     public static function config(): array
     {
@@ -156,6 +159,7 @@ class ABTestCraft extends BasePlugin
                 'license' => LicenseService::class,
                 'pageCache' => PageCacheService::class,
                 'pageVisits' => PageVisitService::class,
+                'readyPages' => ReadyPagesService::class,
                 'segments' => SegmentsService::class,
                 'variants' => VariantsService::class,
                 'visitorFilter' => VisitorFilterService::class,
@@ -198,20 +202,9 @@ class ABTestCraft extends BasePlugin
 
         // Before Blitz serves a cached page (it decides as the app starts)
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
-            if (!VersionSupport::enabled($settings)) {
-                PageCacheService::registerBlitzRequestHandler();
-            } else {
-                Craft::$app->getPlugins()->on(Plugins::EVENT_AFTER_LOAD_PLUGINS, function () {
-                    $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
-                    if (!$blitz || VersionSupport::reason($blitz) !== null) {
-                        PageCacheService::registerBlitzRequestHandler();
-                        return;
-                    }
-                    $this->versionCache = new VersionCache($this, $blitz);
-                    $this->versionCache->register();
-                });
-            }
+            PageCacheService::registerBlitzRequestHandler();
         }
+        ReadyPagesService::listenToQuestions();
         VisitorRequest::registerEventHandlers();
 
         // Defer most setup tasks until Craft is fully initialized
@@ -279,6 +272,18 @@ class ABTestCraft extends BasePlugin
     }
 
     /**
+     * With its tables gone, there's nowhere to note what changes from here on, and no ready page that could show it
+     */
+    protected function beforeUninstall(): void
+    {
+        parent::beforeUninstall();
+        $settings = $this->getSettings();
+        if ($settings instanceof Settings) {
+            $settings->versionCache = false;
+        }
+    }
+
+    /**
      * Cached pages keep its page script (which posts to actions that are gone) and a winner shown at the original's
      * address (R16-D2)
      */
@@ -295,11 +300,7 @@ class ABTestCraft extends BasePlugin
     public function afterSaveSettings(): void
     {
         parent::afterSaveSettings();
-        $wasCaching = $this->settingsBeforeSave['versionCache'] ?? false;
         $this->keepSavedValuesOfFileSettings();
-        if ($wasCaching || VersionSupport::enabled($this->getSettings())) {
-            VersionInvalidation::invalidate();
-        }
         $this->pageCache->clearAllIfPageScriptChanged();
     }
 
@@ -372,10 +373,7 @@ class ABTestCraft extends BasePlugin
 
     protected function settingsHtml(): ?string
     {
-        $blitz = Craft::$app->getPlugins()->getPlugin('blitz');
         return Craft::$app->view->renderTemplate('abtestcraft/_settings', [
-            'versionCacheAvailable' => $blitz !== null,
-            'versionCacheWarning' => VersionSupport::reason($blitz),
             'plugin' => $this,
             'settings' => $this->getSettings(),
             'licenseInfo' => $this->license->getStatusInfo(),
@@ -571,8 +569,11 @@ class ABTestCraft extends BasePlugin
             }
         );
 
+        $this->readyPages->listenToChanges();
+
         // Only register front-end handlers for site requests
         if (Craft::$app->getRequest()->getIsSiteRequest()) {
+            $this->readyPages->registerEvents();
             // Choose the page's version before render, add the tracking script after
             Event::on(View::class, View::EVENT_BEFORE_RENDER_PAGE_TEMPLATE, [$this, 'beforeRenderPage']);
             Event::on(View::class, View::EVENT_AFTER_RENDER_PAGE_TEMPLATE, [$this, 'afterRenderPage']);
@@ -613,13 +614,6 @@ class ABTestCraft extends BasePlugin
 
         // Register structure change handlers for cascade synchronization
         $this->registerCascadeEventHandlers();
-        // After a move, resolve the new owners from the updated cascade map.
-        if (
-            VersionSupport::enabled($this->getSettings())
-            && VersionSupport::reason(Craft::$app->getPlugins()->getPlugin('blitz')) === null
-        ) {
-            VersionInvalidation::register();
-        }
 
         // Edits to a running or paused test's pages go in its history
         Event::on(Entry::class, Element::EVENT_AFTER_SAVE, function (ModelEvent $event) {
@@ -799,9 +793,13 @@ class ABTestCraft extends BasePlugin
             Elements::class,
             Elements::EVENT_AFTER_DELETE_ELEMENT,
             function (ElementEvent $event) {
-                if ($event->element instanceof Entry) {
-                    $id = $event->element->id;
-                    FailOpen::run('Updating a test\'s pages below', fn() => $this->cascade->handleEntryDeleted($id));
+                $entry = $event->element;
+                // (With every save goes what Craft kept while someone edited the page, and maybe an old revision)
+                if ($entry instanceof Entry && !$entry->isProvisionalDraft && !$entry->getIsRevision()) {
+                    FailOpen::run(
+                        'Updating a test\'s pages below',
+                        fn() => $this->cascade->handleEntryDeleted($entry->id, isset($entry->fieldId))
+                    );
                 }
             }
         );
@@ -1194,44 +1192,46 @@ class ABTestCraft extends BasePlugin
      */
     public function beforeRenderPage(TemplateEvent $event): void
     {
-        LockWait::bounded(fn() => $this->chooseVersion($event));
-    }
-
-    private function chooseVersion(TemplateEvent $event): void
-    {
+        $this->isInNoTest = false;
         // Craft's error page for a tested page that ended in an error (`{% exit 404 %}`): it renders as it is, and
         // the visit was counted already (R15-A1)
         if (Craft::$app->getErrorHandler()->exception !== null) {
             return;
         }
+        if ($this->requestFailed) {
+            $this->renderFailed = true;
+            return;
+        }
         $template = $event->template;
         $variables = $event->variables;
         try {
-            // How the page takes part in live tests, in one query: most pages are in none
+            $this->readyPages->pageBegins();
             $element = Craft::$app->getUrlManager()->getMatchedElement();
-            $roles = $element instanceof Entry && !Craft::$app->getRequest()->getIsCpRequest()
-                ? $this->tests->getLiveRolesForEntry((int) $element->id, (int) $element->siteId)
-                : null;
-
-            if ($this->versionCache) {
-                if ($element instanceof Entry && $roles !== null && !$roles['variant']) {
-                    $this->versionCache->begin($event, $element);
-                } else {
-                    $this->versionCache->cancel('route');
-                }
-            }
-            $this->routing->handleBeforeRender($event, $roles);
-
-            // Inject SEO protection for variant entries
-            if ($element instanceof Entry && ($roles === null || $roles['variant'])) {
-                $this->seo->injectSeoProtection($element);
-            }
-            $this->versionCache?->lookup($event);
+            $page = $element instanceof Entry && !Craft::$app->getRequest()->getIsCpRequest() ? $element : null;
+            $choose = fn() => $this->chooseVersion($event, $page);
+            // (Only entries can be in tests: for other pages there's nothing to ask the database)
+            $page === null && !PageCacheService::isPreviewLinkRequest() ? $choose() : LockWait::bounded($choose);
         } catch (\Throwable $e) {
             $event->template = $template;
             $event->variables = $variables;
             $this->renderFailed = true;
             $this->logRenderFailure($e);
+        }
+    }
+
+    /** @param Entry|null $page The page, when it's one that can be in a test */
+    private function chooseVersion(TemplateEvent $event, ?Entry $page): void
+    {
+        // How the page takes part in live tests, in one query: most pages are in none. (Asked each time, not kept in
+        // Craft's cache: servers and commands can have a cache of their own, and a page that's served as in no test
+        // because one of them hasn't heard of a new test yet stays in page caches long after)
+        $roles = $page === null ? null : $this->tests->getLiveRolesForEntry((int) $page->id, (int) $page->siteId);
+        $this->isInNoTest = !PageCacheService::isPreviewLinkRequest() && !in_array(true, $roles ?? [], true);
+        $this->routing->handleBeforeRender($event, $roles);
+
+        // Inject SEO protection for variant entries
+        if ($page !== null && $roles['variant']) {
+            $this->seo->injectSeoProtection($page);
         }
     }
 
@@ -1241,7 +1241,12 @@ class ABTestCraft extends BasePlugin
      */
     public function afterRenderPage(TemplateEvent $event): void
     {
-        LockWait::bounded(fn() => $this->addPageScript($event));
+        // (Another page in the same request may have been in a test)
+        if ($this->isInNoTest && !$this->routing->hasActiveTest()) {
+            $this->addPageScript($event);
+        } else {
+            LockWait::bounded(fn() => $this->addPageScript($event));
+        }
     }
 
     private function addPageScript(TemplateEvent $event): void
@@ -1255,11 +1260,19 @@ class ABTestCraft extends BasePlugin
             $this->routing->countView();
             $event->output = $this->seo->protectHtml($event->output);
             $this->injectTrackingScript($event);
-            $this->versionCache?->rendered($event);
         } catch (\Throwable $e) {
             $event->output = $output;
             $this->logRenderFailure($e);
         }
+    }
+
+    /**
+     * The plugin failed before the page was looked up: the page is served as it would be without it
+     */
+    public function leavePageAsItIs(\Throwable $e): void
+    {
+        $this->requestFailed = true;
+        $this->logRenderFailure($e);
     }
 
     /**
@@ -1268,7 +1281,7 @@ class ABTestCraft extends BasePlugin
      */
     private function logRenderFailure(\Throwable $e): void
     {
-        $this->versionCache?->cancel('render');
+        $this->readyPages->cancel();
         // It may be a tested page: no page cache (Blitz, a CDN) may keep this copy without the test, or visitors
         // would go on getting it after the plugin works again
         try {
@@ -1306,12 +1319,17 @@ class ABTestCraft extends BasePlugin
             return;
         }
         $this->requestChecksRan = true;
-        LockWait::bounded(function () {
-            // The site's address for the links in emails, from signed-in control panel users' requests
-            // (first, so this request's checks already use it)
-            $this->notifications->rememberWebUrl();
-            $this->rules->maybeTick();
-        });
+        // (Each catches what goes wrong in it. But while the plugin's files are being replaced, there may be none.)
+        try {
+            $this->readyPages->besidesThePage(function () {
+                // The site's address for the links in emails, from signed-in control panel users' requests
+                // (first, so this request's checks already use it)
+                $this->notifications->rememberWebUrl();
+                $this->rules->maybeTick();
+            });
+        } catch (\Throwable $e) {
+            FailOpen::log('The checks once a minute', $e);
+        }
     }
 
     /**

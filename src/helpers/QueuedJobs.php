@@ -69,9 +69,8 @@ final class QueuedJobs
         );
         // Without PHP-FPM the connection stays open until we're done: fine for our own tracking script and the control
         // panel's polling, which nobody waits for, not for a visitor's form sent by the site's script (R22-R-7)
-        $finish = array_filter(['fastcgi_finish_request', 'litespeed_finish_request'], 'function_exists');
         $isWaitedFor = $isSite && ($request->getActionSegments()[0] ?? null) !== 'abtestcraft';
-        if ($isRunByPage || ($finish === [] && ($type !== 'application/json' || $isWaitedFor))) {
+        if ($isRunByPage || (!EarlyEnd::isPossible() && ($type !== 'application/json' || $isWaitedFor))) {
             return;
         }
 
@@ -80,9 +79,7 @@ final class QueuedJobs
             if (Craft::$app->has('session', true)) {
                 Craft::$app->getSession()->close();
             }
-            foreach (array_slice($finish, 0, 1) as $function) {
-                $function();
-            }
+            EarlyEnd::now();
             App::maxPowerCaptain();
             $queue = Craft::$app->getQueue();
             // A job can queue another (a rules check its email)

@@ -639,6 +639,50 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->addStats($test, Test::VARIANT_VARIANT, $variant[0], $variant[1], goalType: $goalType);
     }
 
+    /**
+     * An ended test's numbers no longer change: its results are worked out once, from ten minutes after its end (until
+     * then a visit or a conversion can still be on its way). The Tests list worked them out again on every view.
+     */
+    public function testAnEndedTestsResultsAreKept(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['startedAt' => '-30 days']);
+        $this->setStats($test, [3000, 300], [3000, 390]);
+        $end = function (string $at) use ($plugin, $test): Test {
+            TestRecord::updateAll([
+                'status' => Test::STATUS_COMPLETED,
+                'endedAt' => Db::prepareDateForDb(new DateTime($at)),
+                'winnerVariant' => Test::VARIANT_VARIANT,
+            ], ['id' => $test->id]);
+
+            return $plugin->tests->getTestById((int) $test->id);
+        };
+        $visitors = fn(Test $test): array => [
+            $plugin->stats->getBatchTestStats([$test])[$test->id]['totalVisitors'],
+            $plugin->stats->getTestStats($test)['totalVisitors'],
+        ];
+
+        $justNow = $end('-5 minutes');
+        $this->assertSame([6000, 6000], $visitors($justNow));
+        $this->setStats($test, [3001, 300], [3000, 390]);
+        $this->assertSame([6001, 6001], $visitors($justNow));
+
+        $ended = $end('-20 minutes');
+        $first = $plugin->stats->getBatchTestStats([$ended]);
+        $this->assertSame([6001, 6001], $visitors($ended));
+        $this->setStats($test, [4000, 400], [4000, 520]);
+        $this->assertSame([6001, 6001], $visitors($ended));
+        $this->assertEquals($first, $plugin->stats->getBatchTestStats([$ended]), 'As it was worked out');
+
+        // Judged by another setting, it's worked out again. And when it's asked for
+        $plugin->getSettings()->significanceThreshold = 0.9;
+        $this->assertSame([8000, 8000], $visitors($ended));
+        $this->setStats($test, [5000, 500], [5000, 650]);
+        $this->assertSame([8000, 8000], $visitors($ended));
+        $plugin->stats->invalidateStatsCache((int) $test->id);
+        $this->assertSame([10000, 10000], $visitors($ended));
+    }
+
     public function testBatchStatsMatchSingleTestStats(): void
     {
         $test = $this->createTest(['startedAt' => '-10 days']);

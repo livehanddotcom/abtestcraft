@@ -20,16 +20,29 @@ use yii\db\IntegrityException;
 class TrackController extends Controller
 {
     /**
-     * Page views a visitor's beacon may report per minute. Every page view calls in (not only conversions), so the
-     * conversion limit would stop page-visit goals, and goals on other pages, for anyone viewing more than about ten
-     * pages a minute (skimming, or opening several links in tabs)
+     * Page views a visitor's beacon may report per minute, roughly (see PAGE_VISITS_PER_COUNT). Every page view calls
+     * in (not only conversions), so the conversion limit would stop page-visit goals, and goals on other pages, for
+     * anyone viewing more than about ten pages a minute (skimming, or opening several links in tabs)
      */
-    public const PAGE_VISIT_RATE_LIMIT = 120;
+    public const PAGE_VISIT_RATE_LIMIT = 240;
+
+    /**
+     * One page view in this many is written down, for that many. The limit only has to stop a script that calls in
+     * without a pause, and writing was the slowest part of the answer to every page view of everyone in a test. By
+     * chance, so someone may be stopped a little before the limit or after it, but not at half of it.
+     */
+    private const PAGE_VISITS_PER_COUNT = 10;
 
     /**
      * Allow anonymous access to tracking endpoints
      */
     protected array|int|bool $allowAnonymous = ['convert', 'page', 'script'];
+
+    /**
+     * For Snaptcha: it refuses everything visitors send without the field that it puts into the site's forms, and what
+     * the page script reports comes from no form
+     */
+    public bool $enableSnaptchaValidation = false;
 
     /**
      * Skip CSRF validation for the anonymous conversion beacon.
@@ -176,7 +189,13 @@ class TrackController extends Controller
             return $this->asJson(['success' => false]);
         }
 
-        if (!$this->checkRateLimit($visitorId, '__page__', self::PAGE_VISIT_RATE_LIMIT)) {
+        $isAllowed = $this->checkRateLimit(
+            $visitorId,
+            '__page__',
+            self::PAGE_VISIT_RATE_LIMIT,
+            self::PAGE_VISITS_PER_COUNT
+        );
+        if (!$isAllowed) {
             return $this->asJson(['success' => false, 'error' => 'Rate limited']);
         }
 
@@ -252,10 +271,15 @@ class TrackController extends Controller
      * @param string $visitorId Visitor ID from cookie
      * @param string $testHandle Test handle
      * @param int|null $limit Requests per minute (default: the Conversion Rate Limit setting)
+     * @param int $each Only one request in this many is written down, for that many (1: every request)
      * @return bool True if request is allowed, false if rate limited
      */
-    private function checkRateLimit(string $visitorId, string $testHandle, ?int $limit = null): bool
-    {
+    private function checkRateLimit(
+        string $visitorId,
+        string $testHandle,
+        ?int $limit = null,
+        int $each = 1,
+    ): bool {
         $settings = ABTestCraft::getInstance()->getSettings();
         $rateLimit = $limit ?? $settings->conversionRateLimit ?? 10;
 
@@ -278,38 +302,40 @@ class TrackController extends Controller
             $record = RateLimitRecord::find()
                 ->where(['cacheKey' => $cacheKey])
                 ->one();
+            $isExpired = $record && new DateTime($record->windowStart) < $windowStart;
 
+            // Check if over limit
+            if ($record && !$isExpired && $record->requestCount >= $rateLimit) {
+                return false;
+            }
+            if ($each > 1 && random_int(1, $each) !== 1) {
+                return true;
+            }
+
+            // Increment counter (in the database, so requests at the same moment each count)
+            if ($record && !$isExpired) {
+                RateLimitRecord::updateAllCounters(['requestCount' => $each], ['id' => $record->id]);
+                return true;
+            }
+
+            // If window has expired, reset the counter
             if ($record) {
-                $recordWindowStart = new DateTime($record->windowStart);
-
-                // If window has expired, reset the counter
-                if ($recordWindowStart < $windowStart) {
-                    $record->requestCount = 1;
-                    $record->windowStart = $now->format('Y-m-d H:i:s');
-                    $record->save();
-                    return true;
-                }
-
-                // Check if over limit
-                if ($record->requestCount >= $rateLimit) {
-                    return false;
-                }
-
-                // Increment counter (in the database, so requests at the same moment each count)
-                RateLimitRecord::updateAllCounters(['requestCount' => 1], ['id' => $record->id]);
+                $record->requestCount = $each;
+                $record->windowStart = $now->format('Y-m-d H:i:s');
+                $record->save();
                 return true;
             }
 
             // No existing record - create new one
             $record = new RateLimitRecord();
             $record->cacheKey = $cacheKey;
-            $record->requestCount = 1;
+            $record->requestCount = $each;
             $record->windowStart = $now->format('Y-m-d H:i:s');
             try {
                 $record->save();
             } catch (IntegrityException) {
                 // Another request from this visitor created it at the same moment: count this one there
-                RateLimitRecord::updateAllCounters(['requestCount' => 1], ['cacheKey' => $cacheKey]);
+                RateLimitRecord::updateAllCounters(['requestCount' => $each], ['cacheKey' => $cacheKey]);
             }
 
             return true;

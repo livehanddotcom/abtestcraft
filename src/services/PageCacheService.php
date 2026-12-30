@@ -6,24 +6,23 @@ namespace livehand\abtestcraft\services;
 
 use Craft;
 use craft\base\Component;
-use craft\base\Element;
 use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Entry;
 use craft\events\CancelableEvent;
 use craft\events\InvalidateElementCachesEvent;
 use craft\helpers\Db;
-use craft\helpers\StringHelper;
 use craft\services\Elements;
 use craft\web\Request as WebRequest;
 use craft\web\Response;
 use DateTime;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\TestedPages;
+use livehand\abtestcraft\helpers\VersionBlocks;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\ABTestCraft;
 use yii\base\Event;
 use yii\caching\TagDependency;
-use yii\db\Expression;
 
 /**
  * Page cache service - keeps full-page caches from breaking split tests
@@ -51,28 +50,6 @@ class PageCacheService extends Component
     private const BLITZ_SITE_URI_CLASS = 'putyourlightson\\blitz\\models\\SiteUriModel';
     private const BLITZ_CACHES_TABLE = '{{%blitz_caches}}';
     private const BLITZ_CACHE_REQUEST_CLASS = 'putyourlightson\\blitz\\services\\CacheRequestService';
-
-    /**
-     * The addresses of the pages kept out of Blitz, per site (see testedPageUris()), and the value that says which
-     * of them is current: a new one makes every site's map out of date
-     */
-    public const TESTED_PAGES_CACHE_KEY = 'abtestcraft.testedPages.';
-    public const TESTED_PAGES_GENERATION_KEY = 'abtestcraft.testedPagesGeneration';
-
-    /**
-     * How long a site's map is used at most. Changes to tests and to the pages below them make a new one at once;
-     * this is for what nothing reports: a tested page given a new address, or a map kept in another server's cache.
-     * Either way, a page missing from the map behaves as before (kept out of Blitz while it renders), and a page
-     * left in it only goes uncached that long.
-     */
-    private const TESTED_PAGES_DURATION = 300;
-
-    /**
-     * Most addresses in a site's map: it's read on every request Blitz could serve, so a test above 50,000 pages
-     * (R10) mustn't make it megabytes. Tested pages and variants' pages come first, then the pages below tested
-     * pages, nearest first; pages past this behave as before.
-     */
-    private static int $testedPagesLimit = 2000;
 
     /**
      * Stop Blitz serving a cached page to a preview link, whatever its query
@@ -114,168 +91,12 @@ class PageCacheService extends Component
                 return false;
             }
 
-            return self::isTestedPageUri((int) Craft::$app->getSites()->getCurrentSite()->id, $request->getPathInfo());
+            return TestedPages::has((int) Craft::$app->getSites()->getCurrentSite()->id, $request->getPathInfo());
         } catch (\Throwable $e) {
             FailOpen::log('Checking whether Blitz may cache the page', $e);
 
             return false;
         }
-    }
-
-    /**
-     * Whether a site's path (as Craft's router sees it: no page number, '' for the homepage) is a page the plugin
-     * always keeps out of Blitz while it renders:
-     * - a running test's page, the pages below it, and each variant's own page;
-     * - the same for a test whose winner is shown only to its group;
-     * - the winner's own page while a winner is shown to everyone.
-     * RoutingService::handleBeforeRender() and SeoService::injectSeoProtection() keep those out on every request.
-     */
-    public static function isTestedPageUri(int $siteId, string $path): bool
-    {
-        // Craft matches an element's address as it is or in lower case
-        $uri = mb_strtolower($path === '' ? Element::HOMEPAGE_URI : $path);
-
-        return isset(self::testedPageUris($siteId)[$uri]);
-    }
-
-    /**
-     * Make every site's map of tested pages out of date: tests or the pages below them changed. Done again once the
-     * caller's transaction commits, so a map made meanwhile from what was there before isn't kept.
-     */
-    public static function forgetTestedPages(): void
-    {
-        $forget = fn() => Craft::$app->getCache()->set(
-            self::TESTED_PAGES_GENERATION_KEY,
-            StringHelper::randomString(12),
-            0
-        );
-        try {
-            $forget();
-        } catch (\Throwable $e) {
-            FailOpen::log('Forgetting which pages are tested', $e);
-        }
-        if (Craft::$app->getDb()->getTransaction() !== null) {
-            FailOpen::afterCommit('Forgetting which pages are tested', $forget);
-        }
-    }
-
-    /**
-     * A site's map of tested pages (lower-case address => true), from Craft's cache, made again when it's out of date
-     *
-     * @return array<string, true>
-     */
-    private static function testedPageUris(int $siteId): array
-    {
-        $cache = Craft::$app->getCache();
-        $key = self::TESTED_PAGES_CACHE_KEY . $siteId;
-        $stored = $cache->multiGet([self::TESTED_PAGES_GENERATION_KEY, $key]);
-        $generation = $stored[self::TESTED_PAGES_GENERATION_KEY];
-        if (!is_string($generation)) {
-            $generation = StringHelper::randomString(12);
-            $cache->set(self::TESTED_PAGES_GENERATION_KEY, $generation, 0);
-        }
-        $map = $stored[$key];
-        if (is_array($map) && ($map['generation'] ?? null) === $generation && is_array($map['uris'] ?? null)) {
-            return $map['uris'];
-        }
-
-        $uris = self::findTestedPageUris($siteId);
-        $cache->set($key, ['generation' => $generation, 'uris' => $uris], self::TESTED_PAGES_DURATION);
-
-        return $uris;
-    }
-
-    /**
-     * @return array<string, true>
-     */
-    private static function findTestedPageUris(int $siteId): array
-    {
-        $tests = ABTestCraft::getInstance()->tests;
-        $entryIds = [];
-        $winners = [];
-        // Tests whose original page and the pages below it are kept out
-        $withPages = [];
-        foreach ([...$tests->getActiveTests($siteId), ...$tests->getServingTests()] as $test) {
-            if ((int) $test->siteId !== $siteId) {
-                continue;
-            }
-            if ($test->isRunning()) {
-                $withPages[] = (int) $test->id;
-                $entryIds[(int) $test->controlEntryId] = true;
-                // Each variant's own page carries the test's noindex and canonical (SeoService::injectSeoProtection())
-                foreach ($test->getVariants() as $variant) {
-                    if ($variant->entryId) {
-                        $entryIds[(int) $variant->entryId] = true;
-                    }
-                }
-            } elseif ($test->isServingWinner()) {
-                $winner = $test->getVariant((string) $test->winnerVariant)?->entryId;
-                if ($winner) {
-                    $winners[(int) $test->controlEntryId][] = (int) $winner;
-                }
-                if ($test->isServingWinnerToGroup()) {
-                    $withPages[] = (int) $test->id;
-                    $entryIds[(int) $test->controlEntryId] = true;
-                }
-            }
-        }
-        // SeoService only adds noindex to a shown winner's own page while the original is live.
-        if ($winners !== []) {
-            $live = Entry::find()->siteId($siteId)->id(array_keys($winners))->status(Entry::STATUS_LIVE)->ids();
-            foreach ($live as $id) {
-                foreach ($winners[$id] as $winner) {
-                    $entryIds[$winner] = true;
-                }
-            }
-        }
-        unset($entryIds[0]);
-        if ($withPages === []) {
-            return self::urisOf(array_slice(array_keys($entryIds), 0, self::$testedPagesLimit), $siteId);
-        }
-
-        // The pages below them, nearest first (a page below two tests by its nearer one)
-        $room = self::$testedPagesLimit - count($entryIds);
-        $below = $room <= 0 ? [] : (new Query())
-            ->select(['descendantEntryId'])
-            ->from('{{%abtestcraft_test_descendants}}')
-            ->where([
-                'testId' => $withPages,
-                'siteId' => $siteId,
-            ])
-            ->andWhere(['not', ['descendantEntryId' => array_keys($entryIds)]])
-            ->groupBy(['descendantEntryId'])
-            ->orderBy(new Expression('MIN([[depth]]), [[descendantEntryId]]'))
-            ->limit($room)
-            ->column();
-        foreach ($below as $id) {
-            $entryIds[(int) $id] = true;
-        }
-
-        return self::urisOf(array_slice(array_keys($entryIds), 0, self::$testedPagesLimit), $siteId);
-    }
-
-    /**
-     * Entries' addresses on a site, in lower case
-     *
-     * @param int[] $entryIds
-     * @return array<string, true>
-     */
-    private static function urisOf(array $entryIds, int $siteId): array
-    {
-        $uris = [];
-        foreach (array_chunk($entryIds, 500) as $ids) {
-            $found = (new Query())
-                ->select(['uri'])
-                ->from(Table::ELEMENTS_SITES)
-                ->where(['elementId' => $ids, 'siteId' => $siteId])
-                ->andWhere(['not', ['uri' => null]])
-                ->column();
-            foreach ($found as $uri) {
-                $uris[mb_strtolower((string) $uri)] = true;
-            }
-        }
-
-        return $uris;
     }
 
     /**
@@ -351,8 +172,8 @@ class PageCacheService extends Component
 
         // Craft's `{% cache %}` blocks are stored by URL, and every version of
         // a tested page has the same URL: one visitor's version would be
-        // shown to everyone. Render them fresh on this page.
-        Craft::$app->getConfig()->getGeneral()->enableTemplateCaching = false;
+        // shown to everyone. (RoutingService has them kept by version instead.)
+        VersionBlocks::switchOff();
 
         // Templates (`{% header %}`) or other plugins can still replace that
         // header later in the request, e.g. with `public, max-age=3600`, which
@@ -454,6 +275,12 @@ class PageCacheService extends Component
         if (!headers_sent()) {
             header_remove($name);
         }
+    }
+
+    /** What Blitz makes every page say that it didn't store, so it's no word of the page's own. Null without Blitz. */
+    public function getBlitzCacheControl(): ?string
+    {
+        return $this->getBlitz()?->settings->defaultCacheControlHeader ?? null;
     }
 
     /**

@@ -1,0 +1,286 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\helpers;
+
+use Craft;
+use craft\base\Element;
+use craft\db\Query;
+use craft\db\Table;
+use craft\elements\Entry;
+use craft\helpers\StringHelper;
+use craft\web\Request as WebRequest;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\readypages\OtherCaches;
+use yii\db\Expression;
+
+/**
+ * The addresses of a site's pages that page caches must leave alone, kept in Craft's cache: for what has to know before
+ * Craft looks up the page (Blitz, ready pages). It only saves work. Whether a page is in a test is asked from the
+ * database when it renders, and one missing here is kept out of page caches then.
+ */
+final class TestedPages
+{
+    private const ADDRESSES = 'abtestcraft.testedPageIds.';
+
+    /** The value that says which maps are current: a new one makes every site's out of date */
+    public const GENERATION_KEY = 'abtestcraft.testedPagesGeneration';
+
+    /**
+     * How long a map is used at most. Changes to tests and to the pages below them make a new one at once; this is for
+     * what nothing reports: a tested page given a new address, or a map kept in another server's cache.
+     */
+    private const DURATION = 300;
+
+    /**
+     * Most addresses in a map: it's read on every page view, so a test above 50,000 pages (R10) mustn't make it
+     * megabytes. Tested pages and variants' pages come first, then the pages below tested pages, nearest first.
+     */
+    private static int $limit = 2000;
+
+    /**
+     * What this request has read, by site ID: it's asked several times before Craft looks up the page
+     *
+     * @var array{\WeakReference<object>, array<int, array{string|null, array<array-key, int>|null}>}|null
+     */
+    private static ?array $read = null;
+
+    /**
+     * Whether a site's path (as Craft's router sees it: no page number, '' for the homepage) is a page the plugin
+     * always keeps out of Blitz while it renders:
+     * - a running test's page, the pages below it, and each variant's own page;
+     * - the same for a test whose winner is shown only to its group;
+     * - the winner's own page while a winner is shown to everyone.
+     * RoutingService::handleBeforeRender() and SeoService::injectSeoProtection() keep those out on every request.
+     */
+    public static function has(int $siteId, string $path): bool
+    {
+        // Craft matches an element's address as it is or in lower case
+        return isset(self::addresses($siteId)[mb_strtolower($path === '' ? Element::HOMEPAGE_URI : $path)]);
+    }
+
+    /**
+     * The running test a page is in, by the page's address: its own (or in lower case), as links to it have it
+     *
+     * @return array{int, string}|null The test's ID, negative for a page below the tested one; and the generation()
+     */
+    public static function testAt(int $siteId, string $path): ?array
+    {
+        $testId = self::addresses($siteId)[$path === '' ? Element::HOMEPAGE_URI : $path] ?? 0;
+
+        return $testId === 0 ? null : [$testId, (string) self::generation($siteId)];
+    }
+
+    /**
+     * Every page in a running test that has its address in the map. That's made again first, for people: one with a new
+     * address is still at the old one in it, where another test's page can be by now.
+     *
+     * @return array<array-key, int> As testAt() has it, by the address as it is
+     */
+    public static function inRunningTests(int $siteId): array
+    {
+        $tests = array_filter(self::addresses($siteId, isMadeAgain: true));
+        // (One with capitals is in it in lower case too)
+        foreach (array_map('strval', array_keys($tests)) as $address) {
+            if (mb_strtolower($address) !== $address) {
+                unset($tests[mb_strtolower($address)]);
+            }
+        }
+
+        return $tests;
+    }
+
+    /** What's another after every change to a test, or to the pages below one. Null when the cache was just emptied. */
+    public static function generation(int $siteId): ?string
+    {
+        return self::stored($siteId)[0];
+    }
+
+    /**
+     * Make every site's maps out of date: tests or the pages below them changed. Done again once the caller's
+     * transaction commits, so a map made meanwhile from what was there before isn't kept.
+     */
+    public static function forget(): void
+    {
+        $isToldHere = self::forgetHere();
+        if (Craft::$app->getDb()->getTransaction() === null) {
+            OtherCaches::tell($isToldHere);
+        } else {
+            FailOpen::afterCommit(
+                'Forgetting which pages are tested',
+                static fn() => OtherCaches::tell(self::forgetHere()),
+            );
+        }
+    }
+
+    /** @return bool Whether Craft's cache could be told */
+    private static function forgetHere(): bool
+    {
+        self::$read = null;
+        try {
+            return Craft::$app->getCache()->set(self::GENERATION_KEY, StringHelper::randomString(12), 0);
+        } catch (\Throwable $e) {
+            FailOpen::log('Forgetting which pages are tested', $e);
+
+            return false;
+        }
+    }
+
+    /**
+     * A site's map, made again when it's out of date.
+     *
+     * Empty when Craft's cache doesn't even have the value that says which is current. Then it was just emptied, or it
+     * keeps nothing (misconfigured, or full: R10): a map made on every page view would cost more than it saves.
+     *
+     * @return array<array-key, int>
+     */
+    private static function addresses(int $siteId, bool $isMadeAgain = false): array
+    {
+        [$generation, $addresses] = self::stored($siteId);
+        if ($generation === null || ($addresses !== null && !$isMadeAgain)) {
+            return $addresses ?? [];
+        }
+        // (From the primary database: a copy that's a moment behind would leave out the change this is made after)
+        $addresses = LockWait::bounded(
+            static fn() => Craft::$app->getDb()->usePrimary(static fn() => self::findAddresses($siteId))
+        );
+        self::$read[1][$siteId] = [$generation, $addresses];
+        try {
+            Craft::$app->getCache()->set(self::ADDRESSES . $siteId, [$generation, $addresses], self::DURATION);
+        } catch (\Throwable $e) {
+            FailOpen::log('Keeping which pages are tested', $e);
+        }
+
+        return $addresses;
+    }
+
+    /** @return array{string|null, array<array-key, int>|null} The generation, and the map if there's one of it */
+    private static function stored(int $siteId): array
+    {
+        $request = Craft::$app->getRequest();
+        // (Read each time in a queue worker: its one request goes on for days)
+        if (self::$read === null || !$request instanceof WebRequest || self::$read[0]->get() !== $request) {
+            self::$read = [\WeakReference::create($request), []];
+        }
+        if (isset(self::$read[1][$siteId])) {
+            return self::$read[1][$siteId];
+        }
+
+        $cache = Craft::$app->getCache();
+        $found = $cache->multiGet([self::GENERATION_KEY, self::ADDRESSES . $siteId]);
+        $generation = $found[self::GENERATION_KEY] ?? null;
+        $generation = is_string($generation) ? $generation : null;
+        if ($generation === null) {
+            $cache->set(self::GENERATION_KEY, StringHelper::randomString(12), 0);
+        }
+        [$madeFor, $addresses] = ((array) ($found[self::ADDRESSES . $siteId] ?? null)) + [null, null];
+        $isCurrent = $madeFor === $generation && is_array($addresses);
+
+        return self::$read[1][$siteId] = [$generation, $isCurrent ? $addresses : null];
+    }
+
+    /**
+     * @return array<array-key, int> By address in lower case (and as it is), the ID of the running test the page is in:
+     *         negative for a page below the tested one, 0 for a page that's only kept out of Blitz
+     */
+    private static function findAddresses(int $siteId): array
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $entryIds = [];
+        $winners = [];
+        // Tests whose original page and the pages below it are kept out
+        $withPages = [];
+        $running = [];
+        foreach ([...$tests->getActiveTests($siteId), ...$tests->getServingTests()] as $test) {
+            if ((int) $test->siteId !== $siteId) {
+                continue;
+            }
+            if ($test->isRunning()) {
+                $withPages[] = $running[] = (int) $test->id;
+                $entryIds[(int) $test->controlEntryId] = (int) $test->id;
+                // Each variant's own page carries the test's noindex and canonical (SeoService::injectSeoProtection())
+                foreach ($test->getVariants() as $variant) {
+                    if ($variant->entryId) {
+                        $entryIds[(int) $variant->entryId] ??= 0;
+                    }
+                }
+            } elseif ($test->isServingWinner()) {
+                $winner = $test->getVariant((string) $test->winnerVariant)?->entryId;
+                if ($winner) {
+                    $winners[(int) $test->controlEntryId][] = (int) $winner;
+                }
+                if ($test->isServingWinnerToGroup()) {
+                    $withPages[] = (int) $test->id;
+                    $entryIds[(int) $test->controlEntryId] ??= 0;
+                }
+            }
+        }
+        // SeoService only adds noindex to a shown winner's own page while the original is live.
+        if ($winners !== []) {
+            $live = Entry::find()->siteId($siteId)->id(array_keys($winners))->status(Entry::STATUS_LIVE)->ids();
+            foreach ($live as $id) {
+                foreach ($winners[$id] as $winner) {
+                    $entryIds[$winner] ??= 0;
+                }
+            }
+        }
+        unset($entryIds[0]);
+        if ($withPages === []) {
+            return self::addressesOf(array_slice($entryIds, 0, self::$limit, true), $siteId);
+        }
+
+        // The pages below them, nearest first (a page below two tests by its nearer one)
+        $room = self::$limit - count($entryIds);
+        $below = $room <= 0 ? [] : (new Query())
+            ->select(['descendantEntryId'])
+            ->from('{{%abtestcraft_test_descendants}}')
+            ->where([
+                'testId' => $withPages,
+                'siteId' => $siteId,
+            ])
+            ->groupBy(['descendantEntryId'])
+            ->orderBy(new Expression('MIN([[depth]]), [[descendantEntryId]]'))
+            ->limit($room)
+            ->column();
+        // ... each in its nearest running test, as CascadeService::getCascadeInfo() has it. (A test's own page is in
+        // that one, and a variant's page is below its own test too.)
+        $nearest = $below === [] || $running === [] ? [] : (new Query())
+            ->select(['descendantEntryId', 'testId'])
+            ->from('{{%abtestcraft_test_descendants}}')
+            ->where(['testId' => $running, 'siteId' => $siteId, 'descendantEntryId' => $below])
+            ->orderBy(['depth' => SORT_DESC])
+            ->all();
+        $testIds = array_column($nearest, 'testId', 'descendantEntryId');
+        foreach ($below as $id) {
+            $isOwnPage = ($entryIds[(int) $id] ?? 0) > 0;
+            $entryIds[(int) $id] = $isOwnPage ? $entryIds[(int) $id] : -(int) ($testIds[$id] ?? 0);
+        }
+
+        return self::addressesOf(array_slice($entryIds, 0, self::$limit, true), $siteId);
+    }
+
+    /**
+     * Entries' addresses on a site, in lower case and as they are
+     *
+     * @param array<int, int> $entryIds The test each is in, by entry ID
+     * @return array<array-key, int> The same by address
+     */
+    private static function addressesOf(array $entryIds, int $siteId): array
+    {
+        $uris = [];
+        foreach (array_chunk(array_keys($entryIds), 500) as $ids) {
+            $found = (new Query())
+                ->select(['elementId', 'uri'])
+                ->from(Table::ELEMENTS_SITES)
+                ->where(['elementId' => $ids, 'siteId' => $siteId])
+                ->andWhere(['not', ['uri' => null]])
+                ->all();
+            foreach ($found as ['elementId' => $id, 'uri' => $uri]) {
+                $uris[mb_strtolower((string) $uri)] = $uris[(string) $uri] = $entryIds[(int) $id];
+            }
+        }
+
+        return $uris;
+    }
+}

@@ -15,6 +15,7 @@ use craft\models\Section;
 use craft\services\Elements;
 use craft\services\Plugins;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\TestedPages;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
@@ -76,7 +77,7 @@ class PageCacheIntegrationTest extends Unit
             }
         }
         // Tests deleted above (deleteAll() skips the record's own events) mustn't stay in the map of tested pages
-        PageCacheService::forgetTestedPages();
+        TestedPages::forget();
     }
 
     public function recordInvalidatedTags(InvalidateElementCachesEvent $event): void
@@ -2076,7 +2077,7 @@ class PageCacheIntegrationTest extends Unit
         $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
         $other = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
         $siteId = (int) $parent->siteId;
-        $tested = fn(Entry $page) => PageCacheService::isTestedPageUri($siteId, (string) $page->uri);
+        $tested = fn(Entry $page) => TestedPages::has($siteId, (string) $page->uri);
         $tests = ABTestCraft::getInstance()->tests;
 
         $test = $this->createTest($parent, $variant);
@@ -2086,12 +2087,12 @@ class PageCacheIntegrationTest extends Unit
         $this->assertTrue($tested($parent), 'The tested page');
         $this->assertTrue($tested($child), 'A page below it');
         $this->assertTrue(
-            PageCacheService::isTestedPageUri($siteId, strtoupper((string) $parent->uri)),
+            TestedPages::has($siteId, strtoupper((string) $parent->uri)),
             'In any case: Craft matches the address that way too'
         );
         $this->assertTrue($tested($variant), 'The variant entry\'s own page: it carries the test\'s noindex');
         $this->assertFalse($tested($other));
-        $this->assertFalse(PageCacheService::isTestedPageUri($siteId + 1000, (string) $parent->uri), 'Only on its site');
+        $this->assertFalse(TestedPages::has($siteId + 1000, (string) $parent->uri), 'Only on its site');
 
         $this->assertTrue($tests->pauseTest($tests->getTestById((int) $test->id)));
         $this->assertFalse($tested($parent), 'Paused: Blitz may cache it again at once');
@@ -2122,9 +2123,9 @@ class PageCacheIntegrationTest extends Unit
             ));
             $this->assertSame($toGroup, $tests->getTestById((int) $test->id)->isServingWinnerToGroup(), $label);
             $shown[$label] = [
-                PageCacheService::isTestedPageUri((int) $parent->siteId, (string) $parent->uri),
-                PageCacheService::isTestedPageUri((int) $parent->siteId, (string) $child->uri),
-                PageCacheService::isTestedPageUri((int) $parent->siteId, (string) $variant->uri),
+                TestedPages::has((int) $parent->siteId, (string) $parent->uri),
+                TestedPages::has((int) $parent->siteId, (string) $child->uri),
+                TestedPages::has((int) $parent->siteId, (string) $variant->uri),
             ];
         }
 
@@ -2144,8 +2145,8 @@ class PageCacheIntegrationTest extends Unit
         foreach ([true, false, true] as $enabled) {
             $parent->enabled = $enabled;
             $this->assertTrue(Craft::$app->getElements()->saveElement($parent));
-            PageCacheService::forgetTestedPages();
-            $this->assertSame($enabled, PageCacheService::isTestedPageUri((int) $winner->siteId, (string) $winner->uri));
+            TestedPages::forget();
+            $this->assertSame($enabled, TestedPages::has((int) $winner->siteId, (string) $winner->uri));
         }
     }
 
@@ -2159,7 +2160,7 @@ class PageCacheIntegrationTest extends Unit
         $grandchild = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId, (int) $child->id);
         $variant = $this->makePage($parent->sectionId, $parent->typeId, $parent->siteId);
         $siteId = (int) $parent->siteId;
-        $limit = new \ReflectionProperty(PageCacheService::class, 'testedPagesLimit');
+        $limit = new \ReflectionProperty(TestedPages::class, 'limit');
         $was = $limit->getValue();
 
         try {
@@ -2192,14 +2193,14 @@ class PageCacheIntegrationTest extends Unit
                 ->having(new \yii\db\Expression('MIN([[depth]]) = 1'))
                 ->column();
             $limit->setValue(null, count($first) + count(array_diff(array_map('intval', $levelOne), array_keys($first))));
-            PageCacheService::forgetTestedPages();
+            TestedPages::forget();
 
-            $this->assertTrue(PageCacheService::isTestedPageUri($siteId, (string) $parent->uri));
-            $this->assertTrue(PageCacheService::isTestedPageUri($siteId, (string) $child->uri), 'Nearest first');
-            $this->assertFalse(PageCacheService::isTestedPageUri($siteId, (string) $grandchild->uri), 'Past the limit');
+            $this->assertTrue(TestedPages::has($siteId, (string) $parent->uri));
+            $this->assertTrue(TestedPages::has($siteId, (string) $child->uri), 'Nearest first');
+            $this->assertFalse(TestedPages::has($siteId, (string) $grandchild->uri), 'Past the limit');
         } finally {
             $limit->setValue(null, $was);
-            PageCacheService::forgetTestedPages();
+            TestedPages::forget();
         }
     }
 
@@ -2212,8 +2213,8 @@ class PageCacheIntegrationTest extends Unit
         $cache = Craft::$app->getCache();
         $transaction = Craft::$app->getDb()->beginTransaction();
         try {
-            PageCacheService::forgetTestedPages();
-            $during = $cache->get(PageCacheService::TESTED_PAGES_GENERATION_KEY);
+            TestedPages::forget();
+            $during = $cache->get(TestedPages::GENERATION_KEY);
             $transaction->commit();
         } catch (\Throwable $e) {
             $transaction->rollBack();
@@ -2221,7 +2222,7 @@ class PageCacheIntegrationTest extends Unit
         }
 
         $this->assertIsString($during);
-        $this->assertNotSame($during, $cache->get(PageCacheService::TESTED_PAGES_GENERATION_KEY));
+        $this->assertNotSame($during, $cache->get(TestedPages::GENERATION_KEY));
     }
 
     /**

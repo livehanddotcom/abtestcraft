@@ -51,6 +51,9 @@ final class Decision
     /** Their version was switched off by the guardrail: the original, uncounted (cookies still renewed) */
     public const SWITCHED_OFF = 'switchedOff';
 
+    /** Whom the original is shown to without being in the test (sharedAs()) */
+    public const UNCOUNTED = 'uncounted';
+
     /**
      * @param string $kind One of the constants
      * @param Test|null $test The test that decided
@@ -100,5 +103,22 @@ final class Decision
     public function isCascaded(): bool
     {
         return $this->cascade !== null;
+    }
+
+    /**
+     * On a running test's page: what everyone has who gets the same from the plugin as this visitor. Their version, or
+     * `uncounted`. Null when what they get now isn't what they, or others, get next.
+     */
+    public function sharedAs(): ?string
+    {
+        if ($this->isFormAnswer || $this->isFramePrefetch || $this->previewLink !== null) {
+            return null;
+        }
+
+        return match ($this->kind) {
+            self::IN_TEST => $this->version,
+            self::EXCLUDED, self::NOT_JOINING, self::SWITCHED_OFF => self::UNCOUNTED,
+            default => null,
+        };
     }
 }

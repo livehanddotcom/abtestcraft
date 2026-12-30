@@ -73,10 +73,13 @@ class TestsWidget extends Widget
             ?: strnatcasecmp((string) $a['test']->name, (string) $b['test']->name));
 
         $user = Craft::$app->getUser()->getIdentity();
+        $more = array_slice($rows, self::LIMIT);
 
         return Craft::$app->getView()->renderTemplate('abtestcraft/_widgets/tests', [
             'rows' => array_slice($rows, 0, self::LIMIT),
-            'more' => max(0, count($rows) - self::LIMIT),
+            'more' => count($more),
+            // (The tests page lists one site's)
+            'moreBySite' => array_count_values(array_map(static fn(array $row) => (int) $row['test']->siteId, $more)),
             'showSite' => Craft::$app->getIsMultiSite(),
             'canManage' => ABTestCraft::canManageTests(Craft::$app->getUser()->getIdentity()),
             // Resuming needs the test's page (as the Resume button on the results page does)

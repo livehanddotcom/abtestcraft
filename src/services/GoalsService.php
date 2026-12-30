@@ -8,6 +8,7 @@ use Craft;
 use craft\base\Component;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\Json;
+use livehand\abtestcraft\helpers\TestedPages;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
@@ -171,6 +172,8 @@ class GoalsService extends Component
             }
 
             $transaction->commit();
+            // The script on the test's pages has its goals in it
+            TestedPages::forget();
             return true;
         } catch (\Exception $e) {
             $transaction->rollBack();

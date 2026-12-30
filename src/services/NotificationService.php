@@ -14,6 +14,7 @@ use craft\i18n\Locale;
 use DateTime;
 use DateTimeZone;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\helpers\Percent;
 use livehand\abtestcraft\helpers\QueuedJobs;
 use livehand\abtestcraft\helpers\SiteTime;
@@ -1117,10 +1118,12 @@ class NotificationService extends Component
                 return;
             }
 
-            $state = ABTestCraft::getInstance()->state;
-            if ($state->get(self::WEB_URL_KEY) !== $webUrl) {
-                $state->set(self::WEB_URL_KEY, $webUrl);
-            }
+            LockWait::bounded(static function () use ($webUrl): void {
+                $state = ABTestCraft::getInstance()->state;
+                if ($state->get(self::WEB_URL_KEY) !== $webUrl) {
+                    $state->set(self::WEB_URL_KEY, $webUrl);
+                }
+            });
             $cache->set(self::WEB_URL_CACHE_KEY, $webUrl, 3600);
         } catch (\Throwable $e) {
             Craft::warning('Could not remember the site address for email links: ' . $e->getMessage(), __METHOD__);

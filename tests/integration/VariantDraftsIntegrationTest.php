@@ -2936,6 +2936,50 @@ class VariantDraftsIntegrationTest extends Unit
         }
     }
 
+    /**
+     * R51-K-1: the same inside a group. When an entry inside one of its cards is saved, Craft makes the variant's group
+     * newer than the draft of its slideout, and merges the one into the other as the slideout is saved. A card that only
+     * the variant has went back to its old place (Craft 5.12.6 and later)
+     *
+     * @group needs-slideouts
+     * @dataProvider eachOfTwoLanguages
+     */
+    public function testAVariantKeepsTheOrderInAGroupWhenABlockInThereGetsALine(int $changedIn): void
+    {
+        $on = $this->testWithSlideouts(2);
+        ['page' => $page, 'test' => $test, 'matrix' => $matrix, 'inner' => $inner, 'group' => $group, 'item' => $item] = $on;
+        [$lines, $lineType] = $this->linesIn($on);
+        $ids = array_map(fn(Entry $y) => (string) $y->id, $this->blocksOf($this->blocksOf($page, $matrix)[0], $inner));
+        $this->saveBlocks($test->getVariantEntry(), $matrix, ['X', 'K'], [
+            'X' => $group('X', ['sortOrder' => [...$ids, 'new1'], 'entries' => [
+                $ids[0] => $item('Y1 (variant)'),
+                'new1' => $item('Y4'),
+            ]]),
+        ]);
+        $variantId = (int) $test->getVariantEntry()->id;
+        $siteIds = Entry::find()->id($page->id)->site('*')->status(null)->orderBy(['siteId' => SORT_ASC])->select(['elements_sites.siteId'])->column();
+        $in = fn(int $id, int $language): Entry => Entry::find()->id($id)->drafts(null)->siteId($siteIds[$language])->status(null)->one();
+
+        $form = EntryForm::of($in($variantId, $changedIn), $this->admin);
+        $x = $form->open($matrix, 'X');
+        $x->sort($inner, ['Y4', $x->shown($inner)[0], 'Y2', 'Y3']);
+        Clock::nextSecond();
+        $x->open($inner, $x->shown($inner)[1])->add($lines->handle, $lineType, 'Z')->save();
+        $x->save();
+        $form->save();
+        RequestEnd::reach();
+
+        $check = function (int $id, string $what) use ($in, $on): void {
+            foreach ([0, 1] as $language) {
+                $shown = array_slice($this->shown($in($id, $language), $on), 1, 4);
+                $this->assertSame(['- Y4', '- Y1', '- Y2', '- Y3'], array_map(fn($y) => substr($y, 0, 4), $shown), "{$what}, {$language}");
+            }
+        };
+        $check($variantId, 'The variant');
+        $this->publishWinner($test);
+        $check((int) $page->id, 'Published');
+    }
+
     private function checkBlockOrderSurvivesAPageSave(string $then): void
     {
         $sites = Craft::$app->getSites()->getAllSites();

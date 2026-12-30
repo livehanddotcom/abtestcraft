@@ -13,6 +13,7 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\log\RecentProblemsTarget;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\readypages\Report;
 use livehand\abtestcraft\records\TestRecord;
 
 /**
@@ -143,6 +144,11 @@ class DiagnosticsService extends Component
             : 'none');
         $lines[] = '';
 
+        $lines[] = '## Ready pages';
+        $ready = $this->safe(fn() => Report::lines($test, $hideNames), ['- could not be read']);
+        array_push($lines, ...array_map(static fn(string $line) => self::maskPersonalData($line), $ready));
+        $lines[] = '';
+
         // Craft Commerce (1.9.0): counts only, never customers or orders
         $lines[] = '## Craft Commerce';
         array_push($lines, ...$this->safe(fn() => $plugin->commerce->getDiagnosticLines(), ['- could not be read']));
@@ -160,12 +166,7 @@ class DiagnosticsService extends Component
             $lines[] = '- none recorded';
         }
         foreach ($problems as $problem) {
-            // Visitors' IP addresses (in rate limit warnings, say) are visitor data: never included
-            // Email addresses (of people who get emails) never either
-            // Secrets too, whatever a message quotes
-            $message = self::maskSecrets(self::maskVisitorIds(
-                self::maskEmailAddresses(self::maskIpAddresses((string) $problem['message']))
-            ));
+            $message = self::maskPersonalData((string) $problem['message']);
             $lines[] = "- {$problem['time']} {$problem['level']} [{$problem['category']}] {$message}";
         }
 
@@ -328,6 +329,15 @@ class DiagnosticsService extends Component
         $text = (string) preg_replace('#https?://[^\s"\'<>)]+#i', '[url]', $text);
 
         return self::maskEmailAddresses($text);
+    }
+
+    /**
+     * Visitors' IP addresses (in rate limit warnings, say) are visitor data: never included. Email addresses (of
+     * people who get emails) never either, nor secrets, whatever a message quotes.
+     */
+    private static function maskPersonalData(string $text): string
+    {
+        return self::maskSecrets(self::maskVisitorIds(self::maskEmailAddresses(self::maskIpAddresses($text))));
     }
 
     /**

@@ -326,14 +326,13 @@ class VersionDecider extends Component
         $plugin = ABTestCraft::getInstance();
         // The response depends on the visitor's variant cookie, so it must never be stored in a shared/full-page
         // cache (Blitz, CDN, proxy): every decision here is `excluded`
-        $decision = fn(string $kind, string $reason, array $more = []) => new Decision(...[
-            'kind' => $kind,
-            'test' => $test,
-            'excluded' => true,
-            'cascade' => $cascade,
-            'reason' => $reason,
-            ...$more,
-        ]);
+        $decision = fn(string $kind, string $reason) => new Decision(
+            kind: $kind,
+            test: $test,
+            excluded: true,
+            cascade: $cascade,
+            reason: $reason,
+        );
 
         // Blitz's cache generator isn't a real visitor: render the control without assigning a variant, setting
         // cookies, or counting an impression
@@ -353,6 +352,26 @@ class VersionDecider extends Component
             }
         }
 
+        return $this->decideVisitor($test, $cascade);
+    }
+
+    /**
+     * What a visitor gets on a page of a running test whose versions are all there. Asks only the request, and what
+     * the plugin knows about the visitor: a page that's ready is sent without looking the page up (ReadyPagesService).
+     *
+     * @param array<string, mixed>|null $cascade When the page is below the tested one
+     */
+    public function decideVisitor(Test $test, ?array $cascade): Decision
+    {
+        $plugin = ABTestCraft::getInstance();
+        $decision = fn(string $kind, string $reason, array $more = []) => new Decision(...[
+            'kind' => $kind,
+            'test' => $test,
+            'excluded' => true,
+            'cascade' => $cascade,
+            'reason' => $reason,
+            ...$more,
+        ]);
         $filter = $plugin->visitorFilter;
 
         // A browser fetching the page ahead of a visit that may never come (speculation rules, prefetch links, the

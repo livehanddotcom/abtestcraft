@@ -12,6 +12,7 @@ use craft\helpers\Db;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\ResultFacts;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\Statistics;
 use livehand\abtestcraft\helpers\WinnerRule;
@@ -54,6 +55,12 @@ class StatsService extends Component
 
     private const CACHE_PREFIX = 'abtestcraft_stats_v11_';
 
+    /** The same without the days and the groups, for the lists */
+    private const SUMMARY_PREFIX = 'abtestcraft_stats_summary_';
+
+    /** An ended test's results are kept from this many seconds after its end */
+    private const FINAL_AFTER = 600;
+
     /** State key (plus the test's ID) of what was seen each time the test was judged: see WinnerRule */
     public const LOOKS_KEY = 'winnerLooks.';
     public const PAGE_CHANGES_KEY = 'pageChanges.';
@@ -73,6 +80,9 @@ class StatsService extends Component
      */
     private array $built = [];
 
+    /** Whether orders couldn't be read: results without them aren't kept */
+    private bool $isRevenueUnread = false;
+
     /**
      * Each visitor's revenue counts up to this percentile of buyers' revenue,
      * all versions together (blind to version). Null: no cap. Not a setting:
@@ -80,9 +90,9 @@ class StatsService extends Component
      */
     public ?float $revenueCapPercentile = 0.99;
 
-
     /**
-     * Summary stats for several tests from one query (Tests index page)
+     * Summary stats for several tests from one query (Tests index page). An ended test's numbers no longer change:
+     * they're worked out once.
      *
      * @param Test[] $tests
      * @return array<int, array> Keyed by test ID
@@ -93,8 +103,59 @@ class StatsService extends Component
             return [];
         }
 
+        ABTestCraft::getInstance()->variants->preload(array_map(fn(Test $test) => (int) $test->id, $tests));
+
+        return ResultFacts::during(array_map(fn(Test $test) => $test->id, $tests), function () use ($tests): array {
+            $kept = $this->keptSummaries($tests);
+            $open = array_filter($tests, fn(Test $test) => !isset($kept[$test->id]));
+            $worked = $open === [] ? [] : $this->workOutSummaries($open);
+            foreach ($this->isRevenueUnread ? [] : $open as $test) {
+                if ($this->isFinal($test)) {
+                    $summary = ['fingerprint' => $this->getFingerprint($test), 'stats' => $worked[$test->id]];
+                    Craft::$app->getCache()->set(self::SUMMARY_PREFIX . $test->id, $summary, 0);
+                }
+            }
+
+            $result = [];
+            foreach ($tests as $test) {
+                $result[$test->id] = $kept[$test->id] ?? $worked[$test->id];
+            }
+
+            return $result;
+        });
+    }
+
+    /**
+     * @param Test[] $tests
+     * @return array<int, array> The ended ones' summaries, as they were worked out before, by test ID
+     */
+    private function keptSummaries(array $tests): array
+    {
+        $ended = [];
+        foreach ($tests as $test) {
+            if ($this->isFinal($test)) {
+                $ended[self::SUMMARY_PREFIX . $test->id] = $test;
+            }
+        }
+        $kept = [];
+        foreach ($ended === [] ? [] : Craft::$app->getCache()->multiGet(array_keys($ended)) as $key => $summary) {
+            $test = $ended[$key];
+            if (is_array($summary) && ($summary['fingerprint'] ?? null) === $this->getFingerprint($test)) {
+                $kept[(int) $test->id] = $summary['stats'];
+            }
+        }
+
+        return $kept;
+    }
+
+    /**
+     * @param Test[] $tests
+     * @return array<int, array> By test ID
+     */
+    private function workOutSummaries(array $tests): array
+    {
+        $this->isRevenueUnread = false;
         $ids = array_map(fn(Test $test) => (int) $test->id, $tests);
-        ABTestCraft::getInstance()->variants->preload($ids);
         $totals = $this->loadTotals($ids);
         $revenue = $this->loadRevenue(array_map(
             fn(Test $test) => (int) $test->id,
@@ -122,6 +183,11 @@ class StatsService extends Component
      */
     public function getTestStats(Test $test): array
     {
+        return ResultFacts::during([$test->id], fn(): array => $this->workOutTestStats($test));
+    }
+
+    private function workOutTestStats(Test $test): array
+    {
         $cacheKey = self::CACHE_PREFIX . $test->id;
         $fingerprint = $this->getFingerprint($test);
 
@@ -133,13 +199,15 @@ class StatsService extends Component
             return $this->built[$test->id]['stats'];
         }
 
-        if ($test->isCompleted() && $test->id !== null) {
+        $isFinal = $this->isFinal($test);
+        if ($isFinal) {
             $cached = Craft::$app->getCache()->get($cacheKey);
             if (is_array($cached) && ($cached['fingerprint'] ?? null) === $fingerprint) {
                 return $cached['stats'];
             }
         }
 
+        $this->isRevenueUnread = false;
         $totals = $this->loadTotals([(int) $test->id]);
         $revenue = $this->mayHaveRevenue($test) ? $this->loadRevenue([(int) $test->id]) : [];
         $stats = $this->buildStats($test, $totals[$test->id] ?? [], $revenue[$test->id] ?? null);
@@ -156,7 +224,7 @@ class StatsService extends Component
         );
         $stats['breakdownSince'] = ABTestCraft::getInstance()->segments->getBreakdownSince($test);
 
-        if ($test->isCompleted() && $test->id !== null) {
+        if ($isFinal && !$this->isRevenueUnread) {
             Craft::$app->getCache()->set($cacheKey, ['fingerprint' => $fingerprint, 'stats' => $stats], 0);
         }
         if ($remember) {
@@ -167,15 +235,27 @@ class StatsService extends Component
     }
 
     /**
+     * Whether a test's numbers no longer change, so its results can be kept: it has ended, and what was on its way to
+     * be counted then has been (another server can take a few minutes to know that a test has ended)
+     */
+    private function isFinal(Test $test): bool
+    {
+        return $test->id !== null && $test->isCompleted()
+            && ($test->endedAt === null || $test->endedAt->getTimestamp() < time() - self::FINAL_AFTER);
+    }
+
+    /**
      * Stats without the per-day breakdown (one query): used after each
      * conversion and by the scheduled check
      */
     public function getSummaryStats(Test $test): array
     {
-        $totals = $this->loadTotals([(int) $test->id]);
-        $revenue = $this->mayHaveRevenue($test) ? $this->loadRevenue([(int) $test->id]) : [];
+        return ResultFacts::during([$test->id], function () use ($test): array {
+            $totals = $this->loadTotals([(int) $test->id]);
+            $revenue = $this->mayHaveRevenue($test) ? $this->loadRevenue([(int) $test->id]) : [];
 
-        return $this->buildStats($test, $totals[$test->id] ?? [], $revenue[$test->id] ?? null);
+            return $this->buildStats($test, $totals[$test->id] ?? [], $revenue[$test->id] ?? null);
+        });
     }
 
     /**
@@ -184,6 +264,7 @@ class StatsService extends Component
     public function invalidateStatsCache(int $testId): void
     {
         Craft::$app->getCache()->delete(self::CACHE_PREFIX . $testId);
+        Craft::$app->getCache()->delete(self::SUMMARY_PREFIX . $testId);
         unset($this->built[$testId]);
     }
 
@@ -248,6 +329,9 @@ class StatsService extends Component
      */
     private function loadRevenue(array $testIds): array
     {
+        if ($testIds === []) {
+            return [];
+        }
         [$amount, $refunded] = CommerceService::amountColumns();
         $revenue = [];
         try {
@@ -271,6 +355,7 @@ class StatsService extends Component
         } catch (\Throwable $e) {
             // Before the 1.9.0 migration has run
             Craft::warning('Loading revenue failed: ' . $e->getMessage(), __METHOD__);
+            $this->isRevenueUnread = true;
             return [];
         }
 
@@ -939,7 +1024,7 @@ class StatsService extends Component
         $id = (int) $test->id;
         if (!isset($this->purchaseGoals[$id]) || $this->purchaseGoals[$id][0] < time() - 60) {
             $found = false;
-            foreach ($test->getEnabledGoals() as $goal) {
+            foreach (ResultFacts::goals($id) as $goal) {
                 if ($goal->goalType === Goal::TYPE_PURCHASE) {
                     $found = $goal;
                 }
@@ -1066,7 +1151,7 @@ class StatsService extends Component
         if ($test->primaryGoalType !== null || $test->id === null) {
             return null;
         }
-        $types = array_map(fn(Goal $goal) => $goal->goalType, $test->getEnabledGoals());
+        $types = array_map(fn(Goal $goal) => $goal->goalType, ResultFacts::goals((int) $test->id));
         $converted = array_sum($stats['convertedVisitors']);
         // (an ended test's goals can still be changed, which changes nothing about its result)
         $isOff = fn(string $type) => !in_array($type, $types, true) && (!$test->isCompleted()
@@ -1853,7 +1938,10 @@ class StatsService extends Component
         $settings = ABTestCraft::getInstance()->getSettings();
 
         return md5(implode('|', [
+            // An update can work results out better
+            ABTestCraft::getInstance()->getVersion(),
             $test->primaryGoalType ?? '*',
+            $test->winnerVariant ?? '',
             json_encode($test->getTrafficShares()),
             json_encode($test->getActiveVersionKeys()),
             $test->endedAt?->getTimestamp() ?? '',

@@ -26,6 +26,9 @@ class EmailsController extends Controller
 
     protected array|int|bool $allowAnonymous = ['unsubscribe'];
 
+    /** For Snaptcha, as in TrackController: "Stop the emails" is no form of the site's */
+    public bool $enableSnaptchaValidation = false;
+
     public function actionIndex(): Response
     {
         $this->requireManageEmails();

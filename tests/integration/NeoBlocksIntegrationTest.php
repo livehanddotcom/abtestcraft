@@ -515,6 +515,54 @@ class NeoBlocksIntegrationTest extends Unit
     }
 
     /**
+     * R54-P1-2: a field that the page got after its variant was made has no structure there. Neo makes one as it merges
+     * the page's first blocks: for all languages but the draft's own, if it happens to begin with another. The variant
+     * showed none of them, and publishing it took them from the page. If that's what a variant is like already, it's
+     * put right too.
+     */
+    public function testAVariantGetsWhatsInANeoFieldThatItsPageGotLater(): void
+    {
+        foreach (['at first', 'afterwards'] as $case) {
+            ['page' => $page, 'draft' => $draft, 'fieldId' => $fieldId] = $this->testWithoutA();
+            [$one, $two] = array_map(fn(string $title) => $this->block($title, $fieldId), ['One', 'Two']);
+            $copy = fn(NeoBlock $block): NeoBlock => $this->block((string) $block->title, $fieldId, $block);
+            if ($case === 'afterwards') {
+                $this->place($draft, [[$copy($one), 1]], [2]);
+            }
+            $new = $case === 'afterwards' ? [$two] : [$one];
+            $this->whenMerged($draft, function (Structures $structures) use ($draft, $copy, &$new): void {
+                $this->structureId = $this->structureIn($draft, 2);
+                foreach (array_splice($new, 0) as $block) {
+                    if ($this->structureId === 0) {
+                        $this->place($draft, [[$copy($block), 1]], [2]);
+                    } else {
+                        $structures->prependToRoot($this->structureId, $copy($block), Structures::MODE_INSERT);
+                    }
+                }
+            });
+
+            if ($case === 'at first') {
+                $this->place($page, [[$one, 1]], [1, 2]);
+                $this->saveAs($page, ['title' => 'with one']);
+                RequestEnd::reach();
+                $this->assertSame([], $new);
+                $this->assertSame(['One'], $this->placed($draft));
+                $this->assertSame($this->structureId, $this->structureIn($draft, 1));
+                $new = [$two];
+                Clock::nextSecond();
+                Craft::$app->getDb()->createCommand()->delete('{{%neoblockstructures}}', ['ownerId' => $page->id])->execute();
+            }
+            $this->place($page, [[$one, 1], [$two, 1]], [1, 2]);
+            $this->saveAs($page, ['title' => 'with two']);
+            RequestEnd::reach();
+            $this->assertSame([], $new, $case);
+            $this->assertSame(['One', 'Two'], $this->placed($draft), $case);
+            $this->assertSame($this->structureId, $this->structureIn($draft, 1), $case);
+            $this->assertNotSame($this->structureId, $this->structureIn($page, 1), $case);
+        }
+    }
+
+    /**
      * Neo makes a variant's structure anew when it saves the field. Its own blocks aren't new ones then
      */
     public function testAVariantKeepsItsOwnNeoBlocksIfNeoPlacesThemAnew(): void

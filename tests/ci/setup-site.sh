@@ -8,20 +8,21 @@
 # Environment:
 #   DB_DRIVER      pgsql or mysql
 #   DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD
+#   DB_TABLE_PREFIX  optional; what all tables' names begin with (e.g. craft_, as on many older sites)
 #   CRAFT_VERSION  optional Craft version to install (e.g. 5.0.0); default is the newest
 #   UPGRADE_FROM   optional ABTestCraft release to start from (e.g. 1.0.0): installs it
 #                  from Packagist, records visitor traffic with it, upgrades to this
 #                  code and checks the data survived (tests/ci/upgrade-check.php)
 #   COMMERCE       optional; when set, also installs Craft Commerce with a second site
-#                  and a EUR store (tests/ci/seed-commerce.php), for the commerce test
-#                  group: "1" for the version the plugin's require-dev asks for, or a
-#                  version (e.g. 5.0.0)
+#                  and a EUR store (tests/ci/seed-commerce.php) and two products
+#                  (tests/ci/seed-products.php), for the commerce test group: "1" for the
+#                  version the plugin's require-dev asks for, or a version (e.g. 5.0.0)
 #   SITE_URL       where the site will be served; default http://127.0.0.1:8080/
 #
 # The plugin is copied to <site-dir>/local/craft-abtestcraft (where the test
 # bootstrap expects it, as in local development). To run the tests, serve the
-# site at SITE_URL (php -S 127.0.0.1:8080 -t <site-dir>/web) and run the site's
-# Codeception from the plugin copy: ../../vendor/bin/codecept run integration
+# site at SITE_URL (php -S 127.0.0.1:8080 -t <site-dir>/web) and run
+# tests/ci/integration-tests.sh <site-dir> <log>
 set -euo pipefail
 
 SITE="${1:?Usage: setup-site.sh <site-dir>}"
@@ -80,6 +81,8 @@ cat > templates/_page.twig <<'TWIG'
     <p id="page-version">{{ craft.abtestcraft.hasActiveTest() ? craft.abtestcraft.getActiveVariant() : 'none' }}{{ craft.abtestcraft.isShowingVariant() ? ', showing the variant' }}{{ craft.abtestcraft.isCascaded() ? ', below the tested page' }}</p>
     {% cache %}<p id="page-cached">{{ entry.title }}</p>{% endcache %}
     <p><a href="tel:+15555550100">Call us</a></p>
+    {# What a test adds to the page (tests/_support/ReadyVisits.php) #}
+    {% include '_extras' ignore missing %}
     {{ endBody() }}
 </body>
 </html>
@@ -127,7 +130,7 @@ CRAFT_DB_DATABASE=${DB_NAME}
 CRAFT_DB_USER=${DB_USER}
 CRAFT_DB_PASSWORD=${DB_PASSWORD}
 CRAFT_DB_SCHEMA=${DB_SCHEMA}
-CRAFT_DB_TABLE_PREFIX=
+CRAFT_DB_TABLE_PREFIX=${DB_TABLE_PREFIX:-}
 ENV
 # Variables already in the environment win over .env (ddev sets its own CRAFT_DB_*),
 # so export these too
@@ -167,6 +170,7 @@ if [ -n "${COMMERCE:-}" ]; then
     composer require "craftcms/commerce:${COMMERCE_VERSION}" --with-all-dependencies --no-interaction --no-progress
     php craft plugin/install commerce --interactive=0
     php local/craft-abtestcraft/tests/ci/seed-commerce.php "$SITE"
+    php local/craft-abtestcraft/tests/ci/seed-products.php "$SITE"
     echo "::endgroup::"
 fi
 
@@ -188,7 +192,7 @@ CRAFT_DB_DSN="${DB_DRIVER}:host=${DB_HOST};port=${DB_PORT};dbname=${DB_NAME}"
 CRAFT_DB_USER=${DB_USER}
 CRAFT_DB_PASSWORD=${DB_PASSWORD}
 CRAFT_DB_SCHEMA=${DB_SCHEMA}
-CRAFT_DB_TABLE_PREFIX=
+CRAFT_DB_TABLE_PREFIX=${DB_TABLE_PREFIX:-}
 SECURITY_KEY=${SECURITY_KEY}
 DEFAULT_SITE_URL=${SITE_URL}
 # A disposable site at this URL: turns on the front-end and console command tests
@@ -196,4 +200,4 @@ ABTESTCRAFT_TEST_SITE_URL=${SITE_URL}
 ENV
 echo "::endgroup::"
 
-echo "Site ready. Serve it at ${SITE_URL} and run the tests from $SITE/local/craft-abtestcraft with ../../vendor/bin/codecept"
+echo "Site ready. Serve it at ${SITE_URL} and run the tests with tests/ci/integration-tests.sh $SITE <log>"

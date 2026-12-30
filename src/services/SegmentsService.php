@@ -831,7 +831,8 @@ class SegmentsService extends Component
                 ->from(CommerceService::ORDERS_TABLE)
                 ->where(['testId' => $test->id, 'excluded' => false, $column => $shown])
                 ->column();
-            foreach (array_diff(array_map(self::utmValue(...), $spellings), $shown) as $spelling) {
+            $spellings = array_map(static fn(mixed $spelling) => self::utmValue($spelling), $spellings);
+            foreach (array_diff($spellings, $shown) as $spelling) {
                 $value = (new Query())
                     ->select(['value'])
                     ->from(self::TABLE)

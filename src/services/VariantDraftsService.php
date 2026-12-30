@@ -11,8 +11,12 @@ use craft\base\ElementInterface;
 use craft\base\NestedElementInterface;
 use craft\behaviors\DraftBehavior;
 use craft\controllers\ElementsController;
+use craft\controllers\NestedElementsController;
 use craft\db\Table;
+use craft\elements\actions\Delete;
+use craft\elements\db\AddressQuery;
 use craft\elements\db\ElementQuery;
+use craft\elements\db\EntryQuery;
 use craft\elements\Entry;
 use craft\elements\NestedElementManager;
 use craft\elements\User;
@@ -21,6 +25,7 @@ use craft\events\AuthorizationCheckEvent;
 use craft\events\DeleteElementEvent;
 use craft\events\DraftEvent;
 use craft\events\DuplicateNestedElementsEvent;
+use craft\events\ElementActionEvent;
 use craft\events\ElementEvent;
 use craft\events\ModelEvent;
 use craft\events\RevisionEvent;
@@ -131,7 +136,7 @@ class VariantDraftsService extends Component
      */
     public function pagesEverTested(): array
     {
-        if ($this->pagesEverTested === null || self::isLongRunning()) {
+        if ($this->pagesEverTested === null || VisitorRequest::isLongRunning()) {
             $this->pagesEverTested = TestsService::pagesEverTested();
         }
 
@@ -143,7 +148,7 @@ class VariantDraftsService extends Component
      */
     private function variantDraftIds(): array
     {
-        if ($this->variantDraftIds !== null && !self::isLongRunning()) {
+        if ($this->variantDraftIds !== null && !VisitorRequest::isLongRunning()) {
             return $this->variantDraftIds;
         }
         $ids = (new Query())->select(['draftId'])->from(VariantsService::TABLE)
@@ -151,20 +156,11 @@ class VariantDraftsService extends Component
         $ids = array_flip(array_map('intval', $ids));
         // Remembered for one web request only: console commands and queue workers run for long enough
         // that a test created meanwhile (in the control panel) must be noticed
-        if (!self::isLongRunning()) {
+        if (!VisitorRequest::isLongRunning()) {
             $this->variantDraftIds = $ids;
         }
 
         return $ids;
-    }
-
-    /**
-     * (A queue job doesn't use what's remembered either: a browser running a long queue does all its jobs in one
-     * request, R19-Q3)
-     */
-    private static function isLongRunning(): bool
-    {
-        return Craft::$app->getRequest()->getIsConsoleRequest() || VisitorRequest::inJob();
     }
 
     /**
@@ -773,6 +769,8 @@ class VariantDraftsService extends Component
                 $blocks = ABTestCraft::getInstance()->variantBlocks;
                 if ($element->getIsDraft() && $blocks->isInDraft((int) $element->id)) {
                     $this->compareOnTheSameSite();
+                    // (a slideout's too: Craft merges its block into it first if something in there was saved, R51-K-1)
+                    $this->shareChangedNestedFields((int) $element->id);
                 }
                 if ($element instanceof Entry) {
                     self::moveFieldsToTypeOfPage($element);
@@ -987,7 +985,7 @@ class VariantDraftsService extends Component
                 // Craft records what this changed on the page at the end of the request, and a save goes by that record
                 // to keep it: one that got its turn before then put the old content back after all. (Except in a
                 // queue worker, whose request can end hours later.)
-                $result === true && !self::isLongRunning()
+                $result === true && !VisitorRequest::isLongRunning()
                     ? Craft::$app->onAfterRequest($unlockPage)
                     : $unlockPage();
             }
@@ -1065,7 +1063,7 @@ class VariantDraftsService extends Component
             return;
         }
         $unlock = $this->takeLock(self::SAVED_LOCK . $pageId);
-        if ($unlock !== null && self::isLongRunning()) {
+        if ($unlock !== null && VisitorRequest::isLongRunning()) {
             // (a queue worker's request can end hours later)
             $unlock();
         }
@@ -1418,6 +1416,19 @@ class VariantDraftsService extends Component
             }
         );
 
+        // Deleting a block by its card's menu, or in a field that's shown as a list
+        Event::on(NestedElementsController::class, Controller::EVENT_AFTER_ACTION, function (ActionEvent $event) {
+            if ($event->action->id === 'delete') {
+                $this->afterTakenOutOf(Craft::$app->getRequest()->getBodyParam('ownerId'));
+            }
+        });
+        Event::on(Elements::class, Elements::EVENT_AFTER_PERFORM_ACTION, function (ElementActionEvent $event) {
+            $deleted = $event->action instanceof Delete ? $event->criteria : null;
+            if ($deleted instanceof EntryQuery || $deleted instanceof AddressQuery) {
+                $this->afterTakenOutOf($deleted->ownerId);
+            }
+        });
+
         // Safeguards: a variant draft can't be deleted or applied while its test holds it
         $refuse = function (AuthorizationCheckEvent $event) {
             $entry = $event->element;
@@ -1496,7 +1507,7 @@ class VariantDraftsService extends Component
             return null;
         }
         $isNoVariant = $this->variantDraftIds !== null && !isset($this->variantDraftIds[(int) $entry->draftId]);
-        if ($isForList && $isNoVariant && !self::isLongRunning()) {
+        if ($isForList && $isNoVariant && !VisitorRequest::isLongRunning()) {
             return null;
         }
 
@@ -2871,6 +2882,32 @@ class VariantDraftsService extends Component
         if ($test->isServingWinner()) {
             ABTestCraft::getInstance()->pageCache->clearTestPages($test);
         }
+    }
+
+    /**
+     * Blocks were deleted by their own button. If they're still the page's, a draft just doesn't have them any more:
+     * Craft tells nobody of that. Its editor saves the draft right after, but only from 5.6.5 on. Before that, what
+     * was made from a variant (`{% cache %}` blocks, pages kept ready, Blitz's) went on showing them.
+     *
+     * @param mixed $ownerIds What they were in: the draft, or a block in it
+     */
+    private function afterTakenOutOf(mixed $ownerIds): void
+    {
+        FailOpen::run('Telling that a draft has fewer blocks', function () use ($ownerIds): void {
+            $elements = Craft::$app->getElements();
+            foreach (array_filter((array) $ownerIds, 'is_numeric') as $id) {
+                $owner = $elements->getElementById((int) $id, null, '*');
+                if ($owner === null) {
+                    continue;
+                }
+                $elements->invalidateCachesForElement($owner);
+                $draft = ElementHelper::rootElement($owner);
+                $test = $draft instanceof Entry ? $this->getLockingTest($draft) : null;
+                if ($test?->isServingWinner()) {
+                    ABTestCraft::getInstance()->pageCache->clearTestPages($test);
+                }
+            }
+        });
     }
 
     /**

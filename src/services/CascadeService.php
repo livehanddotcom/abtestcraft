@@ -10,10 +10,10 @@ use craft\db\Query;
 use craft\elements\Entry;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\QueuedJobs;
+use livehand\abtestcraft\helpers\TestedPages;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\TestDescendantRecord;
-use livehand\abtestcraft\services\PageCacheService;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\jobs\RebuildCascadeJob;
 
@@ -195,7 +195,7 @@ class CascadeService extends Component
                 $rows
             )->execute();
         }
-        PageCacheService::forgetTestedPages();
+        TestedPages::forget();
 
         return $count;
     }
@@ -298,7 +298,7 @@ class CascadeService extends Component
     {
         $cleared = (bool) TestDescendantRecord::deleteAll(['testId' => $testId]);
         // The pages kept out of Blitz before routing (and again by replaceDescendants() once there are new ones)
-        PageCacheService::forgetTestedPages();
+        TestedPages::forget();
 
         return $cleared;
     }
@@ -476,24 +476,32 @@ class CascadeService extends Component
             return;
         }
 
+        $this->rebuildLive(self::testsOf($entry->id));
+        $this->handleEntryMoved($entry);
+    }
+
+    /** @return int[] The tests an entry is the original or a variant of */
+    private static function testsOf(int $entryId): array
+    {
         $testIds = (new Query())
             ->select(['id'])
             ->from('{{%abtestcraft_tests}}')
-            ->where(['controlEntryId' => $entry->id, 'dateDeleted' => null])
+            ->where(['controlEntryId' => $entryId, 'dateDeleted' => null])
             ->union((new Query())
                 ->select(['testId'])
                 ->from(VariantsService::TABLE)
-                ->where(['entryId' => $entry->id]))
+                ->where(['entryId' => $entryId]))
             ->column();
 
-        $this->rebuildLive(array_map('intval', $testIds));
-        $this->handleEntryMoved($entry);
+        return array_map('intval', $testIds);
     }
 
     /**
      * Handle entry deletion - clean up cascade mappings
+     *
+     * @param bool $isBlock Whether it was in a field of another entry: hardly ever a page then
      */
-    public function handleEntryDeleted(int $entryId): void
+    public function handleEntryDeleted(int $entryId, bool $isBlock = false): void
     {
         // Tests it was below: the pages under it move up a level (R13-A6)
         $below = (new Query())
@@ -524,7 +532,9 @@ class CascadeService extends Component
             }
         }
 
-        PageCacheService::forgetTestedPages();
+        if (!$isBlock || $below !== [] || $variantOf !== [] || self::testsOf($entryId) !== []) {
+            TestedPages::forget();
+        }
         $this->rebuildLive(array_map('intval', array_merge($below, $variantOf)));
     }
 

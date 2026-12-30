@@ -719,6 +719,42 @@ class FailOpenIntegrationTest extends Unit
         }
     }
 
+    /** R53, D3-F10: the limit of before was put back, on the site's own import too */
+    public function testALimitThatACommandSetsForItselfStays(): void
+    {
+        $db = Craft::$app->getDb();
+        $name = $db->getIsPgsql() ? 'lock_timeout' : 'innodb_lock_wait_timeout';
+        $limit = fn(): string => (string) $db
+            ->createCommand($db->getIsPgsql() ? "SHOW $name" : "SELECT @@SESSION.$name")
+            ->queryScalar();
+        [$asked, $given] = $db->getIsPgsql() ? ["'100s'", '100s'] : ['100', '100'];
+        $request = Craft::$app->getRequest();
+        $isConsole = $request->getIsConsoleRequest();
+        $request->setIsConsoleRequest(true);
+        try {
+            LockWait::bounded($limit);
+            $before = $limit();
+            $db->createCommand("SET SESSION $name = $asked")->execute();
+            $this->assertSame($db->getIsPgsql() ? '2s' : '2', LockWait::bounded($limit));
+            $this->assertSame($given, $limit());
+
+            if ($db->getIsPgsql()) {
+                // One for a transaction alone
+                $db->transaction(function () use ($db, $limit): void {
+                    $db->createCommand("SET LOCAL lock_timeout = '50s'")->execute();
+                    $this->assertSame('2s', LockWait::bounded($limit));
+                    $this->assertSame('50s', $limit());
+                });
+                $this->assertSame($given, $limit());
+            }
+            $this->assertNotSame($before, $given);
+        } finally {
+            $request->setIsConsoleRequest($isConsole);
+            $db->close();
+            $db->open();
+        }
+    }
+
     /**
      * R16-L3: with a read replica (Craft's `replicas` setting), Craft sends SELECTs there, but only the primary's
      * limit was lowered: a lock replayed on the replica made pages wait as long as it lasted

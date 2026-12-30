@@ -10,6 +10,7 @@ use craft\elements\Entry;
 use craft\elements\db\EagerLoadPlan;
 use craft\elements\db\ElementQuery;
 use craft\elements\db\EntryQuery;
+use craft\events\DefineValueEvent;
 use craft\events\TemplateEvent;
 use craft\helpers\Html;
 use craft\helpers\UrlHelper;
@@ -24,7 +25,7 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\PageLocalized;
 use livehand\abtestcraft\helpers\PrivatePage;
-use livehand\abtestcraft\versioncache\VersionCache;
+use livehand\abtestcraft\helpers\VersionBlocks;
 
 /**
  * Routing service - handles template/content swapping for split tests
@@ -104,6 +105,7 @@ class RoutingService extends Component
         // A page below a running test is cascaded as soon as the test is found: a site's filter or page cache asked
         // next sees it, as before (PR #77 review 3)
         $plugin = ABTestCraft::getInstance();
+        $variantEntry = fn(Test $test, string $key): ?Entry => $this->variantEntry($test, $key);
         $result = $plugin->decider->resolvePage(
             $element,
             $roles,
@@ -111,22 +113,23 @@ class RoutingService extends Component
                 $this->isCascaded = $cascade !== null;
                 $this->cascadeInfo = $cascade;
             },
-            $this->variantEntry(...)
+            $variantEntry
         );
-        $cache = null;
         $excluded = false;
+        $hasBlocks = VersionBlocks::areOn();
         if ($result instanceof \Closure) {
-            // As in 1.10.1, exclude before the generator, entry and filter checks. Only a version
-            // cache attempt needs the result first, and it requires the stock filter and cache.
-            $cache = VersionCache::current($event, $this);
-            if ($cache === null) {
-                $plugin->pageCache->excludeCurrentRequest();
-                $excluded = true;
-            }
+            // As in 1.10.1, exclude before the generator, entry and filter checks
+            $plugin->pageCache->excludeCurrentRequest();
+            $excluded = true;
             $result = $result();
         }
         $this->decision = $result;
-        $this->decision = $this->apply($this->decision, $event, $element, $cache, $excluded);
+        $this->decision = $this->apply($this->decision, $event, $element, $excluded);
+        $plugin->readyPages->decided($this->decision, $element);
+        // (Last: if anything before fails, the page is shown without the plugin)
+        if ($hasBlocks) {
+            VersionBlocks::keepFor($this->decision, $element, $event, $variantEntry);
+        }
     }
 
     /**
@@ -147,7 +150,6 @@ class RoutingService extends Component
         Decision $decision,
         TemplateEvent $event,
         Entry $element,
-        ?VersionCache $cache,
         bool $excluded,
     ): Decision {
         $plugin = ABTestCraft::getInstance();
@@ -187,7 +189,7 @@ class RoutingService extends Component
 
         // A custom decider may return a running decision immediately, skipping the deferred reads
         // and their early exclusion. Always protect the response before committing the visitor.
-        if (!$excluded && !$cache?->protect($decision)) {
+        if (!$excluded) {
             $plugin->pageCache->excludeCurrentRequest();
         }
 
@@ -203,13 +205,10 @@ class RoutingService extends Component
                 break;
             case Decision::EXCLUDED:
                 // The original; visitors who withdrew consent also lose their cookies
-                $decision = $plugin->decider->commit($decision);
-                $cache?->observe($decision);
-                return $decision;
+                return $plugin->decider->commit($decision);
             case Decision::VISITOR:
                 // Their version, assigning one if they're new: only now that the page is kept out of shared caches
                 $decision = $plugin->decider->commit($decision);
-                $cache?->observe($decision);
                 if ($decision->kind !== Decision::IN_TEST) {
                     // Someone not joining, a version switched off: the original
                     return $decision;
@@ -492,7 +491,7 @@ class RoutingService extends Component
         }
 
         // The winning variant's entry takes the tested page's place among the page's ancestors
-        $variantParent = $test->getVariantEntry((string) $test->winnerVariant);
+        $variantParent = $this->variantEntry($test, (string) $test->winnerVariant);
         if ($variantParent) {
             $this->overrideTestedPageAsParent($element, $variantParent, (int) $cascadeInfo['depth']);
             $this->servedTest = $test;
@@ -553,7 +552,11 @@ class RoutingService extends Component
     {
         $key = self::TEMPLATE_USE_KEY . $test->id;
         FailOpen::run('Noting that a template uses the test', function () use ($key) {
-            if (Craft::$app->getCache()->add('abtestcraft.' . $key, 1, 86400)) {
+            // (Not add(): with Craft's cache in the database, one of what's there already is a failed statement and a
+            // warning in the site's log, and it goes on failing once that ran out)
+            $cache = Craft::$app->getCache();
+            if ($cache->get('abtestcraft.' . $key) === false) {
+                $cache->set('abtestcraft.' . $key, 1, 86400);
                 ABTestCraft::getInstance()->state->add($key, '1');
             }
         });
@@ -609,17 +612,41 @@ class RoutingService extends Component
     {
         $childOfTestedPage = $descendant;
         for ($level = 1; $level < $depth; $level++) {
-            $childOfTestedPage = $childOfTestedPage->getParent();
-            if (!$childOfTestedPage instanceof Entry) {
+            $childOfTestedPage = $this->parentOf($childOfTestedPage);
+            if ($childOfTestedPage === null) {
                 return;
             }
         }
-        $original = $childOfTestedPage->getParent();
-        if ($original instanceof Entry) {
+        $original = $this->parentOf($childOfTestedPage);
+        if ($original !== null) {
             // So entry.parent.children, .parent.parent and .parent.url are the tested page's (R13-A2)
             $this->takePlaceOf($variantEntry, $original);
         }
         $this->overrideEntryParent($childOfTestedPage, $variantEntry);
+    }
+
+    /**
+     * What Craft's getParent() gives. But its cache tag for that says that any entry could be the parent, so every
+     * page below a tested one would be made again after each save of anything on the site (R54, R3-F). The parent's
+     * own tag will do. If the page gets another parent, it's the page that changed.
+     */
+    private function parentOf(Entry $entry): ?Entry
+    {
+        $sayWhose = static function (DefineValueEvent $event) use ($entry): void {
+            if ($event->sender->ancestorOf === $entry) {
+                $event->value[] = "element::$entry->id";
+            }
+        };
+        Event::on(EntryQuery::class, EntryQuery::EVENT_DEFINE_CACHE_TAGS, $sayWhose);
+        try {
+            $parent = $entry->getParent();
+        } finally {
+            Event::off(EntryQuery::class, EntryQuery::EVENT_DEFINE_CACHE_TAGS, $sayWhose);
+        }
+        // (Any of them could still come to be there if there's none)
+        Craft::$app->getElements()->collectCacheTags(['element::' . ($parent->id ?? Entry::class . '::*')]);
+
+        return $parent instanceof Entry ? $parent : null;
     }
 
     /**

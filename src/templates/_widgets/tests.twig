@@ -1,6 +1,7 @@
 {#
  # Dashboard widget body. Variables: rows ({test, stats} list, most urgent
- # first), more (tests not listed), showSite, canManage
+ # first), more (tests not listed), moreBySite (how many of them by site ID),
+ # showSite, canManage
  #
  # Each test shows the variant's difference from the original (coloured only
  # once it's a real result), a one-line verdict, and how far the test is
@@ -112,7 +113,22 @@
         {% endfor %}
     </ul>
     <p class="abtc-w-all">
-        <a href="{{ url('abtestcraft/tests') }}">{{ more ? 'See all tests (' ~ more ~ ' more)' : 'See all tests' }}</a>
+        {% if showSite and more %}
+            {# (To someone who can't edit a site, the tests page shows another one's) #}
+            {% set editable = craft.app.sites.getEditableSiteIds() %}
+            {{ more|number_format }} more:
+            {% for siteId, count in moreBySite %}
+                {% set site = craft.app.sites.getSiteById(siteId) %}
+                {% set label = (site.name ?? 'a deleted site') ~ ' (' ~ count|number_format ~ ')' %}
+                {% if siteId in editable %}
+                    <a href="{{ url('abtestcraft/tests', { site: site.handle }) }}">{{ label }}</a>
+                {%- else %}
+                    {{ label }}
+                {%- endif %}{{ loop.last ? '' : ',' }}
+            {% endfor %}
+        {% else %}
+            <a href="{{ url('abtestcraft/tests') }}">{{ more ? 'See all tests (' ~ more ~ ' more)' : 'See all tests' }}</a>
+        {% endif %}
     </p>
 {% endif %}
 

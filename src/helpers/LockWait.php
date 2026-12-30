@@ -32,11 +32,14 @@ final class LockWait
 
     /**
      * @var \WeakMap<\PDO, array<string, string>>|null Each connection's own settings, read once (a reconnect is a
-     *      new PDO, so it's read again)
+     *      new PDO, so it's read again). Each time in a command or queue job: an import can set its own at any moment.
      */
     private static ?\WeakMap $sessionValues = null;
 
-    /** @var array<int, array{\yii\db\Connection, array<string, string>}> The settings to put back after the current work */
+    /**
+     * @var array<int, array{\yii\db\Connection, array<string, string>, string}> The settings to put back after the
+     *      current work, each with its scope
+     */
     private static array $changed = [];
 
     /**
@@ -93,7 +96,7 @@ final class LockWait
             return;
         }
         self::$sessionValues ??= new \WeakMap();
-        if (!isset(self::$sessionValues[$pdo])) {
+        if (!isset(self::$sessionValues[$pdo]) || VisitorRequest::isLongRunning()) {
             /** @var array<string, string> $values */
             $values = $db->getIsPgsql()
                 ? ['lock_timeout' => (string) $db->createCommand('SHOW lock_timeout')->queryScalar()]
@@ -119,10 +122,21 @@ final class LockWait
         if ($changes === []) {
             return;
         }
-        foreach ($changes as $name => $value) {
-            $db->createCommand("SET SESSION $name = $value")->execute();
-        }
-        self::$changed[] = [$db, array_intersect_key(self::$sessionValues[$pdo], $changes)];
+        // (In Postgres, a site can have a limit for one transaction alone: it's over with that)
+        $scope = $db->getIsPgsql() && $pdo->inTransaction() ? 'LOCAL' : 'SESSION';
+        self::set($db, $changes, $scope);
+        self::$changed[] = [$db, array_intersect_key(self::$sessionValues[$pdo], $changes), $scope];
+    }
+
+    /**
+     * In one statement: on every page, each is another trip to the database
+     *
+     * @param array<string, string> $values As they're written in SQL
+     */
+    private static function set(\yii\db\Connection $db, array $values, string $scope): void
+    {
+        $settings = array_map(static fn($name, $value) => "$name = $value", array_keys($values), $values);
+        $db->createCommand("SET $scope " . implode(', ', $settings))->execute();
     }
 
     /**
@@ -141,15 +155,15 @@ final class LockWait
 
     private static function restore(): void
     {
-        foreach (self::$changed as [$db, $values]) {
-            foreach ($values as $name => $value) {
-                try {
-                    // In an aborted Postgres transaction this fails, and the transaction's rollback undoes the SET
-                    // anyway. MySQL's SET isn't undone by a rollback, but always runs.
-                    $value = $db->getIsPgsql() ? $db->quoteValue($value) : (string) (int) $value;
-                    $db->createCommand("SET SESSION $name = $value")->execute();
-                } catch (\Throwable) {
-                }
+        foreach (self::$changed as [$db, $values, $scope]) {
+            try {
+                // In an aborted Postgres transaction this fails, and the transaction's rollback undoes the SET
+                // anyway. MySQL's SET isn't undone by a rollback, but always runs.
+                self::set($db, array_map(
+                    static fn($value) => $db->getIsPgsql() ? $db->quoteValue($value) : (string) (int) $value,
+                    $values,
+                ), $scope);
+            } catch (\Throwable) {
             }
         }
         self::$changed = [];

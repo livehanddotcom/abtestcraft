@@ -7,7 +7,10 @@ namespace livehand\abtestcraft\tests\Support;
 use Craft;
 use craft\base\ElementInterface;
 use craft\base\NestedElementInterface;
+use craft\controllers\ElementIndexesController;
 use craft\controllers\ElementsController;
+use craft\controllers\NestedElementsController;
+use craft\elements\actions\Delete;
 use craft\elements\Address;
 use craft\elements\Entry;
 use craft\elements\User;
@@ -15,6 +18,7 @@ use craft\events\DefineElementEditorHtmlEvent;
 use craft\fields\Addresses;
 use craft\helpers\Db;
 use craft\helpers\ElementHelper;
+use craft\web\Controller;
 use livehand\abtestcraft\helpers\NestedElements;
 use livehand\abtestcraft\helpers\OpenDraftForm;
 use yii\base\Event;
@@ -162,6 +166,27 @@ class EntryForm
         return new OpenBlock($this, $field, $this->card($field, $title), $this->user);
     }
 
+    /** "New entry" in a field of cards, with its own slideout, saved */
+    public function add(string $field, string $type, string $title): static
+    {
+        $this->touch($field);
+        $matrix = Craft::$app->getFields()->getFieldByHandle($field);
+        $typeId = array_column($matrix->getEntryTypes(), 'id', 'handle')[$type];
+        $of = ['fieldId' => $matrix->id, 'ownerId' => $this->elementId, 'typeId' => $typeId];
+        $none = ['elementId' => null, 'draftId' => null, 'provisional' => null];
+        $entry = $this->send('create', $none + $of + ['elementType' => Entry::class])['element'];
+        $own = ['elementId' => $entry['id'], 'draftId' => $entry['draftId'], 'provisional' => null, 'fresh' => 1] + $of + [
+            'title' => $title,
+            'slug' => ElementHelper::generateSlug($title),
+            'enabled' => '1',
+            'enabledForSite' => [(int) $this->entry->siteId => '1'],
+        ];
+        $this->send('save-draft', $own + self::changed([]));
+        $this->send('apply-draft', $own + self::changed([]));
+
+        return $this->type(null);
+    }
+
     /** Delete a card */
     public function remove(string $field, string $title): static
     {
@@ -175,6 +200,39 @@ class EntryForm
         }
 
         return $this->type(null);
+    }
+
+    /** Delete a card in an editor that doesn't save the draft after that: Craft's own, up to 5.6.4 */
+    public function takeOut(string $field, string $title): void
+    {
+        // (up to 5.9, whoever sees the cards is noted in their session)
+        Craft::$app->getSession()->authorize("manageNestedElements::{$this->elementId}::{$field}");
+        $this->send('delete', [
+            'ownerElementType' => Entry::class,
+            'ownerId' => $this->elementId,
+            'ownerSiteId' => (int) $this->entry->siteId,
+            'attribute' => $field,
+            'elementId' => $this->card($field, $title)->id,
+        ], new NestedElementsController('nested-elements', Craft::$app));
+    }
+
+    /** The same in a field that's shown as a list */
+    public function takeOutOfList(string $field, string $title): void
+    {
+        $this->send('perform-action', [
+            'elementType' => Entry::class,
+            'context' => 'embedded-index',
+            'source' => '__IMP__',
+            'baseCriteria' => [
+                'ownerId' => $this->elementId,
+                'fieldId' => Craft::$app->getFields()->getFieldByHandle($field)->id,
+                'siteId' => (int) $this->entry->siteId,
+                'status' => null,
+            ],
+            'viewState' => ['mode' => 'cards', 'static' => false],
+            'elementAction' => Delete::class,
+            'elementIds' => [$this->card($field, $title)->id],
+        ], new ElementIndexesController('element-indexes', Craft::$app));
     }
 
     /** Drag the cards into another order */
@@ -253,12 +311,18 @@ class EntryForm
      * @param array<string, mixed> $params
      * @return array<string, mixed>
      */
-    protected function send(string $action, array $params = []): array
+    protected function send(string $action, array $params = [], ?Controller $controller = null): array
     {
         $siteId = (int) $this->entry->siteId;
         $request = Craft::$app->getRequest();
         $response = Craft::$app->getResponse();
         $before = [Craft::$app->getUser()->getIdentity(), Craft::$app->controller, $_SERVER['REQUEST_METHOD'] ?? null];
+        $isCpRequest = $request->getIsCpRequest();
+        // (which these ask for)
+        $request->setIsCpRequest($isCpRequest || $controller !== null);
+        // (Craft 5.9 has a CSRF token in its answers to the control panel, and looks at the cookies for it)
+        $cookieKey = $request->cookieValidationKey;
+        $request->cookieValidationKey = $cookieKey ?: 'abtestcraft-test-cookie-key';
 
         Craft::$app->getUser()->setIdentity($this->user);
         $_SERVER['REQUEST_METHOD'] = 'POST';
@@ -273,18 +337,20 @@ class EntryForm
         // (Yii keeps the Accept header it read first)
         $request->setAcceptableContentTypes(null);
         $response->setStatusCode(200);
-        Craft::$app->controller = $controller = new ElementsController('elements', Craft::$app);
+        Craft::$app->controller = $controller ??= new ElementsController('elements', Craft::$app);
         $controller->enableCsrfValidation = false;
         try {
             $data = (array) $controller->runAction($action)?->data;
             RequestEnd::reach();
             if ($response->getStatusCode() !== 200) {
-                throw new \RuntimeException("elements/{$action}: " . json_encode($data));
+                throw new \RuntimeException("{$controller->id}/{$action}: " . json_encode($data));
             }
 
             return $data;
         } finally {
             [$identity, Craft::$app->controller, $method] = $before;
+            $request->setIsCpRequest($isCpRequest);
+            $request->cookieValidationKey = $cookieKey;
             Craft::$app->getUser()->setIdentity($identity);
             $request->setBodyParams([]);
             $request->getHeaders()->remove('Accept');

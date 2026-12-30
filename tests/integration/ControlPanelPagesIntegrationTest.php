@@ -23,13 +23,16 @@ use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\ShareLink;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\ActivityRecord;
 use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\CommerceService;
+use livehand\abtestcraft\services\StatsService;
 use livehand\abtestcraft\widgets\TestsWidget;
 use yii\web\Response;
+use livehand\abtestcraft\tests\Support\Statements;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -888,26 +891,8 @@ class ControlPanelPagesIntegrationTest extends Unit
     /** R24-KC, R23-JX: a variant published on one language's page changed blocks on the others', and nothing said so */
     public function testPublishingSaysItReachesThePagesOtherSites(): void
     {
-        $sites = Craft::$app->getSites();
-        $primary = $sites->getPrimarySite();
-        $others = array_diff($sites->getAllSiteIds(), [$primary->id]);
-        // A single-site install (CI's, say): a temporary second site
-        $made = null;
-        if ($others === []) {
-            $made = new Site([
-                'groupId' => $primary->groupId,
-                'name' => 'Second site',
-                'handle' => 'abtcSecond' . StringHelper::randomString(6),
-                'language' => $primary->language,
-                'hasUrls' => true,
-                'baseUrl' => 'https://second-site.example.test/',
-                'primary' => false,
-            ]);
-            $this->assertTrue($sites->saveSite($made), 'Second site: ' . json_encode($made->getErrors()));
-        }
-        // Craft remembers that the install had one site, and then leaves the site out of its entry queries: the draft could
-        // come back from the second site
-        Craft::$app->getIsMultiSite(true, true);
+        $primary = Craft::$app->getSites()->getPrimarySite();
+        [$second, $deleteSecond] = $this->secondSite();
         // A shared fixture entry may already have a row on the second site.
         $section = Craft::$app->getEntries()->getSectionByHandle('pages');
         $entry = new Entry([
@@ -920,7 +905,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $draft = Craft::$app->getDrafts()->createDraft($entry);
         // (which can put them on the other sites, where the section has those)
         Db::delete('{{%elements_sites}}', ['and', ['elementId' => [$entry->id, $draft->id]], ['not', ['siteId' => $primary->id]]]);
-        $row = ['elementId' => $entry->id, 'siteId' => $made->id ?? reset($others)];
+        $row = ['elementId' => $entry->id, 'siteId' => $second->id];
         $html = fn(): string => html_entity_decode($this->results($this->lastTest()), ENT_QUOTES);
         try {
             $test = $this->createTest(['controlEntryId' => $entry->id, 'variantType' => Test::VARIANT_TYPE_DRAFT,
@@ -955,10 +940,36 @@ class ControlPanelPagesIntegrationTest extends Unit
             TestRecord::deleteAll(['id' => $this->testIds]);
             Craft::$app->getElements()->deleteElement($draft, true);
             Craft::$app->getElements()->deleteElement($entry, true);
-            if ($made !== null) {
-                $sites->deleteSite($made);
+            $deleteSecond();
+        }
+    }
+
+    /** @return array{Site, \Closure(): void} The install's second site, and what to do with it in the end */
+    private function secondSite(): array
+    {
+        $sites = Craft::$app->getSites();
+        $primary = $sites->getPrimarySite();
+        foreach ($sites->getAllSites() as $site) {
+            if ($site->id !== $primary->id) {
+                return [$site, static fn() => null];
             }
         }
+        // A single-site install (CI's, say): a temporary one
+        $made = new Site([
+            'groupId' => $primary->groupId,
+            'name' => 'Second site',
+            'handle' => 'abtcSecond' . StringHelper::randomString(6),
+            'language' => $primary->language,
+            'hasUrls' => true,
+            'baseUrl' => 'https://second-site.example.test/',
+            'primary' => false,
+        ]);
+        $this->assertTrue($sites->saveSite($made), 'Second site: ' . json_encode($made->getErrors()));
+        // Craft remembers that the install had one site, and then leaves the site out of its entry queries: a draft
+        // could come back from the second site
+        Craft::$app->getIsMultiSite(true, true);
+
+        return [$made, static fn() => $sites->deleteSite($made)];
     }
 
     public function testPublishingAnExpiredVariantWarnsAboutTakingThePageOffline(): void
@@ -2507,6 +2518,56 @@ class ControlPanelPagesIntegrationTest extends Unit
         }
     }
 
+    /** R54-M1-3: "See all tests (6 more)" led to one site's tests, and those 6 could be another's */
+    public function testTheDashboardWidgetLinksTheTestsItHasNoRoomForBySite(): void
+    {
+        [$second, $deleteSecond] = $this->secondSite();
+        $more = static function (): string {
+            preg_match('~<p class="abtc-w-all">(.*?)</p>~s', (string) (new TestsWidget())->getBodyHtml(), $found);
+
+            return trim((string) preg_replace('/\s+/', ' ', $found[1] ?? ''));
+        };
+        $linkTo = static fn(Site $site, int $count): string => sprintf(
+            '~<a href="[^"]*abtestcraft/tests(?:\?|&amp;)site=%s">%s \(%d\)</a>~',
+            $site->handle,
+            preg_quote(htmlspecialchars((string) $site->getName(), ENT_QUOTES), '~'),
+            $count,
+        );
+        Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+        try {
+            foreach (range(1, 8) as $i) {
+                $this->createTest(['name' => "000 Widget $i"]);
+            }
+            $this->assertMatchesRegularExpression('~^<a href="[^"]*abtestcraft/tests">See all tests</a>$~', $more());
+
+            foreach (['zzz Widget 9', 'zzz Widget 10', 'zzz Widget 11'] as $name) {
+                $test = $this->createTest(['name' => $name]);
+                if ($name !== 'zzz Widget 9') {
+                    TestRecord::updateAll(['siteId' => $second->id], ['id' => $test->id]);
+                }
+            }
+            $this->assertStringStartsWith('3 more: ', $more());
+            $this->assertMatchesRegularExpression($linkTo(Craft::$app->getSites()->getPrimarySite(), 1), $more());
+            $this->assertMatchesRegularExpression($linkTo($second, 2), $more());
+            $this->assertSame(1, substr_count($more(), '</a>, <a '), $more());
+
+            // (Whose tests the page doesn't show them: it would be another site's)
+            $sites = Craft::$app->getSites();
+            $editable = new \ReflectionProperty($sites, '_editableSiteIds');
+            $before = $editable->getValue($sites);
+            $editable->setValue($sites, [(int) $sites->getPrimarySite()->id]);
+            try {
+                $this->assertStringNotContainsString($second->handle, $more());
+                $this->assertStringContainsString($second->getName() . ' (2)', html_entity_decode($more(), ENT_QUOTES));
+            } finally {
+                $editable->setValue($sites, $before);
+            }
+        } finally {
+            TestRecord::deleteAll(['id' => $this->testIds]);
+            $deleteSecond();
+        }
+    }
+
     public function testTestsListUpdateNote(): void
     {
         $cache = Craft::$app->getCache();
@@ -2756,6 +2817,69 @@ class ControlPanelPagesIntegrationTest extends Unit
     }
 
     /**
+     * The history of each test in the list was read up to eight times, and its results were worked out again on every
+     * view once it had ended: 318 statements with 52 tests
+     */
+    public function testTheListCostsNoMoreWithMoreTests(): void
+    {
+        $addOneOfEach = function (): void {
+            $ended = ['status' => Test::STATUS_COMPLETED, 'startedAt' => '-40 days', 'endedAt' => '-2 days'];
+            foreach ([
+                [],
+                ['startedAt' => '-30 days'],
+                ['status' => Test::STATUS_PAUSED],
+                ['status' => Test::STATUS_DRAFT, 'startedAt' => null],
+                $ended + ['winnerVariant' => 'variant', 'serveWinner' => true],
+                $ended,
+            ] as $i => $attributes) {
+                $test = $this->createTest($attributes);
+                if ($i !== 3) {
+                    $i === 0 ? $this->addStats($test, 60, 6, 60, 7) : $this->addStats($test, 25000, 2500, 25000, 3200);
+                    $this->addSettingsChange($test, 'Traffic split', '50% variant', '60% variant');
+                }
+            }
+        };
+        $request = Craft::$app->getRequest();
+        $console = $request->getIsConsoleRequest();
+        $list = function () use ($request, $console): array {
+            $html = '';
+            ABTestCraft::getInstance()->set('stats', StatsService::class);
+            ABTestCraft::getInstance()->variants->forget();
+            // As on a page view: variants aren't remembered in the console
+            $request->setIsConsoleRequest(false);
+            try {
+                $sent = Statements::ofThePlugin(function () use (&$html): void {
+                    $html = $this->page('tests/index', ['status' => 'all']);
+                });
+            } finally {
+                $request->setIsConsoleRequest($console);
+                ABTestCraft::getInstance()->variants->forget();
+            }
+
+            return [$sent, $html];
+        };
+
+        // How each day went is only looked up for a test that has a result and isn't over
+        $isPerDay = fn(string $sql): bool => str_contains($sql, 'daily_stats') && !str_contains($sql, 'SUM(');
+        $count = function () use ($list, $isPerDay): array {
+            $list();
+            [$sent, $html] = $list();
+            $this->assertStringContainsString('shown to everyone', $html);
+            $perDay = array_filter($sent, $isPerDay);
+
+            return [count($perDay), count($sent) - count($perDay), substr_count($html, 'abtc-name')];
+        };
+
+        $addOneOfEach();
+        [$perDay, $others, $tests] = $count();
+        $this->assertSame(2, $perDay);
+        $addOneOfEach();
+        $addOneOfEach();
+        $this->assertSame([6, $others, $tests + 12], $count());
+        $this->assertLessThan(15, $others);
+    }
+
+    /**
      * Visitors and converted visitors for each version, spread over the test's
      * days, plus the same conversions under the goal type
      */
@@ -2774,6 +2898,19 @@ class ControlPanelPagesIntegrationTest extends Unit
                 $this->insertStats($test, $date, $variant, $goalType, 0, $share($converted));
             }
         }
+    }
+
+    /**
+     * A change to one of its settings in a test's history, a day after it started
+     */
+    private function addSettingsChange(Test $test, string $label, string $from, string $to): void
+    {
+        $record = new ActivityRecord();
+        $record->testId = (int) $test->id;
+        $record->type = Activity::TYPE_SETTINGS;
+        $record->data = ['changes' => [['label' => $label, 'from' => $from, 'to' => $to]]];
+        $record->eventAt = Db::prepareDateForDb((clone $test->startedAt)->modify('+1 day'));
+        $record->save(false);
     }
 
     /**

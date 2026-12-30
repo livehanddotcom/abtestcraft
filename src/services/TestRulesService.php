@@ -61,35 +61,43 @@ class TestRulesService extends Component
     public function maybeTick(): void
     {
         try {
-            // Not the cache's add(): Craft's database cache (used on Craft Cloud
-            // without Valkey) keeps expired rows until its occasional clean-up,
-            // and add() fails while one is there, so the check would almost
-            // never run again. get() does respect the expiry; the mutex keeps
-            // two requests from running the check at once.
-            if ($this->ranRecently()) {
-                return;
-            }
-            // While an update waits for `craft up` (Craft answers its own 503 then, but any request reaching it would
-            // run this), the check would empty Blitz for a page script that's about to change, and the whole site
-            // would then be served from Craft's 503 until the update ran (R17-S2). The first check after it runs.
-            if (Craft::$app->getUpdates()->getIsUpdatePending()) {
-                return;
-            }
-            $mutex = Craft::$app->getMutex();
-            if (!$mutex->acquire(self::TICK_CACHE_KEY)) {
-                return; // Another request is running it
-            }
-            try {
-                if ($this->ranRecently()) {
-                    return; // It ran while this request waited
-                }
-                $this->recordTick();
-                $this->tick(self::REQUEST_BUDGET);
-            } finally {
-                $mutex->release(self::TICK_CACHE_KEY);
+            // (Almost always: then the database isn't asked anything)
+            if (!$this->isRunNoted()) {
+                LockWait::bounded(fn() => $this->tickIfDue());
             }
         } catch (\Throwable $e) {
             Craft::error('ABTestCraft scheduled check failed: ' . $e->getMessage(), __METHOD__);
+        }
+    }
+
+    private function tickIfDue(): void
+    {
+        // Not the cache's add(): Craft's database cache (used on Craft Cloud
+        // without Valkey) keeps expired rows until its occasional clean-up,
+        // and add() fails while one is there, so the check would almost
+        // never run again. get() does respect the expiry; the mutex keeps
+        // two requests from running the check at once.
+        if ($this->ranRecently()) {
+            return;
+        }
+        // While an update waits for `craft up` (Craft answers its own 503 then, but any request reaching it would
+        // run this), the check would empty Blitz for a page script that's about to change, and the whole site
+        // would then be served from Craft's 503 until the update ran (R17-S2). The first check after it runs.
+        if (Craft::$app->getUpdates()->getIsUpdatePending()) {
+            return;
+        }
+        $mutex = Craft::$app->getMutex();
+        if (!$mutex->acquire(self::TICK_CACHE_KEY)) {
+            return; // Another request is running it
+        }
+        try {
+            if ($this->ranRecently()) {
+                return; // It ran while this request waited
+            }
+            $this->recordTick();
+            $this->tick(self::REQUEST_BUDGET);
+        } finally {
+            $mutex->release(self::TICK_CACHE_KEY);
         }
     }
 
@@ -129,14 +137,25 @@ class TestRulesService extends Component
     }
 
     /**
+     * Whether Craft's cache says that the check ran in the last minute
+     *
+     * @phpstan-impure Other requests change the cache
+     */
+    private function isRunNoted(): bool
+    {
+        $lastRun = Craft::$app->getCache()->get(self::TICK_CACHE_KEY);
+
+        return is_int($lastRun) && $lastRun > time() - self::TICK_INTERVAL;
+    }
+
+    /**
      * Whether the check ran in the last minute (by the time stored when it ran)
      *
      * @phpstan-impure Other requests change the cache
      */
     private function ranRecently(): bool
     {
-        $lastRun = Craft::$app->getCache()->get(self::TICK_CACHE_KEY);
-        if (is_int($lastRun) && $lastRun > time() - self::TICK_INTERVAL) {
+        if ($this->isRunNoted()) {
             return true;
         }
 
@@ -144,8 +163,14 @@ class TestRulesService extends Component
         // whole check, about 20 queries, on every request (R10): the database has the time too. One small query,
         // and only when the cache doesn't have it.
         $stored = ABTestCraft::getInstance()->state->get(self::TICK_STATE_KEY);
+        $left = is_numeric($stored) ? (int) $stored + self::TICK_INTERVAL - time() : 0;
+        if ($left <= 0) {
+            return false;
+        }
+        // (The cache was emptied since, or another server ran it that has a cache of its own)
+        Craft::$app->getCache()->set(self::TICK_CACHE_KEY, (int) $stored, min($left, self::TICK_INTERVAL));
 
-        return is_numeric($stored) && (int) $stored > time() - self::TICK_INTERVAL;
+        return true;
     }
 
     /**

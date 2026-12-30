@@ -12,6 +12,7 @@ use craft\db\Table;
 use craft\elements\Entry;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
+use craft\models\Structure;
 
 /**
  * The blocks of Neo, another plugin's field, in a variant. Neo merges the page's into a draft itself, and gets a few
@@ -22,6 +23,8 @@ use craft\helpers\StringHelper;
  *   or be inside another block. That one's type may not have any inside, and then the variant can't be published.
  * - It puts the draft's own copy of a block that has changed on the page before the first one.
  * - It gives a new block a place in one language only, although the others have the same blocks.
+ * - It can give the blocks of a field that the page got after the draft was made a place in all languages but the
+ *   draft's own.
  * - It leaves the draft its copy of a block that the page has deleted.
  *
  * Craft only merges a draft if its page was saved. This plugin also does before each publishing: visitors had seen the
@@ -133,6 +136,10 @@ final class NeoBlocks
      * others they had no place, so they came first, and if the test was in one of those, they did on the page too once
      * the variant was published (R46-C-B2). Now the languages that share a structure on the page do in the draft as
      * well, as Neo does it itself once someone has changed the field there.
+     *
+     * A field that the page got after the draft was made has no structure there. Neo makes them as it merges the page's
+     * first blocks, but leaves out the draft's own language if it has begun with another. The variant showed none of
+     * these blocks, and publishing it took them from the page (R54-P1-2).
      */
     private static function shareStructures(Entry $draft): void
     {
@@ -141,6 +148,7 @@ final class NeoBlocks
             ->select(['id', 'ownerId', 'structureId', 'fieldId', 'siteId'])
             ->from('{{%neoblockstructures}}')
             ->where(['ownerId' => [$draftId, (int) $draft->getCanonicalId()]])
+            ->andWhere(['not', ['siteId' => null]])
             ->all();
         $onPage = $groups = [];
         foreach ($rows as $row) {
@@ -148,21 +156,25 @@ final class NeoBlocks
                 $onPage[$row['fieldId']][$row['siteId']] = (int) $row['structureId'];
             }
         }
+        $missing = $onPage;
         foreach ($rows as $row) {
             $pagesId = $onPage[$row['fieldId']][$row['siteId']] ?? null;
             if ((int) $row['ownerId'] === $draftId && $pagesId !== null) {
                 $groups[$pagesId][(int) $row['id']] = (int) $row['structureId'];
+                unset($missing[$row['fieldId']][$row['siteId']]);
             }
         }
 
-        foreach ($groups as $structureIds) {
+        $sharedIds = [];
+        foreach ($groups as $pagesId => $structureIds) {
             if (count(array_unique($structureIds)) === 1) {
+                $sharedIds[$pagesId] = current($structureIds);
                 continue;
             }
             // (the one that has the new blocks so far)
             $blocks = self::blocksIn($structureIds);
             $sizes = array_map('count', $blocks);
-            $sharedId = (int) array_search(max($sizes), $sizes, true);
+            $sharedIds[$pagesId] = $sharedId = (int) array_search(max($sizes), $sizes, true);
             foreach (array_diff($structureIds, [$sharedId]) as $id => $structureId) {
                 if (array_diff_key($blocks[$structureId], $blocks[$sharedId]) === []) {
                     Db::update('{{%neoblockstructures}}', ['structureId' => $sharedId], ['id' => $id], [], false);
@@ -170,6 +182,28 @@ final class NeoBlocks
                 }
             }
         }
+
+        foreach ($missing as $fieldId => $pagesIds) {
+            foreach ($pagesIds as $siteId => $pagesId) {
+                $sharedIds[$pagesId] ??= self::emptyStructureLike($pagesId);
+                Db::insert('{{%neoblockstructures}}', [
+                    'structureId' => $sharedIds[$pagesId],
+                    'ownerId' => $draftId,
+                    'fieldId' => $fieldId,
+                    'siteId' => $siteId,
+                ]);
+            }
+        }
+    }
+
+    /** @return int Its ID */
+    private static function emptyStructureLike(int $structureId): int
+    {
+        $structures = Craft::$app->getStructures();
+        $structure = new Structure(['maxLevels' => $structures->getStructureById($structureId)?->maxLevels]);
+        $structures->saveStructure($structure);
+
+        return (int) $structure->id;
     }
 
     /** @return array<int, Rows> By structure: for each field, there's one for all languages that share its blocks */

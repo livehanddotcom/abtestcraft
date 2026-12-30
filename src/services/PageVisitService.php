@@ -10,6 +10,7 @@ use craft\db\Query;
 use craft\helpers\Json;
 use craft\helpers\UrlHelper;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\controllers\TrackController;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 
@@ -34,6 +35,9 @@ class PageVisitService extends Component
 
     /** That many in a row: the goal's address is wrong, rather than a few visitors leaving or a form with errors */
     private const LANDINGS_SHOWN = 5;
+
+    /** @var array<string, array<array{0: Test, 1: string, 2: Goal[]}>> By visitor: read for the request being answered */
+    private array $ofThisReport = [];
 
     /**
      * Record a page visit for the current visitor.
@@ -128,12 +132,23 @@ class PageVisitService extends Component
      */
     private function runningTestsWithGoals(string $visitorId): array
     {
+        // The beacon's request needs them twice, for the goals reached and for those that count on any page. Only
+        // there: a request that changes tests has to see them as they are now.
+        $isReport = Craft::$app->controller instanceof TrackController;
+        if ($isReport && isset($this->ofThisReport[$visitorId])) {
+            return $this->ofThisReport[$visitorId];
+        }
+
         $tests = ABTestCraft::getInstance()->tests->getRunningTestsOfVisitor($visitorId);
         $goals = ABTestCraft::getInstance()->goals->getEnabledGoalsByTestIds(
             array_map(fn(array $found) => (int) $found[0]->id, $tests)
         );
+        $found = array_map(fn(array $found) => [...$found, $goals[(int) $found[0]->id]], $tests);
+        if ($isReport) {
+            $this->ofThisReport[$visitorId] = $found;
+        }
 
-        return array_map(fn(array $found) => [...$found, $goals[(int) $found[0]->id]], $tests);
+        return $found;
     }
 
     /**

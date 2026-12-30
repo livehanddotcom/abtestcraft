@@ -18,7 +18,6 @@ use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\ABTestCraft;
-use livehand\abtestcraft\versioncache\VersionDiagnostics;
 use yii\web\BadRequestHttpException;
 use yii\web\ForbiddenHttpException;
 use yii\web\NotFoundHttpException;
@@ -98,6 +97,14 @@ class TestsController extends Controller
         // Tests whose form goal waits for a thank-you page nobody reaches
         $missedThankYou = ABTestCraft::getInstance()->pageVisits->getMissedThankYouPages($tests);
 
+        // A winner is only shown while its page is live
+        $shown = array_filter($tests, fn(Test $test) => !$test->isTrashed() && $test->isServingWinner());
+        $livePages = $shown === [] ? [] : array_map('intval', Entry::find()
+            ->id(array_map(fn(Test $test) => (int) $test->controlEntryId, $shown))
+            ->siteId($siteId)
+            ->status(Entry::STATUS_LIVE)
+            ->ids());
+
         $testsWithStats = [];
         foreach ($tests as $test) {
             $stats = $batchStats[$test->id] ?? [];
@@ -114,6 +121,7 @@ class TestsController extends Controller
                 'commerceMissing' => $commerceMissing,
                 'missingPages' => $missingPages[$test->id] ?? [],
                 'missedThankYou' => $missedThankYou[$test->id] ?? null,
+                'isPageLive' => in_array((int) $test->controlEntryId, $livePages, true),
             ];
         }
 
@@ -1334,10 +1342,10 @@ class TestsController extends Controller
         }
 
         $diagnostics = ABTestCraft::getInstance()->diagnostics;
-        $cache = VersionDiagnostics::summary((int)($test->siteId ?? $this->getSelectedSite()->id));
+
         return $this->asJson([
-            'full' => $diagnostics->build($test, false) . $cache,
-            'hidden' => $diagnostics->build($test, true) . $cache,
+            'full' => $diagnostics->build($test, false),
+            'hidden' => $diagnostics->build($test, true),
         ]);
     }
 

@@ -12,6 +12,7 @@ use craft\elements\Entry;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\DraftQuery;
 use livehand\abtestcraft\helpers\VisitorGroups;
 use livehand\abtestcraft\helpers\SiteTime;
 
@@ -502,7 +503,9 @@ class Test extends Model
             }
 
             // The draft in the test's site (drafts exist in every site of their page)
-            return Entry::find()->draftId($variant->draftId)->siteId($this->siteId)->status(null)->one();
+            $query = new DraftQuery(Entry::class);
+
+            return $query->draftId($variant->draftId)->siteId($this->siteId)->status(null)->one();
         }
 
         if (!$variant->entryId) {

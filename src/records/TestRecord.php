@@ -7,7 +7,7 @@ namespace livehand\abtestcraft\records;
 use craft\db\ActiveRecord;
 use craft\records\Element;
 use craft\records\Site;
-use livehand\abtestcraft\services\PageCacheService;
+use livehand\abtestcraft\helpers\TestedPages;
 use yii\db\ActiveQueryInterface;
 
 /**
@@ -61,13 +61,13 @@ class TestRecord extends ActiveRecord
     public function afterSave($insert, $changedAttributes): void
     {
         parent::afterSave($insert, $changedAttributes);
-        PageCacheService::forgetTestedPages();
+        TestedPages::forget();
     }
 
     public function afterDelete(): void
     {
         parent::afterDelete();
-        PageCacheService::forgetTestedPages();
+        TestedPages::forget();
     }
 
     public function getSite(): ActiveQueryInterface

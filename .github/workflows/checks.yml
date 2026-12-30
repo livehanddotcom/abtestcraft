@@ -82,8 +82,8 @@ jobs:
   integration:
     name: Integration (${{ matrix.label }})
     runs-on: ubuntu-latest
-    # (the tests alone take up to 50, and the Commerce jobs run most of them twice)
-    timeout-minutes: 90
+    # (the tests alone take up to 70, and the Commerce jobs run some of them again)
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +99,8 @@ jobs:
             port: 5432
             craft: ''
             commerce: '1'
+            # Many older sites have one: here and on one with MySQL
+            prefix: craft_
           # MySQL too: Craft Cloud, and most Commerce hosts, run it
           - label: Commerce, MySQL, PHP 8.2, newest Craft
             php: '8.2'
@@ -118,6 +120,7 @@ jobs:
             db: mysql
             port: 3306
             craft: '5.9.6'
+            prefix: craft_
           # From 5.9.18 to 5.9.23, the last 5.9, Craft saved what's inside a draft's own blocks in a way of its own
           - label: Postgres, PHP 8.3, Craft 5.9.23
             php: '8.3'
@@ -206,17 +209,24 @@ jobs:
           DB_NAME: craft
           DB_USER: craft
           DB_PASSWORD: craft
+          DB_TABLE_PREFIX: ${{ matrix.prefix }}
           CRAFT_VERSION: ${{ matrix.craft }}
           UPGRADE_FROM: ${{ matrix.upgrade }}
           COMMERCE: ${{ matrix.commerce }}
         run: tests/ci/setup-site.sh "$RUNNER_TEMP/site"
+
+      # The image's user may only use the site's own database. A test shows another application's tables, in one next to it
+      - name: Let the tests create a second database
+        if: matrix.db == 'mysql'
+        run: docker exec ${{ job.services.mysql.id }} mysql -uroot -pcraft -e 'GRANT ALL ON abtestcraft_shop.* TO craft'
 
       # For the front-end tests (it keeps running for the later steps)
       - name: Start a web server for the site
         shell: bash
         run: |
           cd "$RUNNER_TEMP/site"
-          php -d opcache.enable_cli=0 -S 127.0.0.1:8080 -t web > "$RUNNER_TEMP/server.log" 2>&1 &
+          # (revalidate_freq: the tests change the site's config files, and PHP would use the old ones for two seconds)
+          { php -d opcache.revalidate_freq=0 -S 127.0.0.1:8080 -t web || echo "The web server ended with $?"; } > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 50); do
             curl -s -o /dev/null http://127.0.0.1:8080/ && exit 0
             sleep 0.2
@@ -226,31 +236,7 @@ jobs:
 
       - name: Integration tests
         shell: bash
-        env:
-          COMMERCE: ${{ matrix.commerce }}
-          DB: ${{ matrix.db }}
-          CRAFT: ${{ matrix.craft }}
-        run: |
-          cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
-          # Tests needing several sites and revisions, or Blitz, run on such dev sites, not on this fresh one.
-          # The commerce group needs Craft Commerce: only the Commerce job has it.
-          SKIP=(--skip-group needs-sites-and-revisions --skip-group needs-blitz --skip-group needs-ckeditor)
-          if [ -z "$COMMERCE" ]; then SKIP+=(--skip-group commerce); fi
-          # (a deadlock undoes the whole transaction on MySQL and MariaDB only)
-          if [ "$DB" = pgsql ]; then SKIP+=(--skip-group needs-mysql); fi
-          # (a block opened in a slideout is saved in another way since Craft 5.5. Content blocks came with 5.8)
-          if [ "$CRAFT" = 5.0.0 ]; then SKIP+=(--skip-group needs-slideouts --skip-group needs-content-blocks); fi
-          ../../vendor/bin/codecept run integration --no-colors "${SKIP[@]}" | tee integration-tests.log
-          # Codeception can exit 0 when it fails before running anything, so
-          # also require that tests actually ran
-          grep -qE '^(OK \([1-9][0-9]* tests|Tests: [1-9])' integration-tests.log
-          # The front-end and console command tests skip themselves without a
-          # test site, so make sure they ran here
-          # (on this site every test should run, none skipped. Those that were are shown on the pull request itself)
-          if grep -qE 'Skipped: [1-9]' integration-tests.log; then
-            grep -aoE 'S [A-Za-z]+Test: .*' integration-tests.log | sed 's/^S /::error::Skipped, but every test has to run: /'
-            exit 1
-          fi
+        run: tests/ci/integration-tests.sh "$RUNNER_TEMP/site" integration-tests.log
 
       # The tracking script in a real browser (Chrome is on GitHub's runners): a visitor is assigned and
       # counted once, a phone click and a Page Visits goal count, Back counts nobody again, and a
@@ -279,9 +265,7 @@ jobs:
         shell: bash
         run: |
           php "$RUNNER_TEMP/site/local/craft-abtestcraft/tests/ci/commerce-uninstall-check.php" "$RUNNER_TEMP/site"
-          cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
-          ../../vendor/bin/codecept run integration --no-colors --skip-group needs-sites-and-revisions --skip-group needs-blitz --skip-group needs-ckeditor --skip-group commerce --skip-group variant-drafts | tee after-commerce.log
-          grep -qE '^(OK \([1-9][0-9]* tests|Tests: [1-9])' after-commerce.log
+          tests/ci/integration-tests.sh "$RUNNER_TEMP/site" after-commerce.log --skip-group variant-drafts
 
       - name: Uninstall and reinstall
         shell: bash
@@ -307,7 +291,7 @@ jobs:
     name: Upgrade from ${{ matrix.from }} (${{ matrix.db }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -379,11 +363,17 @@ jobs:
           UPGRADE_FROM: ${{ matrix.from }}
         run: tests/ci/setup-site.sh "$RUNNER_TEMP/site"
 
+      # The image's user may only use the site's own database. A test shows another application's tables, in one next to it
+      - name: Let the tests create a second database
+        if: matrix.db == 'mysql'
+        run: docker exec ${{ job.services.mysql.id }} mysql -uroot -pcraft -e 'GRANT ALL ON abtestcraft_shop.* TO craft'
+
       - name: Start a web server for the site
         shell: bash
         run: |
           cd "$RUNNER_TEMP/site"
-          php -d opcache.enable_cli=0 -S 127.0.0.1:8080 -t web > "$RUNNER_TEMP/server.log" 2>&1 &
+          # (revalidate_freq: the tests change the site's config files, and PHP would use the old ones for two seconds)
+          { php -d opcache.revalidate_freq=0 -S 127.0.0.1:8080 -t web || echo "The web server ended with $?"; } > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 50); do
             curl -s -o /dev/null http://127.0.0.1:8080/ && exit 0
             sleep 0.2
@@ -393,10 +383,7 @@ jobs:
 
       - name: Integration tests
         shell: bash
-        run: |
-          cd "$RUNNER_TEMP/site/local/craft-abtestcraft"
-          ../../vendor/bin/codecept run integration --no-colors --skip-group needs-sites-and-revisions --skip-group needs-blitz --skip-group needs-ckeditor --skip-group commerce | tee integration-tests.log
-          grep -qE '^(OK \([1-9][0-9]* tests|Tests: [1-9])' integration-tests.log
+        run: tests/ci/integration-tests.sh "$RUNNER_TEMP/site" integration-tests.log
 
       - name: Uninstall and reinstall
         shell: bash

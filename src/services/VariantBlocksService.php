@@ -747,7 +747,9 @@ class VariantBlocksService extends Component
             return false;
         }
 
-        return array_filter($copy->getFieldLayout()?->getCustomFields() ?? [], NestedElements::isText(...)) !== [];
+        $fields = $copy->getFieldLayout()?->getCustomFields() ?? [];
+
+        return array_filter($fields, static fn(object $field) => NestedElements::isText($field)) !== [];
     }
 
     /**
@@ -1055,8 +1057,8 @@ class VariantBlocksService extends Component
             $copies = array_filter(array_intersect_key($theirs, $shownIds));
             foreach (array_keys(array_diff(array_count_values($copies), [1])) as $blockId) {
                 $copyIds = array_keys($copies, $blockId, true);
-                $changedIds = array_values(array_filter($copyIds, NestedElements::isChanged(...)));
-                $looks = $changedIds === [] ? [] : array_map(NestedElements::lookOf(...), $copyIds);
+                $changedIds = array_values(array_filter($copyIds, fn(int $id) => NestedElements::isChanged($id)));
+                $looks = $changedIds === [] ? [] : array_map(fn(int $id) => NestedElements::lookOf($id), $copyIds);
                 if (array_filter($looks, fn(array $look) => $look !== $looks[0]) !== []) {
                     $ownIds = [...$ownIds, ...array_diff($copyIds, [$changedIds[0]])];
                 }
