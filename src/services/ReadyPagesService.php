@@ -218,8 +218,9 @@ class ReadyPagesService extends Component
                 && !Craft::$app->getConfig()->getGeneral()->devMode;
             $view = $isOn ? PageRequest::current($settings->versionCacheIgnore) : null;
             $obstacle = $view === null ? null : $this->obstacle();
-            if ($obstacle !== null) {
-                Craft::$app->getCache()->add(self::FOUND_OBSTACLE, $obstacle, self::FOUND_FOR);
+            // (Not add(): see RoutingService::noteTemplateUse())
+            if ($obstacle !== null && Craft::$app->getCache()->get(self::FOUND_OBSTACLE) !== $obstacle) {
+                Craft::$app->getCache()->set(self::FOUND_OBSTACLE, $obstacle, self::FOUND_FOR);
             }
             if ($view === null || $view->refusal !== null || $obstacle !== null) {
                 self::stopListening();

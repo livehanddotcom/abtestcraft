@@ -551,7 +551,11 @@ class RoutingService extends Component
     {
         $key = self::TEMPLATE_USE_KEY . $test->id;
         FailOpen::run('Noting that a template uses the test', function () use ($key) {
-            if (Craft::$app->getCache()->add('abtestcraft.' . $key, 1, 86400)) {
+            // (Not add(): with Craft's cache in the database, one of what's there already is a failed statement and a
+            // warning in the site's log, and it goes on failing once that ran out)
+            $cache = Craft::$app->getCache();
+            if ($cache->get('abtestcraft.' . $key) === false) {
+                $cache->set('abtestcraft.' . $key, 1, 86400);
                 ABTestCraft::getInstance()->state->add($key, '1');
             }
         });

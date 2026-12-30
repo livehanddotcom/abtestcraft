@@ -207,6 +207,63 @@ final class ReadyPagesCachesIntegrationTest extends Unit
     }
 
     /**
+     * Craft's cache in the database answers "it's there already" with a failed statement and a warning in the site's
+     * log, the whole request with it: not at every visit
+     *
+     * @dataProvider sitesWithAndWithoutPages
+     */
+    public function testTheSitesLogStaysQuietWithTheCacheInTheDatabase(string $code, bool $isReady): void
+    {
+        $cache = $this->cacheInDatabase();
+        $count = <<<'PHP'
+            Craft::$app->set('cache', new class(['gcProbability' => 0]) extends craft\cache\DbCache {
+                public int $warnings = 0;
+                protected function addValue($key, $value, $duration): bool {
+                    $isAdded = parent::addValue($key, $value, $duration);
+                    $this->warnings += $isAdded ? 0 : 1;
+                    return $isAdded;
+                }
+            });
+            yii\base\Event::on(craft\web\Response::class, 'afterPrepare', static function (yii\base\Event $event): void {
+                // (A header that isn't kept with the page)
+                $event->sender->getHeaders()->set('X-Runtime', (string) Craft::$app->getCache()->warnings);
+            });
+            PHP;
+        $this->addToPage(self::SLOWLY);
+        $this->keepReady([], $count . $code);
+        $this->elsewhere(function () use ($isReady): void {
+            $this->createTest(['trafficSplit' => 100]);
+            $this->visit(9);
+            $responses = [$this->visit(1), $this->visit(2)];
+            $this->later(61);
+            array_push($responses, $this->visit(3), $this->visit(4));
+            $this->assertSame($isReady, self::isReady($responses[3]));
+            // It's due: one of them has it made again, and whoever comes meanwhile gets this one
+            $this->later(301);
+            $responses[] = $this->visit(1, meanwhile: function () use (&$responses): void {
+                array_push($responses, $this->visit(2), $this->visit(3));
+            });
+            $this->assertSame($isReady, self::isReady($responses[4]));
+            $this->assertSame(
+                array_fill(0, 7, '0'),
+                array_map(static fn(array $response) => $response['headers']['x-runtime'], $responses),
+            );
+        }, $cache);
+    }
+
+    /** @return array<string, array{string, bool}> The site's code, and whether it has ready pages */
+    public static function sitesWithAndWithoutPages(): array
+    {
+        return [
+            'with ready pages' => ['', true],
+            'with an obstacle' => [
+                "yii\\base\\Event::on(craft\\controllers\\TemplatesController::class, 'beforeAction', 'is_object');",
+                false,
+            ],
+        ];
+    }
+
+    /**
      * A plugin or module that adds a row asks for its ID next, and Craft for a new entry's. MySQL only has that until
      * the next statement, so none of ours may come in between. Postgres has the last one that any table gave a row, if
      * it isn't asked for a certain table's, so none of ours may take one.

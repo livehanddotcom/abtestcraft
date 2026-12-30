@@ -63,8 +63,10 @@ final class PageStore
         ['id' => $id, 'until' => $until] = $version->seen->pages()[$place];
         $key = $this->pageKey($label, $place);
         if ($until <= $now) {
+            $turn = $this->turnKey($label, $place, $until);
+            // (get(): see RoutingService::noteTemplateUse())
             $isTheirTurn = $until + self::GRACE <= $now
-                || $this->cache->add($this->turnKey($label, $place, $until), 1, self::MAKING_IT_AGAIN);
+                || ($this->cache->get($turn) === false && $this->cache->add($turn, 1, self::MAKING_IT_AGAIN));
             if ($isTheirTurn) {
                 return null;
             }
