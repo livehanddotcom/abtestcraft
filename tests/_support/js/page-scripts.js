@@ -5,17 +5,19 @@
 //  ["page", path, {how: "load"|"turbo"|"htmx", events: [custom events of the page's own scripts], from: the address
 //    before a redirect (Turbo changes it after the page's scripts), loads: false if Turbo never says it loaded}]
 //  ["inline", path, {consent: true|false}]: a tested page starts after a choice in its head
-//  The page option onReply sets the current consent as the server returns a page goal.
+//  The page option onReply sets the current consent as the server returns a page goal; mark is what the page says on its
+//    script's tag, and navigation how the browser says it was opened ({type, transferSize}).
 //  ["event", name]: ABTestCraft.trackConversion(name) while the page is open
 //  ["call", name]: the same, straight away after the page (before the server's answer)
 //  ["popup"]: a whole page's HTML, with the script, put inside this page
 //  ["old", name]: a custom event queued by a page cached before 1.10.0
 //  ["blocked", true|false]: whether the browser can load the tracking script
-// Prints {reports: [addresses], conversions: ["handle: goal"], loads: how often the tracking script was asked for}
+// Prints {reports: [addresses], conversions: ["handle: goal"], loads: how often the tracking script was asked for,
+//  marks: [[mark, whether it's a view]]}
 const vm = require('vm');
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const code = (html) => html.replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, '');
-const out = { reports: [], conversions: [], loads: 0, analytics: [] };
+const out = { reports: [], conversions: [], loads: 0, analytics: [], marks: [] };
 
 const target = () => {
     const handlers = {};
@@ -57,12 +59,21 @@ const wait = async (ms) => {
 let blocked = false;
 const location = { protocol: 'https:', href: '' };
 const body = {};
+let mark = null;
+let navigation;
+const marked = {
+    getAttribute: () => mark,
+    removeAttribute() {
+        mark = null;
+    },
+};
 const document = Object.assign(target(), {
     cookie: '_abtestcraft_on=1; _abtestcraft_first=1',
     readyState: 'complete',
     body,
     documentElement: { hasAttribute: () => false },
     querySelectorAll: () => [],
+    querySelector: (selector) => (selector === 'script[data-abtc-mark]' && mark !== null ? marked : null),
     createElement: () => ({}),
     head: {
         appendChild(script) {
@@ -91,6 +102,9 @@ let onReply;
 const fetch = (url, options) => {
     const address = options.body.fields.url;
     out.reports.push(address);
+    if ('mark' in options.body.fields) {
+        out.marks.push([options.body.fields.mark, options.body.fields.view === '1']);
+    }
     const answer = { tests: input.tests[address] || [], script: '/tracking.js' };
     if (onReply !== undefined) {
         const granted = onReply;
@@ -101,6 +115,7 @@ const fetch = (url, options) => {
 };
 const window = Object.assign(target(), {
     fetch,
+    performance: { getEntriesByType: () => [navigation] },
     dataLayer: { push: (data) => out.analytics.push(data.event) },
     clarity: () => out.analytics.push('clarity'),
 });
@@ -141,6 +156,8 @@ const runBeacon = (parentNode) => {
         } else if (step === 'page') {
             onReply = options && options.onReply;
             const { how = 'load', events = [], from = null, loads = true } = options || {};
+            mark = (options && options.mark) || null;
+            navigation = (options && options.navigation) || { type: 'navigate', transferSize: 5000 };
             if (how === 'turbo') {
                 document.fire('turbo:before-render', {});
             } else if (how === 'htmx') {

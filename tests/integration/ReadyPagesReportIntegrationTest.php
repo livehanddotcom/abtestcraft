@@ -10,6 +10,10 @@ use craft\elements\Entry;
 use craft\elements\User;
 use craft\helpers\Db;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\Address;
+use livehand\abtestcraft\cloudflare\Check;
+use livehand\abtestcraft\cloudflare\Connection;
+use livehand\abtestcraft\cloudflare\Probe;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\services\ReadyPagesService;
@@ -122,6 +126,72 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited');
         $this->assertStringEndsWith('  - Variant: not ready: something on it changed', $this->report());
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
+    }
+
+    public function testItSaysWhichPagesCloudflareHasCopiesOf(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->assertStringNotContainsString('Cloudflare', $this->report());
+        $this->assertStringNotContainsString('Tested pages that can have copies', $this->cloudflaresPart());
+        $host = Address::host($this->baseUrl);
+        $check = ABTestCraft::getInstance()->cloudflareCheck;
+        $save = new \ReflectionMethod(Check::class, 'save');
+        try {
+            Connection::begin($host);
+            $since = '/\n- Cloudflare is connected for ' . preg_quote(str_replace('127.0.0.1', '[ip]', $host), '/')
+                . ' since \d{4}-\d\d-\d\d \d\d:\d\d UTC\. Not checked yet\.\n/';
+            $this->assertMatchesRegularExpression($since, $this->report());
+            $hidden = $this->report('hidden');
+            $this->assertMatchesRegularExpression('/\n- Cloudflare is connected since [\d :-]+ UTC\. Not checked/', $hidden);
+            $this->assertStringContainsString('Tested pages that can have copies: 0 of 1.', $this->cloudflaresPart());
+
+            $this->visit(101);
+            $none = "\n  - Cloudflare has no copies, because of Variant: ";
+            $this->assertStringContainsString("{$none}no page is ready that visitors in three", $this->report());
+            $this->later(61);
+            $this->visit(102);
+            $this->visit(103);
+            $said = "\n  - Cloudflare can have copies, once the page's address has been checked";
+            $this->assertStringContainsString($said, $this->report());
+            $this->assertStringContainsString('Tested pages that can have copies: 1 of 1.', $this->cloudflaresPart());
+
+            $save->invoke($check, $this->baseUrl . self::PAGE, Probe::PASSED, '');
+            $said = $this->report();
+            $this->assertStringContainsString("\n  - Visitors who come back can get it from Cloudflare", $said);
+            $save->invoke($check, $this->baseUrl . self::PAGE, 'mixed', 'an answer of Cloudflare’s');
+            $said = "\n  - Cloudflare has no copies, as the check failed: Cloudflare would give visitors of one version";
+            $this->assertStringContainsString($said, $this->report());
+            $this->assertStringContainsString($said, $this->report('hidden'));
+            $this->assertStringNotContainsString('an answer of Cloudflare', $this->report('hidden'));
+
+            // Something about the visitor that can be another the next time
+            $this->addToPage("{{ craft.app.request.getHeaders().get('Referer') ? 'Hello' }}");
+            foreach ([104, 105, 106] as $i => $who) {
+                $this->later($i === 1 ? 61 : 0);
+                $this->visit($who);
+            }
+            $said = "/\n  - Cloudflare has no copies, because of Variant: it looks at something about its visitor that can "
+                . 'change from one visit to the next \([^)]*referer[^)]*\)/i';
+            $this->assertMatchesRegularExpression($said, $this->report());
+            $this->assertStringContainsString('Tested pages that can have copies: 0 of 1.', $this->cloudflaresPart());
+        } finally {
+            Connection::end($host);
+            $check->forget();
+        }
+        $this->assertStringNotContainsString('Cloudflare', $this->report());
+    }
+
+    /** What the settings page says under "Cloudflare" */
+    private function cloudflaresPart(): string
+    {
+        $page = $this->inControlPanel('settings/plugins/abtestcraft', 'text/html')['body'];
+        $document = new \DOMDocument();
+        @$document->loadHTML('<?xml encoding="utf-8" ?>' . $page);
+        $part = (new \DOMXPath($document))->query('//*[@data-abtc-cloudflare]')->item(0);
+        $this->assertNotNull($part);
+
+        return (string) preg_replace('/\s+/', ' ', $part->textContent);
     }
 
     /** R54-M1-2: it was at its old address for up to five minutes, where another test's page can be by then */

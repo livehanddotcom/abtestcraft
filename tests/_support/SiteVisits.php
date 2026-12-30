@@ -267,18 +267,20 @@ trait SiteVisits
     ): array {
         $headers = [];
         $setCookies = [];
+        $cookieLines = [];
         $curl = curl_init($this->baseUrl . $path);
         curl_setopt_array($curl, [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT => 30,
             CURLOPT_USERAGENT => $userAgent,
             CURLOPT_HTTPHEADER => ['Accept: text/html,application/json', ...$extraHeaders],
-            CURLOPT_HEADERFUNCTION => function($curl, string $line) use (&$headers, &$setCookies): int {
+            CURLOPT_HEADERFUNCTION => function($curl, string $line) use (&$headers, &$setCookies, &$cookieLines): int {
                 $parts = explode(':', $line, 2);
                 if (count($parts) === 2) {
                     $name = strtolower(trim($parts[0]));
                     $value = trim($parts[1]);
                     if ($name === 'set-cookie') {
+                        $cookieLines[] = $value;
                         // name=value; attributes. A removed cookie comes back empty.
                         [$pair] = explode(';', $value, 2);
                         [$cookieName, $cookieValue] = array_pad(explode('=', $pair, 2), 2, '');
@@ -322,6 +324,7 @@ trait SiteVisits
             // What the browser holds now, and what this response set
             'cookies' => array_merge($cookies, $setCookies),
             'newCookies' => $setCookies,
+            'cookieLines' => $cookieLines,
             'body' => $body,
             'json' => json_decode($body, true),
         ];

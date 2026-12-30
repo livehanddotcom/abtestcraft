@@ -12,6 +12,7 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\Rules;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
@@ -95,6 +96,22 @@ class ConsoleCommandsIntegrationTest extends Unit
         // Which test it is (R21-JP-5)
         $this->assertContains(['Test', $test->name], $rows);
         $this->assertContains(['Status', ucfirst($test->status)], $rows);
+    }
+
+    public function testTheRulesForCloudflare(): void
+    {
+        [$code, $output] = $this->craft('abtestcraft/cloudflare/rules', '--json');
+        $this->assertSame(0, $code, $output);
+        $this->assertSame([
+            'http_request_transform' => Rules::rewrite(),
+            'http_request_cache_settings' => Rules::cache(),
+        ], json_decode($output, true));
+
+        [$code, $output] = $this->craft('abtestcraft/cloudflare/rules');
+        $this->assertSame(0, $code, $output);
+        foreach ([Rules::rewriteWhen(), Rules::rewriteTo(), Rules::cacheWhen()] as $text) {
+            $this->assertStringContainsString("\n\n$text\n\n", $output);
+        }
     }
 
     /**

@@ -96,6 +96,24 @@ class PageScriptsIntegrationTest extends Unit
         $this->assertSame([['/one'], ['one: custom']], [$result['reports'], $result['conversions']]);
     }
 
+    /** A copy at Cloudflare: its view is counted when its script says so, and going back to it isn't another */
+    public function testWhatAPageSaysOnItsScriptIsReportedOnceWithWhetherItIsAView(): void
+    {
+        $result = $this->run_([], [
+            ['page', '/one', ['mark' => 'one']],
+            ['popup'],
+            ['page', '/plain'],
+            ['page', '/two', ['mark' => 'two', 'how' => 'turbo']],
+            ['page', '/kept', ['mark' => 'kept', 'navigation' => ['type' => 'back_forward', 'transferSize' => 0]]],
+            ['page', '/asked', ['mark' => 'asked', 'navigation' => ['type' => 'back_forward', 'transferSize' => 300]]],
+            ['page', '/again', ['mark' => 'again', 'navigation' => ['type' => 'reload', 'transferSize' => 300]]],
+        ]);
+        $this->assertSame(
+            [['one', true], ['two', true], ['kept', false], ['asked', true], ['again', true]],
+            $result['marks'],
+        );
+    }
+
     /** A page in a CDN from before the update queues an event's name on its own */
     public function testAnEventQueuedByAPageCachedBeforeTheUpdateCounts(): void
     {
@@ -134,7 +152,9 @@ class PageScriptsIntegrationTest extends Unit
     /**
      * @param array<string, string[]> $tests Handles of the visitor's tests per address
      * @param array<array<int, mixed>> $steps
-     * @return array{reports: string[], conversions: string[], loads: int, analytics: string[]}
+     * @return array{
+     *     reports: string[], conversions: string[], loads: int, analytics: string[], marks: list<array{string, bool}>
+     * }
      */
     private function run_(array $tests, array $steps): array
     {

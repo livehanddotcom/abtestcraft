@@ -1570,6 +1570,10 @@ class ControlPanelPagesIntegrationTest extends Unit
         $config = Craft::$app->getConfig()->getGeneral();
         $allow = $config->allowAdminChanges;
         $config->allowAdminChanges = false;
+        // (Cloudflare can only be connected for a host of the site's own)
+        $site = Craft::$app->getSites()->getPrimarySite();
+        $base = $site->getBaseUrl(false);
+        $site->setBaseUrl('https://www.example.com/');
         if (!method_exists(\craft\base\Plugin::class, 'getReadOnlySettingsResponse')) {
             // Craft before read-only settings pages refuses the page itself
             $this->expectException(\yii\web\ForbiddenHttpException::class);
@@ -1578,12 +1582,25 @@ class ControlPanelPagesIntegrationTest extends Unit
             $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
         } finally {
             $config->allowAdminChanges = $allow;
+            $site->setBaseUrl($base);
         }
         $this->assertMatchesRegularExpression('/<input[^>]*name="settings\[cookieDuration\]"[^>]*disabled/', $html, 'Settings stay read-only');
         $this->assertMatchesRegularExpression('/<button[^>]*data-abtc-usable[^>]*>\s*Get help/', $html);
         $this->assertDoesNotMatchRegularExpression('/<button[^>]*data-abtc-usable[^>]*\sdisabled/', $html, 'Get help and Help can be used');
         $this->assertMatchesRegularExpression('/<button[^>]*abtc-help-copy[^>]*disabled/', $html, 'Copy waits for the diagnostics');
         $this->assertStringContainsString("$('#settings-mde-help-btn')", $html, 'The Help dialogs\' script is kept');
+
+        // Craft fades a setting's box and stops its text being selected: what can be used can't be in one
+        $page = new \DOMDocument();
+        @$page->loadHTML('<?xml encoding="utf-8" ?>' . $html);
+        $xpath = new \DOMXPath($page);
+        $faded = [];
+        foreach ($xpath->query('//*[contains(concat(" ", @class, " "), " disabled ")]//*[@data-abtc-usable]') as $one) {
+            $faded[] = trim($one->textContent) ?: $one->getAttribute('aria-label');
+        }
+        $this->assertSame([], $faded);
+        $this->assertGreaterThan(5, $xpath->query('//*[@data-abtc-cloudflare]//*[@data-abtc-usable]')->length);
+        $this->assertSame(0, $xpath->query('//*[@data-abtc-cloudflare]//*[@name]')->length, 'Saved with the settings');
     }
 
     /**
