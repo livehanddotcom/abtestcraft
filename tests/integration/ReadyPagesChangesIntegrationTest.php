@@ -459,6 +459,19 @@ final class ReadyPagesChangesIntegrationTest extends Unit
                 '',
                 "{{ svg('@webroot/icons/clock.svg') }}",
             ],
+            '... as part of its address' => [
+                'icons/clock.webp',
+                'open',
+                'closed',
+                '',
+                "{{ dataUrl('@webroot/icons/clock.webp', 'image/webp')|split(',')|last|base64_decode }}",
+            ],
+            "a font from the site's own folder" => [
+                'type/brand.woff2',
+                'light',
+                'bold',
+                "Craft::\$app->params['read'] = file_get_contents(__DIR__ . '/../web/type/brand.woff2');",
+            ],
             'one that a module reads' => [
                 'prices/today.txt',
                 'Yoga 20',
@@ -1374,6 +1387,10 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             'who may do something' => [
                 '{{ craft.users.can(1).count() }}',
                 'DELETE FROM {{%userpermissions_users}} WHERE [[id]] = 0',
+            ],
+            'who may do what nobody could before' => [
+                "{{ craft.users.can('saveNobodysEntries').count() }}",
+                'DELETE FROM {{%userpermissions}} WHERE [[id]] = 0',
             ],
             "someone's name, from another system" => [
                 '{{ craft.users.count() }}',

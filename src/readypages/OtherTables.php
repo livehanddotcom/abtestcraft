@@ -60,15 +60,16 @@ final class OtherTables
 
     /**
      * What Craft changes there without telling its cache, by the statement: an asset folder's name, which is in its
-     * files' addresses; who's in a user group, or has a permission of their own; and from 5.7 on, who's suspended or
-     * isn't active any more. Pages with these elements look out for that too. (Not for all that's written there:
-     * someone signed in, a new customer. A name and a picture are here for a site that takes them from somewhere else,
-     * past Craft.)
+     * files' addresses; who's in a user group, or has a permission of their own (one that nobody had before is new in a
+     * list of them all); and from 5.7 on, who's suspended or isn't active any more. Pages with these elements look out
+     * for that too. (Not for all that's written there: someone signed in, a new customer. A name and a picture are here
+     * for a site that takes them from somewhere else, past Craft.)
      */
     private const NOT_TOLD = [
         'volumefolders' => '/\bset\b.*\bpath\b/is',
         'usergroups_users' => '/^/',
         'userpermissions_users' => '/^/',
+        'userpermissions' => '/^/',
         'users' => '/\bset\b.*[`"\s](?:active|pending|suspended|username|email|(?:full|first|last)name|photoid)[`"]?'
             . '\s*=/is',
     ];
@@ -272,7 +273,8 @@ final class OtherTables
         }
         $isCrafts = self::isCraftsOwn($name);
         $isTold = $isCrafts
-            ? !isset(self::OF_ELEMENTS[$name]) && !in_array($name, [...self::OF_SEVERAL, self::SEARCH], true)
+            ? !isset(self::OF_ELEMENTS[$name]) && !isset(self::NOT_TOLD[$name])
+                && !in_array($name, [...self::OF_SEVERAL, self::SEARCH], true)
             : ($sender === Sender::CRAFT || Sender::isCommerce($sender)) && self::isStock($name, $sql);
         if ($isTold) {
             if ($name === self::STOCKS) {

@@ -16,6 +16,12 @@ final class NamedFiles
 {
     private const NAME = '/(["\'])([^"\'\n]{1,200}\.(?:css|csv|html?|js|json|md|svg|txt|xml|ya?ml))\1/i';
 
+    /**
+     * ... or of any kind, a picture or a font, if it's put into the page itself: `dataUrl('@webroot/logo.png')`. (Of
+     * one that's only linked to, the page has nothing but its address.)
+     */
+    private const PUT_IN = '/(?:\bdataUrl\(\s*|\b__DIR__\s*\.\s*|(?=["\']@))(["\'])([^"\'\n]{1,200}\.\w{2,5})\1/i';
+
     /** What a name can start from, besides the folder its code is in, and the one above that */
     private const FOLDERS = ['@webroot', '@root', '@templates', '@config'];
 
@@ -43,7 +49,8 @@ final class NamedFiles
         $files = self::listsOfBuiltFiles();
         foreach ($code as $file => $text) {
             preg_match_all(self::NAME, $text, $found);
-            foreach (array_unique($found[2]) as $name) {
+            preg_match_all(self::PUT_IN, $text, $putIn);
+            foreach (array_unique([...$found[2], ...$putIn[2]]) as $name) {
                 if (str_starts_with($name, '@')) {
                     $files[] = (string) Craft::getAlias($name, false);
                     continue;
