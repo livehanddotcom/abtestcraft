@@ -1272,8 +1272,8 @@ final class ReadyPagesChangesIntegrationTest extends Unit
     }
 
     /**
-     * The site keeps what it reads for two minutes, so for that long it can show what was there before a change. A
-     * ready page doesn't for any longer.
+     * The site keeps what it reads for two minutes, so for that long after a change it can show what was there before.
+     * Only the site knows until when.
      */
     public function testWhatTheSiteKeepsIsntOldForLonger(): void
     {
@@ -1283,23 +1283,13 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->showTable('first', $this->now() - time() + 120);
         $this->assertSame('first', $this->extra($this->visit(1)));
         Craft::$app->getDb()->createCommand()->update(self::TABLE, ['hours' => 'second'])->execute();
-
-        array_map($this->visit(...), [2, 3]);
-        $this->later(61);
-        array_map($this->visit(...), [4, 5]);
-        $response = $this->visit(6);
-        $this->assertTrue(self::isReady($response));
-        $this->assertSame('first', $this->extra($response), 'As the site has it');
-        $this->later(60);
-        $this->assertFalse(self::isReady($this->visit(7)));
+        $this->assertIsntReadyForTwoMinutes();
     }
 
-    /** ... nor when it keeps entries by itself: what Craft tells when one changes doesn't reach those */
+    /** ... also when it keeps entries by itself: what Craft tells when one changes doesn't reach those */
     public function testAnEntryTheSiteKeepsIsntOldForLonger(): void
     {
         $page = $this->guidePage('first');
-        // (That it went live just now would be another change that this can be from before)
-        Db::update(Table::ENTRIES, ['postDate' => '2020-01-01 00:00:00'], ['id' => $page->id]);
         $this->keepReady();
         $this->keepAgain([], sprintf(
             'Craft::$app->onInit(function () { $title = Craft::$app->getDb()->cache('
@@ -1312,15 +1302,21 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->addToPage('<p id="extra">{{ kept }}</p>');
         $this->assertSame('first', $this->extra($this->visit(1)));
         $this->changeTitle((int) $page->id, 'second');
+        $this->assertIsntReadyForTwoMinutes();
+    }
 
+    /** While the site can have what was there before a change, everyone gets the page as the site makes it just then */
+    private function assertIsntReadyForTwoMinutes(): void
+    {
         array_map($this->visit(...), [2, 3]);
         $this->later(61);
         array_map($this->visit(...), [4, 5]);
         $response = $this->visit(6);
-        $this->assertTrue(self::isReady($response));
+        $this->assertFalse(self::isReady($response));
         $this->assertSame('first', $this->extra($response), 'As the site has it');
         $this->later(60);
-        $this->assertFalse(self::isReady($this->visit(7)));
+        array_map($this->visit(...), [7, 8]);
+        $this->assertTrue(self::isReady($this->visit(9)));
     }
 
     /** The entry is only named by its ID, in an element query for something else */
@@ -1930,17 +1926,15 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->assertSame('10:11:00', $end('10:10:21'), 'And a discount until the minute is');
         $this->assertSame('10:30:00', $end('10:11:00'));
 
-        // If the site keeps for a minute what it reads, that can be from before the offer ended until a minute after
-        $this->assertSame('10:11:20', $end('10:11:00', keptFor: 60));
-        $this->assertSame('10:11:21', $end('10:11:20', keptFor: 60));
-        $this->assertSame('10:12:00', $end('10:11:21', keptFor: 60));
-        $this->assertSame('10:12:00', $end('10:11:59', keptFor: 60));
+        // If the site keeps for a minute what it reads, that can be from before the offer ended until a minute after:
+        // no page made in that time is kept
+        foreach (['10:10:00', '10:10:20', '10:10:21', '10:11:00', '10:11:20', '10:11:59'] as $begun) {
+            $this->assertSame($begun, $end($begun, keptFor: 60));
+        }
+        $this->assertSame('10:10:00', $end('10:09:59', keptFor: 60));
         $this->assertSame('10:30:00', $end('10:12:00', keptFor: 60));
-        // ... and before each one of several: what was there before the first is gone soonest
-        $db->createCommand()->insert(self::TABLE, ['hours' => 'late', 'begins' => '2051-05-06 10:14:40'])->execute();
-        $this->assertSame('10:15:20', $end('10:15:00', keptFor: 300));
-        $this->assertSame('10:19:00', $end('10:16:00', keptFor: 300));
-        $db->createCommand()->delete(self::TABLE, ['hours' => 'late'])->execute();
+        $this->assertSame('10:15:59', $end('10:15:59', keptFor: 300));
+        $this->assertSame('10:30:00', $end('10:16:00', keptFor: 300));
 
         // (Any page can list it, whatever it was read from)
         $entry = $this->guidePage('Not live yet');
@@ -1952,7 +1946,8 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         // ... but what the site keeps can only be from before that if it's about entries
         $this->assertSame('10:30:00', $end('10:12:30', keptFor: 60));
         $entries = $db->getSchema()->getRawTableName(Table::ENTRIES);
-        $this->assertSame('10:13:00', $end('10:12:30', keptFor: 60, of: $entries));
+        $this->assertSame('10:12:30', $end('10:12:30', keptFor: 60, of: $entries));
+        $this->assertSame('10:30:00', $end('10:13:20', keptFor: 60, of: $entries));
         // (Deleting an entry that isn't live yet fails in Blitz)
         $entry->postDate = new \DateTime('-1 day');
         $this->assertTrue(Craft::$app->getElements()->saveElement($entry));

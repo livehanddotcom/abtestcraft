@@ -827,6 +827,7 @@ Visitors are assigned, counted and given their cookies exactly as before: result
 - pages for people who are signed in, have something in their cart or session, or have just answered a form;
 - pages for a visitor with a cookie, URL parameter or request header that could be their own ID, or with a parameter such as `?sort=price`. ABTestCraft knows those of analytics tools, ads, chat widgets, consent banners, hosts and CDNs, and they don't count, unless the page looks at one: then it's made for each visitor who has it;
 - previews, share links, and the second and later pages of a paginated list;
+- pages with a database query that your own code keeps for a while (`craft.query()...cache(300)`), for that long after something it reads changed: your site may still show the old rows then;
 - visits at another address than the site's base URL (a second domain, or the name a CDN asks your server under);
 - pages that do more than show something: they set a cookie, write to the database (a view counter), keep something in the session, ask another server, read another database, choose by chance (`random()`, `shuffle`), use the visitor's IP address or location, or say that they're for one visitor (`Cache-Control: private`);
 - all pages in dev mode, on sites whose own code runs right before Craft shows a page (it listens to Craft's `TemplatesController`) or chooses the versions, and where PHP loads code before any request (`opcache.preload`).

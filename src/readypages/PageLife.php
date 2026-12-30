@@ -22,7 +22,7 @@ final class PageLife
      * @param int $begun When the page was begun: what begins or ends while it's being made may not be on it
      * @param ReadStatement[] $statements What was read from the database for it
      * @param string[] $tags The cache tags it has
-     * @return int Not after now if something did
+     * @return int Not after now if something did, or if what's on it may be from before something changed
      */
     public static function end(?int $duration, int $begun, array $statements, array $tags = []): int
     {
@@ -35,8 +35,8 @@ final class PageLife
         $dates = OtherTables::DATES_OF_ENTRIES + OtherTables::withDates($statements);
         $ends = [...$ends, ...self::datesAfter($begun, $dates)];
 
-        // What the site keeps for a minute can be from before any change until that's a minute ago. (Among them are
-        // dates that are here by now: nobody tells of those.)
+        // What the site keeps for a minute can be from before any change until that's a minute ago, and only the site
+        // knows when it looks again. (Among the changes are dates that have come: nobody tells of those.)
         $timesOf = static fn(array $tags): array => array_map(
             static fn(string $tag): int => (int) ceil(CacheTags::seconds(CacheTags::timeOf($tag))),
             $tags,
@@ -44,18 +44,17 @@ final class PageLife
         $ages = array_map(static fn(ReadStatement $statement) => $statement->age, $statements);
         foreach (array_filter(array_unique($ages)) as $age) {
             $kept = array_filter($statements, static fn(ReadStatement $statement) => $statement->age === $age);
+            $dates = self::datesAfter($begun - $age, OtherTables::withDates($kept));
             $changes = [
                 ...$timesOf(OtherTables::in($kept)),
-                ...self::datesAfter($begun - $age, OtherTables::withDates($kept)),
+                ...array_filter($dates, static fn(int $date) => $date <= $begun),
             ];
             if (array_filter($kept, static fn(ReadStatement $statement) => $statement->isOfQuery) !== []) {
                 // (The tags of what an element query finds are among the page's)
                 array_push($changes, ...$ofPage ??= $timesOf($tags));
             }
-            foreach ($changes as $change) {
-                if ($change + $age > $begun) {
-                    $ends[] = $change + $age;
-                }
+            if ($changes !== [] && max($changes) > $begun - $age) {
+                return $begun;
             }
         }
 
