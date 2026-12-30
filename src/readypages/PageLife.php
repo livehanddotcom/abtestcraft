@@ -44,7 +44,9 @@ final class PageLife
         $ages = array_map(static fn(ReadStatement $statement) => $statement->age, $statements);
         foreach (array_filter(array_unique($ages)) as $age) {
             $kept = array_filter($statements, static fn(ReadStatement $statement) => $statement->age === $age);
-            $dates = self::datesAfter($begun - $age, OtherTables::withDates($kept));
+            // (It can be any number, and a database doesn't take any date)
+            $since = max(0, $begun - $age);
+            $dates = self::datesAfter($since, OtherTables::withDates($kept));
             $changes = [
                 ...$timesOf(OtherTables::in($kept)),
                 ...array_filter($dates, static fn(int $date) => $date <= $begun),
@@ -53,7 +55,7 @@ final class PageLife
                 // (The tags of what an element query finds are among the page's)
                 array_push($changes, ...$ofPage ??= $timesOf($tags));
             }
-            if ($changes !== [] && max($changes) > $begun - $age) {
+            if ($changes !== [] && max($changes) > $since) {
                 return $begun;
             }
         }
@@ -75,11 +77,11 @@ final class PageLife
         foreach ($dates as $table => $columns) {
             // (An entry that went live in this minute is there already)
             $from = $table === Table::ENTRIES ? $time + 1 : $time - $time % 60;
-            $from = Db::prepareDateForDb(new \DateTime("@$from"));
             foreach ($columns as $column) {
-                $next = (new Query())->from($table)->where(['>=', $column, $from])->min("[[$column]]");
-                if (is_string($next)) {
-                    $date = (new \DateTime($next, new \DateTimeZone('UTC')))->getTimestamp();
+                $first = self::firstDate($table, $column, $from);
+                // (One that has come can go on until its minute is over, and another one come before that)
+                $next = $first !== null && $first < $time ? self::firstDate($table, $column, $time) : null;
+                foreach (array_filter([$first, $next]) as $date) {
                     $minute = $date - $date % 60;
                     array_push($changes, $minute, $date, $date + 1, $minute + 60);
                 }
@@ -87,5 +89,15 @@ final class PageLife
         }
 
         return array_filter($changes, static fn(int $change) => $change > $time);
+    }
+
+    private static function firstDate(string $table, string $column, int $from): ?int
+    {
+        $date = (new Query())
+            ->from($table)
+            ->where(['>=', $column, Db::prepareDateForDb(new \DateTime("@$from"))])
+            ->min("[[$column]]");
+
+        return is_string($date) ? (new \DateTime($date, new \DateTimeZone('UTC')))->getTimestamp() : null;
     }
 }

@@ -1939,6 +1939,14 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->assertSame('10:30:00', $end('10:12:00', keptFor: 60));
         $this->assertSame('10:15:59', $end('10:15:59', keptFor: 300));
         $this->assertSame('10:30:00', $end('10:16:00', keptFor: 300));
+        $this->assertSame('10:16:00', $end('10:16:00', keptFor: PHP_INT_MAX));
+
+        // Another one in the same minute
+        $db->createCommand('INSERT INTO ' . self::TABLE . " ([[begins]]) VALUES ('2051-05-06 10:10:40')")->execute();
+        $this->assertSame('10:10:40', $end('10:10:30'));
+        $this->assertSame('10:10:41', $end('10:10:40'));
+        $this->assertSame('10:11:00', $end('10:10:41'));
+        $this->assertSame('10:10:45', $end('10:10:45', keptFor: 10));
 
         // (Any page can list it, whatever it was read from)
         $entry = $this->guidePage('Not live yet');
