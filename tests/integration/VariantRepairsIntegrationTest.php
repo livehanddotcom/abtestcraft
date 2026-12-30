@@ -1251,6 +1251,11 @@ class VariantRepairsIntegrationTest extends Unit
             }
         }
         $this->loseLinks([$ownX, ...($hasOnlyItsOwn ? $this->blocksOf($ownX, $inner) : [])]);
+        if ($hasOnlyItsOwn) {
+            // (In two languages, Craft makes an empty content block in a group, which its copies share)
+            $inPages = (new Query())->select(['elementId'])->from('{{%elements_owners}}')->where(['ownerId' => $x->id])->column();
+            Db::delete('{{%elements_owners}}', ['ownerId' => $ownX->id, 'elementId' => $inPages]);
+        }
         Clock::nextSecond();
         $titles = ['original' => 'New', 'copy' => 'New'];
         if ($changed === 'copy') {
