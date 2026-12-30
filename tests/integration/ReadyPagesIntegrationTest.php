@@ -183,6 +183,48 @@ final class ReadyPagesIntegrationTest extends Unit
         $this->assertSame(5, $this->impressions($test));
     }
 
+    /**
+     * With "Require consent" on, only those who said yes are in the test. Each has their own banner cookie, with an ID
+     * and when they chose in it (Cookiebot's).
+     */
+    public function testOnlyThoseWhoConsentedAreInATestThatNeedsIt(): void
+    {
+        $this->keepReady(['requireConsent' => true]);
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $said = static fn(int $who, string $yes): array => $yes === '' ? [] : [
+            'CookieConsent' => sprintf("{stamp:'%s==',necessary:true,preferences:%s,statistics:%2\$s,marketing:%2\$s,"
+                . "method:'explicit',ver:1,utc:%d,region:'us-06'}", md5("$who"), $yes, 1_798_466_000_000 + $who * 7919),
+        ];
+        foreach (['', 'false', 'true'] as $kind => $yes) {
+            foreach ([0, 1, 2, 3] as $i) {
+                $this->later($i === 2 ? 61 : 0);
+                $who = 100 * $kind + $i;
+                $this->visit($who, $said($who, $yes));
+            }
+        }
+        $this->assertSame(4, $this->visitorCount($test));
+
+        foreach (['', 'false'] as $yes) {
+            $response = $this->visit(301, $said(301, $yes));
+            $this->assertTrue(self::isReady($response));
+            $this->assertSame('Original page', $this->title($response));
+            $this->assertSame([], $this->abtestcraftCookies($response));
+        }
+        $this->assertSame(4, $this->visitorCount($test));
+        $response = $this->visit(301, $said(301, 'true'));
+        $this->assertTrue(self::isReady($response));
+        $this->assertSame('Variant page', $this->title($response));
+        $this->assertSame(5, $this->visitorCount($test));
+        $this->assertSame(5, $this->impressions($test));
+
+        // ... until they take it back
+        $response = $this->visit(301, $said(301, 'false') + $response['cookies']);
+        $this->assertTrue(self::isReady($response));
+        $this->assertSame('Original page', $this->title($response));
+        $this->assertSame(['CookieConsent'], array_keys(array_filter($response['cookies'])), 'The plugin\'s are gone');
+        $this->assertSame(5, $this->impressions($test));
+    }
+
     public function testATestForPhonesOnlyLeavesOthersOut(): void
     {
         $this->keepReady();
