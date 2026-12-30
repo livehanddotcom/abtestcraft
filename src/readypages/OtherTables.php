@@ -56,6 +56,9 @@ final class OtherTables
      */
     private const OF_SEVERAL = ['structureelements', 'volumefolders', 'drafts', 'revisions'];
 
+    /** The columns that say when an entry goes live and expires, by their table */
+    public const DATES_OF_ENTRIES = [Table::ENTRIES => ['postDate', 'expiryDate']];
+
     /** In a statement of Commerce's, how many there are of a product. Elements only say whether it's deleted. */
     private const STOCK = '/\binventoryItemId\b/';
 
@@ -195,7 +198,7 @@ final class OtherTables
     }
 
     /**
-     * The tables a page was read from that say when something begins or ends: an offer, a product, an event
+     * The tables a page was read from that say when something begins or ends: an entry, an offer, a product, an event
      *
      * @param ReadStatement[] $statements What a page asked the database
      * @return array<string, string[]> Their columns with a date and time
@@ -206,6 +209,9 @@ final class OtherTables
         $tables = array_map(static fn(ReadStatement $statement) => $statement->tables(), $statements);
         foreach (array_unique(array_merge([], ...$tables)) as $table) {
             $name = self::nameOf($table);
+            if ($name === 'entries') {
+                $dates += self::DATES_OF_ENTRIES;
+            }
             // (An order's dates say when something happened, and a shop can have many orders to look through)
             $isLeftOut = self::isCraftsOwn($name) || $name === self::PRICES || preg_match(self::ORDERS, $name) === 1;
             $schema = $isLeftOut ? null : self::schemaOf($table);

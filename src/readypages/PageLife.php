@@ -31,36 +31,31 @@ final class PageLife
         if ($duration !== null) {
             $ends[] = $begun + $duration;
         }
-        $kept = array_filter($statements, static fn(ReadStatement $statement) => $statement->age > 0);
-        $lastDate = 0;
         // (Entries always: the next to go live or expire could belong in a list on the page)
-        $dates = [Table::ENTRIES => ['postDate', 'expiryDate']] + OtherTables::withDates($statements);
-        foreach ($dates as $table => $columns) {
-            // (An entry that went live in this minute is on the page already)
-            $from = $table === Table::ENTRIES ? $begun + 1 : $begun - $begun % 60;
-            foreach ($columns as $column) {
-                $next = self::changesAt(self::rowsBy($table, $column, '>=', $from)->min("[[$column]]"));
-                $ends = [...$ends, ...array_filter($next, static fn(int $change) => $change > $begun)];
-                if ($kept !== []) {
-                    $last = self::changesAt(self::rowsBy($table, $column, '<=', $begun)->max("[[$column]]"));
-                    $lastDate = max([$lastDate, ...array_filter($last, static fn(int $change) => $change <= $begun)]);
-                }
-            }
-        }
-        // If something's kept for a minute, it can be from before the last change until that's a minute ago. (Nobody
-        // tells of one that comes with time.)
-        $lastChange = static fn(array $tags): int => (int) ceil(max([0, ...array_map(
-            static fn(string $tag) => CacheTags::seconds(CacheTags::timeOf($tag)),
+        $dates = OtherTables::DATES_OF_ENTRIES + OtherTables::withDates($statements);
+        $ends = [...$ends, ...self::datesAfter($begun, $dates)];
+
+        // What the site keeps for a minute can be from before any change until that's a minute ago. (Among them are
+        // dates that are here by now: nobody tells of those.)
+        $timesOf = static fn(array $tags): array => array_map(
+            static fn(string $tag): int => (int) ceil(CacheTags::seconds(CacheTags::timeOf($tag))),
             $tags,
-        )]));
-        foreach ($kept as $statement) {
-            $changed = max($lastDate, $lastChange(OtherTables::in([$statement])));
-            if ($statement->isOfQuery) {
+        );
+        $ages = array_map(static fn(ReadStatement $statement) => $statement->age, $statements);
+        foreach (array_filter(array_unique($ages)) as $age) {
+            $kept = array_filter($statements, static fn(ReadStatement $statement) => $statement->age === $age);
+            $changes = [
+                ...$timesOf(OtherTables::in($kept)),
+                ...self::datesAfter($begun - $age, OtherTables::withDates($kept)),
+            ];
+            if (array_filter($kept, static fn(ReadStatement $statement) => $statement->isOfQuery) !== []) {
                 // (The tags of what an element query finds are among the page's)
-                $changed = max($changed, $ofPage ??= $lastChange($tags));
+                array_push($changes, ...$ofPage ??= $timesOf($tags));
             }
-            if ($statement->age + $changed > $begun) {
-                $ends[] = $statement->age + $changed;
+            foreach ($changes as $change) {
+                if ($change + $age > $begun) {
+                    $ends[] = $change + $age;
+                }
             }
         }
 
@@ -68,26 +63,30 @@ final class PageLife
     }
 
     /**
-     * When something with this date begins or ends. Not everything does so in that very second: an entry goes live as
-     * its minute begins, a price in Commerce is right until that second is over, and a discount until the minute is.
+     * When something next begins or ends, by a date in one of these columns. Not everything does so in that very
+     * second: an entry goes live as its minute begins, a price in Commerce is right until that second is over, and a
+     * discount until the minute is.
      *
-     * @param mixed $date As the database gave it
-     * @return int[] None without a date
+     * @param array<string, string[]> $dates The columns by their table
+     * @return int[]
      */
-    private static function changesAt(mixed $date): array
+    private static function datesAfter(int $time, array $dates): array
     {
-        if (!is_string($date)) {
-            return [];
+        $changes = [];
+        foreach ($dates as $table => $columns) {
+            // (An entry that went live in this minute is there already)
+            $from = $table === Table::ENTRIES ? $time + 1 : $time - $time % 60;
+            $from = Db::prepareDateForDb(new \DateTime("@$from"));
+            foreach ($columns as $column) {
+                $next = (new Query())->from($table)->where(['>=', $column, $from])->min("[[$column]]");
+                if (is_string($next)) {
+                    $date = (new \DateTime($next, new \DateTimeZone('UTC')))->getTimestamp();
+                    $minute = $date - $date % 60;
+                    array_push($changes, $minute, $date, $date + 1, $minute + 60);
+                }
+            }
         }
-        $date = (new \DateTime($date, new \DateTimeZone('UTC')))->getTimestamp();
-        $minute = $date - $date % 60;
 
-        return [$minute, $date, $date + 1, $minute + 60];
-    }
-
-    /** @param string $is `>=` or `<=` */
-    private static function rowsBy(string $table, string $column, string $is, int $time): Query
-    {
-        return (new Query())->from($table)->where([$is, $column, Db::prepareDateForDb(new \DateTime("@$time"))]);
+        return array_filter($changes, static fn(int $change) => $change > $time);
     }
 }
