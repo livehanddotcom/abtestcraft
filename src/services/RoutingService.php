@@ -10,6 +10,7 @@ use craft\elements\Entry;
 use craft\elements\db\EagerLoadPlan;
 use craft\elements\db\ElementQuery;
 use craft\elements\db\EntryQuery;
+use craft\events\DefineValueEvent;
 use craft\events\TemplateEvent;
 use craft\helpers\Html;
 use craft\helpers\UrlHelper;
@@ -611,17 +612,41 @@ class RoutingService extends Component
     {
         $childOfTestedPage = $descendant;
         for ($level = 1; $level < $depth; $level++) {
-            $childOfTestedPage = $childOfTestedPage->getParent();
-            if (!$childOfTestedPage instanceof Entry) {
+            $childOfTestedPage = $this->parentOf($childOfTestedPage);
+            if ($childOfTestedPage === null) {
                 return;
             }
         }
-        $original = $childOfTestedPage->getParent();
-        if ($original instanceof Entry) {
+        $original = $this->parentOf($childOfTestedPage);
+        if ($original !== null) {
             // So entry.parent.children, .parent.parent and .parent.url are the tested page's (R13-A2)
             $this->takePlaceOf($variantEntry, $original);
         }
         $this->overrideEntryParent($childOfTestedPage, $variantEntry);
+    }
+
+    /**
+     * What Craft's getParent() gives. But its cache tag for that says that any entry could be the parent, so every
+     * page below a tested one would be made again after each save of anything on the site (R54, R3-F). The parent's
+     * own tag will do. If the page gets another parent, it's the page that changed.
+     */
+    private function parentOf(Entry $entry): ?Entry
+    {
+        $sayWhose = static function (DefineValueEvent $event) use ($entry): void {
+            if ($event->sender->ancestorOf === $entry) {
+                $event->value[] = "element::$entry->id";
+            }
+        };
+        Event::on(EntryQuery::class, EntryQuery::EVENT_DEFINE_CACHE_TAGS, $sayWhose);
+        try {
+            $parent = $entry->getParent();
+        } finally {
+            Event::off(EntryQuery::class, EntryQuery::EVENT_DEFINE_CACHE_TAGS, $sayWhose);
+        }
+        // (Any of them could still come to be there if there's none)
+        Craft::$app->getElements()->collectCacheTags(['element::' . ($parent->id ?? Entry::class . '::*')]);
+
+        return $parent instanceof Entry ? $parent : null;
     }
 
     /**

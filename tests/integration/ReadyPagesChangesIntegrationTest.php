@@ -159,6 +159,34 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         ];
     }
 
+    /** The plugin looks up what's above a page below a tested one: no reason to make it again with every edit */
+    public function testAPageBelowStaysReadyWhileSomethingElseIsWritten(): void
+    {
+        $this->keepReady(code: self::PLAIN);
+        $this->pages['original-page'] = $this->guidePage('Original guide');
+        $this->pages['variant-page'] = $this->guidePage('Variant guide');
+        $elsewhere = $this->guidePage('Elsewhere');
+        $child = $this->guidePage('Child guide', $this->pages['original-page']);
+        $path = '/' . $this->guidePage('Grandchild guide', $child)->uri;
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $this->assertTrue(ABTestCraft::getInstance()->cascade->doRebuildDescendants($test));
+        $above = '{{ entry.parent.title }}, {{ entry.parent.parent.title }}';
+        $this->addToPage("<p id=\"extra\">$above</p>", self::PLAIN_PAGE);
+        $article = $this->article();
+        $draft = Craft::$app->getDrafts()->createDraft($article, 1, provisional: true);
+        $this->assertSame('Child guide, Variant guide', $this->extra($this->makeReady($path)));
+
+        foreach ([$draft, $article] as $written) {
+            $written->title .= ' changed';
+            $this->assertTrue(Craft::$app->getElements()->saveElement($written));
+            $this->assertTrue(self::isReady($this->visit(1, path: $path)));
+        }
+        $this->changeTitle((int) $child->id, 'Another title');
+        $this->assertSame('Another title, Variant guide', $this->extra($this->visit(2, path: $path)));
+        $this->assertTrue(Craft::$app->getStructures()->append($child->structureId, $child, $elsewhere));
+        $this->assertSame('Another title, Elsewhere', $this->extra($this->visit(3, path: $path)));
+    }
+
     /** Craft adds an entry to its search index in a queue job, a while after it said that the entry changed */
     public function testAnEntryIsFoundOnceItsInTheSearchIndex(): void
     {
