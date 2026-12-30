@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\config\GeneralConfig;
 use craft\helpers\App;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\cloudflare\Address;
@@ -191,6 +192,22 @@ final class CloudflareCopiesIntegrationTest extends Unit
         $this->assertStringNotContainsString('; secure', $line, 'This site is on http');
         $this->assertSame(1, preg_match('/; expires=([^;]+)/', $line, $match));
         $this->assertEqualsWithDelta($this->now() + 7 * 86400, strtotime($match[1]), 30);
+    }
+
+    /** Or someone who's new again, and in the other version now, would still ask for the copy they had before */
+    public function testTheCookieDoesntOutlastTheVisitorsOwn(): void
+    {
+        $this->haveCopies(settings: ['cookieDuration' => 2]);
+        $page = $this->open(1, $this->in($this->test, 'variant'));
+        $lines = preg_grep('/^' . self::COOKIE . '=/', $this->report($page, $page['cookies'])['cookieLines']);
+        $this->assertSame(1, preg_match('/; expires=([^;]+)/', (string) reset($lines), $match));
+        $this->assertEqualsWithDelta($this->now() + 2 * 86400, strtotime($match[1]), 30);
+
+        // Whoever has lost the others only (they withdrew consent on another page)
+        $theirs = [self::COOKIE => '2~c0123456789abcdef012~'];
+        $this->assertSame('', $this->open(2, $theirs)['newCookies'][self::COOKIE] ?? null);
+        $this->assertSame('', $this->visit(2, $theirs, '/pages/contact')['newCookies'][self::COOKIE] ?? null);
+        $this->assertArrayNotHasKey(self::COOKIE, $this->open(1, $page['cookies'] + $theirs)['newCookies']);
     }
 
     public function testACopyIsThePageWithNothingOfItsVisitor(): void
@@ -388,7 +405,11 @@ final class CloudflareCopiesIntegrationTest extends Unit
             'whether a script asks for it' => [$ask('isAjax'), true],
             'the address' => [$ask('absoluteUrl'), true],
             'what it can be written in' => ["{% header 'Vary: Accept-Encoding' %}", true],
-            'a token that a script gets' => ['<form method="post">{{ csrfInput({async: true}) }}</form>', true],
+            // (From Craft 5.1. Before, it's in the page.)
+            'a token that a script gets' => [
+                '<form method="post">{{ csrfInput({async: true}) }}</form>',
+                property_exists(GeneralConfig::class, 'asyncCsrfInputs'),
+            ],
         ];
     }
 

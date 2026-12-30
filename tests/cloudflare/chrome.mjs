@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { newPlace } from './visitor.mjs';
 
 export const sleep = ms => new Promise(done => setTimeout(done, ms));
 
@@ -41,18 +42,28 @@ async function newVisitor(send, tabs, base, userAgent) {
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const tab = (method, params) => send(method, params, sessionId);
   let loads = [], reports = 0;
-  const pages = [], codes = new Map();
+  const pages = [], codes = new Map(), sent = new Map();
   tabs.set(sessionId, (method, params) => {
     if (method === 'Page.loadEventFired') loads.splice(0).forEach(done => done());
+    if (method === 'Network.requestWillBeSentExtraInfo') sent.set(params.requestId, params.headers);
     // The code that was really sent: a page that hasn't changed (304) is a 200 to everything else
     if (method === 'Network.responseReceivedExtraInfo') codes.set(params.requestId, params.statusCode);
     if (method !== 'Network.responseReceived') return;
-    const { url, headers, protocol } = params.response, cache = headers['cf-cache-status'] ?? headers['CF-Cache-Status'];
-    if (params.type === 'Document') pages.push({ url, protocol, cache, get code() { return codes.get(params.requestId); } });
+    const { url, headers: all, protocol } = params.response;
+    const headers = Object.fromEntries(Object.entries(all).map(([name, value]) => [name.toLowerCase(), value]));
+    const [cache, kind] = [headers['cf-cache-status'], headers['x-abtestcraft-page']];
+    if (params.type === 'Document') {
+      pages.push({
+        url, protocol, cache, kind, isCopy: kind === 'copy',
+        get code() { return codes.get(params.requestId); }, get sent() { return sent.get(params.requestId); },
+      });
+    }
     if (url.includes('track/page') || url.includes('track%2Fpage')) reports++;
   });
   for (const part of ['Page', 'Runtime', 'Network']) await tab(`${part}.enable`);
   await tab('Emulation.setUserAgentOverride', { userAgent });
+  // Each somewhere else, like the visitors in visitor.mjs
+  await tab('Network.setExtraHTTPHeaders', { headers: { 'X-Forwarded-For': newPlace() } });
   const during = (act, most = 5000) => new Promise(done => { loads.push(done); act(); setTimeout(done, most); });
   const visitor = {
     /** Answers to page requests so far */

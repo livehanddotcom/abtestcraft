@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-No database changes and no new settings.
+No database changes. Cloudflare is only used once you connect it. The small script that ABTestCraft adds to every page is new, so ABTestCraft clears Blitz's cached pages once by itself. Purge other full-page caches and CDNs after updating.
+
+### Added
+- **Tested pages from Cloudflare.** For sites behind Cloudflare, on any plan. When someone comes back to a tested page, Cloudflare can send them their version from a location near them, without asking your server for the page. You connect it once, on the settings page, with an API token that ABTestCraft uses for that and doesn't keep. It adds two rules to your domain that are the same for every page and test, switches on **Keep tested pages ready**, and checks that everything works. A visitor's first view still comes from your server, where they get their version, and views and conversions are counted as before. Each page is tested through Cloudflare before any visitor gets a copy, and every day after that. If something's wrong, visitors get the page from your server, and the settings page says what to change. See [Serving Returning Visitors from Cloudflare](README.md#serving-returning-visitors-from-cloudflare).
+- The commands `abtestcraft/cloudflare/check`, `connect`, `rules` and `disconnect`, for the same from the command line or in a deployment.
+- **Get help** says which tested pages visitors can get from Cloudflare, and why not another.
 
 ### Fixed
 - **Keep tested pages ready** sends a ready page to far more visitors. On a site with ABTestCraft from the Plugin Store or Composer, 1.12.0 only sent one to visitors whose browsers say exactly the same about themselves, down to their version, even if nothing on the page depends on that. Everyone else got the right page, but Craft had to make it for them. On two of our test sites, about four times as many visitors get a ready page now. **Get help** no longer says that such a page can look at everything about its visitors.

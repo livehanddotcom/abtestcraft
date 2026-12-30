@@ -81,8 +81,8 @@ final class Status
             Names::ASKS => 'it looks at something about its visitor that can change from one visit to the next',
             Names::VARIES => 'it says that it depends on something about its visitor (Vary)',
             Names::NO_SCRIPT => 'the plugin’s script isn’t in it as it was made: something changes the page’s HTML',
-            default => 'something on it is each visitor’s own, like a form’s security token (Craft’s setting '
-                . 'asyncCsrfInputs has a script load that)',
+            default => 'something on it is each visitor’s own, like a form’s security token (from Craft 5.1 on, the '
+                . 'setting asyncCsrfInputs has a script load that)',
         };
     }
 }

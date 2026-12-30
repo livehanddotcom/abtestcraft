@@ -13,6 +13,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\PageRequest;
 use livehand\abtestcraft\readypages\PageStore;
+use livehand\abtestcraft\services\AssignmentService;
 use livehand\abtestcraft\services\ReadyPagesService;
 use yii\base\Component;
 
@@ -28,8 +29,8 @@ use yii\base\Component;
  */
 final class Copies extends Component
 {
-    /** How long a visitor's browser remembers a copy's name: then their page comes from the server once more */
-    private const REMEMBERED = 7 * 86400;
+    /** How many days a visitor's browser remembers a copy's name: then their page comes from the server once more */
+    private const REMEMBERED = 7;
 
     /** How many views Cloudflare answered on a day, roughly: for people, to see what it does */
     private const VIEWS = 'abtestcraft.cloudflare.views.';
@@ -45,6 +46,11 @@ final class Copies extends Component
     {
         $isCheck = Probe::isAsking($request);
         if (!isset($_GET[Rules::PARAM])) {
+            if (isset($_COOKIE[Rules::COOKIE]) && !isset($_COOKIE[AssignmentService::MARKER_COOKIE])) {
+                // Not in any test now. Once they are again, it could be the copy of another version than theirs.
+                $this->take($request->getUrl());
+            }
+
             return;
         }
         $name = $_GET[Rules::PARAM];
@@ -182,7 +188,9 @@ final class Copies extends Component
             }
         } elseif ($hasPassed) {
             $path = Address::path($mark->address);
-            $this->sendCookie($path, Rules::shape($path) . "~$mark->what~", time() + self::REMEMBERED);
+            // (No longer than the cookies that say who they are, which were renewed with the page)
+            $days = min(self::REMEMBERED, max(1, ABTestCraft::getInstance()->getSettings()->cookieDuration));
+            $this->sendCookie($path, Rules::shape($path) . "~$mark->what~", time() + $days * 86400);
         }
     }
 

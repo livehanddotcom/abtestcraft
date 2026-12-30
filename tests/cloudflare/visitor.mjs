@@ -4,7 +4,7 @@ export const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.
 
 let people = 0;
 /** Each somewhere else: a ready page is for everyone once it was seen in three networks */
-const newPlace = () => { people++; return `${20 + (people % 180)}.${Math.floor(people / 180) % 250}.3.9`; };
+export const newPlace = () => { people++; return `${20 + (people % 180)}.${Math.floor(people / 180) % 250}.3.9`; };
 
 export class Visitor {
   jar = new Map();
@@ -57,7 +57,7 @@ export class Visitor {
   }
   /** Open a page, and let its script report it unless told not to */
   async open(path, { dest = 'document', headers = {}, isReported = true } = {}) {
-    const sent = { accept: 'text/html,application/xhtml+xml', ...(dest ? { 'sec-fetch-dest': dest, 'sec-fetch-mode': 'navigate' } : {}), ...headers };
+    const sent = { accept: this.headers.accept ?? 'text/html,application/xhtml+xml', ...(dest ? { 'sec-fetch-dest': dest, 'sec-fetch-mode': 'navigate' } : {}), ...headers };
     const { response, text, ms, setCookies } = await this.ask(path, { headers: sent });
     const page = {
       path, status: response.status, headers: response.headers, html: text, ms, setCookies,
