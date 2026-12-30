@@ -30,6 +30,9 @@ final class PageStore
     /** @var array<string, array<string, mixed>>|null */
     private ?array $known = null;
 
+    /** Says that it's this visitor's turn to have a page made again (its key in the cache) */
+    private ?string $turn = null;
+
     /** @param \Closure(mixed): bool $hasMissedChange OtherCaches::hasMissedOne() */
     public function __construct(
         private readonly CacheInterface $cache,
@@ -62,14 +65,8 @@ final class PageStore
         }
         ['id' => $id, 'until' => $until] = $version->seen->pages()[$place];
         $key = $this->pageKey($label, $place);
-        if ($until <= $now) {
-            $turn = $this->turnKey($label, $place, $until);
-            // (get(): see RoutingService::noteTemplateUse())
-            $isTheirTurn = $until + self::GRACE <= $now
-                || ($this->cache->get($turn) === false && $this->cache->add($turn, 1, self::MAKING_IT_AGAIN));
-            if ($isTheirTurn) {
-                return null;
-            }
+        if ($until <= $now && ($until + self::GRACE <= $now || $this->takeTurn("$key.again.$until"))) {
+            return null;
         }
 
         $tags = $version->sources->keys($this->cache);
@@ -194,13 +191,28 @@ final class PageStore
     }
 
     /**
-     * The visitor whose turn it was to have a page made again got one that can't be kept
+     * Whether this visitor has a page made again that's due
      *
-     * @param int $until When it was due
+     * @param string $turn For this one time: the page they get can be due a second later, and then it's another's turn
      */
-    public function letNextMakeIt(string $label, int $place, int $until): void
+    private function takeTurn(string $turn): bool
     {
-        $this->cache->delete($this->turnKey($label, $place, $until));
+        // (get(): see RoutingService::noteTemplateUse())
+        if ($this->cache->get($turn) !== false || !$this->cache->add($turn, 1, self::MAKING_IT_AGAIN)) {
+            return false;
+        }
+        $this->turn = $turn;
+
+        return true;
+    }
+
+    /** They have it. If nothing came of that for others, it's still due, and the next visitor has it made. */
+    public function endTurn(): void
+    {
+        if ($this->turn !== null) {
+            $this->cache->delete($this->turn);
+            $this->turn = null;
+        }
     }
 
     /** @return array{who: string, page: string}|null What keepLastPage() was given last, for an hour */
@@ -254,11 +266,5 @@ final class PageStore
     private function pageKey(string $label, int $place): string
     {
         return "$this->key.$label.$place";
-    }
-
-    /** Whose turn it is to have it made again. (The page they get can be due a second later: then it's another's.) */
-    private function turnKey(string $label, int $place, int $until): string
-    {
-        return $this->pageKey($label, $place) . ".again.$until";
     }
 }

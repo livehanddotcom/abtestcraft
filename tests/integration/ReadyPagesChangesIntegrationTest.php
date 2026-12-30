@@ -56,6 +56,16 @@ final class ReadyPagesChangesIntegrationTest extends Unit
 {
     use ReadyVisits;
 
+    /** The site's code for keepReady(): while the cache says so, another request has the lock */
+    private const BUSY_LOCK = <<<'PHP'
+        if (Craft::$app->getCache()->get('abtestcraft.test.busy')) {
+            Craft::$app->set('mutex', new class extends \yii\mutex\Mutex {
+                protected function acquireLock($name, $timeout = 0) { return false; }
+                protected function releaseLock($name) { return false; }
+            });
+        }
+        PHP;
+
     /** @dataProvider edits */
     public function testAnEditIsSeenAtOnce(\Closure $prepare, \Closure $edit, string $before, string $after): void
     {
@@ -1864,6 +1874,22 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         Clock::nextSecond();
         $this->assertFalse(self::isReady($this->visit(106)), 'The next visitor has it made');
         $this->assertTrue(self::isReady($this->visit(107)));
+    }
+
+    /** Only one request at a time adds to what's known about a page: of two that end together, one adds nothing */
+    public function testAPageNothingCameOfIsMadeForTheNextVisitor(): void
+    {
+        $this->keepReady([], self::BUSY_LOCK);
+        $this->createTest(['trafficSplit' => 100]);
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $this->later(301);
+        Craft::$app->getCache()->set('abtestcraft.test.busy', true);
+        $this->assertFalse(self::isReady($this->visit(2)), 'Due, so they have it made');
+        Craft::$app->getCache()->delete('abtestcraft.test.busy');
+        $this->assertFalse(self::isReady($this->visit(3)), 'Nobody else got that one, nor the old one');
+        $this->assertTrue(self::isReady($this->visit(4)));
     }
 
     public function testAPageMadeAsAnHourTurnsIsntKept(): void

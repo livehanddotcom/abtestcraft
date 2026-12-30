@@ -330,9 +330,17 @@ final class PageStoreTest extends Unit
         $this->share($this->store(), now: $now);
         $this->assertSame('page', $this->html($this->store(), $now + 299));
 
-        $this->assertNull($this->html($this->store(), $now + 300));
+        $first = $this->store();
+        $this->assertNull($this->html($first, $now + 300));
         $this->assertSame('page', $this->html($this->store(), $now + 301));
         $this->assertNull($this->html($this->store(), $now + 400), 'But not for long');
+
+        $others = $this->store();
+        $this->assertSame('page', $this->html($others, $now + 301));
+        $others->endTurn();
+        $this->assertSame('page', $this->html($this->store(), $now + 301), "It wasn't theirs");
+        $first->endTurn();
+        $this->assertNull($this->html($this->store(), $now + 301), 'Nothing new came of it: the next one has it made');
     }
 
     public function testAPageTheCacheDroppedIsStoredAgain(): void

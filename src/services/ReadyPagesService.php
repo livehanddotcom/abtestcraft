@@ -484,27 +484,36 @@ class ReadyPagesService extends Component
         }
         $this->cancel();
         try {
-            $error = Craft::$app->getErrorHandler()->exception;
-            $status = $error instanceof HttpException ? $error->statusCode : null;
-            $isRefused = in_array($status, self::NO_PAGE, true);
-            // (Any other error says nothing about the page)
-            if (($error !== null && !$isRefused) || $this->version === false || $watch->isNotModified) {
-                return;
+            try {
+                $this->learn($view, $store, $watch);
+            } finally {
+                $store->endTurn();
             }
-            $learner = new PageLearner($view, $store, $watch);
-            if ($isRefused || $this->version === null || $this->test === null) {
-                // (Its template can say so, too: there's no page 99 of a list. That's for those who ask for it.)
-                $learner->refuseAll(isGone: $this->version === null && in_array($status, self::GONE, true));
-            } else {
-                $learner->learn($this->version, $this->test);
-            }
-            // (If something ruled it out on this site, it's gone)
-            Craft::$app->getCache()->delete(self::FOUND_OBSTACLE);
         } catch (\Throwable $e) {
             FailOpen::log('Learning from a page', $e);
             // (Yii wrote its log before this)
             Craft::getLogger()->flush(true);
         }
+    }
+
+    private function learn(PageRequest $view, PageStore $store, RenderWatch $watch): void
+    {
+        $error = Craft::$app->getErrorHandler()->exception;
+        $status = $error instanceof HttpException ? $error->statusCode : null;
+        $isRefused = in_array($status, self::NO_PAGE, true);
+        // (Any other error says nothing about the page)
+        if (($error !== null && !$isRefused) || $this->version === false || $watch->isNotModified) {
+            return;
+        }
+        $learner = new PageLearner($view, $store, $watch);
+        if ($isRefused || $this->version === null || $this->test === null) {
+            // (Its template can say so, too: there's no page 99 of a list. That's for those who ask for it.)
+            $learner->refuseAll(isGone: $this->version === null && in_array($status, self::GONE, true));
+        } else {
+            $learner->learn($this->version, $this->test);
+        }
+        // (If something ruled it out on this site, it's gone)
+        Craft::$app->getCache()->delete(self::FOUND_OBSTACLE);
     }
 
     /** What the visitor is about to get, before anything is written about them */
