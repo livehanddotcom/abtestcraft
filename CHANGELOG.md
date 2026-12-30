@@ -31,6 +31,7 @@ This version has a small database update: it drops two indexes that nothing used
 - On a site in several languages, the variant of a **Change this page** test gets what's added to a Neo field that the page's entry type got during the test. Neo leaves it out of drafts in one of the languages. The variant didn't show it then, and publishing the variant deleted it from the page, in every language.
 - With Snaptcha checking the site's forms, goals on phone and email links, downloads, pages and custom events are counted. Snaptcha turned away what ABTestCraft's script reports, because it isn't sent by a form. You don't have to exclude anything in Snaptcha's settings.
 - With Craft's cache in the database (as on Craft Cloud without Valkey), views of a tested page no longer add warnings to the site's log ("Unable to insert cache data"). Each one did, if the page's template asks which version it shows.
+- With more tests running than the dashboard widget has room for, it says how many more there are on each site and links them. **See all tests (6 more)** opened one site's tests, and those 6 could be on another.
 
 ## [1.11.1] - 2026-12-27
 
