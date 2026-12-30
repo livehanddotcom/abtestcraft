@@ -58,6 +58,20 @@ final class ReadyPagesCachesIntegrationTest extends Unit
         $this->notInAPageView(static fn() => Craft::$app->getDb()->createCommand($sql)->execute());
     }
 
+    /** Craft keeps what it knows of the database's tables in its cache, unless it's in dev mode, and now it's not known */
+    private function asOnALiveSite(\Closure $do): void
+    {
+        $db = Craft::$app->getDb();
+        $before = $db->enableSchemaCache;
+        $db->getSchema()->refresh();
+        $db->enableSchemaCache = true;
+        try {
+            $do();
+        } finally {
+            $db->enableSchemaCache = $before;
+        }
+    }
+
     /** (Which whatever a test does itself would be taken for) */
     private function notInAPageView(\Closure $do): void
     {
@@ -491,7 +505,7 @@ final class ReadyPagesCachesIntegrationTest extends Unit
             $db = Craft::$app->getDb();
             $db->createCommand('LOCK TABLES ' . self::TABLE . ' WRITE')->execute();
             try {
-                $this->changeTable();
+                $this->asOnALiveSite(fn() => $this->changeTable());
                 $this->assertNotSame($before, $this->lastChange());
             } finally {
                 $db->createCommand('UNLOCK TABLES')->execute();
@@ -581,21 +595,25 @@ final class ReadyPagesCachesIntegrationTest extends Unit
     {
         return [
             'of a row' => [static function (self $test): string {
-                $test->changeTable();
+                $test->asOnALiveSite(static fn() => $test->changeTable());
 
                 return 'second';
             }],
             'in a transaction' => [static function (self $test): string {
-                $transaction = Craft::$app->getDb()->beginTransaction();
-                $test->changeTable();
-                $transaction->commit();
+                $test->asOnALiveSite(static function () use ($test): void {
+                    $transaction = Craft::$app->getDb()->beginTransaction();
+                    $test->changeTable();
+                    $transaction->commit();
+                });
 
                 return 'second';
             }],
             'in one the site began by itself' => [static function (self $test): string {
-                Craft::$app->getDb()->createCommand('START TRANSACTION')->execute();
-                $test->changeTable();
-                Craft::$app->getDb()->createCommand('COMMIT')->execute();
+                $test->asOnALiveSite(static function () use ($test): void {
+                    Craft::$app->getDb()->createCommand('START TRANSACTION')->execute();
+                    $test->changeTable();
+                    Craft::$app->getDb()->createCommand('COMMIT')->execute();
+                });
 
                 return 'second';
             }],

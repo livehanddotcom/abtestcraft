@@ -221,32 +221,44 @@ final class OtherCaches
         return self::nameForAll();
     }
 
-    /** Give it one that none knows. (No cache is asked for that: it can be what's out of reach.) */
+    /** Give it one that none knows */
     private static function nameForAll(): true
     {
-        $name = self::newName();
-        // (Someone else can add the first one at the same moment)
-        $write = static fn(?Connection $db = null): bool => self::update($name, db: $db)
-            || self::add($name, $db)
-            || self::update($name, db: $db);
+        /** @var Connection $db */
+        $db = Craft::$app->getDb();
         try {
-            $write();
+            self::writeForAll($db);
         } catch (DbException $e) {
             if (($e->errorInfo[1] ?? null) !== self::HAS_OTHERS_LOCKED) {
                 throw $e;
             }
             // On a connection without these locks: the site may never unlock its tables
-            /** @var Connection $db */
-            $db = clone Craft::$app->getDb();
+            $db = clone $db;
             try {
                 $db->createCommand(sprintf('SET SESSION lock_wait_timeout = %d', self::WAIT))->execute();
-                $write($db);
+                self::writeForAll($db);
             } finally {
                 $db->close();
             }
         }
 
         return true;
+    }
+
+    /** Takes no cache: that can be what's out of reach. (Craft keeps what it knows of the plugin's table in it.) */
+    private static function writeForAll(Connection $db): void
+    {
+        $isCached = $db->enableSchemaCache;
+        $db->enableSchemaCache = false;
+        try {
+            $name = self::newName();
+            if (!self::update($name, db: $db) && !self::add($name, $db)) {
+                // (Someone else added the first one at the same moment)
+                self::update($name, db: $db);
+            }
+        } finally {
+            $db->enableSchemaCache = $isCached;
+        }
     }
 
     private static function newName(): string
