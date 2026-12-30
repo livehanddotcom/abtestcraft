@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\controllers;
 use Craft;
 use craft\web\Controller;
 use DateTime;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\RateLimitRecord;
 use livehand\abtestcraft\services\PageVisitService;
@@ -180,12 +181,20 @@ class TrackController extends Controller
             return $this->asJson(['success' => false]);
         }
 
+        // What the page said about copies at Cloudflare, if anything (cloudflare\Mark)
+        $mark = $request->getBodyParam('mark');
+        $mark = is_string($mark) && strlen($mark) <= 4096 ? $mark : '';
+        $copies = ABTestCraft::getInstance()->cloudflareCopies;
+
         // Never create a visitor ID here: only assigned visitors can convert
         $visitorId = ABTestCraft::getInstance()->assignment->getVisitorId();
         if ($visitorId === null || ABTestCraft::getInstance()->visitorFilter->shouldExcludeRequest()) {
             // A visitor who withdrew consent loses their cookies here: the
             // page script still calls in while the marker cookie exists
             ABTestCraft::getInstance()->consent->removeCookiesWithoutConsent();
+            if ($mark !== '') {
+                $copies->reportedByOther($mark);
+            }
             return $this->asJson(['success' => false]);
         }
 
@@ -199,6 +208,10 @@ class TrackController extends Controller
             return $this->asJson(['success' => false, 'error' => 'Rate limited']);
         }
 
+        if ($mark !== '') {
+            $isView = $request->getBodyParam('view') === '1';
+            FailOpen::run('Recording a view of a page with a copy', fn() => $copies->reported($mark, $isView));
+        }
         $counted = ['page' => ABTestCraft::getInstance()->pageVisits->recordPageVisit($url)];
         // Forms sent on the previous page, counted if this is their thank-you page
         $remembered = $request->getBodyParam('formRedirect');

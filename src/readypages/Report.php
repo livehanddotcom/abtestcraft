@@ -8,6 +8,11 @@ use Craft;
 use craft\base\Element;
 use craft\models\Site;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\Address;
+use livehand\abtestcraft\cloudflare\Connection;
+use livehand\abtestcraft\cloudflare\Names;
+use livehand\abtestcraft\cloudflare\Probe;
+use livehand\abtestcraft\cloudflare\Status;
 use livehand\abtestcraft\helpers\TestedPages;
 use livehand\abtestcraft\models\Decision;
 use livehand\abtestcraft\models\Test;
@@ -96,6 +101,7 @@ final class Report
             '- On. A page is ready once two visitors of each version got the same one, a minute or more apart, until '
                 . 'something on it changes or for half an hour.',
             ...self::otherCaches($hideNames),
+            ...self::cloudflare($hideNames),
         ];
         $pages = self::pages($of);
         foreach (array_slice($pages, 0, self::SHOWN) as $page) {
@@ -110,7 +116,11 @@ final class Report
         };
     }
 
-    /** @return array{ready: int, all: int}|null How many of the running tests' own pages are ready; null: it's off */
+    /**
+     * How many of the running tests' own pages are ready, and how many of those can have copies at Cloudflare
+     *
+     * @return array{ready: int, copies: int, all: int}|null Null when it's off
+     */
     public static function summary(): ?array
     {
         $plugin = ABTestCraft::getInstance();
@@ -119,8 +129,12 @@ final class Report
         }
         $tested = array_filter(self::pages(), static fn(array $page) => !$page['isBelow']);
         $ready = array_filter($tested, static fn(array $page) => self::versionsWaitedFor($page) === []);
+        $copies = array_filter($ready, static fn(array $page) => array_filter(array_map(
+            static fn(string $label) => Names::obstacle($page['versions'][$label]),
+            ReadyPagesService::versionsOf($page['test']),
+        )) === []);
 
-        return ['ready' => count($ready), 'all' => count($tested)];
+        return ['ready' => count($ready), 'copies' => count($copies), 'all' => count($tested)];
     }
 
     /**
@@ -214,6 +228,63 @@ final class Report
     }
 
     /**
+     * The hosts whose returning visitors get copies from Cloudflare
+     *
+     * @return string[]
+     */
+    private static function cloudflare(bool $hideNames): array
+    {
+        $lines = [];
+        foreach (Status::ofHosts(!$hideNames) as $host => $status) {
+            if ($status['since'] !== null) {
+                $lines[] = '- Cloudflare is connected' . ($hideNames ? '' : " for $host") . ' since '
+                    . gmdate('Y-m-d H:i', $status['since']) . ' UTC. '
+                    . ($status['time'] === null ? '' : 'Checked ' . gmdate('Y-m-d H:i', $status['time']) . ' UTC: ')
+                    . $status['text'];
+            }
+        }
+
+        return $lines;
+    }
+
+    /**
+     * Whether Cloudflare can have copies of a page, or why not. Null where it isn't connected.
+     *
+     * @param array{site: Site, path: string, test: Test, isBelow: bool, versions: array<string, KnownVersion>} $page
+     */
+    private static function atCloudflare(array $page): ?string
+    {
+        ['site' => $site, 'path' => $path, 'test' => $test, 'versions' => $versions] = $page;
+        if (Connection::since(Address::host((string) $site->getBaseUrl())) === null) {
+            return null;
+        }
+        $address = Address::ofPage((int) $site->id, $path === Element::HOMEPAGE_URI ? '' : $path);
+        if ($address === null) {
+            return 'Cloudflare has no copies: the page\'s address has too many parts, '
+                . 'or characters that can\'t be used';
+        }
+        foreach (ReadyPagesService::versionsOf($test) as $label) {
+            $known = $versions[$label] ?? null;
+            $obstacle = $known === null ? Names::NETWORKS : Names::obstacle($known);
+            if ($obstacle !== null) {
+                $asked = $known !== null && $obstacle === Names::ASKS
+                    ? ' (' . self::inWords(Names::askedAgain($known)) . ')'
+                    : '';
+
+                return "Cloudflare has no copies, because of {$test->getVersionLabel($label)}: "
+                    . Status::why($obstacle) . $asked;
+            }
+        }
+        $result = ABTestCraft::getInstance()->cloudflareCheck->status($address)[0];
+
+        return match ($result) {
+            null => 'Cloudflare can have copies, once the page\'s address has been checked',
+            Probe::PASSED => 'Visitors who come back can get it from Cloudflare',
+            default => 'Cloudflare has no copies, as the check failed: ' . Status::explain($result),
+        };
+    }
+
+    /**
      * @param array{site: Site, path: string, test: Test, isBelow: bool, versions: array<string, KnownVersion>} $page
      * @return string[]
      */
@@ -256,8 +327,9 @@ final class Report
             $lines[] = '  - Made for each visitor who has: ' . self::inWords($has)
                 . ($has === [self::SESSION] ? '' : ' (versionCacheIgnore can list what no page depends on)');
         }
+        $atCloudflare = self::atCloudflare($page);
 
-        return $lines;
+        return $atCloudflare === null ? $lines : [...$lines, "  - $atCloudflare"];
     }
 
     /** @param string[] $questions */

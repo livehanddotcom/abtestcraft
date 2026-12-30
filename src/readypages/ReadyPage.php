@@ -8,9 +8,8 @@ use Craft;
 use craft\queue\Queue;
 use craft\web\Response;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\LastHandler;
 use livehand\abtestcraft\readypages\own\ScriptNonce;
-use yii\base\Configurable;
-use yii\base\Event;
 use yii\web\ResponseFormatterInterface;
 
 /**
@@ -51,9 +50,14 @@ final class ReadyPage implements ResponseFormatterInterface
         $response->format = self::FORMAT;
         // When a page made the ordinary way has its headers too: what a site adds once a response is ready, comes after
         $response->on(Response::EVENT_AFTER_PREPARE, function () use ($response): void {
-            self::safely(fn() => $this->putHeaders($response));
+            // (The visitor is counted, and their page is there)
+            try {
+                $this->putHeaders($response);
+            } catch (\Throwable $e) {
+                FailOpen::log('Sending a ready page', $e);
+            }
             if ($this->page['isChanged']) {
-                $this->onceAllIsDone($response, fn() => $this->putBack($response));
+                LastHandler::add($response, 'Sending a ready page', fn() => $this->putBack($response));
             }
         }, null, false);
     }
@@ -63,18 +67,6 @@ final class ReadyPage implements ResponseFormatterInterface
     {
         $response->content = $this->html;
         $response->getHeaders()->setDefault('content-type', "text/html; charset=$response->charset");
-    }
-
-    /** After every handler of the site's (RenderWatch listens there as well) */
-    private function onceAllIsDone(Response $response, \Closure $do): void
-    {
-        $handler = static function (Event $event) use ($response, $do, &$handler): void {
-            if ($event->sender === $response) {
-                Event::off(Configurable::class, Response::EVENT_AFTER_PREPARE, $handler);
-                self::safely($do);
-            }
-        };
-        Event::on(Configurable::class, Response::EVENT_AFTER_PREPARE, $handler);
     }
 
     private function putHeaders(Response $response): void
@@ -130,15 +122,5 @@ final class ReadyPage implements ResponseFormatterInterface
             header_remove($name);
         }
         $response->getHeaders()->remove($name);
-    }
-
-    /** (The visitor is counted, and their page is there) */
-    private static function safely(\Closure $do): void
-    {
-        try {
-            $do();
-        } catch (\Throwable $e) {
-            FailOpen::log('Sending a ready page', $e);
-        }
     }
 }

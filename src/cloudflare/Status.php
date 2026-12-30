@@ -1,0 +1,88 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\cloudflare;
+
+use livehand\abtestcraft\ABTestCraft;
+
+/**
+ * Whether Cloudflare is connected and works, in words: for the settings page, the console and "Get help"
+ */
+final class Status
+{
+    /**
+     * Each host the sites are on: since when it's connected, and its last check
+     *
+     * @param bool $isDetailed Whether the text may have an address or an answer of Cloudflare's in it
+     * @return array<string, array{since: int|null, isPassed: bool|null, text: string, time: int|null, address: string}>
+     */
+    public static function ofHosts(bool $isDetailed = true): array
+    {
+        $hosts = [];
+        foreach (Setup::hosts() as $host => $address) {
+            $last = ABTestCraft::getInstance()->cloudflareCheck->last($address);
+            $hosts[$host] = [
+                'since' => Connection::since($host),
+                'isPassed' => $last === null ? null : $last['result'] === Probe::PASSED,
+                'text' => $last === null
+                    ? 'Not checked yet.'
+                    : self::explain($last['result'], $isDetailed ? $last['detail'] : ''),
+                'time' => $last['time'] ?? null,
+                'address' => $last['address'] ?? $address,
+            ];
+        }
+
+        return $hosts;
+    }
+
+    /** What a check's result means, and what to do about it */
+    public static function explain(string $result, string $detail = ''): string
+    {
+        $answer = $detail === '' ? '' : " ($detail)";
+
+        return match ($result) {
+            Probe::PASSED => 'It works: Cloudflare keeps a copy of each version, and keeps them apart.',
+            'not-cloudflare' => 'The check didn’t go through Cloudflare. In Cloudflare’s DNS settings, this host has '
+                . 'to be proxied (the orange cloud). If it is, this server finds the host by itself, for example with '
+                . 'its hosts file.',
+            'challenged' => "Cloudflare or a firewall stopped the check$answer, most likely as a bot. In Cloudflare, "
+                . 'add an IP Access Rule that allows this server’s IP address.',
+            'no-answer' => "The check didn’t get the page$answer. The site’s base URL has to be the address visitors "
+                . 'end up at, with no redirect or login in front of it.',
+            'not-rewritten' => 'Cloudflare doesn’t use the first rule. Connect again. If the rule is there, another '
+                . 'URL Rewrite Rule after it changes the query string too: the last one wins.',
+            'not-kept' => 'The first rule works, but Cloudflare doesn’t keep the copies. Connect again, and make sure '
+                . 'the second rule is the last one under Cache Rules and Development Mode is off.',
+            'mixed' => 'Cloudflare would give visitors of one version the copy of another, because something there '
+                . 'ignores the query string: a page rule, the zone’s Caching Level (it has to be Standard) or a cache '
+                . 'rule. To leave the copies out of a cache rule, put brackets around its expression and add: and not '
+                . 'starts_with(http.request.uri.query, "' . Rules::PARAM . '=")',
+            'browser-ttl' => "Cloudflare tells browsers to keep tested pages$answer. In the second rule, Browser TTL "
+                . 'has to be “Respect origin”, and the rule has to be the last one under Cache Rules.',
+            'private-kept' => 'Cloudflare also keeps pages that are only for one visitor. The second rule has to be '
+                . 'the last one under Cache Rules, and to use the site’s own cache-control header.',
+            'kept-for-all' => 'Cloudflare hands out this page from its own cache though the site says not to, so '
+                . 'everyone gets the same version. Purge the page in Cloudflare. If this comes back, a cache rule or '
+                . 'page rule there ignores the site’s cache-control header: leave tested pages out of it.',
+            'session' => 'Visitors with a session, such as a login or a cart, would get a shared copy: the first rule '
+                . 'doesn’t know the site’s session cookie. Connect again.',
+            Check::DOUBTED => 'Visitors were shown another version than theirs, so this page’s copies are off for a '
+                . 'day.',
+            default => "This server couldn’t reach the page$answer.",
+        };
+    }
+
+    /** Why a version of a page has no copies (Names::obstacle()) */
+    public static function why(string $obstacle): string
+    {
+        return match ($obstacle) {
+            Names::NETWORKS => 'no page is ready that visitors in three networks got',
+            Names::ASKS => 'it looks at something about its visitor that can change from one visit to the next',
+            Names::VARIES => 'it says that it depends on something about its visitor (Vary)',
+            Names::NO_SCRIPT => 'the plugin’s script isn’t in it as it was made: something changes the page’s HTML',
+            default => 'something on it is each visitor’s own, like a form’s security token (Craft’s setting '
+                . 'asyncCsrfInputs has a script load that)',
+        };
+    }
+}

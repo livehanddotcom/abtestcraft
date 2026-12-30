@@ -1,0 +1,262 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\cloudflare;
+
+use Craft;
+use craft\web\Request;
+use craft\web\Response;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\readypages\PageRequest;
+use livehand\abtestcraft\readypages\PageStore;
+use livehand\abtestcraft\services\ReadyPagesService;
+use yii\base\Component;
+
+/**
+ * Lets Cloudflare hand returning visitors the ready page of the version they're in.
+ *
+ * The server says which copy, the visitor's browser carries its name in a cookie for that page, and Cloudflare only
+ * looks it up (Rules). When Cloudflare doesn't have the copy, it passes on the visitor's own request: they get their
+ * page as always, and if that's the one they asked for, the answer is the copy.
+ *
+ * A visitor gets a name for the page the server has just sent them, once their browser has reported that it was shown.
+ * So browsers that don't report their views get every page from the server, where they're counted.
+ */
+final class Copies extends Component
+{
+    /** How long a visitor's browser remembers a copy's name: then their page comes from the server once more */
+    private const REMEMBERED = 7 * 86400;
+
+    /** How many views Cloudflare answered on a day, roughly: for people, to see what it does */
+    private const VIEWS = 'abtestcraft.cloudflare.views.';
+
+    /** The copy this request asks for, or '' for a name that can't be one. Null for an ordinary request. */
+    private ?string $asked = null;
+
+    /**
+     * Take the copy's name out of the address before Craft, Blitz or a template reads it: from here on it's the
+     * visitor's ordinary request. Also when Cloudflare isn't connected, as their browser can still have the cookie.
+     */
+    public function begin(Request $request): void
+    {
+        $isCheck = Probe::isAsking($request);
+        if (!isset($_GET[Rules::PARAM])) {
+            return;
+        }
+        $name = $_GET[Rules::PARAM];
+        $isName = is_string($name) && preg_match('/^c[a-f0-9]{19}$/D', $name) === 1;
+        $this->asked = $isName && $request->getIsGet() ? $name : '';
+
+        $address = $request->getUrl();
+        $params = $request->getQueryParams();
+        unset($params[Rules::PARAM], $_GET[Rules::PARAM], $_REQUEST[Rules::PARAM]);
+        foreach (['REQUEST_URI', 'QUERY_STRING', 'REDIRECT_QUERY_STRING'] as $key) {
+            if (is_string($_SERVER[$key] ?? null)) {
+                $_SERVER[$key] = self::withoutName($_SERVER[$key], $key !== 'REQUEST_URI');
+            }
+        }
+        $request->setQueryParams($params);
+        $request->setUrl(self::withoutName($address, false));
+
+        // Unless this ends in a copy (answer()): whatever answers, Cloudflare doesn't keep it, and the visitor's
+        // browser forgets the name. Their page has the current one.
+        Caching::forbid();
+        if (!$isCheck) {
+            $this->take($address);
+        }
+    }
+
+    /** Whether this request came with a copy's name: Cloudflare would keep the answer if it said so */
+    public function isAsked(): bool
+    {
+        return $this->asked !== null;
+    }
+
+    /**
+     * Make the visitor's page the answer for everyone in their version, if it's the copy that was asked for
+     *
+     * @param array<string, mixed> $page Their page, as PageStore has it
+     * @param string $label Their version
+     * @return bool Whether it's done. If not, they're to be counted, and get their page as always.
+     */
+    public function answer(
+        Response $response,
+        PageRequest $view,
+        PageStore $store,
+        Test $test,
+        string $label,
+        array $page,
+    ): bool {
+        $plugin = ABTestCraft::getInstance();
+        $left = $page['until'] - $view->now;
+        // (Not someone who's new to the test: a copy puts nobody in it)
+        $isTheirs = $this->asked !== null && $this->asked !== '' && $left > 0
+            && $plugin->assignment->getVisitorVariant($test) === $label
+            && self::nameFor($view, $store, $test, $label) === $this->asked;
+        $address = $isTheirs ? self::addressOf($view) : null;
+        if ($address === null || !$plugin->cloudflareCheck->hasPassed($address)) {
+            return false;
+        }
+        $page = (new Mark(Mark::COPY, "$test->id.$label", $address))->putIn($page);
+        (new Copy($page, $view->before, $left))->putIn($response);
+
+        return true;
+    }
+
+    /**
+     * The visitor's page as it's sent from here: with the copy to get the next time on it, if there's one
+     *
+     * @param array<string, mixed> $page As PageStore has it
+     * @return array<string, mixed>
+     */
+    public function withNext(array $page, PageRequest $view, PageStore $store, Test $test, string $label): array
+    {
+        try {
+            $name = self::nameFor($view, $store, $test, $label);
+            $address = $name === null ? null : self::addressOf($view);
+
+            return $address === null
+                ? $page
+                : (new Mark(Mark::NEXT, $name, $address))->putIn($page, self::visitorId());
+        } catch (\Throwable $e) {
+            FailOpen::log('Finding a visitor\'s copy at Cloudflare', $e);
+
+            return $page;
+        }
+    }
+
+    /** '' for someone who hasn't got one */
+    private static function visitorId(): string
+    {
+        return (string) ABTestCraft::getInstance()->assignment->getVisitorId();
+    }
+
+    private static function nameFor(PageRequest $view, PageStore $store, Test $test, string $label): ?string
+    {
+        $visitorId = self::visitorId();
+
+        return $visitorId === '' ? null : Names::forVisitor(
+            $store->versions(),
+            ReadyPagesService::sharesOf($test),
+            $label,
+            $view->visitor,
+            $visitorId,
+        );
+    }
+
+    /** The page's own address, if the visitor came through Cloudflare to a host that's connected */
+    private static function addressOf(PageRequest $view): ?string
+    {
+        $request = Craft::$app->getRequest();
+        // (Where a password is asked for, a page isn't for everyone)
+        $isForAll = $request instanceof Request && !$request->getHeaders()->has('Authorization')
+            && !isset($_SERVER['PHP_AUTH_USER']) && !str_contains($request->getUrl(), '?');
+        $siteId = (int) Craft::$app->getSites()->getCurrentSite()->id;
+
+        return $isForAll && Connection::isOn()
+            ? Address::visited($siteId, $request->getPathInfo(), $view->address)
+            : null;
+    }
+
+    /**
+     * A visitor's browser has shown a page with a Mark on it
+     *
+     * @param bool $isView Whether they opened the page, and didn't just go back to it
+     */
+    public function reported(string $mark, bool $isView): void
+    {
+        $mark = Mark::read($mark, self::visitorId());
+        if ($mark === null) {
+            return;
+        }
+        $isOn = Connection::isOn();
+        if ($mark->kind === Mark::COPY) {
+            if (!$this->copyShown($mark, $isView) || !$isOn) {
+                $this->take($mark->address);
+            }
+        } elseif ($isOn && ABTestCraft::getInstance()->cloudflareCheck->refresh($mark->address)) {
+            $path = Address::path($mark->address);
+            $this->sendCookie($path, Rules::shape($path) . "~$mark->what~", time() + self::REMEMBERED);
+        }
+    }
+
+    /** The same by someone who isn't counted, or not any more: their page comes from the server again */
+    public function reportedByOther(string $mark): void
+    {
+        $mark = Mark::read($mark, '');
+        if ($mark !== null) {
+            $this->take($mark->address);
+        }
+    }
+
+    /**
+     * A copy was shown: it's counted now, and the visitor's cookies are renewed, as their page does otherwise. (It
+     * doesn't put anyone in the test.)
+     *
+     * @return bool Whether it was the visitor's version
+     */
+    private function copyShown(Mark $mark, bool $isView): bool
+    {
+        [$testId, $label] = explode('.', $mark->what, 2);
+        $plugin = ABTestCraft::getInstance();
+        $test = $plugin->tests->getTestById((int) $testId);
+        if (!$test?->isRunning() || !$test->isVersionActive($label)) {
+            return false;
+        }
+        $theirs = $plugin->assignment->getOrAssignVariant($test, false, false);
+        if ($theirs !== $label) {
+            if ($theirs !== null) {
+                $plugin->cloudflareCheck->doubt($mark->address);
+            }
+
+            return false;
+        }
+        if ($isView) {
+            $plugin->tracking->recordImpression($test, $label);
+            Craft::$app->getCache()->set(self::VIEWS . date('Ymd'), $this->viewsToday() + 1, 2 * 86400);
+        }
+
+        return true;
+    }
+
+    public function viewsToday(): int
+    {
+        return (int) Craft::$app->getCache()->get(self::VIEWS . date('Ymd'));
+    }
+
+    /** The visitor's browser forgets the copy for this page: it comes from the server again */
+    public function take(string $url): void
+    {
+        $path = Address::path($url);
+        if (Rules::shape($path) !== null) {
+            $this->sendCookie($path, '', 1);
+        }
+    }
+
+    private function sendCookie(string $path, string $value, int $expires): void
+    {
+        if (!headers_sent()) {
+            setcookie(Rules::COOKIE, $value, [
+                'expires' => $expires,
+                'path' => $path,
+                'secure' => Craft::$app->getRequest()->getIsSecureConnection(),
+                'httponly' => true,
+                'samesite' => 'Lax',
+            ]);
+        }
+    }
+
+    private static function withoutName(string $address, bool $isQuery): string
+    {
+        [$path, $query] = $isQuery ? ['', $address] : array_pad(explode('?', $address, 2), 2, '');
+        $kept = implode('&', array_filter(
+            explode('&', $query),
+            static fn(string $pair) => explode('=', $pair, 2)[0] !== Rules::PARAM,
+        ));
+
+        return $path . ($isQuery || $kept === '' ? '' : '?') . $kept;
+    }
+}

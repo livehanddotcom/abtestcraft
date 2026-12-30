@@ -84,10 +84,10 @@ final class SeenPages
     /**
      * @var array<int, array{
      *     id: string, hash: string, ids: array<string, string>, kind: string, by: list<string[]>, networks: string[],
-     *     shared: bool, made: int, until: int, same: string
+     *     shared: bool, made: int, until: int, same: string, name?: string
      * }> By the place the page is stored in. `ids`: the values of IDs that may not be random; `kind`: of its first
      *    visitor; `by`: who got it so far; `networks`: where they were; `same`: the traits and answers seen to give it
-     *    (as hashes)
+     *    (as hashes); `name`: what keepUntil() was given
      */
     private array $pages;
 
@@ -127,7 +127,8 @@ final class SeenPages
 
     /**
      * @return array<int, array{
-     *     id: string, hash: string, by: list<string[]>, networks: string[], shared: bool, made: int, until: int
+     *     id: string, hash: string, by: list<string[]>, networks: string[], shared: bool, made: int, until: int,
+     *     name?: string
      * }> By place
      */
     public function pages(): array
@@ -290,12 +291,15 @@ final class SeenPages
      * How long the page learn() just gave the place of may be kept at most. The first time it's made again sooner: if
      * it's the same then, it's kept that long.
      *
+     * @param string $name What its copies at Cloudflare are named after, or why there are none (Names). It keeps the
+     *        first one, although made again it can have other random IDs.
      * @return array{id: string, until: int}
      */
-    public function keepUntil(int $place, int $until, int $now): array
+    public function keepUntil(int $place, int $until, int $now, string $name = ''): array
     {
         $isFirstTime = $this->pages[$place]['until'] === 0;
         $this->pages[$place]['until'] = $isFirstTime ? min($until, $now + self::FIRST_LIFE) : $until;
+        $this->pages[$place]['name'] ??= $name;
 
         return ['id' => $this->pages[$place]['id'], 'until' => $this->pages[$place]['until']];
     }

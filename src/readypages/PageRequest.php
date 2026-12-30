@@ -23,10 +23,11 @@ use yii\web\Cookie;
 final class PageRequest
 {
     /** Raised when what's stored has another form or meaning: pages stored before are then never found */
-    private const FORMAT = 3;
+    private const FORMAT = 4;
 
     /**
      * @param int $testId The page's test; negative when it's a page below the tested one
+     * @param string $address The page's address, as the visitor has it
      * @param string $key What's stored about this address is found by it
      * @param string[] $secrets The visitor's own values: a page with one of these in it is theirs alone
      * @param string|null $refusal Why they get the page the ordinary way: `cookie x`, `session`
@@ -35,6 +36,7 @@ final class PageRequest
      */
     private function __construct(
         public readonly int $testId,
+        public readonly string $address,
         public readonly string $key,
         public readonly string $salt,
         public readonly Visitor $visitor,
@@ -125,6 +127,7 @@ final class PageRequest
 
         return new self(
             $page[0],
+            $address,
             self::keyOf((int) $site->id, $address, ...$page),
             $salt,
             new Visitor(

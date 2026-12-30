@@ -28,6 +28,9 @@ class VisitorFilterService extends Component
     /** Query parameter editors use to preview a variant on the tested page */
     public const PREVIEW_PARAM = 'abtestcraft';
 
+    /** The plugin's own requests to the site (cloudflare\Probe): nobody's visit, whatever the settings say */
+    public const OWN_AGENT = 'ABTestCraft check (bot)';
+
     /**
      * User agents of crawlers, link previewers, monitoring, automation and
      * HTTP libraries. Matched case-insensitively anywhere in the user agent.
@@ -132,16 +135,15 @@ class VisitorFilterService extends Component
      */
     public function isBot(?string $userAgent = null): bool
     {
-        if (!ABTestCraft::getInstance()->getSettings()->excludeBots) {
-            return false;
-        }
-
         if ($userAgent === null) {
             $request = Craft::$app->getRequest();
             if (!$request instanceof Request) {
                 return false;
             }
             $userAgent = (string) $request->getUserAgent();
+        }
+        if ($userAgent === self::OWN_AGENT || !ABTestCraft::getInstance()->getSettings()->excludeBots) {
+            return $userAgent === self::OWN_AGENT;
         }
 
         return trim($userAgent) === '' || preg_match(self::BOT_PATTERN, $userAgent) === 1;

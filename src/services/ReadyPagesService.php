@@ -196,7 +196,7 @@ class ReadyPagesService extends Component
     /**
      * How many of the running tests' own pages are ready now, for the settings page
      *
-     * @return array{ready: int, all: int}|null Null when it's off, or can't be told
+     * @return array{ready: int, copies: int, all: int}|null Null when it's off, or can't be told
      */
     public function summary(): ?array
     {
@@ -363,6 +363,9 @@ class ReadyPagesService extends Component
         }
 
         $plugin->pageCache->excludeCurrentRequest();
+        if ($plugin->cloudflareCopies->answer($response, $view, $store, $test, (string) $expected, $page)) {
+            return $response;
+        }
         $decision = $plugin->decider->commit($decision);
         $label = $decision->sharedAs();
         if ($label !== $expected) {
@@ -373,6 +376,7 @@ class ReadyPagesService extends Component
             return null;
         }
 
+        $page = $plugin->cloudflareCopies->withNext($page, $view, $store, $test, (string) $label);
         $ready = new ReadyPage($page, $view->before);
         if ($decision->counted && $decision->version !== null) {
             $plugin->assignment->countNewVisitors();
@@ -398,9 +402,15 @@ class ReadyPagesService extends Component
     /** @return string[] The versions the test's visitors get. A page is only sent ready once it is in each of them. */
     public static function versionsOf(Test $test): array
     {
-        $shares = array_intersect_key($test->getTrafficShares(), array_flip($test->getActiveVersionKeys()));
+        return array_keys(self::sharesOf($test));
+    }
 
-        return array_keys(array_filter($shares));
+    /** @return array<string, int> The same, with each one's share of the visitors */
+    public static function sharesOf(Test $test): array
+    {
+        return array_filter(
+            array_intersect_key($test->getTrafficShares(), array_flip($test->getActiveVersionKeys())),
+        );
     }
 
     /** The page the ordinary way after all: Craft looks it up, as if prepare() had never found one */

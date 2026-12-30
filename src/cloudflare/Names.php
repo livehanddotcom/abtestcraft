@@ -1,0 +1,143 @@
+<?php
+
+declare(strict_types=1);
+
+namespace livehand\abtestcraft\cloudflare;
+
+use livehand\abtestcraft\readypages\KnownVersion;
+use livehand\abtestcraft\readypages\Questions;
+use livehand\abtestcraft\readypages\SeenPages;
+use livehand\abtestcraft\readypages\Traits;
+use livehand\abtestcraft\readypages\Visitor;
+
+/**
+ * Which copy of a page Cloudflare may hand to a visitor the next time. Before the server sends a ready page, it looks
+ * at everything the page asks about its visitor (SeenPages). Cloudflare can't. So a visitor gets the copy of the page
+ * the server has just given them, and only if nothing the page asks can have another answer once they come back.
+ */
+final class Names
+{
+    /** Why a version of a page has no copies (obstacle()) */
+    public const ASKS = 'asks';
+    public const NETWORKS = 'networks';
+    public const OWN_VALUES = 'ownValues';
+    public const VARIES = 'varies';
+    public const NO_SCRIPT = 'noScript';
+
+    private const LENGTH = 20;
+
+    /** Names a version's page has at most (forVisitor()) */
+    private const MOST = 10;
+
+    /**
+     * Headers with the same value the next time a visitor opens the page: it's in the address, or about their browser,
+     * or only a script sends it, and copies are for pages opened in a tab. (Not "do not track": someone can switch
+     * that on between two visits.)
+     */
+    private const HEADERS = '/^(?:host|x-forwarded-(?:proto|host|port)|x-original-host|front-end-https'
+        . '|x-http-method-override|x-craft-.*|x-registered-.*|x-debug.*|content-type|authorization'
+        . '|user-agent|accept(?:-(?:language|encoding|charset))?|sec-(?:ch|fetch)-.*'
+        . '|x-requested-with|origin|x-p?jax.*|hx-.*|turbo-.*|x-inertia.*|x-livewire.*|x-up-.*)$/';
+
+    /**
+     * What a page's copies are named after: the address, the version, and what's in them. So an old copy is never
+     * taken for the new one, and a page that's made again the same goes on with the same.
+     *
+     * @param array{html: string, headers: array<string, string[]>, values: list<mixed>, mark: int|null} $page
+     * @return string Or why it can't have any: something in it is each visitor's own, or nothing in it would report
+     *         that it was seen
+     */
+    public static function ofPage(string $address, int $testId, string $label, array $page, string $salt): string
+    {
+        $varies = preg_split('/[\s,]+/', implode(',', $page['headers']['vary'] ?? []), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $data = [$address, $testId, $label, $page['html'], $page['headers']];
+
+        return match (true) {
+            $page['values'] !== [] => self::OWN_VALUES,
+            $page['mark'] === null => self::NO_SCRIPT,
+            array_filter($varies, static fn(string $name) => !self::isSameNextTime("header $name")) !== []
+                => self::VARIES,
+            default => substr(hash_hmac('sha256', serialize($data), $salt), 0, self::LENGTH),
+        };
+    }
+
+    /**
+     * The copy a visitor gets. Null unless they'd get one in every version: how long a page takes changes what people
+     * do on it, so no version may be the faster one.
+     *
+     * Cloudflare keeps a copy for as long as people ask for it. One of a version with nine times the visitors would
+     * nearly always be there, and the other's often not. So the larger version has nine copies, under as many names,
+     * and each is asked for as often as the other version's. A visitor always gets the same.
+     *
+     * @param array<string, KnownVersion> $versions What's known about the page
+     * @param array<string, int> $shares Which share of the visitors each version of the test gets
+     */
+    public static function forVisitor(
+        array $versions,
+        array $shares,
+        string $label,
+        Visitor $visitor,
+        string $visitorId,
+    ): ?string {
+        $names = [];
+        foreach (array_keys($shares) as $version) {
+            $known = $versions[$version] ?? null;
+            $place = $known?->seen->placeFor($visitor);
+            if ($place === null || self::askedAgain($known) !== [] || !self::hasName($known->seen->pages()[$place])) {
+                return null;
+            }
+            $names[$version] = $known->seen->pages()[$place]['name'] ?? '';
+        }
+        if (!isset($names[$label])) {
+            return null;
+        }
+        $copies = min(self::MOST, max(1, (int) round($shares[$label] / min($shares))));
+        $number = hexdec(substr(hash('sha256', $visitorId), 0, 8)) % $copies;
+
+        return 'c' . substr(hash('sha256', "$names[$label].$number"), 0, 19);
+    }
+
+    /** Why a version of a page that's ready has no copies, for people. Null if it has some. */
+    public static function obstacle(KnownVersion $known): ?string
+    {
+        $pages = array_filter($known->seen->pages(), static fn(array $page) => $page['shared']);
+        $names = array_column($pages, 'name');
+        $reasons = array_filter($names, static fn(string $name) => strlen($name) !== self::LENGTH);
+
+        return match (true) {
+            self::askedAgain($known) !== [] => self::ASKS,
+            array_filter($pages, static fn(array $page) => self::hasName($page)) !== [] => null,
+            $reasons !== [] => reset($reasons),
+            default => self::NETWORKS,
+        };
+    }
+
+    /** @return string[] What the page asks that can have another answer the next time: a cookie, where they came from */
+    public static function askedAgain(KnownVersion $known): array
+    {
+        return array_values(array_filter(
+            $known->seen->asked(),
+            static fn(string $question) => !self::isSameNextTime($question),
+        ));
+    }
+
+    /** @param array{name?: string, networks: string[]} $page One that's for everyone, wherever they are */
+    private static function hasName(array $page): bool
+    {
+        return strlen($page['name'] ?? '') === self::LENGTH && count($page['networks']) >= SeenPages::NETWORKS;
+    }
+
+    private static function isSameNextTime(string $question): bool
+    {
+        [$of, $name] = explode(' ', $question, 2) + [1 => ''];
+
+        return match ($of) {
+            // (Only addresses without parameters have copies)
+            Questions::UNNOTICED, 'mobile', 'parameter' => true,
+            'header' => preg_match(self::HEADERS, strtolower($name)) === 1,
+            // (Mostly a setting of the site's)
+            'server' => $name !== '*' && !Traits::isAboutVisitor($name),
+            default => false,
+        };
+    }
+}

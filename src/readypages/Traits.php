@@ -154,6 +154,12 @@ final class Traits
             . self::together(array_filter($this->values, $isLikely, ARRAY_FILTER_USE_KEY));
     }
 
+    /** Whether a server variable says where the visitor is, or who */
+    public static function isAboutVisitor(string $name): bool
+    {
+        return preg_match(self::PLACE, strtr($name, '_', '-')) === 1 || preg_match(self::SIGNED_IN, $name) === 1;
+    }
+
     private function readHeader(string $name, string $value): void
     {
         $this->answers["header $name"] = $value;

@@ -23,8 +23,11 @@ use craft\services\Plugins;
 use craft\services\ProjectConfig;
 use craft\services\Structures;
 use craft\services\UserPermissions;
+use craft\web\Request as WebRequest;
 use craft\web\UrlManager;
 use craft\web\View;
+use livehand\abtestcraft\cloudflare\Check;
+use livehand\abtestcraft\cloudflare\Copies;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
 use livehand\abtestcraft\helpers\AddedSites;
 use livehand\abtestcraft\helpers\FailOpen;
@@ -119,6 +122,8 @@ use yii\base\Event;
  * @property VariantBlocksService $variantBlocks
  * @property VariantRepairsService $variantRepairs
  * @property RecipientsService $recipients
+ * @property Copies $cloudflareCopies
+ * @property Check $cloudflareCheck
  */
 class ABTestCraft extends BasePlugin
 {
@@ -173,6 +178,8 @@ class ABTestCraft extends BasePlugin
                 'variantRepairs' => VariantRepairsService::class,
                 'diagnostics' => DiagnosticsService::class,
                 'recipients' => RecipientsService::class,
+                'cloudflareCopies' => Copies::class,
+                'cloudflareCheck' => Check::class,
             ],
         ];
     }
@@ -201,7 +208,13 @@ class ABTestCraft extends BasePlugin
         }
 
         // Before Blitz serves a cached page (it decides as the app starts)
-        if (Craft::$app->getRequest()->getIsSiteRequest()) {
+        $request = Craft::$app->getRequest();
+        if ($request instanceof WebRequest && $request->getIsSiteRequest()) {
+            try {
+                $this->cloudflareCopies->begin($request);
+            } catch (\Throwable $e) {
+                FailOpen::log('Reading which copy Cloudflare asks for', $e);
+            }
             PageCacheService::registerBlitzRequestHandler();
         }
         ReadyPagesService::listenToQuestions();

@@ -8,6 +8,7 @@ use Craft;
 use craft\base\Component;
 use craft\helpers\Json;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\Rules;
 
 /**
  * Consent mode: when "Require consent" is on, only visitors who've given
@@ -150,7 +151,8 @@ class ConsentService extends Component
             ABTestCraft::getInstance()->commerce->forgetVisitor($visitorId);
         }
 
-        $secure = Craft::$app->getRequest()->getIsSecureConnection();
+        $request = Craft::$app->getRequest();
+        $secure = $request->getIsSecureConnection();
         foreach (array_keys($_COOKIE) as $name) {
             // The consent cookie stays when it records the "no". A "yes" a banner has since overruled goes, so the
             // page script agrees (R15-C2).
@@ -158,12 +160,18 @@ class ConsentService extends Component
             if (!is_string($name) || !str_starts_with($name, '_abtestcraft_') || $kept) {
                 continue;
             }
-            setcookie($name, '', [
-                'expires' => time() - 3600,
-                'path' => '/',
-                'secure' => $secure,
-                'samesite' => 'Lax',
-            ]);
+            if ($name === Rules::COOKIE) {
+                // Each tested page has its own: this page's. The others do nothing without the marker cookie, which
+                // goes too, and end by themselves within days.
+                ABTestCraft::getInstance()->cloudflareCopies->take($request->getUrl());
+            } else {
+                setcookie($name, '', [
+                    'expires' => time() - 3600,
+                    'path' => '/',
+                    'secure' => $secure,
+                    'samesite' => 'Lax',
+                ]);
+            }
             unset($_COOKIE[$name]);
         }
     }

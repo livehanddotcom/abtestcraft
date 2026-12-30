@@ -54,7 +54,7 @@ final class PageStore
     /**
      * The page this visitor gets, if one is known to be theirs and nothing on it changed
      *
-     * @return array<string, mixed>|null As keep() was given it
+     * @return array<string, mixed>|null As keep() was given it, and `until` when it's right
      */
     public function pageFor(string $label, Visitor $visitor, int $now): ?array
     {
@@ -111,7 +111,7 @@ final class PageStore
         }
         $page['html'] = $page['isCompressed'] ? (string) gzuncompress($page['html']) : $page['html'];
 
-        return $page;
+        return ['until' => $until] + $page;
     }
 
     /**

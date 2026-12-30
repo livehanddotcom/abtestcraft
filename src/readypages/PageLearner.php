@@ -7,6 +7,8 @@ namespace livehand\abtestcraft\readypages;
 use Craft;
 use craft\elements\GlobalSet;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\Mark;
+use livehand\abtestcraft\cloudflare\Names;
 use livehand\abtestcraft\helpers\EarlyEnd;
 use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\helpers\ShoppingCart;
@@ -108,7 +110,13 @@ final class PageLearner
         LockWait::bounded(fn() => $this->store->change($label, fn(KnownVersion $known): bool => $this->add(
             $known,
             $label,
-            ['html' => $page['html'], 'values' => $page['values'], 'headers' => $headers, 'isChanged' => $isChanged],
+            [
+                'html' => $page['html'],
+                'values' => $page['values'],
+                'headers' => $headers,
+                'isChanged' => $isChanged,
+                'mark' => Mark::placeIn($page['html']),
+            ],
             $same,
             $made,
             $tags,
@@ -117,7 +125,9 @@ final class PageLearner
     }
 
     /**
-     * @param array<string, mixed> $page To store
+     * @param array{
+     *     html: string, headers: array<string, string[]>, values: list<mixed>, isChanged: bool, mark: int|null
+     * } $page To store
      * @param string $same What to compare it by
      * @param Fingerprint $made The same, in short
      * @param string[] $tags
@@ -185,7 +195,8 @@ final class PageLearner
                 // It shows what was there before that
                 return true;
             }
-            $seen = $known->seen->keepUntil($place, $end, $this->now);
+            $name = Names::ofPage($this->view->address, $this->view->testId, $label, $page, $this->view->salt);
+            $seen = $known->seen->keepUntil($place, $end, $this->now, $name);
             if (!$this->store->keep($label, $place, $page, $seen, $this->now)) {
                 $known->seen->pause('cache', $this->now);
             }
