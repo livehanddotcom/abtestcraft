@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+No database changes and no new settings.
+
+### Fixed
+- **Keep tested pages ready** sends a ready page to far more visitors. On a site with ABTestCraft from the Plugin Store or Composer, 1.12.0 only sent one to visitors whose browsers say exactly the same about themselves, down to their version, even if nothing on the page depends on that. Everyone else got the right page, but Craft had to make it for them. On two of our test sites, about four times as many visitors get a ready page now. **Get help** no longer says that such a page can look at everything about its visitors.
+
 ## [1.12.0] - 2026-12-30
 
 This version has a small database update: it drops two indexes that nothing used, so new visitors are written faster. Run `./craft up` right after updating. The new setting is off by default.

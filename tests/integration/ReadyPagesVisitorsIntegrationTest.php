@@ -7,6 +7,9 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\helpers\App;
+use craft\services\Path;
+use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\readypages\AskingCode;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 
 /**
@@ -149,6 +152,55 @@ final class ReadyPagesVisitorsIntegrationTest extends Unit
                 'a picture',
             ],
         ];
+    }
+
+    /**
+     * Hardly any two browsers say exactly the same about themselves. A page that doesn't look at that is for all of a
+     * kind (Browser::device()).
+     *
+     * @dataProvider otherBrowsers
+     * @param string[] $headers
+     */
+    public function testAPageIsForOtherBrowsersOfItsKind(string $browser, array $headers = []): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(200)));
+        $this->assertTrue(self::isReady($this->visit(201, browser: $browser, headers: $headers)));
+    }
+
+    /** @return array<string, array{0: string, 1?: string[]}> */
+    public static function otherBrowsers(): array
+    {
+        return [
+            'a newer one' => [str_replace('Chrome/131', 'Chrome/138', self::BROWSER)],
+            'one that says more' => [self::BROWSER, ['Sec-CH-UA: "Chromium";v="131"', 'Sec-CH-UA-Platform: "macOS"']],
+        ];
+    }
+
+    /** Composer puts the plugin next to packages that pages are made from. What it looks at is for the test. */
+    public function testWhatThePluginLooksAtIsntThePages(): void
+    {
+        $plugin = dirname((string) (new \ReflectionClass(ABTestCraft::class))->getFileName(), 2);
+        $path = Craft::$app->getPath();
+        Craft::$app->set('path', new class (dirname($plugin)) extends Path {
+            public function __construct(private readonly string $vendor)
+            {
+                parent::__construct();
+            }
+
+            public function getVendorPath(): string
+            {
+                return $this->vendor;
+            }
+        });
+        try {
+            $found = AskingCode::packageFiles(["$plugin/src/services/ConsentService.php", dirname($plugin) . '/shop/src/Menu.php']);
+        } finally {
+            Craft::$app->set('path', $path);
+        }
+        $this->assertSame(['shop/src/Menu.php'], array_keys($found));
     }
 
     /**

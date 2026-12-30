@@ -142,15 +142,18 @@ final class AskingCode
 
     /**
      * @param string[] $files
-     * @return array<string, string> Those of packages that could ask something for a page, by their path in `vendor`
+     * @return array<string, string> Those of packages that could ask something for a page, by their path in `vendor`.
+     *         Not this plugin's: what it asks about a visitor is for the test (Questions leaves that out too).
      */
     public static function packageFiles(array $files): array
     {
         $vendor = (string) realpath(Craft::$app->getPath()->getVendorPath()) . DIRECTORY_SEPARATOR;
+        $own = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR;
         $found = [];
         foreach ($files as $file) {
             $path = strtr(substr($file, strlen($vendor)), '\\', '/');
-            if (str_starts_with($file, $vendor) && self::canAskForAPage($path)) {
+            $isPackages = str_starts_with($file, $vendor) && !str_starts_with($file, $own);
+            if ($isPackages && self::canAskForAPage($path)) {
                 $found[$path] = $file;
             }
         }

@@ -105,7 +105,9 @@ require_plugin() {
     composer require "${packages[@]}" --with-all-dependencies --no-interaction --no-progress
 }
 use_this_code() {
-    # A path repository comes before Packagist, so this code wins over the release
+    # A path repository comes before Packagist, so this code wins over the release. As a copy in vendor, like every
+    # site has it: with a link, the plugin's own files don't count as a package's there
+    export COMPOSER_MIRROR_PATH_REPOS=1
     composer config repositories.abtestcraft path local/craft-abtestcraft
     require_plugin "*"
 }
