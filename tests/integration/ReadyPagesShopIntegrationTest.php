@@ -38,6 +38,8 @@ final class ReadyPagesShopIntegrationTest extends Unit
         <p id="extra">{{ mug.salePrice|number_format(2) }}, {{ mug.stock }} in stock</p>
         TWIG;
 
+    private const CUSTOMER = 'visitor@example.com';
+
     /** @var Order[] */
     private array $orders = [];
 
@@ -123,7 +125,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $order = new Order(['storeId' => $commerce->getStores()->getPrimaryStore()->id]);
         $order->number = $commerce->getCarts()->generateCartNumber();
         $order->orderSiteId = Craft::$app->getSites()->getPrimarySite()->id;
-        $order->setEmail('visitor@example.com');
+        $order->setEmail(self::CUSTOMER);
         $this->orders[] = $order;
         $this->assertTrue(Craft::$app->getElements()->saveElement($order), json_encode($order->getErrors()));
         $order->setLineItems([$commerce->getLineItems()->resolveLineItem($order, (int) $this->mug($sku)->id)]);
@@ -322,6 +324,8 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $this->addToPage(self::MUG);
+        // (Someone who was here before: a new customer is a new user, and other servers are told of that)
+        Craft::$app->getUsers()->ensureUserByEmail(self::CUSTOMER);
         $this->makeShopReady();
         // (Not in a page view, which this would be taken for)
         $_SERVER['REQUEST_METHOD'] = 'POST';
