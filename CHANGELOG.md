@@ -11,6 +11,7 @@ No database changes and no new settings.
 
 ### Fixed
 - **Keep tested pages ready** sends a ready page to far more visitors. On a site with ABTestCraft from the Plugin Store or Composer, 1.12.0 only sent one to visitors whose browsers say exactly the same about themselves, down to their version, even if nothing on the page depends on that. Everyone else got the right page, but Craft had to make it for them. On two of our test sites, about four times as many visitors get a ready page now. **Get help** no longer says that such a page can look at everything about its visitors.
+- On Craft 5.12.9 and later, tested pages with certain lists stay ready while someone works on other entries: lists of entries that have something in a field (`.topics(':notempty:')`), and those that show each entry of several sites once (`.unique()`). They were made again whenever anything was saved, even a draft. Nobody saw an old page.
 
 ## [1.12.0] - 2026-12-30
 

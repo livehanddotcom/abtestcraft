@@ -15,8 +15,11 @@ final class OwnRows
     /** A column, with its table's name: `"elements"."id"` */
     private const COLUMN = '[`"]?(\w+)[`"]?\.[`"]?(\w+)[`"]?';
 
-    /** What an element query's inner SELECT calls the elements' IDs, for the outer one */
-    private const OF_QUERY = '/\bas\s+[`"]?elementsId\b/i';
+    /**
+     * What an element query's inner SELECT calls the elements' IDs, for the outer one. And, since Craft 5.12.9, what
+     * another one inside it says of each site an element is on, so that only one of them is shown (`unique()`).
+     */
+    private const OF_QUERY = '/\bas\s+[`"]?(?:elementsId|sitePriority)\b/i';
 
     /** How it's asked whether an element query finds anything: of its inner SELECT alone (Sql::selects()) */
     private const IS_THERE_ANY = '/^\s*select\s+exists\s+\?(\d+)\?\s*(?:as\s+\S+\s*)?$/i';
