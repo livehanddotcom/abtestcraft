@@ -865,6 +865,9 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $below = $this->guidePage('Below', $page);
         $article = $this->article();
         $block = $this->addBlockTo($article);
+        // (A new site has no folder for its files yet)
+        Db::insert(Table::VOLUMEFOLDERS, ['name' => 'Pictures', 'path' => '']);
+        $folderId = (int) Craft::$app->getDb()->getLastInsertID(Table::VOLUMEFOLDERS);
         $entries = static fn(): EntryQuery => Entry::find()->section(['articles', 'guides']);
         $lists = [
             'a section' => $entries(),
@@ -895,7 +898,7 @@ final class ReadyPagesChangesIntegrationTest extends Unit
             'in a group' => User::find()->groupId([1, 2]),
             'who may' => User::find()->can(1),
             'files' => Asset::find()->kind('image'),
-            'files in a folder' => Asset::find()->folderId(1)->includeSubfolders(),
+            'files in a folder' => Asset::find()->folderId($folderId)->includeSubfolders(),
             'files with a text' => Asset::find()->hasAlt(),
             'categories' => Category::find()->level(1),
             'tags' => Tag::find(),
@@ -917,6 +920,7 @@ final class ReadyPagesChangesIntegrationTest extends Unit
                 $this->assertSame([], array_values(array_intersect(OtherTables::in($statements), $any)), "$what: $how");
             }
         }
+        Db::delete(Table::VOLUMEFOLDERS, ['id' => $folderId]);
     }
 
     /** @return ReadStatement[] What a page asks the database, as the plugin sees it */
