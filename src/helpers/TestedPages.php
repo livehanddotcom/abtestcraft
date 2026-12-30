@@ -73,13 +73,14 @@ final class TestedPages
     }
 
     /**
-     * Every page in a running test that has its address in the map
+     * Every page in a running test that has its address in the map. That's made again first, for people: one with a new
+     * address is still at the old one in it, where another test's page can be by now.
      *
      * @return array<array-key, int> As testAt() has it, by the address as it is
      */
     public static function inRunningTests(int $siteId): array
     {
-        $tests = array_filter(self::addresses($siteId));
+        $tests = array_filter(self::addresses($siteId, isMadeAgain: true));
         // (One with capitals is in it in lower case too)
         foreach (array_map('strval', array_keys($tests)) as $address) {
             if (mb_strtolower($address) !== $address) {
@@ -134,10 +135,10 @@ final class TestedPages
      *
      * @return array<array-key, int>
      */
-    private static function addresses(int $siteId): array
+    private static function addresses(int $siteId, bool $isMadeAgain = false): array
     {
         [$generation, $addresses] = self::stored($siteId);
-        if ($generation === null || $addresses !== null) {
+        if ($generation === null || ($addresses !== null && !$isMadeAgain)) {
             return $addresses ?? [];
         }
         // (From the primary database: a copy that's a moment behind would leave out the change this is made after)

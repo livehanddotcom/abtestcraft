@@ -6,6 +6,7 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use Craft;
+use craft\elements\Entry;
 use craft\elements\User;
 use craft\helpers\Db;
 use livehand\abtestcraft\ABTestCraft;
@@ -121,6 +122,27 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited');
         $this->assertStringEndsWith('  - Variant: not ready: something on it changed', $this->report());
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
+    }
+
+    /** R54-M1-2: it was at its old address for up to five minutes, where another test's page can be by then */
+    public function testAPageWithANewAddressIsOnTheListAtThatOne(): void
+    {
+        $this->keepReady();
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $this->assertStringContainsString("\n- /pages/original-page on ", $this->report());
+        $move = function (string $slug) use ($test): void {
+            $page = Entry::find()->id($test->controlEntryId)->one();
+            $page->slug = $slug;
+            $this->assertTrue(Craft::$app->getElements()->saveElement($page), json_encode($page->getErrors()));
+        };
+        $move('moved-page');
+        try {
+            $said = $this->report();
+            $this->assertStringNotContainsString('original-page', $said);
+            $this->assertMatchesRegularExpression("~\n- /pages/moved-page on \w+ \(test #{$test->id}\): ~", $said);
+        } finally {
+            $move('original-page');
+        }
     }
 
     public function testItSaysThatThereIsTooMuchOnAPage(): void
