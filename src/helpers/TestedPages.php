@@ -102,22 +102,27 @@ final class TestedPages
      */
     public static function forget(): void
     {
-        $forget = static function (): void {
-            self::$read = null;
-            Craft::$app->getCache()->set(self::GENERATION_KEY, StringHelper::randomString(12), 0);
-        };
+        $isToldHere = self::forgetHere();
+        if (Craft::$app->getDb()->getTransaction() === null) {
+            OtherCaches::tell($isToldHere);
+        } else {
+            FailOpen::afterCommit(
+                'Forgetting which pages are tested',
+                static fn() => OtherCaches::tell(self::forgetHere()),
+            );
+        }
+    }
+
+    /** @return bool Whether Craft's cache could be told */
+    private static function forgetHere(): bool
+    {
+        self::$read = null;
         try {
-            $forget();
+            return Craft::$app->getCache()->set(self::GENERATION_KEY, StringHelper::randomString(12), 0);
         } catch (\Throwable $e) {
             FailOpen::log('Forgetting which pages are tested', $e);
-        }
-        if (Craft::$app->getDb()->getTransaction() === null) {
-            OtherCaches::tell();
-        } else {
-            FailOpen::afterCommit('Forgetting which pages are tested', static function () use ($forget): void {
-                $forget();
-                OtherCaches::tell();
-            });
+
+            return false;
         }
     }
 

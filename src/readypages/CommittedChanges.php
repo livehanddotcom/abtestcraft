@@ -37,11 +37,13 @@ final class CommittedChanges
      * @param array<string, true> $tags The cache tags of what changed
      * @param bool $isForOthers Whether other caches should know
      * @param array<int, true> $drafts ... if one of these is a variant
+     * @param bool $isLost Whether telling it failed. So all caches forget everything.
      */
     private function __construct(
         private array $tags = [],
         private bool $isForOthers = false,
         private array $drafts = [],
+        private bool $isLost = false,
     ) {
     }
 
@@ -112,8 +114,8 @@ final class CommittedChanges
     }
 
     /**
-     * Telling what changed failed: so everything is forgotten once the request is over. (Craft's cache can be in the
-     * database, and out of reach while the site has other tables locked.)
+     * Telling what changed failed: so everything is forgotten, now and once the request is over. (Craft's cache can be
+     * out of reach: Redis while it's restarted, the database while the site has other tables locked.)
      */
     public static function failed(string $what, \Throwable $e): void
     {
@@ -121,6 +123,10 @@ final class CommittedChanges
             FailOpen::log($what, $e);
         }
         SitesTurn::atTheEnd(TestedPages::class, static fn() => TestedPages::forget());
+        $change = new self(isLost: true);
+        if (!self::isWaiting($change)) {
+            $change->tell();
+        }
     }
 
     /** Whether a change wasn't told a moment ago. It counts as told from now on. */
@@ -169,12 +175,14 @@ final class CommittedChanges
         $this->tags += $change->tags;
         $this->isForOthers = $this->isForOthers || $change->isForOthers;
         $this->drafts += $change->drafts;
+        $this->isLost = $this->isLost || $change->isLost;
     }
 
     private function tell(): void
     {
         try {
-            $this->tellOthers(CacheTags::drop(array_map('strval', array_keys($this->tags))));
+            $isTold = $this->tags === [] || CacheTags::drop(array_map('strval', array_keys($this->tags)));
+            $this->tellOthers($isTold && !$this->isLost);
         } catch (\Throwable $e) {
             self::failed('Dropping pages made from something that changed', $e);
         }

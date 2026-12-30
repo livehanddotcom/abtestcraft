@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\db\Query;
+use craft\db\Table;
 use craft\elements\Asset;
 use craft\events\InvalidateElementCachesEvent;
 use craft\helpers\FileHelper;
@@ -22,9 +23,11 @@ use livehand\abtestcraft\tests\Support\ReadyVisits;
 use livehand\abtestcraft\tests\Support\RequestEnd;
 use yii\base\Event;
 use yii\caching\ArrayCache;
+use yii\caching\Cache;
 use yii\caching\CacheInterface;
 use yii\caching\FileCache;
 use yii\db\Connection;
+use yii\db\Exception as DbException;
 use yii\queue\ExecEvent;
 use yii\queue\Queue;
 
@@ -469,12 +472,13 @@ final class ReadyPagesCachesIntegrationTest extends Unit
     }
 
     /**
-     * While a site has a table of its own locked, MySQL lets it reach no other one, Craft's cache there included
+     * While a site has a table of its own locked, MySQL lets it reach no other one, Craft's cache there included. And
+     * it may never unlock it.
      *
      * @group needs-mysql
      * @dataProvider whereTheCacheIs
      */
-    public function testWhatCouldntBeToldIsMadeGoodInTheEnd(bool $isInDatabase): void
+    public function testAChangeWhileTheSiteHasATableLockedIsSeenAtOnce(bool $isInDatabase): void
     {
         $this->keepReady([], $isInDatabase ? self::CACHE_IN_DATABASE : '');
         $this->elsewhere(function (): void {
@@ -486,14 +490,126 @@ final class ReadyPagesCachesIntegrationTest extends Unit
             $before = $this->lastChange();
             $db = Craft::$app->getDb();
             $db->createCommand('LOCK TABLES ' . self::TABLE . ' WRITE')->execute();
-            $this->changeTable();
-            $db->createCommand('UNLOCK TABLES')->execute();
-            $this->notInAPageView(static fn() => RequestEnd::reach());
-            $this->assertNotSame($before, $this->lastChange());
+            try {
+                $this->changeTable();
+                $this->assertNotSame($before, $this->lastChange());
+            } finally {
+                $db->createCommand('UNLOCK TABLES')->execute();
+            }
             $response = $this->visit(2);
             $this->assertFalse(self::isReady($response));
             $this->assertStringContainsString('>second<', $response['body']);
         }, $isInDatabase ? $this->cacheInDatabase() : Craft::$app->getCache());
+    }
+
+    /** Another server has the plugin's table locked for longer than this one waits for it */
+    public function testWhatOthersCouldntBeToldTheyreToldInTheEnd(): void
+    {
+        $this->keepReady();
+        $this->showTable('first');
+        OtherCaches::tell();
+        $before = $this->lastChange();
+        $theirs = clone Craft::$app->getDb();
+        $telling = $theirs->beginTransaction();
+        $isLast = ['key' => OtherCaches::LAST_CHANGE];
+        $theirs->createCommand()->update(StateService::TABLE, ['value' => 'Theirs'], $isLast)->execute();
+        $this->changeTable();
+        $telling->rollBack();
+        $theirs->close();
+        $this->assertSame($before, $this->lastChange());
+
+        $this->notInAPageView(static fn() => RequestEnd::reach());
+        $this->assertNotSame($before, $this->lastChange());
+    }
+
+    /**
+     * Redis is restarted while a script is at work, say
+     *
+     * @dataProvider changesWithoutTheCache
+     * @param \Closure(self): string $change Gives what the page shows from then on
+     */
+    public function testAChangeWhileTheCacheIsAwayIsSeenOnceItsBack(\Closure $change): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->showTable('first');
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+
+        $new = '';
+        $isAway = static fn() => throw new DbException('Connection refused');
+        $this->elsewhere(function () use ($change, &$new): void {
+            $new = $change($this);
+        }, new class ($isAway) extends Cache {
+            public function __construct(private readonly \Closure $isAway)
+            {
+                parent::__construct();
+            }
+
+            protected function getValue($key)
+            {
+                return ($this->isAway)();
+            }
+
+            protected function setValue($key, $value, $duration)
+            {
+                return ($this->isAway)();
+            }
+
+            protected function addValue($key, $value, $duration)
+            {
+                return ($this->isAway)();
+            }
+
+            protected function deleteValue($key)
+            {
+                return ($this->isAway)();
+            }
+
+            protected function flushValues()
+            {
+                return ($this->isAway)();
+            }
+        });
+        $response = $this->visit(2);
+        $this->assertSame($new === 'Variant page', self::isReady($response));
+        $this->assertStringContainsString(">$new<", $response['body']);
+    }
+
+    /** @return array<string, array{\Closure}> */
+    public static function changesWithoutTheCache(): array
+    {
+        return [
+            'of a row' => [static function (self $test): string {
+                $test->changeTable();
+
+                return 'second';
+            }],
+            'in a transaction' => [static function (self $test): string {
+                $transaction = Craft::$app->getDb()->beginTransaction();
+                $test->changeTable();
+                $transaction->commit();
+
+                return 'second';
+            }],
+            'in one the site began by itself' => [static function (self $test): string {
+                Craft::$app->getDb()->createCommand('START TRANSACTION')->execute();
+                $test->changeTable();
+                Craft::$app->getDb()->createCommand('COMMIT')->execute();
+
+                return 'second';
+            }],
+            // (Craft fails: newer ones before it's saved, others after that)
+            'of an entry' => [static function (self $test): string {
+                $id = (int) $test->pages['variant-page']->id;
+                try {
+                    $test->changeTitle($id, 'Edited');
+                    $test->fail('Without the cache?');
+                } catch (DbException) {
+                    return (new Query())->select('title')->from(Table::ELEMENTS_SITES)->where(['elementId' => $id])->scalar();
+                }
+            }],
+        ];
     }
 
     /** @return array<string, array{bool}> */

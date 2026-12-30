@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\readypages;
 
 use Craft;
+use craft\db\Connection;
 use craft\db\Query;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
@@ -13,6 +14,7 @@ use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\services\StateService;
+use yii\db\Exception as DbException;
 
 /**
  * Servers that each have a cache of their own (Craft's default is files on the server), and commands that have none or
@@ -47,6 +49,10 @@ final class OtherCaches
     /** How often to try again when another change is named at the same moment */
     private const TRIES = 5;
 
+    /** MySQL's error for any other table while the site has some locked (`LOCK TABLES`), and how long to wait for one */
+    private const HAS_OTHERS_LOCKED = 1100;
+    private const WAIT = 2;
+
     /** The ID of the name's row on Postgres: none that a row gets by itself */
     private const ROW_ID = -1;
 
@@ -57,11 +63,14 @@ final class OtherCaches
         if (!self::isOn() || !CommittedChanges::isNews($what)) {
             return;
         }
-        $isNamed = static fn(): bool => FailOpen::run(
+        $run = static fn(\Closure $name): bool => FailOpen::run(
             'Telling other servers that something changed',
-            static fn() => self::name($isToldHere),
+            $name,
             false,
         );
+        // (If this cache can't take the name, no cache knows it)
+        $isNamed = static fn(): bool => ($isToldHere && $run(static fn() => self::name()))
+            || $run(static fn() => self::nameForAll());
         SitesTurn::afterCommit(static function () use ($isNamed, $what): void {
             if (!$isNamed()) {
                 // (The plugin's table can be out of reach only for now: while the site has others locked, say)
@@ -187,31 +196,55 @@ final class OtherCaches
         CacheTags::drop([self::TAG]);
     }
 
-    private static function name(bool $isToldHere): true
+    /** Give the last change a name that this cache knows */
+    private static function name(): true
     {
         $cache = Craft::$app->getCache();
         for ($try = 0; $try < self::TRIES; $try++) {
             $known = $cache->get(self::LAST_CHANGE);
             $last = self::last();
             $name = self::newName();
-            if ($isToldHere) {
-                if (!self::isKnown($last, $known)) {
-                    // (It was told of this one, but not of an earlier one)
-                    self::catchUp($last, $known);
-                }
-                // It knows the name before anyone can ask for it
-                $cache->set(self::keyOfNew($name), $name, self::NAMING);
+            if (!self::isKnown($last, $known)) {
+                // (It was told of this one, but not of an earlier one)
+                self::catchUp($last, $known);
             }
+            // It knows the name before anyone can ask for it
+            $cache->set(self::keyOfNew($name), $name, self::NAMING);
             if (self::replace($last, $name)) {
-                if ($isToldHere) {
-                    self::writeDown($name);
-                }
+                self::writeDown($name);
 
                 return true;
             }
         }
-        // Someone else is quicker each time: then no cache knows it
-        self::update(self::newName());
+
+        // Someone else is quicker each time
+        return self::nameForAll();
+    }
+
+    /** Give it one that none knows. (No cache is asked for that: it can be what's out of reach.) */
+    private static function nameForAll(): true
+    {
+        $name = self::newName();
+        // (Someone else can add the first one at the same moment)
+        $write = static fn(?Connection $db = null): bool => self::update($name, db: $db)
+            || self::add($name, $db)
+            || self::update($name, db: $db);
+        try {
+            $write();
+        } catch (DbException $e) {
+            if (($e->errorInfo[1] ?? null) !== self::HAS_OTHERS_LOCKED) {
+                throw $e;
+            }
+            // On a connection without these locks: the site may never unlock its tables
+            /** @var Connection $db */
+            $db = clone Craft::$app->getDb();
+            try {
+                $db->createCommand(sprintf('SET SESSION lock_wait_timeout = %d', self::WAIT))->execute();
+                $write($db);
+            } finally {
+                $db->close();
+            }
+        }
 
         return true;
     }
@@ -231,7 +264,7 @@ final class OtherCaches
      * Name the first change of all. Whoever made it may ask for "the last ID" next, without saying of which table: on
      * Postgres that's the last number any table took for a new row, so this one takes none.
      */
-    private static function add(string $name): bool
+    private static function add(string $name, ?Connection $db = null): bool
     {
         $now = Db::prepareDateForDb(new \DateTime());
         $id = Craft::$app->getDb()->getIsPgsql() ? ['id' => self::ROW_ID] : [];
@@ -242,11 +275,11 @@ final class OtherCaches
             'dateCreated' => $now,
             'dateUpdated' => $now,
             'uid' => StringHelper::UUID(),
-        ], false, [], false) > 0;
+        ], false, [], false, $db) > 0;
     }
 
     /** @param array<string, string> $if */
-    private static function update(string $name, array $if = []): bool
+    private static function update(string $name, array $if = [], ?Connection $db = null): bool
     {
         return Db::update(
             StateService::TABLE,
@@ -254,6 +287,7 @@ final class OtherCaches
             ['key' => self::LAST_CHANGE] + $if,
             [],
             false,
+            $db,
         ) > 0;
     }
 }
