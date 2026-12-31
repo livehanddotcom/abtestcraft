@@ -13,6 +13,7 @@ use craft\db\Table;
 use craft\elements\User;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
+use craft\models\Site;
 use craft\web\View;
 use GuzzleHttp\Psr7\Response;
 use livehand\abtestcraft\ABTestCraft;
@@ -296,6 +297,27 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertFalse($isKnownAfter(fn() => $this->press('check')));
         self::assertFalse($isKnownAfter(fn() => $this->command('check')));
         self::assertTrue($check->hasPassed('https://' . self::HOST . '/'));
+    }
+
+    /** Its domain is in someone else's account, say. No rules were put in there, so there's nothing to wait for. */
+    public function testAHostThatCouldntBeConnectedIsTriedOnce(): void
+    {
+        $other = new Site(['id' => 9999, 'handle' => 'other', 'language' => 'de', 'hasUrls' => true]);
+        $other->setBaseUrl('https://www.example.de/');
+        $sites = Craft::$app->getSites();
+        foreach (['_allSitesById', '_enabledSitesById'] as $name) {
+            $known = new \ReflectionProperty($sites, $name);
+            $was = $known->getValue($sites);
+            $this->restore[] = static fn() => $known->setValue($sites, $was);
+            $known->setValue($sites, $was + [$other->id => $other]);
+        }
+        $this->haveInEnvironment(FakeCloudflare::TOKEN);
+
+        foreach ([fn() => $this->press('connect'), fn() => $this->command('connect')[1]] as $connect) {
+            $zone = $this->zone(['rewrite' => false]);
+            self::assertStringContainsString('Cloudflare shows no active domain for www.example.de.', $connect());
+            self::assertSame(5 + 1, $zone->asked);
+        }
     }
 
     public function testRulesThatAreInAndDontWorkYet(): void
@@ -772,9 +794,12 @@ class CloudflareControllersIntegrationTest extends Unit
     }
 
     /** Cloudflare in front of the site, for the check */
-    private function zone(array $faults = []): void
+    private function zone(array $faults = []): FakeZone
     {
-        ABTestCraft::getInstance()->cloudflareCheck->setClient((new FakeZone($faults))->client());
+        $zone = new FakeZone($faults);
+        ABTestCraft::getInstance()->cloudflareCheck->setClient($zone->client());
+
+        return $zone;
     }
 
     /** @param int[] $codes */

@@ -41,9 +41,13 @@ class CloudflareController extends Controller
         return $this->check(isAnew: true);
     }
 
-    private function check(#[\SensitiveParameter] string $token = '', bool $isAnew = false): int
-    {
-        $passed = Setup::check($token, $isAnew);
+    /** @param string[]|null $changed Hosts whose rules were just changed */
+    private function check(
+        #[\SensitiveParameter] string $token = '',
+        bool $isAnew = false,
+        ?array $changed = null,
+    ): int {
+        $passed = Setup::check($token, $isAnew, $changed);
         foreach (Status::ofHosts() as $host => $status) {
             $isPassed = $passed[$host] ?? false;
             $this->stdout("$host: ", Console::BOLD);
@@ -80,7 +84,9 @@ class CloudflareController extends Controller
             static fn(Setup $setup, string $host) => $setup->connect($host),
             'The rules are in',
         );
-        $checked = $zones === [] ? ExitCode::UNSPECIFIED_ERROR : $this->check($token);
+        $checked = $zones === []
+            ? ExitCode::UNSPECIFIED_ERROR
+            : $this->check($token, changed: array_keys($zones));
 
         return $problems === [] ? $checked : ExitCode::UNSPECIFIED_ERROR;
     }

@@ -369,6 +369,11 @@ class CloudflareCheckIntegrationTest extends Unit
         self::assertSame(['a' => false], $this->check->runAll(['a' => self::PAGE]));
         self::assertSame(5, $zone->asked, 'Five tries');
 
+        $hosts = ['a' => self::PAGE, 'b' => self::OTHER_PAGE];
+        $zone = $this->zone(['rewrite' => false]);
+        self::assertSame(['a' => false, 'b' => false], $this->check->runAll($hosts, ['b']));
+        self::assertSame(1 + 5, $zone->asked, 'Only one of them has new rules');
+
         // A slow site: nobody waits for all five
         $this->check = new Check(['wait' => 1, 'most' => 0]);
         $zone = $this->zone(['rewrite' => false]);

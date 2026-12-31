@@ -192,9 +192,11 @@ final class Check extends Component
      * to reach all of Cloudflare, so it tries for a quarter of a minute.
      *
      * @param array<string, string> $hosts Host => the address to check (Setup::hosts())
+     * @param string[]|null $changed Hosts whose rules were just changed, if that's known: others have nothing to wait
+     *        for
      * @return array<string, bool> Host => whether it passed (for people who come back)
      */
-    public function runAll(array $hosts): array
+    public function runAll(array $hosts, ?array $changed = null): array
     {
         $passed = array_fill_keys(array_keys($hosts), false);
         foreach ($hosts as $address) {
@@ -212,7 +214,8 @@ final class Check extends Component
                 $passed[$host] = $result === Probe::PASSED;
                 // (Not every page is on the list, and needs to be)
                 $forNew = self::isListed($address) ? $this->status($address)[2] : null;
-                if (array_intersect([$result, $forNew], self::FROM_RULES) === []) {
+                $canChange = $changed === null || in_array($host, $changed, true);
+                if (!$canChange || array_intersect([$result, $forNew], self::FROM_RULES) === []) {
                     unset($hosts[$host]);
                 }
             }

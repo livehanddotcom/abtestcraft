@@ -133,7 +133,8 @@ final class CloudflareController extends Controller
 
             return [$why === '' ? 'None of the sites has an address of its own.' : $why, false, false];
         }
-        $isWorking = !in_array(false, array_intersect_key(Setup::check($token), $zones), true);
+        $passed = Setup::check($token, changed: array_keys($zones));
+        $isWorking = !in_array(false, array_intersect_key($passed, $zones), true);
         $isKept = Setup::keepPagesReady();
         $sentences = [
             'Connected: ABTestCraft’s rules are in Cloudflare for ' . implode(', ', array_unique($zones)) . '.',

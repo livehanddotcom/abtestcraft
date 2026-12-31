@@ -145,16 +145,20 @@ final class Setup
      *
      * @param string $token For taking the third rule out again if it does harm
      * @param bool $isAnew Whether what's known about pages that work is out of date too: anything can have changed
+     * @param string[]|null $changed Hosts whose rules were just changed, if that's known (Check::runAll())
      * @return array<string, bool> Host => whether it passed
      */
-    public static function check(#[\SensitiveParameter] string $token = '', bool $isAnew = false): array
-    {
+    public static function check(
+        #[\SensitiveParameter] string $token = '',
+        bool $isAnew = false,
+        ?array $changed = null,
+    ): array {
         $check = ABTestCraft::getInstance()->cloudflareCheck;
         if ($isAnew) {
             $check->forget();
         }
         $hosts = self::hosts();
-        $passed = $check->runAll($hosts);
+        $passed = $check->runAll($hosts, $changed);
         array_map(static fn(string $host) => Connection::begin($host), array_keys(array_filter($passed)));
         // (Not on a host that has just failed: queue())
         foreach (array_diff(self::testedPages(), $hosts) as $address) {
