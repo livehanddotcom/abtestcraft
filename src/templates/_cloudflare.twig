@@ -6,13 +6,16 @@
  # Variables: plugin, settings, ready (ReadyPagesService::summary()), cloudflare (Status::forSettings())
  #}
 {% set hosts = cloudflare.hosts %}
-{% set canSignIn = cloudflare.canSignIn %}
+{# (Either way there's nothing to paste. A token in the site's environment also renews the list by itself.) #}
+{% set hasToken = cloudflare.hasToken %}
+{% set canSignIn = cloudflare.canSignIn and not hasToken %}
+{% set connect = hasToken ? 'connect' : (canSignIn ? 'sign-in' : null) %}
 {% set isConnected = hosts|filter(host => host.since) is not empty %}
 {% set hasProblem = hosts|filter(host => host.since and host.isPassed is same as(false)) is not empty %}
 {# (Hosts that were added later, or that Cloudflare refused) #}
 {% set isIncomplete = isConnected and hosts|filter(host => not host.since) is not empty %}
 {# (Cloudflare's list of tested pages: what connecting again would change about it) #}
-{% set isMissingPages = hosts|filter(host => host.missing or host.isEnding) is not empty %}
+{% set isMissingPages = hosts|filter(host => host.missing or host.isEnding or host.needsRules) is not empty %}
 {% set isOutdated = isMissingPages or hosts|filter(host => host.over) is not empty %}
 {% set canSwitchOn = craft.app.config.general.allowAdminChanges and not settings.isSetInConfigFile('versionCache') %}
 {% set tokenUrl = 'https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=' ~ [
@@ -33,7 +36,7 @@
     {%- for path in paths|slice(0, 5) %}<code>{{ path }}</code>{{ loop.last ? '' : ', ' }}{% endfor %}{{ paths|length > 5 ? ' and ' ~ (paths|length - 5) ~ ' more' : '' }}
 {%- endmacro %}
 
-{% macro withToken(tokenUrl, button) %}
+{% macro withToken(tokenUrl, button, isConnected) %}
     <ol style="margin: 8px 0 8px 18px; list-style: decimal;">
         <li><a href="{{ tokenUrl }}" target="_blank" rel="noopener">Create a token at Cloudflare</a> for the site’s domain. It needs these three permissions, so add any that aren’t there yet: <strong>Transform Rules: Edit</strong>, <strong>Cache Rules: Edit</strong> and <strong>Zone: Read</strong>.</li>
         <li>Paste it here. It’s used for this and isn’t kept, so you can delete it at Cloudflare afterwards.</li>
@@ -42,6 +45,9 @@
         <input type="password" class="text" size="50" autocomplete="off" spellcheck="false" aria-label="Cloudflare API token" data-abtc-usable>
         <button type="button" class="btn submit" data-abtc-usable data-abtc-do="connect">{{ button }}</button>
     </div>
+    {% if isConnected %}
+        <p class="light" style="margin: 8px 0 0;">Put a token for this domain in the site’s environment as <code>ABTESTCRAFT_CLOUDFLARE_TOKEN</code>, and you won’t have to do this again: ABTestCraft then renews the list of tested pages by itself.</p>
+    {% endif %}
 {% endmacro %}
 
 <div class="field" data-abtc-cloudflare>
@@ -55,7 +61,7 @@
     {% else %}
         {% for name, host in hosts|filter(host => isConnected) %}
             <p style="margin: 0 0 6px;">
-                <span class="status {{ host.since ? (host.isPassed is null ? 'pending' : (host.isPassed ? 'on' : 'off')) : 'disabled' }}" aria-hidden="true"></span>
+                <span class="status {{ host.since ? (host.isPassed is null ? 'pending' : (host.isPassed ? (host.needsRules ? 'pending' : 'on') : 'off')) : 'disabled' }}" aria-hidden="true"></span>
                 <strong>{{ name }}</strong>
                 {% if host.since %}
                     {{ host.text }}
@@ -67,7 +73,7 @@
             {% if host.missing %}
                 <p class="warning has-icon" style="margin: 0 0 6px;"><span class="icon" aria-hidden="true"></span><span>Cloudflare doesn’t know yet that {{ host.missing|length == 1 ? 'this page is' : 'these pages are' }} tested: {{ _self.pages(host.missing) }}. Connect again, and new visitors get {{ host.missing|length == 1 ? 'it' : 'them' }} from there too.</span></p>
             {% elseif host.isEnding %}
-                <p class="warning has-icon" style="margin: 0 0 6px;"><span class="icon" aria-hidden="true"></span><span>Cloudflare’s list of tested pages is about to end, as it does after six months. Connect again to renew it: until then, new visitors get their first page from this server.</span></p>
+                <p class="warning has-icon" style="margin: 0 0 6px;"><span class="icon" aria-hidden="true"></span><span>Cloudflare’s list of tested pages only lasts six months, and they’re nearly over. Connect again to renew it. Without it, new visitors get their first page from this server.</span></p>
             {% elseif host.over %}
                 <p class="light" style="margin: 0 0 6px;">Still on Cloudflare’s list, but not tested any more: {{ _self.pages(host.over) }}. Connect again when it suits you, so that a page cache works there for new visitors too.</p>
             {% endif %}
@@ -86,8 +92,8 @@
         {% endif %}
 
         <div class="flex" style="margin: 10px 0 4px;">
-            {% if canSignIn and (not isConnected or hasProblem or isIncomplete or isOutdated) %}
-                <button type="button" class="btn{{ isConnected and not hasProblem and not isMissingPages ? '' : ' submit' }}" data-abtc-usable data-abtc-do="sign-in">{{ isConnected ? 'Connect again' : 'Connect to Cloudflare' }}</button>
+            {% if connect and (not isConnected or hasProblem or isIncomplete or isOutdated) %}
+                <button type="button" class="btn{{ isConnected and not hasProblem and not isMissingPages ? '' : ' submit' }}" data-abtc-usable data-abtc-do="{{ connect }}">{{ isConnected ? 'Connect again' : 'Connect to Cloudflare' }}</button>
             {% endif %}
             {% if isConnected %}
                 <button type="button" class="btn" data-abtc-usable data-abtc-do="check">Check now</button>
@@ -96,8 +102,12 @@
             <span role="status" data-abtc-said></span>
         </div>
 
-        {% if not isConnected %}
-            {% if canSignIn %}
+        {% if isConnected and hasToken and not isOutdated %}
+            <p class="light" style="margin: 0 0 8px;">The list of tested pages at Cloudflare is renewed by itself, with the token in the site’s environment (<code>ABTESTCRAFT_CLOUDFLARE_TOKEN</code>).</p>
+        {% elseif not isConnected %}
+            {% if hasToken %}
+                <p class="light" style="margin: 0 0 8px;">With the token in the site’s environment (<code>ABTESTCRAFT_CLOUDFLARE_TOKEN</code>), ABTestCraft adds its rules to the site’s domain at Cloudflare, which works on any plan, and checks that everything works.</p>
+            {% elseif canSignIn %}
                 <p class="light" style="margin: 0 0 8px;">You sign in at Cloudflare and approve ABTestCraft. It adds its rules to the site’s domain, gives the access back, and checks that everything works.</p>
             {% endif %}
             {% if not settings.versionCache %}
@@ -105,10 +115,11 @@
             {% endif %}
         {% endif %}
 
-        {% if canSignIn or isConnected %}
-            <details style="margin-bottom: 8px;"{{ isOutdated and not canSignIn ? ' open' }}>
+        {% if hasToken %}
+        {% elseif canSignIn or isConnected %}
+            <details style="margin-bottom: 8px;"{{ (isOutdated or hasProblem) and not canSignIn ? ' open' }}>
                 <summary>{{ isConnected ? 'Connect again with an API token' : 'Use an API token instead' }}</summary>
-                {{ _self.withToken(tokenUrl, 'Connect') }}
+                {{ _self.withToken(tokenUrl, 'Connect', isConnected) }}
             </details>
         {% else %}
             <p style="margin: 0;">It adds its rules to the site’s domain at Cloudflare, which works on any plan:</p>
@@ -128,7 +139,7 @@
                 <li>Browser TTL: <strong>Respect origin</strong></li>
                 <li>Place at: <strong>Last</strong></li>
             </ul>
-            {{ _self.text('The filter expression', cloudflare.cacheWhen, 1) }}
+            {{ _self.text('The filter expression', cloudflare.cacheWhen, 3) }}
             <p style="margin: 8px 0;">For Terraform or the API: <code>php craft abtestcraft/cloudflare/rules --json</code></p>
             {% if not isConnected %}
                 <button type="button" class="btn" data-abtc-usable data-abtc-do="check">I’ve added them: check and connect</button>
@@ -138,12 +149,12 @@
 
     <dialog class="abtc-cloudflare-end" aria-label="Disconnect from Cloudflare" style="max-width: 480px; padding: 24px; border: 0; border-radius: 6px; box-shadow: 0 5px 20px rgba(0, 0, 0, .3);">
         <h2 style="margin-top: 0;">Disconnect from Cloudflare?</h2>
-        <p>Visitors get every tested page from this server again. {{ canSignIn ? 'ABTestCraft’s rules can be removed from Cloudflare as well: you sign in there for that.' : 'After that, delete ABTestCraft’s rules at Cloudflare: their names start with “ABTestCraft”.' }}</p>
+        <p>Visitors get every tested page from this server again. {{ connect ? 'ABTestCraft’s rules can be removed from Cloudflare as well' ~ (canSignIn ? ': you sign in there for that.' : '.') : 'After that, delete ABTestCraft’s rules at Cloudflare: their names start with “ABTestCraft”.' }}</p>
         <div class="flex">
-            {% if canSignIn %}
-                <button type="button" class="btn submit" data-abtc-usable data-abtc-do="sign-in" data-abtc-remove>Disconnect and remove the rules</button>
+            {% if connect %}
+                <button type="button" class="btn submit" data-abtc-usable data-abtc-do="{{ hasToken ? 'disconnect' : 'sign-in' }}" data-abtc-remove>Disconnect and remove the rules</button>
             {% endif %}
-            <button type="button" class="btn{{ canSignIn ? '' : ' submit' }}" data-abtc-usable data-abtc-do="disconnect">{{ canSignIn ? 'Only disconnect' : 'Disconnect' }}</button>
+            <button type="button" class="btn{{ connect ? '' : ' submit' }}" data-abtc-usable data-abtc-do="disconnect">{{ connect ? 'Only disconnect' : 'Disconnect' }}</button>
             <button type="button" class="btn" data-abtc-usable data-abtc-do="cancel">Cancel</button>
         </div>
     </dialog>
@@ -175,7 +186,7 @@
         buttons.forEach((one) => { one.disabled = true; });
         button.classList.add('loading');
         said.textContent = action === 'check' || action === 'connect' ? 'This can take half a minute…' : '';
-        const data = {connect: {token: token.value}, 'sign-in': {remove: 'abtcRemove' in button.dataset ? 1 : 0}}[action] ?? {};
+        const data = action === 'connect' ? {token: token?.value ?? ''} : {remove: 'abtcRemove' in button.dataset ? 1 : 0};
         try {
             const answer = (await Craft.sendActionRequest('POST', 'abtestcraft/cloudflare/' + action, {data})).data;
             if (answer.url) {

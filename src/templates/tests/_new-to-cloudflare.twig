@@ -1,0 +1,2 @@
+{# A test's page that isn't on Cloudflare's list of tested pages yet (PageList::lacks()) #}
+<p class="notice with-icon abtc-page-note">This page isn’t on Cloudflare’s list of tested pages yet, so new visitors get it from your server. {% if currentUser.admin %}<a href="{{ url('settings/plugins/abtestcraft') }}">Connect again</a> to change that.{% else %}An administrator can change that in ABTestCraft’s settings: under Cloudflare, with <strong>Connect again</strong>.{% endif %}</p>

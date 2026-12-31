@@ -14,7 +14,8 @@
  *   php fixture.php <site root> forget           The check's results
  *   php fixture.php <site root> check <address>  Runs the check now
  *   php fixture.php <site root> report           What "Get help" says about ready pages
- *   php fixture.php <site root> finish           Every test it made goes to the trash, and the settings are the site's
+ *   php fixture.php <site root> finish           Every test it made goes to the trash, its pages are deleted, and the
+ *                                                settings are the site's
  */
 
 use craft\db\Query;
@@ -128,6 +129,11 @@ if ($mode === 'finish') {
     foreach ($plugin->tests->getAllTests() as $test) {
         if (preg_match('/^copies(tested|below|home)\d{6}$/D', $test->handle) === 1) {
             $plugin->tests->deleteTest($test) || $fail("delete {$test->handle}");
+        }
+    }
+    foreach (Entry::find()->section('pages')->title('Copies *')->status(null)->all() as $entry) {
+        if (preg_match('/^Copies (goal|plain|tested|below|home) \d{6}$/D', (string) $entry->title) === 1) {
+            $elements->deleteElement($entry, true) || $fail("delete {$entry->title}");
         }
     }
     Connection::end($host);

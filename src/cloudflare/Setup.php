@@ -165,6 +165,7 @@ final class Setup
             [, $problem] = (new self(Craft::createObject(Api::class, [self::token()])))->connect($host);
         } catch (CloudflareException $e) {
             $problem = $e->getMessage();
+            Connection::setProblem($host, $problem);
         }
         if ($problem !== null) {
             Craft::warning("Couldn’t renew the rules in Cloudflare for $host. $problem", 'abtestcraft');
@@ -196,6 +197,8 @@ final class Setup
         try {
             $this->list($zone['id'], $host, PageList::of($host));
         } catch (CloudflareException $e) {
+            Connection::setProblem($host, $e->getMessage());
+
             return [$zone['name'], 'New visitors still get their first page from this server. ' . $e->getMessage()];
         }
 
@@ -212,6 +215,7 @@ final class Setup
         }
         // (Or it would be put in again)
         Connection::setPages($host, null);
+        Connection::setProblem($host, ucfirst(Status::explainForNew(Probe::QUERY_LOST)) . '.');
     }
 
     /**
@@ -232,22 +236,34 @@ final class Setup
     }
 
     /**
-     * Take all of the rules out of the host's zone, for every site in it
+     * Take the rules out of the host's zone, for all of this install's sites. The ones that every site needs stay if
+     * another install has its list of pages there: a live site, say, and this is the one for trying things out.
      *
-     * @return array{0: string, 1: null} The zone's name
+     * @return array{0: string, 1: null} The zone's name, and whose rules stay there
      */
     public function removeRules(string $host): array
     {
         ['id' => $id, 'name' => $name] = $this->zone($host);
+        $phases = $this->read($id, [self::REWRITE, self::CACHE, self::HEADERS]);
+        // (One that doesn't say whose it is has been changed by hand: it's of no use to anybody)
+        $own = array_map(static fn(string $of) => self::NEW . $of, ['', $host, ...array_keys(self::hosts())]);
+        $others = array_filter(
+            array_map(static fn(array $rule) => self::purposeOf(self::REWRITE, $rule), $phases[self::REWRITE][1]),
+            static fn(?string $purpose) => str_starts_with((string) $purpose, self::NEW)
+                && !in_array($purpose, $own, true),
+        );
         $changes = [];
-        foreach ($this->read($id, [self::REWRITE, self::CACHE, self::HEADERS]) as $phase => [$set, $rules]) {
+        foreach ($phases as $phase => [$set, $rules]) {
             foreach (self::ours($phase, $rules) as $rule) {
-                $changes[] = static fn(Api $api) => $api->deleteRule($id, (string) $set, $rule['id']);
+                if ($others === [] || in_array(self::purposeOf($phase, $rule), $own, true)) {
+                    $changes[] = static fn(Api $api) => $api->deleteRule($id, (string) $set, $rule['id']);
+                }
             }
         }
         $this->make($changes);
+        $theirs = str_replace(self::NEW, '', implode(', ', array_unique($others)));
 
-        return [$name, null];
+        return [$others === [] ? $name : "$name (apart from those for $theirs)", null];
     }
 
     /**

@@ -67,16 +67,44 @@ final class PageList
             : array_values(array_diff(self::thatFit($host, self::ownPages(self::testsOn($host))), $listed['paths']));
     }
 
-    /** Whether Cloudflare's list is as it would be now, and good for another while. Also when it isn't known. */
+    /**
+     * Whether there's nothing to renew: Cloudflare's list is as it would be now, and good for another while. One that
+     * isn't known (the rules were added by hand) has yet to be put in, unless that went wrong: then somebody has to see
+     * to it first.
+     */
     public static function isCurrent(string $host): bool
     {
         $listed = Connection::pages($host);
+        if ($listed === null) {
+            return Connection::problem($host) !== null;
+        }
         $now = self::of($host);
 
-        return $listed === null || (
-            array_diff($now, $listed['paths']) === [] && array_diff($listed['paths'], $now) === []
-            && ($now === [] || $listed['until'] > time() + self::RENEWED)
-        );
+        return array_diff($now, $listed['paths']) === [] && array_diff($listed['paths'], $now) === []
+            && ($now === [] || $listed['until'] > time() + self::RENEWED);
+    }
+
+    /** Why Cloudflare's list isn't as it should be, although that was tried. Null if it is, or nobody has tried. */
+    public static function problem(string $host): ?string
+    {
+        $problem = Connection::since($host) === null ? null : Connection::problem($host);
+
+        return $problem !== null && (Connection::pages($host) === null || !self::isCurrent($host)) ? $problem : null;
+    }
+
+    /** Whether nobody has to think of the list: a token in the environment has it renewed whenever it has to be */
+    public static function needsNobody(string $host): bool
+    {
+        return Setup::token() !== '' && self::problem($host) === null;
+    }
+
+    /** Whether a test's own page isn't on it yet (missing()), and somebody has to connect again for that */
+    public static function lacks(Test $test): bool
+    {
+        $host = Address::host((string) Address::ofPage((int) $test->siteId, ''));
+        $missing = $test->isCompleted() || self::needsNobody($host) ? [] : self::missing($host);
+
+        return $missing !== [] && array_intersect(self::ownPages([$test]), $missing) !== [];
     }
 
     /** A test was changed: have the list renewed, where that needs nobody */

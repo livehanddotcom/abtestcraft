@@ -5,7 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startChrome, sleep } from './chrome.mjs';
-import { BASE, finish, fixture, fresh, isReal, setUp, settings, total, warm, warmForNew, zone } from './site.mjs';
+import {
+  BASE, finish, fixture, fresh, isReal, newcomer, setUp, settings, total, warm, warmForNew, zone,
+} from './site.mjs';
 
 /** What Chrome sends with every page: visitors who send something else can have another ready page */
 let like;
@@ -76,10 +78,11 @@ test('a browser that still has the copy isn\'t sent it again, until the page cha
   assert.equal(await views(), before + 4, 'and counted');
 
   await fixture('edit', site.tested.id);
+  site.tested.titles.variant = `${was}!`;
   await visitor.reload();
   for (let i = 0; i < 3; i++) {
     await visitor.reload();
-    assert.equal(await title(), `${was}!`, 'the old one once at most');
+    assert.equal(await title(), site.tested.titles.variant, 'the old one once at most');
     assert.equal(visitor.pages.at(-1).code, 200);
   }
   await visitor.close();
@@ -99,29 +102,37 @@ test('someone new gets their first page from Cloudflare, and can\'t tell', async
   await warmForNew(site.tested, like);
   // The server puts this one in the test
   const other = await chrome.visitor(BASE);
-  await other.hasCookie();
+  await other.hasCookie('_ga', '1');
   await other.go(path);
-  const before = await fixture('count', site.tested.id);
 
-  const visitor = await chrome.visitor(BASE);
-  assert.ok(await visitor.go(path), 'their browser reports them');
-  assert.deepEqual([visitor.pages.at(-1).cache, visitor.pages.at(-1).isCopy], ['HIT', true]);
-  assert.equal(visitor.pages.at(-1).sent.Cookie ?? visitor.pages.at(-1).sent.cookie, undefined);
-  const version = await versionOf(visitor);
-  assert.equal(await visitor.js("return document.querySelector('h1').textContent"), titles[version]);
-  assert.equal(await visitor.js('return location.href'), BASE + path);
-  assert.deepEqual(await cookiesOf(visitor), await cookiesOf(other));
-  const added = async what => total(await fixture('count', site.tested.id), what) - total(before, what);
-  assert.deepEqual([await added('visitors'), await added('impressions')], [1, 1]);
+  // (The stand-in can be told what to draw: a number of each version, which someone else has got before)
+  for (const draws of isReal ? [null] : [1, 2]) {
+    if (!isReal) await zone({ draws });
+    await newcomer(like).open(path);
+    const before = await fixture('count', site.tested.id);
+    const visitor = await chrome.visitor(BASE);
+    assert.ok(await visitor.go(path), 'their browser reports them');
+    const { cache, isCopy, sent } = visitor.pages.at(-1);
+    assert.deepEqual([isReal || cache === 'HIT', isCopy, sent.Cookie ?? sent.cookie], [true, true, undefined]);
+    const version = await versionOf(visitor);
+    assert.ok(isReal || version === { 1: 'control', 2: 'variant' }[draws]);
+    assert.equal(await visitor.js("return document.querySelector('h1').textContent"), titles[version]);
+    assert.equal(await visitor.js('return location.href'), BASE + path);
+    assert.deepEqual(await cookiesOf(visitor), await cookiesOf(other));
+    const added = async what => total(await fixture('count', site.tested.id), what) - total(before, what);
+    assert.deepEqual([await added('visitors'), await added('impressions')], [1, 1]);
 
-  // The server's page once, with the name of their copy, and then that
-  assert.ok(await visitor.reload());
-  assert.equal(visitor.pages.at(-1).cache, 'DYNAMIC');
-  assert.ok(await visitor.follow(path));
-  assert.ok(visitor.pages.at(-1).isCopy);
-  assert.equal(await versionOf(visitor), version);
-  assert.deepEqual([await added('visitors'), await added('impressions')], [1, 3]);
-  await Promise.all([visitor.close(), other.close()]);
+    // The server's page once, with the name of their copy, and then that
+    assert.ok(await visitor.reload());
+    assert.equal(visitor.pages.at(-1).cache, 'DYNAMIC');
+    assert.ok(await visitor.follow(path));
+    assert.ok(visitor.pages.at(-1).isCopy);
+    assert.equal(await versionOf(visitor), version);
+    assert.deepEqual([await added('visitors'), await added('impressions')], [1, 3]);
+    await visitor.close();
+  }
+  if (!isReal) await zone({ draws: null });
+  await other.close();
 });
 
 test('what someone new does before the site has heard of them counts', ofStandIn, async () => {

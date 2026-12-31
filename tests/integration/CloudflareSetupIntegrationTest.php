@@ -283,7 +283,7 @@ class CloudflareSetupIntegrationTest extends Unit
 
         $message = $this->problem(fn() => $this->asker()->connect('example.com'));
 
-        self::assertStringContainsString('three permissions', $message);
+        self::assertStringContainsString('Cache Rules: Edit', $message);
         self::assertSame([], $this->cloudflare->changes);
         self::assertSame([], $this->cloudflare->rules);
     }
@@ -314,7 +314,7 @@ class CloudflareSetupIntegrationTest extends Unit
             ],
             'the second can only be read' => [
                 static fn(FakeCloudflare $cloudflare) => $cloudflare->readOnly = [Setup::CACHE],
-                'three permissions',
+                'Cache Rules: Edit',
             ],
         ];
     }

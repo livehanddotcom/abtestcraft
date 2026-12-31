@@ -18,6 +18,7 @@ use livehand\abtestcraft\cloudflare\PageList;
 use livehand\abtestcraft\cloudflare\Probe;
 use livehand\abtestcraft\cloudflare\Rules;
 use livehand\abtestcraft\cloudflare\Setup;
+use livehand\abtestcraft\cloudflare\Status;
 use livehand\abtestcraft\jobs\CheckCloudflareJob;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\tests\Support\CloudflareClock;
@@ -43,6 +44,9 @@ class CloudflarePageListIntegrationTest extends Unit
     /** Another site's third rule in the same zone */
     private const OTHER_HOST = 'shop.example.com';
 
+    /** The install's other sites */
+    private const OTHER_SITES = 'other.example.org';
+
     private FakeCloudflare $cloudflare;
     /** @var \Closure[] */
     private array $restore = [];
@@ -62,13 +66,16 @@ class CloudflarePageListIntegrationTest extends Unit
             Craft::$app->set('cache', $was[2]);
             $plugin->set('cloudflareCheck', $was[3]);
             Craft::$container->clear(Api::class);
-            array_map(static fn(string $host) => Connection::end($host), [self::HOST, self::OTHER_HOST]);
+            array_map(
+                static fn(string $host) => Connection::end($host),
+                [self::HOST, self::OTHER_HOST, self::OTHER_SITES],
+            );
         };
         [$general->omitScriptNameInUrls, $general->addTrailingSlashesToUrls] = [true, false];
         foreach (Craft::$app->getSites()->getAllSites() as $site) {
             $theirs = $site->getBaseUrl(false);
             $this->restore[] = static fn() => $site->setBaseUrl($theirs);
-            $site->setBaseUrl('https://' . ($site->primary ? self::HOST : 'other.example.org') . '/');
+            $site->setBaseUrl('https://' . ($site->primary ? self::HOST : self::OTHER_SITES) . '/');
         }
         Craft::$app->set('cache', new ArrayCache());
         $this->cloudflare = new FakeCloudflare();
@@ -112,7 +119,7 @@ class CloudflarePageListIntegrationTest extends Unit
         // Running tests' own pages first, then other tests', then what's below them
         self::assertSame([$running, $paused, $draft, $below, $belowNow], $listed);
         self::assertSame([], $this->ofMine(PageList::of(self::OTHER_HOST)));
-        self::assertSame([], $this->ofMine(PageList::of('other.example.org')));
+        self::assertSame([], $this->ofMine(PageList::of(self::OTHER_SITES)));
 
         // Whoever has to be asked first gets their page from the server
         $settings = ABTestCraft::getInstance()->getSettings();
@@ -185,6 +192,32 @@ class CloudflarePageListIntegrationTest extends Unit
         self::assertSame([], $this->cloudflare->ids(Setup::HEADERS));
     }
 
+    /** A site for trying things out is often in the same zone as the live one */
+    public function testRemovingLeavesWhatAnotherInstallNeeds(): void
+    {
+        $this->tested();
+        $this->asker()->connect(self::HOST);
+        $theirs = NewVisitorRules::number(self::OTHER_HOST, ['/cart']);
+        $others = $this->cloudflare->add(Setup::REWRITE, $theirs);
+        [$first] = $this->cloudflare->ids(Setup::REWRITE);
+
+        self::assertSame(
+            ['example.com (apart from those for shop.example.com)', null],
+            $this->asker()->removeRules(self::HOST),
+        );
+
+        self::assertSame([$first, $others], $this->cloudflare->ids(Setup::REWRITE));
+        self::assertCount(1, $this->cloudflare->ids(Setup::CACHE));
+        self::assertCount(1, $this->cloudflare->ids(Setup::HEADERS));
+
+        // ... and that one takes them all, and one that was changed by hand and doesn't say whose it is
+        $this->cloudflare->add(Setup::REWRITE, ['expression' => 'true'] + $theirs);
+        self::assertSame(['example.com', null], $this->asker()->removeRules(self::OTHER_HOST));
+        foreach ([Setup::REWRITE, Setup::CACHE, Setup::HEADERS] as $phase) {
+            self::assertSame([], $this->cloudflare->ids($phase));
+        }
+    }
+
     public function testTheListFollowsTheTestsAndGoesWithTheLast(): void
     {
         $one = $this->tested();
@@ -195,10 +228,13 @@ class CloudflarePageListIntegrationTest extends Unit
         $other = $this->tested(['status' => Test::STATUS_DRAFT]);
         self::assertSame([$other], $this->ofMine(PageList::missing(self::HOST)));
         self::assertFalse(PageList::isCurrent(self::HOST));
+        $mine = array_map(ABTestCraft::getInstance()->tests->getTestById(...), $this->testIds);
+        self::assertSame([false, true], array_map(PageList::lacks(...), $mine));
         $this->asker()->connect(self::HOST);
         self::assertSame([$one, $other], $this->ofMine($this->inRule()));
         self::assertSame($id, $this->thirdRule()['id'], 'Changed where it is');
         self::assertTrue(PageList::isCurrent(self::HOST));
+        self::assertSame([false, false], array_map(PageList::lacks(...), $mine));
 
         // A page below one that's listed isn't missed, though there's room for it
         $below = self::path($this->childOf(Entry::find()->uri(ltrim($one, '/'))->one()));
@@ -300,6 +336,35 @@ class CloudflarePageListIntegrationTest extends Unit
         self::assertNotContains($other, $this->inRule());
     }
 
+    /** One that has expired, say. Nobody looks into the log for that. */
+    public function testATokenInTheEnvironmentThatDoesntWorkIsSaid(): void
+    {
+        $this->tested();
+        $this->asker()->connect(self::HOST);
+        $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = 'cfut_expired_0123456789abcdef';
+        $other = $this->tested();
+        $job = new CheckCloudflareJob(['address' => 'https://' . self::HOST . '/']);
+        $host = static fn() => Status::forSettings()['hosts'][self::HOST];
+        self::assertSame([], $host()['missing'], 'It’s about to be renewed');
+
+        $job->execute(null);
+
+        self::assertNotContains($other, $this->inRule());
+        self::assertSame([$other], $this->ofMine($host()['missing']));
+        $said = 'The list of tested pages at Cloudflare couldn’t be renewed with the token in the site’s environment.';
+        self::assertStringContainsString("$said Cloudflare", $host()['text']);
+        self::assertStringEndsWith($said, Status::ofHosts(false)[self::HOST]['text'], '“Get help” names no addresses');
+
+        // The right one: it's done the next time, and that's that
+        $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = FakeCloudflare::TOKEN;
+        $job->execute(null);
+
+        self::assertContains($other, $this->inRule());
+        self::assertSame([], $host()['missing']);
+        self::assertStringNotContainsString($said, $host()['text']);
+        self::assertNull(Connection::problem(self::HOST));
+    }
+
     public function testNothingIsRenewedOnceItsDisconnected(): void
     {
         $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = FakeCloudflare::TOKEN;
@@ -334,7 +399,48 @@ class CloudflarePageListIntegrationTest extends Unit
             ->last('https://' . self::HOST . '/')['forNew']);
         self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
         self::assertNotNull(Connection::since(self::HOST));
-        self::assertNull(Connection::pages(self::HOST), 'It isn’t put in again by itself');
+        self::assertNull(Connection::pages(self::HOST));
+
+        // It isn't put in again by itself, and the reason stays, also once the check finds no list there
+        $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = FakeCloudflare::TOKEN;
+        $this->zone(['listedAfter' => 100]);
+        (new CheckCloudflareJob(['address' => 'https://' . self::HOST . '/']))->execute(null);
+        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
+        $host = static fn(bool $isDetailed) => Status::ofHosts($isDetailed)[self::HOST];
+        $said = 'keeps them apart. New visitors still get their first page from this server: the list of tested pages '
+            . 'isn’t in Cloudflare.';
+        self::assertStringEndsWith($said, $host(false)['text']);
+        self::assertStringContainsString("$said What ads add to a page’s address doesn’t arrive here.", $host(true)['text']);
+        self::assertTrue($host(true)['needsRules']);
+
+        // Somebody has seen to it
+        $this->zone();
+        $this->asker()->connect(self::HOST);
+        Setup::check(FakeCloudflare::TOKEN);
+        self::assertContains($page, $this->inRule());
+        self::assertStringEndsWith('keeps them apart.', $host(true)['text']);
+        self::assertFalse($host(true)['needsRules']);
+    }
+
+    /** Whoever puts a token in the environment has ABTestCraft look after the rules, whoever added them */
+    public function testRulesAddedByHandAreCompletedWithATokenInTheEnvironment(): void
+    {
+        $page = $this->tested();
+        $first = $this->cloudflare->add(Setup::REWRITE, Rules::rewrite());
+        $this->cloudflare->add(Setup::CACHE, Rules::cache());
+        Connection::begin(self::HOST);
+        $job = new CheckCloudflareJob(['address' => 'https://' . self::HOST . '/']);
+        $job->execute(null);
+        self::assertSame([], $this->cloudflare->changes, 'Without one they’re its owner’s');
+
+        $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = FakeCloudflare::TOKEN;
+        $job->execute(null);
+
+        self::assertSame([$first, $this->thirdRule()['id']], $this->cloudflare->ids(Setup::REWRITE));
+        self::assertContains($page, $this->inRule());
+        self::assertCount(1, $this->cloudflare->ids(Setup::CACHE));
+        self::assertCount(1, $this->cloudflare->ids(Setup::HEADERS));
+        self::assertTrue(PageList::isCurrent(self::HOST));
     }
 
     /**

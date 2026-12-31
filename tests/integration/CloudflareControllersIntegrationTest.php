@@ -126,6 +126,7 @@ class CloudflareControllersIntegrationTest extends Unit
 
     protected function _after(): void
     {
+        $this->haveInEnvironment(null);
         array_map(static fn(\Closure $restore) => $restore(), array_reverse($this->restore));
     }
 
@@ -165,6 +166,7 @@ class CloudflareControllersIntegrationTest extends Unit
         $page = $this->settingsPage();
         self::assertStringContainsString('Connect to Cloudflare', $page);
         self::assertStringNotContainsString('Check now', $page);
+        self::assertStringNotContainsString(Setup::TOKEN, $page, 'One thing at a time');
 
         self::assertSame(self::CONNECTED, $this->press('connect', FakeCloudflare::TOKEN));
         self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
@@ -174,6 +176,7 @@ class CloudflareControllersIntegrationTest extends Unit
         $page = $this->settingsPage();
         self::assertStringContainsString('It works: Cloudflare keeps a copy of each version', $page);
         self::assertStringContainsString('Check now', $page);
+        self::assertStringContainsString(Setup::TOKEN . '</code>, and you won’t have to do this again', $page);
         self::assertStringNotContainsString(FakeCloudflare::TOKEN, $page);
 
         self::assertSame('Checked: Cloudflare works.', $this->press('check'));
@@ -185,6 +188,73 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertNull(Connection::since(self::HOST));
         self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE), 'Without a token they stay');
         self::assertStringNotContainsString('Check now', $this->settingsPage());
+    }
+
+    public function testNothingIsPastedWhereATokenIsInTheEnvironment(): void
+    {
+        $this->offerSignIn();
+        $this->haveInEnvironment(FakeCloudflare::TOKEN);
+        $button = 'data-abtc-usable data-abtc-do="connect">';
+        $page = $this->settingsPage();
+        self::assertStringContainsString("btn submit\" {$button}Connect to Cloudflare", $page);
+        self::assertStringContainsString('With the token in the site’s environment', $page);
+        self::assertStringNotContainsString('type="password"', $page);
+        self::assertStringNotContainsString('data-abtc-do="sign-in"', $page);
+
+        self::assertSame(self::CONNECTED, $this->press('connect', ''));
+
+        $page = $this->settingsPage();
+        self::assertStringContainsString('at Cloudflare is renewed by itself', $page);
+        self::assertStringNotContainsString($button, $page, 'It works: nothing left to do');
+        self::assertStringNotContainsString(FakeCloudflare::TOKEN, $page);
+        self::assertStringContainsString('data-abtc-do="disconnect" data-abtc-remove>Disconnect and remove', $page);
+
+        $this->press('disconnect');
+        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE), 'Only what was asked for');
+        $this->press('connect', '');
+        self::assertSame(
+            self::DISCONNECTED . ' ABTestCraft’s rules are gone from example.com.',
+            $this->press('disconnect', isRemoval: true),
+        );
+        self::assertSame([], $this->cloudflare->ids(Setup::REWRITE));
+        self::assertNull(Connection::since(self::HOST));
+
+        // One that's typed goes first, and without either there's nothing to do it with
+        self::assertStringStartsWith('Cloudflare refused this.', $this->press('connect', 'another-token-entirely'));
+        $this->haveInEnvironment(null);
+        self::assertStringStartsWith('That isn’t a token.', $this->press('connect', ''));
+        $this->press('connect', FakeCloudflare::TOKEN);
+        self::assertStringEndsWith('delete ABTestCraft’s rules at Cloudflare.', $this->press('disconnect', isRemoval: true));
+        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
+    }
+
+    /** One that has expired, say: what's missing at Cloudflare is shown again, and why */
+    public function testATokenInTheEnvironmentThatDoesntWorkAnyMore(): void
+    {
+        $this->haveOnePageTested();
+        $this->press('connect', FakeCloudflare::TOKEN);
+        Connection::setPages(self::HOST, []);
+        $this->haveInEnvironment('an-expired-token-0123456789');
+        $button = 'btn submit" data-abtc-usable data-abtc-do="connect">Connect again';
+        $isMissing = 'doesn’t know yet that this page is tested';
+        $why = 'couldn’t be renewed with the token in the site’s environment. Cloudflare refused this.';
+        self::assertStringNotContainsString($isMissing, $this->settingsPage(), 'It’s about to be renewed');
+
+        self::assertFalse(Setup::renewList(self::HOST));
+
+        $page = $this->settingsPage();
+        self::assertStringContainsString($isMissing, $page);
+        self::assertStringContainsString($why, $page);
+        self::assertStringContainsString($button, $page);
+        self::assertStringNotContainsString('renewed by itself', $page);
+        self::assertStringContainsString($why, $this->command('check')[1]);
+        self::assertStringStartsWith('Cloudflare refused this.', $this->press('connect', ''));
+
+        $this->haveInEnvironment(FakeCloudflare::TOKEN);
+        self::assertSame(self::CONNECTED, $this->press('connect', ''));
+        $page = $this->settingsPage();
+        self::assertStringContainsString('renewed by itself', $page);
+        self::assertStringNotContainsString($why, $page);
     }
 
     /** Someone who has added the rules by hand has nothing to connect but the check */
@@ -260,38 +330,33 @@ class CloudflareControllersIntegrationTest extends Unit
 
     public function testTheCommandsAddAndRemoveTheRules(): void
     {
-        $_ENV['ABTESTCRAFT_CLOUDFLARE_TOKEN'] = $_SERVER['ABTESTCRAFT_CLOUDFLARE_TOKEN'] = FakeCloudflare::TOKEN;
-        try {
-            [$code, $said] = $this->command('connect');
-            self::assertSame(ExitCode::OK, $code, $said);
-            self::assertStringContainsString("www.example.com: The rules are in example.com.\n", $said);
-            self::assertStringContainsString('www.example.com: It works: ', $said);
-            self::assertCount(1, $this->cloudflare->ids(Setup::CACHE));
-            self::assertNotNull(Connection::since(self::HOST));
+        $this->haveInEnvironment(FakeCloudflare::TOKEN);
+        [$code, $said] = $this->command('connect');
+        self::assertSame(ExitCode::OK, $code, $said);
+        self::assertStringContainsString("www.example.com: The rules are in example.com.\n", $said);
+        self::assertStringContainsString('www.example.com: It works: ', $said);
+        self::assertCount(1, $this->cloudflare->ids(Setup::CACHE));
+        self::assertNotNull(Connection::since(self::HOST));
 
-            [$code, $said] = $this->command('disconnect');
-            self::assertSame(ExitCode::OK, $code);
-            self::assertSame(
-                self::DISCONNECTED . "\nwww.example.com: The rules are gone from example.com.\n",
-                $said,
-            );
-            self::assertSame([], $this->cloudflare->ids(Setup::CACHE));
-            self::assertNull(Connection::since(self::HOST));
+        [$code, $said] = $this->command('disconnect');
+        self::assertSame(ExitCode::OK, $code);
+        self::assertSame(self::DISCONNECTED . "\nwww.example.com: The rules are gone from example.com.\n", $said);
+        self::assertSame([], $this->cloudflare->ids(Setup::CACHE));
+        self::assertNull(Connection::since(self::HOST));
 
-            // A deploy has to notice when it doesn't work
-            $this->zone(['down' => true]);
-            [$code, $said] = $this->command('connect');
-            self::assertSame(ExitCode::UNSPECIFIED_ERROR, $code);
-            self::assertStringContainsString('couldn’t reach the page', $said);
+        // A deploy has to notice when it doesn't work
+        $this->zone(['down' => true]);
+        [$code, $said] = $this->command('connect');
+        self::assertSame(ExitCode::UNSPECIFIED_ERROR, $code);
+        self::assertStringContainsString('couldn’t reach the page', $said);
 
-            $_ENV['ABTESTCRAFT_CLOUDFLARE_TOKEN'] = $_SERVER['ABTESTCRAFT_CLOUDFLARE_TOKEN'] = 'another-token-entirely';
-            [$code, $said] = $this->command('connect');
-            self::assertSame(ExitCode::UNSPECIFIED_ERROR, $code);
-            self::assertStringContainsString('Cloudflare refused this', $said);
-            self::assertStringNotContainsString('another-token-entirely', $said);
-        } finally {
-            unset($_ENV['ABTESTCRAFT_CLOUDFLARE_TOKEN'], $_SERVER['ABTESTCRAFT_CLOUDFLARE_TOKEN']);
-        }
+        $this->haveInEnvironment('another-token-entirely');
+        [$code, $said] = $this->command('connect');
+        self::assertSame(ExitCode::UNSPECIFIED_ERROR, $code);
+        self::assertStringContainsString('Cloudflare refused this', $said);
+        self::assertStringNotContainsString('another-token-entirely', $said);
+
+        $this->haveInEnvironment(null);
         [$code, $said] = $this->command('connect');
         self::assertSame(ExitCode::UNSPECIFIED_ERROR, $code);
         self::assertStringContainsString('Set ABTESTCRAFT_CLOUDFLARE_TOKEN', $said);
@@ -465,12 +530,14 @@ class CloudflareControllersIntegrationTest extends Unit
         );
         self::assertStringContainsString('exceeded maximum number of rules', $said);
         self::assertNotNull(Connection::since(self::HOST));
-        $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = FakeCloudflare::TOKEN;
-        try {
-            [$code, $said] = $this->command('connect');
-        } finally {
-            unset($_ENV[Setup::TOKEN], $_SERVER[Setup::TOKEN]);
-        }
+        // It's still there the next time somebody looks
+        $this->offerSignIn();
+        $page = $this->settingsPage();
+        self::assertStringContainsString('the list of tested pages isn’t in Cloudflare. Cloudflare answered 400.', $page);
+        self::assertStringContainsString('btn submit" data-abtc-usable data-abtc-do="sign-in">Connect again', $page);
+        $this->haveInEnvironment(FakeCloudflare::TOKEN);
+        self::assertStringNotContainsString('renewed by itself', $this->settingsPage());
+        [$code, $said] = $this->command('connect');
         self::assertSame(ExitCode::UNSPECIFIED_ERROR, $code, 'A deploy says so');
         self::assertStringContainsString('The rules are in example.com. New visitors still get', $said);
     }
@@ -501,18 +568,14 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertStringNotContainsString("btn submit\" $button", $page);
 
         CloudflareClock::$later = 160 * 86400;
-        self::assertStringContainsString('list of tested pages is about to end', $this->settingsPage());
+        self::assertStringContainsString('list of tested pages only lasts six months', $this->settingsPage());
         CloudflareClock::$later = 0;
         $isTested->value = false;
         self::assertStringContainsString("not tested any more: <code>$path</code>, <code>/over</code>", $this->settingsPage());
 
         // With a token in the environment that's done without anybody
-        $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = FakeCloudflare::TOKEN;
-        try {
-            self::assertStringNotContainsString($button, $this->settingsPage());
-        } finally {
-            unset($_ENV[Setup::TOKEN], $_SERVER[Setup::TOKEN]);
-        }
+        $this->haveInEnvironment(FakeCloudflare::TOKEN);
+        self::assertStringNotContainsString('Connect again', $this->settingsPage());
     }
 
     public function testTheSettingsPageSaysWhatNewVisitorsGet(): void
@@ -529,6 +592,15 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertStringContainsString('It works: Cloudflare keeps a copy of each version, and keeps them apart. New '
             . 'visitors still get their first page from this server: what ads add to a page’s address doesn’t', $page);
         self::assertStringNotContainsString('says why a page has none', $page);
+        $this->offerSignIn();
+        $button = 'data-abtc-do="sign-in">Connect again';
+        self::assertStringContainsString($button, $this->settingsPage());
+        // The page's own policy, say, is nothing to do with the rules
+        $this->zone(['policy' => "script-src 'self'"]);
+        $this->press('check');
+        $page = $this->settingsPage();
+        self::assertStringContainsString('Content-Security-Policy doesn’t let', $page);
+        self::assertStringNotContainsString($button, $page);
 
         // The page that's checked needn't be a tested one
         $this->zone(['listedAfter' => 100]);
@@ -613,10 +685,12 @@ class CloudflareControllersIntegrationTest extends Unit
     }
 
     /** Press a button. Returns what the page then says: at once, or once it has loaded again. */
-    private function press(string $action, ?string $token = null): string
+    private function press(string $action, ?string $token = null, bool $isRemoval = false): string
     {
         $_SERVER['REQUEST_METHOD'] = 'POST';
-        Craft::$app->getRequest()->setBodyParams($token === null ? [] : ['token' => $token]);
+        Craft::$app->getRequest()->setBodyParams($token === null ? ['remove' => (int) $isRemoval] : ['token' => $token]);
+        // (The answers share one response here)
+        Craft::$app->getResponse()->setStatusCode(200);
         $session = Craft::$app->getSession();
         $session->removeAllFlashes();
         $response = $this->controller()->runAction($action);
@@ -629,6 +703,15 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertSame([200, ['isDone' => true]], [$response->getStatusCode(), $response->data]);
 
         return $session->getSuccess() ?? $session->getError();
+    }
+
+    /** Put a token in the site's environment, or take it out */
+    private function haveInEnvironment(?string $token): void
+    {
+        unset($_ENV[Setup::TOKEN], $_SERVER[Setup::TOKEN]);
+        if ($token !== null) {
+            $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = $token;
+        }
     }
 
     /** @param array<string, int> $ready See ReadyPagesService::summary() */

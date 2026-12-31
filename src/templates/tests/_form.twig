@@ -87,6 +87,9 @@
            variant draft out of reach, the rest of the settings can be saved (R18-X5) #}
         <p class="warning with-icon" id="abtc-page-problem" style="margin-top: -8px;">{{ pageProblem }} {{ canSaveTest ?? false ? 'Starting the test, giving it a start time or setting it to show its winner needs someone who can.' : 'Saving or starting it needs someone who can.' }}</p>
     {% endif %}
+    {% if isNewToCloudflare ?? false %}
+        {% include 'abtestcraft/tests/_new-to-cloudflare' only %}
+    {% endif %}
     {% if test.siteId and not testSite %}
         {# Its site was deleted (Craft keeps the test, and its results) #}
         <p class="warning with-icon" style="margin-top: -8px;">{{ "This test's site has been deleted, so its pages can't be shown to visitors."|t('abtestcraft') }}</p>

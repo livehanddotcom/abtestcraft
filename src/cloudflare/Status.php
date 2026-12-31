@@ -22,6 +22,7 @@ final class Status
         return [
             'hosts' => array_map(self::withList(...), self::ofHosts()),
             'canSignIn' => Login::isOffered(),
+            'hasToken' => Setup::token() !== '',
             'rewriteWhen' => Rules::rewriteWhen(),
             'rewriteTo' => Rules::rewriteTo(),
             'cacheWhen' => Rules::cacheWhen(),
@@ -33,8 +34,9 @@ final class Status
      *
      * @param bool $isDetailed Whether the text may have an address or an answer of Cloudflare's in it
      * @return array<string, array{
-     *     host: string, since: int|null, isPassed: bool|null, text: string, time: int|null, address: string
-     * }>
+     *     host: string, since: int|null, isPassed: bool|null, needsRules: bool, text: string, time: int|null,
+     *     address: string
+     * }> `needsRules`: the ones for new visitors aren't right, and connecting again can change that
      */
     public static function ofHosts(bool $isDetailed = true): array
     {
@@ -45,16 +47,25 @@ final class Status
                 ? 'Not checked yet.'
                 : self::explain($last['result'], $isDetailed ? $last['detail'] : '');
             // (Of a page that isn't on Cloudflare's list, it says nothing)
-            $isForNew = $last !== null && !in_array($last['forNew'], [null, Probe::PASSED], true)
-                && ($last['forNew'] !== Probe::NOT_LISTED || Check::isListed($last['address']));
+            $forNew = $last === null || $last['forNew'] === Probe::PASSED
+                || ($last['forNew'] === Probe::NOT_LISTED && !Check::isListed($last['address']))
+                ? null : $last['forNew'];
+            $problem = PageList::problem($host);
+            $still = 'New visitors still get their first page from this server: ';
+            $sentences = [$text, match (true) {
+                $problem !== null && Connection::pages($host) !== null => 'The list of tested pages at Cloudflare '
+                    . 'couldn’t be renewed'
+                    . (Setup::token() === '' ? '.' : ' with the token in the site’s environment.'),
+                $problem !== null => "{$still}the list of tested pages isn’t in Cloudflare.",
+                $forNew !== null => $still . self::explainForNew($forNew) . '.',
+                default => '',
+            }, $isDetailed ? $problem : ''];
             $hosts[$host] = [
                 'host' => $host,
                 'since' => Connection::since($host),
                 'isPassed' => $last === null ? null : $last['result'] === Probe::PASSED,
-                'text' => $isForNew
-                    ? "$text New visitors still get their first page from this server: "
-                        . self::explainForNew($last['forNew']) . '.'
-                    : $text,
+                'needsRules' => $problem !== null || in_array($forNew, [Probe::NOT_LISTED, Probe::QUERY_LOST], true),
+                'text' => implode(' ', array_filter($sentences)),
                 'time' => $last['time'] ?? null,
                 'address' => $last['address'] ?? $address,
             ];
@@ -65,14 +76,15 @@ final class Status
 
     /**
      * Also what connecting again would change about Cloudflare's list of tested pages: which are missing on it, and
-     * which aren't tested any more. Nothing where that's done without anybody.
+     * which aren't tested any more. Nothing where a token in the environment has that done without anybody.
      *
      * @param array{host: string, since: int|null} $host
      * @return array<string, mixed>
      */
     private static function withList(array $host): array
     {
-        $listed = $host['since'] === null || Setup::token() !== '' ? null : Connection::pages($host['host']);
+        $isNobodys = $host['since'] === null || PageList::needsNobody($host['host']);
+        $listed = $isNobodys ? null : Connection::pages($host['host']);
 
         return $host + [
             'missing' => $listed === null ? [] : PageList::missing($host['host']),

@@ -58,21 +58,24 @@ final class CloudflareController extends Controller
         );
     }
 
-    /** With a token */
+    /** With a token: the one that was typed in, or the one in the site's environment */
     public function actionConnect(): Response
     {
         // (Craft keeps a parameter with this name out of its logs)
-        $token = trim((string) Craft::$app->getRequest()->getBodyParam('token'));
-        if (preg_match('/^[\w.-]{20,}$/D', $token) !== 1) {
+        $typed = trim((string) Craft::$app->getRequest()->getBodyParam('token'));
+        if (($typed !== '' || Setup::token() === '') && preg_match('/^[\w.-]{20,}$/D', $typed) !== 1) {
             return $this->refuse('That isn’t a token. Copy it from the page Cloudflare shows once it’s made.');
         }
-        [$message, $isWorking, $isDone] = $this->connect($token);
+        [$message, $isWorking, $isDone] = $this->connect($typed === '' ? Setup::token() : $typed);
 
         return $isDone ? $this->answer($message, $isWorking) : $this->refuse($message);
     }
 
     public function actionDisconnect(): Response
     {
+        if (Setup::token() !== '' && Craft::$app->getRequest()->getBodyParam('remove')) {
+            return $this->answer(...$this->remove(Setup::token()));
+        }
         $this->disconnect();
 
         return $this->answer(

@@ -17,6 +17,7 @@ final class Connection
 {
     private const KEY = 'cloudflare.';
     private const PAGES_KEY = 'cloudflarePages.';
+    private const PROBLEM_KEY = 'cloudflareProblem.';
 
     /** Whether this request came through Cloudflare, to a host that's connected */
     public static function isOn(): bool
@@ -63,6 +64,20 @@ final class Connection
         $paths === null ? $state->delete($key) : $state->set($key, Json::encode([
             'paths' => $paths, 'since' => time(), 'until' => NewVisitorRules::until(),
         ]));
+        self::setProblem($host, null);
+    }
+
+    /** Why the list couldn't be put in when that was last tried (PageList::problem()) */
+    public static function problem(string $host): ?string
+    {
+        return ABTestCraft::getInstance()->state->get(self::key($host, self::PROBLEM_KEY));
+    }
+
+    public static function setProblem(string $host, ?string $problem): void
+    {
+        $state = ABTestCraft::getInstance()->state;
+        $key = self::key($host, self::PROBLEM_KEY);
+        $problem === null ? $state->delete($key) : $state->set($key, $problem);
     }
 
     /** Visitors get every page from the server from now on, whatever the rules do */

@@ -16,6 +16,9 @@ use craft\models\Site;
 use craft\web\View;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\Connection;
+use livehand\abtestcraft\cloudflare\PageList;
+use livehand\abtestcraft\cloudflare\Setup;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\controllers\ReportController;
 use livehand\abtestcraft\controllers\TestsController;
@@ -2226,6 +2229,54 @@ class ControlPanelPagesIntegrationTest extends Unit
             $this->assertSame('Too early to call', $this->headline($html));
             $this->assertStringContainsString('many visitors saw a previous', $html);
             $this->assertStringNotContainsString('Early differences often disappear', $html);
+        }
+    }
+
+    /** The list there is from when the site was connected, so whoever adds a test on another page has to know */
+    public function testATestWhosePageCloudflareDoesntKnowYet(): void
+    {
+        $host = 'www.example.com';
+        $site = Craft::$app->getSites()->getPrimarySite();
+        $general = Craft::$app->getConfig()->getGeneral();
+        [$base, $isOmitted] = [$site->getBaseUrl(false), $general->omitScriptNameInUrls];
+        $site->setBaseUrl("https://$host/");
+        $general->omitScriptNameInUrls = true;
+        $page = Entry::find()->siteId($site->id)->uri(':notempty:')->one();
+        $test = $this->createTest(['controlEntryId' => $page->id]);
+        $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
+        $says = function (string $text) use ($test): array {
+            $edit = $this->page('tests/edit', [], ['testId' => $test->id]);
+
+            return [str_contains($this->results($test), $text), str_contains($edit, $text)];
+        };
+        $note = 'This page isn’t on Cloudflare’s list of tested pages yet';
+        try {
+            $this->assertSame([false, false], $says($note), 'Not connected');
+            Connection::begin($host);
+            Connection::setPages($host, []);
+            $this->assertSame([true, true], $says($note));
+            $this->assertSame([true, true], $says('settings/plugins/abtestcraft">Connect again</a>'));
+            $this->assertStringNotContainsString('Cloudflare', $this->report($link->token)['html']);
+            // Whoever can't open the settings knows who to ask
+            $forOthers = Craft::$app->getView()->renderTemplate(
+                'abtestcraft/tests/_new-to-cloudflare',
+                ['currentUser' => new User()],
+            );
+            $this->assertStringContainsString('An administrator can change that', $forOthers);
+            $this->assertStringNotContainsString('<a ', $forOthers);
+
+            // With a token in the environment it's put in by itself
+            $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = 'a-token-with-the-three-permissions';
+            $this->assertSame([false, false], $says($note));
+            unset($_ENV[Setup::TOKEN], $_SERVER[Setup::TOKEN]);
+
+            Connection::setPages($host, PageList::of($host));
+            $this->assertSame([false, false], $says($note), 'Connected again');
+        } finally {
+            unset($_ENV[Setup::TOKEN], $_SERVER[Setup::TOKEN]);
+            Connection::end($host);
+            $site->setBaseUrl($base);
+            $general->omitScriptNameInUrls = $isOmitted;
         }
     }
 

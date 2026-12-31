@@ -147,6 +147,7 @@
     .abtc-verdict[data-tone=loss] { --abtc-tone: var(--abtc-loss); }
     .abtc-verdict[data-tone=waiting] { --abtc-tone: var(--abtc-wait); }
     .abtc-verdict[data-tone=neutral], .abtc-verdict[data-tone=idle] { --abtc-tone: #94a3b8; }
+    .abtc-page-note { margin: 0; padding: 12px 24px 0; }
     .abtc-verdict h2 { margin: 0 0 8px; font-size: 26px; line-height: 1.25; font-weight: 650; color: var(--abtc-ink); letter-spacing: -0.01em; }
     .abtc-verdict p { margin: 0; max-width: 62ch; font-size: 14px; line-height: 1.6; color: #475569; }
     .abtc-verdict p + p { margin-top: 8px; }
@@ -282,7 +283,7 @@
         .abtc-track, .abtc-axis-scale { grid-column: 1 / -1; }
         .abtc-row-meta { grid-column: 1 / -1; }
         .abtc-axis > :not(.abtc-axis-scale) { display: none; }
-        .abtc-statusbar, .abtc-verdict, .abtc-compare, .abtc-panel-body { padding-left: 16px; padding-right: 16px; }
+        .abtc-statusbar, .abtc-page-note, .abtc-verdict, .abtc-compare, .abtc-panel-body { padding-left: 16px; padding-right: 16px; }
     }
 </style>
 
@@ -545,7 +546,10 @@
         </div>
 
         {% if canManage and pageProblem %}
-            <p class="warning with-icon" id="abtc-page-problem" style="margin: 0; padding: 10px var(--m, 18px) 0;">{{ pageProblem }}{% if test.isRunning() %} You can pause or end the test.{% elseif test.status == 'paused' %} You can end the test.{% endif %}</p>
+            <p class="warning with-icon abtc-page-note" id="abtc-page-problem">{{ pageProblem }}{% if test.isRunning() %} You can pause or end the test.{% elseif test.status == 'paused' %} You can end the test.{% endif %}</p>
+        {% endif %}
+        {% if canManage and not isReport and (isNewToCloudflare ?? false) %}
+            {% include 'abtestcraft/tests/_new-to-cloudflare' only %}
         {% endif %}
         <div class="abtc-verdict" data-tone="{{ tone }}">
             <div>

@@ -125,8 +125,9 @@ final class Api
         $detail = trim(mb_substr((string) ($data['errors'][0]['message'] ?? ''), 0, 300));
         if (in_array($status, [401, 403], true) || in_array($code, self::MALFORMED, true)) {
             throw new CloudflareException(
-                'Cloudflare refused this. A token needs the three permissions listed here, for this site’s domain, '
-                . 'and may have expired. When you sign in, it has to be as someone who may change the domain’s rules.'
+                'Cloudflare refused this. A token needs Transform Rules: Edit, Cache Rules: Edit and Zone: Read for '
+                . 'this site’s domain, and may have expired. When you sign in, it has to be as someone who may change '
+                . 'the domain’s rules.'
                 . ($detail === '' ? '' : " Cloudflare’s answer: $detail")
             );
         }
