@@ -318,7 +318,8 @@ final class Setup
         );
         $after = array_slice($rules, (int) array_search($kept, $rules, true) + 1);
         if (count(self::ours($phase, $after)) < count($after) || !self::isSame($kept, $rule)) {
-            $changes[] = static fn(Api $api) => $api->replaceRule($zone, (string) $set, $kept['id'], $rule);
+            $id = $kept['id'];
+            $changes[] = static fn(Api $api) => $api->replaceRule($zone, (string) $set, $id, $rule, $after === []);
         }
 
         return $changes;

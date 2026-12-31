@@ -182,6 +182,12 @@ final class FakeCloudflare
         $position = $rule['position'] ?? null;
         unset($rule['position']);
         $rules = $this->rules[$phase];
+        // (Its documentation doesn't say so)
+        if ($position === ['after' => ''] && $at === array_key_last($rules)) {
+            $message = "'' is not a valid value for after because the rule is already at the bottom";
+
+            return self::error(400, 20011, $message);
+        }
         $changed = ['id' => $rules[$at]['id']] + $rule;
         $rules[$at] = $changed;
         if ($position === ['after' => '']) {

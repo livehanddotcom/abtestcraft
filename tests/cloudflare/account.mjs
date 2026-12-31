@@ -96,8 +96,11 @@ export class Account {
     else if (method === 'POST') its.push(added(sent));
     else if (method === 'DELETE') its.splice(at, 1);
     else {
+      // (The only place it's ever asked for. Cloudflare's documentation doesn't say that it refuses this.)
+      if (position?.after === '' && at === its.length - 1) {
+        return no(400, 20011, "'' is not a valid value for after because the rule is already at the bottom");
+      }
       its[at] = { id, version: '2', enabled: true, ...sent };
-      // (The only place it's ever asked for)
       if (position?.after === '') its.push(...its.splice(at, 1));
     }
   }

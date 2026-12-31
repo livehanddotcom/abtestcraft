@@ -92,10 +92,12 @@ final class Api
      * Replace a rule, and put it after the others
      *
      * @param array<string, mixed> $rule
+     * @param bool $isLast Whether that's where it is: Cloudflare refuses to move it there then
      */
-    public function replaceRule(string $zone, string $ruleset, string $id, array $rule): void
+    public function replaceRule(string $zone, string $ruleset, string $id, array $rule, bool $isLast): void
     {
-        $this->call('PATCH', "/zones/$zone/rulesets/$ruleset/rules/$id", $rule + ['position' => ['after' => '']]);
+        $position = $isLast ? [] : ['position' => ['after' => '']];
+        $this->call('PATCH', "/zones/$zone/rulesets/$ruleset/rules/$id", $rule + $position);
     }
 
     public function deleteRule(string $zone, string $ruleset, string $id): void
