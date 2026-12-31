@@ -8,7 +8,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 
 - **Server-Side Testing**: No page flicker. Visitors are assigned variants before the page renders
 - **Fast Tested Pages**: Most visitors of a busy tested page can get one that's already made, on any site, with nothing to set up (new, off by default: see [Keeping Tested Pages Ready](#keeping-tested-pages-ready))
-- **Tested Pages from Cloudflare**: Visitors who come back to a tested page can get their version from Cloudflare, close to them (new: see [Serving Returning Visitors from Cloudflare](#serving-returning-visitors-from-cloudflare))
+- **Tested Pages from Cloudflare**: Visitors can get their version of a tested page from Cloudflare, close to them (new: see [Serving Tested Pages from Cloudflare](#serving-tested-pages-from-cloudflare))
 - **Change This Page**: Test changes to a page without copying it: the variant is a draft of the page, edited in Craft's own entry editor, and the winner is published with one click
 - **Entry-Based Variants**: Or show visitors an entirely different entry, for a different template or a page built separately
 - **Multi-Goal Tracking**: Track multiple conversion types per test (forms, phone clicks, emails, downloads, page visits), counted on any page of the site or only on the tested page
@@ -147,7 +147,7 @@ When several people work on a tested page at the same moment, saving it, editing
 
 For bigger changes to the page, end the test first, or make the same change in the variant draft.
 
-Uninstalling ABTestCraft leaves variant drafts as regular drafts. It deletes every test and its results, and leaves `config/abtestcraft.php` where it is. To stop tests but keep them, switch the plugin off in **Settings → Plugins** instead. While it's off, don't edit the variants' drafts: before Craft 5.10, blocks inside a block that a draft has changed can then be deleted, or replace the page's. The same goes for going back to ABTestCraft 1.11.0 or older.
+Uninstalling ABTestCraft leaves variant drafts as regular drafts. It deletes every test and its results, and leaves `config/abtestcraft.php` where it is. To stop tests but keep them, switch the plugin off in **Settings → Plugins** instead. While it's off, don't edit the variants' drafts: before Craft 5.10, blocks inside a block that a draft has changed can then be deleted, or replace the page's. The same goes for going back to ABTestCraft 1.11.0 or older. If tested pages come [from Cloudflare](#serving-tested-pages-from-cloudflare), disconnect it and delete its rules there before you uninstall ABTestCraft or switch it off.
 
 ### Use a different entry
 
@@ -273,7 +273,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Don't count orders with these statuses (Commerce) | `excludedOrderStatuses` | None | Order statuses (their UIDs, as a list or separated by commas) whose orders don't count, such as Cancelled |
 | Keep tested pages ready | `versionCache` | Off | Send most visitors of a busy tested page one that's already made (see [Keeping Tested Pages Ready](#keeping-tested-pages-ready)) |
 | (no field) | `versionCacheIgnore` | None | Cookies, URL parameters and request headers that none of your pages depend on (see [When a page could be ready but isn't](#when-a-page-could-be-ready-but-isnt)) |
-| Cloudflare | (not in the file) | Not connected | Have Cloudflare send tested pages to visitors who come back. You connect it once for each environment (see [Serving Returning Visitors from Cloudflare](#serving-returning-visitors-from-cloudflare)) |
+| Cloudflare | (not in the file) | Not connected | Have Cloudflare send visitors their version of tested pages. You connect it for each environment (see [Serving Tested Pages from Cloudflare](#serving-tested-pages-from-cloudflare)) |
 
 ### Settings in `config/abtestcraft.php`
 
@@ -582,7 +582,9 @@ ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS
 | `_abtestcraft_first` | The time of the visitor's first page view (no ID) | Cookie Duration | On every front-end page, for "New vs returning". Set by JavaScript |
 | `_abtestcraft_consent` | `1` or `0`: the visitor's choice | Cookie Duration | With Require Consent on, when Google Consent Mode or `ABTestCraft.setConsent()` reports a choice. Kept when consent is withdrawn (as `0`), so the refusal is remembered. A `1` is removed when a banner's cookie later records a "no" |
 | `_abtestcraft_form` | The ID of the test, or tests, the form's page is in | 1 minute | When a visitor who isn't in a test yet sends a form from one of its pages, so they don't join on the page that answers it. Before the first assignment it can outlast withdrawal by up to a minute. `HttpOnly` |
-| `_abtestcraft_copy` | Which of Cloudflare's copies of the page is the visitor's version (no ID) | 7 days, or Cookie Duration if that's shorter | For a tested page's own address, if [Cloudflare is connected](#serving-returning-visitors-from-cloudflare). `HttpOnly` |
+| `_abtestcraft_copy` | Which of Cloudflare's copies of the page is the visitor's version (no ID) | 7 days, or Cookie Duration if that's shorter | For a tested page's own address, if [Cloudflare is connected](#serving-tested-pages-from-cloudflare). `HttpOnly` |
+
+Someone whose first page came from [Cloudflare](#serving-tested-pages-from-cloudflare) gets the first three from a script in that page. As soon as it has reported the view, your server's answer renews them, with `HttpOnly` where the table says so.
 
 **Opening two tabs at once.** Two requests can leave the browser before either receives its first visitor cookie. When Craft has already verified the same form cookie and the first-visit times match, ABTestCraft uses a five-second cache entry to give both requests the same random visitor ID. The cache key uses a hash of the host and form cookie. ABTestCraft neither creates nor stores the form cookie for this check. Withdrawing consent clears the pending match. Without those cookies or a working shared cache and lock, simultaneous first requests can count as separate visitors and a later submission can count for the version whose cookie arrived last. If two first visits overlap and one template redirects after the other tab has shown the test, the visitor and a conversion on that page can be missed. When possible, handle redirects before rendering the tested page.
 
@@ -759,7 +761,7 @@ Sent by the page-visit beacon. Records page-visit goals for the requesting visit
 # (they also run during site traffic; run this from cron on quiet sites)
 ./craft abtestcraft/tests/run-scheduled
 
-# Cloudflare: check whether it works, add its two rules (with an API token), show them, or disconnect it
+# Cloudflare: check whether it works, add its rules (with an API token), show them, or disconnect it
 ./craft abtestcraft/cloudflare/check
 ./craft abtestcraft/cloudflare/connect
 ./craft abtestcraft/cloudflare/rules
@@ -872,20 +874,29 @@ Sending a ready page doesn't run its templates. ABTestCraft notices a page that 
 
 In 1.11, the same setting (**Cache each version of tested pages**) let Blitz keep the copies. Blitz isn't needed for it any more, and the update deletes those copies. If you added a rule for addresses with `__abtestcraft-` to your web server, you can remove it.
 
-## Serving Returning Visitors from Cloudflare
+## Serving Tested Pages from Cloudflare
 
-For sites behind Cloudflare, on any plan. When someone comes back to a tested page, Cloudflare can send them their version from a location near them, without asking your server for the page. It's new, and does nothing until you connect it.
+For sites behind Cloudflare, on any plan. Cloudflare can send visitors their version of a tested page from a location near them, without asking your server for it. It's new, and does nothing until you connect it.
 
-**How it works.** Cloudflare keeps a copy of each version of a page that's [kept ready](#keeping-tested-pages-ready). A visitor's first view of the page comes from your server, as that's where they get their version. Their browser then remembers which copy is theirs (a cookie for that page), and their next views come from Cloudflare. After a week, one comes from your server again. Visitors, views and conversions are counted as before: the small script on the page reports each view of a copy. So it helps most on pages that people come back to, such as the home page, a category or your prices, and not on a landing page that most people see once.
+**How it works.** Cloudflare keeps a copy of each version of a page that's [kept ready](#keeping-tested-pages-ready).
 
-**To connect it**, once for each domain at Cloudflare:
+- **New visitors** get a version by chance, as always. Here it's Cloudflare that picks it, and sends that version's copy. Their browser then puts them in the test and reports that. So someone whose browser runs no scripts isn't counted; most of those are bots.
+- **Visitors who come back** have a cookie for the page that says which copy is theirs. After a week, one view comes from your server again.
+
+Everyone keeps their version. Views and conversions are counted as before: the small script on the page reports each view of a copy. The more visitors a page has, the more of them get a copy: Cloudflare has its own in each of its locations, and drops one that nobody there asked for in eleven minutes. The next visitor then gets the page from your server, and those after them the copy.
+
+**To connect it**, for each domain at Cloudflare:
 
 1. In **ABTestCraft > Settings**, under **Cloudflare**, follow the link to create an API token for the site's domain. It needs the permissions **Transform Rules: Edit**, **Cache Rules: Edit** and **Zone: Read**.
 2. Paste it and select **Connect to Cloudflare**.
 
-ABTestCraft adds two rules to the domain, a URL Rewrite Rule and a Cache Rule, after your own, which it doesn't change. They're the same for every page and test, so nothing changes at Cloudflare when a test starts or ends. The token isn't kept: you can delete it afterwards. Connecting also switches on **Keep tested pages ready**. Where settings can't be changed (as on most live sites), switch that on in your development environment and deploy it.
+ABTestCraft adds four rules to the domain, after your own, which it doesn't change: two URL Rewrite Rules, a Cache Rule and a Request Header Transform Rule. The token isn't kept: you can delete it afterwards. Connecting also switches on **Keep tested pages ready**. Where settings can't be changed (as on most live sites), switch that on in your development environment and deploy it.
 
-It works from the command line too, for example in a deployment: `ABTESTCRAFT_CLOUDFLARE_TOKEN=… ./craft abtestcraft/cloudflare/connect`. To add the rules by hand or with Terraform, see the settings page or `./craft abtestcraft/cloudflare/rules` (`--json`), and then run the check. If your domain isn't in a Cloudflare account of your own because your host takes care of it (Craft Cloud, for one), there's nowhere to add them.
+**When you test another page, connect again.** One of the rules has the list of your tested pages, as new visitors only get copies of those. The settings page says when a page isn't on it. Until you've connected again, its new visitors get it from your server. Pages of drafts and paused tests are on the list too, so there's nothing to do when a test starts. (If your web server sends Blitz's cached pages without PHP, new visitors get such a page through PHP until then: a little later, but still from Blitz's cache.) After six months the list ends by itself unless it's renewed, and the settings page says so a month before.
+
+It works from the command line too, for example in a deployment: `ABTESTCRAFT_CLOUDFLARE_TOKEN=… ./craft abtestcraft/cloudflare/connect`. If the token stays in the site's environment under that name, you don't have to think of the list again: ABTestCraft renews it by itself whenever it has to.
+
+To add the rules by hand or with Terraform, see `./craft abtestcraft/cloudflare/rules` (`--json`), and then run the check. The two for visitors who come back are on the settings page too, and never change. If your domain isn't in a Cloudflare account of your own because your host takes care of it (Craft Cloud, for one), there's nowhere to add them.
 
 **It's tested before any visitor gets a copy.** ABTestCraft opens each tested page through Cloudflare, and checks that the copies are kept, that versions aren't mixed up, and that a page for one visitor isn't kept. It does so every day, and at once when a visitor's browser reports another version than theirs. Until a page passes, and whenever it doesn't, visitors get it from your server as before. The settings page and `./craft abtestcraft/cloudflare/check` say what's wrong and what to change. Three things at Cloudflare to know about:
 
@@ -896,17 +907,27 @@ It works from the command line too, for example in a deployment: `ABTESTCRAFT_CL
 **These come from your server, as before:**
 
 - pages for visitors who are signed in, have a cart or something else in their session, or haven't agreed to cookies (with **Require Consent** on), and for those whose browser blocks the small script;
-- addresses with a query string (`?utm_source=…`, `?page=2`) or with more than six parts;
+- addresses with a query string (`?page=2`) or with more than six parts;
 - pages that Turbo or htmx load into the one that's open;
 - pages that look at something about the visitor that can be different the next time: a cookie of your site, their language, whether they're on a phone, where they came from;
 - pages with something of each visitor's own in their HTML, such as a form's security token. From Craft 5.1 on, the setting `asyncCsrfInputs` has a script load that;
 - pages that aren't ready in every version yet, as no version may be faster than another.
 
-**Get help** says for each tested page whether visitors can get it from Cloudflare, and why not.
+**New visitors get a copy if, besides that:**
 
-**When you change something**, Cloudflare isn't told. New visitors get the changed page at once, as theirs comes from your server. Someone who comes back can get the page once more as it was, for up to about ten minutes after the change, and the current one from then on. It's the same when you pause or end the test.
+- the test is for all visitors, and **Require Consent** is off;
+- its split is 50/50, 75/25, or the same share for three or four versions. Cloudflare can't share out others fairly;
+- the page is the same for all of them in each version: people without cookies got it in three networks, on phones and on computers;
+- their browser has no cookie of your site yet, not even an analytics tool's (so here the page may look at cookies);
+- they open the page's own address, also with what ads and newsletters add to it (`gclid`, `utm_source` and the like). If the page uses one of those (a hidden form field for the campaign, say), whoever comes with one gets the page from your server;
+- the page's Content Security Policy, if it has one, allows inline scripts without a nonce;
+- they aren't a crawler. Those get the original page from your server.
 
-**To disconnect it**, select **Disconnect** on the settings page. The two rules then do nothing. You can delete them at Cloudflare (their names start with "ABTestCraft"), or have `./craft abtestcraft/cloudflare/disconnect` do it with a token.
+**Get help** says for each tested page whether visitors can get it from Cloudflare, whether new ones can too, and why not.
+
+**When you change something**, Cloudflare isn't told. Visitors can get the page as it was for up to a minute after the change, or up to about ten if it's seldom opened, and nobody gets it twice. It's the same when you pause or end the test.
+
+**To disconnect it**, select **Disconnect** on the settings page, and then delete the rules at Cloudflare: their names start with "ABTestCraft". Or have `./craft abtestcraft/cloudflare/disconnect` do both with a token. Rules that are left there do nothing for your visitors, but they add a parameter to the address of the pages on the list, so a page cache in front of PHP doesn't find those. Before you uninstall ABTestCraft or switch it off in **Settings → Plugins**, disconnect and delete the rules too.
 
 ## Static & Full-Page Caching (Blitz, CDNs)
 
