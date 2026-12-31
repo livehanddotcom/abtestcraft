@@ -26,6 +26,14 @@ final class Questions
     /** What a page can look at without that being noticed, so that it always counts as asked (Traits) */
     public const UNNOTICED = 'unnoticed';
 
+    /**
+     * Code looks at a parameter that ads add to an address, and could choose something by it: `ad utm_source`, `ad *`.
+     * For copies at Cloudflare, where nobody looks at the address again. For ready pages, `parameter utm_source`
+     * counts, which is there as well: also where the name is only mentioned, and where a package asks that doesn't
+     * choose anything by it (AskingCode).
+     */
+    public const AD = 'ad';
+
     /** A name longer than this counts as all of them */
     private const MAX_NAME = 60;
 

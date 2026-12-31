@@ -28,6 +28,7 @@ use craft\web\UrlManager;
 use craft\web\View;
 use livehand\abtestcraft\cloudflare\Check;
 use livehand\abtestcraft\cloudflare\Copies;
+use livehand\abtestcraft\cloudflare\FirstCopies;
 use livehand\abtestcraft\cloudflare\Status;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
 use livehand\abtestcraft\helpers\AddedSites;
@@ -124,6 +125,7 @@ use yii\base\Event;
  * @property VariantRepairsService $variantRepairs
  * @property RecipientsService $recipients
  * @property Copies $cloudflareCopies
+ * @property FirstCopies $cloudflareFirstCopies
  * @property Check $cloudflareCheck
  */
 class ABTestCraft extends BasePlugin
@@ -180,6 +182,7 @@ class ABTestCraft extends BasePlugin
                 'diagnostics' => DiagnosticsService::class,
                 'recipients' => RecipientsService::class,
                 'cloudflareCopies' => Copies::class,
+                'cloudflareFirstCopies' => FirstCopies::class,
                 'cloudflareCheck' => Check::class,
             ],
         ];

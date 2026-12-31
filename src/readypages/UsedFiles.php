@@ -149,7 +149,12 @@ final class UsedFiles
         $asked = AskingCode::inPackages();
         foreach ($this->code() as $file => $code) {
             $parameters = array_map(static fn(string $name) => "parameter $name", KnownNames::parametersIn($code));
-            array_push($asked, ...AskingCode::inFile($file, $code), ...$parameters);
+            array_push(
+                $asked,
+                ...AskingCode::inFile($file, $code),
+                ...AskingCode::aboutAds($file, $code),
+                ...$parameters,
+            );
         }
         $before = array_intersect_key($this->code(), array_flip($filesBefore));
         foreach (AskingCode::packageFiles($filesBefore) as $file) {

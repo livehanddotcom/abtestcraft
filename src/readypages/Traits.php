@@ -23,6 +23,10 @@ final class Traits
     /** Shorter values are in any page by chance: they can't be looked for in it */
     public const SEARCHABLE = 8;
 
+    /** What Craft takes a browser for (Questions::isMobile()): the trait `mobile` */
+    public const COMPUTER = '00';
+    public const PHONE = '11';
+
     /** Stands for an ID that's left out. No browser sends one: a visit with a `\0` in it goes the ordinary way. */
     private const AN_ID = "\0";
     private const SIGNED = "signed\0";
@@ -36,6 +40,9 @@ final class Traits
 
     /** The campaign: a trait of its own, and any page can look at it without that being noticed */
     private const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign'];
+
+    /** The trait that says which parameters the address has, whatever is in them */
+    private const PARAMETERS = 'parameters';
 
     /** Craft's request looks at these without its headers: `authUser`, `contentType` */
     private const PAST_HEADERS = ['AUTH_TYPE', 'PHP_AUTH_USER', 'PHP_AUTH_PW', 'PHP_AUTH_DIGEST', 'CONTENT_TYPE'];
@@ -97,6 +104,8 @@ final class Traits
         $agent = $headers['user-agent'] ?? '';
         $accepted = $headers['accept-language'] ?? '';
         $this->values['device'] = Browser::device($agent) . ' ' . ($headers['sec-ch-ua-mobile'] ?? '');
+        $this->values['mobile'] = $isMobile;
+        $this->values['link'] = self::link($query !== '');
         $this->values['accept'] = (string) preg_replace('/;[^,]*|\s+/', '', strtolower($headers['accept'] ?? ''));
         $this->hide($agent, $ip, $accepted);
         $this->values['referrer'] = $this->referrer($headers['referer'] ?? '');
@@ -139,6 +148,42 @@ final class Traits
             'cookie *' => $this->hasUnreadable ? null : self::together($this->cookies),
             'parameter *' => self::together(array_filter($this->values, $ofParameters, ARRAY_FILTER_USE_KEY)),
         ] + $this->answers;
+    }
+
+    /**
+     * What everyone who's new to the site has in common: no cookie that a page could be made from, and an address with
+     * something added to it by an ad or a newsletter, or without
+     *
+     * @return array<string, string>
+     */
+    public static function ofNew(bool $hasParameters): array
+    {
+        return ['cookies' => self::together([]), 'link' => self::link($hasParameters)];
+    }
+
+    /**
+     * What someone has whose address has these parameters, in this order
+     *
+     * @param string[] $names
+     * @return array<string, string>
+     */
+    public static function ofParameters(array $names): array
+    {
+        return [self::PARAMETERS => implode('&', $names) . '&'];
+    }
+
+    /**
+     * Whether a trait says which link someone followed. There's no end to those: each search word can be one. (There is
+     * to the campaigns.)
+     */
+    public static function isOfLink(string $trait): bool
+    {
+        return preg_match('/^(?:referrer|parameter.*)$/D', $trait) === 1;
+    }
+
+    private static function link(bool $hasParameters): string
+    {
+        return $hasParameters ? 'with parameters' : 'plain';
     }
 
     /**
@@ -259,7 +304,7 @@ final class Traits
             } else {
                 $this->refusal ??= "parameter $name";
             }
-            $this->values['parameters'] = ($this->values['parameters'] ?? '') . "$name&";
+            $this->values[self::PARAMETERS] = ($this->values[self::PARAMETERS] ?? '') . "$name&";
             $this->answers["parameter $name"] = $value;
         }
 

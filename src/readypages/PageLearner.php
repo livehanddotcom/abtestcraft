@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\readypages;
 use Craft;
 use craft\elements\GlobalSet;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\JoinScript;
 use livehand\abtestcraft\cloudflare\Mark;
 use livehand\abtestcraft\cloudflare\Names;
 use livehand\abtestcraft\helpers\EarlyEnd;
@@ -116,6 +117,7 @@ final class PageLearner
                 'headers' => $headers,
                 'isChanged' => $isChanged,
                 'mark' => Mark::placeIn($page['html']),
+                'join' => JoinScript::placeIn($page['html']),
             ],
             $same,
             $made,
@@ -126,7 +128,8 @@ final class PageLearner
 
     /**
      * @param array{
-     *     html: string, headers: array<string, string[]>, values: list<mixed>, isChanged: bool, mark: int|null
+     *     html: string, headers: array<string, string[]>, values: list<mixed>, isChanged: bool, mark: int|null,
+     *     join: int|null
      * } $page To store
      * @param string $same What to compare it by
      * @param Fingerprint $made The same, in short

@@ -210,7 +210,7 @@ class TrackController extends Controller
 
         if ($mark !== '') {
             $isView = $request->getBodyParam('view') === '1';
-            FailOpen::run('Recording a view of a page with a copy', fn() => $copies->reported($mark, $isView));
+            FailOpen::run('Recording a view of a page with a copy', fn() => $copies->reported($mark, $isView, $url));
         }
         $counted = ['page' => ABTestCraft::getInstance()->pageVisits->recordPageVisit($url)];
         // Forms sent on the previous page, counted if this is their thank-you page

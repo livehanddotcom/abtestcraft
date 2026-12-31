@@ -31,6 +31,9 @@ class VisitorFilterService extends Component
     /** The plugin's own requests to the site (cloudflare\Probe): nobody's visit, whatever the settings say */
     public const OWN_AGENT = 'ABTestCraft check (bot)';
 
+    /** The same where Cloudflare has to take them for a visitor's (cloudflare\NewVisitorRules) */
+    public const OWN_AGENT_AS_VISITOR = 'ABTestCraft check';
+
     /**
      * User agents of crawlers, link previewers, monitoring, automation and
      * HTTP libraries. Matched case-insensitively anywhere in the user agent.
@@ -142,8 +145,9 @@ class VisitorFilterService extends Component
             }
             $userAgent = (string) $request->getUserAgent();
         }
-        if ($userAgent === self::OWN_AGENT || !ABTestCraft::getInstance()->getSettings()->excludeBots) {
-            return $userAgent === self::OWN_AGENT;
+        $isOwn = in_array($userAgent, [self::OWN_AGENT, self::OWN_AGENT_AS_VISITOR], true);
+        if ($isOwn || !ABTestCraft::getInstance()->getSettings()->excludeBots) {
+            return $isOwn;
         }
 
         return trim($userAgent) === '' || preg_match(self::BOT_PATTERN, $userAgent) === 1;

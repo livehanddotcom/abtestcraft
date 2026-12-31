@@ -10,16 +10,22 @@ use livehand\abtestcraft\ABTestCraft;
  * What a tested page says on the tag of the plugin's script, for the script to report once the page has been shown:
  * - from the server, which copy its visitor gets the next time. Only they can report it: if something on the way hands
  *   their page to others, that gives nobody else their version's copy;
- * - in a copy, which test and version it's of, and which copy it is.
+ * - in a copy, which test and version it's of, and which copy it is;
+ * - in a page for someone new, the test and the version. There it's in a script of its own (JoinScript).
  */
 final class Mark
 {
     public const NEXT = 'next';
     public const COPY = 'copy';
+    public const FIRST = 'first';
+
+    /** Someone new got their page from this server */
+    public const FROM_HERE = 'here';
 
     /**
-     * @param string $kind NEXT or COPY
-     * @param string $what The copy's name (Names); in one after `<test ID>.<version>.`
+     * @param string $kind NEXT, COPY or FIRST
+     * @param string $what The copy's name (Names), in a COPY after `<test ID>.<version>.`; for someone new those two,
+     *        and FROM_HERE if it is
      * @param string $address The page's own
      */
     public function __construct(
@@ -53,8 +59,14 @@ final class Mark
      */
     public function putIn(array $page, string $visitorId = ''): array
     {
-        $mark = htmlspecialchars(Seal::on("$this->kind $this->what $this->address", $visitorId));
+        $mark = htmlspecialchars($this->sealed($visitorId));
 
         return ['html' => substr_replace($page['html'], " data-abtc-mark=\"$mark\"", $page['mark'], 0)] + $page;
+    }
+
+    /** What read() takes, from this visitor or, if none is given, from anyone */
+    public function sealed(string $visitorId = ''): string
+    {
+        return Seal::on("$this->kind $this->what $this->address", $visitorId);
     }
 }

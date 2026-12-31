@@ -23,7 +23,7 @@ use yii\web\Cookie;
 final class PageRequest
 {
     /** Raised when what's stored has another form or meaning: pages stored before are then never found */
-    private const FORMAT = 4;
+    private const FORMAT = 5;
 
     /**
      * @param int $testId The page's test; negative when it's a page below the tested one
@@ -80,7 +80,7 @@ final class PageRequest
         }
 
         $before = ResponseHeaders::now();
-        $salt = hash_hmac('sha256', 'ABTestCraft ready pages', Craft::$app->getConfig()->getGeneral()->securityKey);
+        $salt = self::salt();
         $headers = $request->getHeaders()->toArray();
         $headers = array_map(static fn($lines) => implode(', ', (array) $lines), $headers);
         $session = Craft::$app->getSession();
@@ -143,6 +143,12 @@ final class PageRequest
             time(),
             $harmless,
         );
+    }
+
+    /** What's known about visitors is kept as fingerprints: this makes them the site's own, for PageStore */
+    public static function salt(): string
+    {
+        return hash_hmac('sha256', 'ABTestCraft ready pages', Craft::$app->getConfig()->getGeneral()->securityKey);
     }
 
     /** Whether the site says that no page depends on this: `ip`, `call`, or a header's, cookie's or parameter's name */

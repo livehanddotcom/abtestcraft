@@ -67,6 +67,9 @@ class ReadyPagesService extends Component
     /** Where names that send visitors the ordinary way are noted, whatever their version */
     public const ANY_VERSION = '*';
 
+    /** What's known at an address that isn't about one of the test's versions */
+    public const NO_VERSIONS = [self::ANY_VERSION, Decision::UNCOUNTED];
+
     /** What can rule it out (obstacle()) */
     public const DEV_MODE = 'devMode';
     public const NO_CACHE = 'noCache';
@@ -196,7 +199,7 @@ class ReadyPagesService extends Component
     /**
      * How many of the running tests' own pages are ready now, for the settings page
      *
-     * @return array{ready: int, copies: int, all: int}|null Null when it's off, or can't be told
+     * @return array{ready: int, copies: int, forNew: int, all: int}|null Null when it's off, or can't be told
      */
     public function summary(): ?array
     {
@@ -356,13 +359,28 @@ class ReadyPagesService extends Component
         }
         // (Of the page above it, the decision only needs to know that there's one)
         $decision = $plugin->decider->decideVisitor($test, $view->testId < 0 ? ['testId' => $test->id] : null);
+        if ($decision->kind === Decision::REFUSED) {
+            return $this->copyAhead($test, $view, $store, $response) ? $response : null;
+        }
         $expected = $this->expectedLabel($decision, $test);
+        $isJoining = $decision->kind === Decision::JOINING;
+        if ($isJoining && $plugin->cloudflareFirstCopies->answer($response, $view, $store, $test, (string) $expected)) {
+            $plugin->pageCache->excludeCurrentRequest();
+
+            return $response;
+        }
         $page = $this->pageOf($expected, $test, $view, $store);
         if ($page === null) {
             return null;
         }
 
         $plugin->pageCache->excludeCurrentRequest();
+        $joining = $isJoining ? $plugin->cloudflareFirstCopies->withScript($page, $test, (string) $expected) : null;
+        if ($joining !== null) {
+            (new ReadyPage($joining, $view->before))->putIn($response);
+
+            return $response;
+        }
         if ($plugin->cloudflareCopies->answer($response, $view, $store, $test, (string) $expected, $page)) {
             return $response;
         }
@@ -385,6 +403,33 @@ class ReadyPagesService extends Component
         $ready->putIn($response);
 
         return $response;
+    }
+
+    /**
+     * A browser asks for the page before anyone has opened it: it may have a copy, which counts nobody until it's
+     * shown. (Cloudflare asks for the next copy with the request of whoever gets the old one, and drops that one if
+     * the answer isn't a copy.)
+     */
+    private function copyAhead(Test $test, PageRequest $view, PageStore $store, Response $response): bool
+    {
+        $plugin = ABTestCraft::getInstance();
+        if (!$plugin->cloudflareCopies->isAsked() || $plugin->visitorFilter->shouldExcludeRequest()) {
+            return false;
+        }
+        $label = $plugin->cloudflareFirstCopies->versionJoined($test, $view->testId < 0);
+        if ($label !== null) {
+            $isCopy = $plugin->cloudflareFirstCopies->answer($response, $view, $store, $test, $label);
+        } else {
+            $label = $plugin->assignment->getVisitorVariant($test);
+            $page = $this->pageOf($label, $test, $view, $store);
+            $isCopy = $label !== null && $page !== null
+                && $plugin->cloudflareCopies->answer($response, $view, $store, $test, $label, $page);
+        }
+        if ($isCopy) {
+            $plugin->pageCache->excludeCurrentRequest();
+        }
+
+        return $isCopy;
     }
 
     /**
@@ -436,13 +481,14 @@ class ReadyPagesService extends Component
     private function hasPageFor(PageRequest $view, PageStore $store): bool
     {
         return $store->isReadyInEach($this->versionsSeen($store), $view->visitor, $view->now)
-            || $store->isReadyInEach([Decision::UNCOUNTED], $view->visitor, $view->now);
+            || $store->isReadyInEach([Decision::UNCOUNTED], $view->visitor, $view->now)
+            || ABTestCraft::getInstance()->cloudflareFirstCopies->hasPageFor($view, $store);
     }
 
     /** @return string[] The versions visitors of the test got here so far */
     private function versionsSeen(PageStore $store): array
     {
-        return array_values(array_diff(array_keys($store->versions()), [self::ANY_VERSION, Decision::UNCOUNTED]));
+        return array_values(array_diff(array_keys($store->versions()), self::NO_VERSIONS));
     }
 
     private function isSpotCheck(): bool
@@ -531,6 +577,9 @@ class ReadyPagesService extends Component
     {
         if ($decision->kind === Decision::EXCLUDED) {
             return Decision::UNCOUNTED;
+        }
+        if ($decision->kind === Decision::JOINING) {
+            return $decision->version;
         }
         if ($decision->kind !== Decision::VISITOR || $decision->isFormAnswer || $decision->isFramePrefetch) {
             return null;

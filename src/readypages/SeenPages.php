@@ -196,6 +196,47 @@ final class SeenPages
         return null;
     }
 
+    /**
+     * Where the page is that everyone gets who's new to the site, as far as can be seen: people without a cookie of
+     * its own got this one and no other, on phones and on computers. Null if there's none, or not yet for everyone.
+     *
+     * @param bool $hasParameters Whether an ad or a newsletter added something to the address they came to
+     * @param Visitor|null $visitor One of them who asks the server: each kind of them has to have been seen to get it
+     */
+    public function placeForNew(bool $hasParameters, int $now, ?Visitor $visitor = null): ?int
+    {
+        $traits = Traits::ofNew($hasParameters);
+        $theirs = array_map(fn(string $name) => $this->hash("$name=$traits[$name]"), array_keys($traits));
+        // (Another page that nobody got a second time doesn't count for long)
+        $pages = array_filter($this->pages, static fn(array $page) => self::has($page['same'], $theirs)
+            && ($page['shared'] || $page['made'] > $now - self::PAUSE));
+        $place = array_key_first($pages);
+        $kinds = array_map(fn(string $device) => $this->hash("mobile=$device"), [Traits::COMPUTER, Traits::PHONE]);
+        if ($visitor !== null) {
+            array_push($kinds, ...$this->traitHashes($visitor, static fn(string $name) => !Traits::isOfLink($name)));
+        }
+        $isForAll = count($pages) === 1 && $pages[$place]['shared']
+            && count($pages[$place]['networks']) >= self::NETWORKS && self::has($pages[$place]['same'], $kinds);
+
+        return $isForAll ? $place : null;
+    }
+
+    /**
+     * Whether someone got the page in this place whose address had these parameters, in this order: then it uses none
+     * of them
+     *
+     * @param string[] $parameters
+     */
+    public function isSameWith(int $place, array $parameters): bool
+    {
+        $traits = Traits::ofParameters($parameters);
+
+        return self::has($this->pages[$place]['same'], array_map(
+            fn(string $name) => $this->hash("$name=$traits[$name]"),
+            array_keys($traits),
+        ));
+    }
+
     /** Whether a page is known that someone else got */
     public function isFromOthers(Fingerprint $page, Visitor $visitor): bool
     {
@@ -537,14 +578,22 @@ final class SeenPages
      */
     private function hashes(Visitor $visitor): array
     {
+        return [...$this->traitHashes($visitor), $this->hash('=' . $visitor->answersTo($this->asked))];
+    }
+
+    /**
+     * @param (\Closure(string): bool)|null $isCounted Which traits, by name: all if it isn't given
+     * @return string[]
+     */
+    private function traitHashes(Visitor $visitor, ?\Closure $isCounted = null): array
+    {
         $names = array_unique([...$this->names, ...array_keys($visitor->traits)]);
         $traits = $visitor->traits;
-        $hashes = array_map(
-            fn(string $name) => $this->hash(isset($traits[$name]) ? "$name=$traits[$name]" : $name),
-            $names,
-        );
 
-        return [...$hashes, $this->hash('=' . $visitor->answersTo($this->asked))];
+        return array_map(
+            fn(string $name) => $this->hash(isset($traits[$name]) ? "$name=$traits[$name]" : $name),
+            $isCounted === null ? $names : array_filter($names, $isCounted),
+        );
     }
 
     private function hash(string $text): string

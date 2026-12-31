@@ -7,6 +7,9 @@ namespace livehand\abtestcraft\records;
 use craft\db\ActiveRecord;
 use craft\records\Element;
 use craft\records\Site;
+use livehand\abtestcraft\cloudflare\PageList;
+use livehand\abtestcraft\cloudflare\Setup;
+use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\TestedPages;
 use yii\db\ActiveQueryInterface;
 
@@ -56,18 +59,26 @@ class TestRecord extends ActiveRecord
 
     /**
      * Every change to a test (starting, pausing, ending, showing its winner, trashing it) goes through here: the
-     * pages kept out of Blitz before routing may have changed
+     * pages kept out of Blitz before routing may have changed, and the ones on Cloudflare's list
      */
     public function afterSave($insert, $changedAttributes): void
     {
         parent::afterSave($insert, $changedAttributes);
-        TestedPages::forget();
+        self::forgetPages();
     }
 
     public function afterDelete(): void
     {
         parent::afterDelete();
+        self::forgetPages();
+    }
+
+    private static function forgetPages(): void
+    {
         TestedPages::forget();
+        if (Setup::token() !== '') {
+            FailOpen::afterCommit('Renewing the tested pages at Cloudflare', PageList::testChanged(...));
+        }
     }
 
     public function getSite(): ActiveQueryInterface

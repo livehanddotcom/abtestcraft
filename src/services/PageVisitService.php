@@ -478,6 +478,8 @@ class PageVisitService extends Component
      *   once. The server doesn't know of the view of a copy otherwise. It isn't one when the browser shows its own on
      *   "Back", for which it doesn't ask for any other page either. (Cloudflare's Rocket Loader runs scripts from tags
      *   of its own, so the tag is looked up.)
+     * - `A._first`: a copy for someone new has sent the report itself (cloudflare\JoinScript). This goes on with the
+     *   answer to that, unless there's a form to report as well.
      */
     public function getBeaconScript(?string $endpoint = null): string
     {
@@ -515,6 +517,7 @@ on('htmx:afterSwap',done);}
 if(A._newPage){A._newPage();}else{A._pending=[];}window.ABTestCraftConfig=null;
 if(document.documentElement.hasAttribute('data-turbo-preview'))return;
 function go(){
+var joined=A._first;A._first=0;
 A._rememberFirst=function(){
 if((!A.hasConsent||A.hasConsent())&&!/(?:^|;\\s*){$first}=/.test(document.cookie)){
 document.cookie='{$first}='+Math.floor(Date.now()/1000)+';path=/;max-age={$maxAge};SameSite=Lax'
@@ -531,8 +534,8 @@ var K='data-abtc-mark',m=document.querySelector('script['+K+']'),P=window.perfor
 n=m&&P&&P.getEntriesByType&&P.getEntriesByType('navigation')[0];
 if(m){d.append('mark',m.getAttribute(K));m.removeAttribute(K);
 if(!n||n.type!=='back_forward'||n.transferSize!==0){d.append('view','1');}}
-fetch({$endpointJson},{method:'POST',body:d,credentials:'same-origin',keepalive:true})
-.then(function(r){return r.json();})
+(joined&&!f?joined:fetch({$endpointJson},{method:'POST',body:d,credentials:'same-origin',keepalive:true})
+.then(function(r){return r.json();}))
 .then(function(j){if(!j){return;}
 if(j.events&&j.events.length){window.dataLayer=window.dataLayer||[];
 j.events.forEach(function(e){if(!A.hasConsent||A.hasConsent()){window.dataLayer.push(e);}});}

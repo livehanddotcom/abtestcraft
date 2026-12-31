@@ -20,7 +20,7 @@ final class Status
     public static function forSettings(): array
     {
         return [
-            'hosts' => self::ofHosts(),
+            'hosts' => array_map(self::withList(...), self::ofHosts()),
             'canSignIn' => Login::isOffered(),
             'rewriteWhen' => Rules::rewriteWhen(),
             'rewriteTo' => Rules::rewriteTo(),
@@ -32,25 +32,53 @@ final class Status
      * Each host the sites are on: since when it's connected, and its last check
      *
      * @param bool $isDetailed Whether the text may have an address or an answer of Cloudflare's in it
-     * @return array<string, array{since: int|null, isPassed: bool|null, text: string, time: int|null, address: string}>
+     * @return array<string, array{
+     *     host: string, since: int|null, isPassed: bool|null, text: string, time: int|null, address: string
+     * }>
      */
     public static function ofHosts(bool $isDetailed = true): array
     {
         $hosts = [];
         foreach (Setup::hosts() as $host => $address) {
             $last = ABTestCraft::getInstance()->cloudflareCheck->last($address);
+            $text = $last === null
+                ? 'Not checked yet.'
+                : self::explain($last['result'], $isDetailed ? $last['detail'] : '');
+            // (Of a page that isn't on Cloudflare's list, it says nothing)
+            $isForNew = $last !== null && !in_array($last['forNew'], [null, Probe::PASSED], true)
+                && ($last['forNew'] !== Probe::NOT_LISTED || Check::isListed($last['address']));
             $hosts[$host] = [
+                'host' => $host,
                 'since' => Connection::since($host),
                 'isPassed' => $last === null ? null : $last['result'] === Probe::PASSED,
-                'text' => $last === null
-                    ? 'Not checked yet.'
-                    : self::explain($last['result'], $isDetailed ? $last['detail'] : ''),
+                'text' => $isForNew
+                    ? "$text New visitors still get their first page from this server: "
+                        . self::explainForNew($last['forNew']) . '.'
+                    : $text,
                 'time' => $last['time'] ?? null,
                 'address' => $last['address'] ?? $address,
             ];
         }
 
         return $hosts;
+    }
+
+    /**
+     * Also what connecting again would change about Cloudflare's list of tested pages: which are missing on it, and
+     * which aren't tested any more. Nothing where that's done without anybody.
+     *
+     * @param array{host: string, since: int|null} $host
+     * @return array<string, mixed>
+     */
+    private static function withList(array $host): array
+    {
+        $listed = $host['since'] === null || Setup::token() !== '' ? null : Connection::pages($host['host']);
+
+        return $host + [
+            'missing' => $listed === null ? [] : PageList::missing($host['host']),
+            'over' => $listed === null ? [] : array_values(array_diff($listed['paths'], PageList::of($host['host']))),
+            'isEnding' => $listed !== null && $listed['paths'] !== [] && $listed['until'] < time() + PageList::RENEWED,
+        ];
     }
 
     /** What a check's result means, and what to do about it */
@@ -87,6 +115,31 @@ final class Status
             Check::DOUBTED => 'Visitors were shown another version than theirs, so this page’s copies are off for a '
                 . 'day.',
             default => "This server couldn’t reach the page$answer.",
+        };
+    }
+
+    /** Why people who are new don't get copies of a page (FirstCopies::obstacle(), Check::obstacleForNew()) */
+    public static function explainForNew(string $obstacle): string
+    {
+        return match ($obstacle) {
+            FirstCopies::NOT_FOR_ALL => 'the test isn’t for all visitors',
+            FirstCopies::CONSENT => 'they’re asked for consent first',
+            FirstCopies::SPLIT => 'Cloudflare can’t share out this split. It can at 50/50, 75/25, and three or four '
+                . 'versions with the same share',
+            FirstCopies::OWN_RULES => 'the site’s own code says who gets which version',
+            Names::NOT_FOR_ALL_NEW => 'no page is ready that all of them get: one that people without cookies got '
+                . 'in three networks, on phones and on computers',
+            Check::UNCHECKED => 'the page’s address hasn’t been checked yet',
+            Check::UNREPORTED => 'no visitor’s browser has reported this page in the last days',
+            Probe::NOT_LISTED => 'Cloudflare’s third rule doesn’t name this page. Connect again',
+            Probe::QUERY_LOST => 'what ads add to a page’s address doesn’t arrive here. The fourth rule isn’t '
+                . 'there, or something after it removes the header ' . NewVisitorRules::QUERY_HEADER,
+            'kept-for-new' => 'Cloudflare keeps pages that are only for one of them. A cache rule or page rule there '
+                . 'ignores the site’s cache-control header',
+            'policy' => 'the page’s Content-Security-Policy doesn’t let a script run that’s written in the page, and '
+                . 'their copy needs one',
+            'challenged' => 'Cloudflare or a firewall stopped the check for them, most likely as a bot',
+            default => 'the check for them didn’t get the page',
         };
     }
 

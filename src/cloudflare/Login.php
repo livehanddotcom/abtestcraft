@@ -10,7 +10,7 @@ use craft\helpers\UrlHelper;
 use GuzzleHttp\ClientInterface;
 
 /**
- * The two rules without a token to paste: an administrator signs in at Cloudflare and approves ABTestCraft (OAuth with
+ * The rules without a token to paste: an administrator signs in at Cloudflare and approves ABTestCraft (OAuth with
  * PKCE, so the plugin holds no secret). The access is used there and then and given back: nothing is stored.
  *
  * Cloudflare only returns to addresses registered in advance. That's a page on our own site, which asks "Connect

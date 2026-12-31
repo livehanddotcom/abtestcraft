@@ -55,6 +55,18 @@ class SegmentsService extends Component
     /** @var array{device: string, visitorType: string, campaign: string, source: string}|null */
     private ?array $currentGroups = null;
 
+    /** @var array<array-key, mixed>|null The parameters of the address the visitor came to, if it's not this request's */
+    private ?array $params = null;
+
+    /**
+     * The visitor came to this address: their page was a copy at Cloudflare, and this request only reports it
+     */
+    public function cameTo(string $url): void
+    {
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $this->params);
+        $this->currentGroups = null;
+    }
+
     /**
      * The current visitor's groups, from this request
      *
@@ -77,6 +89,7 @@ class SegmentsService extends Component
         }
 
         $firstVisit = $_COOKIE[self::FIRST_VISIT_COOKIE] ?? null;
+        $params = $this->params ?? $request->getQueryParams();
 
         return $this->currentGroups = [
             VisitorGroups::DIMENSION_DEVICE => VisitorGroups::device(
@@ -86,8 +99,8 @@ class SegmentsService extends Component
             VisitorGroups::DIMENSION_VISITOR_TYPE => VisitorGroups::visitorType(
                 is_string($firstVisit) ? $firstVisit : null
             ),
-            VisitorGroups::DIMENSION_CAMPAIGN => VisitorGroups::utmValue($request->getQueryParam('utm_campaign')),
-            VisitorGroups::DIMENSION_SOURCE => VisitorGroups::utmValue($request->getQueryParam('utm_source')),
+            VisitorGroups::DIMENSION_CAMPAIGN => VisitorGroups::utmValue($params['utm_campaign'] ?? null),
+            VisitorGroups::DIMENSION_SOURCE => VisitorGroups::utmValue($params['utm_source'] ?? null),
         ];
     }
 

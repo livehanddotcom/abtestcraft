@@ -113,11 +113,26 @@ class AssignmentService extends Component
 
     /**
      * Someone new gets the version picked first, whether its page is ready or not: picked again when it isn't, a
-     * version whose page is ready more often would get more visitors than its share
+     * version whose page is ready more often would get more visitors than its share. The same if Cloudflare picked it.
      */
     private function pickAhead(Test $test): string
     {
-        return $this->picked[(int) $test->id] ??= $this->pickVersion($test);
+        return $this->picked[(int) $test->id] ??=
+            ABTestCraft::getInstance()->cloudflareFirstCopies->versionFor($test) ?? $this->pickVersion($test);
+    }
+
+    /**
+     * What a visitor who joins the test in a version gets, by name, apart from their ID: for a copy of the page at
+     * Cloudflare, whose script gives it to them (cloudflare\JoinScript)
+     *
+     * @return array<string, string>
+     */
+    public function cookiesOf(Test $test, string $variant): array
+    {
+        return [
+            $this->getTestCookieName($test) => $this->getTestCookieValue($test, $variant),
+            self::MARKER_COOKIE => '1',
+        ];
     }
 
     /**
@@ -580,6 +595,13 @@ class AssignmentService extends Component
         return self::VISITOR_COOKIE_PREFIX . $test->siteId . '_' . $test->handle;
     }
 
+    private function getTestCookieValue(Test $test, string $variant): string
+    {
+        $code = $this->getTestCode($test);
+
+        return $code === null ? $variant : $variant . '.' . $code;
+    }
+
     /**
      * Set the variant cookie
      */
@@ -588,8 +610,7 @@ class AssignmentService extends Component
         $cookieName = $this->getTestCookieName($test);
         $duration = $this->getCookieDuration();
         $expires = time() + ($duration * 24 * 60 * 60);
-        $code = $this->getTestCode($test);
-        $value = $code === null ? $variant : $variant . '.' . $code;
+        $value = $this->getTestCookieValue($test, $variant);
 
         setcookie($cookieName, $value, [
             'expires' => $expires,
@@ -647,9 +668,9 @@ class AssignmentService extends Component
     }
 
     /**
-     * Get cookie duration from settings
+     * Get cookie duration from settings, in days
      */
-    private function getCookieDuration(): int
+    public function getCookieDuration(): int
     {
         $settings = ABTestCraft::getInstance()->getSettings();
         return $settings->cookieDuration ?? 30;

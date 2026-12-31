@@ -10,9 +10,9 @@ use livehand\abtestcraft\services\AssignmentService;
 use livehand\abtestcraft\services\ConsentService;
 
 /**
- * The two rules a site's Cloudflare zone needs, in Cloudflare's own language. They name no page, test or secret, so
- * they're added once and never change: the first asks for the copy a visitor's cookie names, the second lets
- * Cloudflare keep a copy for as long as the server says.
+ * The first two rules a site's Cloudflare zone needs, in Cloudflare's own language. They name no page, test or secret,
+ * so they're added once and never change: the first asks for the copy a visitor's cookie names, the second lets
+ * Cloudflare keep a copy for as long as the server says. The other two are for people who are new (NewVisitorRules).
  */
 final class Rules
 {
@@ -73,11 +73,17 @@ final class Rules
             . self::PARAM . '=${3}")';
     }
 
-    /** When the second rule applies. The cookie too, so that nobody gets a copy by following a link to its address. */
+    /**
+     * When the second rule applies: whenever the first or the third did. Nobody gets a copy by following a link to its
+     * address: they lack the cookie, or it's in their own address.
+     */
     public static function cacheWhen(): string
     {
-        return '(starts_with(http.request.uri.query, "' . self::PARAM . '=") and http.cookie contains "'
-            . self::COOKIE . '=")';
+        [$cookie, $param] = [self::COOKIE, self::PARAM];
+
+        return "((starts_with(http.request.uri.query, \"$param=\") and http.cookie contains \"$cookie=\")"
+            . " or (starts_with(http.request.uri.query, \"$param=r\") and not http.cookie contains \"=\""
+            . " and not starts_with(raw.http.request.uri.query, \"$param=\")))";
     }
 
     /** @return string[] The cookies rewriteWhen() was given or knew itself */

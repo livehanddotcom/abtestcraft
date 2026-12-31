@@ -90,9 +90,9 @@ final class KnownNames
         'accept', 'accept-charset', 'accept-encoding', 'accept-language', 'cache-control', 'connection',
         'content-length', 'cookie', 'date', 'expect', 'host', 'http2-settings', 'if-match',
         'if-modified-since', 'if-none-match', 'if-range', 'if-unmodified-since', 'keep-alive', 'pragma',
-        'priority', 'proxy-connection', 'referer', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform',
-        'sec-fetch-mode', 'sec-fetch-site', 'sec-fetch-user', 'te', 'trailer', 'transfer-encoding', 'upgrade',
-        'upgrade-insecure-requests', 'user-agent',
+        'priority', 'proxy-connection', 'purpose', 'referer', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform',
+        'sec-fetch-mode', 'sec-fetch-site', 'sec-fetch-user', 'sec-purpose', 'te', 'trailer', 'transfer-encoding',
+        'upgrade', 'upgrade-insecure-requests', 'user-agent',
     ];
 
     /** What proxies and hosts say about the request itself: the visitor's IP, its path, its time, its ID */

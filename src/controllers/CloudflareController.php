@@ -76,7 +76,7 @@ final class CloudflareController extends Controller
         $this->disconnect();
 
         return $this->answer(
-            'Disconnected: every page comes from this server again. The two rules in Cloudflare do nothing now.',
+            'Disconnected: every page comes from this server again. You can delete ABTestCraft’s rules at Cloudflare.',
         );
     }
 
@@ -117,7 +117,7 @@ final class CloudflareController extends Controller
         return $response;
     }
 
-    /** @return array{0: string, 1: bool, 2: bool} What to say, whether all of it works, and whether anything was done */
+    /** @return array{0: string, 1: bool, 2: bool} What to say, whether all of it works, whether anything was done */
     private function connect(#[\SensitiveParameter] string $token): array
     {
         [$zones, $problems] = Setup::inEachZone(
@@ -129,10 +129,10 @@ final class CloudflareController extends Controller
 
             return [$why === '' ? 'None of the sites has an address of its own.' : $why, false, false];
         }
-        $isWorking = !in_array(false, array_intersect_key(Setup::check(), $zones), true);
+        $isWorking = !in_array(false, array_intersect_key(Setup::check($token), $zones), true);
         $isKept = Setup::keepPagesReady();
         $sentences = [
-            'Connected: the two rules are in Cloudflare for ' . implode(', ', array_unique($zones)) . '.',
+            'Connected: ABTestCraft’s rules are in Cloudflare for ' . implode(', ', array_unique($zones)) . '.',
             $isWorking ? '' : 'But the check found something that isn’t right yet. See “Cloudflare” below.',
             $isKept ? '' : 'Now switch on “Keep tested pages ready” where settings can be changed, and deploy that.',
             ...array_unique($problems),
@@ -152,7 +152,7 @@ final class CloudflareController extends Controller
         );
         $sentences = [
             'Disconnected: every page comes from this server again.',
-            $zones === [] ? '' : 'The two rules are gone from ' . implode(', ', array_unique($zones)) . '.',
+            $zones === [] ? '' : 'ABTestCraft’s rules are gone from ' . implode(', ', array_unique($zones)) . '.',
             ...array_unique($problems),
         ];
 

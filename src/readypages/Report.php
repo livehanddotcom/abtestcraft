@@ -10,6 +10,7 @@ use craft\models\Site;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\cloudflare\Address;
 use livehand\abtestcraft\cloudflare\Connection;
+use livehand\abtestcraft\cloudflare\FirstCopies;
 use livehand\abtestcraft\cloudflare\Names;
 use livehand\abtestcraft\cloudflare\Probe;
 use livehand\abtestcraft\cloudflare\Status;
@@ -49,7 +50,7 @@ final class Report
     private const SESSION = 'session';
 
     /** What Craft looks at for every page, and settings of the site's (`App::env('X')`), the same for everyone */
-    private const USUAL_QUESTIONS = '/^unnoticed$|^header (?:x-craft-|x-registered-|x-debug|x-http-method'
+    private const USUAL_QUESTIONS = '/^unnoticed$|^ad |^header (?:x-craft-|x-registered-|x-debug|x-http-method'
         . '|x-forwarded-proto|front-end-https|content-type)|^server (?!\*|\w*(?:COUNTRY|REGION|CITY|GEO|USER))/';
 
     /** The one of the reasons below that a page can be kept with */
@@ -117,9 +118,10 @@ final class Report
     }
 
     /**
-     * How many of the running tests' own pages are ready, and how many of those can have copies at Cloudflare
+     * How many of the running tests' own pages are ready, and how many of those can have copies at Cloudflare: for
+     * people who come back, and for new ones too
      *
-     * @return array{ready: int, copies: int, all: int}|null Null when it's off
+     * @return array{ready: int, copies: int, forNew: int, all: int}|null Null when it's off
      */
     public static function summary(): ?array
     {
@@ -134,7 +136,11 @@ final class Report
             ReadyPagesService::versionsOf($page['test']),
         )) === []);
 
-        return ['ready' => count($ready), 'copies' => count($copies), 'all' => count($tested)];
+        $forNew = array_filter($copies, static fn(array $page) => self::obstacleForNew($page) === null);
+
+        return [
+            'ready' => count($ready), 'copies' => count($copies), 'forNew' => count($forNew), 'all' => count($tested),
+        ];
     }
 
     /**
@@ -192,8 +198,9 @@ final class Report
     private static function versionsAt(Site $site, string $path): array
     {
         $best = [];
+        $salt = PageRequest::salt();
         foreach (PageRequest::keysOf($site, $path) as $key) {
-            $store = new PageStore(Craft::$app->getCache(), Craft::$app->getMutex(), $key, '', static fn() => false);
+            $store = new PageStore(Craft::$app->getCache(), Craft::$app->getMutex(), $key, $salt, static fn() => false);
             $versions = $store->versions();
             $isReady = array_filter($versions, static fn(KnownVersion $known) => $known->seen->hasShared()) !== [];
             if ($isReady) {
@@ -229,7 +236,7 @@ final class Report
     }
 
     /**
-     * The hosts whose returning visitors get copies from Cloudflare
+     * The hosts whose visitors get copies from Cloudflare
      *
      * @return string[]
      */
@@ -255,11 +262,11 @@ final class Report
      */
     private static function atCloudflare(array $page): ?string
     {
-        ['site' => $site, 'path' => $path, 'test' => $test, 'versions' => $versions] = $page;
+        ['site' => $site, 'test' => $test, 'versions' => $versions] = $page;
         if (Connection::since(Address::host((string) $site->getBaseUrl())) === null) {
             return null;
         }
-        $address = Address::ofPage((int) $site->id, $path === Element::HOMEPAGE_URI ? '' : $path);
+        $address = self::addressOf($page);
         if ($address === null) {
             return 'Cloudflare has no copies: the page\'s address has too many parts, '
                 . 'or characters that can\'t be used';
@@ -277,12 +284,66 @@ final class Report
             }
         }
         $result = ABTestCraft::getInstance()->cloudflareCheck->status($address)[0];
+        $ofNew = self::obstacleForNew($page);
 
         return match ($result) {
             null => 'Cloudflare can have copies, once the page\'s address has been checked',
-            Probe::PASSED => 'Visitors who come back can get it from Cloudflare',
+            Probe::PASSED => $ofNew === null
+                ? 'Visitors can get it from Cloudflare, new ones too' . self::exceptFromAds($page)
+                : 'Visitors who come back can get it from Cloudflare. New ones get it from this server: '
+                    . Status::explainForNew($ofNew),
             default => 'Cloudflare has no copies, as the check failed: ' . Status::explain($result),
         };
+    }
+
+    /**
+     * Why people who are new to the site don't get a page from Cloudflare that others can (Status::explainForNew())
+     *
+     * @param array{site: Site, path: string, test: Test, isBelow: bool, versions: array<string, KnownVersion>} $page
+     */
+    private static function obstacleForNew(array $page): ?string
+    {
+        $isReady = static fn(?KnownVersion $known) => $known !== null
+            && Names::placeForNew($known, hasParameters: false, now: time()) !== null;
+        $versions = array_map(
+            static fn(string $label) => $page['versions'][$label] ?? null,
+            ReadyPagesService::versionsOf($page['test']),
+        );
+
+        return FirstCopies::obstacle($page['test']) ?? (count(array_filter($versions, $isReady)) < count($versions)
+            ? Names::NOT_FOR_ALL_NEW
+            : ABTestCraft::getInstance()->cloudflareCheck->obstacleForNew((string) self::addressOf($page)));
+    }
+
+    /**
+     * Whether new visitors who followed an ad get a page from this server that others get from Cloudflare, and why
+     *
+     * @param array{test: Test, versions: array<string, KnownVersion>, ...} $page
+     */
+    private static function exceptFromAds(array $page): string
+    {
+        $versions = array_intersect_key($page['versions'], array_flip(ReadyPagesService::versionsOf($page['test'])));
+        $asked = array_unique(array_merge(...array_values(array_map(Names::askedOfAds(...), $versions))));
+        $placeIn = static fn(KnownVersion $known) => Names::placeForNew($known, hasParameters: true, now: time());
+        $places = array_filter(array_map($placeIn, $versions), 'is_int');
+        $why = match (true) {
+            $asked !== [] => 'code on it looks at what ads add to its address ('
+                . (in_array('*', $asked, true) ? 'at all of it' : implode(', ', $asked)) . ')',
+            count($places) < count($versions), !FirstCopies::isSameForAds($versions, $places) =>
+                'something on it changes with what ads add to its address, or nobody has come that way since it was '
+                    . 'last changed and checked',
+            default => null,
+        };
+
+        return $why === null ? '' : ". Those from ads and newsletters get it from this server: $why";
+    }
+
+    /** @param array{site: Site, path: string, ...} $page */
+    private static function addressOf(array $page): ?string
+    {
+        $uri = $page['path'] === Element::HOMEPAGE_URI ? '' : $page['path'];
+
+        return Address::ofPage((int) $page['site']->id, $uri);
     }
 
     /**

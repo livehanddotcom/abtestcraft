@@ -18,7 +18,7 @@ use livehand\abtestcraft\services\ReadyPagesService;
 use yii\base\Component;
 
 /**
- * Lets Cloudflare hand returning visitors the ready page of the version they're in.
+ * Lets Cloudflare hand returning visitors the ready page of the version they're in. (New ones: FirstCopies.)
  *
  * The server says which copy, the visitor's browser carries its name in a cookie for that page, and Cloudflare only
  * looks it up (Rules). When Cloudflare doesn't have the copy, it passes on the visitor's own request: they get their
@@ -38,13 +38,18 @@ final class Copies extends Component
     /** The copy this request asks for, or '' for a name that can't be one. Null for an ordinary request. */
     private ?string $asked = null;
 
+    private ?FirstVisit $first = null;
+
+    private ?ProbeVisit $check = null;
+
     /**
-     * Take the copy's name out of the address before Craft, Blitz or a template reads it: from here on it's the
-     * visitor's ordinary request. Also when Cloudflare isn't connected, as their browser can still have the cookie.
+     * Take what the rules put in the address out of it, before Craft, Blitz or a template reads it: from here on it's
+     * the visitor's ordinary request. Also when Cloudflare isn't connected: the rules can still be there.
      */
     public function begin(Request $request): void
     {
-        $isCheck = Probe::isAsking($request);
+        $this->check = ProbeVisit::of($request);
+        $this->first = FirstVisit::of($request);
         if (!isset($_GET[Rules::PARAM])) {
             if (isset($_COOKIE[Rules::COOKIE]) && !isset($_COOKIE[AssignmentService::MARKER_COOKIE])) {
                 // Not in any test now. Once they are again, it could be the copy of another version than theirs.
@@ -58,22 +63,38 @@ final class Copies extends Component
         $this->asked = $isName && $request->getIsGet() ? $name : '';
 
         $address = $request->getUrl();
+        $own = $this->first->query ?? '';
+        parse_str($own, $values);
         $params = $request->getQueryParams();
         unset($params[Rules::PARAM], $_GET[Rules::PARAM], $_REQUEST[Rules::PARAM]);
+        $_GET += $values;
+        $_REQUEST += $values;
         foreach (['REQUEST_URI', 'QUERY_STRING', 'REDIRECT_QUERY_STRING'] as $key) {
             if (is_string($_SERVER[$key] ?? null)) {
-                $_SERVER[$key] = self::withoutName($_SERVER[$key], $key !== 'REQUEST_URI');
+                $_SERVER[$key] = self::withoutName($_SERVER[$key], $own, $key !== 'REQUEST_URI');
             }
         }
-        $request->setQueryParams($params);
-        $request->setUrl(self::withoutName($address, false));
+        $request->setQueryParams($params + $values);
+        $request->setUrl(self::withoutName($address, $own, false));
 
         // Unless this ends in a copy (answer()): whatever answers, Cloudflare doesn't keep it, and the visitor's
         // browser forgets the name. Their page has the current one.
         Caching::forbid();
-        if (!$isCheck) {
+        if ($this->check === null && $this->first === null) {
             $this->take($address);
         }
+    }
+
+    /** What Cloudflare said about this request, if it's someone's first visit */
+    public function firstVisit(): ?FirstVisit
+    {
+        return $this->first;
+    }
+
+    /** This request, if it's one of the plugin's own check */
+    public function check(): ?ProbeVisit
+    {
+        return $this->check;
     }
 
     /** Whether this request came with a copy's name: Cloudflare would keep the answer if it said so */
@@ -103,7 +124,7 @@ final class Copies extends Component
         $isTheirs = $this->asked !== null && $this->asked !== '' && $left > 0
             && $plugin->assignment->getVisitorVariant($test) === $label
             && self::nameFor($view, $store, $test, $label) === $this->asked;
-        $address = $isTheirs ? self::addressOf($view) : null;
+        $address = $isTheirs ? self::address() : null;
         if ($address === null || !$plugin->cloudflareCheck->hasPassed($address)) {
             return false;
         }
@@ -123,7 +144,7 @@ final class Copies extends Component
     {
         try {
             $name = self::nameFor($view, $store, $test, $label);
-            $address = $name === null ? null : self::addressOf($view);
+            $address = $name === null ? null : self::address();
 
             return $address === null
                 ? $page
@@ -154,17 +175,21 @@ final class Copies extends Component
         );
     }
 
-    /** The page's own address, if the visitor came through Cloudflare to a host that's connected */
-    private static function addressOf(PageRequest $view): ?string
+    /**
+     * The page's own address, if the visitor came through Cloudflare to a host that's connected
+     *
+     * @param bool $isBare Whether it has to be the address they're at, with nothing after it
+     */
+    public static function address(bool $isBare = true): ?string
     {
         $request = Craft::$app->getRequest();
         // (Where a password is asked for, a page isn't for everyone)
         $isForAll = $request instanceof Request && !$request->getHeaders()->has('Authorization')
-            && !isset($_SERVER['PHP_AUTH_USER']) && !str_contains($request->getUrl(), '?');
+            && !isset($_SERVER['PHP_AUTH_USER']) && !($isBare && str_contains($request->getUrl(), '?'));
         $siteId = (int) Craft::$app->getSites()->getCurrentSite()->id;
 
         return $isForAll && Connection::isOn()
-            ? Address::visited($siteId, $request->getPathInfo(), $view->address)
+            ? Address::visited($siteId, $request->getPathInfo(), $request->getUrl())
             : null;
     }
 
@@ -172,12 +197,16 @@ final class Copies extends Component
      * A visitor's browser has shown a page with a Mark on it
      *
      * @param bool $isView Whether they opened the page, and didn't just go back to it
+     * @param string $url The address they opened it at
      */
-    public function reported(string $mark, bool $isView): void
+    public function reported(string $mark, bool $isView, string $url): void
     {
         $mark = Mark::read($mark, self::visitorId());
         if ($mark === null) {
             return;
+        }
+        if ($mark->kind === Mark::FIRST) {
+            ABTestCraft::getInstance()->segments->cameTo($url);
         }
         $isRight = $mark->kind === Mark::NEXT || $this->copyShown($mark, $isView);
         // (After that, which can doubt the check. A page that's always there needs it every day too.)
@@ -186,7 +215,7 @@ final class Copies extends Component
             if (!$isRight || !$hasPassed) {
                 $this->take($mark->address);
             }
-        } elseif ($hasPassed) {
+        } elseif ($mark->kind === Mark::NEXT && $hasPassed) {
             $path = Address::path($mark->address);
             // (No longer than the cookies that say who they are, which were renewed with the page)
             $days = min(self::REMEMBERED, max(1, ABTestCraft::getInstance()->getSettings()->cookieDuration));
@@ -205,13 +234,14 @@ final class Copies extends Component
 
     /**
      * A copy was shown: it's counted now, and the visitor's cookies are renewed, as their page does otherwise. (It
-     * doesn't put anyone in the test.)
+     * doesn't put anyone in the test. Someone new has its cookie from the page: JoinScript.)
      *
      * @return bool Whether they can get it again: it was their version, as it is now
      */
     private function copyShown(Mark $mark, bool $isView): bool
     {
         [$testId, $label, $copy] = explode('.', $mark->what) + ['', '', ''];
+        $isFirst = $mark->kind === Mark::FIRST;
         $plugin = ABTestCraft::getInstance();
         $test = $plugin->tests->getTestById((int) $testId);
         if (!$test?->isRunning() || !$test->isVersionActive($label)) {
@@ -219,7 +249,8 @@ final class Copies extends Component
         }
         $theirs = $plugin->assignment->getOrAssignVariant($test, false, false);
         if ($theirs !== $label) {
-            if ($theirs !== null) {
+            // (Someone new can have opened the page twice at once, and be in the version of the other one)
+            if ($theirs !== null && !$isFirst) {
                 $plugin->cloudflareCheck->doubt($mark->address);
             }
 
@@ -227,10 +258,12 @@ final class Copies extends Component
         }
         if ($isView) {
             $plugin->tracking->recordImpression($test, $label);
-            Craft::$app->getCache()->set(self::VIEWS . date('Ymd'), $this->viewsToday() + 1, 2 * 86400);
+            if ($copy !== Mark::FROM_HERE) {
+                Craft::$app->getCache()->set(self::VIEWS . date('Ymd'), $this->viewsToday() + 1, 2 * 86400);
+            }
         }
 
-        return self::isCurrent($mark->address, $test, $label, $copy);
+        return !$isFirst && self::isCurrent($mark->address, $test, $label, $copy);
     }
 
     /** Whether nothing on the page changed since a copy was made of it. (Cloudflare isn't told when something does.) */
@@ -245,7 +278,7 @@ final class Copies extends Component
         if ($key === null) {
             return false;
         }
-        $store = new PageStore($cache, Craft::$app->getMutex(), $key, '', static fn() => false);
+        $store = new PageStore($cache, Craft::$app->getMutex(), $key, PageRequest::salt(), static fn() => false);
         $known = $store->versions()[$label] ?? null;
 
         return $known !== null
@@ -281,13 +314,14 @@ final class Copies extends Component
         }
     }
 
-    private static function withoutName(string $address, bool $isQuery): string
+    /** @param string $own What belongs there instead */
+    private static function withoutName(string $address, string $own, bool $isQuery): string
     {
         [$path, $query] = $isQuery ? ['', $address] : array_pad(explode('?', $address, 2), 2, '');
-        $kept = implode('&', array_filter(
+        $kept = implode('&', array_filter(array_map(
+            static fn(string $pair) => explode('=', $pair, 2)[0] === Rules::PARAM ? $own : $pair,
             explode('&', $query),
-            static fn(string $pair) => explode('=', $pair, 2)[0] !== Rules::PARAM,
-        ));
+        ), static fn(string $pair) => $pair !== ''));
 
         return $path . ($isQuery || $kept === '' ? '' : '?') . $kept;
     }

@@ -30,6 +30,14 @@ final class AskingCode
     private const FOR_OTHERS = '~/(?:controllers?|console|jobs?|queue|migrations|integrations?|gateways?|webhooks?'
         . '|logs?)/~i';
 
+    /**
+     * Packages that look at parameters, but choose nothing by what ads add (Questions::AD): they take one whose name
+     * is in a setting, pass all of them on to a link, or have a class with such a name. Of the 100 most used plugins,
+     * these are all that look at any (December 2026). One that's missing costs its site's ads some speed.
+     */
+    private const NOT_ABOUT_ADS = '~^(?:craftcms/commerce|dolphiq/redirect|enupal/translate|nystudio107/craft-retour'
+        . '|nystudio107/craft-seomatic|rynpsc/craft-phone-number|vaersaagod/geomate|verbb/(?:hyper|knock-knock))/~';
+
     private const NAME = '(?|"([^"$]+)"|\'([^\']+)\')';
 
     /** What's asked (1), and by which name (2). Without a name in quotes, all of it counts as asked. */
@@ -48,6 +56,13 @@ final class AskingCode
     private const ASKING_CRAFT = '/->\s*(is(?=MobileBrowser\b)|(?:get)?(?:userAgent|referrer|\w+Languages?)\b)'
         . '|(\w*)(?:\(\))?\s*\??->\s*(?:get)?(?:raw)?(headers|cookies)\b(?:\(\))?'
         . '(?:\s*\??->\s*(?:(set|add|setDefault|removeAll)\b|\w+\s*\(\s*' . self::NAME . '))?/i';
+
+    /** What a template does on the server. The rest is for the browser: a script there can read its address itself. */
+    private const TWIG = '/\{\{.*?\}\}|\{%.*?%\}/s';
+
+    /** Other ways to a parameter: all of them as they're written, or one by its name (`request.get('utm_source')`) */
+    private const ASKING_ADDRESS = '/\bQUERY_STRING\b|(?:->|\.)\s*(?:getQ|q)ueryString\w*'
+        . '|\brequest(?:\(\))?\s*(?:\??->|\.)\s*get\s*\(\s*(?:' . self::NAME . ')?/i';
 
     private const CACHE_KEY = 'abtestcraft.askingCode.';
     private const REMEMBERED_FOR = 30 * 86400;
@@ -109,6 +124,35 @@ final class AskingCode
         return self::in(str_ends_with($file, '.php') ? php_strip_whitespace($file) : $code);
     }
 
+    /** @return string[] What a file of the site's own asks about ads (Questions::AD) */
+    public static function aboutAds(string $file, string $code): array
+    {
+        if (!str_ends_with($file, '.php')) {
+            preg_match_all(self::TWIG, (string) preg_replace('/\{#.*?#\}/s', '', $code), $parts);
+            $code = implode("\n", $parts[0]);
+        } elseif (preg_match(self::ASKING_ADDRESS, $code) === 1) {
+            $code = php_strip_whitespace($file);
+        }
+        $asked = self::inFile($file, $code);
+        preg_match_all(self::ASKING_ADDRESS, $code, $found, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL);
+        foreach ($found as $match) {
+            $asked[] = (string) self::ofAddress($match[1] ?? null);
+        }
+
+        return self::ofAds($asked);
+    }
+
+    /**
+     * What's asked about parameters, as questions about ads
+     *
+     * @param string[] $asked
+     * @return string[]
+     */
+    private static function ofAds(array $asked): array
+    {
+        return array_values(array_unique(preg_filter('/^parameter /', Questions::AD . ' ', $asked)));
+    }
+
     /**
      * What the packages' files ask that this request used
      *
@@ -118,7 +162,7 @@ final class AskingCode
     {
         $files = [];
         foreach (self::packageFiles(get_included_files()) as $path => $file) {
-            $files[substr(md5($path, true), 0, self::HASH_BYTES)] = $file;
+            $files[substr(md5($path, true), 0, self::HASH_BYTES)] = [$path, $file];
         }
         $cache = Craft::$app->getCache();
         $installed = Craft::$app->getPath()->getVendorPath() . '/composer/installed.php';
@@ -126,10 +170,11 @@ final class AskingCode
         $known = $cache->get($key);
         ['files' => $searched, 'asked' => $asked] = is_array($known) ? $known : ['files' => '', 'asked' => []];
         $new = array_diff_key($files, array_flip(str_split($searched, self::HASH_BYTES)));
-        foreach ($new as $hash => $file) {
+        foreach ($new as $hash => [$path, $file]) {
             $questions = self::inFile($file, (string) @file_get_contents($file));
+            $ofAds = preg_match(self::NOT_ABOUT_ADS, $path) === 1 ? [] : self::ofAds($questions);
             if ($questions !== []) {
-                $asked[$hash] = $questions;
+                $asked[$hash] = [...$questions, ...$ofAds];
             }
         }
         if ($new !== []) {

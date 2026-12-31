@@ -24,6 +24,9 @@ final class Names
     public const VARIES = 'varies';
     public const NO_SCRIPT = 'noScript';
 
+    /** Why none is for everyone who's new to the site (placeForNew()) */
+    public const NOT_FOR_ALL_NEW = 'notForAllNew';
+
     private const LENGTH = 20;
 
     /** Names a version's page has at most (forVisitor()) */
@@ -43,19 +46,20 @@ final class Names
      * What a page's copies are named after: the address, the version, and what's in them. So an old copy is never
      * taken for the new one, and a page that's made again the same goes on with the same.
      *
-     * @param array{html: string, headers: array<string, string[]>, values: list<mixed>, mark: int|null} $page
+     * @param array{
+     *     html: string, headers: array<string, string[]>, values: list<mixed>, mark: int|null, join: int|null
+     * } $page
      * @return string Or why it can't have any: something in it is each visitor's own, or nothing in it would report
      *         that it was seen
      */
     public static function ofPage(string $address, int $testId, string $label, array $page, string $salt): string
     {
-        $varies = preg_split('/[\s,]+/', implode(',', $page['headers']['vary'] ?? []), -1, PREG_SPLIT_NO_EMPTY) ?: [];
         $data = [$address, $testId, $label, $page['html'], $page['headers']];
 
         return match (true) {
             $page['values'] !== [] => self::OWN_VALUES,
-            $page['mark'] === null => self::NO_SCRIPT,
-            array_filter($varies, static fn(string $name) => !self::isSameNextTime("header $name")) !== []
+            $page['mark'] === null || $page['join'] === null => self::NO_SCRIPT,
+            array_filter(self::variesBy($page), static fn(string $question) => !self::isSameNextTime($question)) !== []
                 => self::VARIES,
             default => substr(hash_hmac('sha256', serialize($data), $salt), 0, self::LENGTH),
         };
@@ -145,6 +149,57 @@ final class Names
         ));
     }
 
+    /** @return string[] The parameters of ads that code on the page could choose something by: `utm_source`, or `*` */
+    public static function askedOfAds(KnownVersion $known): array
+    {
+        return array_values(preg_filter('/^' . Questions::AD . ' /', '', $known->seen->asked()));
+    }
+
+    /**
+     * Where the page is that everyone who's new to the site gets in this version, if it can have copies
+     *
+     * @param bool $hasParameters Whether an ad or a newsletter added something to the address they came to
+     * @param Visitor|null $visitor The one who asks the server
+     */
+    public static function placeForNew(
+        KnownVersion $known,
+        bool $hasParameters,
+        int $now,
+        ?Visitor $visitor = null,
+    ): ?int {
+        $place = $known->seen->placeForNew($hasParameters, $now, $visitor);
+        $isSame = static fn(string $question) => self::isSameForNew($question, $hasParameters);
+
+        return $place !== null && self::hasName($known->seen->pages()[$place])
+            && array_filter($known->seen->asked(), static fn(string $question) => !$isSame($question)) === []
+            ? $place : null;
+    }
+
+    /**
+     * Whether a page says that it's the same for all of them
+     *
+     * @param array{headers: array<string, string[]>} $page
+     */
+    public static function isForAllNew(array $page): bool
+    {
+        $isOther = static fn(string $question) => !self::isSameForNew($question, true);
+
+        return array_filter(self::variesBy($page), $isOther) === [];
+    }
+
+    /**
+     * What a page tells caches that it depends on (`Vary`), as questions
+     *
+     * @param array{headers: array<string, string[]>} $page
+     * @return string[]
+     */
+    private static function variesBy(array $page): array
+    {
+        $names = preg_split('/[\s,]+/', implode(',', $page['headers']['vary'] ?? []), -1, PREG_SPLIT_NO_EMPTY);
+
+        return array_map(static fn(string $name) => "header $name", $names ?: []);
+    }
+
     /** @param array{name?: string, networks: string[]} $page One that's for everyone, wherever they are */
     private static function hasName(array $page): bool
     {
@@ -157,11 +212,29 @@ final class Names
 
         return match ($of) {
             // (Only addresses without parameters have copies)
-            Questions::UNNOTICED, 'parameter' => true,
+            Questions::UNNOTICED, Questions::AD, 'parameter' => true,
             'header' => preg_match(self::HEADERS, strtolower($name)) === 1,
             // (Mostly a setting of the site's)
             'server' => $name !== '*' && !Traits::isAboutVisitor($name),
             default => false,
+        };
+    }
+
+    /**
+     * Whether everyone who's new to the site has the same answer: they have no cookies, but each their own browser.
+     * (`parameter x` says little, and FirstCopies knows whether the page shows any: only `ad x` rules them out.)
+     *
+     * @param bool $hasParameters See placeForNew()
+     */
+    private static function isSameForNew(string $question, bool $hasParameters): bool
+    {
+        [$of, $name] = explode(' ', strtolower($question), 2) + [1 => ''];
+
+        return match ($of) {
+            'cookie' => true,
+            Questions::AD => !$hasParameters,
+            'header' => $name === 'cookie' || ($name !== 'accept' && self::isSameNextTime($question)),
+            default => self::isSameNextTime($question),
         };
     }
 }

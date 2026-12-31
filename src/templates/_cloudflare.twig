@@ -11,6 +11,9 @@
 {% set hasProblem = hosts|filter(host => host.since and host.isPassed is same as(false)) is not empty %}
 {# (Hosts that were added later, or that Cloudflare refused) #}
 {% set isIncomplete = isConnected and hosts|filter(host => not host.since) is not empty %}
+{# (Cloudflare's list of tested pages: what connecting again would change about it) #}
+{% set isMissingPages = hosts|filter(host => host.missing or host.isEnding) is not empty %}
+{% set isOutdated = isMissingPages or hosts|filter(host => host.over) is not empty %}
 {% set canSwitchOn = craft.app.config.general.allowAdminChanges and not settings.isSetInConfigFile('versionCache') %}
 {% set tokenUrl = 'https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=' ~ [
     {key: 'zone_transform_rules', type: 'edit'},
@@ -26,6 +29,10 @@
     </div>
 {% endmacro %}
 
+{% macro pages(paths) %}
+    {%- for path in paths|slice(0, 5) %}<code>{{ path }}</code>{{ loop.last ? '' : ', ' }}{% endfor %}{{ paths|length > 5 ? ' and ' ~ (paths|length - 5) ~ ' more' : '' }}
+{%- endmacro %}
+
 {% macro withToken(tokenUrl, button) %}
     <ol style="margin: 8px 0 8px 18px; list-style: decimal;">
         <li><a href="{{ tokenUrl }}" target="_blank" rel="noopener">Create a token at Cloudflare</a> for the site’s domain. It needs these three permissions, so add any that aren’t there yet: <strong>Transform Rules: Edit</strong>, <strong>Cache Rules: Edit</strong> and <strong>Zone: Read</strong>.</li>
@@ -40,7 +47,7 @@
 <div class="field" data-abtc-cloudflare>
     <div class="heading"><span class="h4" style="margin: 0;">Cloudflare (new)</span></div>
     <div class="instructions">
-        <p>If the site is behind Cloudflare, visitors who come back to a tested page can get it from there, close to them, without waiting for this server. Cloudflare has a copy of each version, so everyone still sees their own.</p>
+        <p>If the site is behind Cloudflare, visitors can get tested pages from there, close to them, without waiting for this server. Cloudflare has a copy of each version, so everyone still sees their own.</p>
     </div>
 
     {% if not hosts %}
@@ -57,6 +64,13 @@
                     Not connected.
                 {% endif %}
             </p>
+            {% if host.missing %}
+                <p class="warning has-icon" style="margin: 0 0 6px;"><span class="icon" aria-hidden="true"></span><span>Cloudflare doesn’t know yet that {{ host.missing|length == 1 ? 'this page is' : 'these pages are' }} tested: {{ _self.pages(host.missing) }}. Connect again, and new visitors get {{ host.missing|length == 1 ? 'it' : 'them' }} from there too.</span></p>
+            {% elseif host.isEnding %}
+                <p class="warning has-icon" style="margin: 0 0 6px;"><span class="icon" aria-hidden="true"></span><span>Cloudflare’s list of tested pages is about to end, as it does after six months. Connect again to renew it: until then, new visitors get their first page from this server.</span></p>
+            {% elseif host.over %}
+                <p class="light" style="margin: 0 0 6px;">Still on Cloudflare’s list, but not tested any more: {{ _self.pages(host.over) }}. Connect again when it suits you, so that a page cache works there for new visitors too.</p>
+            {% endif %}
         {% endfor %}
 
         {% if isConnected %}
@@ -65,15 +79,15 @@
             {% elseif ready.all ?? 0 %}
                 {% set views = plugin.cloudflareCopies.viewsToday() %}
                 <p style="margin: 0 0 6px;">
-                    Tested pages that can have copies: {{ ready.copies }} of {{ ready.all }}. Page views from Cloudflare today: {{ views ? 'about ' ~ views|number : 'none yet' }}.
-                    {% if ready.copies < ready.all %}<span class="light">“Get help” below says why a page has none.</span>{% endif %}
+                    Tested pages that can have copies: {{ ready.copies }} of {{ ready.all }}, for new visitors too: {{ ready.forNew }}. Page views from Cloudflare today: {{ views ? 'about ' ~ views|number : 'none yet' }}.
+                    {% if ready.forNew < ready.all %}<span class="light">“Get help” below says why a page has none.</span>{% endif %}
                 </p>
             {% endif %}
         {% endif %}
 
         <div class="flex" style="margin: 10px 0 4px;">
-            {% if canSignIn and (not isConnected or hasProblem or isIncomplete) %}
-                <button type="button" class="btn{{ isConnected and not hasProblem ? '' : ' submit' }}" data-abtc-usable data-abtc-do="sign-in">{{ isConnected ? 'Connect again' : 'Connect to Cloudflare' }}</button>
+            {% if canSignIn and (not isConnected or hasProblem or isIncomplete or isOutdated) %}
+                <button type="button" class="btn{{ isConnected and not hasProblem and not isMissingPages ? '' : ' submit' }}" data-abtc-usable data-abtc-do="sign-in">{{ isConnected ? 'Connect again' : 'Connect to Cloudflare' }}</button>
             {% endif %}
             {% if isConnected %}
                 <button type="button" class="btn" data-abtc-usable data-abtc-do="check">Check now</button>
@@ -84,7 +98,7 @@
 
         {% if not isConnected %}
             {% if canSignIn %}
-                <p class="light" style="margin: 0 0 8px;">You sign in at Cloudflare and approve ABTestCraft. It adds two rules to the site’s domain, gives the access back, and checks that everything works.</p>
+                <p class="light" style="margin: 0 0 8px;">You sign in at Cloudflare and approve ABTestCraft. It adds its rules to the site’s domain, gives the access back, and checks that everything works.</p>
             {% endif %}
             {% if not settings.versionCache %}
                 <p class="light" style="margin: 0 0 8px;">{{ canSwitchOn ? 'This also switches on “Keep tested pages ready”: the copies are made of those pages.' : '“Keep tested pages ready” has to be on as well: switch it on where settings can be changed, and deploy that.' }}</p>
@@ -92,17 +106,18 @@
         {% endif %}
 
         {% if canSignIn or isConnected %}
-            <details style="margin-bottom: 8px;">
+            <details style="margin-bottom: 8px;"{{ isOutdated and not canSignIn ? ' open' }}>
                 <summary>{{ isConnected ? 'Connect again with an API token' : 'Use an API token instead' }}</summary>
                 {{ _self.withToken(tokenUrl, 'Connect') }}
             </details>
         {% else %}
-            <p style="margin: 0;">It needs two rules in the site’s domain at Cloudflare, on any plan. They’re the same for every page and test, so this is only done once:</p>
+            <p style="margin: 0;">It adds its rules to the site’s domain at Cloudflare, which works on any plan:</p>
             {{ _self.withToken(tokenUrl, 'Connect to Cloudflare') }}
         {% endif %}
 
         <details>
-            <summary>{{ isConnected ? 'See the two rules' : 'Add the two rules by hand' }}</summary>
+            <summary>{{ isConnected ? 'See the rules' : 'Add the rules by hand' }}</summary>
+            <p style="margin: 8px 0;">These two are for visitors who come back, and never change. New visitors need two more, one of them with the list of tested pages. <code>php craft abtestcraft/cloudflare/rules</code> shows all of them.</p>
             <p style="margin: 8px 0 0;"><strong>1.</strong> At Cloudflare, open the domain, then <a href="https://dash.cloudflare.com/?to=/:account/:zone/rules/overview" target="_blank" rel="noopener">Rules → Overview</a> → Create rule → <strong>URL Rewrite Rule</strong>. Choose <strong>Custom filter expression</strong> → <strong>Edit expression</strong>. Leave Path on <strong>Preserve</strong>, and set Query to <strong>Rewrite to</strong> → <strong>Dynamic</strong>.</p>
             {{ _self.text('The filter expression', cloudflare.rewriteWhen, 4) }}
             {{ _self.text('The query', cloudflare.rewriteTo, 1) }}
@@ -123,12 +138,12 @@
 
     <dialog class="abtc-cloudflare-end" aria-label="Disconnect from Cloudflare" style="max-width: 480px; padding: 24px; border: 0; border-radius: 6px; box-shadow: 0 5px 20px rgba(0, 0, 0, .3);">
         <h2 style="margin-top: 0;">Disconnect from Cloudflare?</h2>
-        <p>Visitors get every tested page from this server again. The two rules at Cloudflare then do nothing. {{ canSignIn ? 'You can leave them there, or have them removed too: you sign in at Cloudflare for that.' : 'You can leave them there, or delete them: their names start with “ABTestCraft”.' }}</p>
+        <p>Visitors get every tested page from this server again. {{ canSignIn ? 'ABTestCraft’s rules can be removed from Cloudflare as well: you sign in there for that.' : 'After that, delete ABTestCraft’s rules at Cloudflare: their names start with “ABTestCraft”.' }}</p>
         <div class="flex">
-            <button type="button" class="btn submit" data-abtc-usable data-abtc-do="disconnect">Disconnect</button>
             {% if canSignIn %}
-                <button type="button" class="btn" data-abtc-usable data-abtc-do="sign-in" data-abtc-remove>Disconnect and remove the rules</button>
+                <button type="button" class="btn submit" data-abtc-usable data-abtc-do="sign-in" data-abtc-remove>Disconnect and remove the rules</button>
             {% endif %}
+            <button type="button" class="btn{{ canSignIn ? '' : ' submit' }}" data-abtc-usable data-abtc-do="disconnect">{{ canSignIn ? 'Only disconnect' : 'Disconnect' }}</button>
             <button type="button" class="btn" data-abtc-usable data-abtc-do="cancel">Cancel</button>
         </div>
     </dialog>

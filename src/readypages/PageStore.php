@@ -58,9 +58,20 @@ final class PageStore
      */
     public function pageFor(string $label, Visitor $visitor, int $now): ?array
     {
+        $place = ($this->versions()[$label] ?? null)?->seen->placeFor($visitor);
+
+        return $place === null ? null : $this->pageAt($label, $place, $now);
+    }
+
+    /**
+     * The page in this place, if nothing on it changed
+     *
+     * @return array<string, mixed>|null See pageFor()
+     */
+    public function pageAt(string $label, int $place, int $now): ?array
+    {
         $version = $this->versions()[$label] ?? null;
-        $place = $version?->seen->placeFor($visitor);
-        if ($place === null || $version->sources === null) {
+        if ($version === null || $version->sources === null) {
             return null;
         }
         ['id' => $id, 'until' => $until] = $version->seen->pages()[$place];

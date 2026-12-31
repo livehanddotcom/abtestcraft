@@ -7,7 +7,7 @@ namespace livehand\abtestcraft\cloudflare;
 use Craft;
 use GuzzleHttp\ClientInterface;
 
-/** The few calls to Cloudflare's API that adding two rules to a zone needs */
+/** The few calls to Cloudflare's API that adding rules to a zone needs */
 final class Api
 {
     private const URL = 'https://api.cloudflare.com/client/v4';
