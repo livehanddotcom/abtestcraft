@@ -25,7 +25,9 @@ final class Login
 
     /** Our app at Cloudflare. Empty until it's public: then there's no button. */
     private const CLIENT = '';
-    private const RETURN_PAGE = 'https://abtestcraft.com/connect/cloudflare/';
+
+    /** Our page there, to the letter as our app has it. No slash at the end: the website would redirect that. */
+    private const RETURN_PAGE = 'https://abtestcraft.com/connect/cloudflare';
 
     /** How long an administrator has to approve it, in seconds */
     private const TIME = 600;

@@ -413,7 +413,7 @@ class CloudflareControllersIntegrationTest extends Unit
         $this->offerSignIn();
         $asked = $this->startSignIn();
 
-        self::assertSame(['code', 'our-app', 'S256', 'https://abtestcraft.com/connect/cloudflare/'], [
+        self::assertSame(['code', 'our-app', 'S256', 'https://abtestcraft.com/connect/cloudflare'], [
             $asked['response_type'], $asked['client_id'], $asked['code_challenge_method'], $asked['redirect_uri'],
         ]);
         self::assertSame('zone.read zone-transform-rules.write cache-settings.write', $asked['scope']);

@@ -12,7 +12,7 @@ const PHASES = {
   http_request_cache_settings: 'cache-settings.write',
 };
 /** The page of ours it returns to: our app's only registered address */
-const RETURN_PAGE = 'https://abtestcraft.com/connect/cloudflare/';
+const RETURN_PAGE = 'https://abtestcraft.com/connect/cloudflare';
 
 const answer = (status, body = '', headers = {}) => ({ status, headers, body: Buffer.from(body) });
 const json = (status, body) => answer(status, JSON.stringify(body), { 'content-type': 'application/json' });
