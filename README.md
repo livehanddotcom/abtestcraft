@@ -910,7 +910,7 @@ To add the rules by hand or with Terraform, see `./craft abtestcraft/cloudflare/
 - addresses with a query string (`?page=2`) or with more than six parts;
 - pages that Turbo or htmx load into the one that's open;
 - pages that look at something about the visitor that can be different the next time: a cookie of your site, their language, whether they're on a phone, where they came from;
-- pages with something of each visitor's own in their HTML, such as a form's security token. From Craft 5.1 on, the setting `asyncCsrfInputs` has a script load that;
+- pages with something of each visitor's own in their HTML: a form's security token (from Craft 5.1 on, the setting `asyncCsrfInputs` has a script load that), a form made with Freeform or Formie 4, or a nonce for a Content Security Policy;
 - pages that aren't ready in every version yet, as no version may be faster than another.
 
 **New visitors get a copy if, besides that:**

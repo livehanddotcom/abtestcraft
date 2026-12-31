@@ -172,6 +172,83 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->assertStringNotContainsString('Cloudflare', $this->report());
     }
 
+    private const TOKEN = 'there’s a security token of each visitor’s own in it, like a form’s (from Craft 5.1 on, the '
+        . 'setting asyncCsrfInputs has a script load that)';
+
+    /**
+     * What's each visitor's own is put in here, and the page stays ready
+     *
+     * @dataProvider ownValues
+     */
+    public function testItSaysWhatOnAPageIsEachVisitorsOwn(string $twig, string $why): void
+    {
+        $said = $this->reportWith($twig);
+
+        $this->assertStringEndsWith("\n  - Cloudflare has no copies, because of Variant: $why", $said);
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function ownValues(): array
+    {
+        $nonce = "{% set code = craft.app.security.generateRandomString(20) %}"
+            . "{% header \"Content-Security-Policy: script-src 'unsafe-inline' 'nonce-#{code}'\" %}"
+            . '<script nonce="{{ code }}">var a;</script>';
+        $asks = 'it looks at something about its visitor that can change from one visit to the next (cookie banner)';
+
+        return [
+            'a form’s token' => ['<form method="post">{{ csrfInput() }}</form>', self::TOKEN],
+            'that, and a cookie it looks at' => [
+                "{{ csrfInput() }}{{ craft.app.request.rawCookies.has('banner') ? 'Hello' }}", "$asks, and " . self::TOKEN,
+            ],
+            'a nonce' => [
+                $nonce,
+                'its scripts have a nonce for the Content-Security-Policy, and only this server can make one for each visitor',
+            ],
+        ];
+    }
+
+    /**
+     * (Freeform also looks at a header of its monitoring service's, which no visitor sends)
+     *
+     * @dataProvider ownForms
+     * @group needs-forms
+     */
+    public function testItSaysThatAPluginsFormIsEachVisitorsOwn(string $twig, string $plugin, string $field): void
+    {
+        $said = $this->reportWith($twig);
+
+        // (Formie 3 only has Craft's token in its form)
+        $why = str_contains($this->visit(109)['body'], "name=\"$field\"")
+            ? "there’s a $plugin form on it, and only this server can make one for each visitor"
+            : self::TOKEN;
+        $this->assertStringEndsWith("\n  - Cloudflare has no copies, because of Variant: $why", $said);
+    }
+
+    /** @return string[][] The form, its plugin, and a field with something of each visitor's own */
+    public static function ownForms(): array
+    {
+        return [
+            'Freeform' => ['{{ freeform.form("question").render() }}{{ csrfInput() }}', 'Freeform', 'freeform_payload'],
+            'Formie' => ['{{ craft.formie.renderForm("contact") }}', 'Formie', 'requestToken'],
+        ];
+    }
+
+    /** What "Get help" says about a page with this on it, once it's ready */
+    private function reportWith(string $twig): string
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        Connection::begin(Address::host($this->baseUrl));
+        $this->addToPage($twig);
+        // (Freeform tidies up once an hour, during someone's visit: nobody else gets that page)
+        $this->visit(104);
+        $this->threeComputersAndAPhone();
+        $said = $this->report();
+        $this->assertMatchesRegularExpression('/\n  - Variant: ready until /', $said);
+
+        return $said;
+    }
+
     public function testItSaysWhetherNewVisitorsGetTheirFirstPageFromCloudflare(): void
     {
         $this->keepReady();

@@ -59,16 +59,19 @@ final class CloudflareNamesTest extends Unit
         $this->assertNotSame($control, $this->nameFor($versions, 'control'));
     }
 
-    /** @dataProvider versionsWithout */
-    public function testNobodyGetsOneUntilEveryVersionHasOne(\Closure $other, ?string $why): void
+    /**
+     * @dataProvider versionsWithout
+     * @param string[]|null $why
+     */
+    public function testNobodyGetsOneUntilEveryVersionHasOne(\Closure $other, ?array $why): void
     {
         $versions = array_filter(['control' => $this->version('one'), 'variant' => $other($this)]);
 
         $this->assertNull($this->nameFor($versions, 'control'));
         $this->assertNull($this->nameFor($versions, 'variant'));
-        $this->assertNull(Names::obstacle($versions['control']));
+        $this->assertSame([], Names::obstacles($versions['control']));
         if ($why !== null) {
-            $this->assertSame($why, Names::obstacle($versions['variant']));
+            $this->assertSame($why, Names::obstacles($versions['variant']));
         }
         // (Nobody gets a version whose share is 0)
         $this->assertNotNull($this->nameFor($versions, 'control', shares: ['control' => 100]));
@@ -78,13 +81,16 @@ final class CloudflareNamesTest extends Unit
     {
         return [
             'nothing known' => [static fn() => null, null],
-            'seen in two networks' => [static fn(self $test) => $test->version('other', networks: 2), Names::NETWORKS],
-            'it asks for a cookie' => [static fn(self $test) => $test->version('other', ['cookie popup']), Names::ASKS],
-            'a form token in it' => [
-                static fn(self $test) => $test->version('other', name: Names::OWN_VALUES), Names::OWN_VALUES,
-            ],
+            'seen in two networks' => [static fn(self $test) => $test->version('other', networks: 2), [Names::NETWORKS]],
+            'it asks for a cookie' => [static fn(self $test) => $test->version('other', ['cookie popup']), [Names::ASKS]],
+            'a form token in it' => [static fn(self $test) => $test->version('other', name: Names::TOKEN), [Names::TOKEN]],
             'without the script' => [
-                static fn(self $test) => $test->version('other', name: Names::NO_SCRIPT), Names::NO_SCRIPT,
+                static fn(self $test) => $test->version('other', name: Names::NO_SCRIPT), [Names::NO_SCRIPT],
+            ],
+            // (Whoever changes one of them shouldn't have to wait to hear of the other)
+            'a form token and a cookie' => [
+                static fn(self $test) => $test->version('other', ['cookie popup'], name: Names::TOKEN),
+                [Names::ASKS, Names::TOKEN],
             ],
         ];
     }
@@ -136,6 +142,7 @@ final class CloudflareNamesTest extends Unit
         $same = [
             Questions::UNNOTICED, 'parameter color', 'parameter *', 'ad utm_source', 'header accept', 'header Accept-Encoding',
             'header x-requested-with', 'header hx-request', 'header turbo-frame', 'header x-craft-token',
+            'header x-form-monitor-form-id',
             'header sec-fetch-dest', 'header host', 'header x-forwarded-proto', 'server SITE_ENV',
         ];
         $other = [
@@ -189,7 +196,7 @@ final class CloudflareNamesTest extends Unit
     public function testNobodyNewGetsACopyOfAPageWithoutAName(): void
     {
         $this->assertSame(0, Names::placeForNew($this->versionForNew(), false, self::NOW));
-        $this->assertNull(Names::placeForNew($this->versionForNew(name: Names::OWN_VALUES), false, self::NOW));
+        $this->assertNull(Names::placeForNew($this->versionForNew(name: Names::TOKEN), false, self::NOW));
     }
 
     public function testWhichParametersOfAdsAreAskedFor(): void
@@ -266,7 +273,11 @@ final class CloudflareNamesTest extends Unit
         ];
         $this->assertCount(7, array_unique($names));
 
-        $this->assertSame(Names::OWN_VALUES, $name(['values' => ['token']]));
+        $own = static fn(string ...$kinds) => $name(['values' => array_map(static fn($kind) => [5, $kind, []], $kinds)]);
+        $this->assertSame(Names::TOKEN, $own('token', 'token'));
+        $this->assertSame(Names::NONCE, $own('nonce', 'token'));
+        $this->assertSame(Names::FREEFORM, $own('token', 'formie', 'freeform'), 'The form plugin’s: nothing else would help');
+        $this->assertSame(Names::TOKEN, $own('a kind that’s new'), 'Never a name');
         $this->assertSame(Names::NO_SCRIPT, $name(['mark' => null]));
         $this->assertSame(Names::NO_SCRIPT, $name(['join' => null]));
         $varies = static fn(string ...$vary) => $name(['headers' => ['vary' => $vary]]);

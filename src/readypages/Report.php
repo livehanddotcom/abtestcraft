@@ -132,7 +132,7 @@ final class Report
         $tested = array_filter(self::pages(), static fn(array $page) => !$page['isBelow']);
         $ready = array_filter($tested, static fn(array $page) => self::versionsWaitedFor($page) === []);
         $copies = array_filter($ready, static fn(array $page) => array_filter(array_map(
-            static fn(string $label) => Names::obstacle($page['versions'][$label]),
+            static fn(string $label) => Names::obstacles($page['versions'][$label]),
             ReadyPagesService::versionsOf($page['test']),
         )) === []);
 
@@ -273,14 +273,13 @@ final class Report
         }
         foreach (ReadyPagesService::versionsOf($test) as $label) {
             $known = $versions[$label] ?? null;
-            $obstacle = $known === null ? Names::NETWORKS : Names::obstacle($known);
-            if ($obstacle !== null) {
-                $asked = $known !== null && $obstacle === Names::ASKS
-                    ? ' (' . self::inWords(Names::askedAgain($known)) . ')'
-                    : '';
+            $obstacles = $known === null ? [Names::NETWORKS] : Names::obstacles($known);
+            if ($obstacles !== []) {
+                $asked = $known === null ? [] : Names::askedAgain($known);
 
                 return "Cloudflare has no copies, because of {$test->getVersionLabel($label)}: "
-                    . Status::why($obstacle) . $asked;
+                    . implode(', and ', array_map(static fn(string $obstacle) => Status::why($obstacle)
+                        . ($obstacle === Names::ASKS ? ' (' . self::inWords($asked) . ')' : ''), $obstacles));
             }
         }
         $result = ABTestCraft::getInstance()->cloudflareCheck->status($address)[0];

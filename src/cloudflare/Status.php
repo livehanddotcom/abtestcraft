@@ -155,15 +155,20 @@ final class Status
         };
     }
 
-    /** Why a version of a page has no copies (Names::obstacle()) */
+    /** Why a version of a page has no copies (Names::obstacles()) */
     public static function why(string $obstacle): string
     {
+        $isMadeHere = ', and only this server can make one for each visitor';
+
         return match ($obstacle) {
             Names::NETWORKS => 'no page is ready that visitors in three networks got',
             Names::ASKS => 'it looks at something about its visitor that can change from one visit to the next',
             Names::VARIES => 'it says that it depends on something about its visitor (Vary)',
             Names::NO_SCRIPT => 'the plugin’s script isn’t in it as it was made: something changes the page’s HTML',
-            default => 'something on it is each visitor’s own, like a form’s security token (from Craft 5.1 on, the '
+            Names::FREEFORM => "there’s a Freeform form on it$isMadeHere",
+            Names::FORMIE => "there’s a Formie form on it$isMadeHere",
+            Names::NONCE => "its scripts have a nonce for the Content-Security-Policy$isMadeHere",
+            default => 'there’s a security token of each visitor’s own in it, like a form’s (from Craft 5.1 on, the '
                 . 'setting asyncCsrfInputs has a script load that)',
         };
     }

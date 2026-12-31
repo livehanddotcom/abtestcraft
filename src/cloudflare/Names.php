@@ -17,12 +17,17 @@ use livehand\abtestcraft\readypages\Visitor;
  */
 final class Names
 {
-    /** Why a version of a page has no copies (obstacle()) */
+    /** Why a version of a page has no copies (obstacles()) */
     public const ASKS = 'asks';
     public const NETWORKS = 'networks';
-    public const OWN_VALUES = 'ownValues';
     public const VARIES = 'varies';
     public const NO_SCRIPT = 'noScript';
+
+    /** The same, about what's each visitor's own in it: as OwnValues calls the kinds */
+    public const FREEFORM = 'freeform';
+    public const FORMIE = 'formie';
+    public const NONCE = 'nonce';
+    public const TOKEN = 'token';
 
     /** Why none is for everyone who's new to the site (placeForNew()) */
     public const NOT_FOR_ALL_NEW = 'notForAllNew';
@@ -34,20 +39,22 @@ final class Names
 
     /**
      * Headers with the same value the next time a visitor opens the page in a tab: it's in the address, or what their
-     * browser can show, or only a script sends it. Not the browser's name ("Request desktop site" changes that), its
-     * language, dark mode or "do not track": someone can switch those between two visits.
+     * browser can show, or only a script or a service sends it (Freeform's monitoring, for one). Not the browser's
+     * name ("Request desktop site" changes that), its language, dark mode or "do not track": someone can switch those
+     * between two visits.
      */
     private const HEADERS = '/^(?:host|x-forwarded-(?:proto|host|port)|x-original-host|front-end-https'
         . '|x-http-method-override|x-craft-.*|x-registered-.*|x-debug.*|content-type|authorization'
         . '|accept(?:-(?:encoding|charset))?|sec-fetch-(?:dest|mode)'
-        . '|x-requested-with|origin|x-p?jax.*|hx-.*|turbo-.*|x-inertia.*|x-livewire.*|x-up-.*)$/';
+        . '|x-requested-with|origin|x-p?jax.*|hx-.*|turbo-.*|x-inertia.*|x-livewire.*|x-up-.*|x-form-monitor-.*)$/';
 
     /**
      * What a page's copies are named after: the address, the version, and what's in them. So an old copy is never
      * taken for the new one, and a page that's made again the same goes on with the same.
      *
      * @param array{
-     *     html: string, headers: array<string, string[]>, values: list<mixed>, mark: int|null, join: int|null
+     *     html: string, headers: array<string, string[]>, values: list<array{int, string, array<int, mixed>}>,
+     *     mark: int|null, join: int|null
      * } $page
      * @return string Or why it can't have any: something in it is each visitor's own, or nothing in it would report
      *         that it was seen
@@ -55,9 +62,12 @@ final class Names
     public static function ofPage(string $address, int $testId, string $label, array $page, string $salt): string
     {
         $data = [$address, $testId, $label, $page['html'], $page['headers']];
+        $own = array_column($page['values'], 1);
 
         return match (true) {
-            $page['values'] !== [] => self::OWN_VALUES,
+            // (Of several, one that nobody can have a script load)
+            $page['values'] !== [] =>
+                current(array_intersect([self::FREEFORM, self::FORMIE, self::NONCE], $own)) ?: self::TOKEN,
             $page['mark'] === null || $page['join'] === null => self::NO_SCRIPT,
             array_filter(self::variesBy($page), static fn(string $question) => !self::isSameNextTime($question)) !== []
                 => self::VARIES,
@@ -125,19 +135,18 @@ final class Names
         return 'c' . substr(hash('sha256', "$page.$number"), 0, 19);
     }
 
-    /** Why a version of a page that's ready has no copies, for people. Null if it has some. */
-    public static function obstacle(KnownVersion $known): ?string
+    /** @return string[] Why a version of a page that's ready has no copies, for people. None if it has some. */
+    public static function obstacles(KnownVersion $known): array
     {
         $pages = array_filter($known->seen->pages(), static fn(array $page) => $page['shared']);
-        $names = array_column($pages, 'name');
-        $reasons = array_filter($names, static fn(string $name) => strlen($name) !== self::LENGTH);
+        $isNamed = array_filter($pages, static fn(array $page) => self::hasName($page)) !== [];
+        $asks = self::askedAgain($known) === [] ? [] : [self::ASKS];
+        $inThem = $isNamed ? [] : array_unique(array_filter(
+            array_column($pages, 'name'),
+            static fn(string $name) => strlen($name) !== self::LENGTH,
+        ));
 
-        return match (true) {
-            self::askedAgain($known) !== [] => self::ASKS,
-            array_filter($pages, static fn(array $page) => self::hasName($page)) !== [] => null,
-            $reasons !== [] => reset($reasons),
-            default => self::NETWORKS,
-        };
+        return [...$asks, ...$inThem] ?: ($isNamed ? [] : [self::NETWORKS]);
     }
 
     /** @return string[] What the page asks that can have another answer the next time: a cookie, whether it's a phone */
