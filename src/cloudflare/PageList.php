@@ -53,18 +53,28 @@ final class PageList
     }
 
     /**
-     * Tests' own pages that aren't on the list Cloudflare got, as they were added since. None where it isn't known what
-     * it has.
+     * Tests' own pages that aren't on the list Cloudflare goes by: they were added since it got that, or it has ended.
+     * None where it isn't known what it has.
      *
      * @return string[]
      */
     public static function missing(string $host): array
     {
         $listed = Connection::pages($host);
+        if ($listed === null) {
+            return [];
+        }
+        $own = self::thatFit($host, self::ownPages(self::testsOn($host)));
 
-        return $listed === null
-            ? []
-            : array_values(array_diff(self::thatFit($host, self::ownPages(self::testsOn($host))), $listed['paths']));
+        return array_values(array_diff($own, self::hasEnded($host) ? [] : $listed['paths']));
+    }
+
+    /** Whether Cloudflare no longer goes by its list, as nobody renewed it in time (NewVisitorRules::until()) */
+    public static function hasEnded(string $host): bool
+    {
+        $listed = Connection::pages($host);
+
+        return $listed !== null && $listed['paths'] !== [] && $listed['until'] <= time();
     }
 
     /**
@@ -98,7 +108,7 @@ final class PageList
         return Setup::token() !== '' && self::problem($host) === null;
     }
 
-    /** Whether a test's own page isn't on it yet (missing()), and somebody has to connect again for that */
+    /** Whether a test's own page isn't on it (missing()), and somebody has to connect again for that */
     public static function lacks(Test $test): bool
     {
         $host = Address::host((string) Address::ofPage((int) $test->siteId, ''));

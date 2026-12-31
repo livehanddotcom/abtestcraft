@@ -153,6 +153,10 @@ class CloudflarePageListIntegrationTest extends Unit
         self::assertGreaterThan(80, count($listed));
         self::assertSame([], NewVisitorRules::pathsIn(NewVisitorRules::numberWhen(self::HOST, [])));
         self::assertSame(['/'], NewVisitorRules::pathsIn(NewVisitorRules::numberWhen(self::HOST, ['/'])));
+        self::assertSame([true, false], array_map(
+            static fn(array $pages) => NewVisitorRules::number(self::HOST, $pages)['enabled'],
+            [['/'], []],
+        ), 'One that’s off doesn’t count towards what a plan allows');
     }
 
     public function testConnectingPutsTheListInAndLeavesOthers(): void
@@ -183,21 +187,24 @@ class CloudflarePageListIntegrationTest extends Unit
         $this->asker()->connect(self::HOST);
         self::assertSame([], $this->cloudflare->changes);
 
-        // Neither host's list takes the other's away
+        // Neither host's list takes the other's away. (There are no tests there any more: its rule is off.)
         $this->asker()->connect(self::OTHER_HOST);
-        self::assertCount(2, $this->cloudflare->ids(Setup::REWRITE), 'No tests there any more');
+        self::assertSame([$first['id'], $third['id'], $others], $this->cloudflare->ids(Setup::REWRITE));
+        self::assertSame([$first['id'], $third['id']], $this->cloudflare->active(Setup::REWRITE));
         self::assertContains($page, $this->inRule());
-        $this->asker()->removeRules(self::HOST);
-        self::assertSame([], $this->cloudflare->ids(Setup::REWRITE));
-        self::assertSame([], $this->cloudflare->ids(Setup::HEADERS));
     }
 
-    /** A site for trying things out is often in the same zone as the live one */
-    public function testRemovingLeavesWhatAnotherInstallNeeds(): void
+    /**
+     * A site for trying things out is often in the same zone as the live one. That one can be without any pages for new
+     * visitors, as it asks them for consent first: those who come back need the others all the same.
+     *
+     * @dataProvider othersPages
+     */
+    public function testRemovingLeavesWhatAnotherInstallNeeds(array $pages): void
     {
         $this->tested();
         $this->asker()->connect(self::HOST);
-        $theirs = NewVisitorRules::number(self::OTHER_HOST, ['/cart']);
+        $theirs = NewVisitorRules::number(self::OTHER_HOST, $pages);
         $others = $this->cloudflare->add(Setup::REWRITE, $theirs);
         [$first] = $this->cloudflare->ids(Setup::REWRITE);
 
@@ -218,7 +225,12 @@ class CloudflarePageListIntegrationTest extends Unit
         }
     }
 
-    public function testTheListFollowsTheTestsAndGoesWithTheLast(): void
+    public static function othersPages(): array
+    {
+        return ['with a tested page' => [['/cart']], 'without any' => [[]]];
+    }
+
+    public function testTheListFollowsTheTestsAndIsOffAfterTheLast(): void
     {
         $one = $this->tested();
         $this->asker()->connect(self::HOST);
@@ -247,22 +259,54 @@ class CloudflarePageListIntegrationTest extends Unit
         $this->asker()->connect(self::HOST);
         self::assertSame([], array_intersect([$one, $other, $below], $this->inRule()));
         self::assertTrue(PageList::isCurrent(self::HOST));
+
+        // (This site can have tests of its own) Without any it's there, and does nothing until there's a page for it
+        $settings = ABTestCraft::getInstance()->getSettings();
+        $this->restore[] = static fn() => $settings->requireConsent = false;
+        $settings->requireConsent = true;
+        $this->asker()->connect(self::HOST);
+        self::assertSame([$id, false], [$this->thirdRule()['id'], $this->thirdRule()['enabled']]);
+        self::assertStringContainsString('off', $this->thirdRule()['description']);
+        $settings->requireConsent = false;
+        $another = $this->tested();
+        $this->asker()->connect(self::HOST);
+        self::assertSame([$id, true], [$this->thirdRule()['id'], $this->thirdRule()['enabled']]);
+        self::assertSame([$another], $this->ofMine($this->inRule()));
     }
 
     /** One that's forgotten, on a site whose plugin was uninstalled, doesn't cost anything for good */
     public function testTheThirdRuleEndsUnlessItIsRenewed(): void
     {
-        $this->tested();
+        $page = $this->tested();
+        $test = ABTestCraft::getInstance()->tests->getTestById($this->testIds[0]);
         $this->asker()->connect(self::HOST);
         $until = Connection::pages(self::HOST)['until'];
+        $is = static fn() => [
+            PageList::isCurrent(self::HOST), PageList::hasEnded(self::HOST), PageList::lacks($test),
+            Check::isListed('https://' . self::HOST . $page),
+        ];
         CloudflareClock::$later = 140 * 86400;
-        self::assertTrue(PageList::isCurrent(self::HOST));
+        self::assertSame([true, false, false, true], $is());
 
         CloudflareClock::$later = 152 * 86400;
-        self::assertFalse(PageList::isCurrent(self::HOST));
-        $this->asker()->connect(self::HOST);
+        self::assertSame([false, false, false, true], $is());
+        self::assertStringEndsWith('keeps them apart.', $this->said());
 
-        self::assertTrue(PageList::isCurrent(self::HOST));
+        // Nobody did: the page is no longer on it, and the reason is said wherever the site's state is
+        CloudflareClock::$later = $until - time();
+        $this->zone(['listedAfter' => 100]);
+        self::assertSame([false, true, true, false], $is());
+        self::assertSame([$page], $this->ofMine(PageList::missing(self::HOST)));
+        self::assertStringEndsWith('New visitors get their first page from this server again: Cloudflare’s list of '
+            . 'tested pages lasts six months, and they’re over. Connect again.', $this->said());
+        $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = FakeCloudflare::TOKEN;
+        self::assertStringEndsWith('keeps them apart.', $this->said(), 'That’s renewed by itself');
+        unset($_ENV[Setup::TOKEN], $_SERVER[Setup::TOKEN]);
+        $this->asker()->connect(self::HOST);
+        $this->zone();
+
+        self::assertSame([true, false, false, true], $is());
+        self::assertStringEndsWith('keeps them apart.', $this->said());
         self::assertGreaterThan($until + 150 * 86400, Connection::pages(self::HOST)['until']);
     }
 
@@ -397,7 +441,7 @@ class CloudflarePageListIntegrationTest extends Unit
         self::assertGreaterThan(0, $zone->askedAsNew);
         self::assertSame(Probe::QUERY_LOST, ABTestCraft::getInstance()->cloudflareCheck
             ->last('https://' . self::HOST . '/')['forNew']);
-        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
+        self::assertCount(1, $this->cloudflare->active(Setup::REWRITE));
         self::assertNotNull(Connection::since(self::HOST));
         self::assertNull(Connection::pages(self::HOST));
 
@@ -405,7 +449,7 @@ class CloudflarePageListIntegrationTest extends Unit
         $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = FakeCloudflare::TOKEN;
         $this->zone(['listedAfter' => 100]);
         (new CheckCloudflareJob(['address' => 'https://' . self::HOST . '/']))->execute(null);
-        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
+        self::assertCount(1, $this->cloudflare->active(Setup::REWRITE));
         $host = static fn(bool $isDetailed) => Status::ofHosts($isDetailed)[self::HOST];
         $said = 'keeps them apart. New visitors still get their first page from this server: the list of tested pages '
             . 'isn’t in Cloudflare.';
@@ -482,6 +526,14 @@ class CloudflarePageListIntegrationTest extends Unit
         $mine = array_map(self::path(...), Entry::find()->id($this->pageIds)->status(null)->all());
 
         return array_values(array_intersect($paths, $mine));
+    }
+
+    /** What the settings page says about the host, once it's checked */
+    private function said(): string
+    {
+        Setup::check();
+
+        return Status::forSettings()['hosts'][self::HOST]['text'];
     }
 
     /** @return array<string, mixed>|null This host's, as it's in Cloudflare */

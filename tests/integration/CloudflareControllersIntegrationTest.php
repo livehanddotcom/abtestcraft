@@ -52,7 +52,7 @@ class CloudflareControllersIntegrationTest extends Unit
     private const HOST = 'www.example.com';
 
     private const CONNECTED = 'Connected: ABTestCraft’s rules are in Cloudflare for example.com.';
-    private const DISCONNECTED = 'Disconnected: every page comes from this server again.';
+    private const DISCONNECTED = 'Disconnected: within about ten minutes, every page comes from this server again.';
 
     private FakeCloudflare $cloudflare;
     private User $admin;
@@ -172,7 +172,8 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertStringNotContainsString(Setup::TOKEN, $page, 'One thing at a time');
 
         self::assertSame(self::CONNECTED, $this->press('connect', FakeCloudflare::TOKEN));
-        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
+        // (The third is off: no page is tested yet)
+        self::assertCount(2, $this->cloudflare->ids(Setup::REWRITE));
         self::assertCount(1, $this->cloudflare->ids(Setup::CACHE));
         self::assertCount(1, $this->cloudflare->ids(Setup::HEADERS));
         self::assertNotNull(Connection::since(self::HOST));
@@ -185,11 +186,11 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertSame('Checked: Cloudflare works.', $this->press('check'));
 
         self::assertSame(
-            self::DISCONNECTED . ' You can delete ABTestCraft’s rules at Cloudflare.',
+            self::DISCONNECTED . ' You can delete ABTestCraft’s rules at Cloudflare, unless another site needs them.',
             $this->press('disconnect'),
         );
         self::assertNull(Connection::since(self::HOST));
-        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE), 'Without a token they stay');
+        self::assertCount(2, $this->cloudflare->ids(Setup::REWRITE), 'Without a token they stay');
         self::assertStringNotContainsString('Check now', $this->settingsPage());
     }
 
@@ -213,7 +214,7 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertStringContainsString('data-abtc-do="disconnect" data-abtc-remove>Disconnect and remove', $page);
 
         $this->press('disconnect');
-        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE), 'Only what was asked for');
+        self::assertCount(2, $this->cloudflare->ids(Setup::REWRITE), 'Only what was asked for');
         $this->press('connect', '');
         self::assertSame(
             self::DISCONNECTED . ' ABTestCraft’s rules are gone from example.com.',
@@ -227,8 +228,8 @@ class CloudflareControllersIntegrationTest extends Unit
         $this->haveInEnvironment(null);
         self::assertStringStartsWith('That isn’t a token.', $this->press('connect', ''));
         $this->press('connect', FakeCloudflare::TOKEN);
-        self::assertStringEndsWith('delete ABTestCraft’s rules at Cloudflare.', $this->press('disconnect', isRemoval: true));
-        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
+        self::assertStringEndsWith('unless another site needs them.', $this->press('disconnect', isRemoval: true));
+        self::assertCount(2, $this->cloudflare->ids(Setup::REWRITE));
     }
 
     /** One that has expired, say: what's missing at Cloudflare is shown again, and why */
@@ -364,7 +365,8 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertSame(ExitCode::UNSPECIFIED_ERROR, $code);
         self::assertStringContainsString('Set ABTESTCRAFT_CLOUDFLARE_TOKEN', $said);
         [$code, $said] = $this->command('disconnect');
-        self::assertSame([ExitCode::OK, self::DISCONNECTED . "\n"], [$code, $said], 'That needs no token');
+        self::assertSame(ExitCode::OK, $code, 'That needs no token');
+        self::assertStringStartsWith(self::DISCONNECTED . "\nThe rules are still at Cloudflare. To remove them", $said);
     }
 
     public function testTheCheckCommandSaysWhatIsLeftToDo(): void
@@ -422,7 +424,7 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertSame('https://cp.example.com/admin/actions/abtestcraft/cloudflare/connected', strtok($state['to'], '?'));
 
         self::assertSame(self::CONNECTED, $this->comeBack($asked));
-        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
+        self::assertCount(2, $this->cloudflare->ids(Setup::REWRITE));
         self::assertCount(1, $this->cloudflare->ids(Setup::CACHE));
         self::assertNotNull(Connection::since(self::HOST));
         [$trade, $revoke] = $this->cloudflare->signIns;
@@ -503,7 +505,7 @@ class CloudflareControllersIntegrationTest extends Unit
         );
 
         self::assertNull(Connection::since(self::HOST));
-        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE), 'Both or neither');
+        self::assertCount(2, $this->cloudflare->ids(Setup::REWRITE), 'All or none');
     }
 
     public function testWhenThereIsAButtonToSignIn(): void
@@ -571,7 +573,14 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertStringNotContainsString("btn submit\" $button", $page);
 
         CloudflareClock::$later = 160 * 86400;
-        self::assertStringContainsString('list of tested pages only lasts six months', $this->settingsPage());
+        self::assertStringContainsString('six months, and they’re nearly over. Connect again', $this->settingsPage());
+        CloudflareClock::$later = 190 * 86400;
+        $page = $this->settingsPage();
+        self::assertStringContainsString('six months, and they’re over. Connect again.', $page);
+        self::assertStringContainsString("btn submit\" $button", $page);
+        foreach (['nearly over', 'doesn’t know yet', 'not tested any more'] as $other) {
+            self::assertStringNotContainsString($other, $page, 'Once is enough');
+        }
         CloudflareClock::$later = 0;
         $isTested->value = false;
         self::assertStringContainsString("not tested any more: <code>$path</code>, <code>/over</code>", $this->settingsPage());
@@ -610,7 +619,7 @@ class CloudflareControllersIntegrationTest extends Unit
         $this->press('check');
         self::assertStringNotContainsString('New visitors still get', $this->settingsPage());
         Connection::setPages(self::HOST, ['/']);
-        self::assertStringContainsString('third rule doesn’t name this page. Connect again.', $this->settingsPage());
+        self::assertStringContainsString('third rule doesn’t name this page, or its six months are', $this->settingsPage());
     }
 
     public function testTheRulesCommandShowsAllOfThem(): void
@@ -620,11 +629,17 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertStringContainsString(Rules::rewriteWhen(), $said);
         self::assertStringContainsString(Rules::cacheWhen(), $said);
         self::assertStringContainsString('New visitors need two more', $said);
+        // (Cloudflare asks for one, and whoever deletes them later looks for these)
+        self::assertSame(['ABTestCraft 1', 'ABTestCraft 2'], self::namesIn($said));
 
         $this->haveOnePageTested();
         [, $said] = $this->command('rules');
         self::assertStringContainsString(NewVisitorRules::numberWhen(self::HOST, ['/a-page-of-this-test']), $said);
         self::assertStringContainsString(NewVisitorRules::queryTo(), $said);
+        self::assertSame(
+            ['ABTestCraft 1', 'ABTestCraft 2', 'ABTestCraft 3 for ' . self::HOST, 'ABTestCraft 4'],
+            self::namesIn($said),
+        );
         [, $said] = $this->command('rules', ['json' => true]);
         self::assertEquals([
             Setup::REWRITE => [Rules::rewrite(), NewVisitorRules::number(self::HOST, ['/a-page-of-this-test'])],
@@ -727,6 +742,14 @@ class CloudflareControllersIntegrationTest extends Unit
         ]);
 
         return html_entity_decode($html, ENT_QUOTES);
+    }
+
+    /** @return string[] The names that the command `rules` gives them */
+    private static function namesIn(string $said): array
+    {
+        preg_match_all('/^Rule name: (.+)$/m', $said, $names);
+
+        return $names[1];
     }
 
     /** Cloudflare in front of the site, for the check */

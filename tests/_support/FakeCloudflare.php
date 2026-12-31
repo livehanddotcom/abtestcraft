@@ -61,6 +61,14 @@ final class FakeCloudflare
         return array_column($this->rules[$phase] ?? [], 'id');
     }
 
+    /** @return string[] The IDs of those that are switched on: the others don't count towards what a plan allows */
+    public function active(string $phase): array
+    {
+        $isOn = static fn(array $rule) => $rule['enabled'] ?? true;
+
+        return array_column(array_filter($this->rules[$phase] ?? [], $isOn), 'id');
+    }
+
     private function answer(RequestInterface $request): Response
     {
         $early = $this->before ? ($this->before)($request) : null;
@@ -99,15 +107,15 @@ final class FakeCloudflare
         }
         $id = $match[3] ?? '';
         $at = array_search($id, $this->ids($phase), true);
-        // (Ones that are switched off don't count)
-        $active = array_filter($this->rules[$phase] ?? [], static fn(array $rule) => $rule['enabled'] ?? true);
-        if ($method === 'POST' && count($active) >= $this->most) {
-            $message = 'exceeded the maximum number of rules in the phase %s: %d out of %d';
-
-            return self::error(400, 50001, sprintf($message, $phase, $this->most + 1, $this->most));
-        }
         [$rules, $next] = [$this->rules, $this->next];
         $response = $this->run($method, $phase, ($match[2] ?? '') !== '', $id, $at, $body);
+        $active = count($this->active($phase));
+        if (in_array($method, ['POST', 'PATCH'], true) && $active > $this->most) {
+            [$this->rules, $this->next] = [$rules, $next];
+            $message = 'exceeded the maximum number of rules in the phase %s: %d out of %d';
+
+            return self::error(400, 50001, sprintf($message, $phase, $active, $this->most));
+        }
         if ($isTrial && $response->getStatusCode() === 200) {
             [$this->rules, $this->next] = [$rules, $next];
 

@@ -136,7 +136,7 @@ test('they disconnect, and Cloudflare is as it was', async () => {
   await owner.shot('7-disconnect');
   await press('Disconnect and remove the rules');
   await approve('8-remove');
-  assert.match(await said(), /^Disconnected: every page comes from this server again\. ABTestCraft’s rules are gone from example\.com\.$/);
+  assert.match(await said(), /^Disconnected: within about ten minutes, every page comes from this server again\. ABTestCraft’s rules are gone from example\.com\.$/);
   await look('9-disconnected');
   const { rules, tokens } = await account();
   assert.deepEqual([names({ rules }).flat(), tokens], [[], {}]);

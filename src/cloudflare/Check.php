@@ -249,12 +249,12 @@ final class Check extends Component
         return is_array($result) ? $result : [null, 0, null];
     }
 
-    /** Whether a page is on the list that Cloudflare got from here, at this time or later */
+    /** Whether a page is on the list that Cloudflare got from here, at this time or later, and still goes by */
     public static function isListed(string $address, int $since = 0): bool
     {
         $listed = Connection::pages(Address::host($address));
 
-        return $listed !== null && $listed['since'] >= $since
+        return $listed !== null && $listed['since'] >= $since && $listed['until'] > time()
             && in_array(Address::path($address), $listed['paths'], true);
     }
 

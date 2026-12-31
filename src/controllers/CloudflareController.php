@@ -13,6 +13,7 @@ use livehand\abtestcraft\cloudflare\CloudflareException;
 use livehand\abtestcraft\cloudflare\Connection;
 use livehand\abtestcraft\cloudflare\Login;
 use livehand\abtestcraft\cloudflare\Setup;
+use livehand\abtestcraft\cloudflare\Status;
 use yii\log\Target;
 use yii\web\Response;
 
@@ -79,7 +80,7 @@ final class CloudflareController extends Controller
         $this->disconnect();
 
         return $this->answer(
-            'Disconnected: every page comes from this server again. You can delete ABTestCraft’s rules at Cloudflare.',
+            Status::DISCONNECTED . ' You can delete ABTestCraft’s rules at Cloudflare, unless another site needs them.',
         );
     }
 
@@ -154,7 +155,7 @@ final class CloudflareController extends Controller
             static fn(Setup $setup, string $host) => $setup->removeRules($host),
         );
         $sentences = [
-            'Disconnected: every page comes from this server again.',
+            Status::DISCONNECTED,
             $zones === [] ? '' : 'ABTestCraft’s rules are gone from ' . implode(', ', array_unique($zones)) . '.',
             ...array_unique($problems),
         ];

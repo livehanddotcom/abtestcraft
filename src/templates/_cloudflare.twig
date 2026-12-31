@@ -24,11 +24,11 @@
     {key: 'zone', type: 'read'},
 ]|json_encode|url_encode ~ '&accountId=*&zoneId=all&name=ABTestCraft' %}
 
-{% macro text(label, value, rows) %}
-    <p style="margin: 8px 0 2px;">{{ label }}</p>
+{% macro text(rule, what, value, rows) %}
+    <p style="margin: 8px 0 2px;">The {{ what }}</p>
     <div class="flex flex-nowrap" style="align-items: flex-start;">
-        <textarea class="text fullwidth code" rows="{{ rows }}" readonly data-abtc-usable aria-label="{{ label }}" style="font-size: 11px;">{{ value }}</textarea>
-        <button type="button" class="btn small" data-abtc-usable data-abtc-do="copy">Copy</button>
+        <textarea class="text fullwidth code" rows="{{ rows }}" readonly data-abtc-usable aria-label="The {{ what }} of rule {{ rule }}" style="font-size: 11px;">{{ value }}</textarea>
+        <button type="button" class="btn small" data-abtc-usable data-abtc-do="copy">Copy<span class="visually-hidden"> the {{ what }} of rule {{ rule }}</span></button>
     </div>
 {% endmacro %}
 
@@ -129,17 +129,17 @@
         <details>
             <summary>{{ isConnected ? 'See the rules' : 'Add the rules by hand' }}</summary>
             <p style="margin: 8px 0;">These two are for visitors who come back, and never change. New visitors need two more, one of them with the list of tested pages. <code>php craft abtestcraft/cloudflare/rules</code> shows all of them.</p>
-            <p style="margin: 8px 0 0;"><strong>1.</strong> At Cloudflare, open the domain, then <a href="https://dash.cloudflare.com/?to=/:account/:zone/rules/overview" target="_blank" rel="noopener">Rules → Overview</a> → Create rule → <strong>URL Rewrite Rule</strong>. Choose <strong>Custom filter expression</strong> → <strong>Edit expression</strong>. Leave Path on <strong>Preserve</strong>, and set Query to <strong>Rewrite to</strong> → <strong>Dynamic</strong>.</p>
-            {{ _self.text('The filter expression', cloudflare.rewriteWhen, 4) }}
-            {{ _self.text('The query', cloudflare.rewriteTo, 1) }}
-            <p style="margin: 14px 0 0;"><strong>2.</strong> Then <a href="https://dash.cloudflare.com/?to=/:account/:zone/caching/cache-rules" target="_blank" rel="noopener">Caching → Cache Rules</a> → Create rule. Choose <strong>Custom filter expression</strong> → <strong>Edit expression</strong>, then:</p>
+            <p style="margin: 8px 0 0;"><strong>1.</strong> At Cloudflare, open the domain, then <a href="https://dash.cloudflare.com/?to=/:account/:zone/rules/overview" target="_blank" rel="noopener">Rules → Overview</a> → Create rule → <strong>URL Rewrite Rule</strong>. Name it <strong>ABTestCraft 1</strong>. Choose <strong>Custom filter expression</strong> → <strong>Edit expression</strong>. Leave Path on <strong>Preserve</strong>, and set Query to <strong>Rewrite to</strong> → <strong>Dynamic</strong>.</p>
+            {{ _self.text(1, 'filter expression', cloudflare.rewriteWhen, 4) }}
+            {{ _self.text(1, 'query', cloudflare.rewriteTo, 1) }}
+            <p style="margin: 14px 0 0;"><strong>2.</strong> Then <a href="https://dash.cloudflare.com/?to=/:account/:zone/caching/cache-rules" target="_blank" rel="noopener">Caching → Cache Rules</a> → Create rule. Name it <strong>ABTestCraft 2</strong>. Choose <strong>Custom filter expression</strong> → <strong>Edit expression</strong>, then:</p>
             <ul style="margin: 4px 0 0 18px; list-style: disc;">
                 <li>Cache eligibility: <strong>Eligible for cache</strong></li>
                 <li>Edge TTL: <strong>Use cache control-header if present, bypass cache if not</strong></li>
                 <li>Browser TTL: <strong>Respect origin</strong></li>
                 <li>Place at: <strong>Last</strong></li>
             </ul>
-            {{ _self.text('The filter expression', cloudflare.cacheWhen, 3) }}
+            {{ _self.text(2, 'filter expression', cloudflare.cacheWhen, 3) }}
             <p style="margin: 8px 0;">For Terraform or the API: <code>php craft abtestcraft/cloudflare/rules --json</code></p>
             {% if not isConnected %}
                 <button type="button" class="btn" data-abtc-usable data-abtc-do="check">I’ve added them: check and connect</button>
@@ -149,7 +149,7 @@
 
     <dialog class="abtc-cloudflare-end" aria-label="Disconnect from Cloudflare" style="max-width: 480px; padding: 24px; border: 0; border-radius: 6px; box-shadow: 0 5px 20px rgba(0, 0, 0, .3);">
         <h2 style="margin-top: 0;">Disconnect from Cloudflare?</h2>
-        <p>Visitors get every tested page from this server again. {{ connect ? 'ABTestCraft’s rules can be removed from Cloudflare as well' ~ (canSignIn ? ': you sign in there for that.' : '.') : 'After that, delete ABTestCraft’s rules at Cloudflare: their names start with “ABTestCraft”.' }}</p>
+        <p>Within about ten minutes, visitors get every tested page from this server again. {{ connect ? 'ABTestCraft’s rules can be removed from Cloudflare as well' ~ (canSignIn ? ': you sign in there for that.' : '.') : 'After that, delete ABTestCraft’s rules at Cloudflare: their names start with “ABTestCraft”. If another site in the same domain uses it too, only delete the one that names this site.' }}</p>
         <div class="flex">
             {% if connect %}
                 <button type="button" class="btn submit" data-abtc-usable data-abtc-do="{{ hasToken ? 'disconnect' : 'sign-in' }}" data-abtc-remove>Disconnect and remove the rules</button>
@@ -170,14 +170,15 @@
 
     const copy = async (button) => {
         const text = button.previousElementSibling;
+        const label = button.firstChild; // (What comes after it is for screen readers)
         text.select();
         try {
             await navigator.clipboard.writeText(text.value);
         } catch {
             document.execCommand('copy'); // Without HTTPS there's no clipboard API
         }
-        button.textContent = 'Copied';
-        setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+        label.data = 'Copied';
+        setTimeout(() => { label.data = 'Copy'; }, 2000);
     };
 
     const ask = async (button, action) => {

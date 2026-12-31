@@ -92,9 +92,12 @@ class CloudflareController extends Controller
     {
         array_map(static fn(string $host) => Connection::end($host), array_keys(Setup::hosts()));
         ABTestCraft::getInstance()->cloudflareCheck->forget();
-        $this->stdout("Disconnected: every page comes from this server again.\n");
+        $this->stdout(Status::DISCONNECTED . "\n");
         $token = $this->token('Cloudflare API token, to remove the rules there too:');
         if ($token === '') {
+            $this->stdout('The rules are still at Cloudflare. To remove them too, run this again with a token in '
+                . Setup::TOKEN . ", or delete them there, unless another site needs them.\n");
+
             return ExitCode::OK;
         }
         [, $problems] = $this->inEachZone(
@@ -123,9 +126,11 @@ class CloudflareController extends Controller
         }
         $this->stdout("For visitors who come back:\n\n");
         $this->stdout("1. Rules > Overview > Create rule > URL Rewrite Rule\n", Console::BOLD);
+        $this->stdout("Rule name: ABTestCraft 1\n");
         $this->stdout("Custom filter expression > Edit expression:\n\n" . Rules::rewriteWhen() . "\n\n");
         $this->stdout("Path: Preserve. Query: Rewrite to > Dynamic:\n\n" . Rules::rewriteTo() . "\n\n");
         $this->stdout("2. Caching > Cache Rules > Create rule\n", Console::BOLD);
+        $this->stdout("Rule name: ABTestCraft 2\n");
         $this->stdout("Custom filter expression > Edit expression:\n\n" . Rules::cacheWhen() . "\n\n");
         $this->stdout("Cache eligibility: Eligible for cache\n");
         $this->stdout("Edge TTL: Use cache control-header if present, bypass cache if not\n");
@@ -135,14 +140,17 @@ class CloudflareController extends Controller
 
             return ExitCode::OK;
         }
-        $this->stdout("For new visitors, 4 before 3. The third lists the tested pages, so it changes with them:\n\n");
+        $this->stdout("For new visitors, 4 before 3. The third lists the tested pages, so it changes with them, and it "
+            . "ends after six months:\n\n");
         foreach ($pages as $host => $paths) {
-            $this->stdout("3. Rules > Overview > Create rule > URL Rewrite Rule, for $host\n", Console::BOLD);
+            $this->stdout("3. Rules > Overview > Create rule > URL Rewrite Rule\n", Console::BOLD);
+            $this->stdout("Rule name: ABTestCraft 3 for $host\n");
             $this->stdout("Custom filter expression > Edit expression:\n\n"
                 . NewVisitorRules::numberWhen($host, $paths) . "\n\n");
             $this->stdout("Path: Preserve. Query: Rewrite to > Dynamic:\n\n" . NewVisitorRules::numberTo() . "\n\n");
         }
         $this->stdout("4. Rules > Overview > Create rule > Request Header Transform Rule\n", Console::BOLD);
+        $this->stdout("Rule name: ABTestCraft 4\n");
         $this->stdout("Custom filter expression > Edit expression:\n\n" . NewVisitorRules::queryWhen() . "\n\n");
         $this->stdout('Set dynamic > ' . NewVisitorRules::QUERY_HEADER . ":\n\n" . NewVisitorRules::queryTo() . "\n");
 

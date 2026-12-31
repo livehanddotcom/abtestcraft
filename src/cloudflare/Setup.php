@@ -32,6 +32,10 @@ final class Setup
     private const NEW = 'new ';
     private const QUERY = 'query';
 
+    private const LOCK = 'abtestcraft-cloudflare-rules';
+    /** Seconds to wait for it: what somebody else is doing with the rules takes a few */
+    private const WAIT = 30;
+
     public function __construct(private readonly Api $api)
     {
     }
@@ -183,16 +187,18 @@ final class Setup
     public function connect(string $host): array
     {
         $zone = $this->zone($host);
-        $rules = $this->read($zone['id'], [self::REWRITE, self::CACHE]);
-        // Another site in the zone can have its own name for the session cookie
-        $cookies = Rules::cookiesIn(implode(' ', array_column(
-            self::ours(self::REWRITE, $rules[self::REWRITE][1], self::RETURNING),
-            'expression',
-        )));
-        $this->make([
-            ...self::changes($zone['id'], self::REWRITE, $rules, self::RETURNING, Rules::rewrite($cookies)),
-            ...self::changes($zone['id'], self::CACHE, $rules, self::COPIES, Rules::cache()),
-        ]);
+        $this->change($zone['id'], [self::REWRITE, self::CACHE], static function (array $rules) use ($zone): array {
+            // Another site in the zone can have its own name for the session cookie
+            $cookies = Rules::cookiesIn(implode(' ', array_column(
+                self::ours(self::REWRITE, $rules[self::REWRITE][1], self::RETURNING),
+                'expression',
+            )));
+
+            return [
+                ...self::changes($zone['id'], self::REWRITE, $rules, self::RETURNING, Rules::rewrite($cookies)),
+                ...self::changes($zone['id'], self::CACHE, $rules, self::COPIES, Rules::cache()),
+            ];
+        });
         Connection::begin($host);
         try {
             $this->list($zone['id'], $host, PageList::of($host));
@@ -220,93 +226,113 @@ final class Setup
 
     /**
      * The rules for new visitors to these pages. The fourth goes in first: with only the third, the site wouldn't know
-     * what ads add to a page's address.
+     * what ads add to a page's address. Without any pages the third is switched off, and stays: it says that this host
+     * uses the others (removeRules()).
      *
      * @param string[] $paths
      */
     private function list(string $zone, string $host, array $paths): void
     {
-        $rule = $paths === [] ? null : NewVisitorRules::number($host, $paths);
-        $rules = $this->read($zone, [self::HEADERS, self::REWRITE]);
-        $this->make([
+        $this->change($zone, [self::HEADERS, self::REWRITE], static fn(array $rules) => [
             ...self::changes($zone, self::HEADERS, $rules, self::QUERY, NewVisitorRules::query()),
-            ...self::changes($zone, self::REWRITE, $rules, self::NEW . $host, $rule),
+            ...self::changes($zone, self::REWRITE, $rules, self::NEW . $host, NewVisitorRules::number($host, $paths)),
         ]);
         Connection::setPages($host, $paths);
     }
 
     /**
      * Take the rules out of the host's zone, for all of this install's sites. The ones that every site needs stay if
-     * another install has its list of pages there: a live site, say, and this is the one for trying things out.
+     * another install is connected there: a live site, say, and this is the one for trying things out.
      *
      * @return array{0: string, 1: null} The zone's name, and whose rules stay there
      */
     public function removeRules(string $host): array
     {
         ['id' => $id, 'name' => $name] = $this->zone($host);
-        $phases = $this->read($id, [self::REWRITE, self::CACHE, self::HEADERS]);
         // (One that doesn't say whose it is has been changed by hand: it's of no use to anybody)
         $own = array_map(static fn(string $of) => self::NEW . $of, ['', $host, ...array_keys(self::hosts())]);
-        $others = array_filter(
-            array_map(static fn(array $rule) => self::purposeOf(self::REWRITE, $rule), $phases[self::REWRITE][1]),
-            static fn(?string $purpose) => str_starts_with((string) $purpose, self::NEW)
-                && !in_array($purpose, $own, true),
-        );
-        $changes = [];
-        foreach ($phases as $phase => [$set, $rules]) {
-            foreach (self::ours($phase, $rules) as $rule) {
-                if ($others === [] || in_array(self::purposeOf($phase, $rule), $own, true)) {
-                    $changes[] = static fn(Api $api) => $api->deleteRule($id, (string) $set, $rule['id']);
+        $theirs = [];
+        $remove = static function (array $phases) use ($id, $own, &$theirs): array {
+            foreach (self::ours(self::REWRITE, $phases[self::REWRITE][1]) as $rule) {
+                $purpose = (string) self::purposeOf(self::REWRITE, $rule);
+                if (str_starts_with($purpose, self::NEW) && !in_array($purpose, $own, true)) {
+                    $theirs[$purpose] = substr($purpose, strlen(self::NEW));
                 }
             }
-        }
-        $this->make($changes);
-        $theirs = str_replace(self::NEW, '', implode(', ', array_unique($others)));
+            $changes = [];
+            foreach ($phases as $phase => [$set, $rules]) {
+                foreach (self::ours($phase, $rules) as $rule) {
+                    if ($theirs === [] || in_array(self::purposeOf($phase, $rule), $own, true)) {
+                        $changes[] = static fn(Api $api) => $api->deleteRule($id, (string) $set, $rule['id']);
+                    }
+                }
+            }
 
-        return [$others === [] ? $name : "$name (apart from those for $theirs)", null];
+            return $changes;
+        };
+        $this->change($id, [self::REWRITE, self::CACHE, self::HEADERS], $remove);
+
+        return [$theirs === [] ? $name : "$name (apart from those for " . implode(', ', $theirs) . ')', null];
     }
 
     /**
      * What has to change for a rule to be there, once, as it should be, and after the owner's: a later rule about the
      * same thing would win
      *
-     * @param array<string, array{0: string|null, 1: list<array<string, mixed>>}> $phases See read()
-     * @param array<string, mixed>|null $rule Null if there should be none
+     * @param array<string, array{0: string|null, 1: list<array<string, mixed>>}> $phases As change() has them
+     * @param array<string, mixed> $rule
      * @return list<\Closure(Api): void>
      */
-    private static function changes(string $zone, string $phase, array $phases, string $purpose, ?array $rule): array
+    private static function changes(string $zone, string $phase, array $phases, string $purpose, array $rule): array
     {
         [$set, $rules] = $phases[$phase];
         $ours = self::ours($phase, $rules, $purpose);
-        $kept = $rule === null ? null : array_pop($ours);
+        $kept = array_pop($ours);
+        if ($kept === null) {
+            return [static fn(Api $api) => $api->addRule($zone, $phase, $set, $rule)];
+        }
         $changes = array_map(
             static fn(array $extra) => static fn(Api $api) => $api->deleteRule($zone, (string) $set, $extra['id']),
             $ours,
         );
-        if ($rule !== null && $kept === null) {
-            $changes[] = static fn(Api $api) => $api->addRule($zone, $phase, $set, $rule);
-        } elseif ($rule !== null && $kept !== null) {
-            $after = array_slice($rules, (int) array_search($kept, $rules, true) + 1);
-            if (count(self::ours($phase, $after)) < count($after) || !self::isSame($kept, $rule)) {
-                $changes[] = static fn(Api $api) => $api->replaceRule($zone, (string) $set, $kept['id'], $rule);
-            }
+        $after = array_slice($rules, (int) array_search($kept, $rules, true) + 1);
+        if (count(self::ours($phase, $after)) < count($after) || !self::isSame($kept, $rule)) {
+            $changes[] = static fn(Api $api) => $api->replaceRule($zone, (string) $set, $kept['id'], $rule);
         }
 
         return $changes;
     }
 
     /**
-     * All of the changes or none: one that Cloudflare would refuse (no permission, no room for another rule) comes out
-     * in the trial, before the first is made
+     * Read the rules, and make the changes that follow from them. One at a time: two administrators who connect at the
+     * same moment would both find none there, and add them twice.
      *
-     * @param list<\Closure(Api): void> $changes
+     * All of the phases are read before anything is changed: a token that can see only one changes nothing. And all of
+     * the changes are made or none: one that Cloudflare would refuse (no permission, no room for another rule) comes
+     * out in the trial, before the first is made.
+     *
+     * @param string[] $phases
+     * @param \Closure(array<string, array<mixed>>): list<\Closure(Api): void> $changes Is given the rules by phase, as
+     *        Api::rules() has them
      */
-    private function make(array $changes): void
+    private function change(string $zone, array $phases, \Closure $changes): void
     {
-        foreach ([$this->api->trial(), $this->api] as $api) {
-            foreach ($changes as $change) {
-                $change($api);
+        $mutex = Craft::$app->getMutex();
+        if (!$mutex->acquire(self::LOCK, self::WAIT)) {
+            throw new CloudflareException(
+                'Somebody else is changing ABTestCraft’s rules at Cloudflare right now. Try again in a minute.',
+            );
+        }
+        try {
+            $rules = array_map(fn(string $phase) => $this->api->rules($zone, $phase), $phases);
+            $needed = $changes(array_combine($phases, $rules));
+            foreach ([$this->api->trial(), $this->api] as $api) {
+                foreach ($needed as $change) {
+                    $change($api);
+                }
             }
+        } finally {
+            $mutex->release(self::LOCK);
         }
     }
 
@@ -319,19 +345,6 @@ final class Setup
             "Cloudflare shows no active domain for $host. A token’s permissions have to be for that domain. When you "
             . 'sign in, choose the account it’s in.'
         );
-    }
-
-    /**
-     * All of the phases before anything is changed: a token that can see only one changes nothing
-     *
-     * @param string[] $phases
-     * @return array<string, array{0: string|null, 1: list<array<string, mixed>>}> By phase, as Api::rules() has them
-     */
-    private function read(string $zone, array $phases): array
-    {
-        $rules = array_map(fn(string $phase) => $this->api->rules($zone, $phase), $phases);
-
-        return array_combine($phases, $rules);
     }
 
     /**

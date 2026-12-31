@@ -35,13 +35,17 @@ final class NewVisitorRules
     private const LASTS = 180;
 
     /**
-     * When the third rule applies: someone without any cookie opens one of these pages in a tab
+     * When the third rule applies: someone without any cookie opens one of these pages in a tab. Without any pages,
+     * never: a path begins with a slash.
      *
      * @param string $host The site's
      * @param string[] $paths The tested pages', the most important first: as many as there's room for
      */
     public static function numberWhen(string $host, array $paths): string
     {
+        if ($paths === []) {
+            return '(' . self::ofHost($host) . ' and http.request.uri.path eq "")';
+        }
         $ads = implode(' ', array_map(static fn(string $name) => "\"$name\"", self::AD_PARAMS));
         $conditions = [
             self::ofHost($host),
@@ -112,7 +116,8 @@ final class NewVisitorRules
     }
 
     /**
-     * The third rule as Cloudflare's API takes it (phase http_request_transform)
+     * The third rule as Cloudflare's API takes it (phase http_request_transform). It's switched off without any pages.
+     * (Those don't count towards the number of rules a plan has room for.)
      *
      * @param string[] $paths See numberWhen()
      * @return array<string, mixed>
@@ -120,11 +125,12 @@ final class NewVisitorRules
     public static function number(string $host, array $paths): array
     {
         return [
-            'description' => "ABTestCraft 3: new visitors of $host get a copy of a version",
+            'description' => "ABTestCraft 3: new visitors of $host get a copy of a version"
+                . ($paths === [] ? ' (off while there’s no tested page for them)' : ''),
             'expression' => self::numberWhen($host, $paths),
             'action' => 'rewrite',
             'action_parameters' => ['uri' => ['query' => ['expression' => self::numberTo()]]],
-            'enabled' => true,
+            'enabled' => $paths !== [],
         ];
     }
 

@@ -2249,7 +2249,7 @@ class ControlPanelPagesIntegrationTest extends Unit
 
             return [str_contains($this->results($test), $text), str_contains($edit, $text)];
         };
-        $note = 'This page isn’t on Cloudflare’s list of tested pages yet';
+        $note = 'This page isn’t on Cloudflare’s list of tested pages, so';
         try {
             $this->assertSame([false, false], $says($note), 'Not connected');
             Connection::begin($host);

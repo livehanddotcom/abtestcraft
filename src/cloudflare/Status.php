@@ -11,6 +11,9 @@ use livehand\abtestcraft\ABTestCraft;
  */
 final class Status
 {
+    /** What's true once somebody has disconnected, whatever is left at Cloudflare: a copy is kept for eleven minutes */
+    public const DISCONNECTED = 'Disconnected: within about ten minutes, every page comes from this server again.';
+
     /**
      * What the settings page's part about Cloudflare shows. Finished values, as the template can't make them itself:
      * which classes Twig's create() accepts depends on the Craft version (5.9.0 to 5.9.18 accept none of these).
@@ -51,12 +54,15 @@ final class Status
                 || ($last['forNew'] === Probe::NOT_LISTED && !Check::isListed($last['address']))
                 ? null : $last['forNew'];
             $problem = PageList::problem($host);
+            $hasEnded = PageList::hasEnded($host) && !PageList::needsNobody($host);
             $still = 'New visitors still get their first page from this server: ';
             $sentences = [$text, match (true) {
                 $problem !== null && Connection::pages($host) !== null => 'The list of tested pages at Cloudflare '
                     . 'couldn’t be renewed'
                     . (Setup::token() === '' ? '.' : ' with the token in the site’s environment.'),
                 $problem !== null => "{$still}the list of tested pages isn’t in Cloudflare.",
+                $hasEnded => 'New visitors get their first page from this server again: Cloudflare’s list of tested '
+                    . 'pages lasts six months, and they’re over. Connect again.',
                 $forNew !== null => $still . self::explainForNew($forNew) . '.',
                 default => '',
             }, $isDetailed ? $problem : ''];
@@ -64,7 +70,8 @@ final class Status
                 'host' => $host,
                 'since' => Connection::since($host),
                 'isPassed' => $last === null ? null : $last['result'] === Probe::PASSED,
-                'needsRules' => $problem !== null || in_array($forNew, [Probe::NOT_LISTED, Probe::QUERY_LOST], true),
+                'needsRules' => $problem !== null || $hasEnded
+                    || in_array($forNew, [Probe::NOT_LISTED, Probe::QUERY_LOST], true),
                 'text' => implode(' ', array_filter($sentences)),
                 'time' => $last['time'] ?? null,
                 'address' => $last['address'] ?? $address,
@@ -76,19 +83,21 @@ final class Status
 
     /**
      * Also what connecting again would change about Cloudflare's list of tested pages: which are missing on it, and
-     * which aren't tested any more. Nothing where a token in the environment has that done without anybody.
+     * which aren't tested any more. Nothing where a token in the environment has that done without anybody, or where
+     * the text says already that the list has ended.
      *
      * @param array{host: string, since: int|null} $host
      * @return array<string, mixed>
      */
     private static function withList(array $host): array
     {
-        $isNobodys = $host['since'] === null || PageList::needsNobody($host['host']);
-        $listed = $isNobodys ? null : Connection::pages($host['host']);
+        ['host' => $name, 'since' => $since] = $host;
+        $isSaid = $since === null || PageList::needsNobody($name) || PageList::hasEnded($name);
+        $listed = $isSaid ? null : Connection::pages($name);
 
         return $host + [
-            'missing' => $listed === null ? [] : PageList::missing($host['host']),
-            'over' => $listed === null ? [] : array_values(array_diff($listed['paths'], PageList::of($host['host']))),
+            'missing' => $listed === null ? [] : PageList::missing($name),
+            'over' => $listed === null ? [] : array_values(array_diff($listed['paths'], PageList::of($name))),
             'isEnding' => $listed !== null && $listed['paths'] !== [] && $listed['until'] < time() + PageList::RENEWED,
         ];
     }
@@ -141,7 +150,8 @@ final class Status
             FirstCopies::OWN_RULES => 'the site’s own code says who gets which version',
             Check::UNCHECKED => 'the page’s address hasn’t been checked yet',
             Check::UNREPORTED => 'no visitor’s browser has reported this page in the last days',
-            Probe::NOT_LISTED => 'Cloudflare’s third rule doesn’t name this page. Connect again',
+            Probe::NOT_LISTED => 'Cloudflare’s third rule doesn’t name this page, or its six months are over. '
+                . 'Connect again',
             Probe::QUERY_LOST => 'what ads add to a page’s address doesn’t arrive here. The fourth rule isn’t '
                 . 'there, or something after it removes the header ' . NewVisitorRules::QUERY_HEADER,
             'kept-for-new' => 'Cloudflare keeps pages that are only for one of them. A cache rule or page rule there '
