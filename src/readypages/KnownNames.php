@@ -120,8 +120,9 @@ final class KnownNames
         'newrelic', 'x-newrelic-*', 'x-datadog-*', 'x-request-start', 'x-queue-start', 'x-timer', 'x-turbo-request-id',
         // Cloudflare, CloudFront and AWS, Fastly, Akamai, Bunny, Azure, Google Cloud, Fly, Railway, DigitalOcean, ...
         'cdn-loop', 'cf-ray', 'cf-visitor', 'cf-ew-via', 'cf-worker', 'cf-pseudo-ipv4', 'cf-ja3-*', 'cf-ja4*',
-        'cf-cache-status', 'cf-edge-*', 'cf-bot-*', 'cf-threat-score', 'cf-verified-bot', 'x-amz-cf-id',
-        'x-amz-cf-pop', 'x-amz-date', 'x-amz-content-sha256', 'x-amz-source-*', 'x-amzn-trace-id', 'x-amzn-tls-*',
+        'cf-cache-status', 'cf-edge-*', 'cf-bot-*', 'cf-threat-score', 'cf-verified-bot', 'cf-warp-tag-*',
+        'x-amz-cf-id', 'x-amz-cf-pop', 'x-amz-date', 'x-amz-content-sha256', 'x-amz-source-*', 'x-amzn-trace-id',
+        'x-amzn-tls-*',
         'cloudfront-forwarded-proto', 'cloudfront-viewer-address', 'cloudfront-viewer-http-version',
         'cloudfront-viewer-ja3-*', 'cloudfront-viewer-ja4-*', 'cloudfront-viewer-tls', 'cloudfront-viewer-header-*',
         'fastly-ff', 'fastly-ssl', 'fastly-client', 'fastly-orig-*', 'fastly-soc-*', 'x-varnish', 'x-varnish-*',

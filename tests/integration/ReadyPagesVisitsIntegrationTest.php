@@ -363,12 +363,45 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
             'code that knows the visitor\'s IP address' => [
                 '$isOffice = ($_SERVER["REMOTE_ADDR"] ?? "") === "203.0.113.7";',
             ],
+            'a setting of its own that depends on it' => [
+                '$office = ["remoteIp" => Craft::$app->getRequest()->getUserIP() === "203.0.113.7"];',
+            ],
             'code that tells another server' => [
                 'if (false) { curl_exec(curl_init("https://stats.example.com/hit")); }',
             ],
             'code of its own before each page' => [
                 '\yii\base\Event::on(\craft\controllers\TemplatesController::class, "beforeAction", fn() => null);',
             ],
+        ];
+    }
+
+    /**
+     * Behind a proxy a site says which header has the visitor's IP address, and other plugins have settings with such
+     * names: nobody asks for the address there
+     *
+     * @dataProvider mentions
+     */
+    public function testToSayWhereTheIpAddressIsIsNotToAskForIt(string $code): void
+    {
+        $this->keepReady([], $code);
+        $this->createTest(['trafficSplit' => 100]);
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+    }
+
+    /** @return array<string, string[]> */
+    public static function mentions(): array
+    {
+        return [
+            'config/general.php' => [
+                '\craft\config\GeneralConfig::create()->ipHeaders(["CF-Connecting-IP", "X-Real-IP"])->devMode(false);',
+            ],
+            'config/app.web.php' => [
+                '$request = ["trustedHosts" => ["10.0.0.0/8" => ["X-Forwarded-For"], "any"], "cookies" => []];'
+                    . '$request["ipHeaders"] = array("Client-IP", "X-Forwarded-For");',
+            ],
+            'another plugin\'s settings' => ['$retour = ["recordRemoteIp" => true, \'strip_user_ip\' => false];'],
+            'a comment' => ['/* The visitor\'s address (REMOTE_ADDR) is the proxy\'s here */'],
         ];
     }
 
