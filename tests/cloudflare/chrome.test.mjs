@@ -116,6 +116,14 @@ test('someone new gets their first page from Cloudflare, and can\'t tell', async
     const added = async what => total(await fixture('count', site.tested.id), what) - total(before, what);
     assert.deepEqual([await added('visitors'), await added('impressions')], [1, 1]);
 
+    // Its script again, as when they come back to the page later: it can neither see nor replace the server's cookies
+    const values = async () => (await visitor.cookies()).map(c => `${c.name}=${c.value}`).sort();
+    const were = await values();
+    await visitor.js("(0, eval)(document.querySelector('script[data-cfasync]').textContent);");
+    await sleep(300);
+    assert.deepEqual(await values(), were);
+    assert.deepEqual([await added('visitors'), await added('impressions')], [1, 1]);
+
     // The server's page once, with the name of their copy, and then that
     assert.ok(await visitor.reload());
     assert.equal(visitor.pages.at(-1).cache, 'DYNAMIC');
@@ -146,6 +154,30 @@ test('what someone new does before the site has heard of them counts', ofStandIn
   const after = await fixture('count', site.tested.id);
   assert.deepEqual(['visitors', 'impressions', 'phone'].map(what => total(after, what) - total(before, what)), [1, 1, 1]);
   await visitor.close();
+});
+
+test('someone new who opens the pages of two tests at once is one visitor, in both', ofStandIn, async () => {
+  const tested = [site.tested, site.home];
+  for (const page of tested) await warmForNew(page, like);
+  const counted = () => Promise.all(tested.map(async ({ id }) => {
+    const counts = await fixture('count', id);
+    return [total(counts, 'visitors'), total(counts, 'impressions')];
+  }));
+  const before = await counted();
+  const first = await chrome.visitor(BASE), second = await first.tab(), tabs = [first, second];
+  // The second tab's page comes from Cloudflare as well. By the time its script runs, the first one's has had them join.
+  await second.inEachPage('for (const end = Date.now() + 1500; Date.now() < end;);');
+  assert.deepEqual(await Promise.all(tabs.map((tab, i) => tab.go(tested[i].path))), [true, true]);
+  assert.deepEqual(tabs.map(tab => tab.pages.at(-1).isCopy), [true, true]);
+  const ids = (await first.cookies()).filter(cookie => cookie.name === '_abtestcraft_vid');
+  assert.equal(ids.length, 1);
+  assert.deepEqual(await counted(), before.map(([visitors, views]) => [visitors + 1, views + 1]));
+  const versions = await Promise.all(tabs.map(versionOf));
+  for (const tab of tabs) assert.ok(await tab.reload());
+  assert.deepEqual(await Promise.all(tabs.map(versionOf)), versions);
+  assert.deepEqual((await first.cookies()).find(cookie => cookie.name === '_abtestcraft_vid').value, ids[0].value);
+  assert.deepEqual(await counted(), before.map(([visitors, views]) => [visitors + 1, views + 2]));
+  await first.close();
 });
 
 /** What someone new to the site does there. Returns how often they had a copy. */

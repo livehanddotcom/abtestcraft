@@ -1,18 +1,20 @@
 // A visitor's browser, as far as copies go: its cookies (by path, in the order browsers send them), what it sends when
 // a page is opened, and what the page's own scripts do. Many at once, where Chrome would take minutes.
+import http from 'node:http';
 import https from 'node:https';
 import vm from 'node:vm';
 
 /** Where every name leads, if the site's own is only one for a test: AT=https://127.0.0.1:8080, with any certificate */
 export const AT = process.env.AT ? new URL(process.env.AT) : null;
+
+/** Like fetch(), but the headers are only what's given: fetch() says that it's a script's (`Sec-Fetch-Mode: cors`) */
 export async function get(url, options = {}) {
-  if (!AT) return fetch(url, { redirect: 'manual', ...options });
-  const { host, pathname, search } = new URL(url), request = new Request(url, options);
-  const body = Buffer.from(await request.arrayBuffer());
-  const headers = { ...Object.fromEntries(request.headers), host, 'content-length': body.length };
+  const { host, pathname, search } = new URL(url), at = AT ?? new URL(url), request = new Request(url, options);
+  const body = Buffer.from(await request.arrayBuffer()), headers = { ...Object.fromEntries(request.headers), host };
+  if (body.length) headers['content-length'] = body.length;
   return new Promise((done, failed) => {
-    https.request({
-      host: AT.hostname, port: AT.port, method: request.method, path: pathname + search, headers, agent: false, rejectUnauthorized: false,
+    (at.protocol === 'https:' ? https : http).request({
+      host: at.hostname, port: at.port, method: request.method, path: pathname + search, headers, rejectUnauthorized: !AT,
     }, response => {
       const parts = [], { statusCode: status, rawHeaders: raw } = response;
       const all = raw.flatMap((name, i) => (i % 2 ? [] : [[name, raw[i + 1]]]));
@@ -54,12 +56,13 @@ export class Visitor {
   pointer(path) {
     return this.jar.get(`_abtestcraft_copy;${path}`)?.value;
   }
-  /** A cookie as a response sets it, or a script in document.cookie */
-  keep(line) {
+  /** A cookie as a response sets it, or a script in document.cookie: that can't replace one it can't see */
+  keep(line, { isScript = false } = {}) {
     const [pair, ...attributes] = line.split(/;\s*/);
     const [name, value] = [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)];
     const of = Object.fromEntries(attributes.map(a => a.split(/=(.*)/s)).map(([k, v]) => [k.toLowerCase(), v ?? true]));
     const path = of.path?.startsWith?.('/') ? of.path : '/';
+    if (isScript && this.jar.get(`${name};${path}`)?.httpOnly) return;
     const isGone = (of['max-age'] !== undefined && +of['max-age'] <= 0) || (of['max-age'] === undefined && of.expires && Date.parse(of.expires) <= Date.now());
     if (isGone) this.jar.delete(`${name};${path}`);
     else this.set(name, value, { path, httpOnly: of.httponly === true });
@@ -103,7 +106,7 @@ export class Visitor {
     let answer = null;
     const document = {
       get cookie() { return visitor.cookies(page.path.split('?')[0]).filter(c => !c.httpOnly).map(c => `${c.name}=${c.value}`).join('; '); },
-      set cookie(line) { visitor.keep(line); },
+      set cookie(line) { visitor.keep(line, { isScript: true }); },
     };
     const fetch = (path, options) => (answer = this.ask(path, { ...options, headers: { 'sec-fetch-dest': 'empty', accept: '*/*' } })
       .then(({ response, text }) => ({ status: response.status, json: async () => JSON.parse(text) })));

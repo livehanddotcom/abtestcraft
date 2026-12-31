@@ -240,6 +240,29 @@ test('two pages at once, in two tabs: one visitor, in the version of the first',
   assert.equal((await visitor.open(site.tested.path)).version, 'control');
 });
 
+test('the pages of two tests at once, in two tabs: one visitor, in both', ofStandIn, async () => {
+  const tested = [site.tested, site.home];
+  for (const page of tested) await warmForNew(page);
+  const counted = async () => {
+    const all = await Promise.all(tested.map(({ id }) => fixture('count', id)));
+    return all.map(counts => [total(counts, 'visitors'), total(counts, 'impressions')]);
+  };
+  const before = await counted();
+  const visitor = newcomer();
+  const pages = [];
+  for (const { path } of tested) pages.push(await visitor.open(path, { isReported: false }));
+  assert.deepEqual(pages.map(page => page.isCopy), [true, true]);
+  assert.equal((await visitor.join(pages[0])).success, true);
+  const id = visitor.get('_abtestcraft_vid');
+  assert.equal((await visitor.join(pages[1])).success, true);
+  // "Back" shows them the copies again
+  for (const page of pages) assert.equal(await visitor.join(page), null);
+  assert.equal(visitor.get('_abtestcraft_vid'), id);
+  assert.deepEqual(await counted(), before.map(([visitors, views]) => [visitors + 1, views + 1]));
+  for (const [i, { path }] of tested.entries()) assert.equal((await visitor.open(path)).version, pages[i].version);
+  assert.deepEqual(await counted(), before.map(([visitors, views]) => [visitors + 1, views + 2]));
+});
+
 test('a zone that lacks a rule, or keeps too much, is found out', ofStandIn, async () => {
   await warmForNew(site.tested);
   const wrong = { 'not-listed': { number: false }, 'query-lost': { query: false }, 'kept-for-new': { forceTtl: 3600 } };

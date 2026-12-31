@@ -246,7 +246,13 @@ test('after a change, a returning visitor sees the old copy once at most', ofSta
     version = page.version;
     assert.equal(page.title, site.tested.titles[version]);
   }
-  assert.equal((await variant.open(site.tested.path)).title, old.title, 'Cloudflare isn\'t told');
+  // Cloudflare isn't told. It asks for the next one with this one's request, and that isn't another view.
+  await zone({ later: 61 });
+  const views = async () => total(await fixture('count', site.tested.id), 'impressions'), before = await views();
+  const last = await variant.open(site.tested.path);
+  assert.deepEqual([last.cache, last.title], ['UPDATING', old.title]);
+  await sleep(1000);
+  assert.equal(await views(), before + 1);
   assert.equal(variant.pointer(site.tested.path), undefined, 'its report says that it\'s over');
   for (let i = 0; i < 3; i++) assert.equal((await variant.open(site.tested.path)).title, now);
   await warm(site.tested);

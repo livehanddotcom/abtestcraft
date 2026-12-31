@@ -61,8 +61,9 @@ export async function startChrome(flags = []) {
   };
 }
 
-async function newVisitor(send, tabs, base, userAgent) {
-  const { browserContextId } = await send('Target.createBrowserContext');
+/** @param first Their first tab, if this is another one: all of them have the same cookies */
+async function newVisitor(send, tabs, base, userAgent, first = null) {
+  const { browserContextId, place } = first ?? { ...await send('Target.createBrowserContext'), place: newPlace() };
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const tab = (method, params) => send(method, params, sessionId);
@@ -88,11 +89,13 @@ async function newVisitor(send, tabs, base, userAgent) {
   for (const part of ['Page', 'Runtime', 'Network']) await tab(`${part}.enable`);
   await tab('Emulation.setUserAgentOverride', { userAgent });
   // Each somewhere else, like the visitors in visitor.mjs
-  await tab('Network.setExtraHTTPHeaders', { headers: { 'X-Forwarded-For': newPlace() } });
+  await tab('Network.setExtraHTTPHeaders', { headers: { 'X-Forwarded-For': place } });
   const during = (act, most = 5000) => new Promise(done => { loads.push(done); act(); setTimeout(done, most); });
   const visitor = {
     /** Answers to page requests so far */
     pages,
+    /** Another tab of theirs */
+    tab: () => newVisitor(send, tabs, base, userAgent, { browserContextId, place }),
     /** They've answered the site's banner on another page: Cloudflare draws numbers for people without any cookie */
     hasCookie: (name = '_abtestcraft_consent', value = '1') => tab('Network.setCookie', { name, value, url: base }),
     /** Run something in every page from now on, before the page's own scripts */
