@@ -222,6 +222,31 @@ test('after a change, an old copy for a minute, and nobody is counted who never 
   assert.deepEqual([copy.isCopy, copy.title], [true, titles.variant]);
 });
 
+test('with Tiered Cache on, an old copy can last twice as long, and still nobody is counted who never came', ofStandIn, async () => {
+  await warmForNew(site.tested);
+  await zone({ clear: true, draws: 2, tiers: 2 });
+  const { path, titles } = site.tested;
+  const [old, before] = [titles.variant, await counts()];
+  const shown = [];
+  const open = async () => {
+    const page = await newcomer().open(path);
+    shown.push(`${page.cache} ${page.title === old ? 'old' : 'new'}`);
+    assert.ok([old, titles.variant].includes(page.title), page.title);
+  };
+  await open();
+  await fixture('edit', site.tested.id);
+  titles.variant = `${old}!`;
+  // Where they come to, the old one is handed out while it asks the other place. That one does the same, once.
+  for (const later of [0, 61, 0, 61, 0]) {
+    await zone({ later });
+    await open();
+    await sleep(800);
+  }
+  assert.deepEqual(shown, ['MISS old', 'HIT old', 'UPDATING old', 'HIT old', 'UPDATING old', 'BYPASS new']);
+  assert.deepEqual(await added(before), { control: [0, 0], variant: [shown.length, shown.length] });
+  await zone({ clear: true });
+});
+
 test('a browser that asks ahead of a click gets a copy, and the next one is made for it too', ofStandIn, async () => {
   await warmForNew(site.tested);
   await zone({ clear: true, draws: 2 });

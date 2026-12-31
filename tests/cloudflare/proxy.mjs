@@ -36,6 +36,9 @@ const DEFAULTS = {
   reportsTake: 0,
   // Headers it adds to each request, by a rule of the owner's: a secret that the server lets nobody in without
   adds: {},
+  // With 2, "Tiered Cache" is on: the place that visitors come to asks another one, and only that asks the site. (Here
+  // a copy's time starts anew in each. Nothing says that Cloudflare does so, but it's the longest an old one can last.)
+  tiers: +(process.env.TIERS ?? 1),
 };
 /** What it compresses a page with: the first of these that the visitor can read */
 const ZIP = {
@@ -44,11 +47,16 @@ const ZIP = {
   gzip: zlib.gzipSync,
 };
 const account = new Account(), scheme = process.env.CERT ? 'https' : 'http', tunnel = randomUUID();
-let zone, kept, log, shift = 0, own = JSON.parse(readFileSync(file, 'utf8'));
+let zone, log, shift = 0, own = JSON.parse(readFileSync(file, 'utf8'));
+/** The copies in the place that visitors come to, and in the one that it asks */
+const kept = [new Map(), new Map()];
 /** What it does, by the rules it goes by: its own, or one domain's */
 let does;
 function change({ clear, later = 0, rules: others, account: its, ...settings }) {
-  if (clear) [zone, kept, log] = [{ ...DEFAULTS }, new Map(), []];
+  if (clear) {
+    [zone, log] = [{ ...DEFAULTS }, []];
+    for (const copies of kept) copies.clear();
+  }
   zone = { ...zone, ...settings };
   shift += later;
   Object.assign(account, its);
@@ -103,23 +111,39 @@ function lifetime(answer, settings) {
   return fresh > 0 ? { fresh, stale: d['s-maxage'] === undefined ? +(d['stale-while-revalidate'] ?? 0) : 0, onError } : null;
 }
 
-const waiting = new Map();
-/** Ask the site once for everyone who's waiting for the same copy */
-async function fill(key, req, url, settings) {
-  if (!waiting.has(key)) {
-    waiting.set(key, ask(req, url).then(answer => {
+const waiting = [new Map(), new Map()];
+/** Ask the next place, or the site, once for everyone who's waiting for the same copy */
+async function fill(tier, key, req, url, settings) {
+  const isOwn = !waiting[tier].has(key);
+  if (isOwn) {
+    const next = tier + 1 < zone.tiers ? find(tier + 1, key, req, url, settings).then(({ answer }) => answer) : ask(req, url);
+    waiting[tier].set(key, next.then(answer => {
       const life = lifetime(answer, settings);
       // Cloudflare says when it got the copy, so a browser that still has it can ask whether there's a newer one
       if (life) answer.headers['last-modified'] ??= new Date(now() * 1000).toUTCString();
       const until = now() + life?.fresh;
-      if (life) kept.set(key, { answer, until, stale: until + life.stale, onError: until + life.onError });
+      if (life) kept[tier].set(key, { answer, until, stale: until + life.stale, onError: until + life.onError });
       // An error leaves the old copy; an answer that says it can't be kept drops it
-      else if (answer.status < 500) kept.delete(key);
+      else if (answer.status < 500) kept[tier].delete(key);
       return { answer, isKept: !!life };
-    }).finally(() => waiting.delete(key)));
-    return { ...(await waiting.get(key)), isOwn: true };
+    }).finally(() => waiting[tier].delete(key)));
   }
-  return { ...(await waiting.get(key)), isOwn: false };
+  return { ...(await waiting[tier].get(key)), isOwn };
+}
+
+/** A copy, or what the next place or the site says */
+async function find(tier, key, req, url, settings) {
+  const copy = kept[tier].get(key);
+  if (copy?.until > now()) return { status: 'HIT', answer: copy.answer };
+  if (copy?.stale > now()) {
+    fill(tier, key, req, url, settings).catch(() => {});
+    return { status: 'UPDATING', answer: copy.answer };
+  }
+  const got = await fill(tier, key, req, url, settings);
+  // A private answer was the first visitor's: the others get their own
+  const answer = got.isOwn || got.isKept ? got.answer : await ask(req, url);
+  if (answer.status >= 500 && copy?.onError > now()) return { status: 'STALE', answer: copy.answer };
+  return { status: got.isKept ? (copy ? 'EXPIRED' : 'MISS') : 'BYPASS', answer };
 }
 
 async function handle(req, body) {
@@ -132,22 +156,9 @@ async function handle(req, body) {
   const url = path + (request.query ? `?${request.query}` : '');
   const sent = { method: req.method, headers: Object.fromEntries(Object.entries(request.headers).map(([k, v]) => [k, v[1] ? v : v[0]])) };
   const isEligible = req.method === 'GET' && (settings?.cache || forced(settings) > 0 || zone.ignoreQuery);
-  let status = 'DYNAMIC', answer;
-  if (isEligible) {
-    const key = req.headers.host + (zone.ignoreQuery ? path : url);
-    const copy = kept.get(key);
-    if (copy && copy.until > now()) [status, answer] = ['HIT', copy.answer];
-    else if (copy && copy.stale > now()) {
-      [status, answer] = ['UPDATING', copy.answer];
-      fill(key, sent, url, settings).catch(() => {});
-    } else {
-      const got = await fill(key, sent, url, settings);
-      // A private answer was the first visitor's: the others get their own
-      answer = got.isOwn || got.isKept ? got.answer : await ask(sent, url);
-      status = got.isKept ? (copy ? 'EXPIRED' : 'MISS') : 'BYPASS';
-      if (answer.status >= 500 && copy?.onError > now()) [status, answer] = ['STALE', copy.answer];
-    }
-  } else answer = await ask(sent, url, body);
+  const { status, answer } = isEligible
+    ? await find(0, req.headers.host + (zone.ignoreQuery ? path : url), sent, url, settings)
+    : { status: 'DYNAMIC', answer: await ask(sent, url, body) };
 
   const out = { ...answer.headers };
   // It reads these and doesn't pass them on
@@ -177,7 +188,7 @@ const answerAll = (req, res) => {
     try {
       if (req.url === '/__proxy') {
         if (req.method === 'POST') change(JSON.parse(body.toString() || '{}'));
-        const left = [...kept].map(([key, { until, stale }]) => ({ key, fresh: until - now(), stale: stale - now() }));
+        const left = [...kept[0]].map(([key, { until, stale }]) => ({ key, fresh: until - now(), stale: stale - now() }));
         res.end(JSON.stringify({ zone, log, kept: left, account }));
         return;
       }
