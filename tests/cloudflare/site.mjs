@@ -14,10 +14,14 @@ export async function fixture(...args) {
 
 const SETTINGS = { versionCache: true, requireConsent: false, enableDataLayer: true };
 export const settings = more => fixture('settings', JSON.stringify({ ...SETTINGS, ...more }));
-/** New pages, a test each, on a site that's connected to Cloudflare. The stand-in gets the rules for them. */
+/**
+ * New pages, a test each, on a site that's connected to Cloudflare. The stand-in gets the rules for them. A real zone
+ * has to be told by the site itself, by the command in CONNECT: they aren't on the third rule's list yet.
+ */
 export async function setUp() {
   const site = await fixture('setup');
   if (!isReal) await zone({ rules: site.rules });
+  else if (process.env.CONNECT) await run('sh', ['-c', process.env.CONNECT]);
   return site;
 }
 /** Leave the site as it was, for whatever is tested on it next */
