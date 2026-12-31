@@ -116,8 +116,9 @@ final class KnownNames
         'x-cluster-client-ip', 'x-remote-addr', 'x-remote-ip', 'x-remote-port', 'client-ip', 'true-client-ip',
         '*-connecting-ip', '*-connecting-ipv6', '*-client-ip', 'x-envoy-*',
         'request-id', 'request-context', '*-request-id', '*-requestid', '*-correlation-id', 'correlation-id',
-        '*-trace-id', '*-trace-context', 'x-b3-*', 'b3', 'traceparent', 'tracestate', 'baggage', 'sentry-trace',
-        'newrelic', 'x-newrelic-*', 'x-datadog-*', 'x-request-start', 'x-queue-start', 'x-timer', 'x-turbo-request-id',
+        'x-unique-id', '*-trace-id', '*-trace-context', 'x-b3-*', 'b3', 'traceparent', 'tracestate', 'baggage',
+        'sentry-trace', 'newrelic', 'x-newrelic-*', 'x-datadog-*', 'x-request-start', 'x-queue-start', 'x-timer',
+        'x-turbo-request-id',
         // Cloudflare, CloudFront and AWS, Fastly, Akamai, Bunny, Azure, Google Cloud, Fly, Railway, DigitalOcean, ...
         'cdn-loop', 'cf-ray', 'cf-visitor', 'cf-ew-via', 'cf-worker', 'cf-pseudo-ipv4', 'cf-ja3-*', 'cf-ja4*',
         'cf-cache-status', 'cf-edge-*', 'cf-bot-*', 'cf-threat-score', 'cf-verified-bot', 'cf-warp-tag-*',

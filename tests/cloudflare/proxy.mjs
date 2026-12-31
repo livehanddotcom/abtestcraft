@@ -34,6 +34,8 @@ const DEFAULTS = {
   servesStored: false,
   // How long it takes until the site hears of a page view, in milliseconds
   reportsTake: 0,
+  // Headers it adds to each request, by a rule of the owner's: a secret that the server lets nobody in without
+  adds: {},
 };
 /** What it compresses a page with: the first of these that the visitor can read */
 const ZIP = {
@@ -72,7 +74,7 @@ async function ask(req, url, body) {
       'cf-ray': randomBytes(8).toString('hex') + '-SEA', 'cf-visitor': `{"scheme":"${scheme}"}`, 'cf-ipcountry': 'US',
       'cdn-loop': 'cloudflare; loops=1', 'x-forwarded-proto': scheme, 'accept-encoding': 'gzip, br',
       // (Through a Cloudflare Tunnel: which one)
-      'cf-warp-tag-id': tunnel,
+      'cf-warp-tag-id': tunnel, ...zone.adds,
       ...(zone.servesStored ? { 'x-serve-stored': '1' } : {}) };
     const its = ports[headers.host.replace(/:\d+$/, '')] ?? port;
     const up = http.request({ host: '127.0.0.1', port: its, method: req.method, path: url, headers, agent: false }, res => {

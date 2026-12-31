@@ -94,8 +94,10 @@ trait ReadyVisits
             $db->createCommand()->dropTableIfExists($table)->execute();
         }
         ABTestCraft::getInstance()->getSettings()->versionCache = false;
-        // What "Get help" would still say about this test's site in the next one
-        array_map(Craft::$app->getCache()->delete(...), ['abtestcraft.readyPages.obstacle', 'abtestcraft.missedChange']);
+        // What would still be known about this test's site and visitors in the next one
+        array_map(Craft::$app->getCache()->delete(...), [
+            'abtestcraft.readyPages.obstacle', 'abtestcraft.missedChange', 'abtestcraft.commonHeaders',
+        ]);
         $this->leaveSite();
     }
 

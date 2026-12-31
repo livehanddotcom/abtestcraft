@@ -13,6 +13,7 @@ namespace livehand\abtestcraft\readypages;
  * the page the ordinary way first), but never less:
  * - a value a person or a site chose ("popup=closed", "de", "b2b") counts as it is, and so does a campaign's;
  * - an ID or a time from a tool no page is made from (KnownNames) counts as being there, and the page mustn't have it;
+ * - a header's ID that many visitors have the same (CommonHeaders) counts as it is, too;
  * - any other ID, and any parameter that isn't an ad's, sends the visitor the ordinary way.
  *
  * Anyone can make up a cookie or a header. So what's said here about a value instead of the value itself can't be sent
@@ -96,6 +97,7 @@ final class Traits
      * @param string[] $address The request's own host and address: a proxy's header that repeats it says nothing new
      * @param string[] $signed Cookies whose value Craft signed. The same value typed by hand is another one.
      * @param string $isMobile What Craft takes the browser for
+     * @param (\Closure(string, string): bool)|null $isCommon Whether several visitors came with this header
      */
     public function __construct(
         array $headers,
@@ -109,6 +111,7 @@ final class Traits
         private readonly array $address = [],
         private readonly array $signed = [],
         string $isMobile = '',
+        private readonly ?\Closure $isCommon = null,
     ) {
         $agent = $headers['user-agent'] ?? '';
         $accepted = $headers['accept-language'] ?? '';
@@ -238,11 +241,17 @@ final class Traits
                 $parts = preg_split('/[\s,;=]+/', $value) ?: [];
                 $this->hide($value, ...preg_grep('/[\d<>"\']/', $parts) ?: []);
             }
-        } elseif ($isPlain || strlen($value) < self::SEARCHABLE) {
+        } elseif ($isPlain || strlen($value) < self::SEARCHABLE || $this->isOthersToo($name, $value)) {
             $this->parts['headers'][$name] = $value;
         } else {
             $this->refusal ??= "header $name";
         }
+    }
+
+    /** (Not asked once something else sends them the ordinary way: a request can have a hundred made-up headers) */
+    private function isOthersToo(string $name, string $value): bool
+    {
+        return $this->refusal === null && $this->isCommon !== null && ($this->isCommon)($name, $value);
     }
 
     /**

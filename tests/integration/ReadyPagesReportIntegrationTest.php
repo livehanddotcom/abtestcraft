@@ -506,6 +506,21 @@ final class ReadyPagesReportIntegrationTest extends Unit
         ];
     }
 
+    /** (A CDN's secret for the site's server, say) */
+    public function testItNoLongerSaysThatAHeaderIsAVisitorsOwnOnceSeveralHadTheSame(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $through = ['X-Origin-Verify: ' . md5('of the CDN')];
+        $this->visit(1, headers: $through);
+        $this->visit(2, headers: $through);
+        $said = 'Made for each visitor who has: header x-origin-verify (versionCacheIgnore can list';
+        $this->assertStringContainsString($said, $this->report());
+
+        $this->visit(3, headers: $through);
+        $this->assertStringNotContainsString('x-origin-verify', $this->report());
+    }
+
     /** ... also once it's ready: whoever puts it right has it ready for longer */
     public function testItSaysThatSomethingFailsOnAReadyPage(): void
     {

@@ -836,7 +836,7 @@ Visitors are assigned, counted and given their cookies exactly as before: result
 **These are made for each visitor, as before:**
 
 - pages for people who are signed in, have something in their cart or session, or have just answered a form;
-- pages for a visitor with a cookie, URL parameter or request header that could be their own ID, or with a parameter such as `?sort=price`. ABTestCraft knows those of analytics tools, ads, chat widgets, consent banners, hosts and CDNs, and they don't count, unless the page looks at one: then it's made for each visitor who has it;
+- pages for a visitor with a cookie, URL parameter or request header that could be their own ID, or with a parameter such as `?sort=price`. ABTestCraft knows those of analytics tools, ads, chat widgets, consent banners, hosts and CDNs, and they don't count, unless the page looks at one: then it's made for each visitor who has it. A header with the same value for several visitors doesn't count as an ID either, such as a secret that your CDN sends to your server;
 - previews, share links, and the second and later pages of a paginated list;
 - pages with a database query that your own code keeps for a while (`craft.query()...cache(300)`), for that long after something it reads changed: your site may still show the old rows then;
 - visits at another address than the site's base URL (a second domain, or the name a CDN asks your server under);

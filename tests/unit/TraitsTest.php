@@ -210,6 +210,36 @@ final class TraitsTest extends Unit
         $this->assertArrayHasKey('header x-cust*', $harmless('shoes')->values);
     }
 
+    /** A CDN's secret for the site's server, a machine's name: where each request has one, no page would be ready */
+    public function testAnIdInAHeaderThatManyHaveTheSameCountsAsItIs(): void
+    {
+        $asked = [];
+        $isCommon = static function (string $name, string $value) use (&$asked): bool {
+            $asked[] = "$name: $value";
+
+            return $value !== '1b7e42a9c3';
+        };
+        $with = fn(string $id, array $headers = [], array $cookies = []) => $this->traits(
+            $headers + ['x-origin-verify' => $id, 'x-plain' => 'yes', 'cf-ray' => "$id-IAD"],
+            $cookies,
+            isCommon: $isCommon,
+        );
+        $visit = $with('8f3b21c9d0');
+        $this->assertNull($visit->refusal);
+        $this->assertSame('8f3b21c9d0', $visit->answers['header x-origin-verify']);
+        $this->assertNotContains('8f3b21c9d0', $visit->secrets, 'Everyone they share a page with has the same');
+        $this->assertSame($visit->values, $with('8f3b21c9d0')->values);
+        $this->assertNotSame($visit->values, $with('9a4c32d0e1')->values);
+        $this->assertNotSame($visit->values, $this->traits(['x-plain' => 'yes', 'cf-ray' => '8f3b21c9d0-IAD'])->values);
+
+        $this->assertSame('header x-origin-verify', $with('1b7e42a9c3')->refusal);
+        $this->assertSame('cookie customer', $with('8f3b21c9d0', cookies: ['customer' => '8f3b21c9d0'])->refusal);
+        $asked = [];
+        $visit = $with('8f3b21c9d0', ['x-customer' => '1b7e42a9c3', 'x-more' => '9a4c32d0e1']);
+        $this->assertSame('header x-customer', $visit->refusal);
+        $this->assertSame(['x-customer: 1b7e42a9c3'], $asked, 'Once they get a page of their own, the rest doesn’t matter');
+    }
+
     /**
      * Proxies that sign people in pass their name on in headers that look like any other of theirs
      */
@@ -238,6 +268,8 @@ final class TraitsTest extends Unit
             'x-forwarded-proto' => 'https', 'x-varnish' => (string) hexdec(substr($id, 0, 4)), 'cdn-loop' => 'cloudflare',
             // (Each end of a Cloudflare Tunnel names itself, anew every time it starts)
             'cf-warp-tag-id' => "$id-4b1c-9d5e-0a7f3c2b6e18",
+            // (HAProxy's own example for `unique-id-header`)
+            'x-unique-id' => "$id-7c3e-a1b2-c3d4e5f60718",
         ];
         $visit = $this->traits($headers('8f3b21c9d0e1', '203.0.113.7'), ip: '203.0.113.7');
         $other = $this->traits($headers('9a4c32d0e1f2', '198.51.100.23'), ip: '198.51.100.23');

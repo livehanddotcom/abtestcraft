@@ -85,6 +85,14 @@ final class PageRequest
         $headers = array_map(static fn($lines) => implode(', ', (array) $lines), $headers);
         $session = Craft::$app->getSession();
         $ip = $request->getUserIP();
+        $hash = static fn(string $text): string => substr(hash_hmac('sha256', $text, $salt), 0, 16);
+        $who = $hash(implode("\n", [
+            $ip,
+            explode(',', $headers['x-forwarded-for'] ?? '')[0],
+            $headers['user-agent'] ?? '',
+            $headers['accept-language'] ?? '',
+        ]));
+        $common = new CommonHeaders(Craft::$app->getCache(), $salt, $who);
         $signed = array_map(static fn(Cookie $cookie) => $cookie->value, $request->getCookies()->toArray());
         $traits = new Traits(
             $headers,
@@ -106,6 +114,7 @@ final class PageRequest
             ],
             signed: array_map('strval', array_keys($signed)),
             isMobile: Questions::isMobile($request),
+            isCommon: static fn(string $name, string $value): bool => $common->has($name, $value),
         );
         $refusal = $traits->refusal;
         if ($refusal === null && $session->getHasSessionId()) {
@@ -117,13 +126,6 @@ final class PageRequest
             return null;
         }
         VisitorIp::forget();
-        $who = [
-            $ip,
-            explode(',', $headers['x-forwarded-for'] ?? '')[0],
-            $headers['user-agent'] ?? '',
-            $headers['accept-language'] ?? '',
-        ];
-        $hash = static fn(string $text): string => substr(hash_hmac('sha256', $text, $salt), 0, 16);
 
         return new self(
             $page[0],
@@ -132,7 +134,7 @@ final class PageRequest
             $salt,
             new Visitor(
                 $traits->values,
-                array_map($hash, [implode("\n", $who), ...$traits->ids]),
+                [$who, ...array_map($hash, $traits->ids)],
                 $hash(self::network((string) $ip)),
                 $traits->answers,
                 $traits->kind(),

@@ -391,7 +391,11 @@ final class Report
         $address = $path === Element::HOMEPAGE_URI ? '/' : "/$path";
         $of = ($isBelow ? 'below the page of test #' : 'test #') . $test->id;
         $name = $hideNames ? ucfirst($of) : "$address on {$site->handle} ($of)";
-        $refused = $versions[ReadyPagesService::ANY_VERSION]->notes['refused'] ?? [];
+        $refused = array_diff(
+            $versions[ReadyPagesService::ANY_VERSION]->notes['refused'] ?? [],
+            // (Until others came with the same, it looked like their own)
+            array_map(static fn(string $name) => "header $name", CommonHeaders::names(Craft::$app->getCache())),
+        );
         unset($versions[ReadyPagesService::ANY_VERSION]);
         if ($versions === [] && $refused === []) {
             // (PageStore::FIRST_LIFE. Whoever comes to another address than the site's own isn't looked at.)

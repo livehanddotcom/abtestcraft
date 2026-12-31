@@ -167,6 +167,22 @@ test('a page that looks at a cookie: copies for those who are new and have none,
   }
 });
 
+test('a secret that Cloudflare sends the site with every request sets nobody apart', ofStandIn, async () => {
+  const { path } = site.tested;
+  await fresh({ adds: { 'x-origin-verify': '8f3b21c9d0e1f2a3b4c5' } });
+  try {
+    await warmForNew(site.tested, {}, { isCheckedHere: false });
+    const visitor = newcomer();
+    const first = await visitor.open(path);
+    assert.deepEqual([first.isCopy, first.answer.success], [true, true]);
+    const [next, copy] = [await visitor.open(path), await visitor.open(path)];
+    assert.deepEqual([next.cache, next.version], ['DYNAMIC', first.version]);
+    assert.deepEqual([copy.isCopy, copy.version], [true, first.version]);
+  } finally {
+    await fresh();
+  }
+});
+
 test('several at once, for a copy that isn\'t there', ofStandIn, async () => {
   await warmForNew(site.tested);
   await zone({ clear: true, draws: 3 });
