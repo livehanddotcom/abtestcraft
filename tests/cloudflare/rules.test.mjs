@@ -83,7 +83,9 @@ test('everyone else as they were', () => {
   }
 });
 test('a link to a copy gets nobody one', () => {
-  assert.equal(open('/pricing', ON, { query: copy }).settings, null);
+  for (const cookie of [undefined, ON, cookies('/pricing', { '/pricing': T }), cookies('/pricing', { '/pricing': OTHER })]) {
+    for (const query of [copy, '__abtc=r2', '__abtc=ra2']) assert.equal(open('/pricing', cookie, { query }).settings, null, `${query}, ${cookie}`);
+  }
 });
 test('only the name goes in the address, never another cookie', () => {
   for (const cookie of [`_abtestcraft_copy=1~~~; ${ON}`, `_abtestcraft_copy=1~~; ${ON}; secret=1`, `_abtestcraft_copy=1~${T}~ x; ${ON}`]) {

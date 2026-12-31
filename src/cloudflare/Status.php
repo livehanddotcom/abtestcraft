@@ -148,8 +148,8 @@ final class Status
                 . 'there, or something after it removes the header ' . NewVisitorRules::QUERY_HEADER,
             'kept-for-new' => 'Cloudflare keeps pages that are only for one of them. A cache rule or page rule there '
                 . 'ignores the site’s cache-control header',
-            'policy' => 'the page’s Content-Security-Policy doesn’t let a script run that’s written in the page, and '
-                . 'their copy needs one',
+            Probe::POLICY => 'the page’s Content-Security-Policy doesn’t let a script run that’s written in the '
+                . 'page, and their copy needs one',
             'challenged' => 'Cloudflare or a firewall stopped the check for them, most likely as a bot',
             default => 'the check for them didn’t get the page',
         };

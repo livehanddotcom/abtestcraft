@@ -74,16 +74,15 @@ final class Rules
     }
 
     /**
-     * When the second rule applies: whenever the first or the third did. Nobody gets a copy by following a link to its
-     * address: they lack the cookie, or it's in their own address.
+     * When the second rule applies: whenever the first or the third did. Nobody gets a copy by opening its address
+     * themselves: then it's in their own address, which "raw" is, too.
      */
     public static function cacheWhen(): string
     {
-        [$cookie, $param] = [self::COOKIE, self::PARAM];
+        $param = self::PARAM;
 
-        return "((starts_with(http.request.uri.query, \"$param=\") and http.cookie contains \"$cookie=\")"
-            . " or (starts_with(http.request.uri.query, \"$param=r\") and not http.cookie contains \"=\""
-            . " and not starts_with(raw.http.request.uri.query, \"$param=\")))";
+        return "(starts_with(http.request.uri.query, \"$param=\")"
+            . " and not starts_with(raw.http.request.uri.query, \"$param=\"))";
     }
 
     /** @return string[] The cookies rewriteWhen() was given or knew itself */

@@ -28,6 +28,9 @@ final class Probe
     /** What was added to its address doesn't get to the site */
     public const QUERY_LOST = 'query-lost';
 
+    /** Browsers don't run the script that a new visitor's copy needs */
+    public const POLICY = 'policy';
+
     /** What it adds to the address as an ad would: one of NewVisitorRules::AD_PARAMS */
     private const QUERY = '?utm_content=abtestcraft-check';
 
@@ -127,7 +130,7 @@ final class Probe
                 return $this->withoutAnswer($answer, $asked);
             }
             if (!JoinScript::canRunIn((string) $answer->getBody(), $answer->getHeader('Content-Security-Policy'))) {
-                return 'policy';
+                return self::POLICY;
             }
             if ($asked === null) {
                 // Not from the site: a copy that a visitor's request made. Or somebody's page, which it may not have.

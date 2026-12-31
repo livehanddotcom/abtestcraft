@@ -880,7 +880,7 @@ For sites behind Cloudflare, on any plan. Cloudflare can send visitors their ver
 
 **How it works.** Cloudflare keeps a copy of each version of a page that's [kept ready](#keeping-tested-pages-ready).
 
-- **New visitors** get a version by chance, as always. Here it's Cloudflare that picks it, and sends that version's copy. Their browser then puts them in the test and reports that. So someone whose browser runs no scripts isn't counted; most of those are bots.
+- **New visitors** get a version by chance, as always. Here it's Cloudflare that picks it, and sends that version's copy. Their browser then puts them in the test and reports that. So someone whose browser runs no scripts isn't counted, and can get another version the next time; most of those are bots.
 - **Visitors who come back** have a cookie for the page that says which copy is theirs. After a week, one view comes from your server again.
 
 Everyone keeps their version. Views and conversions are counted as before: the small script on the page reports each view of a copy. The more visitors a page has, the more of them get a copy: Cloudflare has its own in each of its locations, and drops one that nobody there asked for in eleven minutes. The next visitor then gets the page from your server, and those after them the copy.

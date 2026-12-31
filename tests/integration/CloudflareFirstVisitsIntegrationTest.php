@@ -18,6 +18,7 @@ use livehand\abtestcraft\cloudflare\Probe;
 use livehand\abtestcraft\cloudflare\ProbeVisit;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\records\GoalRecord;
+use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\AssignmentService;
 use livehand\abtestcraft\tests\Support\CloudflareVisits;
@@ -403,6 +404,38 @@ final class CloudflareFirstVisitsIntegrationTest extends Unit
             $this->assertSame(['variant', $source], [$visitor?->variant, $visitor?->utmSource]);
         }
         $this->assertSame($fromCloudflare, $copies->viewsToday(), 'Those weren’t');
+    }
+
+    /** ... also when there are no more copies of the page: Cloudflare goes on asking until the last one is gone */
+    public function testNobodyIsCountedForAPageThatCloudflareAsksForAfterItsLastCopy(): void
+    {
+        $this->haveCopies();
+        $this->assertIsCopy($this->open(1, 2));
+        $before = $this->counted();
+        $audience = fn(?string $of) => TestRecord::updateAll(['targeting' => $of], ['id' => $this->test->id]);
+        foreach (
+            [
+                'nothing is known about it any more' => static fn() => ABTestCraft::getInstance()->cloudflareCheck->forget(),
+                'its check failed' => fn() => $this->check('mixed'),
+                'its check failed for new visitors' => fn() => $this->check(Probe::PASSED, 'kept-for-new'),
+                'the test is for some now' => fn() => $audience(Json::encode(['device' => 'desktop'])),
+            ] as $why => $change
+        ) {
+            $change();
+            $this->assertIsTheirOwn($this->open(1, 2), 'variant');
+            $this->assertSame($before, $this->counted(), $why);
+        }
+
+        // Where browsers can't count them, it's done here ...
+        $audience(null);
+        $this->check(Probe::PASSED, Probe::POLICY);
+        $this->assertIsTheirOwn($this->open(2, 2), 'variant', isCountedHere: true);
+        // ... and once the last copy is gone
+        $this->check('mixed');
+        $this->assertIsTheirOwn($this->open(3, 2), 'variant');
+        $this->haveNoCopiesLeft();
+        $this->assertIsTheirOwn($this->open(3, 2), 'variant', isCountedHere: true);
+        $this->assertSame([$before[0] + 2, $before[1] + 2], $this->counted());
     }
 
     /** ... unless there's no room for the script in it */

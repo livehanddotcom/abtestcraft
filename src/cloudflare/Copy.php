@@ -22,6 +22,7 @@ final class Copy
      */
     private const FRESH = 60;
     private const RENEWED = 600;
+    public const LASTS = self::FRESH + self::RENEWED;
 
     /** Where ReadyPage and finish() say what a page is */
     private const SAYS = 'X-ABTestCraft-Page';

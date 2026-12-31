@@ -34,8 +34,15 @@ trait CloudflareVisits
         if (isset($this->baseUrl)) {
             Connection::end(Address::host($this->baseUrl));
             ABTestCraft::getInstance()->cloudflareCheck->forget();
+            $this->haveNoCopiesLeft();
         }
         $this->leaveReadySite();
+    }
+
+    /** Eleven minutes after the last one: Cloudflare has none of the page any more, and doesn't ask for the next */
+    private function haveNoCopiesLeft(): void
+    {
+        Craft::$app->getCache()->delete('abtestcraft.cloudflare.given.' . sha1($this->baseUrl . self::PAGE));
     }
 
     /** What the check of the page found: for people who come back, and for new ones */

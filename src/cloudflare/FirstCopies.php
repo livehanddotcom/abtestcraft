@@ -37,6 +37,12 @@ final class FirstCopies extends Component
     public const SPLIT = 'split';
     public const OWN_RULES = 'ownRules';
 
+    /** With these, a visitor's browser can't put them in the test at all */
+    private const NOT_BY_BROWSERS = [self::CONSENT, self::OWN_RULES, Probe::POLICY];
+
+    /** Cloudflare can still have a copy of this page for people who are new (answer()) */
+    private const GIVEN = 'abtestcraft.cloudflare.given.';
+
     /** Someone new whose page is being made (joinAtTheEnd()) */
     private ?Decision $joining = null;
 
@@ -84,20 +90,30 @@ final class FirstCopies extends Component
      * The version of someone whose browser puts them in the test, or null if it's done here
      *
      * Also if their page has to be made here. Cloudflare asks for pages that nobody opens: for the next one, while
-     * it still hands out an old copy. When the page has changed by then, the answer isn't one it keeps, and whoever
-     * was counted for it would be someone who never came.
+     * it still hands out an old copy. If the answer isn't one it keeps, whoever was counted for it would be someone
+     * who never came. So it stays this way until the last copy is gone, whatever has changed since it was made.
      */
     public function versionJoined(Test $test, bool $isCascaded): ?string
     {
         $plugin = ABTestCraft::getInstance();
-        $isNew = $plugin->cloudflareCopies->firstVisit() !== null && self::obstacle($test) === null
+        $isNew = $plugin->cloudflareCopies->firstVisit() !== null
             // (Nobody joins there: VersionDecider::commit())
             && !($isCascaded && $plugin->pageVisits->isGoalPage($test));
         $address = $isNew ? Copies::address(isBare: false) : null;
+        if ($address === null) {
+            return null;
+        }
+        $obstacle = self::obstacleAt($address, $test);
+        $isByBrowser = $obstacle === null || (!in_array($obstacle, self::NOT_BY_BROWSERS, true)
+            && Craft::$app->getCache()->exists(self::GIVEN . sha1($address)));
 
-        return $address !== null && $plugin->cloudflareCheck->obstacleForNew($address) === null
-            ? $plugin->assignment->expectedVersion($test, true)
-            : null;
+        return $isByBrowser ? $plugin->assignment->expectedVersion($test, true) : null;
+    }
+
+    /** Why people who are new can't get copies of the page at this address, or null if they can */
+    private static function obstacleAt(string $address, Test $test): ?string
+    {
+        return self::obstacle($test) ?? ABTestCraft::getInstance()->cloudflareCheck->obstacleForNew($address);
     }
 
     /**
@@ -116,7 +132,7 @@ final class FirstCopies extends Component
             ? self::placesIn(array_intersect_key($known, $shares), $visit, $view)
             : null;
         $address = $places === null ? null : Copies::address(isBare: false);
-        if ($visit === null || $places === null || $address === null) {
+        if ($visit === null || $places === null || $address === null || self::obstacleAt($address, $test) !== null) {
             return false;
         }
         if ($visit->query !== '' && !self::isSameForAds($known, $places)) {
@@ -130,6 +146,8 @@ final class FirstCopies extends Component
         }
         $copy = new Copy(JoinScript::putIn($page, $test, $label, $address), $view->before, $page['until'] - $view->now);
         $copy->putIn($response);
+        // (And a minute for the way there)
+        Craft::$app->getCache()->set(self::GIVEN . sha1($address), 1, Copy::LASTS + 60);
 
         return true;
     }

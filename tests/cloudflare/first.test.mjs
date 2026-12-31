@@ -224,7 +224,7 @@ test('a zone that lacks a rule, or keeps too much, is found out', ofStandIn, asy
     await zone({ draws: 2 });
     const before = await counts();
     const page = await newcomer().open(site.tested.path);
-    assert.deepEqual([page.status, page.joins], [200, undefined], result);
+    assert.deepEqual([page.status, page.isCopy], [200, false], result);
     assert.equal(total(await counts(), 'visitors') - total(before, 'visitors'), 1, result);
   }
   await fresh();
