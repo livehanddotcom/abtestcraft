@@ -67,10 +67,12 @@ async function newVisitor(send, tabs, base, userAgent, first = null) {
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const tab = (method, params) => send(method, params, sessionId);
-  let loads = [], reports = 0;
+  const isReport = url => /track(\/|%2F)page/.test(url);
+  let loads = [], sentReports = 0, reports = 0;
   const pages = [], codes = new Map(), sent = new Map();
   tabs.set(sessionId, (method, params) => {
     if (method === 'Page.loadEventFired') loads.splice(0).forEach(done => done());
+    if (method === 'Network.requestWillBeSent' && isReport(params.request.url)) sentReports++;
     if (method === 'Network.requestWillBeSentExtraInfo') sent.set(params.requestId, params.headers);
     // The code that was really sent: a page that hasn't changed (304) is a 200 to everything else
     if (method === 'Network.responseReceivedExtraInfo') codes.set(params.requestId, params.statusCode);
@@ -84,13 +86,13 @@ async function newVisitor(send, tabs, base, userAgent, first = null) {
         get code() { return codes.get(params.requestId); }, get sent() { return sent.get(params.requestId); },
       });
     }
-    if (url.includes('track/page') || url.includes('track%2Fpage')) reports++;
+    if (isReport(url)) reports++;
   });
   for (const part of ['Page', 'Runtime', 'Network']) await tab(`${part}.enable`);
   await tab('Emulation.setUserAgentOverride', { userAgent });
   // Each somewhere else, like the visitors in visitor.mjs
   await tab('Network.setExtraHTTPHeaders', { headers: { 'X-Forwarded-For': place } });
-  const during = (act, most = 5000) => new Promise(done => { loads.push(done); act(); setTimeout(done, most); });
+  const during = (act, most = 10000) => new Promise(done => { loads.push(done); act(); setTimeout(done, most); });
   const visitor = {
     /** Answers to page requests so far */
     pages,
@@ -122,11 +124,11 @@ async function newVisitor(send, tabs, base, userAgent, first = null) {
       const { data } = await tab('Page.captureScreenshot', { format: 'png' });
       writeFileSync(join(process.env.SHOTS, `${name}.png`), Buffer.from(data, 'base64'));
     },
-    /** Wait for the page's script to have reported it (or not to, for a second) */
+    /** Wait for the page's script to have reported it, or not to, for a second. The answer can take longer, on a busy computer. */
     async reported(work) {
-      const before = reports;
+      const [wereSent, before] = [sentReports, reports];
       await work();
-      for (let i = 0; i < 20 && reports === before; i++) await sleep(50);
+      for (let i = 0; reports === before && i < (sentReports > wereSent ? 200 : 20); i++) await sleep(50);
       await sleep(100);
       return reports > before;
     },

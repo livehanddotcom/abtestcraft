@@ -232,8 +232,17 @@ test('a visitor who withdraws consent gets no copies, on any page', async () => 
   }
 });
 
+/** A new page has five minutes. Once it's made again, it has until the next full or half hour, and copies ten minutes. */
+async function makeItLast(page) {
+  await warm(page);
+  await fixture('later', 'next');
+  await warm(page);
+  await fresh();
+  return warm(page);
+}
+
 test('after a change, a returning visitor sees the old copy once at most', ofStandIn, async () => {
-  const { variant } = await warm(site.tested);
+  const { variant } = await makeItLast(site.tested);
   const old = await variant.open(site.tested.path);
   assert.ok(old.isCopy);
   const pointer = variant.pointer(site.tested.path);
@@ -262,15 +271,6 @@ test('after a change, a returning visitor sees the old copy once at most', ofSta
   assert.ok(copy.isCopy);
   assert.equal(copy.title, now);
 });
-
-/** A new page has five minutes. Once it's made again, it has until the next full or half hour, and copies ten minutes. */
-async function makeItLast(page) {
-  await warm(page);
-  await fixture('later', 'next');
-  await warm(page);
-  await fresh();
-  return warm(page);
-}
 
 test('a copy is renewed every minute, by one request', ofStandIn, async () => {
   const { control } = await makeItLast(site.tested);
