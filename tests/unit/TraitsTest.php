@@ -90,6 +90,50 @@ final class TraitsTest extends Unit
         $this->assertNotSame($answers[Questions::UNNOTICED], $other[Questions::UNNOTICED], 'One came from an ad');
     }
 
+    /**
+     * A copy for everyone who's new is a page that some of them got in a browser. What's sent by hand can give someone
+     * another one: a part of it, one without its scripts, one whose links go to their own site.
+     */
+    public function testWhoIsNewAndOpenedThePageInABrowser(): void
+    {
+        $new = fn(array $headers = [], array $cookies = [], string $query = '', array $server = []) => $this->traits(
+            $headers + ['sec-fetch-dest' => 'document'],
+            $cookies,
+            $query,
+            server: $server,
+            address: ['https://www.example.com', 'www.example.com'],
+        )->new;
+        $this->assertSame(['plain', 'with parameters'], [$new(), $new(query: 'utm_source=mail')]);
+        $usual = [
+            ['sec-fetch-mode' => 'navigate', 'sec-fetch-site' => 'none', 'sec-ch-ua-mobile' => '?1', 'dnt' => '1'],
+            // (What's in between adds, and web servers)
+            ['x-forwarded-host' => 'www.example.com', 'x-forwarded-port' => '443', 'front-end-https' => 'on'],
+            ['x-original-host' => 'WWW.example.com:443', 'x-forwarded-port' => '80', 'content-type' => ''],
+            ['x-forwarded-host' => 'www.example.com, 10.0.0.1:8080', 'cf-ray' => '8f3b21c9d0e1-IAD'],
+        ];
+        foreach ($usual as $headers) {
+            $this->assertSame('plain', $new($headers), json_encode($headers));
+        }
+
+        $this->assertSame(['', ''], [$new(['sec-fetch-dest' => 'empty']), $new(['sec-fetch-dest' => ''])]);
+        $byHand = [
+            ['sec-fetch-mode' => 'cors'],
+            ['x-requested-with' => 'XMLHttpRequest'], ['hx-request' => 'true'], ['turbo-frame' => 'main'],
+            ['x-registered-js-files' => 'aabbccde'], ['x-craft-token' => 'abc'], ['content-type' => 'application/json'],
+            ['origin' => 'https://www.example.com'], ['authorization' => 'Basic YTpi'], ['x-http-method-override' => 'HEAD'],
+            ['x-forwarded-host' => 'elsewhere.example'], ['x-forwarded-host' => 'elsewhere.example, www.example.com'],
+            ['x-original-host' => 'www.example.com:8443'], ['x-forwarded-port' => '8443'], ['front-end-https' => 'off'],
+        ];
+        foreach ($byHand as $headers) {
+            $this->assertSame('', $new($headers), json_encode($headers));
+            // (Those that Craft doesn't pass on, the site's own code can still see)
+            $name = 'HTTP_' . strtoupper(strtr((string) key($headers), '-', '_'));
+            $this->assertSame('', $new(server: [$name => current($headers)]), $name);
+        }
+        $this->assertSame('', $new(cookies: ['theme' => 'dark']));
+        $this->assertSame('', $new(cookies: ['PHPSESSID' => '8f3b21c9d0e1']));
+    }
+
     /** `access=granted` typed by hand isn't what the site gave a visitor who may see it */
     public function testWhatCraftSignedIsAnotherValue(): void
     {

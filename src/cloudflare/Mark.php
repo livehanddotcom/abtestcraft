@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\cloudflare;
 
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\readypages\ReadyPage;
 
 /**
  * What a tested page says on the tag of the plugin's script, for the script to report once the page has been shown:
@@ -50,10 +51,7 @@ final class Mark
     /** Where a page has room for it: in the tag of the plugin's script. Null if that isn't there as it was made. */
     public static function placeIn(string $html): ?int
     {
-        $script = ABTestCraft::getInstance()->pageVisits->getBeaconScript();
-        $at = strpos($html, $script);
-
-        return $at === false || strrpos($html, $script) !== $at ? null : $at + strlen('<script');
+        return OwnScript::in($html, ABTestCraft::getInstance()->pageVisits->getBeaconScript())?->inTag;
     }
 
     /**
@@ -65,7 +63,7 @@ final class Mark
     {
         $mark = htmlspecialchars($this->sealed($visitorId));
 
-        return ['html' => substr_replace($page['html'], " data-abtc-mark=\"$mark\"", $page['mark'], 0)] + $page;
+        return ReadyPage::withMore($page, $page['mark'], " data-abtc-mark=\"$mark\"");
     }
 
     /** What read() takes, from this visitor or, if none is given, from anyone */

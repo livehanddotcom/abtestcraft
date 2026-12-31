@@ -136,6 +136,7 @@ final class PageRequest
                 $hash(self::network((string) $ip)),
                 $traits->answers,
                 $traits->kind(),
+                $traits->new,
             ),
             $traits->secrets,
             $refusal,

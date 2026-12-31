@@ -11,6 +11,7 @@ use craft\helpers\StringHelper;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\UpdateTime;
 use livehand\abtestcraft\helpers\VisitorGroups;
+use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\models\Visitor;
@@ -122,17 +123,47 @@ class AssignmentService extends Component
     }
 
     /**
-     * What a visitor who joins the test in a version gets, by name, apart from their ID: for a copy of the page at
-     * Cloudflare, whose script gives it to them (cloudflare\JoinScript)
+     * The cookie of a visitor who joins the test in a version: for a copy of the page at Cloudflare, whose script
+     * gives it to them (cloudflare\JoinScript)
      *
-     * @return array<string, string>
+     * @return array{0: string, 1: string} Its name and value
      */
-    public function cookiesOf(Test $test, string $variant): array
+    public function cookieOf(Test $test, string $variant): array
     {
-        return [
-            $this->getTestCookieName($test) => $this->getTestCookieValue($test, $variant),
-            self::MARKER_COOKIE => '1',
-        ];
+        return [$this->getTestCookieName($test), $this->getTestCookieValue($test, $variant)];
+    }
+
+    /**
+     * Find something by the visitor's ID that they're to be counted for. If there's nothing, their cookies are asked:
+     * of someone whose browser put them in a test (cloudflare\JoinScript), this can be the first thing that gets here.
+     * Its report of that can have been lost or blocked, or still be on its way.
+     *
+     * @template T of array|VisitorRecord|null
+     * @param \Closure(): T $find
+     * @return T
+     */
+    public function findVisitor(\Closure $find): mixed
+    {
+        $found = $find();
+
+        return ($found === null || $found === []) && $this->joinByCookies() ? $find() : $found;
+    }
+
+    /** @return bool Whether there was a running test to record the visitor in */
+    private function joinByCookies(): bool
+    {
+        if ($this->getVisitorId() === null || !VisitorRequest::isOwn()) {
+            return false;
+        }
+        $hasJoined = false;
+        foreach (ABTestCraft::getInstance()->tests->getActiveTests() as $test) {
+            $variant = $this->getVisitorVariant($test);
+            if ($variant !== null && $this->checkCookieHasVisitor($test, $variant) !== null) {
+                $hasJoined = true;
+            }
+        }
+
+        return $hasJoined;
     }
 
     /**

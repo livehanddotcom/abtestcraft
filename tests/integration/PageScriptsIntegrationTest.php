@@ -176,6 +176,28 @@ class PageScriptsIntegrationTest extends Unit
         $result = $this->run_([], [['page', '/one', ['joins' => 'again']]]);
         $this->assertSame([['/one'], []], [$result['reports'], $result['marks']], 'As on any page');
         $this->assertSame(['_abtestcraft_on', '_abtestcraft_first'], array_keys($result['cookies']));
+
+        $steps = [['page', '/one', ['joins' => true]], ['page', '/one', ['joins' => 'back']]];
+        $result = $this->run_([], $steps);
+        $this->assertSame(['/one', '/one'], $result['reports']);
+        $this->assertCount(1, $result['marks']);
+    }
+
+    /** Two pages of a search opened at once, each a copy with a test of its own: they're one person in both */
+    public function testWhoeverIsInAnotherTestJoinsThisOneToo(): void
+    {
+        $result = $this->run_(['/one' => ['one']], [
+            ['held', true], ['page', '/one', ['joins' => 'from another test']], ['event', 'signup'], ['held', false],
+        ]);
+
+        $this->assertSame([['/one'], 1], [$result['reports'], count($result['marks'])]);
+        $this->assertSame(['one: custom'], $result['conversions']);
+        $this->assertSame([
+            '_abtestcraft_1_other' => 'control.ba9876543210',
+            '_abtestcraft_on' => '1',
+            '_abtestcraft_vid' => 'their-id',
+            '_abtestcraft_1_hero' => 'variant.0123456789ab',
+        ], array_slice($result['cookies'], 0, 4));
     }
 
     /** A page rendered ahead of a possible visit, which may never come */

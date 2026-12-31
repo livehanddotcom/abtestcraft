@@ -132,11 +132,11 @@ class FormSubmissionService extends Component
             return 0; // never assigned to a test
         }
 
-        $testIds = (new Query())
+        $testIds = ABTestCraft::getInstance()->assignment->findVisitor(static fn() => (new Query())
             ->select(['testId'])
             ->from('{{%abtestcraft_visitors}}')
             ->where(['visitorId' => $visitorId])
-            ->column();
+            ->column());
 
         $counted = 0;
         foreach ($testIds as $testId) {

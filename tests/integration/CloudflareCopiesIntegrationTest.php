@@ -290,6 +290,26 @@ final class CloudflareCopiesIntegrationTest extends Unit
         $this->assertSame('Edited', $this->title($page));
     }
 
+    /** Cloudflare asks for the next one with the request of whoever gets the old one */
+    public function testAViewOfAnOldCopyIsCountedOnce(): void
+    {
+        $this->haveCopies();
+        [$cookies, $name] = $this->returningVisitor(1);
+        [$others] = $this->returningVisitor(2);
+        $copy = $this->open(1, $cookies, $name);
+        $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited');
+        $before = $this->counted();
+        $this->assertIsTheirOwn($this->open(1, $cookies, $name));
+        $this->assertSame([$before[0], $before[1] + 1], $this->counted());
+
+        $this->report($copy, $cookies);
+        $this->assertSame([$before[0], $before[1] + 1], $this->counted());
+        // (Another view of theirs is one, and so is somebody else's)
+        $this->report($copy, $cookies);
+        $this->report($copy, $others);
+        $this->assertSame([$before[0], $before[1] + 3], $this->counted());
+    }
+
     /** @dataProvider requestsForNoCopy */
     public function testWhoGetsTheirOwnPageInstead(string $why): void
     {

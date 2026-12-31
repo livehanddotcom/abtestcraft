@@ -8,6 +8,7 @@ use Codeception\Test\Unit;
 use livehand\abtestcraft\cloudflare\FirstVisit;
 use livehand\abtestcraft\cloudflare\JoinScript;
 use livehand\abtestcraft\cloudflare\NewVisitorRules;
+use livehand\abtestcraft\cloudflare\OwnScript;
 use livehand\abtestcraft\readypages\KnownNames;
 use livehand\abtestcraft\services\VisitorFilterService;
 
@@ -112,6 +113,27 @@ final class CloudflareFirstVisitTest extends Unit
         $this->assertGreaterThan(4096 - 60, strlen($when));
         $this->assertSame(array_slice($paths, 0, count($listed)), $listed);
         $this->assertGreaterThan(50, count($listed));
+    }
+
+    /** (As a minifier leaves it, perhaps: then there's no telling) */
+    public function testWhereAPageHasOneOfThePluginsScripts(): void
+    {
+        $in = static function (string $html): ?array {
+            $found = OwnScript::in($html, '<script data-x>var a;</script>');
+
+            return $found === null ? null : [substr($html, 0, $found->inTag), substr($html, $found->end)];
+        };
+        $rest = '<script>var b;</script></head>';
+        $this->assertSame(['<head><script', $rest], $in("<head><script data-x>var a;</script>$rest"));
+        $this->assertSame(['<head><script', $rest], $in("<head><script nonce=\"Xy7=\" data-x>var a;</script>$rest"));
+        foreach ([
+            'it isn’t there' => '<head></head>',
+            'twice' => '<script data-x>var a;</script><script nonce="Xy7" data-x>var a;</script>',
+            'with something else in its tag' => '<script defer data-x>var a;</script>',
+            'only its end' => '<b data-x>var a;</script>',
+        ] as $why => $html) {
+            $this->assertNull($in($html), $why);
+        }
     }
 
     /** @dataProvider policies */

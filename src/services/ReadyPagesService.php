@@ -375,7 +375,14 @@ class ReadyPagesService extends Component
         }
 
         $plugin->pageCache->excludeCurrentRequest();
-        $joining = $isJoining ? $plugin->cloudflareFirstCopies->withScript($page, $test, (string) $expected) : null;
+        $joining = $isJoining
+            ? $plugin->cloudflareFirstCopies->withScript(
+                $page,
+                $test,
+                (string) $expected,
+                $view->before->policies(isEnforced: true),
+            )
+            : null;
         if ($joining !== null) {
             (new ReadyPage($joining, $view->before))->putIn($response);
 
@@ -475,6 +482,19 @@ class ReadyPagesService extends Component
         $app->requestedParams = null;
 
         return $app->handleRequest($app->getRequest(), true);
+    }
+
+    /**
+     * What's known about the page this request is for, in these versions
+     *
+     * @param string[] $labels
+     * @return array<string, KnownVersion|null>
+     */
+    public function versionsHere(array $labels): array
+    {
+        $versions = $this->store?->versions() ?? [];
+
+        return array_combine($labels, array_map(static fn(string $label) => $versions[$label] ?? null, $labels));
     }
 
     /** Whether there's a ready page for this visitor, as far as can be told before it's decided what they get */

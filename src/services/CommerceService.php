@@ -1295,7 +1295,10 @@ class CommerceService extends Component
      */
     private function getVisitorTests(string $visitorId, string $goalType, Order $order): array
     {
-        $visitors = VisitorRecord::find()->where(['visitorId' => $visitorId])->all();
+        $assignment = ABTestCraft::getInstance()->assignment;
+        $find = static fn() => VisitorRecord::find()->where(['visitorId' => $visitorId])->all();
+        // (A cart can be somebody else's than whose request this is)
+        $visitors = $visitorId === $assignment->getVisitorId() ? $assignment->findVisitor($find) : $find();
         if ($visitors === []) {
             return [];
         }

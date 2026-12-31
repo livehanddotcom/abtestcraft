@@ -920,12 +920,12 @@ To add the rules by hand or with Terraform, see `./craft abtestcraft/cloudflare/
 - the page is the same for all of them in each version: people without cookies got it in three networks, on phones and on computers;
 - their browser has no cookie of your site yet, not even an analytics tool's;
 - they open the page's own address, also with what ads and newsletters add to it (`gclid`, `utm_source` and the like). If the page uses one of those (a hidden form field for the campaign, say), whoever comes with one gets the page from your server;
-- the page's Content Security Policy, if it has one, allows inline scripts without a nonce;
+- the page's Content Security Policy, if it has one, allows inline scripts without a nonce. If your web server adds one later, select **Check now** in ABTestCraft's settings: by itself, ABTestCraft only notices after about 30 new visitors who weren't counted, or with the next day's check;
 - they aren't a crawler. Those get the original page from your server.
 
 **Get help** says for each tested page whether new visitors can get it from Cloudflare, whether those who come back can, and why not.
 
-**When you change something**, Cloudflare isn't told. Visitors can get the page as it was for up to a minute after the change, or up to about ten if it's seldom opened, and nobody gets it twice. It's the same when you pause or end the test.
+**When you change something**, Cloudflare isn't told. Visitors can get the page as it was for up to a minute after the change, or up to about ten if it's seldom opened, and nobody gets it twice. It's the same when you pause or end the test, or take the page offline. If something has to be gone at once, also select **Purge Everything** at Cloudflare (**Caching → Configuration**). Do that too when you switch on **Require Consent**: a copy from before it doesn't ask first. (Nobody is counted for one of those, and the cookies it sets are removed at once.)
 
 **To disconnect it**, select **Disconnect** on the settings page. Within about ten minutes, every page comes from your server again. Then delete the rules at Cloudflare: their names start with "ABTestCraft". If another site in the same domain uses ABTestCraft too, only delete the rule that names this site, as that one needs the others. With a token in the site's environment, the settings page can do all of this, and so can `./craft abtestcraft/cloudflare/disconnect`. Rules that are left there do nothing for your visitors, but they add a parameter to the address of the pages on the list, so a page cache in front of PHP doesn't find those. Before you uninstall ABTestCraft or switch it off in **Settings → Plugins**, disconnect and delete the rules too.
 

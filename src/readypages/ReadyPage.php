@@ -28,6 +28,9 @@ final class ReadyPage implements ResponseFormatterInterface
      */
     private const FORMAT = 'abtestcraft';
 
+    /** Where a stored page has room for the plugin's own (Mark, JoinScript) */
+    private const PLACES = ['mark' => true, 'join' => true];
+
     /** In the script Craft adds to have the browser run its queue */
     private const RUNS_QUEUE = '~queue(?:/|%2F|\\\\/)run\b~i';
 
@@ -42,6 +45,22 @@ final class ReadyPage implements ResponseFormatterInterface
     {
         $this->nonces = new ScriptNonce($before->policies());
         $this->html = (new OwnValues($this->nonces))->putIn($page['html'], $page['values']);
+    }
+
+    /**
+     * A stored page with something more in its HTML. The places further on in it move along: what a visitor's own page
+     * has there, as a form's token, would end up in the middle of a word otherwise.
+     *
+     * @param array<string, mixed> $page As PageLearner gave it to PageStore, or no more than its HTML (`html`)
+     * @return array<string, mixed>
+     */
+    public static function withMore(array $page, int $at, string $more): array
+    {
+        $moved = static fn(int $place): int => $place < $at ? $place : $place + strlen($more);
+        $page['html'] = substr_replace($page['html'], $more, $at, 0);
+        $page['values'] = array_map(static fn(array $value) => [$moved($value[0])] + $value, $page['values'] ?? []);
+
+        return array_map($moved, array_filter(array_intersect_key($page, self::PLACES), 'is_int')) + $page;
     }
 
     public function putIn(Response $response): void

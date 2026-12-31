@@ -94,6 +94,15 @@ class StateService extends Component
         Db::delete(self::TABLE, ['key' => $key]);
     }
 
+    /** What begins with this and hasn't been set for so long, in seconds */
+    public function deleteOld(string $prefix, int $age): int
+    {
+        return Db::delete(self::TABLE, ['and',
+            ['like', 'key', "$prefix%", false],
+            ['<', 'dateUpdated', Db::prepareDateForDb(new DateTime("-$age seconds"))],
+        ]);
+    }
+
     /**
      * What's remembered about one test ("rulesQueued.12"), for tests that no longer exist (R19-JG-7)
      */

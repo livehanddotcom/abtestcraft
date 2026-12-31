@@ -35,6 +35,10 @@ final class Copies extends Component
     /** How many views Cloudflare answered on a day, roughly: for people, to see what it does */
     private const VIEWS = 'abtestcraft.cloudflare.views.';
 
+    /** That someone's view was counted here though they asked for a copy, until they can have reported it (seconds) */
+    private const COUNTED = 'abtestcraft.cloudflare.counted.';
+    private const REPORTED_WITHIN = 60;
+
     /** The copy this request asks for, or '' for a name that can't be one. Null for an ordinary request. */
     private ?string $asked = null;
 
@@ -241,9 +245,29 @@ final class Copies extends Component
     public function reportedByOther(string $mark): void
     {
         $mark = Mark::read($mark, '');
-        if ($mark !== null) {
-            $this->take($mark->address);
+        if ($mark === null) {
+            return;
         }
+        $this->take($mark->address);
+        if ($mark->kind === Mark::FIRST && !ABTestCraft::getInstance()->consent->hasConsent()) {
+            ABTestCraft::getInstance()->consent->removeCookies();
+        }
+    }
+
+    /**
+     * A view was counted by this server. If a copy was asked for that's out of date, it can have been Cloudflare that
+     * asked, for the next one, while the visitor has the old one. Their browser reports that: it's the same view.
+     */
+    public function viewCounted(): void
+    {
+        if ($this->asked !== null && $this->asked !== '') {
+            Craft::$app->getCache()->set(self::countedKey($this->asked), 1, self::REPORTED_WITHIN);
+        }
+    }
+
+    private static function countedKey(string $copy): string
+    {
+        return self::COUNTED . "$copy." . self::visitorId();
     }
 
     /**
@@ -271,9 +295,14 @@ final class Copies extends Component
             return false;
         }
         if ($isView) {
-            $plugin->tracking->recordImpression($test, $label);
+            $cache = Craft::$app->getCache();
+            if ($cache->exists(self::countedKey($copy))) {
+                $cache->delete(self::countedKey($copy));
+            } else {
+                $plugin->tracking->recordImpression($test, $label);
+            }
             if ($copy !== Mark::FROM_HERE) {
-                Craft::$app->getCache()->set(self::VIEWS . date('Ymd'), $this->viewsToday() + 1, 2 * 86400);
+                $cache->set(self::VIEWS . date('Ymd'), $this->viewsToday() + 1, 2 * 86400);
             }
         }
 

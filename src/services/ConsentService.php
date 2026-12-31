@@ -140,7 +140,18 @@ class ConsentService extends Component
      */
     public function removeCookiesWithoutConsent(): void
     {
-        if (!$this->isRequired() || headers_sent() || !$this->hasWithdrawnConsent()) {
+        if ($this->isRequired() && $this->hasWithdrawnConsent()) {
+            $this->removeCookies();
+        }
+    }
+
+    /**
+     * The same for someone who got them just now, without having been asked: from a copy of a page that was made before
+     * the site began to require consent (cloudflare\Copies)
+     */
+    public function removeCookies(): void
+    {
+        if (headers_sent()) {
             return;
         }
 

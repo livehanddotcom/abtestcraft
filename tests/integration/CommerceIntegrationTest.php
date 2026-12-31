@@ -237,6 +237,38 @@ class CommerceIntegrationTest extends Unit
         $this->assertNotNull($this->orderRow($test, $order));
     }
 
+    /**
+     * Their browser put them in the test, on a copy of the page from Cloudflare. Its report of that can be lost, or
+     * still be on its way when they buy.
+     */
+    public function testSomeoneTheServerHasntHeardOfYetIsCountedByTheirCookies(): void
+    {
+        $test = $this->createTest(['goals' => [Goal::TYPE_PURCHASE, Goal::TYPE_ADD_TO_CART]]);
+        [$cookie, $value] = ABTestCraft::getInstance()->assignment->cookieOf($test, 'variant');
+        $_COOKIE = ['_abtestcraft_vid' => $this->visitorId, $cookie => $value] + $_COOKIE;
+        try {
+            $order = $this->createCart(30.0);
+            $this->assertSame(1, $this->buyers($test, Goal::TYPE_ADD_TO_CART));
+            $this->assertTrue($this->cartLinked($order));
+            $this->complete($order);
+
+            $this->assertSame('variant', $this->orderRow($test, $order)['variant'] ?? null);
+            $this->assertSame(1, $this->buyers($test));
+            $this->assertCount(1, VisitorRecord::findAll(['testId' => $test->id]));
+
+            // Somebody else's cart, completed in their request, doesn't put its owner in a test
+            $other = $this->createTest();
+            [$others, $value] = ABTestCraft::getInstance()->assignment->cookieOf($other, 'variant');
+            $theirs = $this->createCart(30.0);
+            unset($_COOKIE[$cookie]);
+            $_COOKIE = ['_abtestcraft_vid' => StringHelper::UUID(), $others => $value] + $_COOKIE;
+            $this->complete($theirs);
+            $this->assertNull($this->orderRow($other, $theirs));
+        } finally {
+            unset($_COOKIE[$cookie], $_COOKIE[$others ?? '']);
+        }
+    }
+
     public function testVisitorsWithoutACookieOrALinkAreIgnored(): void
     {
         $test = $this->createTest();

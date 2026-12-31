@@ -241,8 +241,9 @@ final class CloudflareNamesTest extends Unit
         $known = new KnownVersion([], 'salt');
         $known->seen->ask($asked);
         foreach ([Traits::COMPUTER, Traits::PHONE, Traits::COMPUTER, Traits::PHONE] as $i => $device) {
-            $traits = new Traits([], [], $i < 2 ? '' : 'utm_source=mail', isMobile: $device);
-            $visitor = new Visitor($traits->values, ["person $i"], "network $i", $traits->answers);
+            $link = $i < 2 ? '' : 'utm_source=mail';
+            $traits = new Traits(['sec-fetch-dest' => 'document'], [], $link, isMobile: $device);
+            $visitor = new Visitor($traits->values, ["person $i"], "network $i", $traits->answers, new: $traits->new);
             $place = $known->seen->learn(new Fingerprint('page'), $visitor, self::NOW - 300 + 60 * $i);
             if ($place !== null) {
                 $known->seen->keepUntil($place, self::NOW + 1800, self::NOW, $name);
@@ -297,6 +298,7 @@ final class CloudflareNamesTest extends Unit
         $this->assertSame(Names::TOKEN, $own('a kind that’s new'), 'Never a name');
         $this->assertSame(Names::NO_SCRIPT, $name(['mark' => null]));
         $this->assertSame(Names::NO_SCRIPT, $name(['join' => null]));
+        $this->assertSame([Names::POLICY, $name()], [$name(['isBlocked' => true]), $name(['isBlocked' => false])]);
         $varies = static fn(string ...$vary) => $name(['headers' => ['vary' => $vary]]);
         $this->assertSame(Names::VARIES, $varies('Accept-Encoding', 'Cookie'));
         $this->assertSame(Names::VARIES, $varies('Accept-Encoding, User-Agent'));

@@ -42,6 +42,7 @@ class TrackingService extends Component
     {
         try {
             $this->incrementDailyStat((int) $test->id, $variant, null, 'impressions');
+            ABTestCraft::getInstance()->cloudflareCopies->viewCounted();
         } catch (\Throwable $e) {
             Craft::error(
                 "Failed to save impression record for test '{$test->handle}': " . $e->getMessage(),
@@ -86,7 +87,8 @@ class TrackingService extends Component
     public function recordConversion(Test $test, string $conversionType, ?int $goalId = null): bool
     {
         // Get visitor record
-        $visitorRecord = ABTestCraft::getInstance()->assignment->getVisitorRecord($test);
+        $assignment = ABTestCraft::getInstance()->assignment;
+        $visitorRecord = $assignment->findVisitor(static fn() => $assignment->getVisitorRecord($test));
 
         if (!$visitorRecord) {
             // Info: any request with a made-up visitor ID gets here (see TrackController)

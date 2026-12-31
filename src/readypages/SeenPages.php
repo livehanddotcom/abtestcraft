@@ -86,8 +86,8 @@ final class SeenPages
      *     id: string, hash: string, ids: array<string, string>, kind: string, by: list<string[]>, networks: string[],
      *     shared: bool, made: int, until: int, same: string, name?: string
      * }> By the place the page is stored in. `ids`: the values of IDs that may not be random; `kind`: of its first
-     *    visitor; `by`: who got it so far; `networks`: where they were; `same`: the traits and answers seen to give it
-     *    (as hashes); `name`: what keepUntil() was given
+     *    visitor; `by`: who got it so far; `networks`: where they were; `same`: the traits and answers seen to give it,
+     *    and whether that was someone new (as hashes); `name`: what keepUntil() was given
      */
     private array $pages;
 
@@ -197,18 +197,21 @@ final class SeenPages
     }
 
     /**
-     * Where the page is that everyone gets who's new to the site, as far as can be seen: people without a cookie of
-     * its own got this one and no other, on phones and on computers. Null if there's none, or not yet for everyone.
+     * Where the page is that everyone gets who's new to the site, as far as can be seen: such people got this one and
+     * no other, and it's the same on phones and on computers. Null if there's none, or not yet for everyone.
      *
      * @param bool $hasParameters Whether an ad or a newsletter added something to the address they came to
-     * @param Visitor|null $visitor One of them who asks the server: each kind of them has to have been seen to get it
+     * @param Visitor|null $visitor Who asks the server: only one of them gets it, and each kind of them has to have
+     *        been seen to get it
      */
     public function placeForNew(bool $hasParameters, int $now, ?Visitor $visitor = null): ?int
     {
-        $traits = Traits::ofNew($hasParameters);
-        $theirs = array_map(fn(string $name) => $this->hash("$name=$traits[$name]"), array_keys($traits));
+        $new = Traits::link($hasParameters);
+        if ($visitor !== null && $visitor->new !== $new) {
+            return null;
+        }
         // (Another page that nobody got a second time doesn't count for long)
-        $pages = array_filter($this->pages, static fn(array $page) => self::has($page['same'], $theirs)
+        $pages = array_filter($this->pages, fn(array $page) => self::has($page['same'], $this->hashesOfNew($new))
             && ($page['shared'] || $page['made'] > $now - self::PAUSE));
         $place = array_key_first($pages);
         $kinds = array_map(fn(string $device) => $this->hash("mobile=$device"), [Traits::COMPUTER, Traits::PHONE]);
@@ -277,8 +280,9 @@ final class SeenPages
         }
         $isFirst = $this->pages === [];
         $theirs = $this->withNames($visitor);
+        $same = [...$theirs, ...$this->hashesOfNew($visitor->new)];
         $kind = $this->hash($visitor->kind . $visitor->answersTo($this->asked));
-        $this->compareIds($made, $visitor, $kind, $theirs);
+        $this->compareIds($made, $visitor, $kind, $same);
         $this->drop($theirs, $now, $made);
         if ($this->pausedAt($now) !== null && $this->pages === []) {
             return null;
@@ -294,7 +298,7 @@ final class SeenPages
             $apart = $hasErrors ? self::APART_WITH_ERRORS : self::APART;
             $isNew = count($people) >= self::VISITORS && $now - $page['made'] >= $apart
                 && (count($people) >= self::VISITORS_BY_CHANCE || $isByChance === null || !$isByChance());
-            $this->pages[$at]['same'] = self::add($page['same'], $theirs);
+            $this->pages[$at]['same'] = self::add($page['same'], $same);
             $this->pages[$at]['by'] = array_slice($people, 0, self::VISITORS_BY_CHANCE);
             $this->pages[$at]['networks'] = array_slice($networks, 0, self::NETWORKS);
             if (!$isNew && (!$page['shared'] || $page['until'] > $now)) {
@@ -322,7 +326,7 @@ final class SeenPages
             'shared' => false,
             'made' => $now,
             'until' => 0,
-            'same' => implode('', $theirs),
+            'same' => implode('', $same),
         ];
 
         return null;
@@ -401,9 +405,9 @@ final class SeenPages
      * The same page, but with other IDs for its elements: were they chosen, or are they others each time? If visitors
      * of the same kind get others again and again, they're random. Not where two people got the same ones.
      *
-     * @param string[] $theirs
+     * @param string[] $same What's kept of the visitor
      */
-    private function compareIds(Fingerprint $made, Visitor $visitor, string $kind, array $theirs): void
+    private function compareIds(Fingerprint $made, Visitor $visitor, string $kind, array $same): void
     {
         $alike = array_filter($this->pages, static fn(array $page) => $page['hash'] === $made->hash);
         $ids = $this->withoutRandom($made->ids);
@@ -428,7 +432,7 @@ final class SeenPages
                     'ids' => $this->withoutRandom($ids),
                     'by' => [],
                     'networks' => [],
-                    'same' => implode('', $theirs),
+                    'same' => implode('', $same),
                 ] + $page;
             }
         }
@@ -579,6 +583,17 @@ final class SeenPages
     private function hashes(Visitor $visitor): array
     {
         return [...$this->traitHashes($visitor), $this->hash('=' . $visitor->answersTo($this->asked))];
+    }
+
+    /**
+     * What's kept of someone who's new, besides that: it's no trait, or a page would have to be seen by them before
+     * anyone else got it
+     *
+     * @return string[]
+     */
+    private function hashesOfNew(string $new): array
+    {
+        return $new === '' ? [] : [$this->hash("new=$new")];
     }
 
     /**

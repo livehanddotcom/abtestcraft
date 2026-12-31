@@ -240,7 +240,9 @@ trait ReadyVisits
         // (Whatever changed something here is done with it)
         SitesTurn::end();
         $ip = 20 + $who % 100 . '.' . intdiv($who, 100) . '.3.9';
-        $headers = ["X-Forwarded-For: $ip", ...$headers];
+        // (What a browser says when someone opens a page, unless the test says something else)
+        $for = preg_grep('/^Sec-Fetch-Dest:/i', $headers) === [] ? ['Sec-Fetch-Dest: document'] : [];
+        $headers = ["X-Forwarded-For: $ip", ...$for, ...$headers];
         $cache = Craft::$app->getCache();
         $cache->delete('abtestcraft.test.slow');
         $whileItsMade = $meanwhile === null ? null : function () use ($meanwhile, $cache): void {

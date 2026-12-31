@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\cloudflare;
 
+use livehand\abtestcraft\readypages\KnownNames;
 use livehand\abtestcraft\readypages\KnownVersion;
 use livehand\abtestcraft\readypages\Questions;
 use livehand\abtestcraft\readypages\SeenPages;
@@ -22,6 +23,7 @@ final class Names
     public const NETWORKS = 'networks';
     public const VARIES = 'varies';
     public const NO_SCRIPT = 'noScript';
+    public const POLICY = 'policy';
 
     /** The same, about what's each visitor's own in it: as OwnValues calls the kinds */
     public const FREEFORM = 'freeform';
@@ -40,14 +42,13 @@ final class Names
 
     /**
      * Headers with the same value the next time a visitor opens the page in a tab: it's in the address, or what their
-     * browser can show, or only a script or a service sends it (Freeform's monitoring, for one). Not the browser's
-     * name ("Request desktop site" changes that), its language, dark mode or "do not track": someone can switch those
-     * between two visits.
+     * browser can show. (Or only a script or a service sends it: KnownNames.) Not the browser's name ("Request desktop
+     * site" changes that), its language, dark mode or "do not track": someone can switch those between two visits.
+     *
+     * For people who are new, these are the same if a browser opened the page: Traits::$new.
      */
     private const HEADERS = '/^(?:host|x-forwarded-(?:proto|host|port)|x-original-host|front-end-https'
-        . '|x-http-method-override|x-craft-.*|x-registered-.*|x-debug.*|content-type|authorization'
-        . '|accept(?:-(?:encoding|charset))?|sec-fetch-(?:dest|mode)'
-        . '|x-requested-with|origin|x-p?jax.*|hx-.*|turbo-.*|x-inertia.*|x-livewire.*|x-up-.*|x-form-monitor-.*)$/';
+        . '|accept(?:-encoding)?|sec-fetch-(?:dest|mode))$/';
 
     /**
      * What a page's copies are named after: the address, the version, and what's in them. So an old copy is never
@@ -55,8 +56,8 @@ final class Names
      *
      * @param array{
      *     html: string, headers: array<string, string[]>, values: list<array{int, string, array<int, mixed>}>,
-     *     mark: int|null, join: int|null
-     * } $page
+     *     mark: int|null, join: int|null, isBlocked?: bool
+     * } $page `isBlocked`: whether a policy keeps browsers from running a script that's written in it
      * @return string Or why it can't have any: something in it is each visitor's own, or nothing in it would report
      *         that it was seen
      */
@@ -69,6 +70,7 @@ final class Names
             // (Of several, one that nobody can have a script load)
             $page['values'] !== [] =>
                 current(array_intersect([self::FREEFORM, self::FORMIE, self::NONCE], $own)) ?: self::TOKEN,
+            $page['isBlocked'] ?? false => self::POLICY,
             $page['mark'] === null || $page['join'] === null => self::NO_SCRIPT,
             array_filter(self::variesBy($page), static fn(string $question) => !self::isSameNextTime($question)) !== []
                 => self::VARIES,
@@ -258,7 +260,8 @@ final class Names
         return match ($of) {
             // (Only addresses without parameters have copies)
             Questions::UNNOTICED, Questions::AD, 'parameter' => true,
-            'header' => preg_match(self::HEADERS, strtolower($name)) === 1,
+            'header' => preg_match(self::HEADERS, strtolower($name)) === 1
+                || KnownNames::isScriptHeader(strtolower($name)),
             // (Mostly a setting of the site's)
             'server' => $name !== '*' && !Traits::isAboutVisitor($name),
             default => false,

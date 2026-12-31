@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\cloudflare;
 use craft\helpers\Json;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\readypages\ReadyPage;
 use livehand\abtestcraft\services\AssignmentService;
 
 /**
@@ -19,6 +20,9 @@ use livehand\abtestcraft\services\AssignmentService;
  * - It's the first thing in the page. A script at the end of a slow or broken version reports less often than the
  *   other version's, and then that one would seem to have more visitors.
  * - Without cookies it does nothing: they'd be someone new on every page.
+ * - Someone who has joined another test meanwhile (two search results opened at once) keeps their ID. Someone who's in
+ *   this one stays as they are: "Back" can show them an old page. A script can't read the test's cookie once the server
+ *   has sent it, but it can't replace it either.
  */
 final class JoinScript
 {
@@ -28,10 +32,7 @@ final class JoinScript
     /** Where a page has room for it: after the script that's first in its head. Null if that isn't there as it was made. */
     public static function placeIn(string $html): ?int
     {
-        $script = ABTestCraft::getInstance()->pageVisits->getQueueScript();
-        $at = strpos($html, $script);
-
-        return $at === false || strrpos($html, $script) !== $at ? null : $at + strlen($script);
+        return OwnScript::in($html, ABTestCraft::getInstance()->pageVisits->getQueueScript())?->end;
     }
 
     /**
@@ -44,7 +45,7 @@ final class JoinScript
     {
         $mark = new Mark(Mark::FIRST, "$test->id.$label" . ($isCopy ? '' : '.' . Mark::FROM_HERE), $address);
 
-        return ['html' => substr_replace($page['html'], self::script($test, $label, $mark), $page['join'], 0)] + $page;
+        return ReadyPage::withMore($page, $page['join'], self::script($test, $label, $mark));
     }
 
     public static function isIn(string $html): bool
@@ -91,7 +92,7 @@ final class JoinScript
             $value,
             JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES,
         );
-        $cookies = $json($plugin->assignment->cookiesOf($test, $label));
+        $cookie = $json($plugin->assignment->cookieOf($test, $label));
         [$visitorId, $isIn] = [AssignmentService::VISITOR_ID_COOKIE, AssignmentService::MARKER_COOKIE];
         $maxAge = $plugin->assignment->getCookieDuration() * 86400;
         $endpoint = $json($plugin->pageVisits->actionPath('abtestcraft/track/page'));
@@ -103,14 +104,16 @@ final class JoinScript
         // waits until it's shown.
         return <<<JS
 <script data-cfasync="false">(function(){
-var A=window.ABTestCraft=window.ABTestCraft||{},D=document,isIn=function(){
-return /(?:^|;\\s*){$isIn}=1(?:;|$)/.test(D.cookie);},go=function(){
-if(isIn()||!window.fetch||!window.crypto||!crypto.getRandomValues)return;
-var c={$cookies},end=';path=/;max-age={$maxAge};SameSite=Lax'+(location.protocol==='https:'?';Secure':''),k;
-c['{$visitorId}']='10000000-1000-4000-8000-100000000000'.replace(/[018]/g,function(n){
-return (n^crypto.getRandomValues(new Uint8Array(1))[0]&15>>n/4).toString(16);});
-for(k in c){D.cookie=k+'='+c[k]+end;}
-if(!isIn())return;
+var A=window.ABTestCraft=window.ABTestCraft||{},D=document,has=function(n){
+return new RegExp('(?:^|; )'+n+'=').test(D.cookie);},set=function(n,v){
+D.cookie=n+'='+v+';path=/;max-age={$maxAge};SameSite=Lax'+(location.protocol==='https:'?';Secure':'');},
+go=function(){
+var c={$cookie},isIn=has('{$isIn}');
+if(isIn&&has(c[0])||!window.fetch||!window.crypto||!crypto.getRandomValues)return;
+set(c[0],c[1]);if(!has(c[0]))return;
+if(!isIn){set('{$isIn}','1');
+set('{$visitorId}','10000000-1000-4000-8000-100000000000'.replace(/[018]/g,function(n){
+return (n^crypto.getRandomValues(new Uint8Array(1))[0]&15>>n/4).toString(16);}));}
 var d=new FormData();d.append('url',location.href);d.append('view','1');d.append('mark',{$mark});
 {$reports}fetch({$endpoint},{method:'POST',body:d,credentials:'same-origin',keepalive:true})
 .then(function(r){return r.json();}).catch(function(){});

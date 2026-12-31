@@ -118,6 +118,10 @@ final class PageLearner
                 'isChanged' => $isChanged,
                 'mark' => Mark::placeIn($page['html']),
                 'join' => JoinScript::placeIn($page['html']),
+                'isBlocked' => !JoinScript::canRunIn(
+                    $page['html'],
+                    $this->watch->after?->policies(isEnforced: true) ?? [],
+                ),
             ],
             $same,
             $made,
@@ -129,7 +133,7 @@ final class PageLearner
     /**
      * @param array{
      *     html: string, headers: array<string, string[]>, values: list<mixed>, isChanged: bool, mark: int|null,
-     *     join: int|null
+     *     join: int|null, isBlocked: bool
      * } $page To store
      * @param string $same What to compare it by
      * @param Fingerprint $made The same, in short

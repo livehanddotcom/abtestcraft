@@ -67,6 +67,12 @@ final class Traits
     /** What sends them the ordinary way, if anything: `cookie x`, `parameter x` or `header x` */
     public ?string $refusal = null;
 
+    /**
+     * For someone who's new to the site and opened the page in a browser: which link they followed (link()). All of
+     * them have the same page to expect, or it asks for more about them, and that's noticed. '' for anybody else.
+     */
+    public readonly string $new;
+
     /** @var array<string, array<array-key, string>> By trait: what's in it, by name */
     private array $parts = ['place' => [], 'headers' => [], 'server' => [], 'cookies' => [], 'campaign' => []];
 
@@ -75,6 +81,9 @@ final class Traits
 
     /** Whether there's a consent banner's cookie that only the banner can read */
     private bool $hasUnreadable = false;
+
+    /** Whether each header is as a browser sends it that opens a page */
+    private bool $isOpened = true;
 
     /**
      * @param array<string, string> $headers By name in lower case
@@ -114,6 +123,8 @@ final class Traits
             $this->readHeader($name, $value);
         }
         $this->readServer($server, $headers);
+        $isNew = $cookies === [] && $this->isOpened && ($headers['sec-fetch-dest'] ?? '') === 'document';
+        $this->new = $isNew ? $this->values['link'] : '';
         $this->readCookies($cookies);
         $clicks = $this->readQuery($query);
         // A city's coordinates say nothing more than its name
@@ -151,17 +162,6 @@ final class Traits
     }
 
     /**
-     * What everyone who's new to the site has in common: no cookie that a page could be made from, and an address with
-     * something added to it by an ad or a newsletter, or without
-     *
-     * @return array<string, string>
-     */
-    public static function ofNew(bool $hasParameters): array
-    {
-        return ['cookies' => self::together([]), 'link' => self::link($hasParameters)];
-    }
-
-    /**
      * What someone has whose address has these parameters, in this order
      *
      * @param string[] $names
@@ -181,7 +181,8 @@ final class Traits
         return preg_match('/^(?:referrer|parameter.*)$/D', $trait) === 1;
     }
 
-    private static function link(bool $hasParameters): string
+    /** The trait `link`: whether an ad or a newsletter added something to the address */
+    public static function link(bool $hasParameters): string
     {
         return $hasParameters ? 'with parameters' : 'plain';
     }
@@ -208,6 +209,7 @@ final class Traits
     private function readHeader(string $name, string $value): void
     {
         $this->answers["header $name"] = $value;
+        $this->isOpened = $this->isOpened && $this->isOfBrowser($name, $value);
         if ($this->isForged('header', $name, $value) || KnownNames::isBrowserHeader($name)) {
             return;
         }
@@ -241,6 +243,31 @@ final class Traits
         } else {
             $this->refusal ??= "header $name";
         }
+    }
+
+    /**
+     * Whether it can have this value when a browser opens the page. Anyone can send others by hand, and get another
+     * page: a part of it (`HX-Request`), one without its scripts, or one whose links go to their own site.
+     */
+    private function isOfBrowser(string $name, string $value): bool
+    {
+        $origin = strtolower($this->address[0] ?? '');
+        $isSecure = str_starts_with($origin, 'https:');
+        [$host, $port] = explode(':', (string) preg_replace('~^https?://~', '', $origin)) + ['', ''];
+        $port = $port ?: ($isSecure ? '443' : '80');
+
+        return match ($name) {
+            // (Some web servers always name it)
+            'content-type' => $value === '',
+            'sec-fetch-mode' => $value === 'navigate',
+            // (The first of several is the visitor's)
+            'x-forwarded-host', 'x-original-host' =>
+                in_array(trim(explode(',', strtolower($value))[0]), [$host, "$host:$port"], true),
+            // (A proxy can be asked at another one than the page has)
+            'x-forwarded-port' => in_array($value, [$port, '80', '443'], true),
+            'front-end-https' => strtolower($value) === ($isSecure ? 'on' : 'off'),
+            default => !KnownNames::isScriptHeader($name),
+        };
     }
 
     /**

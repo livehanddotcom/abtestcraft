@@ -79,12 +79,15 @@ final class ResponseHeaders
         return $ages === [] ? null : min($ages);
     }
 
-    /** @return string[] Content Security Policies, also ones that only report */
-    public function policies(): array
+    /**
+     * @param bool $isEnforced Whether to leave out those that only report
+     * @return string[] Content Security Policies
+     */
+    public function policies(bool $isEnforced = false): array
     {
         return [
             ...($this->values['content-security-policy'] ?? []),
-            ...($this->values['content-security-policy-report-only'] ?? []),
+            ...($isEnforced ? [] : $this->values['content-security-policy-report-only'] ?? []),
         ];
     }
 
@@ -122,5 +125,11 @@ final class ResponseHeaders
             'gzip' => @gzdecode($content) ?: null,
             default => null,
         };
+    }
+
+    /** The other way round, for something that uncompressed() gave */
+    public function compressed(string $content): string
+    {
+        return $this->get('content-encoding') === '' ? $content : (string) gzencode($content);
     }
 }

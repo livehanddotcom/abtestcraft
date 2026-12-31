@@ -95,6 +95,16 @@ final class KnownNames
         'upgrade', 'upgrade-insecure-requests', 'user-agent',
     ];
 
+    /**
+     * What no browser sends when someone opens a page: only scripts and services do, or somebody by hand. Sites give
+     * them something else than the page (htmx a part of it), and Craft leaves out the scripts one of these names.
+     */
+    private const SCRIPT_HEADERS = [
+        'x-requested-with', 'origin', 'content-type', 'authorization', 'accept-charset', 'x-http-method-override',
+        'x-craft-*', 'x-registered-*', 'x-debug*', 'x-pjax*', 'x-jax*', 'hx-*', 'turbo-*', 'x-inertia*', 'x-livewire*',
+        'x-up-*', 'x-form-monitor-*',
+    ];
+
     /** What proxies and hosts say about the request itself: the visitor's IP, its path, its time, its ID */
     private const NETWORK_HEADERS = [
         'via', 'forwarded', 'x-forwarded', 'x-forwarded-for', 'x-forwarded-by', 'x-forwarded-host', 'x-forwarded-https',
@@ -185,6 +195,12 @@ final class KnownNames
     public static function isBrowserHeader(string $name): bool
     {
         return in_array($name, self::BROWSER_HEADERS, true);
+    }
+
+    /** @param string $name In lower case */
+    public static function isScriptHeader(string $name): bool
+    {
+        return self::entry(self::SCRIPT_HEADERS, $name, 'scripts') !== null;
     }
 
     /** @param string $name In lower case */

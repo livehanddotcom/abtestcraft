@@ -10,6 +10,7 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\cloudflare\Address;
 use livehand\abtestcraft\cloudflare\Check;
 use livehand\abtestcraft\cloudflare\Connection;
+use livehand\abtestcraft\cloudflare\GivenCopies;
 use livehand\abtestcraft\cloudflare\Probe;
 use livehand\abtestcraft\models\Test;
 
@@ -42,7 +43,7 @@ trait CloudflareVisits
     /** Eleven minutes after the last one: Cloudflare has none of the page any more, and doesn't ask for the next */
     private function haveNoCopiesLeft(): void
     {
-        Craft::$app->getCache()->delete('abtestcraft.cloudflare.given.' . sha1($this->baseUrl . self::PAGE));
+        GivenCopies::forget($this->baseUrl . self::PAGE);
     }
 
     /** What the check of the page found: for people who come back, and for new ones */

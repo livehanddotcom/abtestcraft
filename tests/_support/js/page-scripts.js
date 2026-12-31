@@ -8,7 +8,8 @@
 //  The page option onReply sets the current consent as the server returns a page goal; mark is what the page says on its
 //    script's tag, and navigation how the browser says it was opened ({type, transferSize}).
 //  The page option joins: a copy for someone new, with its script in the head: true, "without cookies" if the browser
-//    refuses them, "again" if they have them already, "ahead" if it's only shown after the step ["shown"].
+//    refuses them, "ahead" if it's only shown after the step ["shown"], "back" if that's the page they came from,
+//    "again" if the server put them in the test before, "from another test" if their browser put them in that one.
 //  ["held", true|false]: whether the server's answers wait; false lets those that waited go
 //  ["leave"]: the visitor leaves the page
 //  ["event", name]: ABTestCraft.trackConversion(name) while the page is open
@@ -72,6 +73,8 @@ const marked = {
     },
 };
 let cookies = { _abtestcraft_on: '1', _abtestcraft_first: '1' };
+// The server's own: a script can neither see nor replace them
+let hidden = [];
 let refusesCookies = false;
 let held = null;
 const document = Object.assign(target(), {
@@ -101,7 +104,7 @@ Object.defineProperty(document, 'cookie', {
     get: () => Object.entries(cookies).map((pair) => pair.join('=')).join('; '),
     set(line) {
         const [, name, value] = /^([^=]+)=([^;]*)/.exec(line);
-        if (!refusesCookies) {
+        if (!refusesCookies && !hidden.includes(name)) {
             cookies[name] = value;
         }
     },
@@ -189,7 +192,14 @@ const runBeacon = (parentNode) => {
             location.href = from || value;
             const joins = options && options.joins;
             if (joins) {
-                cookies = joins === 'again' ? cookies : {};
+                if (joins === 'again') {
+                    hidden = ['_abtestcraft_1_hero', '_abtestcraft_vid'];
+                } else if (joins === 'from another test') {
+                    const other = { _abtestcraft_1_other: 'control.ba9876543210' };
+                    cookies = Object.assign(other, { _abtestcraft_on: '1', _abtestcraft_vid: 'their-id' });
+                } else if (joins !== 'back') {
+                    cookies = {};
+                }
                 refusesCookies = joins === 'without cookies';
                 document.prerendering = joins === 'ahead';
                 vm.runInContext(code(input.join), context);

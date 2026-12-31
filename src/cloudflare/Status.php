@@ -149,7 +149,7 @@ final class Status
                 . 'versions with the same share',
             FirstCopies::OWN_RULES => 'the site’s own code says who gets which version',
             Check::UNCHECKED => 'the page’s address hasn’t been checked yet',
-            Check::UNREPORTED => 'no visitor’s browser has reported this page in the last days',
+            Check::UNREPORTED => 'no visitor’s browser has reported this page lately',
             Probe::NOT_LISTED => 'Cloudflare’s third rule doesn’t name this page, or its six months are over. '
                 . 'Connect again',
             Probe::QUERY_LOST => 'what ads add to a page’s address doesn’t arrive here. The fourth rule isn’t '
@@ -179,6 +179,8 @@ final class Status
             Names::FREEFORM => "there’s a Freeform form on it$isMadeHere",
             Names::FORMIE => "there’s a Formie form on it$isMadeHere",
             Names::NONCE => "its scripts have a nonce for the Content-Security-Policy$isMadeHere",
+            Names::POLICY => 'its Content-Security-Policy doesn’t let a script run that’s written in the page, and a '
+                . 'copy needs one',
             default => 'there’s a security token of each visitor’s own in it, like a form’s (from Craft 5.1 on, the '
                 . 'setting asyncCsrfInputs has a script load that)',
         };

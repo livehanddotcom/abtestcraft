@@ -28,7 +28,15 @@ final class SeenPagesTest extends Unit
     /** Where the page of a visitor is, someone from a network that wasn't seen yet */
     private function placeFor(SeenPages $seen, array $traits, string $network = 'elsewhere'): ?int
     {
-        return $seen->placeFor(new Visitor($traits, ['someone'], $network));
+        return $seen->placeFor(self::visitor($traits, 'someone', $network));
+    }
+
+    /** Someone without a cookie is new to the site, and opened the page in a browser */
+    private static function visitor(array $traits, string $id, string $network): Visitor
+    {
+        $isNew = isset($traits['cookies']) && $traits['cookies'] === (new Traits([], [], ''))->values['cookies'];
+
+        return new Visitor($traits, [$id], $network, new: $isNew ? $traits['link'] : '');
     }
 
     /** One render: what a visitor got, and who they were (each in a network of their own, by default) */
@@ -41,7 +49,7 @@ final class SeenPagesTest extends Unit
         ?string $network = null,
         bool $hasErrors = false,
     ): ?int {
-        $visitor = new Visitor($traits, [$id], $network ?? $id);
+        $visitor = self::visitor($traits, $id, $network ?? $id);
         $place = $seen->learn(new Fingerprint($page), $visitor, self::NOW + $after, hasErrors: $hasErrors);
         if ($place !== null) {
             $seen->keepUntil($place, self::NOW + $after + 1800, self::NOW + $after);
@@ -78,7 +86,7 @@ final class SeenPagesTest extends Unit
         $at = static fn(bool $isFromAd = false, ?array $traits = null, int $after = 0): ?int => $seen->placeForNew(
             $isFromAd,
             self::NOW + $after,
-            $traits === null ? null : new Visitor($traits, ['someone'], 'elsewhere'),
+            $traits === null ? null : self::visitor($traits, 'someone', 'elsewhere'),
         );
         [$computer, $phone] = [self::newcomer(Traits::COMPUTER), self::newcomer(Traits::PHONE)];
         $this->share($seen, 'page', $computer);
@@ -117,6 +125,34 @@ final class SeenPagesTest extends Unit
         $this->share($seen, 'page for new ones', self::newcomer(Traits::PHONE));
         $this->render($seen, 'page for new ones', self::newcomer(Traits::COMPUTER), 'kim');
         $this->assertSame(1, $seen->placeForNew(false, self::NOW));
+    }
+
+    /** ... and neither does somebody without cookies who sent the request by hand */
+    public function testRequestsSentByHandSayNothingAboutNewOnes(): void
+    {
+        $byHand = static fn(string $id, string $device) => new Visitor(
+            self::newcomer($device, more: ['header hx-request' => 'true']),
+            [$id],
+            $id,
+        );
+        $come = function (SeenPages $seen, string $page) use ($byHand): void {
+            foreach ([Traits::COMPUTER, Traits::PHONE, Traits::COMPUTER, Traits::PHONE] as $i => $device) {
+                $place = $seen->learn(new Fingerprint($page), $byHand("person $i", $device), self::NOW + 60 * $i);
+                if ($place !== null) {
+                    $seen->keepUntil($place, self::NOW + 1800, self::NOW);
+                }
+            }
+        };
+        $seen = $this->seen();
+        $come($seen, 'a part');
+        $this->assertNull($seen->placeForNew(false, self::NOW));
+
+        $seen = $this->seen();
+        $this->share($seen, 'page', self::newcomer(Traits::PHONE));
+        $this->render($seen, 'page', self::newcomer(Traits::COMPUTER), 'kim');
+        $come($seen, 'a part');
+        $this->assertSame(0, $seen->placeForNew(false, self::NOW));
+        $this->assertNull($seen->placeForNew(false, self::NOW, $byHand('someone', Traits::PHONE)));
     }
 
     /** Three networks: what only an office gets to see is the same page for two colleagues too */

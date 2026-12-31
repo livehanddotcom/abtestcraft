@@ -162,6 +162,24 @@ class FormSubmissionServiceIntegrationTest extends Unit
         $this->assertSame(0, $this->service->recordFormSubmission('freeform', 'contact'), 'No visitor cookie');
     }
 
+    /** Their browser put them in the test (a copy of the page from Cloudflare), and its report hasn't arrived */
+    public function testSomeoneTheServerHasntHeardOfYetIsCountedByTheirCookies(): void
+    {
+        $testId = $this->createRunningTest(['freeform:contact']);
+        $test = ABTestCraft::getInstance()->tests->getTestById($testId);
+        [$cookie, $value] = ABTestCraft::getInstance()->assignment->cookieOf($test, 'variant');
+        try {
+            foreach (['variant.000000000000' => 0, $value => 1] as $has => $counted) {
+                $_COOKIE[$cookie] = $has;
+                $this->assertSame($counted, $this->service->recordFormSubmission('freeform', 'contact'), $has);
+            }
+            $this->assertSame(1, $this->conversions($testId));
+            $this->assertSame(['variant'], array_column(VisitorRecord::findAll(['testId' => $testId]), 'variant'));
+        } finally {
+            unset($_COOKIE[$cookie]);
+        }
+    }
+
     public function testCountsForEveryRunningTestTheVisitorIsIn(): void
     {
         $a = $this->createRunningTest(['freeform:contact']);

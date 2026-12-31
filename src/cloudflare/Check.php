@@ -35,6 +35,13 @@ final class Check extends Component
         Probe::NOT_LISTED, Probe::QUERY_LOST, 'kept-for-new',
     ];
 
+    /**
+     * This many pages for people who are new, over so many seconds, and not one was reported (expectReport()): then
+     * something keeps their browsers from it, and it isn't that a few of them were bots
+     */
+    private const SILENT = 30;
+    private const SILENT_FOR = 60;
+
     /** Why people who are new don't get copies of a page, besides what a check of it found (obstacleForNew()) */
     public const UNCHECKED = 'unchecked';
     public const UNREPORTED = 'unreported';
@@ -88,6 +95,10 @@ final class Check extends Component
         if (!$cache->exists($reported)) {
             $cache->set($reported, 1, 2 * self::DAY);
         }
+        $silent = self::key('silent', $address);
+        if ($cache->exists($silent)) {
+            $cache->delete($silent);
+        }
         [$result, $time, $forNew] = $status = $this->status($address);
         $age = time() - $time;
         $isDue = match (true) {
@@ -102,6 +113,29 @@ final class Check extends Component
         }
 
         return self::isPass($status);
+    }
+
+    /**
+     * Someone new gets a page that counts them once their browser reports it
+     *
+     * @return bool Whether browsers still do. If not, it's as if none had ever reported the page, until one does. (A
+     *         firewall can stop their reports. Or the web server says since today which scripts may run.)
+     */
+    public function expectReport(string $address): bool
+    {
+        $cache = Craft::$app->getCache();
+        $silent = self::key('silent', $address);
+        [$pages, $since] = $cache->get($silent) ?: [0, time()];
+        if ($pages < self::SILENT || time() - $since < self::SILENT_FOR) {
+            $cache->set($silent, [$pages + 1, $since], self::DAY);
+
+            return true;
+        }
+        // (refresh() ends the silence)
+        $cache->delete(self::key('reported', $address));
+        $this->queue($address);
+
+        return false;
     }
 
     /**

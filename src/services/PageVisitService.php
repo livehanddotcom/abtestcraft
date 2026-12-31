@@ -139,7 +139,9 @@ class PageVisitService extends Component
             return $this->ofThisReport[$visitorId];
         }
 
-        $tests = ABTestCraft::getInstance()->tests->getRunningTestsOfVisitor($visitorId);
+        $tests = ABTestCraft::getInstance()->assignment->findVisitor(
+            static fn() => ABTestCraft::getInstance()->tests->getRunningTestsOfVisitor($visitorId),
+        );
         $goals = ABTestCraft::getInstance()->goals->getEnabledGoalsByTestIds(
             array_map(fn(array $found) => (int) $found[0]->id, $tests)
         );

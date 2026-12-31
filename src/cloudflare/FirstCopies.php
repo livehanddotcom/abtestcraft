@@ -15,6 +15,8 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\KnownVersion;
 use livehand\abtestcraft\readypages\PageRequest;
 use livehand\abtestcraft\readypages\PageStore;
+use livehand\abtestcraft\readypages\ResponseHeaders;
+use livehand\abtestcraft\readypages\Visitor;
 use livehand\abtestcraft\services\AssignmentService;
 use livehand\abtestcraft\services\ReadyPagesService;
 use yii\base\Component;
@@ -39,9 +41,6 @@ final class FirstCopies extends Component
 
     /** With these, a visitor's browser can't put them in the test at all */
     private const NOT_BY_BROWSERS = [self::CONSENT, self::OWN_RULES, Probe::POLICY];
-
-    /** Cloudflare can still have a copy of this page for people who are new (answer()) */
-    private const GIVEN = 'abtestcraft.cloudflare.given.';
 
     /** Someone new whose page is being made (joinAtTheEnd()) */
     private ?Decision $joining = null;
@@ -101,29 +100,39 @@ final class FirstCopies extends Component
         $visit = ABTestCraft::getInstance()->cloudflareCopies->firstVisit();
         $versions = array_diff_key($store->versions(), array_flip(ReadyPagesService::NO_VERSIONS));
 
-        return $visit !== null && self::placesIn($versions, $visit, $view) !== null;
+        return $visit !== null && self::currentPlacesIn($versions, $visit, $view) !== null;
     }
 
     /**
      * The version of someone whose browser puts them in the test, or null if it's done here
      *
-     * Also if their page has to be made here. Cloudflare asks for pages that nobody opens: for the next one, while
-     * it still hands out an old copy. If the answer isn't one it keeps, whoever was counted for it would be someone
-     * who never came. So it stays this way until the last copy is gone, whatever has changed since it was made.
+     * It is their browser wherever Cloudflare can have a page for people like them, in every version: then all of them
+     * are counted the same way, also those who get theirs from here. Not everyone's browser reports a page, so one
+     * version would seem to have more visitors than another otherwise.
+     *
+     * And for as long as Cloudflare can still have a copy, whatever has changed since it was made. It asks for pages
+     * that nobody opens: for the next one, while it hands out the one it has. If the answer isn't one it keeps, whoever
+     * was counted for it would be someone who never came.
      */
     public function versionJoined(Test $test, bool $isCascaded): ?string
     {
         $plugin = ABTestCraft::getInstance();
-        $isNew = $plugin->cloudflareCopies->firstVisit() !== null
-            // (Nobody joins there: VersionDecider::commit())
-            && !($isCascaded && $plugin->pageVisits->isGoalPage($test));
-        $address = $isNew ? Copies::address(isBare: false) : null;
+        $visit = $plugin->cloudflareCopies->firstVisit();
+        // (On the goal's page nobody joins: VersionDecider::commit())
+        $address = $visit === null || ($isCascaded && $plugin->pageVisits->isGoalPage($test))
+            ? null
+            : Copies::address(isBare: false);
         if ($address === null) {
             return null;
         }
         $obstacle = self::obstacleAt($address, $test);
-        $isByBrowser = $obstacle === null || (!in_array($obstacle, self::NOT_BY_BROWSERS, true)
-            && Craft::$app->getCache()->exists(self::GIVEN . sha1($address)));
+        $hasPages = $obstacle === null && self::placesIn(
+            $plugin->readyPages->versionsHere(ReadyPagesService::versionsOf($test)),
+            $visit,
+            time(),
+        ) !== null;
+        $isByBrowser = $hasPages || (!in_array($obstacle, self::NOT_BY_BROWSERS, true)
+            && GivenCopies::canBeOut($address, $visit->query !== ''));
 
         return $isByBrowser ? $plugin->assignment->expectedVersion($test, true) : null;
     }
@@ -147,7 +156,7 @@ final class FirstCopies extends Component
         $known = array_replace(array_fill_keys(array_keys($shares), null), $store->versions());
         // (Those with a number that's left over don't all get the same version)
         $places = $visit?->isShared($shares) === true
-            ? self::placesIn(array_intersect_key($known, $shares), $visit, $view)
+            ? self::currentPlacesIn(array_intersect_key($known, $shares), $visit, $view)
             : null;
         $address = $places === null ? null : Copies::address(isBare: false);
         if ($visit === null || $places === null || $address === null || self::obstacleAt($address, $test) !== null) {
@@ -159,30 +168,48 @@ final class FirstCopies extends Component
             return false;
         }
         $page = $store->pageAt($label, $places[$label], $view->now);
-        if ($page === null || !Names::isForAllNew($page)) {
+        $page = $page !== null && Names::isForAllNew($page)
+            ? $this->withScript($page, $test, $label, $view->before->policies(isEnforced: true), isCopy: true)
+            : null;
+        if ($page === null) {
             return false;
         }
-        $copy = new Copy(JoinScript::putIn($page, $test, $label, $address), $view->before, $page['until'] - $view->now);
-        $copy->putIn($response);
-        // (And a minute for the way there)
-        Craft::$app->getCache()->set(self::GIVEN . sha1($address), 1, Copy::LASTS + 60);
+        GivenCopies::note($address, $visit->query !== '');
+        (new Copy($page, $view->before, $page['until'] - $view->now))->putIn($response);
 
         return true;
     }
 
     /**
-     * A page for one visitor with the script that puts them in the test, or null if it has no room for that
+     * A page for someone new with the script that puts them in the test. Null if it has no room for that, browsers
+     * don't run it, or none of them says so any more: this server counts everyone who's new then, in every version.
      *
      * @param array<string, mixed> $page See JoinScript::putIn()
+     * @param string[] $policies What the response has of a Content-Security-Policy, unless the page has its own
+     * @param bool $isCopy Whether it's for Cloudflare to keep, or for one visitor
      * @return array<string, mixed>|null
      */
-    public function withScript(array $page, Test $test, string $label): ?array
-    {
+    public function withScript(
+        array $page,
+        Test $test,
+        string $label,
+        array $policies,
+        bool $isCopy = false,
+    ): ?array {
         $address = Copies::address(isBare: false);
+        if ($address === null) {
+            return null;
+        }
+        $isReported = ($page['join'] ?? null) !== null
+            && JoinScript::canRunIn($page['html'], $page['headers']['content-security-policy'] ?? $policies)
+            && ABTestCraft::getInstance()->cloudflareCheck->expectReport($address);
+        if (!$isReported) {
+            GivenCopies::forget($address);
 
-        return ($page['join'] ?? null) === null || $address === null
-            ? null
-            : JoinScript::putIn($page, $test, $label, $address, isCopy: false);
+            return null;
+        }
+
+        return JoinScript::putIn($page, $test, $label, $address, $isCopy);
     }
 
     /** The page that's being made for someone new gets the script once nothing else is done to it */
@@ -209,17 +236,18 @@ final class FirstCopies extends Component
         if ($this->joining === null || $test === null || $label === null || !$isShown) {
             return;
         }
-        $html = (string) $response->content;
-        $page = $this->withScript(['html' => $html, 'join' => JoinScript::placeIn($html)], $test, $label);
+        $says = ResponseHeaders::now();
+        $html = (string) $says->uncompressed((string) $response->content);
+        $page = ['html' => $html, 'join' => JoinScript::placeIn($html)];
+        $page = $this->withScript($page, $test, $label, $says->policies(isEnforced: true));
         if ($page !== null) {
-            $response->content = $page['html'];
+            $response->content = $says->compressed($page['html']);
             if ($response->getHeaders()->has('content-length')) {
-                $response->getHeaders()->set('content-length', (string) strlen($page['html']));
+                $response->getHeaders()->set('content-length', (string) strlen($response->content));
             }
 
             return;
         }
-        // (Compressed, say)
         $plugin = ABTestCraft::getInstance();
         $decision = $plugin->decider->commit($this->joining);
         if ($decision->counted && $decision->version !== null) {
@@ -262,22 +290,31 @@ final class FirstCopies extends Component
      * page takes changes what people do on it, and it changes who counts them too.
      *
      * @param array<string, KnownVersion|null> $versions
+     * @param Visitor|null $visitor Who asks for it, if they're to get it
      * @return array<string, int>|null
      */
-    private static function placesIn(array $versions, FirstVisit $visit, PageRequest $view): ?array
+    private static function placesIn(array $versions, FirstVisit $visit, int $now, ?Visitor $visitor = null): ?array
     {
-        $places = [];
-        foreach ($versions as $label => $known) {
-            $place = $known === null
-                ? null
-                : Names::placeForNew($known, $visit->query !== '', $view->now, $view->visitor);
-            // (One that's due to be made again is made for the next visitor of its version)
-            if ($place === null || $known->seen->pages()[$place]['until'] <= $view->now) {
-                return null;
-            }
-            $places[$label] = $place;
-        }
+        $places = array_map(static fn(?KnownVersion $known) => $known === null
+            ? null
+            : Names::placeForNew($known, $visit->query !== '', $now, $visitor), $versions);
 
-        return $places === [] ? null : $places;
+        return $places === [] || in_array(null, $places, true) ? null : $places;
+    }
+
+    /**
+     * The same for this visitor, if none of them is due to be made again: that's done for the next one of its version
+     *
+     * @param array<string, KnownVersion|null> $versions
+     * @return array<string, int>|null
+     */
+    private static function currentPlacesIn(array $versions, FirstVisit $visit, PageRequest $view): ?array
+    {
+        $places = self::placesIn($versions, $visit, $view->now, $view->visitor) ?? [];
+        $isCurrent = static fn(string $label) => $versions[$label]
+            ?->seen->pages()[$places[$label]]['until'] > $view->now;
+
+        return $places !== [] && array_filter(array_keys($places), $isCurrent) === array_keys($places)
+            ? $places : null;
     }
 }
