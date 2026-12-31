@@ -8,8 +8,9 @@ use livehand\abtestcraft\ABTestCraft;
 
 /**
  * What a tested page says on the tag of the plugin's script, for the script to report once the page has been shown:
- * - from the server, which copy its visitor gets the next time. Only they can report it: if something on the way hands
- *   their page to others, that gives nobody else their version's copy;
+ * - from the server, which copy its visitor gets the next time, or that only people who are new get one: they do once
+ *   a browser has reported the page, and it has passed the check. Only this visitor can report it: if something on the
+ *   way hands their page to others, that gives nobody else their version's copy;
  * - in a copy, which test and version it's of, and which copy it is;
  * - in a page for someone new, the test and the version. There it's in a script of its own (JoinScript).
  */
@@ -22,10 +23,13 @@ final class Mark
     /** Someone new got their page from this server */
     public const FROM_HERE = 'here';
 
+    /** The visitor's next page comes from this server too */
+    public const NO_COPY = '-';
+
     /**
      * @param string $kind NEXT, COPY or FIRST
-     * @param string $what The copy's name (Names), in a COPY after `<test ID>.<version>.`; for someone new those two,
-     *        and FROM_HERE if it is
+     * @param string $what The copy's name (Names) or NO_COPY, in a COPY after `<test ID>.<version>.`; for someone new
+     *        those two, and FROM_HERE if it is
      * @param string $address The page's own
      */
     public function __construct(

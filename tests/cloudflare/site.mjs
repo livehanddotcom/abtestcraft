@@ -74,11 +74,14 @@ export const newcomer = (of = {}) => new Visitor(BASE, { consent: null, ...of })
  * Have copies of a page for people who are new: it's checked, and seen on computers and phones until it's for everyone
  *
  * @param {object} of What the ones with a computer are like (their headers)
+ * @param {boolean} isCheckedHere If not, the site has it checked by itself, once a visitor's browser has reported it
  */
-export async function warmForNew(page, of = {}) {
+export async function warmForNew(page, of = {}, { isCheckedHere = true } = {}) {
   if (!isReal) await zone({ draws: null });
-  const { result, forNew } = await fixture('check', page.address);
-  if (result !== 'passed' || forNew !== 'passed') throw new Error(`The check of ${page.path} says ${result}, ${forNew}`);
+  if (isCheckedHere) {
+    const { result, forNew } = await fixture('check', page.address);
+    if (result !== 'passed' || forNew !== 'passed') throw new Error(`The check of ${page.path} says ${result}, ${forNew}`);
+  }
   for (let round = 0; round < 6; round++) {
     const got = new Set();
     for (let i = 0; i < 24 && got.size < 4; i++) {

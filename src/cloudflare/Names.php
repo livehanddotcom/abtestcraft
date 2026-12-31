@@ -29,7 +29,8 @@ final class Names
     public const NONCE = 'nonce';
     public const TOKEN = 'token';
 
-    /** Why none is for everyone who's new to the site (placeForNew()) */
+    /** Why it has none for people who are new to the site, besides what's in the page (obstacleForNew()) */
+    public const DIFFERS = 'differs';
     public const NOT_FOR_ALL_NEW = 'notForAllNew';
 
     private const LENGTH = 20;
@@ -135,7 +136,11 @@ final class Names
         return 'c' . substr(hash('sha256', "$page.$number"), 0, 19);
     }
 
-    /** @return string[] Why a version of a page that's ready has no copies, for people. None if it has some. */
+    /**
+     * Why people who come back can't get copies of a version of a page that's ready, for people
+     *
+     * @return string[] None if they can
+     */
     public static function obstacles(KnownVersion $known): array
     {
         $pages = array_filter($known->seen->pages(), static fn(array $page) => $page['shared']);
@@ -149,12 +154,44 @@ final class Names
         return [...$asks, ...$inThem] ?: ($isNamed ? [] : [self::NETWORKS]);
     }
 
+    /** The same for people who are new. Null if they can, once the page's address has passed the check. */
+    public static function obstacleForNew(KnownVersion $known, int $now): ?string
+    {
+        $place = $known->seen->placeForNew(false, $now);
+        $page = $place === null ? null : $known->seen->pages()[$place];
+
+        return match (true) {
+            self::askedOfNew($known) !== [] => self::DIFFERS,
+            $page === null => self::NOT_FOR_ALL_NEW,
+            self::hasName($page) => null,
+            default => ($page['name'] ?? '') ?: self::NOT_FOR_ALL_NEW,
+        };
+    }
+
+    /** Whether only people who come back can't get copies: it asks for a cookie, say, and nobody new has one */
+    public static function isForNewOnly(KnownVersion $known): bool
+    {
+        return self::obstacles($known) === [self::ASKS] && self::askedOfNew($known) === [];
+    }
+
     /** @return string[] What the page asks that can have another answer the next time: a cookie, whether it's a phone */
     public static function askedAgain(KnownVersion $known): array
     {
         return array_values(array_filter(
             $known->seen->asked(),
             static fn(string $question) => !self::isSameNextTime($question),
+        ));
+    }
+
+    /**
+     * @param bool $hasParameters See placeForNew()
+     * @return string[] What the page asks that isn't the same for everyone who's new: whether it's a phone
+     */
+    public static function askedOfNew(KnownVersion $known, bool $hasParameters = false): array
+    {
+        return array_values(array_filter(
+            $known->seen->asked(),
+            static fn(string $question) => !self::isSameForNew($question, $hasParameters),
         ));
     }
 
@@ -177,10 +214,9 @@ final class Names
         ?Visitor $visitor = null,
     ): ?int {
         $place = $known->seen->placeForNew($hasParameters, $now, $visitor);
-        $isSame = static fn(string $question) => self::isSameForNew($question, $hasParameters);
 
         return $place !== null && self::hasName($known->seen->pages()[$place])
-            && array_filter($known->seen->asked(), static fn(string $question) => !$isSame($question)) === []
+            && self::askedOfNew($known, $hasParameters) === []
             ? $place : null;
     }
 

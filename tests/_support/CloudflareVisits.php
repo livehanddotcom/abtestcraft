@@ -93,6 +93,18 @@ trait CloudflareVisits
     }
 
     /**
+     * What a page says to report, if anything
+     *
+     * @param array<string, mixed> $page
+     */
+    private function mark(array $page): string
+    {
+        preg_match('/<script data-abtc-mark="([^"]+)">/', $page['body'], $match);
+
+        return html_entity_decode($match[1] ?? '');
+    }
+
+    /**
      * What a page's script sends once it was shown
      *
      * @param string $mark What the page says to report

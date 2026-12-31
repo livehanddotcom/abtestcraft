@@ -135,7 +135,8 @@ final class Copies extends Component
     }
 
     /**
-     * The visitor's page as it's sent from here: with the copy to get the next time on it, if there's one
+     * The visitor's page as it's sent from here: with the copy to get the next time on it, if there's one, or just
+     * with something to report, if only people who are new can get copies
      *
      * @param array<string, mixed> $page As PageStore has it
      * @return array<string, mixed>
@@ -144,16 +145,29 @@ final class Copies extends Component
     {
         try {
             $name = self::nameFor($view, $store, $test, $label);
-            $address = $name === null ? null : self::address();
+            $isReported = $name !== null || self::isForNew($page, $view, $store, $test);
+            $address = $isReported ? self::address() : null;
 
             return $address === null
                 ? $page
-                : (new Mark(Mark::NEXT, $name, $address))->putIn($page, self::visitorId());
+                : (new Mark(Mark::NEXT, $name ?? Mark::NO_COPY, $address))->putIn($page, self::visitorId());
         } catch (\Throwable $e) {
             FailOpen::log('Finding a visitor\'s copy at Cloudflare', $e);
 
             return $page;
         }
+    }
+
+    /**
+     * Whether people who are new could get copies of a page, and this visitor's browser can say that it was shown
+     *
+     * @param array<string, mixed> $page As PageStore has it
+     */
+    private static function isForNew(array $page, PageRequest $view, PageStore $store, Test $test): bool
+    {
+        return self::visitorId() !== '' && $page['mark'] !== null
+            && FirstCopies::obstacle($test) === null
+            && FirstCopies::obstaclesOn($store->versions(), $test, $view->now) === [];
     }
 
     /** '' for someone who hasn't got one */
@@ -215,7 +229,7 @@ final class Copies extends Component
             if (!$isRight || !$hasPassed) {
                 $this->take($mark->address);
             }
-        } elseif ($mark->kind === Mark::NEXT && $hasPassed) {
+        } elseif ($mark->kind === Mark::NEXT && $mark->what !== Mark::NO_COPY && $hasPassed) {
             $path = Address::path($mark->address);
             // (No longer than the cookies that say who they are, which were renewed with the page)
             $days = min(self::REMEMBERED, max(1, ABTestCraft::getInstance()->getSettings()->cookieDuration));

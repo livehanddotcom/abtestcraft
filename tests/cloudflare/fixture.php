@@ -10,6 +10,7 @@
  *                                                ("setup alone": it doesn't)
  *   php fixture.php <site root> later <seconds>  Ready pages and copies go by a clock that's this much further on.
  *                                                "next": a minute after a full or half hour, when they're made again
+ *   php fixture.php <site root> extras <Twig>    What's on every page from now on, near its end ("": nothing)
  *   php fixture.php <site root> connect|disconnect   (connect gives the rules, too)
  *   php fixture.php <site root> count <test id>  Its visitors, views and converted visitors, per version
  *   php fixture.php <site root> <change> <test id>  save, edit (the variant's title), pause, start, end
@@ -92,6 +93,20 @@ if ($mode === 'later') {
     $later($argv[3]);
     $result(true);
 }
+$extras = "{$root}/templates/_extras.twig";
+$note = "{# tests/cloudflare/fixture.php #}\n";
+$showExtras = static function (string $twig) use ($extras, $note, $fail): void {
+    $isOurs = !is_file($extras) || str_starts_with((string) file_get_contents($extras), $note);
+    $isOurs || $fail("{$extras} isn't this fixture's");
+    // (Twig only sees a change in a later second than the one it last read the template in)
+    $at = max(time(), (int) @filemtime($extras)) + 1;
+    file_put_contents($extras, $note . $twig);
+    touch($extras, $at);
+};
+if ($mode === 'extras') {
+    $showExtras($argv[3]);
+    $result(true);
+}
 
 require $root . '/bootstrap.php';
 require CRAFT_VENDOR_PATH . '/craftcms/cms/bootstrap/console.php';
@@ -157,6 +172,10 @@ if ($mode === 'finish') {
     }
     foreach (array_filter(array_keys($files), $isOurs) as $file) {
         unlink($file);
+    }
+    if (is_file($extras)) {
+        $showExtras('');
+        unlink($extras);
     }
     @unlink($settings);
     @unlink($clock);

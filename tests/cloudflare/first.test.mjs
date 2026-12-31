@@ -141,6 +141,32 @@ test('crawlers, frames, scripts, and anyone with a cookie get their page from th
   ]) assert.deepEqual([page.status, page.cache, page.joins], [200, 'DYNAMIC', undefined]);
 });
 
+test('a page that looks at a cookie: copies for those who are new and have none, and for nobody who comes back', async () => {
+  const { path, titles } = site.tested;
+  await fixture('extras', "{{ craft.app.request.rawCookies.has('banner') ? 'Hello again' }}");
+  await fresh();
+  try {
+    await warmForNew(site.tested, {}, { isCheckedHere: false });
+    const seen = new Set();
+    for (let i = 0; i < 24 && seen.size < 2; i++) {
+      const visitor = newcomer();
+      const { isCopy, version, title, answer } = await visitor.open(path);
+      assert.deepEqual([isCopy, title, answer.success], [true, titles[version], true]);
+      seen.add(version);
+      for (const banner of ['', '', 'closed']) {
+        if (banner) visitor.set('banner', banner);
+        const page = await visitor.open(path);
+        assert.deepEqual([page.cache, page.version, page.html.includes('Hello again')], ['DYNAMIC', version, banner !== '']);
+        assert.equal(visitor.pointer(path), undefined);
+      }
+    }
+    assert.equal(seen.size, 2);
+  } finally {
+    await fixture('extras', '');
+    await fresh();
+  }
+});
+
 test('several at once, for a copy that isn\'t there', ofStandIn, async () => {
   await warmForNew(site.tested);
   await zone({ clear: true, draws: 3 });

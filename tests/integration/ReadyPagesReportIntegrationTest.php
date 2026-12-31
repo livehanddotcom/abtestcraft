@@ -127,7 +127,8 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
     }
 
-    private const COUNTED = 'Tested pages that can have copies: %d of 1, for new visitors too: %d.';
+    private const COUNTED = 'Tested pages that can have copies: %d of 1 for new visitors, %d of 1 for those who come '
+        . 'back.';
 
     public function testItSaysWhichPagesCloudflareHasCopiesOf(): void
     {
@@ -152,7 +153,7 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->visit(103);
         $said = "\n  - Cloudflare can have copies, once the page's address has been checked";
         $this->assertStringContainsString($said, $this->report());
-        $this->assertStringContainsString(sprintf(self::COUNTED, 1, 0), $this->cloudflaresPart());
+        $this->assertStringContainsString(sprintf(self::COUNTED, 0, 1), $this->cloudflaresPart());
 
         $this->check('mixed', detail: 'an answer of Cloudflare’s');
         $said = "\n  - Cloudflare has no copies, as the check failed: Cloudflare would give visitors of one version";
@@ -260,15 +261,17 @@ final class ReadyPagesReportIntegrationTest extends Unit
             $this->visit($who);
         }
         // They can be on a phone, and someone's browser has to have reported the page
-        $new = "\n  - Visitors who come back can get it from Cloudflare. New ones get it from this server: ";
-        $this->assertStringContainsString("{$new}no page is ready that all of them get", $this->report());
+        $new = "\n  - Visitors who come back can get it from Cloudflare. New ones get it from this server";
+        $said = "$new, because of Variant: no page is ready that all of them get: one that people without cookies got";
+        $this->assertStringContainsString($said, $this->report());
         $this->visit(104, browser: self::PHONE);
+        $new .= ': ';
         $this->assertStringContainsString("{$new}the page’s address hasn’t been checked", $this->report());
         $this->check(Probe::PASSED, Probe::NOT_LISTED);
         $this->assertStringContainsString("{$new}Cloudflare’s third rule doesn’t name this page", $this->report());
         $this->check(Probe::PASSED, Probe::PASSED);
         $this->assertStringContainsString("{$new}no visitor’s browser has reported this page", $this->report('hidden'));
-        $this->assertStringContainsString(sprintf(self::COUNTED, 1, 0), $this->cloudflaresPart());
+        $this->assertStringContainsString(sprintf(self::COUNTED, 0, 1), $this->cloudflaresPart());
         ABTestCraft::getInstance()->cloudflareCheck->refresh($this->baseUrl . self::PAGE);
         $this->assertStringContainsString(sprintf(self::COUNTED, 1, 1), $this->cloudflaresPart());
 
@@ -282,6 +285,36 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->threeComputersAndAPhone();
         $this->checkForAds();
         $said = "{$ads}code on it looks at what ads add to its address (utm_source)";
+        $this->assertStringEndsWith($said, $this->report());
+    }
+
+    /** Someone who's new has no cookies yet. A page that asks for one (is the banner closed?) can be copied for them. */
+    public function testItSaysThatOnlyNewVisitorsGetAPageThatLooksAtACookie(): void
+    {
+        $banner = "{{ craft.app.request.rawCookies.has('banner') ? 'Hello' }}";
+        $others = '. Those who come back get it from this server, because of Variant: it looks at something about its '
+            . 'visitor that can change from one visit to the next (cookie banner)';
+        $new = "\n  - Cloudflare has no copies for new visitors";
+        $this->assertStringEndsWith("$new: the page’s address hasn’t been checked yet$others", $this->reportWith($banner));
+        $this->assertStringContainsString(sprintf(self::COUNTED, 0, 0), $this->cloudflaresPart());
+        $this->check('mixed');
+        $this->assertStringContainsString("\n  - Cloudflare has no copies, as the check failed: ", $this->report());
+        $this->check(Probe::PASSED, Probe::PASSED);
+        $this->assertStringContainsString("$new: no visitor’s browser has reported this page", $this->report());
+
+        ABTestCraft::getInstance()->cloudflareCheck->refresh($this->baseUrl . self::PAGE);
+        $this->checkForAds();
+        $this->assertStringEndsWith("\n  - New visitors can get it from Cloudflare$others", $this->report());
+        $this->assertStringContainsString(sprintf(self::COUNTED, 1, 0), $this->cloudflaresPart());
+
+        // What only they are shown can be each one's own
+        $this->addToPage("{% if not craft.app.request.rawCookies.has('banner') %}{{ csrfInput() }}{% endif %}");
+        $this->threeComputersAndAPhone();
+        foreach ([111, 112, 113] as $i => $who) {
+            $this->later($i === 1 ? 61 : 0);
+            $this->visit($who, ['banner' => 'closed']);
+        }
+        $said = "$new, because of Variant: " . self::TOKEN . $others;
         $this->assertStringEndsWith($said, $this->report());
     }
 

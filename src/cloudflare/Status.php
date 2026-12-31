@@ -139,8 +139,6 @@ final class Status
             FirstCopies::SPLIT => 'Cloudflare can’t share out this split. It can at 50/50, 75/25, and three or four '
                 . 'versions with the same share',
             FirstCopies::OWN_RULES => 'the site’s own code says who gets which version',
-            Names::NOT_FOR_ALL_NEW => 'no page is ready that all of them get: one that people without cookies got '
-                . 'in three networks, on phones and on computers',
             Check::UNCHECKED => 'the page’s address hasn’t been checked yet',
             Check::UNREPORTED => 'no visitor’s browser has reported this page in the last days',
             Probe::NOT_LISTED => 'Cloudflare’s third rule doesn’t name this page. Connect again',
@@ -155,14 +153,17 @@ final class Status
         };
     }
 
-    /** Why a version of a page has no copies (Names::obstacles()) */
+    /** Why a version of a page has no copies (Names::obstacles(), Names::obstacleForNew()) */
     public static function why(string $obstacle): string
     {
         $isMadeHere = ', and only this server can make one for each visitor';
 
         return match ($obstacle) {
             Names::NETWORKS => 'no page is ready that visitors in three networks got',
+            Names::NOT_FOR_ALL_NEW => 'no page is ready that all of them get: one that people without cookies got '
+                . 'in three networks, on phones and on computers',
             Names::ASKS => 'it looks at something about its visitor that can change from one visit to the next',
+            Names::DIFFERS => 'it looks at something that isn’t the same for all of them',
             Names::VARIES => 'it says that it depends on something about its visitor (Vary)',
             Names::NO_SCRIPT => 'the plugin’s script isn’t in it as it was made: something changes the page’s HTML',
             Names::FREEFORM => "there’s a Freeform form on it$isMadeHere",

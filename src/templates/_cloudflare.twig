@@ -85,8 +85,8 @@
             {% elseif ready.all ?? 0 %}
                 {% set views = plugin.cloudflareCopies.viewsToday() %}
                 <p style="margin: 0 0 6px;">
-                    Tested pages that can have copies: {{ ready.copies }} of {{ ready.all }}, for new visitors too: {{ ready.forNew }}. Page views from Cloudflare today: {{ views ? 'about ' ~ views|number : 'none yet' }}.
-                    {% if ready.forNew < ready.all %}<span class="light">A page has them after a few visitors of each version, on computers and on phones. “Get help” below says why one doesn’t.</span>{% endif %}
+                    Tested pages that can have copies: {{ ready.forNew }} of {{ ready.all }} for new visitors, {{ ready.copies }} of {{ ready.all }} for those who come back. Page views from Cloudflare today: {{ views ? 'about ' ~ views|number : 'none yet' }}.
+                    {% if min(ready.forNew, ready.copies) < ready.all %}<span class="light">A page has them after a few visitors of each version, on computers and on phones. “Get help” below says why one doesn’t.</span>{% endif %}
                 </p>
             {% endif %}
         {% endif %}

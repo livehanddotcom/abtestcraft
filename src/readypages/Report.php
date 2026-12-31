@@ -119,7 +119,7 @@ final class Report
 
     /**
      * How many of the running tests' own pages are ready, and how many of those can have copies at Cloudflare: for
-     * people who come back, and for new ones too
+     * people who come back, and for new ones
      *
      * @return array{ready: int, copies: int, forNew: int, all: int}|null Null when it's off
      */
@@ -131,12 +131,8 @@ final class Report
         }
         $tested = array_filter(self::pages(), static fn(array $page) => !$page['isBelow']);
         $ready = array_filter($tested, static fn(array $page) => self::versionsWaitedFor($page) === []);
-        $copies = array_filter($ready, static fn(array $page) => array_filter(array_map(
-            static fn(string $label) => Names::obstacles($page['versions'][$label]),
-            ReadyPagesService::versionsOf($page['test']),
-        )) === []);
-
-        $forNew = array_filter($copies, static fn(array $page) => self::obstacleForNew($page) === null);
+        $copies = array_filter($ready, static fn(array $page) => self::obstaclesForOthers($page) === []);
+        $forNew = array_filter($ready, static fn(array $page) => self::whyNotForNew($page) === null);
 
         return [
             'ready' => count($ready), 'copies' => count($copies), 'forNew' => count($forNew), 'all' => count($tested),
@@ -262,8 +258,7 @@ final class Report
      */
     private static function atCloudflare(array $page): ?string
     {
-        ['site' => $site, 'test' => $test, 'versions' => $versions] = $page;
-        if (Connection::since(Address::host((string) $site->getBaseUrl())) === null) {
+        if (Connection::since(Address::host((string) $page['site']->getBaseUrl())) === null) {
             return null;
         }
         $address = self::addressOf($page);
@@ -271,47 +266,88 @@ final class Report
             return 'Cloudflare has no copies: the page\'s address has too many parts, '
                 . 'or characters that can\'t be used';
         }
-        foreach (ReadyPagesService::versionsOf($test) as $label) {
-            $known = $versions[$label] ?? null;
-            $obstacles = $known === null ? [Names::NETWORKS] : Names::obstacles($known);
-            if ($obstacles !== []) {
-                $asked = $known === null ? [] : Names::askedAgain($known);
-
-                return "Cloudflare has no copies, because of {$test->getVersionLabel($label)}: "
-                    . implode(', and ', array_map(static fn(string $obstacle) => Status::why($obstacle)
-                        . ($obstacle === Names::ASKS ? ' (' . self::inWords($asked) . ')' : ''), $obstacles));
-            }
+        $obstacles = self::obstaclesForOthers($page);
+        $askedAgain = static fn(KnownVersion $known) => Names::askedAgain($known);
+        $isForNewOnly = static fn(string $label) => isset($page['versions'][$label])
+            && Names::isForNewOnly($page['versions'][$label]);
+        $ofAll = array_filter($obstacles, static fn(string $label) => !$isForNewOnly($label), ARRAY_FILTER_USE_KEY);
+        if ($ofAll !== []) {
+            return 'Cloudflare has no copies' . self::becauseOf($page, $ofAll, $askedAgain);
         }
         $result = ABTestCraft::getInstance()->cloudflareCheck->status($address)[0];
-        $ofNew = self::obstacleForNew($page);
+        if ($result !== null && $result !== Probe::PASSED) {
+            return 'Cloudflare has no copies, as the check failed: ' . Status::explain($result);
+        }
+        $why = self::whyNotForNew($page);
+        if ($obstacles !== []) {
+            return ($why === null
+                ? 'New visitors can get it from Cloudflare' . self::exceptFromAds($page)
+                : "Cloudflare has no copies for new visitors$why")
+                . '. Those who come back get it from this server'
+                . self::becauseOf($page, $obstacles, $askedAgain);
+        }
 
-        return match ($result) {
-            null => 'Cloudflare can have copies, once the page\'s address has been checked',
-            Probe::PASSED => $ofNew === null
-                ? 'Visitors can get it from Cloudflare, new ones too' . self::exceptFromAds($page)
-                : 'Visitors who come back can get it from Cloudflare. New ones get it from this server: '
-                    . Status::explainForNew($ofNew),
-            default => 'Cloudflare has no copies, as the check failed: ' . Status::explain($result),
+        return match (true) {
+            $result === null => 'Cloudflare can have copies, once the page\'s address has been checked',
+            $why === null => 'Visitors can get it from Cloudflare, new ones too' . self::exceptFromAds($page),
+            default => "Visitors who come back can get it from Cloudflare. New ones get it from this server$why",
         };
     }
 
     /**
-     * Why people who are new to the site don't get a page from Cloudflare that others can (Status::explainForNew())
+     * Why people who come back can't get copies of a page
+     *
+     * @param array{test: Test, versions: array<string, KnownVersion>, ...} $page
+     * @return array<string, string[]> By version (Names::obstacles()). None if they can.
+     */
+    private static function obstaclesForOthers(array $page): array
+    {
+        $obstacles = [];
+        foreach (ReadyPagesService::versionsOf($page['test']) as $label) {
+            $known = $page['versions'][$label] ?? null;
+            $obstacles[$label] = $known === null ? [Names::NETWORKS] : Names::obstacles($known);
+        }
+
+        return array_filter($obstacles);
+    }
+
+    /**
+     * Why people who are new to the site don't get a page from Cloudflare, in words. Null if they can.
      *
      * @param array{site: Site, path: string, test: Test, isBelow: bool, versions: array<string, KnownVersion>} $page
      */
-    private static function obstacleForNew(array $page): ?string
+    private static function whyNotForNew(array $page): ?string
     {
-        $isReady = static fn(?KnownVersion $known) => $known !== null
-            && Names::placeForNew($known, hasParameters: false, now: time()) !== null;
-        $versions = array_map(
-            static fn(string $label) => $page['versions'][$label] ?? null,
-            ReadyPagesService::versionsOf($page['test']),
-        );
+        $obstacle = FirstCopies::obstacle($page['test']);
+        $ofVersions = $obstacle === null ? FirstCopies::obstaclesOn($page['versions'], $page['test'], time()) : [];
+        if ($ofVersions !== []) {
+            $ofVersions = array_map(static fn(string $of) => [$of], $ofVersions);
 
-        return FirstCopies::obstacle($page['test']) ?? (count(array_filter($versions, $isReady)) < count($versions)
-            ? Names::NOT_FOR_ALL_NEW
-            : ABTestCraft::getInstance()->cloudflareCheck->obstacleForNew((string) self::addressOf($page)));
+            return self::becauseOf($page, $ofVersions, static fn(KnownVersion $known) => Names::askedOfNew($known));
+        }
+        $obstacle ??= ABTestCraft::getInstance()->cloudflareCheck->obstacleForNew((string) self::addressOf($page));
+
+        return $obstacle === null ? null : ': ' . Status::explainForNew($obstacle);
+    }
+
+    /**
+     * What's in the way in the first of these versions, in words
+     *
+     * @param array{test: Test, versions: array<string, KnownVersion>, ...} $page
+     * @param non-empty-array<string, string[]> $obstacles By version
+     * @param \Closure(KnownVersion): string[] $asked What a page may not ask
+     */
+    private static function becauseOf(array $page, array $obstacles, \Closure $asked): string
+    {
+        $label = array_key_first($obstacles);
+        $known = $page['versions'][$label] ?? null;
+        $inWords = static fn(string $obstacle) => Status::why($obstacle)
+            . ($known !== null && in_array($obstacle, [Names::ASKS, Names::DIFFERS], true)
+                ? ' (' . self::inWords($asked($known)) . ')'
+                : '');
+
+        return ", because of {$page['test']->getVersionLabel($label)}: "
+            . implode(', and ', array_map($inWords, $obstacles[$label]));
     }
 
     /**

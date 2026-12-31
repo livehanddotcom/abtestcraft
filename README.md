@@ -909,7 +909,7 @@ To add the rules by hand or with Terraform, see `./craft abtestcraft/cloudflare/
 - pages for visitors who are signed in, have a cart or something else in their session, or haven't agreed to cookies (with **Require Consent** on), and for those whose browser blocks the small script;
 - addresses with a query string (`?page=2`) or with more than six parts;
 - pages that Turbo or htmx load into the one that's open;
-- pages that look at something about the visitor that can be different the next time: a cookie of your site, their language, whether they're on a phone, where they came from;
+- pages that look at something about the visitor that can be different the next time: their language, whether they're on a phone, where they came from, or a cookie of your site. If it's only a cookie (has the banner been closed?), new visitors can still get a copy: they don't have it yet;
 - pages with something of each visitor's own in their HTML: a form's security token (from Craft 5.1 on, the setting `asyncCsrfInputs` has a script load that), a form made with Freeform or Formie 4, or a nonce for a Content Security Policy;
 - pages that aren't ready in every version yet, as no version may be faster than another.
 
@@ -918,12 +918,12 @@ To add the rules by hand or with Terraform, see `./craft abtestcraft/cloudflare/
 - the test is for all visitors, and **Require Consent** is off;
 - its split is 50/50, 75/25, or the same share for three or four versions. Cloudflare can't share out others fairly;
 - the page is the same for all of them in each version: people without cookies got it in three networks, on phones and on computers;
-- their browser has no cookie of your site yet, not even an analytics tool's (so here the page may look at cookies);
+- their browser has no cookie of your site yet, not even an analytics tool's;
 - they open the page's own address, also with what ads and newsletters add to it (`gclid`, `utm_source` and the like). If the page uses one of those (a hidden form field for the campaign, say), whoever comes with one gets the page from your server;
 - the page's Content Security Policy, if it has one, allows inline scripts without a nonce;
 - they aren't a crawler. Those get the original page from your server.
 
-**Get help** says for each tested page whether visitors can get it from Cloudflare, whether new ones can too, and why not.
+**Get help** says for each tested page whether new visitors can get it from Cloudflare, whether those who come back can, and why not.
 
 **When you change something**, Cloudflare isn't told. Visitors can get the page as it was for up to a minute after the change, or up to about ten if it's seldom opened, and nobody gets it twice. It's the same when you pause or end the test.
 

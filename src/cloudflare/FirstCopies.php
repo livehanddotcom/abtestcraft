@@ -77,6 +77,24 @@ final class FirstCopies extends Component
         };
     }
 
+    /**
+     * What else keeps a page from having copies for people who are new, until its address is checked: something in one
+     * of its versions
+     *
+     * @param array<string, KnownVersion> $versions What's known about the page
+     * @return array<string, string> By version (Names::obstacleForNew()). None if all can have them.
+     */
+    public static function obstaclesOn(array $versions, Test $test, int $now): array
+    {
+        $obstacles = [];
+        foreach (ReadyPagesService::versionsOf($test) as $label) {
+            $known = $versions[$label] ?? null;
+            $obstacles[$label] = $known === null ? Names::NOT_FOR_ALL_NEW : Names::obstacleForNew($known, $now);
+        }
+
+        return array_filter($obstacles);
+    }
+
     /** Whether there's a page for this visitor that everyone new gets, as far as can be told without the test */
     public function hasPageFor(PageRequest $view, PageStore $store): bool
     {

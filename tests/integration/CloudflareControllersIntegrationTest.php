@@ -585,7 +585,7 @@ class CloudflareControllersIntegrationTest extends Unit
     {
         $this->press('connect', FakeCloudflare::TOKEN);
         $page = $this->settingsPage(['all' => 3, 'copies' => 2, 'forNew' => 1]);
-        self::assertStringContainsString('can have copies: 2 of 3, for new visitors too: 1.', $page);
+        self::assertStringContainsString('can have copies: 1 of 3 for new visitors, 2 of 3 for those who come back.', $page);
         self::assertStringContainsString('A page has them after a few visitors', $page);
         self::assertStringNotContainsString('New visitors still get', $page);
 

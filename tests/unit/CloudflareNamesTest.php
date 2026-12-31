@@ -199,6 +199,23 @@ final class CloudflareNamesTest extends Unit
         $this->assertNull(Names::placeForNew($this->versionForNew(name: Names::TOKEN), false, self::NOW));
     }
 
+    /** What keeps a version from having copies for some doesn't always do so for others */
+    public function testWhyNewVisitorsGetNone(): void
+    {
+        $why = static fn(KnownVersion $known) => [Names::obstacleForNew($known, self::NOW), Names::isForNewOnly($known)];
+        $this->assertSame([null, false], $why($this->versionForNew()), 'Everyone can');
+        $this->assertSame([null, true], $why($this->versionForNew(['cookie popup', 'header host'])));
+        $this->assertSame([Names::DIFFERS, false], $why($this->versionForNew(['cookie popup', 'mobile'])));
+        $this->assertSame(['mobile'], Names::askedOfNew($this->versionForNew(['cookie popup', 'ad x', 'mobile'])));
+        $this->assertSame([Names::DIFFERS, false], $why($this->versionForNew(['header accept'])));
+        $this->assertSame([Names::FREEFORM, false], $why($this->versionForNew(name: Names::FREEFORM)));
+        $this->assertSame([Names::FREEFORM, false], $why($this->versionForNew(['cookie popup'], Names::FREEFORM)));
+        $this->assertSame([Names::NOT_FOR_ALL_NEW, false], $why($this->versionForNew(name: '')), 'Never that it can');
+        $this->assertSame([Names::NOT_FOR_ALL_NEW, false], $why($this->version('page')), 'Not on phones');
+        $this->assertSame([Names::NOT_FOR_ALL_NEW, true], $why($this->version('page', ['cookie popup'])));
+        $this->assertSame([Names::NOT_FOR_ALL_NEW, false], $why(new KnownVersion([], 'salt')));
+    }
+
     public function testWhichParametersOfAdsAreAskedFor(): void
     {
         $known = $this->versionForNew(['parameter utm_source', 'ad utm_source', 'cookie ad', 'ad *']);

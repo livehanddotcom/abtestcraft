@@ -8,6 +8,7 @@ use Codeception\Test\Unit;
 use Craft;
 use craft\db\Query;
 use craft\db\Table;
+use craft\helpers\Db;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\ABTestCraft;
@@ -36,6 +37,9 @@ final class CloudflareFirstVisitsIntegrationTest extends Unit
     private const NUMBERS = ['control' => [0, 1], 'variant' => [2, 3]];
 
     private const AD = 'utm_source=mail&utm_campaign=spring';
+
+    /** Cookie banners do this. Nobody new has the cookie. */
+    private const BANNER = "{{ craft.app.request.rawCookies.has('banner') ? 'Hello again' }}";
 
     /** In the script that puts someone new in the test */
     private const JOINS = 'A._first=A._joining=';
@@ -246,8 +250,7 @@ final class CloudflareFirstVisitsIntegrationTest extends Unit
         // From then on they're someone who comes back
         $page = $this->visit(1, $answer['cookies'], headers: [self::RAY]);
         $this->assertStringContainsString('<p id="page-version">variant', $page['body']);
-        $this->assertSame(1, preg_match('/<script data-abtc-mark="([^"]+)">/', $page['body'], $mark));
-        $answer = $this->reportMark(html_entity_decode($mark[1]), $page['cookies']);
+        $answer = $this->reportMark($this->mark($page), $page['cookies']);
         $this->assertMatchesRegularExpression('/^2~c[a-f0-9]{19}~$/D', $answer['newCookies'][self::COOKIE] ?? '');
         $this->assertSame([$before[0] + 1, $before[1] + 2], $this->counted());
     }
@@ -565,6 +568,80 @@ final class CloudflareFirstVisitsIntegrationTest extends Unit
             'it says so to caches' => ["{% header 'Vary: Accept-Language' %}"],
             'a form’s own token' => ['<form method="post">{{ csrfInput() }}</form>'],
         ];
+    }
+
+    /**
+     * Nobody who comes back gets a copy of a page that looks at a cookie. New ones can, once it's checked: whoever gets
+     * it from here in the meantime has something to report, but no copy to ask for.
+     */
+    public function testAPageThatLooksAtACookieIsCheckedForThoseWhoHaveNone(): void
+    {
+        // (Else the check runs as soon as the report has its answer, and asks this server through Cloudflare)
+        $this->keepReady(code: 'Craft::$app->getConfig()->getGeneral()->runQueueAutomatically = false;');
+        $this->test = $this->createTest();
+        $this->addToPage(self::BANNER);
+        Connection::begin(Address::host($this->baseUrl));
+        $this->assertSame('', $this->mark($this->open(1, 2)), 'It isn’t ready');
+        $this->visitorsCome();
+        $visitors = ['someone new' => $this->open(1, 2)];
+        $this->assertIsTheirOwn($visitors['someone new'], 'variant', isCountedHere: true);
+        $visitors['someone who comes back'] = $this->visit(2, $this->in($this->test, 'control'), headers: [self::RAY]);
+        foreach ($visitors as $who => $page) {
+            $this->assertTrue(self::isReady($page), $who);
+            $this->assertNotSame('', $this->mark($page), $who);
+            $answer = $this->reportMark($this->mark($page), $page['cookies']);
+            $this->assertTrue($answer['json']['success']);
+            $this->assertSame(1, $this->checksQueued(isTaken: true), $who);
+            $this->assertArrayNotHasKey(self::COOKIE, $answer['newCookies'], $who);
+            ABTestCraft::getInstance()->cloudflareCheck->forget();
+        }
+        $this->check(Probe::PASSED, Probe::PASSED);
+        $this->assertFalse(self::isCopy($this->open(3, 2)), 'Nobody has reported it since');
+        $this->reportMark($this->mark($page), $page['cookies']);
+
+        $this->assertIsCopy($this->open(4, 2));
+        $this->assertIsCopy($this->open(5, 0), 'control');
+        $answer = $this->reportMark($this->mark($page), $page['cookies']);
+        $this->assertArrayNotHasKey(self::COOKIE, $answer['newCookies'], 'They still get it from here');
+        $this->assertSame(0, $this->checksQueued());
+    }
+
+    /**
+     * Nobody gets a copy of these, so there's nothing to check
+     *
+     * @dataProvider pagesForNobody
+     */
+    public function testAPageThatNobodyGetsACopyOfHasNothingToReport(string $twig): void
+    {
+        $this->haveCopies(self::BANNER . $twig);
+        $page = $this->visit(1, $this->in($this->test, 'variant'), headers: [self::RAY]);
+        $this->assertTrue(self::isReady($page));
+        $this->assertSame('', $this->mark($page));
+    }
+
+    /** @return array<string, string[]> */
+    public static function pagesForNobody(): array
+    {
+        return [
+            'it looks at the language too' => ["{{ craft.app.request.headers.has('Accept-Language') ? 'Hello' }}"],
+            'it has a form’s token' => ['{{ csrfInput() }}'],
+        ];
+    }
+
+    public function testWhereNewVisitorsGetNoCopiesThereIsNothingToReportForThem(): void
+    {
+        $this->haveCopies(self::BANNER);
+        $mark = fn(): string => $this
+            ->mark($this->visit(1, $this->in($this->test, 'variant'), headers: [self::RAY]));
+        $this->assertNotSame('', $mark());
+        $ofTest = ['id' => $this->test->id];
+        TestRecord::updateAll(['targeting' => Json::encode(['device' => 'desktop'])], $ofTest);
+        $this->assertSame('', $mark(), 'It’s for some of them');
+        TestRecord::updateAll(['targeting' => null], $ofTest);
+        Db::update('{{%abtestcraft_variants}}', ['trafficShare' => 40], ['testId' => $this->test->id]);
+        $this->assertSame('', $mark(), 'Cloudflare can’t share out this split');
+        Db::update('{{%abtestcraft_variants}}', ['trafficShare' => 25], ['testId' => $this->test->id]);
+        $this->assertNotSame('', $mark());
     }
 
     /** They opened the page twice at once, and have the first one's cookies: that one counts */

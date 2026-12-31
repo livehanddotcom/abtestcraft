@@ -79,14 +79,6 @@ final class CloudflareCopiesIntegrationTest extends Unit
     }
 
     /** @param array<string, mixed> $page */
-    private function mark(array $page): string
-    {
-        preg_match('/<script data-abtc-mark="([^"]+)">/', $page['body'], $match);
-
-        return html_entity_decode($match[1] ?? '');
-    }
-
-    /** @param array<string, mixed> $page */
     private function withoutMark(array $page): string
     {
         return (string) preg_replace('/ data-abtc-mark="[^"]+"/', '', $page['body']);
