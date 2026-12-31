@@ -705,12 +705,14 @@ class PermissionsIntegrationTest extends Unit
         [$page, $other] = $this->twoPagesInOneSection();
         Craft::$app->getUser()->setIdentity($this->admin());
         $save = function(array $guardrail) use ($page, $other): ?Test {
+            $handle = 'guardGoal' . StringHelper::randomString(4);
             $this->post('save', [
-                'name' => 'Guardrail goal ' . StringHelper::randomString(4), 'handle' => 'guardGoal' . StringHelper::randomString(4),
+                'name' => 'Guardrail goal ' . StringHelper::randomString(4), 'handle' => $handle,
                 'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
                 'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
                 'guardrail' => $guardrail + ['drop' => '25', 'confidence' => '0.99'],
             ], false);
+            array_push($this->testIds, ...array_map(intval(...), TestRecord::find()->select(['id'])->where(['handle' => $handle])->column()));
 
             return Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
         };

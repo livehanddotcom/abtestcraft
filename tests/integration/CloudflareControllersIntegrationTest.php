@@ -27,6 +27,7 @@ use livehand\abtestcraft\cloudflare\Status;
 use livehand\abtestcraft\console\controllers\CloudflareController as Commands;
 use livehand\abtestcraft\controllers\CloudflareController;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\TestsService;
 use livehand\abtestcraft\tests\Support\CloudflareClock;
 use livehand\abtestcraft\tests\Support\FakeCloudflare;
@@ -104,6 +105,8 @@ class CloudflareControllersIntegrationTest extends Unit
             $site->setBaseUrl('https://' . self::HOST . '/');
         }
 
+        // (Others may have left theirs, and Cloudflare's list has the pages of all)
+        TestRecord::updateAll(['dateDeleted' => Db::prepareDateForDb(new \DateTime())]);
         Craft::$app->set('cache', new ArrayCache());
         $this->cloudflare = new FakeCloudflare();
         Craft::$container->set(
