@@ -284,10 +284,13 @@ test('a test that\'s paused or over: everyone gets the page itself', async () =>
   await fixture('pause', site.tested.id);
   if (!isReal) await zone({ later: 700 });
   const page = async () => {
-    let got;
-    // (The last copies can still be there on the real one)
-    for (let i = 0; i < 80 && got?.version !== 'none'; i++) got = await newcomer().open(site.tested.path);
-    return got;
+    // (On the real one, the last copies are there until their minute is over)
+    const until = Date.now() + (isReal ? 90000 : 0);
+    for (;;) {
+      const got = await newcomer().open(site.tested.path);
+      if (got.version === 'none' || Date.now() >= until) return got;
+      await sleep(1000);
+    }
   };
   const before = await counts();
   assert.deepEqual([(await page()).version, (await page()).joins], ['none', undefined]);
