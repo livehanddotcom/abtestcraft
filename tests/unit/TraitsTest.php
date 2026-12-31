@@ -236,6 +236,8 @@ final class TraitsTest extends Unit
         $headers = fn(string $id, string $ip) => [
             'cf-ray' => "$id-IAD", 'x-forwarded-for' => "$ip, 10.0.0.1", 'x-request-id' => $id, 'cf-connecting-ip' => $ip,
             'x-forwarded-proto' => 'https', 'x-varnish' => (string) hexdec(substr($id, 0, 4)), 'cdn-loop' => 'cloudflare',
+            // (Each end of a Cloudflare Tunnel names itself, anew every time it starts)
+            'cf-warp-tag-id' => "$id-4b1c-9d5e-0a7f3c2b6e18",
         ];
         $visit = $this->traits($headers('8f3b21c9d0e1', '203.0.113.7'), ip: '203.0.113.7');
         $other = $this->traits($headers('9a4c32d0e1f2', '198.51.100.23'), ip: '198.51.100.23');

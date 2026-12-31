@@ -14,6 +14,9 @@ No database changes. Cloudflare is only used once you connect it. The small scri
 - The commands `abtestcraft/cloudflare/check`, `connect`, `rules` and `disconnect`, for the same from the command line or in a deployment.
 - **Get help** says which tested pages visitors can get from Cloudflare, and why not another.
 
+### Fixed
+- **Keep tested pages ready** now works on sites behind a Cloudflare Tunnel, and on sites whose config tells Craft which header has the visitor's IP address (`ipHeaders` or `trustedHosts`, as many sites behind Cloudflare or a load balancer do). There, tested pages were made for every visitor, as if the setting were off.
+
 ## [1.12.1] - 2026-12-30
 
 No database changes and no new settings.
