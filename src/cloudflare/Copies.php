@@ -35,9 +35,11 @@ final class Copies extends Component
     /** How many views Cloudflare answered on a day, roughly: for people, to see what it does */
     private const VIEWS = 'abtestcraft.cloudflare.views.';
 
-    /** That someone's view was counted here though they asked for a copy, until they can have reported it (seconds) */
+    /** Who has just counted a view with a copy's name, for as long as the other one can still come (isSameView()) */
     private const COUNTED = 'abtestcraft.cloudflare.counted.';
-    private const REPORTED_WITHIN = 60;
+    private const HERE = 'here';
+    private const BROWSER = 'browser';
+    private const SAME_VIEW = 60;
 
     /** The copy this request asks for, or '' for a name that can't be one. Null for an ordinary request. */
     private ?string $asked = null;
@@ -238,6 +240,8 @@ final class Copies extends Component
             // (No longer than the cookies that say who they are, which were renewed with the page)
             $days = min(self::REMEMBERED, max(1, ABTestCraft::getInstance()->getSettings()->cookieDuration));
             $this->sendCookie($path, Rules::shape($path) . "~$mark->what~", time() + $days * 86400);
+            // (If they've just asked for it, it was they who got the page from here that was counted)
+            Craft::$app->getCache()->delete(self::countedKey($mark->what));
         }
     }
 
@@ -254,15 +258,37 @@ final class Copies extends Component
         }
     }
 
-    /**
-     * A view was counted by this server. If a copy was asked for that's out of date, it can have been Cloudflare that
-     * asked, for the next one, while the visitor has the old one. Their browser reports that: it's the same view.
-     */
-    public function viewCounted(): void
+    /** Whether the view that's about to be counted here was already, as the visitor's browser has reported it */
+    public function isReported(): bool
     {
-        if ($this->asked !== null && $this->asked !== '') {
-            Craft::$app->getCache()->set(self::countedKey($this->asked), 1, self::REPORTED_WITHIN);
+        return $this->asked !== null && $this->asked !== '' && self::isSameView($this->asked, self::HERE);
+    }
+
+    /**
+     * Whether the other one of the two has just counted this view. When a copy is out of date, Cloudflare still hands
+     * it out, and asks for the next one with that visitor's request. This server counts that as a view if it has no
+     * copy to give, and their browser reports the old one: whichever comes first.
+     *
+     * @param bool $isLast Whether the other one won't come after this
+     */
+    private static function isSameView(string $copy, string $by, bool $isLast = false): bool
+    {
+        [$cache, $key] = [Craft::$app->getCache(), self::countedKey($copy)];
+        $note = [$by, time() + self::SAME_VIEW];
+        if (!$isLast && $cache->add($key, $note, self::SAME_VIEW)) {
+            return false;
         }
+        [$last, $until] = $cache->get($key) ?: [$by, 0];
+        if ($last !== $by && $until > time()) {
+            $cache->delete($key);
+
+            return true;
+        }
+        if (!$isLast) {
+            $cache->set($key, $note, self::SAME_VIEW);
+        }
+
+        return false;
     }
 
     private static function countedKey(string $copy): string
@@ -294,19 +320,18 @@ final class Copies extends Component
 
             return false;
         }
+        $isCurrent = !$isFirst && self::isCurrent($mark->address, $test, $label, $copy);
         if ($isView) {
-            $cache = Craft::$app->getCache();
-            if ($cache->exists(self::countedKey($copy))) {
-                $cache->delete(self::countedKey($copy));
-            } else {
+            // (If it's current, they keep its name: the next request with it is another view)
+            if ($isFirst || !self::isSameView($copy, self::BROWSER, isLast: $isCurrent)) {
                 $plugin->tracking->recordImpression($test, $label);
             }
             if ($copy !== Mark::FROM_HERE) {
-                $cache->set(self::VIEWS . date('Ymd'), $this->viewsToday() + 1, 2 * 86400);
+                Craft::$app->getCache()->set(self::VIEWS . date('Ymd'), $this->viewsToday() + 1, 2 * 86400);
             }
         }
 
-        return !$isFirst && self::isCurrent($mark->address, $test, $label, $copy);
+        return $isCurrent;
     }
 
     /** Whether nothing on the page changed since a copy was made of it. (Cloudflare isn't told when something does.) */

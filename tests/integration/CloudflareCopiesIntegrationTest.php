@@ -304,10 +304,61 @@ final class CloudflareCopiesIntegrationTest extends Unit
 
         $this->report($copy, $cookies);
         $this->assertSame([$before[0], $before[1] + 1], $this->counted());
-        // (Another view of theirs is one, and so is somebody else's)
+        // (Other views of theirs count, and so does somebody else's)
+        $this->report($copy, $cookies);
         $this->report($copy, $cookies);
         $this->report($copy, $others);
+        $this->assertSame([$before[0], $before[1] + 4], $this->counted());
+
+        // A minute later, it's another view too
+        $this->later(61);
+        $this->open(1, $cookies, $name);
+        $this->later(61);
+        $this->report($copy, $cookies);
+        $this->assertSame([$before[0], $before[1] + 6], $this->counted());
+    }
+
+    /** ... also if their browser is quicker than this server */
+    public function testAViewOfAnOldCopyIsCountedOnceIfItsReportComesFirst(): void
+    {
+        $this->haveCopies();
+        [$cookies, $name] = $this->returningVisitor(1);
+        $copy = $this->open(1, $cookies, $name);
+        // One that's still right: they ask for it again, and that's another view, whoever answers
+        $before = $this->counted();
+        $this->report($copy, $cookies);
+        $this->check('mixed');
+        $this->assertIsTheirOwn($this->open(1, $cookies, $name));
+        $this->assertSame([$before[0], $before[1] + 2], $this->counted());
+
+        $this->check();
+        $this->later(61);
+        $this->changeTitle((int) $this->pages['variant-page']->id, 'Edited');
+        $this->assertSame('', $this->report($copy, $cookies)['newCookies'][self::COOKIE] ?? null);
         $this->assertSame([$before[0], $before[1] + 3], $this->counted());
+        $this->assertIsTheirOwn($this->open(1, $cookies, $name));
+        $this->assertSame([$before[0], $before[1] + 3], $this->counted());
+        // (... and their next view is one)
+        $this->open(1, $cookies);
+        $this->assertSame([$before[0], $before[1] + 4], $this->counted());
+    }
+
+    /** ... unless it was they who got the page from here: then the copy they get next is another view */
+    public function testAViewOfACopyRightAfterOneOfAPageFromHereIsCounted(): void
+    {
+        $this->haveCopies();
+        [$cookies, $name] = $this->returningVisitor(1);
+        $copy = $this->open(1, $cookies, $name);
+        $this->check('mixed');
+        $this->assertIsTheirOwn($this->open(1, $cookies, $name));
+        $this->check();
+        $page = $this->open(1, $cookies);
+        $this->assertStringContainsString($name, $this->report($page, $cookies)['newCookies'][self::COOKIE]);
+        $before = $this->counted();
+
+        $this->report($copy, $cookies);
+
+        $this->assertSame([$before[0], $before[1] + 1], $this->counted());
     }
 
     /** @dataProvider requestsForNoCopy */

@@ -41,8 +41,9 @@ class TrackingService extends Component
     public function recordImpression(Test $test, string $variant): bool
     {
         try {
-            $this->incrementDailyStat((int) $test->id, $variant, null, 'impressions');
-            ABTestCraft::getInstance()->cloudflareCopies->viewCounted();
+            if (!ABTestCraft::getInstance()->cloudflareCopies->isReported()) {
+                $this->incrementDailyStat((int) $test->id, $variant, null, 'impressions');
+            }
         } catch (\Throwable $e) {
             Craft::error(
                 "Failed to save impression record for test '{$test->handle}': " . $e->getMessage(),
