@@ -82,9 +82,12 @@ export const newcomer = (of = {}) => new Visitor(BASE, { consent: null, ...of })
  */
 export async function warmForNew(page, of = {}, { isCheckedHere = true } = {}) {
   if (!isReal) await zone({ draws: null });
-  if (isCheckedHere) {
+  // (A real zone takes a few seconds until it goes by a new list everywhere)
+  for (const until = Date.now() + (isReal ? 30000 : 0); isCheckedHere;) {
     const { result, forNew } = await fixture('check', page.address);
-    if (result !== 'passed' || forNew !== 'passed') throw new Error(`The check of ${page.path} says ${result}, ${forNew}`);
+    if (result === 'passed' && forNew === 'passed') break;
+    if (Date.now() >= until) throw new Error(`The check of ${page.path} says ${result}, ${forNew}`);
+    await new Promise(done => setTimeout(done, 2000));
   }
   for (let round = 0; round < 6; round++) {
     const got = new Set();

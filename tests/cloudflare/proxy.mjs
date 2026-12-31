@@ -10,7 +10,8 @@
 import http from 'node:http';
 import https from 'node:https';
 import { readFileSync } from 'node:fs';
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import zlib from 'node:zlib';
 import { Account } from './account.mjs';
 import { rules } from './rules.mjs';
 
@@ -34,7 +35,13 @@ const DEFAULTS = {
   // How long it takes until the site hears of a page view, in milliseconds
   reportsTake: 0,
 };
-const account = new Account(), scheme = process.env.CERT ? 'https' : 'http';
+/** What it compresses a page with: the first of these that the visitor can read */
+const ZIP = {
+  zstd: zlib.zstdCompressSync,
+  br: page => zlib.brotliCompressSync(page, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } }),
+  gzip: zlib.gzipSync,
+};
+const account = new Account(), scheme = process.env.CERT ? 'https' : 'http', tunnel = randomUUID();
 let zone, kept, log, shift = 0, own = JSON.parse(readFileSync(file, 'utf8'));
 /** What it does, by the rules it goes by: its own, or one domain's */
 let does;
@@ -64,6 +71,8 @@ async function ask(req, url, body) {
     const headers = { ...req.headers, 'cf-connecting-ip': (req.headers['x-forwarded-for'] ?? '127.0.0.1').split(',')[0],
       'cf-ray': randomBytes(8).toString('hex') + '-SEA', 'cf-visitor': `{"scheme":"${scheme}"}`, 'cf-ipcountry': 'US',
       'cdn-loop': 'cloudflare; loops=1', 'x-forwarded-proto': scheme, 'accept-encoding': 'gzip, br',
+      // (Through a Cloudflare Tunnel: which one)
+      'cf-warp-tag-id': tunnel,
       ...(zone.servesStored ? { 'x-serve-stored': '1' } : {}) };
     const its = ports[headers.host.replace(/:\d+$/, '')] ?? port;
     const up = http.request({ host: '127.0.0.1', port: its, method: req.method, path: url, headers, agent: false }, res => {
@@ -149,9 +158,13 @@ async function handle(req, body) {
   const isSame = isEligible && Date.parse(req.headers['if-modified-since']) >= Date.parse(out['last-modified']);
   const code = isSame ? 304 : answer.status;
   if (isSame) delete out['content-length'];
+  const isPage = !isSame && answer.body.length > 0 && /^text\/html/.test(out['content-type']) && !out['content-encoding'];
+  const can = directives(req.headers['accept-encoding']), zip = isPage && Object.keys(ZIP).find(name => can[name]);
+  const sentBody = zip ? ZIP[zip](answer.body) : answer.body;
+  if (zip) Object.assign(out, { 'content-encoding': zip, 'content-length': sentBody.length });
   log.push({ time: now(), method: req.method, path: req.url, asked: request.query !== query ? request.query : null, status, code,
     headers: sent.headers });
-  return { status: code, headers: out, body: isSame ? undefined : answer.body };
+  return { status: code, headers: out, body: isSame ? undefined : sentBody };
 }
 
 const answerAll = (req, res) => {

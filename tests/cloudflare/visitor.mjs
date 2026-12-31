@@ -3,9 +3,13 @@
 import http from 'node:http';
 import https from 'node:https';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 
 /** Where every name leads, if the site's own is only one for a test: AT=https://127.0.0.1:8080, with any certificate */
 export const AT = process.env.AT ? new URL(process.env.AT) : null;
+
+/** Cloudflare compresses a page for whoever says that they can read it, as Chrome does */
+const READ = { br: zlib.brotliDecompressSync, gzip: zlib.gunzipSync, zstd: zlib.zstdDecompressSync };
 
 /** Like fetch(), but the headers are only what's given: fetch() says that it's a script's (`Sec-Fetch-Mode: cors`) */
 export async function get(url, options = {}) {
@@ -19,7 +23,14 @@ export async function get(url, options = {}) {
       const parts = [], { statusCode: status, rawHeaders: raw } = response;
       const all = raw.flatMap((name, i) => (i % 2 ? [] : [[name, raw[i + 1]]]));
       response.on('data', part => parts.push(part));
-      response.on('end', () => done(new Response([204, 304].includes(status) ? null : Buffer.concat(parts), { status, headers: all })));
+      response.on('end', () => {
+        const whole = Buffer.concat(parts), read = whole.length && READ[response.headers['content-encoding']];
+        try {
+          done(new Response([204, 304].includes(status) ? null : read ? read(whole) : whole, { status, headers: all }));
+        } catch (e) {
+          failed(e);
+        }
+      });
     }).on('error', failed).end(body);
   });
 }
