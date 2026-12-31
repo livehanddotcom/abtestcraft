@@ -8,6 +8,7 @@ use Codeception\Test\Unit;
 use Craft;
 use livehand\abtestcraft\cloudflare\Check;
 use livehand\abtestcraft\cloudflare\Connection;
+use livehand\abtestcraft\cloudflare\GivenCopies;
 use livehand\abtestcraft\cloudflare\JoinScript;
 use livehand\abtestcraft\cloudflare\Probe;
 use livehand\abtestcraft\cloudflare\Status;
@@ -202,6 +203,38 @@ class CloudflareCheckIntegrationTest extends Unit
 
         self::assertSame([0, null], [$zone->askedAsNew, $this->check->last(self::PAGE)['forNew']]);
         self::assertSame(Check::UNCHECKED, $this->check->obstacleForNew(self::PAGE));
+    }
+
+    /** A web server that says which scripts may run mostly says so on every page */
+    public function testAPolicyIsExpectedOnPagesThatArentCheckedYet(): void
+    {
+        $this->zone(['policy' => "script-src 'self'"]);
+        $this->check->run(self::PAGE);
+        self::assertSame(Probe::POLICY, $this->check->obstacleForNew(self::OTHER_PAGE));
+        self::assertSame(Check::UNCHECKED, $this->check->obstacleForNew('https://shop.example.com/'));
+
+        $this->zone();
+        $this->check->refresh(self::OTHER_PAGE);
+        $this->check->run(self::OTHER_PAGE);
+
+        self::assertNull($this->check->obstacleForNew(self::OTHER_PAGE));
+        self::assertSame(Probe::POLICY, $this->check->obstacleForNew(self::PAGE));
+    }
+
+    /** A page's copies are there for eleven minutes after the last one was given, and for as long as it goes on */
+    public function testHowLongCopiesCanBeOut(): void
+    {
+        $canBeOut = static function (int $later): array {
+            CloudflareClock::$later = $later;
+
+            return [GivenCopies::canBeOut(self::PAGE, false), GivenCopies::canBeOut(self::PAGE, true)];
+        };
+        self::assertSame([false, false], $canBeOut(0));
+        GivenCopies::note(self::PAGE, false);
+        self::assertSame([true, false], $canBeOut(660));
+        GivenCopies::note(self::PAGE, false);
+        self::assertSame([true, false], $canBeOut(1320));
+        self::assertSame([false, false], $canBeOut(1441));
     }
 
     public function testAPageIsCheckedAgainOnceItIsOnTheList(): void

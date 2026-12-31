@@ -47,7 +47,7 @@ final class CloudflareController extends Controller
 
     public function actionCheck(): Response
     {
-        $passed = Setup::check();
+        $passed = Setup::check(isAnew: true);
         $isWorking = $passed !== [] && !in_array(false, $passed, true);
         if (in_array(true, $passed, true)) {
             Setup::keepPagesReady();

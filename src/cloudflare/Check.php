@@ -74,9 +74,12 @@ final class Check extends Component
     public function obstacleForNew(string $address): ?string
     {
         $status = $this->status($address);
+        $isPass = self::isPass($status);
 
         return match (true) {
-            !self::isPass($status) => self::UNCHECKED,
+            // (What the web server says about scripts, it mostly says on every page)
+            !$isPass && ($this->last($address)['forNew'] ?? null) === Probe::POLICY => Probe::POLICY,
+            !$isPass => self::UNCHECKED,
             $status[2] !== Probe::PASSED => $status[2] ?? self::UNCHECKED,
             !Craft::$app->getCache()->exists(self::key('reported', $address)) => self::UNREPORTED,
             default => null,
@@ -154,7 +157,8 @@ final class Check extends Component
         }
     }
 
-    private function queue(string $address): void
+    /** Have the page checked in the background, unless that's to happen already or its host has failed just now */
+    public function queue(string $address): void
     {
         $cache = Craft::$app->getCache();
         $isPaused = $cache->get(self::key('pause', $address, true));

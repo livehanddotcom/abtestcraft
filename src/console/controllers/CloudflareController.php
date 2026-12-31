@@ -38,12 +38,12 @@ class CloudflareController extends Controller
      */
     public function actionCheck(): int
     {
-        return $this->check();
+        return $this->check(isAnew: true);
     }
 
-    private function check(#[\SensitiveParameter] string $token = ''): int
+    private function check(#[\SensitiveParameter] string $token = '', bool $isAnew = false): int
     {
-        $passed = Setup::check($token);
+        $passed = Setup::check($token, $isAnew);
         foreach (Status::ofHosts() as $host => $status) {
             $isPassed = $passed[$host] ?? false;
             $this->stdout("$host: ", Console::BOLD);

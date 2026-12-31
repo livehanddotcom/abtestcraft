@@ -279,6 +279,25 @@ class CloudflareControllersIntegrationTest extends Unit
         self::assertStringContainsString('the copy of another', $this->settingsPage());
     }
 
+    /** “Check now”: something has changed, and it can concern each page. Connecting again only adds pages. */
+    public function testCheckingForgetsWhatWasFoundOnEveryPage(): void
+    {
+        $check = ABTestCraft::getInstance()->cloudflareCheck;
+        $page = 'https://' . self::HOST . '/pricing';
+        $check->run('https://' . self::HOST . '/');
+        $isKnownAfter = static function (\Closure $do) use ($check, $page): bool {
+            $check->run($page);
+            $do();
+
+            return $check->hasPassed($page);
+        };
+
+        self::assertTrue($isKnownAfter(fn() => $this->press('connect', FakeCloudflare::TOKEN)));
+        self::assertFalse($isKnownAfter(fn() => $this->press('check')));
+        self::assertFalse($isKnownAfter(fn() => $this->command('check')));
+        self::assertTrue($check->hasPassed('https://' . self::HOST . '/'));
+    }
+
     public function testRulesThatAreInAndDontWorkYet(): void
     {
         $this->zone(['down' => true]);

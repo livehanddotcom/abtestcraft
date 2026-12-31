@@ -466,6 +466,34 @@ class CloudflarePageListIntegrationTest extends Unit
         self::assertFalse($host(true)['needsRules']);
     }
 
+    /** Someone waits for the check of one page. The others don't wait for their next visitor. */
+    public function testEachTestedPageIsCheckedInTheBackground(): void
+    {
+        $running = [$this->tested(), $this->tested()];
+        $paused = $this->tested(['status' => Test::STATUS_PAUSED]);
+        $address = static fn(string $path) => 'https://' . self::HOST . $path;
+        $others = array_values(array_diff(array_map($address, $running), [Setup::hosts()[self::HOST]]));
+        $queued = function () use ($address, $running, $paused): array {
+            $addresses = array_map(static fn(CheckCloudflareJob $job) => $job->address, $this->queued);
+            $this->queued = [];
+
+            return array_values(array_intersect(array_map($address, [...$running, $paused]), $addresses));
+        };
+
+        $this->zone(['mixes' => true]);
+        Setup::check(isAnew: true);
+        self::assertSame([], $queued(), 'Nothing works');
+
+        $this->zone();
+        Setup::check();
+        self::assertSame($others, $queued());
+        array_map(ABTestCraft::getInstance()->cloudflareCheck->run(...), $others);
+        Setup::check();
+        self::assertSame([], $queued(), 'They were checked');
+        Setup::check(isAnew: true);
+        self::assertSame($others, $queued());
+    }
+
     /** Whoever puts a token in the environment has ABTestCraft look after the rules, whoever added them */
     public function testRulesAddedByHandAreCompletedWithATokenInTheEnvironment(): void
     {

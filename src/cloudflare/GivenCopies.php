@@ -26,10 +26,10 @@ final class GivenCopies
     {
         $key = self::key($address, $isForAds);
         $cache = Craft::$app->getCache();
-        if (!$cache->exists($key)) {
+        if ((int) $cache->get($key) <= time()) {
             $until = time() + Copy::LASTS + self::EVERY + self::ON_ITS_WAY;
             ABTestCraft::getInstance()->state->set($key, (string) $until);
-            $cache->set($key, 1, self::EVERY);
+            $cache->set($key, time() + self::EVERY, self::EVERY);
         }
     }
 

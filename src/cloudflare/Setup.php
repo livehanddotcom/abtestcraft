@@ -53,7 +53,20 @@ final class Setup
      */
     public static function hosts(): array
     {
-        // Not one that's switched off: outside of the front end, Craft lists those too unless it's told
+        $sites = Craft::$app->getSites()->getAllSiteIds(false);
+        $homePages = array_map(static fn(int $siteId) => Address::ofPage($siteId, ''), $sites);
+        $hosts = [];
+        foreach ([...self::testedPages(), ...array_filter($homePages)] as $address) {
+            $hosts[Address::host($address)] ??= $address;
+        }
+
+        return $hosts;
+    }
+
+    /** @return string[] The addresses of running tests' own pages */
+    private static function testedPages(): array
+    {
+        // Not on a site that's switched off: outside of the front end, Craft lists those too unless it's told
         $sites = Craft::$app->getSites()->getAllSiteIds(false);
         $addresses = [];
         foreach (ABTestCraft::getInstance()->tests->getActiveTests() as $test) {
@@ -64,15 +77,8 @@ final class Setup
                 ? null
                 : Address::ofPage((int) $test->siteId, $uri === Entry::HOMEPAGE_URI ? '' : $uri);
         }
-        foreach ($sites as $siteId) {
-            $addresses[] = Address::ofPage($siteId, '');
-        }
-        $hosts = [];
-        foreach (array_filter($addresses) as $address) {
-            $hosts[Address::host($address)] ??= $address;
-        }
 
-        return $hosts;
+        return array_values(array_unique(array_filter($addresses)));
     }
 
     /**
@@ -134,17 +140,28 @@ final class Setup
     }
 
     /**
-     * Check a page of each host now. A host that passes is connected, whoever added its rules.
+     * Check a page of each host now. A host that passes is connected, whoever added its rules, and its other tested
+     * pages are checked in the background.
      *
      * @param string $token For taking the third rule out again if it does harm
+     * @param bool $isAnew Whether what's known about pages that work is out of date too: anything can have changed
      * @return array<string, bool> Host => whether it passed
      */
-    public static function check(#[\SensitiveParameter] string $token = ''): array
+    public static function check(#[\SensitiveParameter] string $token = '', bool $isAnew = false): array
     {
         $check = ABTestCraft::getInstance()->cloudflareCheck;
+        if ($isAnew) {
+            $check->forget();
+        }
         $hosts = self::hosts();
         $passed = $check->runAll($hosts);
         array_map(static fn(string $host) => Connection::begin($host), array_keys(array_filter($passed)));
+        // (Not on a host that has just failed: queue())
+        foreach (array_diff(self::testedPages(), $hosts) as $address) {
+            if (!$check->hasPassed($address)) {
+                $check->queue($address);
+            }
+        }
         foreach ($token === '' ? [] : $hosts as $host => $address) {
             // What an ad adds to a page's address doesn't get here
             if (($check->last($address)['forNew'] ?? null) === Probe::QUERY_LOST) {
