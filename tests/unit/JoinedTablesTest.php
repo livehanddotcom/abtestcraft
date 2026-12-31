@@ -51,6 +51,33 @@ final class JoinedTablesTest extends Unit
         $relations = '"%relations" "relations"';
         $owners = 'INNER JOIN "%elements" "owners" ON "owners"."id" = "entries"."primaryOwnerId"';
 
+        $inField = static fn(string $field): array => [
+            "with something in a field ($field)" => [
+                '',
+                $exists("\"%relations\" \"relations_{$field}_zqxjk\" INNER JOIN \"%elements\" \"elements_{$field}_zqxjk\""
+                    . " ON 1 = 1 LEFT JOIN \"%elements_sites\" \"elements_sites_{$field}_zqxjk\" ON 1 = 1"),
+                [],
+                ['relations', 'elements', 'elements_sites'],
+            ],
+            "with blocks ($field)" => [
+                '',
+                $exists("\"%entries\" \"entries_{$field}_vbpwy\" INNER JOIN \"%elements_owners\""
+                    . " \"elements_owners_{$field}_vbpwy\" ON 1 = 1"),
+                [],
+                ['entries', 'elements_owners'],
+            ],
+            "with something in a block of fields ($field)" => [
+                '',
+                $exists("\"%contentblocks\" \"contentblocks_{$field}_zqxjk\" INNER JOIN \"%elements_sites\""
+                    . " \"elements_sites_{$field}_zqxjk\" ON 1 = 1", 'EXISTS (SELECT * FROM "%elements" "elements"'
+                    . ' INNER JOIN "%elements_sites" "elements_sites" ON "elements_sites"."elementId" = "elements"."id"'
+                    . " WHERE (\"elements_sites\".\"id\" = \"elements_sites_{$field}_zqxjk\".\"id\")"
+                    . ' AND (("elements_sites"."content" IS NOT NULL) OR (1 = 0)))'),
+                [],
+                ['elements', 'elements_sites', 'contentblocks'],
+            ],
+        ];
+
         return [
             'nothing' => ['', '', []],
             // Craft's own
@@ -112,6 +139,18 @@ final class JoinedTablesTest extends Unit
                     . ' ORDER BY case when "elements_sites"."siteId" = 1 then 0 else 1 end LIMIT 1))',
                 [],
             ],
+            '... since Craft 5.12.9' => [
+                '',
+                'AND ("elements_sites"."id" = (SELECT "uniqueSites"."id" FROM (SELECT "elements_sites"."id",'
+                    . ' "elements_sites"."elementId", case when "elements_sites"."siteId" = 1 then 0 else 1 end'
+                    . ' AS "sitePriority" FROM "%elements" "elements"'
+                    . ' INNER JOIN "%elements_sites" "elements_sites" ON "elements_sites"."elementId" = "elements"."id"'
+                    . ' INNER JOIN "%entries" "entries" ON "entries"."id" = "elements"."id"'
+                    . " WHERE (\"elements\".\"enabled\"=TRUE) {$exists($author, '"entries"."id" = "entries_authors"."entryId"')})"
+                    . ' "uniqueSites" WHERE "uniqueSites"."elementId" = "elements"."id"'
+                    . ' ORDER BY "uniqueSites"."sitePriority", "uniqueSites"."id" LIMIT 1))',
+                [],
+            ],
             // ... that goes by others
             'with a block related to something' => [
                 '',
@@ -120,30 +159,9 @@ final class JoinedTablesTest extends Unit
                 [],
                 ['entries', 'elements', 'relations'],
             ],
-            'with something in a field' => [
-                '',
-                $exists('"%relations" "relations_tags_zqxjk" INNER JOIN "%elements" "elements_tags_zqxjk" ON 1 = 1'
-                    . ' LEFT JOIN "%elements_sites" "elements_sites_tags_zqxjk" ON 1 = 1'),
-                [],
-                ['relations', 'elements', 'elements_sites'],
-            ],
-            'with blocks' => [
-                '',
-                $exists('"%entries" "entries_page_blocks_vbpwy" INNER JOIN "%elements_owners"'
-                    . ' "elements_owners_page_blocks_vbpwy" ON 1 = 1'),
-                [],
-                ['entries', 'elements_owners'],
-            ],
-            'with something in a block of fields' => [
-                '',
-                $exists('"%contentblocks" "contentblocks_panel_zqxjk" INNER JOIN "%elements_sites"'
-                    . ' "elements_sites_panel_zqxjk" ON 1 = 1', 'EXISTS (SELECT * FROM "%elements" "elements"'
-                    . ' INNER JOIN "%elements_sites" "elements_sites" ON "elements_sites"."elementId" = "elements"."id"'
-                    . ' WHERE ("elements_sites"."id" = "elements_sites_panel_zqxjk"."id")'
-                    . ' AND (("elements_sites"."content" IS NOT NULL) OR (1 = 0)))'),
-                [],
-                ['elements', 'elements_sites', 'contentblocks'],
-            ],
+            // (With the field's handle, or its ID since Craft 5.12.9)
+            ...$inField('page_tags'),
+            ...$inField('12'),
             'whose owners are there' => [
                 '',
                 $exists('"%elements_owners" "public_owners_1" INNER JOIN "%elements" "public_owner_elements_1" ON 1 = 1'

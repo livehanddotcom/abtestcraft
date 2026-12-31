@@ -31,8 +31,9 @@ final class JoinedTables
     private const CRAFTS_OTHERS = '/^(?:source_(?:nested|container)elements\d+|nestedelement_targets\d+'
         . '|public_owner(?:s|_[a-z]+)_\d+)$/';
 
-    /** ... and whether a field has something in it: after the table's name its handle, and five letters by chance */
-    private const FOR_FIELD = '/^_[a-zA-Z]\w*_[a-z]{5}$/';
+    /** ... and whether a field has something in it: after the table's name its ID, and five letters by chance. (Before
+        5.12.9 it was the field's handle.) */
+    private const FOR_FIELD = '/^_\w+_[a-z]{5}$/';
 
     /** ... or what's in such a block of fields. Craft calls the block then what it calls the elements themselves. */
     private const IN_BLOCK = '/\belements_sites[`"]?\.[`"]?id[`"]?\s*=\s*[`"]?elements_sites_\w+_[a-z]{5}[`"]?\.'
