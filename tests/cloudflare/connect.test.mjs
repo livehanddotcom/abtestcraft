@@ -21,7 +21,12 @@ const EVERYTHING = ['zone.read', 'zone-transform-rules.write', 'cache-settings.w
 const PLAIN = { requireConsent: false };
 let site, chrome, owner;
 
-const account = async change => (await zone(change ? { account: change } : {})).account;
+const DOMAIN = 'example.com';
+/** The account (after a change of it), and the rules of its only domain */
+const account = async ({ rules, ...change } = {}) => {
+  const { account: its } = await zone({ account: { ...change, ...(rules && { domains: { [DOMAIN]: rules } }) } });
+  return { ...its, rules: its.domains[DOMAIN] };
+};
 /** What the rules in the account are called, by phase */
 const names = ({ rules }) => [REWRITE, CACHE, HEADERS].map(phase => (rules[phase] ?? []).map(rule => rule.description));
 /** What was changed there: "POST <phase>" */
@@ -55,7 +60,7 @@ test.before(async () => {
   await finish();
   await fixture('settings', JSON.stringify(PLAIN));
   [site, chrome] = await Promise.all([fixture('setup', 'alone'), startChrome()]);
-  await zone({ clear: true, account: { domain: 'example.com', most: 10, rules: {}, tokens: {}, log: [] } });
+  await zone({ clear: true, account: { domains: { [DOMAIN]: {} }, most: 10, tokens: {}, log: [] } });
   owner = await chrome.visitor(BASE);
   await owner.go((await fixture('enter')).replace(BASE, ''));
 });
@@ -63,7 +68,7 @@ test.after(async () => {
   chrome?.stop();
   await finish();
   // The stand-in goes by the rules it's given again, for the other tests
-  await zone({ clear: true, account: { domain: '' } });
+  await zone({ clear: true, account: { domains: {} } });
 });
 
 test('an owner who doesn\'t approve it changes nothing', async () => {

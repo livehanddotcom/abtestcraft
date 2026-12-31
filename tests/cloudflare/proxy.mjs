@@ -1,12 +1,12 @@
 // A stand-in for Cloudflare, for tests: the site's own rules (rules.mjs) and a cache that does what Cloudflare's did
 // when measured on a real Free zone (December 2026). Not a model of everything: only of what the copies rely on.
 //
-//   [CERT=<file>] [RETURN_PAGE=<folder>] node proxy.mjs <listen port> <site's port> <rules.json>
+//   [CERT=<file>] [RETURN_PAGE=<folder>] node proxy.mjs <listen port> <site's port>[,<host>=<its port>…] <rules.json>
 //
 // POST /__proxy {"ignoreQuery": true, ...} changes the zone's settings, as an owner might, and keeps the copies.
 // {"rules": {...}} gives it other rules, {"clear": true} starts over, {"later": 61} moves its clock. GET /__proxy says
-// what it did. {"account": {"domain": "example.com"}} has it go by the rules in that account (account.mjs) from then on.
-// With CERT, a file with a key and its certificate, it speaks HTTPS, as signing in at Cloudflare needs.
+// what it did. {"account": {"domains": {"example.com": {}}}} has it go by the rules in that account (account.mjs) from
+// then on. With CERT, a file with a key and its certificate, it speaks HTTPS, as signing in at Cloudflare needs.
 import http from 'node:http';
 import https from 'node:https';
 import { readFileSync } from 'node:fs';
@@ -14,7 +14,8 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { Account } from './account.mjs';
 import { rules } from './rules.mjs';
 
-const [listen, site, file] = process.argv.slice(2);
+const [listen, sites, file] = process.argv.slice(2);
+const [port, ...others] = sites.split(','), ports = Object.fromEntries(others.map(one => one.split('=')));
 /** The site's rules, by the number in their descriptions */
 const RULES = { 1: 'rewrite', 2: 'cache', 3: 'number', 4: 'query' };
 const DEFAULTS = {
@@ -34,18 +35,21 @@ const DEFAULTS = {
   reportsTake: 0,
 };
 const account = new Account(), scheme = process.env.CERT ? 'https' : 'http';
-let zone, does, kept, log, shift = 0, own = JSON.parse(readFileSync(file, 'utf8'));
+let zone, kept, log, shift = 0, own = JSON.parse(readFileSync(file, 'utf8'));
+/** What it does, by the rules it goes by: its own, or one domain's */
+let does;
 function change({ clear, later = 0, rules: others, account: its, ...settings }) {
   if (clear) [zone, kept, log] = [{ ...DEFAULTS }, new Map(), []];
   zone = { ...zone, ...settings };
   shift += later;
   Object.assign(account, its);
-  own = account.domain ? account.rules : others ?? own;
+  own = others ?? own;
   // (The owner's have other names)
   const isOn = rule => rule.enabled !== false && (zone[RULES[/^ABTestCraft (\d):/.exec(rule.description)?.[1]]] ?? true);
-  does = rules(Object.fromEntries(Object.entries(own)
-    .map(([phase, list]) => [phase, list.map(rule => ({ ...rule, enabled: isOn(rule) }))])));
+  does = new Map([own, ...Object.values(account.domains)].map(set => [set, rules(Object.fromEntries(Object.entries(set)
+    .map(([phase, list]) => [phase, list.map(rule => ({ ...rule, enabled: isOn(rule) }))])))]));
 }
+const doesFor = host => does.get(Object.keys(account.domains).length ? account.rulesFor(host) : own) ?? rules({});
 change({ clear: true });
 
 const now = () => Date.now() / 1000 + shift;
@@ -61,7 +65,8 @@ async function ask(req, url, body) {
       'cf-ray': randomBytes(8).toString('hex') + '-SEA', 'cf-visitor': `{"scheme":"${scheme}"}`, 'cf-ipcountry': 'US',
       'cdn-loop': 'cloudflare; loops=1', 'x-forwarded-proto': scheme, 'accept-encoding': 'gzip, br',
       ...(zone.servesStored ? { 'x-serve-stored': '1' } : {}) };
-    const up = http.request({ host: '127.0.0.1', port: site, method: req.method, path: url, headers, agent: false }, res => {
+    const its = ports[headers.host.replace(/:\d+$/, '')] ?? port;
+    const up = http.request({ host: '127.0.0.1', port: its, method: req.method, path: url, headers, agent: false }, res => {
       const parts = [];
       res.on('data', d => parts.push(d));
       res.on('end', () => done({ status: res.statusCode, headers: res.headers, body: Buffer.concat(parts) }));
@@ -109,7 +114,7 @@ async function fill(key, req, url, settings) {
 async function handle(req, body) {
   const [path, query = ''] = req.url.split(/\?(.*)/s);
   const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, [].concat(v)]));
-  const { request, settings } = does.apply({
+  const { request, settings } = doesFor(req.headers.host).apply({
     method: req.method, host: req.headers.host, path, query, headers,
     time: Math.floor(now()), seed: zone.draws ?? randomInt(2 ** 32),
   });

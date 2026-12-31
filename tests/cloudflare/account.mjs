@@ -3,7 +3,7 @@
 // Cloudflare's own names, and goes by the rules in it.
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { rules } from './rules.mjs';
+import { rules as read } from './rules.mjs';
 
 /** What changing a phase's rules takes */
 const PHASES = {
@@ -21,12 +21,21 @@ const no = (status, code, message) => json(status, { success: false, errors: [{ 
 const page = html => answer(200, `<!doctype html><title>Cloudflare</title>${html}`, { 'content-type': 'text/html; charset=utf-8' });
 const quoted = text => String(text).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
 
+/** The answer with a phase's rules. An empty ruleset has no "rules" at all. */
+const ruleset = (rules, phase) => {
+  const set = { id: `set-${phase}`, name: 'default', kind: 'zone', phase };
+  return ok(rules[phase].length ? { ...set, rules: rules[phase] } : set);
+};
+/** What the API calls a domain */
+const idOf = domain => `zone-${domain.replaceAll('.', '-')}`;
+
 export class Account {
-  /** Its domain. Empty for no account at all: proxy.mjs then goes by the rules it was started with. */
-  domain = '';
-  /** The domain's rules by phase. A phase that isn't here has no ruleset yet. */
-  rules = {};
-  /** How many active ones a phase has room for: 10 on the Free plan */
+  /**
+   * Its domains, each with its rules by phase. A phase that isn't there has no ruleset yet. Without any there's no
+   * account at all: proxy.mjs then goes by the rules it was started with.
+   */
+  domains = {};
+  /** How many active rules a phase has room for: 10 on the Free plan */
   most = 10;
   /** What each token may do: `zone.read` and what's in PHASES */
   tokens = {};
@@ -34,6 +43,12 @@ export class Account {
   log = [];
   #codes = new Map();
   #count = 0;
+
+  /** The rules for a host: those of its domain */
+  rulesFor(host) {
+    const name = host.replace(/:\d+$/, '').toLowerCase();
+    return Object.entries(this.domains).find(([domain]) => `.${name}`.endsWith(`.${domain}`))?.[1] ?? {};
+  }
 
   /** An answer to a request for Cloudflare, or for our return page. Null if it's for someone else. */
   answer({ method, url, headers }, body) {
@@ -51,30 +66,32 @@ export class Account {
     const may = this.tokens[(headers.authorization ?? '').replace(/^Bearer /, '')];
     if (!may) return no(403, 9109, 'Invalid access token');
     if (path === '/zones') {
-      const isIts = search.get('name') === this.domain && may.includes('zone.read');
-      return ok(isIts ? [{ id: 'its-zone', name: this.domain, status: 'active' }] : []);
+      const name = search.get('name'), isIts = this.domains[name] && may.includes('zone.read');
+      return ok(isIts ? [{ id: idOf(name), name, status: 'active' }] : []);
     }
-    const match = /^\/zones\/its-zone\/rulesets(?:\/phases\/(\w+)\/entrypoint|\/set-(\w+)\/rules(?:\/(\w+))?)?$/.exec(path);
-    if (!match) return no(404, 7003, 'Could not route to that path');
-    const sent = body.length ? JSON.parse(body) : {}, [, asked, set, id] = match;
+    const match = /^\/zones\/([\w-]+)\/rulesets(?:\/phases\/(\w+)\/entrypoint|\/set-(\w+)\/rules(?:\/(\w+))?)?$/.exec(path);
+    const domain = Object.keys(this.domains).find(name => idOf(name) === match?.[1]);
+    if (!domain) return no(404, 7003, 'Could not route to that path');
+    const sent = body.length ? JSON.parse(body) : {}, [, , asked, set, id] = match;
     const phase = asked ?? set ?? sent.phase, isTrial = search.get('dry_run') === 'true';
     if (!may.includes(PHASES[phase])) return no(403, 10000, 'Authentication error');
-    if (method === 'GET') return this.rules[phase] ? this.#ruleset(phase) : no(404, 10003, 'could not find entrypoint ruleset');
+    const its = this.domains[domain];
+    if (method === 'GET') return its[phase] ? ruleset(its, phase) : no(404, 10003, 'could not find entrypoint ruleset');
 
-    const before = structuredClone(this.rules);
-    const problem = this.#change(method, phase, set, id, sent) ?? this.#check(phase);
-    if (problem || isTrial) this.rules = before;
+    const rules = structuredClone(its);
+    const problem = this.#change(rules, method, phase, set, id, sent) ?? this.#check(rules, phase);
+    if (!problem && !isTrial) this.domains[domain] = rules;
     this.log.push(`${method} ${phase}${id ? ` ${id}` : ''}${isTrial ? ' (trial)' : ''}${problem ? `: ${problem.status}` : ''}`);
-    return problem ?? (isTrial ? ok(null) : this.#ruleset(phase));
+    return problem ?? (isTrial ? ok(null) : ruleset(rules, phase));
   }
 
   /** @returns {object|undefined} What's wrong with it */
-  #change(method, phase, set, id, { position, ...sent }) {
-    const its = this.rules[phase], at = its?.findIndex(rule => rule.id === id) ?? -1;
+  #change(rules, method, phase, set, id, { position, ...sent }) {
+    const its = rules[phase], at = its?.findIndex(rule => rule.id === id) ?? -1;
     const added = rule => ({ id: `rule${++this.#count}`, version: '1', enabled: true, ...rule });
     if (!set) {
       if (its || sent.kind !== 'zone') return no(400, 20217, 'A similar configuration with rules already exists');
-      this.rules[phase] = sent.rules.map(added);
+      rules[phase] = sent.rules.map(added);
     } else if (!its || (id && at < 0)) return no(404, 10014, 'could not find rule');
     else if (method === 'POST') its.push(added(sent));
     else if (method === 'DELETE') its.splice(at, 1);
@@ -86,22 +103,16 @@ export class Account {
   }
 
   /** @returns {object|undefined} Why Cloudflare wouldn't have a phase's rules */
-  #check(phase) {
-    const its = this.rules[phase], active = its.filter(rule => rule.enabled !== false).length;
+  #check(rules, phase) {
+    const its = rules[phase], active = its.filter(rule => rule.enabled !== false).length;
     if (active > this.most) {
       return no(400, 50001, `exceeded the maximum number of rules in the phase ${phase}: ${active} out of ${this.most}`);
     }
     try {
-      rules({ [phase]: its });
+      read({ [phase]: its });
     } catch (e) {
       return no(400, 20127, e.message);
     }
-  }
-
-  #ruleset(phase) {
-    const its = this.rules[phase], set = { id: `set-${phase}`, name: 'default', kind: 'zone', phase };
-    // An empty one has no "rules" at all
-    return ok(its.length ? { ...set, rules: its } : set);
   }
 
   #signIn(method, what, sent) {
@@ -112,7 +123,7 @@ export class Account {
       if (!isRight) return page('<h1>This app asked for something it may not have</h1>');
       if (what === 'auth') {
         this.log.push(`asked for ${sent.get('scope')}`);
-        return page(`<h1>Authorize ABTestCraft?</h1><p>It asks for ${quoted(sent.get('scope'))}, for the account of ${this.domain}.</p>
+        return page(`<h1>Authorize ABTestCraft?</h1><p>It asks for ${quoted(sent.get('scope'))}, for the account of ${Object.keys(this.domains).join(' and ')}.</p>
           <p><a id="authorize" href="${quoted(`/oauth2/approve?${sent}`)}">Authorize</a>
           <a id="cancel" href="${quoted(back({ error: 'access_denied' }))}">Cancel</a></p>`);
       }
