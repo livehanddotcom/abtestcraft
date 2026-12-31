@@ -310,7 +310,7 @@ class CloudflareSetupIntegrationTest extends Unit
                     $cloudflare->add(Setup::CACHE, self::OWN_CACHE);
                     $cloudflare->add(Setup::CACHE, self::OWN_CACHE);
                 },
-                'exceeded maximum number of rules in the phase http_request_cache_settings: 3 out of 2',
+                'The domain’s plan at Cloudflare allows 2 active Cache Rules, and there’s no room for another.',
             ],
             'the second can only be read' => [
                 static fn(FakeCloudflare $cloudflare) => $cloudflare->readOnly = [Setup::CACHE],
@@ -329,7 +329,7 @@ class CloudflareSetupIntegrationTest extends Unit
 
         self::assertSame('example.com', $zone);
         self::assertStringStartsWith('New visitors still get their first page from this server. ', $problem);
-        self::assertStringContainsString('exceeded maximum number of rules in the phase', $problem);
+        self::assertStringContainsString('allows 1 active Request Header Transform Rules', $problem);
         self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
         self::assertCount(1, $this->cloudflare->ids(Setup::CACHE));
         self::assertNotNull(Connection::since('example.com'));
@@ -385,7 +385,12 @@ class CloudflareSetupIntegrationTest extends Unit
             'Invalid request headers' => FakeCloudflare::error(400, 6003, 'Invalid request headers'),
             'too many requests' => FakeCloudflare::error(429, 971, 'Please wait'),
             'answered 502' => new Response(502, [], '<html>Bad gateway</html>'),
-            'maximum number of rules' => FakeCloudflare::error(400, 20217, 'exceeded maximum number of rules'),
+            'answered 400. A rule can’t do that' => FakeCloudflare::error(400, 20015, 'A rule can’t do that'),
+            'allows 10 active Cache Rules, and there’s no room' => FakeCloudflare::error(
+                400,
+                50001,
+                'exceeded the maximum number of rules in the phase http_request_cache_settings: 11 out of 10',
+            ),
         ];
         foreach ($answers as $expected => $answer) {
             $this->cloudflare->before = static fn() => $answer;

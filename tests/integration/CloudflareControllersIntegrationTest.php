@@ -531,12 +531,12 @@ class CloudflareControllersIntegrationTest extends Unit
             self::CONNECTED . ' New visitors still get their first page from this server. ',
             $said,
         );
-        self::assertStringContainsString('exceeded maximum number of rules', $said);
+        self::assertStringContainsString('allows 1 active Request Header Transform Rules', $said);
         self::assertNotNull(Connection::since(self::HOST));
         // It's still there the next time somebody looks
         $this->offerSignIn();
         $page = $this->settingsPage();
-        self::assertStringContainsString('the list of tested pages isn’t in Cloudflare. Cloudflare answered 400.', $page);
+        self::assertStringContainsString('the list of tested pages isn’t in Cloudflare. The domain’s plan at', $page);
         self::assertStringContainsString('btn submit" data-abtc-usable data-abtc-do="sign-in">Connect again', $page);
         $this->haveInEnvironment(FakeCloudflare::TOKEN);
         self::assertStringNotContainsString('renewed by itself', $this->settingsPage());
@@ -586,7 +586,7 @@ class CloudflareControllersIntegrationTest extends Unit
         $this->press('connect', FakeCloudflare::TOKEN);
         $page = $this->settingsPage(['all' => 3, 'copies' => 2, 'forNew' => 1]);
         self::assertStringContainsString('can have copies: 2 of 3, for new visitors too: 1.', $page);
-        self::assertStringContainsString('says why a page has none', $page);
+        self::assertStringContainsString('A page has them after a few visitors', $page);
         self::assertStringNotContainsString('New visitors still get', $page);
 
         $this->zone(['losesQuery' => true]);
@@ -594,7 +594,7 @@ class CloudflareControllersIntegrationTest extends Unit
         $page = $this->settingsPage(['all' => 1, 'copies' => 1, 'forNew' => 1]);
         self::assertStringContainsString('It works: Cloudflare keeps a copy of each version, and keeps them apart. New '
             . 'visitors still get their first page from this server: what ads add to a page’s address doesn’t', $page);
-        self::assertStringNotContainsString('says why a page has none', $page);
+        self::assertStringNotContainsString('A page has them after a few visitors', $page);
         $this->offerSignIn();
         $button = 'data-abtc-do="sign-in">Connect again';
         self::assertStringContainsString($button, $this->settingsPage());

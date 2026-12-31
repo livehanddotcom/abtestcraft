@@ -86,7 +86,7 @@
                 {% set views = plugin.cloudflareCopies.viewsToday() %}
                 <p style="margin: 0 0 6px;">
                     Tested pages that can have copies: {{ ready.copies }} of {{ ready.all }}, for new visitors too: {{ ready.forNew }}. Page views from Cloudflare today: {{ views ? 'about ' ~ views|number : 'none yet' }}.
-                    {% if ready.forNew < ready.all %}<span class="light">“Get help” below says why a page has none.</span>{% endif %}
+                    {% if ready.forNew < ready.all %}<span class="light">A page has them after a few visitors of each version, on computers and on phones. “Get help” below says why one doesn’t.</span>{% endif %}
                 </p>
             {% endif %}
         {% endif %}

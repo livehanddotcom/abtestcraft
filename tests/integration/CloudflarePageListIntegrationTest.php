@@ -292,7 +292,7 @@ class CloudflarePageListIntegrationTest extends Unit
 
         self::assertSame('example.com', $zone);
         self::assertStringStartsWith('New visitors still get their first page from this server. ', (string) $problem);
-        self::assertStringContainsString('exceeded maximum number of rules', (string) $problem);
+        self::assertStringContainsString('allows 1 active URL Rewrite Rules', (string) $problem);
         self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
         self::assertSame([], $this->cloudflare->ids(Setup::HEADERS), 'Both or neither');
         self::assertNotNull(Connection::since(self::HOST));

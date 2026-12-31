@@ -15,6 +15,15 @@ final class Api
     /** What Cloudflare answers with status 400 to something that isn't a token */
     private const MALFORMED = [6003, 6111];
 
+    /** What it says when a plan has no room for another rule */
+    private const FULL = '/exceeded the maximum number of rules in the phase (\w+): \d+ out of (\d+)/';
+    /** What it calls a phase's rules on its own pages */
+    private const NAMES = [
+        Setup::REWRITE => 'URL Rewrite Rules',
+        Setup::CACHE => 'Cache Rules',
+        Setup::HEADERS => 'Request Header Transform Rules',
+    ];
+
     private ClientInterface $http;
     private bool $isTrial = false;
 
@@ -130,6 +139,14 @@ final class Api
                 . 'the domain’s rules.'
                 . ($detail === '' ? '' : " Cloudflare’s answer: $detail")
             );
+        }
+        if (preg_match(self::FULL, $detail, $match) === 1) {
+            throw new CloudflareException(sprintf(
+                'The domain’s plan at Cloudflare allows %d active %s, and there’s no room for another. Switch one off '
+                . 'there or delete it, then try again.',
+                $match[2],
+                self::NAMES[$match[1]] ?? 'rules of a kind',
+            ));
         }
         throw new CloudflareException($status === 429
             ? 'Cloudflare is getting too many requests. Try again in a few minutes.'

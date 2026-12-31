@@ -99,10 +99,12 @@ final class FakeCloudflare
         }
         $id = $match[3] ?? '';
         $at = array_search($id, $this->ids($phase), true);
-        if ($method === 'POST' && count($this->ids($phase)) >= $this->most) {
-            $message = sprintf('exceeded maximum number of rules in the phase %s: %d out of %d', $phase, $this->most + 1, $this->most);
+        // (Ones that are switched off don't count)
+        $active = array_filter($this->rules[$phase] ?? [], static fn(array $rule) => $rule['enabled'] ?? true);
+        if ($method === 'POST' && count($active) >= $this->most) {
+            $message = 'exceeded the maximum number of rules in the phase %s: %d out of %d';
 
-            return self::error(400, 20217, $message);
+            return self::error(400, 50001, sprintf($message, $phase, $this->most + 1, $this->most));
         }
         [$rules, $next] = [$this->rules, $this->next];
         $response = $this->run($method, $phase, ($match[2] ?? '') !== '', $id, $at, $body);
