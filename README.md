@@ -906,7 +906,8 @@ To add the rules by hand or with Terraform, see `./craft abtestcraft/cloudflare/
 
 **These come from your server, as before:**
 
-- pages for visitors who are signed in, have a cart or something else in their session, or haven't agreed to cookies (with **Require Consent** on), and for those who come back with a browser that blocks the small script;
+- pages for visitors who have a session, even an empty one: they're signed in, have a cart, or your site keeps something else there. Craft's own 404 page starts one too, so on a site with neither a favicon nor a 404 template, every visitor soon has one;
+- pages for visitors who haven't agreed to cookies (with **Require Consent** on), and for those who come back with a browser that blocks the small script;
 - addresses with a query string (`?page=2`) or with more than six parts;
 - pages that Turbo or htmx load into the one that's open;
 - pages that look at something about the visitor that can be different the next time: their language, whether they're on a phone, where they came from, or a cookie of your site. If it's only a cookie (has the banner been closed?), new visitors can still get a copy: they don't have it yet;
