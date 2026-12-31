@@ -6,6 +6,9 @@ namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\JoinScript;
+use livehand\abtestcraft\cloudflare\Mark;
+use livehand\abtestcraft\models\Test;
 
 /**
  * The page-visit and tracking scripts with Turbo Drive and htmx's boosted links, which show page after page in one
@@ -114,6 +117,79 @@ class PageScriptsIntegrationTest extends Unit
         );
     }
 
+    /** The server hasn't heard of them: their browser puts them in the test, first thing on the page */
+    public function testACopyForSomeoneNewPutsThemInItsTestAndReportsThem(): void
+    {
+        $result = $this->run_(['/one' => ['one'], '/two' => ['two']], [
+            ['page', '/one', ['joins' => true]],
+            ['event', 'signup'],
+            ['page', '/two', ['how' => 'turbo']],
+            ['event', 'signup'],
+        ]);
+
+        $this->assertSame(['_abtestcraft_1_hero', '_abtestcraft_on', '_abtestcraft_vid'], array_slice(
+            array_keys($result['cookies']),
+            0,
+            3,
+        ));
+        $this->assertSame(['variant.0123456789ab', '1'], array_slice(array_values($result['cookies']), 0, 2));
+        $this->assertMatchesRegularExpression(
+            '/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/D',
+            $result['cookies']['_abtestcraft_vid'],
+        );
+        $this->assertSame(['/one', '/two'], $result['reports'], 'Once: the script at the end goes on with the answer');
+        $this->assertCount(1, $result['marks']);
+        [$mark, $isView] = $result['marks'][0];
+        $mark = Mark::read($mark, '');
+        $this->assertSame([Mark::FIRST, '7.variant', 'https://www.example.com/one', true], [
+            $mark?->kind, $mark?->what, $mark?->address, $isView,
+        ]);
+        $this->assertSame(['one: custom', 'two: custom'], $result['conversions']);
+    }
+
+    /** ... and it only counts what they do once it has */
+    public function testAConversionWaitsUntilTheServerKnowsSomeoneNew(): void
+    {
+        $steps = [
+            ['held', true], ['page', '/one', ['joins' => true]], ['inline', '/one', ['consent' => true]], ['event', 'signup'],
+        ];
+        $conversions = fn(array $more): array => $this->run_(['/one' => ['one']], [...$steps, ...$more])['conversions'];
+        $this->assertSame([], $conversions([]));
+        $this->assertSame(['one: custom'], $conversions([['held', false]]));
+        $this->assertSame(['one: custom'], $conversions([['leave']]), 'It would never be sent otherwise');
+        $this->assertSame(['one: custom'], $conversions([['leave'], ['held', false], ['leave']]), 'Once');
+        // From then on, at once
+        $this->assertSame(['one: custom'], $this->run_(['/one' => ['one']], [
+            ['page', '/one', ['joins' => true]], ['held', true], ['event', 'signup'],
+        ])['conversions']);
+    }
+
+    /** They'd be someone new on every page */
+    public function testWithoutCookiesNobodyJoins(): void
+    {
+        $result = $this->run_(['/one' => ['one']], [['page', '/one', ['joins' => 'without cookies']]]);
+        $this->assertSame([[], []], [$result['reports'], $result['cookies']]);
+    }
+
+    public function testWhoeverIsInTheTestAlreadyStaysWhoTheyAre(): void
+    {
+        $result = $this->run_([], [['page', '/one', ['joins' => 'again']]]);
+        $this->assertSame([['/one'], []], [$result['reports'], $result['marks']], 'As on any page');
+        $this->assertSame(['_abtestcraft_on', '_abtestcraft_first'], array_keys($result['cookies']));
+    }
+
+    /** A page rendered ahead of a possible visit, which may never come */
+    public function testNobodyJoinsBeforeThePageIsShown(): void
+    {
+        $steps = [['page', '/one', ['joins' => 'ahead']]];
+        $result = $this->run_([], $steps);
+        $this->assertSame([[], []], [$result['reports'], $result['cookies']]);
+        $result = $this->run_([], [...$steps, ['shown']]);
+        $this->assertSame(['/one'], $result['reports']);
+        $this->assertCount(1, $result['marks']);
+        $this->assertArrayHasKey('_abtestcraft_vid', $result['cookies']);
+    }
+
     /** A page in a CDN from before the update queues an event's name on its own */
     public function testAnEventQueuedByAPageCachedBeforeTheUpdateCounts(): void
     {
@@ -153,7 +229,8 @@ class PageScriptsIntegrationTest extends Unit
      * @param array<string, string[]> $tests Handles of the visitor's tests per address
      * @param array<array<int, mixed>> $steps
      * @return array{
-     *     reports: string[], conversions: string[], loads: int, analytics: string[], marks: list<array{string, bool}>
+     *     reports: string[], conversions: string[], loads: int, analytics: string[],
+     *     marks: list<array{string, bool}>, cookies: array<string, string>
      * }
      */
     private function run_(array $tests, array $steps): array
@@ -167,6 +244,8 @@ class PageScriptsIntegrationTest extends Unit
             'trackingEndpoint' => '/convert',
             'goals' => ['custom' => ['id' => 1, 'enabled' => true, 'config' => ['eventNames' => ['signup']]]],
         ];
+        $test = new Test(['id' => 7, 'siteId' => 1, 'handle' => 'hero', 'uid' => '01234567-89ab-4cde-8f01-23456789abcd']);
+        $copy = JoinScript::putIn(['html' => '', 'join' => 0], $test, 'variant', 'https://www.example.com/one');
         $process = proc_open(
             ['node', __DIR__ . '/../_support/js/page-scripts.js'],
             [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']],
@@ -176,6 +255,7 @@ class PageScriptsIntegrationTest extends Unit
             'queue' => $plugin->pageVisits->getQueueScript(),
             'beacon' => $plugin->pageVisits->getBeaconScript(),
             'tracking' => $plugin->getTrackingJs(),
+            'join' => $copy['html'],
             'tests' => (object) array_map(fn(array $handles) => array_map($config, $handles), $tests),
             'steps' => $steps,
         ]));

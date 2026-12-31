@@ -1,8 +1,8 @@
-// Runs Cloudflare's rule language, as much of it as ABTestCraft's two rules use, so that tests use the rules' own
-// text (cloudflare\Rules). Anything else in a rule is an error here. The language:
+// Runs Cloudflare's rule language, as much of it as ABTestCraft's rules use, so that tests use the rules' own text
+// (cloudflare\Rules, cloudflare\NewVisitorRules). Anything else in a rule is an error here. The language:
 // https://developers.cloudflare.com/ruleset-engine/rules-language/
 
-const TOKEN = /\s*(?:(\d+)|"((?:[^"\\]|\\.)*)"|([a-z][a-z0-9_.]*)|([()[\],]))/iy;
+const TOKEN = /\s*(?:(\d+)|"((?:[^"\\]|\\.)*)"|([a-z][a-z0-9_.]*)|([()[\]{},*]))/iy;
 
 function tokens(text) {
   const all = [];
@@ -27,6 +27,11 @@ function wildcard(pattern) {
 const FUNCTIONS = {
   starts_with: (value, start) => value.startsWith(start),
   ends_with: (value, end) => value.endsWith(end),
+  lower: value => value.toLowerCase(),
+  concat: (...values) => values.join(''),
+  to_string: String,
+  // Without the second itself. (The seed is a number here.)
+  hash_in_range: (from, to, seed) => from + seed % (to - from),
   // No match: the value as it is
   wildcard_replace: (value, pattern, to) => {
     const m = value.match(wildcard(pattern));
@@ -35,21 +40,34 @@ const FUNCTIONS = {
 };
 const COMPARE = {
   eq: (a, b) => a === b,
+  lt: (a, b) => a < b,
   contains: (a, b) => a.includes(b),
   wildcard: (a, b) => wildcard(b).test(a),
+  in: (a, b) => b.includes(a),
 };
 
-/** request: {method, path, query, headers: {lower-case name: [values]}} */
+/** request: {method, host, path, query, rawQuery, headers: {lower-case name: [values]}, time, seed} */
 const FIELDS = {
+  'http.host': r => r.host,
   'http.request.method': r => r.method,
   'http.request.uri.path': r => r.path,
   'http.request.uri.query': r => r.query,
+  // Neither decoded nor in lower case
+  'http.request.uri.args.names': r => r.query.split('&').filter(Boolean).map(pair => pair.split('=')[0]),
+  // As the visitor sent it, whatever a rule made of it
+  'raw.http.request.uri.query': r => r.rawQuery,
   'http.request.headers': r => r.headers,
+  'http.request.timestamp.sec': r => r.time,
   'http.cookie': r => (r.headers.cookie ?? []).join('; '),
+  'http.user_agent': r => r.headers['user-agent']?.[0] ?? '',
+  'cf.random_seed': r => r.seed,
 };
 
-/** @returns {(request: object) => boolean|string|undefined} */
-export function compile(text) {
+/**
+ * @param {boolean} isValue Whether it's what a rule sets something to, rather than when it applies
+ * @returns {(request: object) => boolean|string|undefined}
+ */
+export function compile(text, isValue = false) {
   if (text.length > 4096) throw new Error(`A rule can have 4096 characters, this one has ${text.length}`);
   const list = tokens(text);
   let i = 0;
@@ -59,6 +77,16 @@ export function compile(text) {
   function value() {
     const t = list[i++];
     if (t?.string !== undefined) return () => t.string;
+    if (t?.number !== undefined) return () => t.number;
+    if (t?.word === '{') {
+      const members = [];
+      while (!is('}')) {
+        if (list[i]?.string === undefined) throw new Error(`Expected a text, got ${JSON.stringify(list[i])}`);
+        members.push(list[i++].string);
+      }
+      take('}');
+      return () => members;
+    }
     if (FUNCTIONS[t?.word]) {
       const args = [];
       take('(');
@@ -75,39 +103,54 @@ export function compile(text) {
       const inner = read, key = list[++i];
       i++;
       take(']');
-      read = r => inner(r)?.[key.string ?? key.number];
+      // (`[*]` is each of them)
+      if (key.word !== '*') read = r => inner(r)?.[key.string ?? key.number];
     }
     return read;
   }
   function comparison() {
     if (is('not')) { i++; const inner = comparison(); return r => !inner(r); }
     if (is('(')) { i++; const inner = or(); take(')'); return inner; }
+    if (is('all')) { i++; take('('); const inner = comparison(); take(')'); return r => inner(r).every(Boolean); }
     const left = value(), compare = COMPARE[list[i]?.word];
     if (!compare) return r => left(r) ?? false;
     i++;
     const right = value();
-    // A header that isn't there matches nothing
-    return r => { const v = left(r); return v !== undefined && compare(v, right(r)); };
+    return r => {
+      const v = left(r);
+      // A header that isn't there matches nothing
+      return Array.isArray(v) ? v.map(one => compare(one, right(r))) : v !== undefined && compare(v, right(r));
+    };
   }
   function and() { const all = [comparison()]; while (is('and')) { i++; all.push(comparison()); } return r => all.every(f => f(r)); }
   function or() { const any = [and()]; while (is('or')) { i++; any.push(and()); } return r => any.some(f => f(r)); }
 
-  // A rewrite's value is a function's result, not a condition
-  const isValue = list[0]?.word === 'wildcard_replace';
   const result = isValue ? value() : or();
   if (i !== list.length) throw new Error(`Left over: ${JSON.stringify(list.slice(i, i + 5))}`);
   return result;
 }
 
-/** What Cloudflare does with the site's two rules, as `./craft abtestcraft/cloudflare/rules --json` prints them */
-export function rules({ http_request_transform: rewrite, http_request_cache_settings: cache }) {
-  const isRewritten = compile(rewrite.expression), query = compile(rewrite.action_parameters.uri.query.expression);
-  const isCached = compile(cache.expression);
+/** What Cloudflare does with the site's rules, by phase, as `./craft abtestcraft/cloudflare/rules --json` prints them */
+export function rules({ http_request_transform: rewrites, http_request_cache_settings: caches, http_request_late_transform: late = [] }) {
+  const on = (list, does) => list.filter(rule => rule.enabled)
+    .map(rule => ({ isFor: compile(rule.expression), ...does(rule.action_parameters) }));
+  const rewrite = on(rewrites, ({ uri }) => ({ query: compile(uri.query.expression, true) }));
+  const cache = on(caches, settings => ({ settings }));
+  const headers = on(late, ({ headers: all }) => ({
+    values: Object.entries(all).map(([name, { expression }]) => [name.toLowerCase(), compile(expression, true)]),
+  }));
   return {
-    /** The request as it goes on, and rule 2's settings if they're for it */
+    /** The request as it goes on, and the second rule's settings if they're for it */
     apply(request) {
-      const sent = rewrite.enabled && isRewritten(request) ? { ...request, query: query(request) } : request;
-      return { request: sent, settings: cache.enabled && isCached(sent) ? cache.action_parameters : null };
+      let sent = { rawQuery: request.query, ...request };
+      const its = rewrite.filter(({ isFor }) => isFor(sent));
+      // (What a later one would see of an earlier one's work isn't known from the documentation)
+      if (its.length > 1) throw new Error('Two rules rewrite the same request');
+      if (its.length) sent = { ...sent, query: its[0].query(sent) };
+      const { settings = null } = cache.find(({ isFor }) => isFor(sent)) ?? {};
+      const added = headers.filter(({ isFor }) => isFor(sent))
+        .flatMap(({ values }) => values.map(([name, value]) => [name, [value(sent)]]));
+      return { request: { ...sent, headers: { ...sent.headers, ...Object.fromEntries(added) } }, settings };
     },
   };
 }

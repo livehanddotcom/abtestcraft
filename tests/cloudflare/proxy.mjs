@@ -1,18 +1,23 @@
-// A stand-in for Cloudflare, for tests: the site's own two rules (rules.mjs) and a cache that does what Cloudflare's did
+// A stand-in for Cloudflare, for tests: the site's own rules (rules.mjs) and a cache that does what Cloudflare's did
 // when measured on a real Free zone (December 2026). Not a model of everything: only of what the copies rely on.
 //
 //   node proxy.mjs <listen port> <site's port> <rules.json>
 //
 // POST /__proxy {"ignoreQuery": true, ...} changes the zone's settings, as an owner might, and keeps the copies.
-// {"clear": true} starts over, {"later": 61} moves its clock. GET /__proxy says what it did.
+// {"rules": {...}} gives it other rules, {"clear": true} starts over, {"later": 61} moves its clock. GET /__proxy says
+// what it did.
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { rules } from './rules.mjs';
 
 const [listen, site, file] = process.argv.slice(2);
+/** The site's rules, by the number in their descriptions */
+const RULES = { 1: 'rewrite', 2: 'cache', 3: 'number', 4: 'query' };
 const DEFAULTS = {
-  rewrite: true, cache: true,
+  rewrite: true, cache: true, number: true, query: true,
+  // The number it draws for everyone who's new, if it isn't to be a random one
+  draws: null,
   // Another rule's "Cache Key: Ignore query string", wherever it is; its "Edge TTL: ignore the header, use this", after
   // the site's own rule or before it (then only for what that one isn't about)
   ignoreQuery: false, forceTtl: 0, forceTtlBefore: 0,
@@ -22,16 +27,18 @@ const DEFAULTS = {
   isDown: false, challenge: false, isCloudflare: true,
   // The site's web server serves the pages Blitz has stored by itself (router.php)
   servesStored: false,
+  // How long it takes until the site hears of a page view, in milliseconds
+  reportsTake: 0,
 };
-let zone, does, kept, log, shift = 0;
-function change({ clear, later = 0, ...settings }) {
+let zone, does, kept, log, shift = 0, own = JSON.parse(readFileSync(file, 'utf8'));
+function change({ clear, later = 0, rules: others, ...settings }) {
   if (clear) [zone, kept, log] = [{ ...DEFAULTS }, new Map(), []];
   zone = { ...zone, ...settings };
   shift += later;
-  const own = JSON.parse(readFileSync(file, 'utf8'));
-  own.http_request_transform.enabled = zone.rewrite;
-  own.http_request_cache_settings.enabled = zone.cache;
-  does = rules(own);
+  own = others ?? own;
+  const isOn = rule => zone[RULES[/^ABTestCraft (\d):/.exec(rule.description)[1]]];
+  does = rules(Object.fromEntries(Object.entries(own)
+    .map(([phase, list]) => [phase, list.map(rule => ({ ...rule, enabled: isOn(rule) }))])));
 }
 change({ clear: true });
 
@@ -39,8 +46,9 @@ const now = () => Date.now() / 1000 + shift;
 const directives = value => Object.fromEntries((value ?? '').toLowerCase().split(',').map(d => d.trim().split('=')).filter(d => d[0]).map(([k, v]) => [k, v ?? true]));
 
 /** The site's answer to the visitor's own request (cookies and all) */
-function ask(req, url, body) {
-  if (zone.isDown) return Promise.resolve({ status: zone.isDown === true ? 521 : zone.isDown, headers: {}, body: Buffer.from('Down') });
+async function ask(req, url, body) {
+  if (zone.reportsTake && /track(\/|%2F)page/.test(url)) await new Promise(done => setTimeout(done, zone.reportsTake));
+  if (zone.isDown) return { status: zone.isDown === true ? 521 : zone.isDown, headers: {}, body: Buffer.from('Down') };
   return new Promise((done, failed) => {
     // Its visitors say themselves where they are: Craft goes by this header
     const headers = { ...req.headers, 'cf-connecting-ip': (req.headers['x-forwarded-for'] ?? '127.0.0.1').split(',')[0],
@@ -94,8 +102,12 @@ async function fill(key, req, url, settings) {
 async function handle(req, body) {
   const [path, query = ''] = req.url.split(/\?(.*)/s);
   const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, [].concat(v)]));
-  const { request, settings } = does.apply({ method: req.method, path, query, headers });
+  const { request, settings } = does.apply({
+    method: req.method, host: req.headers.host, path, query, headers,
+    time: Math.floor(now()), seed: zone.draws ?? randomInt(2 ** 32),
+  });
   const url = path + (request.query ? `?${request.query}` : '');
+  const sent = { method: req.method, headers: Object.fromEntries(Object.entries(request.headers).map(([k, v]) => [k, v[1] ? v : v[0]])) };
   const isEligible = req.method === 'GET' && (settings !== null || forced(settings) > 0 || zone.ignoreQuery);
   let status = 'DYNAMIC', answer;
   if (isEligible) {
@@ -104,15 +116,15 @@ async function handle(req, body) {
     if (copy && copy.until > now()) [status, answer] = ['HIT', copy.answer];
     else if (copy && copy.stale > now()) {
       [status, answer] = ['UPDATING', copy.answer];
-      fill(key, req, url, settings).catch(() => {});
+      fill(key, sent, url, settings).catch(() => {});
     } else {
-      const got = await fill(key, req, url, settings);
+      const got = await fill(key, sent, url, settings);
       // A private answer was the first visitor's: the others get their own
-      answer = got.isOwn || got.isKept ? got.answer : await ask(req, url);
+      answer = got.isOwn || got.isKept ? got.answer : await ask(sent, url);
       status = got.isKept ? (copy ? 'EXPIRED' : 'MISS') : 'BYPASS';
       if (answer.status >= 500 && copy?.onError > now()) [status, answer] = ['STALE', copy.answer];
     }
-  } else answer = await ask(req, url, body);
+  } else answer = await ask(sent, url, body);
 
   const out = { ...answer.headers };
   // It reads these and doesn't pass them on
@@ -125,7 +137,7 @@ async function handle(req, body) {
   const code = isSame ? 304 : answer.status;
   if (isSame) delete out['content-length'];
   log.push({ time: now(), method: req.method, path: req.url, asked: request.query !== query ? request.query : null, status, code,
-    headers: req.headers });
+    headers: sent.headers });
   return { status: code, headers: out, body: isSame ? undefined : answer.body };
 }
 

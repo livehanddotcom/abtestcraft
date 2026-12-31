@@ -1,5 +1,7 @@
 // A visitor's browser, as far as copies go: its cookies (by path, in the order browsers send them), what it sends when
-// a page is opened, and what the page's own page-visit script does. Many at once, where Chrome would take minutes.
+// a page is opened, and what the page's own scripts do. Many at once, where Chrome would take minutes.
+import vm from 'node:vm';
+
 export const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
 
 let people = 0;
@@ -32,18 +34,15 @@ export class Visitor {
   pointer(path) {
     return this.jar.get(`_abtestcraft_copy;${path}`)?.value;
   }
-  keep(response) {
-    const lines = response.headers.getSetCookie();
-    for (const line of lines) {
-      const [pair, ...attributes] = line.split(/;\s*/);
-      const [name, value] = [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)];
-      const of = Object.fromEntries(attributes.map(a => a.split(/=(.*)/s)).map(([k, v]) => [k.toLowerCase(), v ?? true]));
-      const path = of.path?.startsWith?.('/') ? of.path : '/';
-      const isGone = (of['max-age'] !== undefined && +of['max-age'] <= 0) || (of['max-age'] === undefined && of.expires && Date.parse(of.expires) <= Date.now());
-      if (isGone) this.jar.delete(`${name};${path}`);
-      else this.set(name, value, { path, httpOnly: of.httponly === true });
-    }
-    return lines;
+  /** A cookie as a response sets it, or a script in document.cookie */
+  keep(line) {
+    const [pair, ...attributes] = line.split(/;\s*/);
+    const [name, value] = [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)];
+    const of = Object.fromEntries(attributes.map(a => a.split(/=(.*)/s)).map(([k, v]) => [k.toLowerCase(), v ?? true]));
+    const path = of.path?.startsWith?.('/') ? of.path : '/';
+    const isGone = (of['max-age'] !== undefined && +of['max-age'] <= 0) || (of['max-age'] === undefined && of.expires && Date.parse(of.expires) <= Date.now());
+    if (isGone) this.jar.delete(`${name};${path}`);
+    else this.set(name, value, { path, httpOnly: of.httponly === true });
   }
   async ask(path, { method = 'GET', headers = {}, body } = {}) {
     const cookie = this.cookies(path.split('?')[0]).map(c => `${c.name}=${c.value}`).join('; ');
@@ -53,14 +52,18 @@ export class Visitor {
       headers: { ...this.headers, ...(cookie ? { cookie } : {}), ...headers },
     });
     const text = await response.text();
-    return { response, text, ms: performance.now() - started, setCookies: this.keep(response) };
+    const setCookies = response.headers.getSetCookie();
+    setCookies.forEach(line => this.keep(line));
+    return { response, text, ms: performance.now() - started, setCookies };
   }
-  /** Open a page, and let its script report it unless told not to */
+  /** Open a page, and let its scripts report it unless told not to */
   async open(path, { dest = 'document', headers = {}, isReported = true } = {}) {
     const sent = { accept: this.headers.accept ?? 'text/html,application/xhtml+xml', ...(dest ? { 'sec-fetch-dest': dest, 'sec-fetch-mode': 'navigate' } : {}), ...headers };
     const { response, text, ms, setCookies } = await this.ask(path, { headers: sent });
     const page = {
       path, status: response.status, headers: response.headers, html: text, ms, setCookies,
+      // (The one for people who are new to the site)
+      joins: /<script data-cfasync="false">((?:(?!<\/script>)[^])*A\._joining=(?:(?!<\/script>)[^])*)<\/script>/.exec(text)?.[1],
       cache: response.headers.get('cf-cache-status'),
       /** What the plugin says it is: `ready`, `copy`, or undefined for one made for this visitor */
       kind: response.headers.get('x-abtestcraft-page') ?? undefined,
@@ -71,8 +74,24 @@ export class Visitor {
     page.mark = / data-abtc-mark="([^"]*)"/.exec(script ?? '')?.[1];
     page.isCopy = page.kind === 'copy' && KEPT.includes(page.cache);
     page.endpoint = JSON.parse(/fetch\(("[^"]*"),\{method:'POST'/.exec(text)?.[1] ?? 'null');
-    if (isReported && script !== undefined) page.answer = await this.report(page);
+    if (isReported && page.joins) page.answer = await this.join(page);
+    if (isReported && script !== undefined) page.answer ??= await this.report(page);
     return page;
+  }
+  /** Run the script that puts someone new in the test (JoinScript), as it's written. Null if it sent nothing. */
+  async join(page) {
+    const visitor = this;
+    let answer = null;
+    const document = {
+      get cookie() { return visitor.cookies(page.path.split('?')[0]).filter(c => !c.httpOnly).map(c => `${c.name}=${c.value}`).join('; '); },
+      set cookie(line) { visitor.keep(line); },
+    };
+    const fetch = (path, options) => (answer = this.ask(path, { ...options, headers: { 'sec-fetch-dest': 'empty', accept: '*/*' } })
+      .then(({ response, text }) => ({ status: response.status, json: async () => JSON.parse(text) })));
+    const window = { fetch, crypto };
+    vm.runInNewContext(page.joins, { window, document, fetch, crypto, FormData, location: new URL(this.base + page.path) });
+    const sent = await answer;
+    return sent && { status: sent.status, ...await sent.json() };
   }
   /** What the script sends, when it does (PageVisitService::getBeaconScript()) */
   async report(page, { isView = true } = {}) {

@@ -9,6 +9,7 @@ use livehand\abtestcraft\cloudflare\Names;
 use livehand\abtestcraft\readypages\Fingerprint;
 use livehand\abtestcraft\readypages\KnownVersion;
 use livehand\abtestcraft\readypages\Questions;
+use livehand\abtestcraft\readypages\Traits;
 use livehand\abtestcraft\readypages\Visitor;
 
 /**
@@ -133,7 +134,7 @@ final class CloudflareNamesTest extends Unit
     public static function questions(): array
     {
         $same = [
-            Questions::UNNOTICED, 'parameter color', 'parameter *', 'header accept', 'header Accept-Encoding',
+            Questions::UNNOTICED, 'parameter color', 'parameter *', 'ad utm_source', 'header accept', 'header Accept-Encoding',
             'header x-requested-with', 'header hx-request', 'header turbo-frame', 'header x-craft-token',
             'header sec-fetch-dest', 'header host', 'header x-forwarded-proto', 'server SITE_ENV',
         ];
@@ -149,6 +150,82 @@ final class CloudflareNamesTest extends Unit
             array_combine($same, array_map(static fn(string $question) => [$question, true], $same)),
             array_combine($other, array_map(static fn(string $question) => [$question, false], $other)),
         );
+    }
+
+    /**
+     * Whoever gets a page under a number that Cloudflare drew, it has to be the same for all of them
+     *
+     * @dataProvider questionsForNew
+     */
+    public function testWhatIsTheSameForEveryoneNew(string $question, bool $isSame, ?bool $isSameFromAds = null): void
+    {
+        $known = $this->versionForNew([$question]);
+
+        $this->assertSame($isSame ? 0 : null, Names::placeForNew($known, false, self::NOW));
+        $this->assertSame($isSameFromAds ?? $isSame ? 0 : null, Names::placeForNew($known, true, self::NOW));
+    }
+
+    public static function questionsForNew(): array
+    {
+        $same = [
+            Questions::UNNOTICED, 'cookie popup', 'cookie *', 'header cookie', 'header x-requested-with', 'header host',
+            // (Where a package asks: FirstCopies knows whether the page shows any of them)
+            'parameter utm_source', 'parameter *', 'server SITE_ENV',
+        ];
+        $other = [
+            'mobile', 'ip', 'header *', 'header user-agent', 'header referer', 'header accept-language', 'header accept',
+            'header sec-ch-prefers-color-scheme', 'header cf-ipcountry', 'server *', 'server REMOTE_USER',
+            Questions::TOO_MANY, 'something new',
+        ];
+
+        return array_merge(
+            array_combine($same, array_map(static fn(string $question) => [$question, true], $same)),
+            array_combine($other, array_map(static fn(string $question) => [$question, false], $other)),
+            ['ad utm_source' => ['ad utm_source', true, false], 'ad *' => ['ad *', true, false]],
+        );
+    }
+
+    /** A page that's ready but can't have copies has none for new visitors either */
+    public function testNobodyNewGetsACopyOfAPageWithoutAName(): void
+    {
+        $this->assertSame(0, Names::placeForNew($this->versionForNew(), false, self::NOW));
+        $this->assertNull(Names::placeForNew($this->versionForNew(name: Names::OWN_VALUES), false, self::NOW));
+    }
+
+    public function testWhichParametersOfAdsAreAskedFor(): void
+    {
+        $known = $this->versionForNew(['parameter utm_source', 'ad utm_source', 'cookie ad', 'ad *']);
+        $this->assertSame(['utm_source', '*'], Names::askedOfAds($known));
+        $this->assertSame([], Names::askedOfAds($this->versionForNew(['parameter *'])));
+    }
+
+    public function testWhatAPageMaySayItDependsOn(): void
+    {
+        foreach (['Accept-Encoding' => true, 'Cookie' => true, 'User-Agent' => false, 'Accept' => false] as $name => $is) {
+            $this->assertSame($is, Names::isForAllNew(['headers' => ['vary' => ["Accept-Encoding, $name"]]]), $name);
+        }
+        $this->assertTrue(Names::isForAllNew(['headers' => []]));
+    }
+
+    /**
+     * A version whose page people without cookies got, on computers and phones, with and without an ad
+     *
+     * @param string[] $asked
+     */
+    private function versionForNew(array $asked = [], string $name = 'aaaaaaaaaaaaaaaaaaaa'): KnownVersion
+    {
+        $known = new KnownVersion([], 'salt');
+        $known->seen->ask($asked);
+        foreach ([Traits::COMPUTER, Traits::PHONE, Traits::COMPUTER, Traits::PHONE] as $i => $device) {
+            $traits = new Traits([], [], $i < 2 ? '' : 'utm_source=mail', isMobile: $device);
+            $visitor = new Visitor($traits->values, ["person $i"], "network $i", $traits->answers);
+            $place = $known->seen->learn(new Fingerprint('page'), $visitor, self::NOW - 300 + 60 * $i);
+            if ($place !== null) {
+                $known->seen->keepUntil($place, self::NOW + 1800, self::NOW, $name);
+            }
+        }
+
+        return $known;
     }
 
     public function testACopyIsOfAPageForAsLongAsItsThere(): void
@@ -177,7 +254,7 @@ final class CloudflareNamesTest extends Unit
 
     public function testWhatACopyIsNamedAfter(): void
     {
-        $page = ['html' => 'page', 'headers' => ['content-type' => ['text/html']], 'values' => [], 'mark' => 7];
+        $page = ['html' => 'page', 'headers' => ['content-type' => ['text/html']], 'values' => [], 'mark' => 7, 'join' => 3];
         $name = static fn(array $of = [], string $address = 'a', int $test = 1, string $label = 'control', string $salt = 's') =>
             Names::ofPage($address, $test, $label, $of + $page, $salt);
 
@@ -191,6 +268,7 @@ final class CloudflareNamesTest extends Unit
 
         $this->assertSame(Names::OWN_VALUES, $name(['values' => ['token']]));
         $this->assertSame(Names::NO_SCRIPT, $name(['mark' => null]));
+        $this->assertSame(Names::NO_SCRIPT, $name(['join' => null]));
         $varies = static fn(string ...$vary) => $name(['headers' => ['vary' => $vary]]);
         $this->assertSame(Names::VARIES, $varies('Accept-Encoding', 'Cookie'));
         $this->assertSame(Names::VARIES, $varies('Accept-Encoding, User-Agent'));

@@ -15,6 +15,7 @@ use livehand\abtestcraft\cloudflare\Address;
 use livehand\abtestcraft\cloudflare\Api;
 use livehand\abtestcraft\cloudflare\CloudflareException;
 use livehand\abtestcraft\cloudflare\Connection;
+use livehand\abtestcraft\cloudflare\NewVisitorRules;
 use livehand\abtestcraft\cloudflare\Rules;
 use livehand\abtestcraft\cloudflare\Setup;
 use livehand\abtestcraft\models\Test;
@@ -23,7 +24,7 @@ use livehand\abtestcraft\tests\Support\FakeCloudflare;
 use Psr\Http\Message\RequestInterface;
 
 /**
- * Adding the two rules to a zone in Cloudflare, among its owner's own
+ * Adding the rules to a zone in Cloudflare, among its owner's own. (Its third rule: CloudflarePageListIntegrationTest.)
  */
 class CloudflareSetupIntegrationTest extends Unit
 {
@@ -35,6 +36,10 @@ class CloudflareSetupIntegrationTest extends Unit
     private const OWN_CACHE = [
         'expression' => 'http.cookie contains "_abtestcraft_on=1"', 'action' => 'set_cache_settings', 'enabled' => true,
         'action_parameters' => ['cache' => false],
+    ];
+    private const OWN_HEADER = [
+        'expression' => 'true', 'action' => 'rewrite', 'enabled' => true,
+        'action_parameters' => ['headers' => ['X-Site' => ['operation' => 'set', 'value' => 'example']]],
     ];
 
     private FakeCloudflare $cloudflare;
@@ -60,9 +65,14 @@ class CloudflareSetupIntegrationTest extends Unit
     public function testTheRulesAreWithinCloudflaresLimits(): void
     {
         $others = array_map(static fn(int $i) => "SessionOfAnotherSite$i", range(1, 10));
-        $texts = [Rules::rewriteWhen(), Rules::rewriteWhen($others), Rules::rewriteTo(), Rules::cacheWhen()];
+        $pages = array_map(static fn(int $i) => "/a-page-with-a-long-name/number-$i", range(1, 300));
+        $texts = [
+            Rules::rewriteWhen(), Rules::rewriteWhen($others), Rules::rewriteTo(), Rules::cacheWhen(),
+            NewVisitorRules::numberWhen('www.example.com', $pages), NewVisitorRules::numberTo(),
+            NewVisitorRules::queryWhen(), NewVisitorRules::queryTo(),
+        ];
         foreach ($texts as $text) {
-            $this->assertLessThan(4096, strlen($text));
+            $this->assertLessThanOrEqual(4096, strlen($text));
             $plain = (string) preg_replace('/"[^"]*"/', '', $text);
             $this->assertStringNotContainsString('"', $plain);
             $this->assertSame(substr_count($plain, '('), substr_count($plain, ')'), $text);
@@ -80,19 +90,20 @@ class CloudflareSetupIntegrationTest extends Unit
         $this->assertSame(Rules::rewriteWhen($others), Rules::rewriteWhen(array_reverse($others)));
     }
 
-    public function testBothRulesGoAfterTheOwnersOwn(): void
+    public function testTheRulesGoAfterTheOwnersOwn(): void
     {
         $rewrite = $this->cloudflare->add(Setup::REWRITE, self::OWN_REWRITE);
         $cache = $this->cloudflare->add(Setup::CACHE, self::OWN_CACHE);
         $before = $this->cloudflare->rules;
 
-        self::assertSame('example.com', $this->asker()->connect('www.example.com'));
+        self::assertSame(['example.com', null], $this->asker()->connect('www.example.com'));
 
         self::assertSame([$rewrite, 'rule3'], $this->cloudflare->ids(Setup::REWRITE));
         self::assertSame([$cache, 'rule4'], $this->cloudflare->ids(Setup::CACHE));
+        self::assertSame(['rule5'], $this->cloudflare->ids(Setup::HEADERS));
         self::assertSame($before[Setup::REWRITE][0], $this->cloudflare->rules[Setup::REWRITE][0]);
         self::assertSame($before[Setup::CACHE][0], $this->cloudflare->rules[Setup::CACHE][0]);
-        $this->assertHasBothRules();
+        $this->assertHasTheRules();
     }
 
     /** Only that host: another site in the zone is asked for by itself */
@@ -120,20 +131,17 @@ class CloudflareSetupIntegrationTest extends Unit
     {
         $this->asker()->connect('example.com');
 
-        $this->assertHasBothRules();
-        self::assertSame(
-            ['POST /zones/zone-example.com/rulesets', 'POST /zones/zone-example.com/rulesets'],
-            $this->cloudflare->changes,
-        );
+        $this->assertHasTheRules();
+        self::assertSame(array_fill(0, 3, 'POST /zones/zone-example.com/rulesets'), $this->cloudflare->changes);
     }
 
     public function testAZoneWhoseRulesWereAllRemoved(): void
     {
-        $this->cloudflare->rules = [Setup::REWRITE => [], Setup::CACHE => []];
+        $this->cloudflare->rules = [Setup::REWRITE => [], Setup::CACHE => [], Setup::HEADERS => []];
 
         $this->asker()->connect('example.com');
 
-        $this->assertHasBothRules();
+        $this->assertHasTheRules();
     }
 
     public function testASecondTimeChangesNothing(): void
@@ -153,7 +161,10 @@ class CloudflareSetupIntegrationTest extends Unit
             static fn(array $rule) => ['expression' => $rule['expression'] . ' and http.host eq "x"'] + $rule,
             static fn(array $rule) => ['action_parameters' => $rule['action_parameters'] + ['extra' => 1]] + $rule,
         ];
-        foreach ([Setup::REWRITE => self::OWN_REWRITE, Setup::CACHE => self::OWN_CACHE] as $phase => $own) {
+        $phases = [
+            Setup::REWRITE => self::OWN_REWRITE, Setup::CACHE => self::OWN_CACHE, Setup::HEADERS => self::OWN_HEADER,
+        ];
+        foreach ($phases as $phase => $own) {
             foreach ($changes as $change) {
                 $this->cloudflare = new FakeCloudflare();
                 $this->asker()->connect('example.com');
@@ -161,12 +172,12 @@ class CloudflareSetupIntegrationTest extends Unit
                 $this->cloudflare->rules[$phase][0] = $change($this->cloudflare->rules[$phase][0]);
                 $this->asker()->connect('example.com');
                 self::assertSame([$id], $this->cloudflare->ids($phase));
-                $this->assertHasBothRules();
+                $this->assertHasTheRules();
             }
             $later = $this->cloudflare->add($phase, $own);
             $this->asker()->connect('example.com');
             self::assertSame([$later, $id], $this->cloudflare->ids($phase), 'Moved after the later rule');
-            $this->assertHasBothRules();
+            $this->assertHasTheRules();
         }
     }
 
@@ -209,12 +220,14 @@ class CloudflareSetupIntegrationTest extends Unit
     {
         $rewrite = $this->cloudflare->add(Setup::REWRITE, self::OWN_REWRITE);
         $cache = $this->cloudflare->add(Setup::CACHE, self::OWN_CACHE);
+        $header = $this->cloudflare->add(Setup::HEADERS, self::OWN_HEADER);
         $this->asker()->connect('example.com');
 
-        self::assertSame('example.com', $this->asker()->removeRules('www.example.com'));
+        self::assertSame(['example.com', null], $this->asker()->removeRules('www.example.com'));
 
         self::assertSame([$rewrite], $this->cloudflare->ids(Setup::REWRITE));
         self::assertSame([$cache], $this->cloudflare->ids(Setup::CACHE));
+        self::assertSame([$header], $this->cloudflare->ids(Setup::HEADERS));
         $this->cloudflare->changes = [];
         $this->asker()->removeRules('example.com');
         self::assertSame([], $this->cloudflare->changes);
@@ -236,7 +249,7 @@ class CloudflareSetupIntegrationTest extends Unit
 
             $this->asker()->connect('example.com');
             self::assertCount(3, $this->cloudflare->rules[$phase]);
-            $this->assertHasBothRules();
+            $this->assertHasTheRules();
             $this->asker()->removeRules('example.com');
 
             self::assertSame([$first, $last], $this->cloudflare->ids($phase));
@@ -249,16 +262,19 @@ class CloudflareSetupIntegrationTest extends Unit
     {
         $rewrite = ['description' => 'Rule 1', 'expression' => Rules::rewriteWhen()] + Rules::rewrite();
         $cache = ['description' => 'Rule 2', 'expression' => str_replace([' and ', '('], ["\n  and ", '(('], Rules::cacheWhen())];
+        $fourth = ['description' => 'Rule 4'] + NewVisitorRules::query();
         $ids = [
             $this->cloudflare->add(Setup::REWRITE, $rewrite),
             $this->cloudflare->add(Setup::CACHE, $cache + Rules::cache()),
+            $this->cloudflare->add(Setup::HEADERS, $fourth),
         ];
+        $phases = [Setup::REWRITE, Setup::CACHE, Setup::HEADERS];
 
         $this->asker()->connect('example.com');
-        self::assertSame($ids, [...$this->cloudflare->ids(Setup::REWRITE), ...$this->cloudflare->ids(Setup::CACHE)]);
+        self::assertSame($ids, array_merge(...array_map($this->cloudflare->ids(...), $phases)));
         $this->asker()->removeRules('example.com');
 
-        self::assertSame([], [...$this->cloudflare->ids(Setup::REWRITE), ...$this->cloudflare->ids(Setup::CACHE)]);
+        self::assertSame([], array_merge(...array_map($this->cloudflare->ids(...), $phases)));
     }
 
     public function testATokenThatCanOnlySeeOnePhaseChangesNothing(): void
@@ -273,7 +289,7 @@ class CloudflareSetupIntegrationTest extends Unit
     }
 
     /** @dataProvider refusals */
-    public function testBothRulesAreAddedOrNeither(\Closure $prepare, string $expected): void
+    public function testTheFirstTwoAreAddedOrNeither(\Closure $prepare, string $expected): void
     {
         $prepare($this->cloudflare);
         $before = $this->cloudflare->rules;
@@ -303,12 +319,35 @@ class CloudflareSetupIntegrationTest extends Unit
         ];
     }
 
+    /** Those for new visitors are more: the others do without them */
+    public function testNoRoomForTheFourth(): void
+    {
+        $this->cloudflare->add(Setup::HEADERS, self::OWN_HEADER);
+        $this->cloudflare->most = 1;
+
+        [$zone, $problem] = $this->asker()->connect('example.com');
+
+        self::assertSame('example.com', $zone);
+        self::assertStringStartsWith('New visitors still get their first page from this server. ', $problem);
+        self::assertStringContainsString('exceeded maximum number of rules in the phase', $problem);
+        self::assertCount(1, $this->cloudflare->ids(Setup::REWRITE));
+        self::assertCount(1, $this->cloudflare->ids(Setup::CACHE));
+        self::assertNotNull(Connection::since('example.com'));
+        self::assertNull(Connection::pages('example.com'));
+
+        // Once there is
+        $this->cloudflare->most = 2;
+        self::assertSame(['example.com', null], $this->asker()->connect('example.com'));
+        $this->assertHasTheRules();
+        self::assertSame([], Connection::pages('example.com')['paths']);
+    }
+
     public function testEachChangeIsTriedFirst(): void
     {
         $expected = [];
         foreach (['connect', 'removeRules'] as $action) {
             $this->asker()->$action('example.com');
-            self::assertCount(2, $this->cloudflare->changes);
+            self::assertCount(3, $this->cloudflare->changes);
             self::assertSame($this->cloudflare->changes, $this->cloudflare->trials);
             $expected[] = $this->cloudflare->changes;
             [$this->cloudflare->changes, $this->cloudflare->trials] = [[], []];
@@ -317,7 +356,7 @@ class CloudflareSetupIntegrationTest extends Unit
         self::assertStringStartsWith('DELETE ', $expected[1][0]);
     }
 
-    public function testBothRulesAreRemovedOrNeither(): void
+    public function testAllOfThemAreRemovedOrNone(): void
     {
         $this->asker()->connect('example.com');
         $this->cloudflare->changes = [];
@@ -326,13 +365,13 @@ class CloudflareSetupIntegrationTest extends Unit
         $this->problem(fn() => $this->asker()->removeRules('example.com'));
 
         self::assertSame([], $this->cloudflare->changes);
-        $this->assertHasBothRules();
+        $this->assertHasTheRules();
     }
 
     public function testTheNearestDomainThatIsAZone(): void
     {
         $this->cloudflare = new FakeCloudflare(['example.co.uk' => 'active', 'shop.example.co.uk' => 'pending']);
-        self::assertSame('example.co.uk', $this->asker()->connect('eu.shop.example.co.uk:8443'));
+        self::assertSame(['example.co.uk', null], $this->asker()->connect('eu.shop.example.co.uk:8443'));
 
         $message = $this->problem(fn() => $this->asker()->connect('www.example.org'));
         self::assertStringContainsString('no active domain for www.example.org', $message);
@@ -562,9 +601,12 @@ class CloudflareSetupIntegrationTest extends Unit
         self::fail('Nothing went wrong');
     }
 
-    private function assertHasBothRules(): void
+    private function assertHasTheRules(): void
     {
-        foreach ([Setup::REWRITE => Rules::rewrite(), Setup::CACHE => Rules::cache()] as $phase => $rule) {
+        $rules = [
+            Setup::REWRITE => Rules::rewrite(), Setup::CACHE => Rules::cache(), Setup::HEADERS => NewVisitorRules::query(),
+        ];
+        foreach ($rules as $phase => $rule) {
             $last = $this->cloudflare->rules[$phase][array_key_last($this->cloudflare->rules[$phase])];
             self::assertEquals($rule, array_intersect_key($last, $rule));
         }

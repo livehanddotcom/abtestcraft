@@ -1,4 +1,4 @@
-// The site under test, for site.test.mjs and chrome.test.mjs: its pages and settings (fixture.php), and its zone
+// The site under test, for the *.test.mjs here: its pages and settings (fixture.php), and its zone
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Visitor } from './visitor.mjs';
@@ -14,8 +14,12 @@ export async function fixture(...args) {
 
 const SETTINGS = { versionCache: true, requireConsent: false, enableDataLayer: true };
 export const settings = more => fixture('settings', JSON.stringify({ ...SETTINGS, ...more }));
-/** New pages, a test each, on a site that's connected to Cloudflare */
-export const setUp = () => fixture('setup');
+/** New pages, a test each, on a site that's connected to Cloudflare. The stand-in gets the rules for them. */
+export async function setUp() {
+  const site = await fixture('setup');
+  if (!isReal) await zone({ rules: site.rules });
+  return site;
+}
 /** Leave the site as it was, for whatever is tested on it next */
 export const finish = () => fixture('finish');
 
@@ -60,4 +64,29 @@ export async function warm(page, of = {}) {
     await visitor.open(page.path);
   }
   return found;
+}
+
+const PHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+/** Someone who was never on the site, not even to answer its banner */
+export const newcomer = (of = {}) => new Visitor(BASE, { consent: null, ...of });
+
+/**
+ * Have copies of a page for people who are new: it's checked, and seen on computers and phones until it's for everyone
+ *
+ * @param {object} of What the ones with a computer are like (their headers)
+ */
+export async function warmForNew(page, of = {}) {
+  if (!isReal) await zone({ draws: null });
+  const { result, forNew } = await fixture('check', page.address);
+  if (result !== 'passed' || forNew !== 'passed') throw new Error(`The check of ${page.path} says ${result}, ${forNew}`);
+  for (let round = 0; round < 6; round++) {
+    const got = new Set();
+    for (let i = 0; i < 24 && got.size < 4; i++) {
+      const { isCopy, version } = await newcomer(i % 2 ? { userAgent: PHONE } : of).open(page.path);
+      if (isCopy) got.add(version + i % 2);
+    }
+    if (got.size === 4) return;
+    await fixture('later', 31);
+  }
+  throw new Error(`No copies of ${page.path} for new visitors`);
 }

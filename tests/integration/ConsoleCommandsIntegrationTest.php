@@ -12,7 +12,9 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\NewVisitorRules;
 use livehand\abtestcraft\cloudflare\Rules;
+use livehand\abtestcraft\cloudflare\Setup;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
@@ -100,18 +102,31 @@ class ConsoleCommandsIntegrationTest extends Unit
 
     public function testTheRulesForCloudflare(): void
     {
+        $path = '/' . $this->createTest()->getControlEntry()?->uri;
+
         [$code, $output] = $this->craft('abtestcraft/cloudflare/rules', '--json');
         $this->assertSame(0, $code, $output);
-        $this->assertSame([
-            'http_request_transform' => Rules::rewrite(),
-            'http_request_cache_settings' => Rules::cache(),
-        ], json_decode($output, true));
+        $rules = json_decode($output, true);
+        [$returning, $new] = $rules[Setup::REWRITE];
+        $this->assertSame(
+            [Rules::rewrite(), [Rules::cache()], [NewVisitorRules::query()]],
+            [$returning, $rules[Setup::CACHE], $rules[Setup::HEADERS]],
+        );
+        $this->assertContains($path, NewVisitorRules::pathsIn($new['expression']));
 
         [$code, $output] = $this->craft('abtestcraft/cloudflare/rules');
         $this->assertSame(0, $code, $output);
-        foreach ([Rules::rewriteWhen(), Rules::rewriteTo(), Rules::cacheWhen()] as $text) {
+        $texts = [
+            Rules::rewriteWhen(), Rules::rewriteTo(), Rules::cacheWhen(),
+            $new['expression'], NewVisitorRules::numberTo(), NewVisitorRules::queryWhen(),
+        ];
+        foreach ($texts as $text) {
             $this->assertStringContainsString("\n\n$text\n\n", $output);
         }
+        $this->assertStringEndsWith(
+            NewVisitorRules::QUERY_HEADER . ":\n\n" . NewVisitorRules::queryTo() . "\n",
+            $output,
+        );
     }
 
     /**

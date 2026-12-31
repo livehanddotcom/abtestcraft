@@ -1,14 +1,14 @@
 <?php
 
 /**
- * Pages and tests for tests/cloudflare/{site,chrome}.test.mjs, on a disposable site built by tests/ci/setup-site.sh.
+ * Pages and tests for the *.test.mjs here, on a disposable site built by tests/ci/setup-site.sh.
  *
  *   php fixture.php <site root> settings <JSON>  The plugin's settings, for every request from now on
  *   php fixture.php <site root> setup            A tested page, one below it, the home page (a test each), a goal page.
- *                                                The site is connected to Cloudflare from then on.
+ *                                                Connects the site to Cloudflare, and gives the rules it needs there
  *   php fixture.php <site root> later <seconds>  Ready pages and copies go by a clock that's this much further on.
  *                                                "next": a minute after a full or half hour, when they're made again
- *   php fixture.php <site root> connect|disconnect
+ *   php fixture.php <site root> connect|disconnect   (connect gives the rules, too)
  *   php fixture.php <site root> count <test id>  Its visitors, views and converted visitors, per version
  *   php fixture.php <site root> <change> <test id>  save, edit (the variant's title), pause, start, end
  *   php fixture.php <site root> forget           The check's results
@@ -24,6 +24,8 @@ use craft\helpers\Db;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\cloudflare\Address;
 use livehand\abtestcraft\cloudflare\Connection;
+use livehand\abtestcraft\cloudflare\PageList;
+use livehand\abtestcraft\cloudflare\Setup;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
@@ -97,9 +99,15 @@ if ($mode === 'count') {
     }
     $result($counts);
 }
-if ($mode === 'connect') {
+// As the button does, besides telling Cloudflare
+$connect = static function () use ($host): array {
     Connection::begin($host);
-    $result(true);
+    Connection::setPages($host, PageList::of($host));
+
+    return Setup::rules([$host => Connection::pages($host)['paths']]);
+};
+if ($mode === 'connect') {
+    $result($connect());
 }
 if ($mode === 'disconnect') {
     Connection::end($host);
@@ -215,6 +223,5 @@ foreach ($pages as $which => $uri) {
         'titles' => ['control' => $entry->title, 'variant' => $draft->title],
     ];
 }
-Connection::begin($host);
 $end();
-$result($out);
+$result($out + ['rules' => $connect()]);

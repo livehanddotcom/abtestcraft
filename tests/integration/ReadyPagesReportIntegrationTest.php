@@ -11,22 +11,21 @@ use craft\elements\User;
 use craft\helpers\Db;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\cloudflare\Address;
-use livehand\abtestcraft\cloudflare\Check;
 use livehand\abtestcraft\cloudflare\Connection;
 use livehand\abtestcraft\cloudflare\Probe;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\services\ReadyPagesService;
 use livehand\abtestcraft\services\StateService;
-use livehand\abtestcraft\tests\Support\ReadyVisits;
+use livehand\abtestcraft\tests\Support\CloudflareVisits;
 
 /**
  * What "Get help" and the settings page say about tested pages kept ready (Report): which are, and why one isn't
  */
 final class ReadyPagesReportIntegrationTest extends Unit
 {
-    use ReadyVisits {
-        _after as private leaveReadySite;
+    use CloudflareVisits {
+        _after as private leaveCloudflare;
     }
 
     /** Another letter for each visitor */
@@ -43,7 +42,7 @@ final class ReadyPagesReportIntegrationTest extends Unit
         if ($this->admin !== null) {
             Craft::$app->getElements()->deleteElement($this->admin, true);
         }
-        $this->leaveReadySite();
+        $this->leaveCloudflare();
     }
 
     /** @param string[] $headers */
@@ -128,6 +127,8 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->assertStringContainsString('Ready now: 0 of 1 tested pages.', $this->settingsPage());
     }
 
+    private const COUNTED = 'Tested pages that can have copies: %d of 1, for new visitors too: %d.';
+
     public function testItSaysWhichPagesCloudflareHasCopiesOf(): void
     {
         $this->keepReady();
@@ -135,51 +136,85 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->assertStringNotContainsString('Cloudflare', $this->report());
         $this->assertStringNotContainsString('Tested pages that can have copies', $this->cloudflaresPart());
         $host = Address::host($this->baseUrl);
-        $check = ABTestCraft::getInstance()->cloudflareCheck;
-        $save = new \ReflectionMethod(Check::class, 'save');
-        try {
-            Connection::begin($host);
-            $since = '/\n- Cloudflare is connected for ' . preg_quote(str_replace('127.0.0.1', '[ip]', $host), '/')
-                . ' since \d{4}-\d\d-\d\d \d\d:\d\d UTC\. Not checked yet\.\n/';
-            $this->assertMatchesRegularExpression($since, $this->report());
-            $hidden = $this->report('hidden');
-            $this->assertMatchesRegularExpression('/\n- Cloudflare is connected since [\d :-]+ UTC\. Not checked/', $hidden);
-            $this->assertStringContainsString('Tested pages that can have copies: 0 of 1.', $this->cloudflaresPart());
+        Connection::begin($host);
+        $since = '/\n- Cloudflare is connected for ' . preg_quote(str_replace('127.0.0.1', '[ip]', $host), '/')
+            . ' since \d{4}-\d\d-\d\d \d\d:\d\d UTC\. Not checked yet\.\n/';
+        $this->assertMatchesRegularExpression($since, $this->report());
+        $hidden = $this->report('hidden');
+        $this->assertMatchesRegularExpression('/\n- Cloudflare is connected since [\d :-]+ UTC\. Not checked/', $hidden);
+        $this->assertStringContainsString(sprintf(self::COUNTED, 0, 0), $this->cloudflaresPart());
 
-            $this->visit(101);
-            $none = "\n  - Cloudflare has no copies, because of Variant: ";
-            $this->assertStringContainsString("{$none}no page is ready that visitors in three", $this->report());
-            $this->later(61);
-            $this->visit(102);
-            $this->visit(103);
-            $said = "\n  - Cloudflare can have copies, once the page's address has been checked";
-            $this->assertStringContainsString($said, $this->report());
-            $this->assertStringContainsString('Tested pages that can have copies: 1 of 1.', $this->cloudflaresPart());
+        $this->visit(101);
+        $none = "\n  - Cloudflare has no copies, because of Variant: ";
+        $this->assertStringContainsString("{$none}no page is ready that visitors in three", $this->report());
+        $this->later(61);
+        $this->visit(102);
+        $this->visit(103);
+        $said = "\n  - Cloudflare can have copies, once the page's address has been checked";
+        $this->assertStringContainsString($said, $this->report());
+        $this->assertStringContainsString(sprintf(self::COUNTED, 1, 0), $this->cloudflaresPart());
 
-            $save->invoke($check, $this->baseUrl . self::PAGE, Probe::PASSED, '');
-            $said = $this->report();
-            $this->assertStringContainsString("\n  - Visitors who come back can get it from Cloudflare", $said);
-            $save->invoke($check, $this->baseUrl . self::PAGE, 'mixed', 'an answer of Cloudflare’s');
-            $said = "\n  - Cloudflare has no copies, as the check failed: Cloudflare would give visitors of one version";
-            $this->assertStringContainsString($said, $this->report());
-            $this->assertStringContainsString($said, $this->report('hidden'));
-            $this->assertStringNotContainsString('an answer of Cloudflare', $this->report('hidden'));
+        $this->check('mixed', detail: 'an answer of Cloudflare’s');
+        $said = "\n  - Cloudflare has no copies, as the check failed: Cloudflare would give visitors of one version";
+        $this->assertStringContainsString($said, $this->report());
+        $this->assertStringContainsString($said, $this->report('hidden'));
+        $this->assertStringNotContainsString('an answer of Cloudflare', $this->report('hidden'));
 
-            // Something about the visitor that can be another the next time
-            $this->addToPage("{{ craft.app.request.getHeaders().get('Referer') ? 'Hello' }}");
-            foreach ([104, 105, 106] as $i => $who) {
-                $this->later($i === 1 ? 61 : 0);
-                $this->visit($who);
-            }
-            $said = "/\n  - Cloudflare has no copies, because of Variant: it looks at something about its visitor that can "
-                . 'change from one visit to the next \([^)]*referer[^)]*\)/i';
-            $this->assertMatchesRegularExpression($said, $this->report());
-            $this->assertStringContainsString('Tested pages that can have copies: 0 of 1.', $this->cloudflaresPart());
-        } finally {
-            Connection::end($host);
-            $check->forget();
-        }
+        // Something about the visitor that can be another the next time
+        $this->addToPage("{{ craft.app.request.getHeaders().get('Referer') ? 'Hello' }}");
+        $this->threeComputersAndAPhone();
+        $said = "/\n  - Cloudflare has no copies, because of Variant: it looks at something about its visitor that can "
+            . 'change from one visit to the next \([^)]*referer[^)]*\)/i';
+        $this->assertMatchesRegularExpression($said, $this->report());
+        $this->assertStringContainsString(sprintf(self::COUNTED, 0, 0), $this->cloudflaresPart());
+
+        Connection::end($host);
         $this->assertStringNotContainsString('Cloudflare', $this->report());
+    }
+
+    public function testItSaysWhetherNewVisitorsGetTheirFirstPageFromCloudflare(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        Connection::begin(Address::host($this->baseUrl));
+        $this->check();
+        foreach ([101, 102, 103] as $i => $who) {
+            $this->later($i === 2 ? 61 : 0);
+            $this->visit($who);
+        }
+        // They can be on a phone, and someone's browser has to have reported the page
+        $new = "\n  - Visitors who come back can get it from Cloudflare. New ones get it from this server: ";
+        $this->assertStringContainsString("{$new}no page is ready that all of them get", $this->report());
+        $this->visit(104, browser: self::PHONE);
+        $this->assertStringContainsString("{$new}the page’s address hasn’t been checked", $this->report());
+        $this->check(Probe::PASSED, Probe::NOT_LISTED);
+        $this->assertStringContainsString("{$new}Cloudflare’s third rule doesn’t name this page", $this->report());
+        $this->check(Probe::PASSED, Probe::PASSED);
+        $this->assertStringContainsString("{$new}no visitor’s browser has reported this page", $this->report('hidden'));
+        $this->assertStringContainsString(sprintf(self::COUNTED, 1, 0), $this->cloudflaresPart());
+        ABTestCraft::getInstance()->cloudflareCheck->refresh($this->baseUrl . self::PAGE);
+        $this->assertStringContainsString(sprintf(self::COUNTED, 1, 1), $this->cloudflaresPart());
+
+        // Ads add something to its address
+        $all = "\n  - Visitors can get it from Cloudflare, new ones too";
+        $ads = "$all. Those from ads and newsletters get it from this server: ";
+        $this->assertStringContainsString("{$ads}something on it changes with what ads add", $this->report());
+        $this->checkForAds();
+        $this->assertStringEndsWith($all, $this->report());
+        $this->addToPage("{% if craft.app.request.getParam('utm_source') == 'mail' %}Hello again{% endif %}");
+        $this->threeComputersAndAPhone();
+        $this->checkForAds();
+        $said = "{$ads}code on it looks at what ads add to its address (utm_source)";
+        $this->assertStringEndsWith($said, $this->report());
+    }
+
+    /** What it takes for everyone new to get the same page */
+    private function threeComputersAndAPhone(): void
+    {
+        foreach ([105, 106, 107, 108] as $i => $who) {
+            $this->later($i === 1 ? 61 : 0);
+            $this->visit($who, browser: $i === 3 ? self::PHONE : self::BROWSER);
+        }
     }
 
     /** What the settings page says under "Cloudflare" */

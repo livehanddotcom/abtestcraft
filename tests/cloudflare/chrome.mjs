@@ -68,6 +68,10 @@ async function newVisitor(send, tabs, base, userAgent) {
   const visitor = {
     /** Answers to page requests so far */
     pages,
+    /** They've answered the site's banner on another page: Cloudflare draws numbers for people without any cookie */
+    hasCookie: (name = '_abtestcraft_consent', value = '1') => tab('Network.setCookie', { name, value, url: base }),
+    /** Run something in every page from now on, before the page's own scripts */
+    inEachPage: source => tab('Page.addScriptToEvaluateOnNewDocument', { source }),
     async js(code) {
       const { result, exceptionDetails } = await tab('Runtime.evaluate', {
         expression: `(async () => { ${code} })()`, awaitPromise: true, returnByValue: true,

@@ -7,6 +7,8 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use livehand\abtestcraft\cloudflare\Check;
+use livehand\abtestcraft\cloudflare\Connection;
+use livehand\abtestcraft\cloudflare\JoinScript;
 use livehand\abtestcraft\cloudflare\Probe;
 use livehand\abtestcraft\cloudflare\Status;
 use livehand\abtestcraft\jobs\CheckCloudflareJob;
@@ -14,6 +16,7 @@ use livehand\abtestcraft\tests\Support\CloudflareClock;
 use livehand\abtestcraft\tests\Support\FakeZone;
 use yii\base\Event;
 use yii\caching\Cache;
+use yii\db\Transaction;
 use yii\queue\PushEvent;
 use yii\queue\Queue;
 
@@ -27,13 +30,17 @@ class CloudflareCheckIntegrationTest extends Unit
     private const PAGE = 'https://www.example.com/pricing';
     private const OTHER_PAGE = 'https://www.example.com/contact';
 
+    private const HOST = 'www.example.com';
+
     private Check $check;
     private Cache $cache;
+    private Transaction $transaction;
     /** @var string[] Addresses that a check was queued for */
     private array $queued = [];
 
     protected function _before(): void
     {
+        $this->transaction = Craft::$app->getDb()->beginTransaction();
         $this->cache = Craft::$app->getCache();
         Craft::$app->set('cache', self::cache());
         $this->check = new Check(['wait' => 0]);
@@ -46,6 +53,7 @@ class CloudflareCheckIntegrationTest extends Unit
         Event::off(Queue::class, Queue::EVENT_BEFORE_PUSH);
         CloudflareClock::$later = 0;
         Craft::$app->set('cache', $this->cache);
+        $this->transaction->rollBack();
     }
 
     /** @dataProvider zones */
@@ -94,6 +102,141 @@ class CloudflareCheckIntegrationTest extends Unit
             'without the first rule, and it has the page of a site that lets it' => ['not-rewritten', ['has' => 'public']],
             'unreachable' => ['unreachable', ['down' => true], 'timed out'],
         ];
+    }
+
+    /** @dataProvider zonesForNew */
+    public function testWhatIsWrongForPeopleWhoAreNew(string $expected, array $faults): void
+    {
+        $zone = $this->zone($faults);
+        // Its visitors' browsers report the page
+        $this->check->refresh(self::PAGE);
+
+        self::assertSame(Probe::PASSED, $this->check->run(self::PAGE), 'Those who come back get their copies');
+
+        self::assertSame($expected, $this->check->last(self::PAGE)['forNew']);
+        self::assertSame($expected === Probe::PASSED ? null : $expected, $this->check->obstacleForNew(self::PAGE));
+        self::assertLessThanOrEqual(5, $zone->askedAsNew);
+        self::assertSame($expected === Probe::PASSED ? [0, 1] : [], $zone->versionsOpened);
+        if ($expected !== Probe::PASSED) {
+            self::assertNotSame(Status::explainForNew('anything else'), Status::explainForNew($expected));
+        }
+    }
+
+    public static function zonesForNew(): array
+    {
+        $copy = JoinScript::REPORTS;
+
+        return [
+            'healthy' => [Probe::PASSED, []],
+            'a script may be in the page' => [Probe::PASSED, ['policy' => "script-src 'self' 'unsafe-inline'"]],
+            'it mayn’t' => ['policy', ['policy' => "script-src 'self'"]],
+            'not on the list' => [Probe::NOT_LISTED, ['listedAfter' => 100]],
+            'without the fourth rule' => [Probe::QUERY_LOST, ['losesQuery' => true]],
+            'everything kept' => ['kept-for-new', ['keepsForNew' => true]],
+            'it has somebody’s page under a number' => ['kept-for-new', ['hasForNew' => '<html>Hello Ann</html>']],
+            'it has the copies that visitors got' => [Probe::PASSED, ['hasForNew' => "<html><script>$copy</script></html>"]],
+            'a bot challenge for all but good bots' => ['challenged', ['new' => 403]],
+        ];
+    }
+
+    /** A copy leaves counting its visitors to their browsers: one has to have reported the page */
+    public function testNobodyNewGetsACopyOfAPageThatWasNeverReported(): void
+    {
+        $this->check->run(self::PAGE);
+        self::assertSame(Check::UNREPORTED, $this->check->obstacleForNew(self::PAGE));
+        self::assertSame(Check::UNCHECKED, $this->check->obstacleForNew(self::OTHER_PAGE));
+
+        $this->check->refresh(self::PAGE);
+        self::assertNull($this->check->obstacleForNew(self::PAGE));
+
+        // With the next check there, but no report any more
+        CloudflareClock::$later = 86400;
+        $this->check->run(self::PAGE);
+        self::assertNull($this->check->obstacleForNew(self::PAGE));
+        CloudflareClock::$later = 2 * 86400 + 60;
+        self::assertSame(Check::UNREPORTED, $this->check->obstacleForNew(self::PAGE));
+        $this->check->run(self::PAGE);
+        self::assertSame(Check::UNREPORTED, $this->check->obstacleForNew(self::PAGE));
+        CloudflareClock::$later = 3 * 86400 + 3700;
+        self::assertSame(Check::UNCHECKED, $this->check->obstacleForNew(self::PAGE));
+    }
+
+    /** The check opens each version with what ads add. If that fails, it's only not known whether it's the same page. */
+    public function testAVersionThatCouldntBeOpenedChangesNothing(): void
+    {
+        foreach (['timesOut', 'isOver'] as $fault) {
+            $zone = $this->zone([$fault => true]);
+            self::assertSame(Probe::PASSED, $this->check->run(self::PAGE));
+            self::assertSame([[0], Probe::PASSED], [$zone->versionsOpened, $this->check->last(self::PAGE)['forNew']]);
+        }
+    }
+
+    /** ... which is asked when someone from an ad comes: once for each state the page is in, and not all the time */
+    public function testAPageIsCheckedAgainOnceItHasChanged(): void
+    {
+        $again = function (string $page, int $later): array {
+            CloudflareClock::$later = $later;
+            $this->check->again(self::PAGE, $page);
+            [$queued, $this->queued] = [$this->queued, []];
+            if ($queued !== []) {
+                $this->check->run(self::PAGE);
+            }
+
+            return $queued;
+        };
+        self::assertSame([self::PAGE], $again('one', 0));
+        self::assertSame([], $again('one', 700));
+        self::assertSame([self::PAGE], $again('two', 700));
+        self::assertSame([], $again('three', 900), 'It has only just been checked');
+        self::assertSame([self::PAGE], $again('three', 1400));
+        self::assertSame([], $again('one', 86000));
+        self::assertSame([self::PAGE], $again('one', 87000), 'Once a day will do');
+    }
+
+    public function testAPageThatFailsIsntCheckedForPeopleWhoAreNew(): void
+    {
+        $zone = $this->zone(['mixes' => true]);
+        $this->check->refresh(self::PAGE);
+
+        $this->check->run(self::PAGE);
+
+        self::assertSame([0, null], [$zone->askedAsNew, $this->check->last(self::PAGE)['forNew']]);
+        self::assertSame(Check::UNCHECKED, $this->check->obstacleForNew(self::PAGE));
+    }
+
+    public function testAPageIsCheckedAgainOnceItIsOnTheList(): void
+    {
+        $this->zone(['listedAfter' => 1]);
+        $this->check->run(self::PAGE);
+        CloudflareClock::$later = 60;
+        $this->check->refresh(self::PAGE);
+        Connection::setPages(self::HOST, ['/contact']);
+        $this->check->refresh(self::PAGE);
+        self::assertSame([], $this->queued, 'It isn’t on it');
+
+        Connection::setPages(self::HOST, ['/pricing', '/contact']);
+        $this->check->refresh(self::PAGE);
+        self::assertSame([self::PAGE], $this->queued, 'At once');
+        self::assertSame(Probe::PASSED, $this->check->run(self::PAGE));
+        self::assertNull($this->check->obstacleForNew(self::PAGE));
+        CloudflareClock::$later = 7200;
+        $this->check->refresh(self::PAGE);
+        self::assertSame([self::PAGE], $this->queued, 'It works');
+    }
+
+    public function testWhatIsWrongForNewVisitorsOfAPageOnTheListIsCheckedEveryHour(): void
+    {
+        Connection::setPages(self::HOST, ['/pricing']);
+        CloudflareClock::$later = 60;
+        $this->zone(['losesQuery' => true]);
+        $this->check->run(self::PAGE);
+
+        CloudflareClock::$later = 3600;
+        $this->check->refresh(self::PAGE);
+        self::assertSame([], $this->queued);
+        CloudflareClock::$later = 3700;
+        $this->check->refresh(self::PAGE);
+        self::assertSame([self::PAGE], $this->queued);
     }
 
     public function testAPassLastsADayAndIsRenewedInTime(): void
@@ -155,18 +298,30 @@ class CloudflareCheckIntegrationTest extends Unit
         // The new rules are there from the third try on
         $this->zone(['rewrite' => false, 'fixedAfter' => 2]);
 
-        $passed = $this->check->runAll(['www.example.com' => self::PAGE]);
+        $passed = $this->check->runAll([self::HOST => self::PAGE]);
 
-        self::assertSame(['www.example.com' => true], $passed);
+        self::assertSame([self::HOST => true], $passed);
         $this->check->refresh(self::OTHER_PAGE);
         self::assertSame([self::OTHER_PAGE], $this->queued);
+    }
+
+    /** The list of pages takes as long to get to all of Cloudflare as a rule */
+    public function testCheckingForSomeoneWhosePagesWereJustListed(): void
+    {
+        $zone = $this->zone(['listedAfter' => 2]);
+        self::assertSame([self::HOST => true], $this->check->runAll([self::HOST => self::PAGE]));
+        self::assertSame(1, $zone->askedAsNew, 'It doesn’t have to be on the list');
+
+        Connection::setPages(self::HOST, ['/pricing']);
+        self::assertSame([self::HOST => true], $this->check->runAll([self::HOST => self::PAGE]));
+        self::assertSame(Probe::PASSED, $this->check->last(self::PAGE)['forNew']);
     }
 
     public function testCheckingAgainLeavesPagesThatWork(): void
     {
         $this->check->run(self::OTHER_PAGE);
 
-        self::assertSame(['www.example.com' => true], $this->check->runAll(['www.example.com' => self::PAGE]));
+        self::assertSame([self::HOST => true], $this->check->runAll([self::HOST => self::PAGE]));
 
         self::assertTrue($this->check->hasPassed(self::OTHER_PAGE));
     }

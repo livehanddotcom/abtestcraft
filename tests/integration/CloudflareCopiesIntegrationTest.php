@@ -10,39 +10,27 @@ use craft\config\GeneralConfig;
 use craft\helpers\App;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\cloudflare\Address;
-use livehand\abtestcraft\cloudflare\Check;
 use livehand\abtestcraft\cloudflare\Connection;
 use livehand\abtestcraft\cloudflare\Probe;
 use livehand\abtestcraft\cloudflare\Seal;
-use livehand\abtestcraft\models\Test;
-use livehand\abtestcraft\tests\Support\ReadyVisits;
+use livehand\abtestcraft\tests\Support\CloudflareVisits;
 
 /**
- * Copies of ready pages at Cloudflare, from the server's side: who's told of one, what becomes one, and what's counted.
- * The requests are the ones Cloudflare passes on. tests/cloudflare tests the whole way.
+ * Copies of ready pages at Cloudflare for people who come back: who's told of one, what becomes one, and what's counted
  */
 final class CloudflareCopiesIntegrationTest extends Unit
 {
-    use ReadyVisits {
-        _after as private leaveReadySite;
+    use CloudflareVisits {
+        _after as private disconnect;
     }
-
-    private const COOKIE = '_abtestcraft_copy';
-    private const SAYS = 'cloudflare-cdn-cache-control';
 
     /** The site's own code does something while this file is there */
     private const FLAG = '/storage/abtestcraft-greets';
 
-    private Test $test;
-
     protected function _after(): void
     {
-        if (isset($this->baseUrl)) {
-            Connection::end(Address::host($this->baseUrl));
-            ABTestCraft::getInstance()->cloudflareCheck->forget();
-        }
         @unlink(CRAFT_ROOT_PATH . self::FLAG);
-        $this->leaveReadySite();
+        $this->disconnect();
     }
 
     /** The site is connected, and its test's page is ready in both versions (or one). The page has passed the check. */
@@ -63,12 +51,6 @@ final class CloudflareCopiesIntegrationTest extends Unit
         }
     }
 
-    private function check(string $result = Probe::PASSED): void
-    {
-        $save = new \ReflectionMethod(Check::class, 'save');
-        $save->invoke(ABTestCraft::getInstance()->cloudflareCheck, $this->baseUrl . self::PAGE, $result, '');
-    }
-
     /**
      * A visitor opens the page, as Cloudflare passes it on
      *
@@ -81,7 +63,7 @@ final class CloudflareCopiesIntegrationTest extends Unit
     {
         $path = self::PAGE . ($name === '' ? '' : "?__abtc=$name");
 
-        return $this->visit($who, $cookies, $path, headers: ['CF-Ray: 8f0c1d2e3a4b5c6d-SEA', ...$headers]);
+        return $this->visit($who, $cookies, $path, headers: [self::RAY, ...$headers]);
     }
 
     /**
@@ -93,9 +75,7 @@ final class CloudflareCopiesIntegrationTest extends Unit
      */
     private function report(array $page, array $cookies, bool $isView = true): array
     {
-        $data = ['url' => $this->baseUrl . self::PAGE, 'mark' => $this->mark($page)] + ($isView ? ['view' => '1'] : []);
-
-        return $this->post('/actions/abtestcraft/track/page', $data, $cookies, ['CF-Ray: 8f0c1d2e3a4b5c6d-SEA']);
+        return $this->reportMark($this->mark($page), $cookies, $isView);
     }
 
     /** @param array<string, mixed> $page */
@@ -127,23 +107,6 @@ final class CloudflareCopiesIntegrationTest extends Unit
         unset($cookies[self::COOKIE]);
 
         return [$cookies, $match[1]];
-    }
-
-    /** @return array{0: int, 1: int} The test's visitors and views so far */
-    private function counted(): array
-    {
-        return [$this->visitorCount($this->test), $this->impressions($this->test)];
-    }
-
-    /** @param array<string, mixed> $page */
-    private function assertIsCopy(array $page, string $version = 'variant'): void
-    {
-        $this->assertMatchesRegularExpression(
-            '/^public, max-age=60, stale-while-revalidate=\d+, stale-if-error=0$/',
-            $page['headers'][self::SAYS] ?? '',
-        );
-        $this->assertStringContainsString("<p id=\"page-version\">$version", $page['body']);
-        $this->assertSame([], $page['newCookies']);
     }
 
     /** @param array<string, mixed> $page Their own, and their browser forgets the name it asked for */
@@ -234,6 +197,24 @@ final class CloudflareCopiesIntegrationTest extends Unit
         $this->assertSame($this->withoutMark($this->open(1, $ann)), $this->withoutMark($copy));
     }
 
+    /** (Speculation rules, the address bar.) The visitor may never open it. */
+    public function testABrowserThatAsksAheadOfAClickGetsACopyOrNothing(): void
+    {
+        $this->haveCopies();
+        [$cookies, $name] = $this->returningVisitor(1);
+        $copy = $this->open(1, $cookies, $name);
+        $before = $this->counted();
+
+        $ahead = $this->open(1, $cookies, $name, ['Sec-Purpose: prefetch;prerender', 'Purpose: prefetch']);
+        $this->assertIsCopy($ahead);
+        $this->assertSame($copy['body'], $ahead['body']);
+        foreach (['' => null, 'c0123456789abcdef012' => 'no-store'] as $other => $says) {
+            $refused = $this->open(1, $cookies, $other, ['Sec-Purpose: prefetch']);
+            $this->assertSame([410, $says], [$refused['status'], $refused['headers'][self::SAYS] ?? null]);
+        }
+        $this->assertSame($before, $this->counted());
+    }
+
     /** Cloudflare may have it for a minute, and for ten more while one visitor's request gets the current one */
     public function testHowLongACopyIsKeptGoesByHowLongThePageIsRight(): void
     {
@@ -297,13 +278,6 @@ final class CloudflareCopiesIntegrationTest extends Unit
         $this->assertSame('', $answer['newCookies'][self::COOKIE] ?? null, 'Those whose copy was right too');
         $this->assertSame($before[1] + 1, $this->counted()[1]);
         $this->assertIsTheirOwn($this->open(1, $cookies, $name));
-    }
-
-    private function checksKey(string $what): string
-    {
-        $key = new \ReflectionMethod(Check::class, 'key');
-
-        return $key->invoke(null, $what, $this->baseUrl . self::PAGE, $what === 'pause');
     }
 
     /** Cloudflare isn't told of a change. The first view of the old copy says so. */

@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startChrome, sleep } from './chrome.mjs';
-import { BASE, finish, fixture, fresh, setUp, settings, total, warm } from './site.mjs';
+import { BASE, finish, fixture, fresh, isReal, setUp, settings, total, warm, warmForNew, zone } from './site.mjs';
 
 /** What Chrome sends with every page: visitors who send something else can have another ready page */
 let like;
@@ -28,6 +28,7 @@ test.after(async () => {
   await finish();
 });
 
+const ofStandIn = { skip: isReal && 'needs the stand-in' };
 const versionOf = visitor => visitor.js("return document.querySelector('#page-version').textContent.split(',')[0]");
 const views = async () => total(await fixture('count', site.tested.id), 'impressions');
 
@@ -35,6 +36,7 @@ const views = async () => total(await fixture('count', site.tested.id), 'impress
 async function returning(of) {
   for (let i = 0; i < 30; i++) {
     const visitor = await chrome.visitor(BASE);
+    await visitor.hasCookie();
     await visitor.go(site.tested.path);
     if (of === undefined || await versionOf(visitor) === of) return visitor;
     await visitor.close();
@@ -44,6 +46,7 @@ async function returning(of) {
 
 test('a visitor who comes back gets the copy, and can\'t tell', async () => {
   const visitor = await chrome.visitor(BASE);
+  await visitor.hasCookie();
   assert.ok(await visitor.go(site.tested.path));
   const version = await versionOf(visitor);
   assert.deepEqual([visitor.pages.at(-1).cache, visitor.pages.at(-1).kind], ['DYNAMIC', 'ready']);
@@ -83,13 +86,69 @@ test('a browser that still has the copy isn\'t sent it again, until the page cha
   await warm(site.tested, like);
 });
 
-/** What a visitor does on the site. Returns how often they had a copy. */
+/** What the plugin's cookies are like: not how long exactly they're kept */
+const cookiesOf = async visitor => (await visitor.cookies())
+  .filter(c => c.name.startsWith('_abtestcraft_') && c.name !== '_abtestcraft_copy')
+  .map(c => [c.name, c.path, c.secure, c.httpOnly, c.sameSite, Math.round((c.expires - Date.now() / 1000) / 86400)])
+  .sort(([a], [b]) => a.localeCompare(b));
+const call = `const a = document.createElement('a'); a.href = 'tel:+15550100'; a.textContent = 'Call';
+  a.addEventListener('click', e => e.preventDefault()); document.body.append(a); a.click();`;
+
+test('someone new gets their first page from Cloudflare, and can\'t tell', async () => {
+  const { path, titles } = site.tested;
+  await warmForNew(site.tested, like);
+  // The server puts this one in the test
+  const other = await chrome.visitor(BASE);
+  await other.hasCookie();
+  await other.go(path);
+  const before = await fixture('count', site.tested.id);
+
+  const visitor = await chrome.visitor(BASE);
+  assert.ok(await visitor.go(path), 'their browser reports them');
+  assert.deepEqual([visitor.pages.at(-1).cache, visitor.pages.at(-1).isCopy], ['HIT', true]);
+  assert.equal(visitor.pages.at(-1).sent.Cookie ?? visitor.pages.at(-1).sent.cookie, undefined);
+  const version = await versionOf(visitor);
+  assert.equal(await visitor.js("return document.querySelector('h1').textContent"), titles[version]);
+  assert.equal(await visitor.js('return location.href'), BASE + path);
+  assert.deepEqual(await cookiesOf(visitor), await cookiesOf(other));
+  const added = async what => total(await fixture('count', site.tested.id), what) - total(before, what);
+  assert.deepEqual([await added('visitors'), await added('impressions')], [1, 1]);
+
+  // The server's page once, with the name of their copy, and then that
+  assert.ok(await visitor.reload());
+  assert.equal(visitor.pages.at(-1).cache, 'DYNAMIC');
+  assert.ok(await visitor.follow(path));
+  assert.ok(visitor.pages.at(-1).isCopy);
+  assert.equal(await versionOf(visitor), version);
+  assert.deepEqual([await added('visitors'), await added('impressions')], [1, 3]);
+  await Promise.all([visitor.close(), other.close()]);
+});
+
+test('what someone new does before the site has heard of them counts', ofStandIn, async () => {
+  await warmForNew(site.tested, like);
+  const before = await fixture('count', site.tested.id);
+  const visitor = await chrome.visitor(BASE);
+  await visitor.inEachPage(`addEventListener('load', () => setTimeout(() => { ${call} window.called = document.cookie; }, 100));`);
+  await zone({ reportsTake: 900 });
+  try {
+    await visitor.go(site.tested.path);
+  } finally {
+    await zone({ reportsTake: 0 });
+  }
+  assert.ok(visitor.pages.at(-1).isCopy);
+  assert.match(await visitor.js('return window.called'), /_abtestcraft_vid=.*_abtestcraft_on=1|_abtestcraft_on=1.*_abtestcraft_vid=/);
+  await sleep(400);
+  const after = await fixture('count', site.tested.id);
+  assert.deepEqual(['visitors', 'impressions', 'phone'].map(what => total(after, what) - total(before, what)), [1, 1, 1]);
+  await visitor.close();
+});
+
+/** What someone new to the site does there. Returns how often they had a copy. */
 async function journey(browser, { tested, goal, plain }) {
   const visitor = await browser.visitor(BASE);
   await visitor.go(tested.path);
   await visitor.reload();
-  await visitor.js(`const a = document.createElement('a'); a.href = 'tel:+15550100'; a.textContent = 'Call';
-    a.addEventListener('click', e => setTimeout(() => {})); document.body.append(a); a.click();`);
+  await visitor.js(call);
   await sleep(300);
   await visitor.follow(plain);
   await visitor.back();
@@ -111,9 +170,10 @@ for (const [name, flags] of [['with', []], ['without', ['--disable-features=Back
         await fresh();
         // (Others see it first, so that it's ready)
         if (state === 'connect') await warm(its.tested, like);
+        if (state === 'connect') await warmForNew(its.tested, like);
         const before = await fixture('count', its.tested.id);
         const copies = await Promise.all(Array.from({ length: 6 }, () => journey(browser, its)));
-        assert.equal(copies.every(had => had > 1), state === 'connect', copies.join());
+        assert.equal(copies.every(had => had > 2), state === 'connect', copies.join());
         const after = await fixture('count', its.tested.id);
         counts[state] = ['visitors', 'impressions', 'phone', 'page'].map(what => total(after, what) - total(before, what));
       }
@@ -149,3 +209,25 @@ for (const kind of ['prefetch', 'prerender']) {
     await visitor.close();
   });
 }
+
+test('a first page that Chrome shows ahead of time counts when it\'s opened, once', async () => {
+  await warmForNew(site.tested, like);
+  const visitor = await chrome.visitor(BASE);
+  await visitor.go(site.plain);
+  const before = await fixture('count', site.tested.id);
+  // As if they came from another site, whose page has Chrome do this
+  await visitor.js(`document.cookie.split('; ').forEach(c => { document.cookie = c.split('=')[0] + '=;path=/;max-age=0'; });
+    const s = document.createElement('script'); s.type = 'speculationrules';
+    s.textContent = JSON.stringify({ prerender: [{ source: 'list', urls: [${JSON.stringify(site.tested.path)}], eagerness: 'immediate' }] });
+    document.head.append(s);`);
+  await sleep(1500);
+  assert.doesNotMatch(await visitor.js('return document.cookie'), /_abtestcraft_(vid|on)=/, 'not in the test yet');
+  assert.deepEqual(await fixture('count', site.tested.id), before);
+
+  await visitor.follow(site.tested.path);
+  await sleep(300);
+  assert.match(await visitor.js('return document.cookie'), /_abtestcraft_on=1/);
+  const after = await fixture('count', site.tested.id);
+  assert.deepEqual(['visitors', 'impressions'].map(what => total(after, what) - total(before, what)), [1, 1]);
+  await visitor.close();
+});

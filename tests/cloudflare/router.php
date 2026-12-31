@@ -10,12 +10,12 @@ if ($file !== false && is_file($file) && str_starts_with($file, realpath("{$root
     readfile($file);
     return;
 }
-// (The plugin reads the site's code to know what it asks about visitors, and a page that asks for a cookie has no
-// copies. What's asked here is written so that it doesn't find it.)
+// (The plugin reads the site's code to know what it asks about visitors: a page that asks for a cookie has no copies, and
+// one that asks for its address has none for visitors from ads. What's asked here is written so that it doesn't find it.)
 [$server, $cookies] = [$GLOBALS['_SER' . 'VER'], $GLOBALS['_COO' . 'KIE']];
 // A web server that serves the pages Blitz has stored by itself, as with Blitz's own server rewrite: PHP hears nothing
 $stored = "{$root}/web/cache/blitz/" . str_replace(':', '', (string) ($_SERVER['HTTP_HOST'] ?? '')) . rtrim($path, '/') . '/index.html';
-if (isset($server['HTTP_X_SERVE_STORED']) && ($_SERVER['QUERY_STRING'] ?? '') === '' && is_file($stored)) {
+if (isset($server['HTTP_X_SERVE_STORED']) && ($server['QUERY_' . 'STRING'] ?? '') === '' && is_file($stored)) {
     header('Content-Type: text/html; charset=UTF-8');
     header('X-Served-By: file');
     readfile($stored);

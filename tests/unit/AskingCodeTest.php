@@ -116,6 +116,54 @@ class AskingCodeTest extends TestCase
         }
     }
 
+    /** The site's own code can choose something by the campaign, which no copy at Cloudflare could follow */
+    public function testWhatTemplatesAskAboutAds(): void
+    {
+        $asked = [
+            '{{ craft.app.request.getParam("utm_source") }}' => ['ad utm_source'],
+            '{% if craft.app.request.getQueryParam(\'gclid\') %}' => ['ad gclid'],
+            "{% set ad = {\n  source: craft.app.request.getParam('utm_source'),\n} %}" => ['ad utm_source'],
+            '{{ craft.app.request.get("utm_term") }}' => ['ad utm_term'],
+            '{{ craft.app.request.getParam(name) }}{{ craft.app.request.queryParams|keys|join }}' => ['ad *'],
+            '<a href="{{ entry.url }}?{{ craft.app.request.queryString }}">' => ['ad *'],
+            '{% set ad = craft.app.request.getQueryStringWithoutPath() %}' => ['ad *'],
+            '{% set all = craft.app.request.get() %}' => ['ad *'],
+            // Other parameters send their visitors to the server anyway, and a script reads the address for itself
+            '{{ craft.app.request.getParam("color") }}{{ craft.app.request.get("page") }}' => [],
+            '<script>if (location.search.includes("utm_source")) {}</script>{{ entry.utm_source }}' => [],
+            '{% js %}new URLSearchParams(location.search).get("gclid"){% endjs %}' => [],
+            '{# {{ craft.app.request.getParam("utm_source") }} #}<form data-field="utm_source">' => [],
+        ];
+        foreach ($asked as $code => $questions) {
+            $this->assertSame($questions, AskingCode::aboutAds('/templates/page.twig', $code), $code);
+        }
+    }
+
+    public function testWhatCodeAsksAboutAds(): void
+    {
+        $asked = [
+            '$isAd = $_GET["gclid"] ?? null;' => ['ad gclid'],
+            '$ad = Craft::$app->getRequest()->getQueryParam("utm_campaign");' => ['ad utm_campaign'],
+            '$ad = Craft::$app->request->get("utm_campaign"); $color = $request->get("color");' => ['ad utm_campaign'],
+            '$ad = $this->request->getQueryString();' => ['ad *'],
+            'parse_str($_SERVER["QUERY_STRING"], $ad);' => ['ad *'],
+            '// $ad = $request->getQueryString(); and $_SERVER["QUERY_STRING"]' => [],
+            '$page = $client->get("https://example.com"); $value = $request->getBodyParam("utm_source");' => [],
+            // Blitz's settings, and its own line in web/index.php
+            'return ["queryStringCaching" => 2, "excludedQueryStringParams" => [["queryStringParam" => "gclid"]]];' => [],
+            'define("BLITZ_INCLUDE_QUERY_STRING", false);' => [],
+        ];
+        $file = sys_get_temp_dir() . '/' . uniqid('asks', true) . '.php';
+        try {
+            foreach ($asked as $code => $questions) {
+                file_put_contents($file, "<?php\n$code\n");
+                $this->assertSame($questions, AskingCode::aboutAds($file, (string) file_get_contents($file)), $code);
+            }
+        } finally {
+            @unlink($file);
+        }
+    }
+
     /** Which parameter is looked at can't be noticed when Craft gives out all of them at once */
     public function testKnownParametersAreFoundByTheirNames(): void
     {
