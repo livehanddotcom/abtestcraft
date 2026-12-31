@@ -10,7 +10,7 @@ namespace livehand\abtestcraft\readypages;
  */
 final class ConsentAnswers
 {
-    private const YES_OR_NO = 'true|false|yes|no|allow|deny|granted|denied|0|1';
+    private const YES_OR_NO = 'true|false|yes|no|allow|deny|granted|denied|accepted|rejected|revoked|0|1';
 
     /** What banners keep besides the answers, by the end of its name: another one for each visitor or each time */
     private const IDS_AND_TIMES = '/(?:^|[^a-z])(?:uu?|consent|user|visitor|device|session)?-?_?id$|(?:uuid|identifier'

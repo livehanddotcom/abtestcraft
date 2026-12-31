@@ -21,74 +21,102 @@ final class KnownNames
     private const COOKIES = [
         // Google, Meta, Microsoft, LinkedIn, TikTok, Pinterest, X, Reddit, Snap
         '_ga', '_ga_*', '_gid', '_gat*', '_gac_*', '_gcl_*', '_dc_gtm_*', '__utm*', '__gads', '__gpi', '__gpi_optout',
-        '__eoi', 'FPID', 'FPLC', 'FPAU', 'FPGCLAW', 'FPGSID', '_fbp', '_fbc', '_uetsid*',
-        '_uetvid*', '_uetmsclkid*', 'MUID', '_clck', '_clsk', 'li_gc', 'li_sugr', 'li_fat_id', 'li_giant', '_li_ss',
-        '_li_dcdm_c', 'ln_or', '_ttp', '_tt_*', 'ttcsid*', '_pin_unauth', '_pinterest_*', '_derived_epik', '_epik',
-        '_twpid', '_rdt_uuid', '_rdt_cid', '_rdt_em', '_scid*', '_ScCbts', '_sctr',
+        '__gsas', '__eoi', '_gali', '_dcid', '_gtmeec', 'FPID', 'FPLC', 'FPAU', 'FPGCL*', 'FPGSID', '_fbp', '_fbc',
+        '_uetsid*', '_uetvid*', '_uetmsclkid*', 'MUID', '_clck', '_clsk', 'li_gc', 'li_sugr', 'li_fat_id', 'li_giant',
+        '_li_ss', '_li_dcdm_c', 'ln_or', '_ttp', '_tt_*', 'ttcsid*', '_pin_unauth', '_pinterest_*', '_derived_epik',
+        '_epik', '_twpid', '_rdt_uuid', '_rdt_cid', '_rdt_em', 'reddit_*', '_scid*', '_scclid', '_ScCbts', '_sctr',
+        '_schn', 'uet_vid',
+        // (An ad's click ID, which many sites' own scripts keep like this for their forms)
+        'gclid', 'gbraid', 'wbraid', 'fbclid', 'msclkid', 'ttclid', 'twclid',
         // Analytics, heatmaps, recordings, monitoring, testing tools that work in the browser
-        '_hj*', '_pk_*', 'ajs_*', 'amplitude_*', 'amp_*', 'mp_*_mixpanel', '_hp2_*', '_sp_id*', '_sp_ses*', '_ce.*',
-        '_CEFT', 'cebs*', '_lfa*', '_lr_*', 's_vi*', 's_fid', 's_ecid', 'AMCV_*', 'AMCVS_*', '_dd_s', '_mf_*',
-        'mouseflow', 'fs_uid', 'fs_lua', '_vwo_*', '_shopify_y', '_shopify_s', 'crisp-client*', 'ph_*_posthog',
-        '_pendo_*', '__qca', '__rtbh.*', '_cs_*', '__cuid', '_conv_v', '_conv_s', '_biz_*', '_gd_*', '_ym_*',
+        '_hj*', '_pk_*', 'matomo_*', 'ajs_*', 'amplitude_*', 'amp_*', 'mp_*_mixpanel', '_hp2_*', '_hp5_*', '_sp_id*',
+        '_sp_ses*', '_ce.*', '_ceir', '_cer.*', '_CEFT', 'cebs*', '_lfa*', '_lr_*', 's_vi*', 's_fid', 's_ecid',
+        'AMCV_*', 'AMCVS_*', 'kndctr_*', 'com.adobe.alloy.*', 'mbox', '_dd_s', '_mf_*', 'mf_*', 'mouseflow', 'fs_uid',
+        'fs_lua', '_vwo_*', '_shopify_y', '_shopify_s', '_shopify_sa_*', 'crisp-client*', 'ph_*_posthog', '_pendo_*',
+        '__qca', '__rtbh.*', '_cs_*', '__cuid', '_conv_v', '_conv_s', '_biz_*', '_gd_*', '_ym_*', '_lo_*', '__lotl',
+        '__lotr', '__insp_*', 'stg_*', '_stg_*', 'nmstat', 'QSI_*', '_ALGOLIA', 'muxData', '_chartbeat*', '_cb',
+        '_cb_*', '_parsely_*', 'atidvisitor', 'atuserid', 'pa_user', '_pcid', '_pctx', '_pprv', '_pcus', 'ai_user',
+        'ai_session', 'rl_*', 'optimizely*', 'ABTasty*', 'Hm_*', 'HMACCOUNT', '_evga_*', '_sfid_*', '_its.*', 'ictf_*',
+        'sliguid', 'slireg', 'slirequested', '_reb2b*', 'cb_anonymous_id', 'cb_user_id', 'cb_group_id',
+        // (Cloudflare's Zaraz, for any of these)
+        'cfz_*', 'cfzs_*',
         // Marketing and chat
         '__hstc', '__hssc', '__hssrc', 'hubspotutk', 'messagesUtk', '_mkto_trk', 'intercom-*', 'drift_*', 'driftt_*',
         '__zlcmid', '__kla_id', '_mailmunch_*', 'mailmunch_*', '_omappv*', 'visitor_id#', 'visitor_id#-hash',
         'pardot', '__tawkuuid', 'twk_*', 'TawkConnectionTime', '_attn_*', '__attentive_*', '_ok', '_okac', '_okbk',
         '_okdetect', '_okgid', '_oklv', '_okla', '__leadinfo*', '_zitok', '_calltrk*', 'calltrk_*', '__ctmid',
-        '_cioid', '_cioanonid', '__adroll*', '__ar_v4', '_te_', 'cto_*', 'criteo*', 'taboola*', 'outbrain*',
+        '_cio', '_cioid', '_cioanonid', 'cioFT', 'cioLT', '__adroll*', '__ar_v4', '_te_', 'cto_*', 'criteo*',
+        'taboola*', 'outbrain*', 'prism_*', '__ss', '__ss_*', '_li_id*', '_li_ses*', 'wc_visitor', 'wc_client*',
+        'wc_swap', 'acalltracker*', 'ubvs', 'ubvt', 'ubpv', 'hblid', 'olfsk', 'wcsid', 'tawk_*', 'TawkCookie',
+        'SnapABug*', 'wisepops*', '_sn_a', '_sn_m', '_sn_n', 'sqzl_*', 'AwinChannelCookie', 'adformfrpid', '_cq_duid',
+        '_cq_suid', '_rd_wa_*', '_sp_wa_*', '__exponea_*', '__q_state_*', '__q_domainTest', 'sib_cuid', '_fw_crm_v',
+        'stape*', '_sbp*', 'awin_*', '_aw_m_*', '_aw_sn_*', 'rakuten_*', 'rmStore*', 'IR_*', 'cje',
         // Payment and spam protection
         '__stripe_mid', '__stripe_sid', '_GRECAPTCHA', 'cf_chl_*', 'cf_clearance', 'datadome', '_abck', 'bm_*',
         'ak_bmsc', '_px*', 'pxcts',
         // Firewalls
-        '__cf_bm', '__cfduid', '__cfruid', '__cfseq*', '__cfwaitingroom', '_cfuvid', 'incap_ses_*', 'visid_incap_*',
-        'TS01*', 'sucuri_*', 'akavpau_*', 'dtCookie*', 'rxVisitor*', 'rxvt*', 'dtPC*', 'dtSa*',
+        '__cf_bm', '__cfduid', '__cfruid', '__cfseq*', '__cfwaitingroom*', '_cfuvid', 'cf_ob_info', 'cf_use_ob',
+        'incap_ses_*', 'visid_incap_*', 'reese84', 'TS01*', 'TSPD_*', 'aws-waf-token', 'sucuri_*', 'akavpau_*',
+        'dtCookie*', 'rxVisitor*', 'rxvt*', 'dtPC*', 'dtSa*', 'dtLatC*',
     ];
 
     /** The same kind of cookies, but with one value for many visitors: load balancers', a page's or a day's */
     private const COMMON_COOKIES = [
         'AWSALB*', 'AWSELB*', 'ARRAffinity*', 'BIGipServer*', 'SERVERID*', 'ROUTEID*', '__cflb', 'nlbi_*', 'GCLB',
         'GAESA', 'INGRESSCOOKIE', 'sticky*', 'DO-LB', 'akaalb_*', 'AKA_A2', 'fly-*', 'platform_affinity*',
+        'NSC_*', 'ASLBSA*', 'ApplicationGatewayAffinity*', 'AlteonP',
         '_gaexp', '_opt_*', '_vis_opt_*', 's_cc', 's_sq', 's_nr*', 's_ppv*', 'sbjs_*', 'lpv#', 'ajs_group*',
         'AMP_TOKEN', 'omSeen*', 'omCount*', '_conv_r',
     ];
 
-    /** Consent banners: what a visitor agreed to counts, their ID and its time don't */
+    /**
+     * Consent banners: what a visitor agreed to counts, their ID and its time don't (ConsentAnswers). Most of them say
+     * what they are: `CookieConsent`, `cookieyes-consent`, `OptanonConsent`, `euconsent-v2`, `cf_consent`, ...
+     */
     private const CONSENT_COOKIES = [
-        'CookieConsent', 'CookieConsentBulkSetting-*', 'cookieyes-consent', 'cookieyesID', 'cky-consent', 'cmplz_*',
-        'OptanonConsent', 'OptanonAlertBoxClosed', 'cc_cookie', 'euconsent', 'euconsent-v2', 'usprivacy', 'uc_settings',
+        '*consent*', 'cookieyesID', 'cmplz_*', 'OptanonAlertBoxClosed', 'cc_cookie', 'usprivacy', 'uc_settings',
         'uc_user_interaction', 'usercentrics*', 'klaro', 'borlabs-cookie', '_iub_cs-*', 'axeptio_*', 'didomi_token',
         'tarteaucitron', 'truste.*', 'notice_preferences', 'notice_gdpr_prefs', 'notice_behavior', 'notice_poptime',
-        'TAconsentID', 'moove_gdpr_popup', 'CookieLawInfoConsent', 'CookieScriptConsent*', 'consentUUID',
-        'consentDate', '__cmp*', 'cmapi_*', 'osano_*', 'termly_*', 'cookiefirst-*', 'cookiehub', 'cookiehint*',
-        '_evidon_*', 'real_cookie_banner*', '_swb_*', 'FCCDCF', 'FCNEC', 'FCOEC',
+        'moove_gdpr_popup', '__cmp*', 'cmapi_*', 'osano_*', 'termly_*', '__tlbcpv', '__tltpl_*', '__tluid',
+        'cookiefirst-*', 'cookiehub', 'cookiehint*', '_evidon_*', 'real_cookie_banner*', '_swb_*', 'FCCDCF', 'FCNEC',
+        'FCOEC', 'CookieControl', '__hs_*', 'ppms_privacy_*', 'TC_PRIVACY*',
     ];
 
-    /** IDs of a click or a person in the links of ads and newsletters */
+    /**
+     * IDs of a click or a person in the links of ads and newsletters. Not what's the same for everyone who followed a
+     * link: whoever shares an ID with another counts as the same person (SeenPages).
+     */
     private const CLICK_IDS = [
         'gclid', 'gbraid', 'wbraid', 'dclid', 'srsltid', '_ga', '_gl', 'fbclid', 'msclkid', 'ttclid', 'twclid',
-        'li_fat_id', 'epik', 'rdt_cid', 'ScCid', 'yclid', 'igshid', 'igsh', 'irclickid', 'cjevent', 'awc', 'tduid',
-        'mc_eid', '_hsenc', '__hstc', '__hssc', '__hsfp', 'mkt_tok', '_kx', 'vero_id', 'vero_conv', 'oly_enc_id',
-        'oly_anon_id', '_bta_tid', 'ef_id', 'wickedid', 'obclid', 'tblci', 'dicbo', 'ml_subscriber',
-        'ml_subscriber_hash', 'pk_vid', 'mtm_vid', 'matomo_vid',
+        'li_fat_id', 'epik', 'rdt_cid', 'ScCid', 'yclid', 'ysclid', 'ndclid', 'qclid', 'igshid', 'igsh', 'irclickid',
+        'cjevent', 'awc', 'ranSiteID', 'tduid', 'mc_eid', '_hsenc', '__hstc', '__hssc', '__hsfp', 'mkt_tok', '_kx',
+        '_ke', 'vero_id', 'vero_conv', 'oly_enc_id', 'oly_anon_id', '_bta_tid', 'ef_id', 'wickedid', 'obclid', 'tblci',
+        'dicbo', 'ml_subscriber', 'ml_subscriber_hash', 'pk_vid', 'mtm_vid', 'matomo_vid', 'vgo_ee', '__s',
+        'ck_subscriber_id', '_bhlid', 'ss_email_id', 'sfmc_id', 'et_rid', 'sc_uid', 'sc_eh', 'elq', 'elqak',
+        'bsft_uid', 'bsft_clkid', 'bsft_mid', 'at_recipient_id',
     ];
 
     /** ... and what says which campaign, ad or search word it was: a page can be made for one */
     private const CAMPAIGNS = [
         'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'utm_id', 'utm_source_platform',
         'utm_creative_format', 'utm_marketing_tactic', 'utm_*', 'gclsrc', 'gad', 'gad_source', 'gad_campaignid',
-        'gadid', 'fbadid', '_openstat', 'irgwc', 'mc_cid', '_hsmi', 'hsCtaTracking', 'hsa_acc', 'hsa_cam', 'hsa_grp',
-        'hsa_ad', 'hsa_src', 'hsa_tgt', 'hsa_kw', 'hsa_mt', 'hsa_net', 'hsa_ver', 'hsa_la', 'hsa_ol', 'hsa_*',
-        's_kwcid', '_bta_c', 'gdfms', 'gdftrk', 'gdffi', 'pk_campaign', 'pk_cpn', 'pk_kwd', 'pk_keyword',
-        'pk_source', 'pk_medium', 'pk_content', 'pk_cid', 'pk_id', 'mtm_*', 'matomo_*', 'piwik_*',
+        'gadid', 'campaignid', 'adgroupid', 'fbadid', '_openstat', 'irgwc', 'cjdata', 'ranMID', 'ranEAID', 'mc_cid',
+        '_hsmi', 'hsCtaTracking', 'hsa_acc', 'hsa_cam', 'hsa_grp', 'hsa_ad', 'hsa_src', 'hsa_tgt', 'hsa_kw', 'hsa_mt',
+        'hsa_net', 'hsa_ver', 'hsa_la', 'hsa_ol', 'hsa_*', 's_kwcid', 's_cid', '_bta_c', 'gdfms', 'gdftrk', 'gdffi',
+        'pk_campaign', 'pk_cpn', 'pk_kwd', 'pk_keyword', 'pk_source', 'pk_medium', 'pk_content', 'pk_cid', 'pk_id',
+        'mtm_*', 'matomo_*', 'piwik_*', 'ss_source', 'ss_campaign_*', 'sfmc_activityid', 'et_cid', 'sc_src', 'sc_lid',
+        'sc_llid', 'elqTrackId', 'elqTrack', 'elqaid', 'elqat', 'elqCampaignId', 'bsft_*', 'at_*', 'itm_*', 'cmpid',
+        'wt_mc', 'xtor', 'cm_mmc*',
     ];
 
     /**
-     * The browser's part of any request (Traits looks at some itself). Not `origin` and `content-type`: no browser
-     * sends them when someone opens a page, and a site can answer with the same.
+     * The browser's part of any request (Traits looks at some itself), and how it was sent: `early-data` is for one
+     * that came before the connection was ready. Not `origin` and `content-type`: no browser sends them when someone
+     * opens a page, and a site can answer with the same.
      */
     private const BROWSER_HEADERS = [
         'accept', 'accept-charset', 'accept-encoding', 'accept-language', 'cache-control', 'connection',
-        'content-length', 'cookie', 'date', 'expect', 'host', 'http2-settings', 'if-match',
+        'content-length', 'cookie', 'date', 'early-data', 'expect', 'host', 'http2-settings', 'if-match',
         'if-modified-since', 'if-none-match', 'if-range', 'if-unmodified-since', 'keep-alive', 'pragma',
         'priority', 'proxy-connection', 'purpose', 'referer', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform',
         'sec-fetch-mode', 'sec-fetch-site', 'sec-fetch-user', 'sec-purpose', 'te', 'trailer', 'transfer-encoding',
@@ -122,6 +150,7 @@ final class KnownNames
         // Cloudflare, CloudFront and AWS, Fastly, Akamai, Bunny, Azure, Google Cloud, Fly, Railway, DigitalOcean, ...
         'cdn-loop', 'cf-ray', 'cf-visitor', 'cf-ew-via', 'cf-worker', 'cf-pseudo-ipv4', 'cf-ja3-*', 'cf-ja4*',
         'cf-cache-status', 'cf-edge-*', 'cf-bot-*', 'cf-threat-score', 'cf-verified-bot', 'cf-warp-tag-*',
+        'cf-0rtt-unique',
         'x-amz-cf-id', 'x-amz-cf-pop', 'x-amz-date', 'x-amz-content-sha256', 'x-amz-source-*', 'x-amzn-trace-id',
         'x-amzn-tls-*',
         'cloudfront-forwarded-proto', 'cloudfront-viewer-address', 'cloudfront-viewer-http-version',
@@ -132,7 +161,7 @@ final class KnownNames
         'max-forwards', 'x-waws-*', 'x-appservice-*', 'x-appengine-request-log-id', 'x-appengine-https',
         'x-appengine-user-ip', 'x-appengine-default-version-hostname', 'fly-*', 'x-railway-*', 'x-render-*', 'render-*',
         'rndr-*', 'x-do-*', 'do-*', 'x-koyeb-*', 'x-sucuri-*', 'x-incap-*', 'incap-*', 'client-disposition',
-        'client-ssl', 'x-ngrok-*', 'x-ddev-*',
+        'client-ssl', 'x-ngrok-*', 'x-ddev-*', 'x-vercel-*', 'x-nf-client-connection-ip', 'x-nf-sign',
     ];
 
     /** PHP's `$_SERVER`: what it says about any request, and the headers again */

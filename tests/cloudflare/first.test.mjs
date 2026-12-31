@@ -118,8 +118,10 @@ test('visitors from an ad get the copy once it\'s known to be the same page, and
   assert.equal(log.at(-2).asked, '__abtc=ra2');
   assert.deepEqual(log.at(-2).headers['x-abtestcraft-query'], AD);
   assert.equal(visitor.get('_abtestcraft_on'), '1');
-  // Another ad of the same campaign, with an ID of its own for each click
-  assert.equal((await newcomer().open(`${path}${AD}&gclid=Cj0KC_a-b.c`)).cache, 'HIT');
+  // Another ad of the same campaign, with an ID of its own for each click, and a newsletter with one for each person
+  for (const ids of ['gclid=Cj0KC_a-b.c', 'hsa_cam=21904837561&vgo_ee=GKJdS8f2kq9VbN%2BXhF3t%3D%3D%3AE7mPq1Zs']) {
+    assert.equal((await newcomer().open(`${path}${AD}&${ids}`)).cache, 'HIT', ids);
+  }
   // Whatever else is in an address, the page itself can use it
   for (const query of ['?page=2', `${AD}&page=2`, '?__abtc=r2', '?__abtc=ra2&utm_source=mail']) {
     const own = await newcomer().open(path + query, { isReported: false });

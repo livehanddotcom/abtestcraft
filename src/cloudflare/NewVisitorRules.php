@@ -20,9 +20,10 @@ final class NewVisitorRules
 
     /** The parameters that ads and newsletters add to a page's address. Whoever has another gets the page itself. */
     public const AD_PARAMS = [
-        'gclid', 'gbraid', 'wbraid', 'gclsrc', 'gad_source', 'gad_campaignid', 'srsltid', '_gl', 'fbclid', 'msclkid',
-        'ttclid', 'twclid', 'li_fat_id', 'epik', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
-        'utm_id', 'mc_cid', 'mc_eid', '_hsenc', '_hsmi',
+        'gclid', 'gbraid', 'wbraid', 'gclsrc', 'gad_source', 'gad_campaignid', 'dclid', 'srsltid', '_gl', 'fbclid',
+        'msclkid', 'ttclid', 'twclid', 'li_fat_id', 'epik', 'rdt_cid', 'utm_source', 'utm_medium', 'utm_campaign',
+        'utm_term', 'utm_content', 'utm_id', 'mc_cid', 'mc_eid', '_hsenc', '_hsmi', '_kx', 'vgo_ee', 'mkt_tok',
+        'hsa_acc', 'hsa_cam', 'hsa_grp', 'hsa_ad', 'hsa_src', 'hsa_tgt', 'hsa_kw', 'hsa_mt', 'hsa_net', 'hsa_ver',
     ];
 
     /** What crawlers have in their names: search engines are to see the original page, as the server gives it to them */

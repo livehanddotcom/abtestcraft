@@ -406,10 +406,12 @@ final class Traits
     /**
      * What counts of a value no page is made from: that it's there, or itself if it's as short as a yes or no. As a
      * long one it's an ID, unless many visitors have the same.
+     *
+     * @param bool $isId Whether it's known to be one, however short
      */
-    private function withoutId(string $name, string $value): string
+    private function withoutId(string $name, string $value, bool $isId = false): string
     {
-        if (self::isPlain($value) || strlen($value) < self::SEARCHABLE) {
+        if (!$isId && (self::isPlain($value) || strlen($value) < self::SEARCHABLE)) {
             return $value;
         }
         $this->hide($value);
@@ -426,9 +428,11 @@ final class Traits
      */
     private function withoutClickId(string $name, string $value): string
     {
-        $isId = KnownNames::clickId($name) === null || Secrets::canBeFound($value);
+        if (KnownNames::clickId($name) === null) {
+            return $this->withoutId($name, $value);
+        }
 
-        return $isId ? $this->withoutId($name, $value) : $value;
+        return Secrets::canBeFound($value) ? $this->withoutId($name, $value, isId: true) : $value;
     }
 
     private function hide(?string ...$values): void
