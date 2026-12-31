@@ -7,7 +7,7 @@
 // the stand-in's settings is left out.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Visitor, each } from './visitor.mjs';
+import { Visitor, each, get } from './visitor.mjs';
 import { BASE, finish, fixture, fresh, isReal, makeReady, setUp, settings, total, warm, zone } from './site.mjs';
 
 const ofStandIn = { skip: isReal && 'needs the stand-in' };
@@ -333,7 +333,7 @@ test('a zone that keeps the wrong thing is found out before anyone gets a copy',
 test('a zone that already hands out the page to everyone is told so', ofStandIn, async () => {
   // One rule that forces a lifetime and ignores the query string: the check's own requests get the page it has, too
   await fresh({ forceTtl: 3600, ignoreQuery: true });
-  const asBot = () => fetch(site.tested.address, { headers: { 'user-agent': 'Some other bot' } });
+  const asBot = () => get(site.tested.address, { headers: { 'user-agent': 'Some other bot' } });
   await asBot();
   assert.equal((await asBot()).headers.get('cf-cache-status'), 'HIT');
   assert.equal((await fixture('check', site.tested.address)).result, 'kept-for-all');

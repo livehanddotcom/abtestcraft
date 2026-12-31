@@ -1,13 +1,25 @@
 // A real Chrome for tests, over its DevTools protocol: each visitor has their own cookies. No packages (Node 22+).
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { newPlace } from './visitor.mjs';
+import { connect } from 'node:tls';
+import { AT, newPlace } from './visitor.mjs';
 
 export const sleep = ms => new Promise(done => setTimeout(done, ms));
 
+/** The key of the certificate at AT. Chrome is told to trust that one: it keeps no page from a site whose certificate it doubts */
+const keyAt = () => new Promise((done, failed) => {
+  const socket = connect({ host: AT.hostname, port: AT.port, rejectUnauthorized: false }, () => {
+    const key = socket.getPeerX509Certificate().publicKey.export({ type: 'spki', format: 'der' });
+    socket.destroy();
+    done(createHash('sha256').update(key).digest('base64'));
+  }).on('error', failed);
+});
+
 export async function startChrome(flags = []) {
+  if (AT) flags = [...flags, `--host-resolver-rules=MAP * ${AT.host}`, `--ignore-certificate-errors-spki-list=${await keyAt()}`];
   const port = 9300 + Math.floor(Math.random() * 600);
   const child = spawn(process.env.CHROME_BIN ?? 'google-chrome', [
     '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'abtestcraft-chrome-'))}`,
@@ -33,7 +45,20 @@ export async function startChrome(flags = []) {
   });
   const stop = () => { socket.close(); child.kill(); };
 
-  return { stop, visitor: base => newVisitor(send, tabs, base, info['User-Agent'].replace('HeadlessChrome', 'Chrome')) };
+  const visitor = base => newVisitor(send, tabs, base, info['User-Agent'].replace('HeadlessChrome', 'Chrome'));
+
+  return {
+    stop, visitor,
+    /** What it sends with a page, for the visitors in visitor.mjs who have to get the same ready pages */
+    async likeness(base, path) {
+      const one = await visitor(base), own = /^(:.*|connection|cookie|host|x-forwarded-for)$/i;
+      await one.go(path);
+      const headers = Object.fromEntries(Object.entries(one.pages[0].sent).filter(([name]) => !own.test(name))
+        .map(([name, value]) => [name.toLowerCase(), value]));
+      await one.close();
+      return { headers, userAgent: headers['user-agent'] };
+    },
+  };
 }
 
 async function newVisitor(send, tabs, base, userAgent) {
@@ -78,6 +103,21 @@ async function newVisitor(send, tabs, base, userAgent) {
       });
       if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
       return result.value;
+    },
+    /** Wait until some code gives something, across pages */
+    async until(code, most = 30000) {
+      for (const end = Date.now() + most; Date.now() < end; await sleep(150)) {
+        const found = await visitor.js(`return ${code}`).catch(() => null);
+        if (found) return found;
+      }
+      throw new Error(`Never came: ${code}, at ${await visitor.js('return location.href')}`);
+    },
+    /** A picture of what's on the screen, for a person to look at: into the folder SHOTS says, if any */
+    async shot(name) {
+      if (!process.env.SHOTS) return;
+      await sleep(800);
+      const { data } = await tab('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(join(process.env.SHOTS, `${name}.png`), Buffer.from(data, 'base64'));
     },
     /** Wait for the page's script to have reported it (or not to, for a second) */
     async reported(work) {

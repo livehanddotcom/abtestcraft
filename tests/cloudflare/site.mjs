@@ -1,7 +1,7 @@
 // The site under test, for the *.test.mjs here: its pages and settings (fixture.php), and its zone
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { Visitor } from './visitor.mjs';
+import { get, Visitor } from './visitor.mjs';
 
 export const BASE = (process.env.BASE ?? 'http://127.0.0.1:8080').replace(/\/$/, '');
 export const isReal = process.env.REAL === '1';
@@ -24,7 +24,7 @@ export async function setUp() {
 export const finish = () => fixture('finish');
 
 /** The stand-in's settings, and what it did */
-export const zone = async change => (await fetch(`${BASE}/__proxy`, change && { method: 'POST', body: JSON.stringify(change) })).json();
+export const zone = async change => (await get(`${BASE}/__proxy`, change && { method: 'POST', body: JSON.stringify(change) })).json();
 /** No results of earlier checks, and nothing kept */
 export async function fresh(change) {
   await fixture('forget');

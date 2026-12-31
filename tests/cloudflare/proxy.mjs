@@ -1,14 +1,17 @@
 // A stand-in for Cloudflare, for tests: the site's own rules (rules.mjs) and a cache that does what Cloudflare's did
 // when measured on a real Free zone (December 2026). Not a model of everything: only of what the copies rely on.
 //
-//   node proxy.mjs <listen port> <site's port> <rules.json>
+//   [CERT=<file>] [RETURN_PAGE=<folder>] node proxy.mjs <listen port> <site's port> <rules.json>
 //
 // POST /__proxy {"ignoreQuery": true, ...} changes the zone's settings, as an owner might, and keeps the copies.
 // {"rules": {...}} gives it other rules, {"clear": true} starts over, {"later": 61} moves its clock. GET /__proxy says
-// what it did.
+// what it did. {"account": {"domain": "example.com"}} has it go by the rules in that account (account.mjs) from then on.
+// With CERT, a file with a key and its certificate, it speaks HTTPS, as signing in at Cloudflare needs.
 import http from 'node:http';
+import https from 'node:https';
 import { readFileSync } from 'node:fs';
 import { randomBytes, randomInt } from 'node:crypto';
+import { Account } from './account.mjs';
 import { rules } from './rules.mjs';
 
 const [listen, site, file] = process.argv.slice(2);
@@ -30,13 +33,16 @@ const DEFAULTS = {
   // How long it takes until the site hears of a page view, in milliseconds
   reportsTake: 0,
 };
+const account = new Account(), scheme = process.env.CERT ? 'https' : 'http';
 let zone, does, kept, log, shift = 0, own = JSON.parse(readFileSync(file, 'utf8'));
-function change({ clear, later = 0, rules: others, ...settings }) {
+function change({ clear, later = 0, rules: others, account: its, ...settings }) {
   if (clear) [zone, kept, log] = [{ ...DEFAULTS }, new Map(), []];
   zone = { ...zone, ...settings };
   shift += later;
-  own = others ?? own;
-  const isOn = rule => zone[RULES[/^ABTestCraft (\d):/.exec(rule.description)[1]]];
+  Object.assign(account, its);
+  own = account.domain ? account.rules : others ?? own;
+  // (The owner's have other names)
+  const isOn = rule => rule.enabled !== false && (zone[RULES[/^ABTestCraft (\d):/.exec(rule.description)?.[1]]] ?? true);
   does = rules(Object.fromEntries(Object.entries(own)
     .map(([phase, list]) => [phase, list.map(rule => ({ ...rule, enabled: isOn(rule) }))])));
 }
@@ -52,8 +58,8 @@ async function ask(req, url, body) {
   return new Promise((done, failed) => {
     // Its visitors say themselves where they are: Craft goes by this header
     const headers = { ...req.headers, 'cf-connecting-ip': (req.headers['x-forwarded-for'] ?? '127.0.0.1').split(',')[0],
-      'cf-ray': randomBytes(8).toString('hex') + '-SEA', 'cf-visitor': '{"scheme":"http"}', 'cf-ipcountry': 'US',
-      'cdn-loop': 'cloudflare; loops=1', 'x-forwarded-proto': 'http', 'accept-encoding': 'gzip, br',
+      'cf-ray': randomBytes(8).toString('hex') + '-SEA', 'cf-visitor': `{"scheme":"${scheme}"}`, 'cf-ipcountry': 'US',
+      'cdn-loop': 'cloudflare; loops=1', 'x-forwarded-proto': scheme, 'accept-encoding': 'gzip, br',
       ...(zone.servesStored ? { 'x-serve-stored': '1' } : {}) };
     const up = http.request({ host: '127.0.0.1', port: site, method: req.method, path: url, headers, agent: false }, res => {
       const parts = [];
@@ -66,7 +72,8 @@ async function ask(req, url, body) {
 }
 
 /** How long the owner's own rule has an answer kept, whatever the site says */
-const forced = settings => zone.forceTtl || (settings === null ? zone.forceTtlBefore : 0);
+const forced = settings => zone.forceTtl || (settings === null ? zone.forceTtlBefore : 0)
+  || (settings?.edge_ttl?.mode === 'override_origin' ? settings.edge_ttl.default : 0);
 /** How long to keep an answer: null for not at all */
 function lifetime(answer, settings) {
   if (answer.status !== 200 || answer.headers['set-cookie']) return null;
@@ -108,7 +115,7 @@ async function handle(req, body) {
   });
   const url = path + (request.query ? `?${request.query}` : '');
   const sent = { method: req.method, headers: Object.fromEntries(Object.entries(request.headers).map(([k, v]) => [k, v[1] ? v : v[0]])) };
-  const isEligible = req.method === 'GET' && (settings !== null || forced(settings) > 0 || zone.ignoreQuery);
+  const isEligible = req.method === 'GET' && (settings?.cache || forced(settings) > 0 || zone.ignoreQuery);
   let status = 'DYNAMIC', answer;
   if (isEligible) {
     const key = req.headers.host + (zone.ignoreQuery ? path : url);
@@ -131,7 +138,8 @@ async function handle(req, body) {
   delete out['cloudflare-cdn-cache-control'];
   delete out['transfer-encoding'];
   delete out.connection;
-  if (isEligible && status !== 'BYPASS' && !(settings && zone.respectBrowser)) out['cache-control'] = `private, max-age=${zone.browserTtl}`;
+  const isRespected = settings?.browser_ttl?.mode === 'respect_origin' && zone.respectBrowser;
+  if (isEligible && status !== 'BYPASS' && !isRespected) out['cache-control'] = `private, max-age=${zone.browserTtl}`;
   if (zone.isCloudflare) Object.assign(out, { 'cf-ray': randomBytes(8).toString('hex') + '-SEA', 'cf-cache-status': status });
   const isSame = isEligible && Date.parse(req.headers['if-modified-since']) >= Date.parse(out['last-modified']);
   const code = isSame ? 304 : answer.status;
@@ -141,7 +149,7 @@ async function handle(req, body) {
   return { status: code, headers: out, body: isSame ? undefined : answer.body };
 }
 
-http.createServer((req, res) => {
+const answerAll = (req, res) => {
   const parts = [];
   req.on('data', d => parts.push(d));
   req.on('end', async () => {
@@ -150,7 +158,14 @@ http.createServer((req, res) => {
       if (req.url === '/__proxy') {
         if (req.method === 'POST') change(JSON.parse(body.toString() || '{}'));
         const left = [...kept].map(([key, { until, stale }]) => ({ key, fresh: until - now(), stale: stale - now() }));
-        res.end(JSON.stringify({ zone, log, kept: left }));
+        res.end(JSON.stringify({ zone, log, kept: left, account }));
+        return;
+      }
+      const elsewhere = account.answer(req, body);
+      if (elsewhere) {
+        change({});
+        res.writeHead(elsewhere.status, elsewhere.headers);
+        res.end(elsewhere.body);
         return;
       }
       const isStopped = zone.challenge && /check \(bot\)/.test(req.headers['user-agent'] ?? '');
@@ -164,4 +179,7 @@ http.createServer((req, res) => {
       res.end(String(e));
     }
   });
-}).listen(+listen, () => console.log(`Listening on ${listen}`));
+};
+const pem = process.env.CERT && readFileSync(process.env.CERT);
+(pem ? https.createServer({ key: pem, cert: pem }, answerAll) : http.createServer(answerAll))
+  .listen(+listen, () => console.log(`Listening on ${listen}`));

@@ -78,6 +78,7 @@ export function compile(text, isValue = false) {
     const t = list[i++];
     if (t?.string !== undefined) return () => t.string;
     if (t?.number !== undefined) return () => t.number;
+    if (t?.word === 'true') return () => true;
     if (t?.word === '{') {
       const members = [];
       while (!is('}')) {
@@ -131,7 +132,7 @@ export function compile(text, isValue = false) {
 }
 
 /** What Cloudflare does with the site's rules, by phase, as `./craft abtestcraft/cloudflare/rules --json` prints them */
-export function rules({ http_request_transform: rewrites, http_request_cache_settings: caches, http_request_late_transform: late = [] }) {
+export function rules({ http_request_transform: rewrites = [], http_request_cache_settings: caches = [], http_request_late_transform: late = [] }) {
   const on = (list, does) => list.filter(rule => rule.enabled)
     .map(rule => ({ isFor: compile(rule.expression), ...does(rule.action_parameters) }));
   const rewrite = on(rewrites, ({ uri }) => ({ query: compile(uri.query.expression, true) }));
@@ -140,14 +141,15 @@ export function rules({ http_request_transform: rewrites, http_request_cache_set
     values: Object.entries(all).map(([name, { expression }]) => [name.toLowerCase(), compile(expression, true)]),
   }));
   return {
-    /** The request as it goes on, and the second rule's settings if they're for it */
+    /** The request as it goes on, and the settings of the cache rules that are for it, if any: the last one wins */
     apply(request) {
       let sent = { rawQuery: request.query, ...request };
       const its = rewrite.filter(({ isFor }) => isFor(sent));
       // (What a later one would see of an earlier one's work isn't known from the documentation)
       if (its.length > 1) throw new Error('Two rules rewrite the same request');
       if (its.length) sent = { ...sent, query: its[0].query(sent) };
-      const { settings = null } = cache.find(({ isFor }) => isFor(sent)) ?? {};
+      const theirs = cache.filter(({ isFor }) => isFor(sent));
+      const settings = theirs.length ? Object.assign({}, ...theirs.map(rule => rule.settings)) : null;
       const added = headers.filter(({ isFor }) => isFor(sent))
         .flatMap(({ values }) => values.map(([name, value]) => [name, [value(sent)]]));
       return { request: { ...sent, headers: { ...sent.headers, ...Object.fromEntries(added) } }, settings };

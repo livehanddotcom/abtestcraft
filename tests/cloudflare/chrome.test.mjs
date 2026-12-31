@@ -16,13 +16,7 @@ test.before(async () => {
   await settings();
   [site, chrome] = await Promise.all([setUp(), startChrome()]);
   await fresh();
-  const visitor = await chrome.visitor(BASE);
-  await visitor.go(site.plain);
-  const own = /^(:.*|connection|cookie|host|x-forwarded-for)$/i;
-  like = { headers: Object.fromEntries(Object.entries(visitor.pages[0].sent).filter(([name]) => !own.test(name))
-    .map(([name, value]) => [name.toLowerCase(), value])) };
-  like.userAgent = like.headers['user-agent'];
-  await visitor.close();
+  like = await chrome.likeness(BASE, site.plain);
   await warm(site.tested, like);
 });
 test.after(async () => {

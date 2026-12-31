@@ -3,9 +3,11 @@
 /**
  * Pages and tests for the *.test.mjs here, on a disposable site built by tests/ci/setup-site.sh.
  *
- *   php fixture.php <site root> settings <JSON>  The plugin's settings, for every request from now on
+ *   php fixture.php <site root> settings <JSON>  The plugin's settings, for every request from now on, and under "env"
+ *                                                what's in the site's environment
  *   php fixture.php <site root> setup            A tested page, one below it, the home page (a test each), a goal page.
  *                                                Connects the site to Cloudflare, and gives the rules it needs there
+ *                                                ("setup alone": it doesn't)
  *   php fixture.php <site root> later <seconds>  Ready pages and copies go by a clock that's this much further on.
  *                                                "next": a minute after a full or half hour, when they're made again
  *   php fixture.php <site root> connect|disconnect   (connect gives the rules, too)
@@ -14,14 +16,19 @@
  *   php fixture.php <site root> forget           The check's results
  *   php fixture.php <site root> check <address>  Runs the check now
  *   php fixture.php <site root> report           What "Get help" says about ready pages
+ *   php fixture.php <site root> enter            A link that signs its visitor in as an administrator, once
  *   php fixture.php <site root> finish           Every test it made goes to the trash, its pages are deleted, and the
- *                                                settings are the site's
+ *                                                settings are the site's ("Keep tested pages ready", which connecting
+ *                                                switches on, is off)
+ *
+ * With STAND_IN=<proxy.mjs's address> in the environment, the site also asks that one whatever it asks Cloudflare.
  */
 
 use craft\db\Query;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\helpers\Db;
+use craft\helpers\UrlHelper;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\cloudflare\Address;
 use livehand\abtestcraft\cloudflare\Connection;
@@ -52,12 +59,18 @@ $files = [
     // The site as the integration tests visit it: without dev mode, and with a clock that can be moved
     "{$root}/config/abtestcraft.php" => "<?php // tests/cloudflare/fixture.php\n\$cache = [];\n"
         . "require_once '{$tests}/_support/site/ready-pages.php';\n"
-        . "return json_decode(file_get_contents('{$settings}'), true);\n",
+        . "\$settings = json_decode(file_get_contents('{$settings}'), true);\n"
+        . "foreach (\$settings['env'] ?? [] as \$name => \$value) {\n    putenv(\"{\$name}={\$value}\");\n}\n"
+        . "unset(\$settings['env']);\nreturn \$settings;\n",
 ];
 if (is_dir("{$root}/vendor/putyourlightson/craft-blitz")) {
     // Where Blitz is installed, it stores every page it may
     $files["{$root}/config/blitz.php"] = "<?php // tests/cloudflare/fixture.php\n"
         . "return ['cachingEnabled' => true, 'includedUriPatterns' => [['siteId' => '', 'uriPattern' => '.*']]];\n";
+}
+if (getenv('STAND_IN')) {
+    $files["{$root}/config/guzzle.php"] = "<?php // tests/cloudflare/fixture.php\n"
+        . "return (require '{$tests}/cloudflare/guzzle.php')('" . getenv('STAND_IN') . "');\n";
 }
 $isOurs = static fn(string $file): bool => is_file($file) && file_get_contents($file) === $files[$file];
 $later = static function (string $what) use ($clock): void {
@@ -138,6 +151,10 @@ if ($mode === 'finish') {
     }
     Connection::end($host);
     $plugin->cloudflareCheck->forget();
+    if (Craft::$app->getProjectConfig()->get('plugins.abtestcraft.settings.versionCache')) {
+        Craft::$app->getProjectConfig()->set('plugins.abtestcraft.settings.versionCache', false);
+        Craft::$app->getProjectConfig()->saveModifiedConfigData();
+    }
     foreach (array_filter(array_keys($files), $isOurs) as $file) {
         unlink($file);
     }
@@ -147,6 +164,11 @@ if ($mode === 'finish') {
 }
 
 $admin = User::find()->admin()->status(null)->one() ?? $fail('no admin user');
+if ($mode === 'enter') {
+    $route = ['users/impersonate-with-token', ['userId' => $admin->id, 'prevUserId' => $admin->id]];
+    $token = Craft::$app->getTokens()->createToken($route, 1, new DateTime('+1 hour')) ?: $fail('no token');
+    $result(UrlHelper::urlWithToken(UrlHelper::cpUrl(), $token));
+}
 Craft::$app->getUser()->setIdentity($admin);
 $variantOf = static fn(Test $test): Entry => Entry::find()->draftId($test->getVariants()[0]->draftId)->status(null)->one();
 // What a request does as it ends: what the change concerns isn't ready any more
@@ -230,4 +252,4 @@ foreach ($pages as $which => $uri) {
     ];
 }
 $end();
-$result($out + ['rules' => $connect()]);
+$result($out + (($argv[3] ?? '') === 'alone' ? [] : ['rules' => $connect()]));

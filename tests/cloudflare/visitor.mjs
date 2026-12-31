@@ -1,6 +1,26 @@
 // A visitor's browser, as far as copies go: its cookies (by path, in the order browsers send them), what it sends when
 // a page is opened, and what the page's own scripts do. Many at once, where Chrome would take minutes.
+import https from 'node:https';
 import vm from 'node:vm';
+
+/** Where every name leads, if the site's own is only one for a test: AT=https://127.0.0.1:8080, with any certificate */
+export const AT = process.env.AT ? new URL(process.env.AT) : null;
+export async function get(url, options = {}) {
+  if (!AT) return fetch(url, { redirect: 'manual', ...options });
+  const { host, pathname, search } = new URL(url), request = new Request(url, options);
+  const body = Buffer.from(await request.arrayBuffer());
+  const headers = { ...Object.fromEntries(request.headers), host, 'content-length': body.length };
+  return new Promise((done, failed) => {
+    https.request({
+      host: AT.hostname, port: AT.port, method: request.method, path: pathname + search, headers, agent: false, rejectUnauthorized: false,
+    }, response => {
+      const parts = [], { statusCode: status, rawHeaders: raw } = response;
+      const all = raw.flatMap((name, i) => (i % 2 ? [] : [[name, raw[i + 1]]]));
+      response.on('data', part => parts.push(part));
+      response.on('end', () => done(new Response([204, 304].includes(status) ? null : Buffer.concat(parts), { status, headers: all })));
+    }).on('error', failed).end(body);
+  });
+}
 
 export const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
 
@@ -47,9 +67,8 @@ export class Visitor {
   async ask(path, { method = 'GET', headers = {}, body } = {}) {
     const cookie = this.cookies(path.split('?')[0]).map(c => `${c.name}=${c.value}`).join('; ');
     const started = performance.now();
-    const response = await fetch(this.base + path, {
-      method, body, redirect: 'manual',
-      headers: { ...this.headers, ...(cookie ? { cookie } : {}), ...headers },
+    const response = await get(this.base + path, {
+      method, body, headers: { ...this.headers, ...(cookie ? { cookie } : {}), ...headers },
     });
     const text = await response.text();
     const setCookies = response.headers.getSetCookie();
