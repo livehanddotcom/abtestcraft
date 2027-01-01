@@ -16,6 +16,7 @@ use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\ResultFacts;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\jobs\RecordActivityJob;
 use livehand\abtestcraft\models\Activity;
@@ -511,6 +512,54 @@ class ActivityService extends Component
     public function splitChangedAt(Test $test): ?DateTime
     {
         return $this->changesSinceStart($test, 'Traffic split')[0][0] ?? null;
+    }
+
+    /**
+     * The traffic split on some days by the site's clock: each version's share in percent. On average, if it was
+     * changed that day.
+     *
+     * @param string[] $dates
+     * @return array<string, array<string, float>> By date, without those the history doesn't tell it of
+     */
+    public function splitsOn(Test $test, array $dates): array
+    {
+        // Each split with its first and last second, the last one first
+        $splits = [];
+        $to = PHP_INT_MAX;
+        $shares = $test->getTrafficShares();
+        $versions = array_keys($shares);
+        foreach ($this->changesSinceStart($test, 'Traffic split') as [$at, $change]) {
+            $splits[] = [$at->getTimestamp(), $to, $shares];
+            $to = $at->getTimestamp();
+            // "50% original, 30% variant A, 20% variant B" (describeSettings())
+            preg_match_all('/(\d+)%/', (string) ($change['from'] ?? ''), $before);
+            $isKnown = count($before[1]) === count($versions);
+            $shares = $isKnown ? array_combine($versions, array_map('intval', $before[1])) : null;
+        }
+        $splits[] = [0, $to, $shares];
+        $last = (($test->isCompleted() ? $test->endedAt : null) ?? new DateTime())->getTimestamp();
+
+        $found = [];
+        foreach ($dates as $date) {
+            $midnight = new DateTime($date, SiteTime::zone());
+            $start = $midnight->getTimestamp();
+            $end = $midnight->modify('+1 day')->getTimestamp();
+            // Today, or the day it ended
+            $end = $last > $start ? min($end, $last) : $end;
+            $sums = array_fill_keys($versions, 0);
+            foreach ($splits as [$from, $to, $shares]) {
+                $seconds = max(0, min($end, $to) - max($start, $from));
+                if ($seconds > 0 && $shares === null) {
+                    continue 2;
+                }
+                foreach ($versions as $version) {
+                    $sums[$version] += $seconds * ($shares[$version] ?? 0);
+                }
+            }
+            $found[$date] = array_map(fn(int $sum): float => round($sum / ($end - $start), 2), $sums);
+        }
+
+        return $found;
     }
 
     /**

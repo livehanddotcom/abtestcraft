@@ -1236,8 +1236,10 @@ class AgencyWorkflowIntegrationTest extends Unit
         $stats = fn() => ABTestCraft::getInstance()->stats->getSummaryStats($test);
         $this->assertSame('missingVisitors', $stats()['doubt']['reason'] ?? null, 'As if it had been 50/50 all along');
 
-        $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Traffic split', 'from' => '10%', 'to' => '50%']]]);
-        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-5 days'))], ['id' => $item->id]);
+        $change = ['label' => 'Traffic split', 'from' => '90% original, 10% variant', 'to' => '50% original, 50% variant'];
+        $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [$change]]);
+        $noon = SiteTime::at(new DateTime('-5 days'))->setTime(12, 0);
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb($noon)], ['id' => $item->id]);
         $this->assertFalse($stats()['srm']['detected'], 'The day itself had both splits');
         $this->assertNull($stats()['doubt']);
 

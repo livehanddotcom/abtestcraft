@@ -11,6 +11,7 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\migrations\m261126_000001_per_visitor_stats;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
@@ -453,6 +454,9 @@ class PerVisitorStatsIntegrationTest extends Unit
                 ['control' => [400, 200, 0], 'variant' => [400, 208, 0], 'variant2' => [350, 215, 50]],
                 'variant2', 'variant2', true,
             ],
+            'the one that wins has fewer visitors, but none of them were missed' => [
+                ['control' => [2900, 335, 0], 'variant' => [3000, 290, 60]], 'control', null,
+            ],
             'nobody was missed' => [['control' => [400, 200, 0], 'variant' => [370, 215, 0]], 'variant', null],
             'as many in each version, as with a blocker' => [
                 ['control' => [400, 200, 14], 'variant' => [370, 215, 16]], 'variant', null,
@@ -576,7 +580,7 @@ class PerVisitorStatsIntegrationTest extends Unit
         ];
     }
 
-    /** Only the days since the split was changed can be compared with it. Who was missed before is still missing */
+    /** Who was missed before the split was changed is still missing */
     public function testAWinnerInDoubtStaysSoWhenTheSplitIsChanged(): void
     {
         $plugin = ABTestCraft::getInstance();
@@ -590,15 +594,71 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->setStats($test, [30, 0], [0, 0], TrackingService::MISSED);
         $this->assertSame([Test::VARIANT_VARIANT, Test::VARIANT_CONTROL, 'missingVisitors'], $result());
 
-        $ofTest = ['testId' => $test->id];
-        Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime('-5 days'))->format('Y-m-d')], $ofTest);
-        $changes = [['label' => 'Traffic split', 'from' => '40%', 'to' => '50%']];
-        $item = $plugin->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => $changes]);
-        $changed = ['eventAt' => Db::prepareDateForDb(new DateTime('-4 days'))];
-        Db::update('{{%abtestcraft_activity}}', $changed, ['id' => $item->id]);
-        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 100, converted: 80);
-        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 100, converted: 86);
+        $onDay = ['date' => SiteTime::date(new DateTime('-5 days'))];
+        Db::update('{{%abtestcraft_daily_stats}}', $onDay, ['testId' => $test->id]);
+        $this->changeSplit($test, 60, '-4 days');
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 80, converted: 64);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 120, converted: 103);
         $this->assertSame([Test::VARIANT_VARIANT, Test::VARIANT_CONTROL, 'missingVisitors'], $result());
+    }
+
+    /**
+     * Once the split was changed, only the days since were filled up with the visitors who were never counted. A
+     * version that had lacked them before was named the winner without any doubt.
+     *
+     * @dataProvider testsWhoseSplitWasChanged
+     * @param array<string, array{array{int, int, int}, array{int, int, int}}> $days The original and the variant
+     *     (visitors, converted ones, how many were missed at first) before the change, that day, and since
+     */
+    public function testWhoWasNeverCountedBeforeTheSplitWasChangedIsStillMissing(
+        int $before,
+        int $since,
+        array $days,
+        ?string $lacks,
+    ): void {
+        $test = $this->createTest(['startedAt' => '-14 days']);
+        $test->getFirstVariant()->trafficShare = $before;
+        $this->changeSplit($test, $since, '-6 days');
+        foreach ($days as $day => $versions) {
+            foreach ([Test::VARIANT_CONTROL, Test::VARIANT_VARIANT] as $i => $version) {
+                [$visitors, $converted, $missed] = $versions[$i];
+                $this->addStats($test, $version, visitors: $visitors, converted: $converted, on: $day);
+                $this->addStats($test, $version, visitors: $missed, goalType: TrackingService::MISSED, on: $day);
+            }
+        }
+
+        $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
+
+        $this->assertSame([Test::VARIANT_VARIANT, $lacks], [$stats['winner'], $stats['lacksVisitors']]);
+        $this->assertSame($lacks === null ? null : 'missingVisitors', $stats['doubt']['reason'] ?? null);
+    }
+
+    /** @return array<string, array<mixed>> */
+    public static function testsWhoseSplitWasChanged(): array
+    {
+        return [
+            // 400 of the variant's 2,000. (More of the original's were missed, but it has three times as many visitors)
+            'some were missing before' => [25, 50, [
+                '-10 days' => [[6000, 600, 90], [1600, 200, 80]],
+                '-2 days' => [[3000, 300, 30], [3000, 330, 30]],
+            ], Test::VARIANT_VARIANT],
+            // A blocker's in each version are as uneven as the split was. (By the one of now they'd be 130 to 70)
+            'nobody was' => [25, 50, [
+                '-10 days' => [[6000, 600, 90], [2000, 200, 30]],
+                '-2 days' => [[3000, 300, 40], [3000, 360, 40]],
+            ], null],
+            // At noon, so each should have as many that day. 400 are missing
+            'some were missing on the day it was changed' => [25, 75, [
+                '-10 days' => [[4500, 450, 45], [1500, 150, 15]],
+                '-6 days' => [[1000, 100, 10], [600, 95, 100]],
+                '-2 days' => [[1000, 100, 10], [3000, 330, 30]],
+            ], Test::VARIANT_VARIANT],
+            'forty were missing before, and it wins with them, too' => [25, 75, [
+                '-10 days' => [[4500, 450, 45], [1460, 160, 55]],
+                '-6 days' => [[1000, 100, 10], [1000, 120, 10]],
+                '-2 days' => [[1000, 100, 10], [3000, 390, 30]],
+            ], null],
+        ];
     }
 
     /** A variant that the guardrail switched off is out of it, and so are those of its visitors who were missed */
@@ -1295,6 +1355,19 @@ class PerVisitorStatsIntegrationTest extends Unit
         return ABTestCraft::getInstance()->tests->getTestById((int) $record->id);
     }
 
+    /** The variant gets another share of the traffic, from noon on a day */
+    private function changeSplit(Test $test, int $share, string $on): void
+    {
+        $activity = ABTestCraft::getInstance()->activity;
+        $split = fn(): string => $activity->describeSettings($test)['trafficSplit']['value'];
+        $change = ['label' => 'Traffic split', 'from' => $split()];
+        $test->getFirstVariant()->trafficShare = $share;
+        $change['to'] = $split();
+        $item = $activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [$change]]);
+        $noon = SiteTime::at(new DateTime($on))->setTime(12, 0);
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb($noon)], ['id' => $item->id]);
+    }
+
     /**
      * @return int[] Three distinct element IDs
      */
@@ -1324,10 +1397,11 @@ class PerVisitorStatsIntegrationTest extends Unit
         int $converted = 0,
         int $pageViews = 0,
         ?string $goalType = null,
+        string $on = 'now',
     ): void {
         $record = new DailyStatsRecord();
         $record->testId = $test->id;
-        $record->date = (new DateTime())->format('Y-m-d');
+        $record->date = SiteTime::date(new DateTime($on));
         $record->variant = $variant;
         $record->goalType = $goalType;
         $record->impressions = $pageViews;

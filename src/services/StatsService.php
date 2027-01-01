@@ -1730,8 +1730,8 @@ class StatsService extends Component
      * configured traffic split. Usually caching, redirects or bots, and it
      * makes the comparison unreliable.
      *
-     * The split changed during the test: visitors from before came by the old one, so only those of the days after it
-     * are compared (the whole test looked wrong for good, R21-S1).
+     * The split changed during the test: visitors from before came by the old one, so only those of whole days with the
+     * one of now are compared (the whole test looked wrong for good, R21-S1).
      *
      * Without the visitors who were missed when they came. They're known only as they came back or reached a goal:
      * with them, a version whose browsers don't report seems to have nearly all of its visitors, and to convert better
@@ -1744,39 +1744,17 @@ class StatsService extends Component
     private function checkSampleRatio(Test $test, array $visitors, array $missed): ?array
     {
         $result = $this->compareSplit($test, $visitors, $missed);
-        $since = ($result['detected'] ?? false) ? $this->countsOfThisSplit($test, array_keys($visitors)) : null;
-
-        return $since === null ? $result : $this->compareSplit($test, ...$since);
-    }
-
-    /**
-     * The visitors of the days after the split was last changed, and how many of them were missed when they came
-     *
-     * @param string[] $versions
-     * @return array{array<string, int>, array<string, int>}|null Null if it never was
-     */
-    private function countsOfThisSplit(Test $test, array $versions): ?array
-    {
-        $changedAt = ABTestCraft::getInstance()->activity->splitChangedAt($test);
-        if ($changedAt === null) {
-            return null;
+        if (!($result['detected'] ?? false)) {
+            return $result;
         }
-        $since = [];
-        $rows = (new Query())
-            ->select(['variant', 'goalType', 'visitors' => 'SUM([[visitors]])'])
-            ->from('{{%abtestcraft_daily_stats}}')
-            ->where(['testId' => $test->id])
-            ->andWhere(['or', ['goalType' => null], ['goalType' => TrackingService::MISSED]])
-            ->andWhere(['>', 'date', SiteTime::at($changedAt)->format('Y-m-d')])
-            ->groupBy(['variant', 'goalType'])
-            ->all();
-        foreach ($rows as $row) {
-            $since[$row['goalType'] ?? ''][$row['variant']] = (int) $row['visitors'];
+        $now = array_intersect_key($test->getTrafficShares(), $visitors);
+        foreach ($this->countsBySplit($test, $visitors, $missed) as [$shares, $counted, $missedThen]) {
+            if ($shares == $now) {
+                return $this->compareSplit($test, $counted, $missedThen);
+            }
         }
-        $none = array_fill_keys($versions, 0);
-        $of = fn(string $kind): array => array_replace($none, array_intersect_key($since[$kind] ?? [], $none));
 
-        return [$of(''), $of(TrackingService::MISSED)];
+        return null;
     }
 
     /**
@@ -1787,6 +1765,8 @@ class StatsService extends Component
      *
      * The split check alone isn't enough for that. It lets a version have 50 fewer than another's 400, as that can be
      * chance. But if all of those are people who didn't convert, they can be why it wins.
+     *
+     * Each day by its own split: after a change of it, those who were never counted before are missing still.
      *
      * @param array<string, int> $visitors Versions still taking new visitors
      * @param array<string, int> $missed How many of them were missed
@@ -1800,27 +1780,65 @@ class StatsService extends Component
         if (array_sum($missed) === 0) {
             return null;
         }
-        [$counted, $missedSince] = $this->countsOfThisSplit($test, array_keys($visitors)) ?? [$visitors, $missed];
-        $shares = array_intersect_key($test->getTrafficShares(), $visitors);
-        $isUneven = (Statistics::goodnessOfFitPValue($missedSince, $shares) ?? 1.0) < self::MISSED_P_VALUE;
+        $found = $expected = $never = array_fill_keys(array_keys($visitors), 0);
+        foreach ($this->countsBySplit($test, $visitors, $missed) as [$shares, $counted, $missedThen]) {
+            $most = max(array_map(fn(string $key) => $counted[$key] / max(1, $shares[$key]), array_keys($shares)));
+            $evenly = array_sum($missedThen) / max(1, array_sum($shares));
+            foreach ($shares as $key => $share) {
+                $found[$key] += $missedThen[$key];
+                $expected[$key] += $evenly * $share;
+                $never[$key] += $missedThen[$key] > 0 ? max(0, $most * $share - $counted[$key]) : 0;
+            }
+        }
+        $isUneven = (Statistics::goodnessOfFitPValue($found, $expected) ?? 1.0) < self::MISSED_P_VALUE;
         if (!$isUneven && !$wasUneven) {
             return null;
         }
-        $missed = array_sum($missedSince) > 0 ? $missedSince : $missed;
-        [$version, $most, $mostMissed] = ['', 0.0, 0.0];
-        foreach ($shares as $key => $share) {
-            $most = max($most, $counted[$key] / max(1, $share));
-            if ($missed[$key] / max(1, $share) > $mostMissed) {
-                [$version, $mostMissed] = [$key, $missed[$key] / max(1, $share)];
+        [$version, $mostMissed] = [(string) array_search(max($missed), $missed, true), 0.0];
+        foreach ($expected as $key => $count) {
+            if ($count > 0 && $found[$key] / $count > $mostMissed) {
+                [$version, $mostMissed] = [$key, $found[$key] / $count];
             }
-        }
-        foreach ($shares as $key => $share) {
-            if ($missed[$key] > 0) {
-                $visitors[$key] += max(0, (int) round($most * $share) - $counted[$key]);
-            }
+            $visitors[$key] += (int) round($never[$key]);
         }
 
         return ['version' => $version, 'visitors' => $visitors, 'isUneven' => $isUneven];
+    }
+
+    /**
+     * The visitors by the traffic split they came by: all the days with the same one together, and a day it was
+     * changed on by itself
+     *
+     * @param array<string, int> $visitors Versions still taking new visitors
+     * @param array<string, int> $missed How many of them were missed
+     * @return array<array{array<string, float|int>, array<string, int>, array<string, int>}> Each split, the visitors
+     *     and how many of them were missed
+     */
+    private function countsBySplit(Test $test, array $visitors, array $missed): array
+    {
+        $activity = ABTestCraft::getInstance()->activity;
+        if (!$activity->hasSplitChanged($test)) {
+            return [[array_intersect_key($test->getTrafficShares(), $visitors), $visitors, $missed]];
+        }
+        $rows = (new Query())
+            ->select(['date', 'variant', 'goalType', 'visitors'])
+            ->from('{{%abtestcraft_daily_stats}}')
+            ->where(['testId' => $test->id, 'variant' => array_keys($visitors)])
+            ->andWhere(['or', ['goalType' => null], ['goalType' => TrackingService::MISSED]])
+            ->all();
+        $splits = $activity->splitsOn($test, array_unique(array_column($rows, 'date')));
+        $none = array_fill_keys(array_keys($visitors), 0);
+        $counts = [];
+        foreach ($rows as $row) {
+            $shares = $splits[$row['date']] ?? null;
+            if ($shares !== null) {
+                $split = implode(' ', $shares);
+                $counts[$split] ??= [array_intersect_key($shares, $visitors), $none, $none];
+                $counts[$split][$row['goalType'] === null ? 1 : 2][$row['variant']] += (int) $row['visitors'];
+            }
+        }
+
+        return array_values($counts);
     }
 
     /**
