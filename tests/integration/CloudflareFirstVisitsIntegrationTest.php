@@ -365,8 +365,10 @@ final class CloudflareFirstVisitsIntegrationTest extends Unit
             ABTestCraft::getInstance()->cloudflareCheck->forget();
         }
         $this->check(Probe::PASSED, Probe::PASSED);
-        $this->assertFalse(self::isCopy($this->open(3, 2)), 'Nobody has reported it since');
-        $this->reportMark($this->mark($page), $page['cookies']);
+        foreach ($visitors as $who => $page) {
+            $this->assertFalse(self::isCopy($this->open(3, 2)), "Not before $who has reported their version");
+            $this->reportMark($this->mark($page), $page['cookies']);
+        }
 
         $this->assertIsCopy($this->open(4, 2));
         $this->assertIsCopy($this->open(5, 0), 'control');

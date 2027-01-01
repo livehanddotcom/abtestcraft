@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\Support;
 
 use Craft;
+use craft\db\Query;
+use craft\db\Table;
 use craft\elements\User;
 use craft\helpers\App;
 use livehand\abtestcraft\ABTestCraft;
@@ -46,7 +48,20 @@ trait CloudflareVisits
             ABTestCraft::getInstance()->cloudflareCheck->forget();
             $this->haveNoCopiesLeft();
         }
+        $this->checksQueued(isTaken: true);
         $this->leaveReadySite();
+    }
+
+    /** How many checks wait in the site's queue */
+    private function checksQueued(bool $isTaken = false): int
+    {
+        $checks = ['description' => 'Checking Cloudflare for an A/B test'];
+        $queued = (int) (new Query())->from(Table::QUEUE)->where($checks)->count();
+        if ($isTaken) {
+            Craft::$app->getDb()->createCommand()->delete(Table::QUEUE, $checks)->execute();
+        }
+
+        return $queued;
     }
 
     /** Eleven minutes after the last one: Cloudflare has none of the page any more, and doesn't ask for the next */

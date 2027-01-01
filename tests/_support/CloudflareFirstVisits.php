@@ -4,9 +4,6 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\tests\Support;
 
-use Craft;
-use craft\db\Query;
-use craft\db\Table;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\ABTestCraft;
@@ -19,9 +16,7 @@ use livehand\abtestcraft\cloudflare\Probe;
  */
 trait CloudflareFirstVisits
 {
-    use CloudflareVisits {
-        _after as private leaveCloudflare;
-    }
+    use CloudflareVisits;
 
     /** The numbers of each version's visitors at 50/50 */
     private const NUMBERS = ['control' => [0, 1], 'variant' => [2, 3]];
@@ -34,27 +29,9 @@ trait CloudflareFirstVisits
     /** In the script that puts someone new in the test */
     private const JOINS = 'A._first=A._joining=';
 
-    protected function _after(): void
-    {
-        $this->checksQueued(isTaken: true);
-        $this->leaveCloudflare();
-    }
-
-    /** How many checks wait in the site's queue */
-    private function checksQueued(bool $isTaken = false): int
-    {
-        $checks = ['description' => 'Checking Cloudflare for an A/B test'];
-        $queued = (int) (new Query())->from(Table::QUEUE)->where($checks)->count();
-        if ($isTaken) {
-            Craft::$app->getDb()->createCommand()->delete(Table::QUEUE, $checks)->execute();
-        }
-
-        return $queued;
-    }
-
     /**
      * The site is connected, and the page has passed the check. Enough new visitors came to it for everyone new to get
-     * the same page in these versions, on computers and on phones, and one's browser reported it.
+     * the same page in these versions, on computers and on phones. Browsers reported all versions.
      *
      * @param array<string, mixed> $settings
      * @param array<string, mixed> $test
@@ -76,7 +53,7 @@ trait CloudflareFirstVisits
         Connection::begin(Address::host($this->baseUrl));
         $this->check(Probe::PASSED, Probe::PASSED);
         $this->visitorsCome($versions);
-        $this->browsersReport(...$versions);
+        $this->browsersReport(...array_keys(self::NUMBERS));
     }
 
     /** The page was reported in these versions: nobody new gets a copy before */
