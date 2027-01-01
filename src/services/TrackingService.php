@@ -88,8 +88,7 @@ class TrackingService extends Component
     public function recordConversion(Test $test, string $conversionType, ?int $goalId = null): bool
     {
         // Get visitor record
-        $assignment = ABTestCraft::getInstance()->assignment;
-        $visitorRecord = $assignment->findVisitor(static fn() => $assignment->getVisitorRecord($test));
+        $visitorRecord = ABTestCraft::getInstance()->assignment->findVisitor($test);
 
         if (!$visitorRecord) {
             // Info: any request with a made-up visitor ID gets here (see TrackController)

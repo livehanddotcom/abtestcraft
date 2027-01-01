@@ -256,7 +256,7 @@ class CommerceIntegrationTest extends Unit
             $this->assertSame(1, $this->buyers($test));
             $this->assertCount(1, VisitorRecord::findAll(['testId' => $test->id]));
 
-            // Somebody else's cart, completed in their request, doesn't put its owner in a test
+            // Somebody else's cart, completed in their request, puts neither of them in a test
             $other = $this->createTest();
             [$others, $value] = ABTestCraft::getInstance()->assignment->cookieOf($other, 'variant');
             $theirs = $this->createCart(30.0);
@@ -264,9 +264,26 @@ class CommerceIntegrationTest extends Unit
             $_COOKIE = ['_abtestcraft_vid' => StringHelper::UUID(), $others => $value] + $_COOKIE;
             $this->complete($theirs);
             $this->assertNull($this->orderRow($other, $theirs));
+            $this->assertCount(0, VisitorRecord::findAll(['testId' => $other->id]));
         } finally {
             unset($_COOKIE[$cookie], $_COOKIE[$others ?? '']);
         }
+    }
+
+    /** ... also if this server put them in another test meanwhile */
+    public function testSomeoneItKnowsFromAnotherTestIsCountedByTheirCookiesToo(): void
+    {
+        $known = $this->createTest();
+        $this->assign($known);
+        $test = $this->createTest();
+        [$cookie, $value] = ABTestCraft::getInstance()->assignment->cookieOf($test, 'variant');
+        $_COOKIE[$cookie] = $value;
+        try {
+            $this->complete($this->createCart(30.0));
+        } finally {
+            unset($_COOKIE[$cookie]);
+        }
+        $this->assertSame([1, 1], [$this->buyers($known), $this->buyers($test)]);
     }
 
     public function testVisitorsWithoutACookieOrALinkAreIgnored(): void

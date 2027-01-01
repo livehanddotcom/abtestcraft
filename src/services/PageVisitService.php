@@ -6,7 +6,6 @@ namespace livehand\abtestcraft\services;
 
 use Craft;
 use craft\base\Component;
-use craft\db\Query;
 use craft\helpers\Json;
 use craft\helpers\UrlHelper;
 use livehand\abtestcraft\ABTestCraft;
@@ -139,9 +138,7 @@ class PageVisitService extends Component
             return $this->ofThisReport[$visitorId];
         }
 
-        $tests = ABTestCraft::getInstance()->assignment->findVisitor(
-            static fn() => ABTestCraft::getInstance()->tests->getRunningTestsOfVisitor($visitorId),
-        );
+        $tests = ABTestCraft::getInstance()->assignment->findTests($visitorId);
         $goals = ABTestCraft::getInstance()->goals->getEnabledGoalsByTestIds(
             array_map(fn(array $found) => (int) $found[0]->id, $tests)
         );
@@ -180,9 +177,8 @@ class PageVisitService extends Component
             if (!$test || !$test->isRunning() || isset($counted[$test->id])) {
                 continue;
             }
-            $variant = (new Query())->select('variant')->from('{{%abtestcraft_visitors}}')
-                ->where(['testId' => $test->id, 'visitorId' => $visitorId])->scalar();
-            if (!is_string($variant)) {
+            $variant = ABTestCraft::getInstance()->assignment->findVisitor($test)?->variant;
+            if ($variant === null) {
                 continue;
             }
 

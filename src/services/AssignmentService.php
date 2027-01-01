@@ -134,30 +134,52 @@ class AssignmentService extends Component
     }
 
     /**
-     * Find something by the visitor's ID that they're to be counted for. If there's nothing, their cookies are asked:
-     * of someone whose browser put them in a test (cloudflare\JoinScript), this can be the first thing that gets here.
-     * Its report of that can have been lost or blocked, or still be on its way.
-     *
-     * @template T of array|VisitorRecord|null
-     * @param \Closure(): T $find
-     * @return T
+     * The visitor as a test has them, for something they're to be counted for. If it hasn't, their cookies are asked:
+     * of someone whose browser put them in the test (cloudflare\JoinScript), this can be the first thing that gets
+     * here. Its report of that can have been lost or blocked, or still be on its way.
      */
-    public function findVisitor(\Closure $find): mixed
+    public function findVisitor(Test $test): ?VisitorRecord
     {
-        $found = $find();
+        $found = $this->getVisitorRecord($test);
 
-        return ($found === null || $found === []) && $this->joinByCookies() ? $find() : $found;
+        return $found === null && $this->joinByCookies([$test]) ? $this->getVisitorRecord($test) : $found;
     }
 
-    /** @return bool Whether there was a running test to record the visitor in */
-    private function joinByCookies(): bool
+    /**
+     * The running tests someone is in, with the version they see. In their own request, that's also each one that so
+     * far only their cookies know of (see findVisitor()).
+     *
+     * @return array<array{0: Test, 1: string}>
+     */
+    public function findTests(string $visitorId): array
+    {
+        $tests = ABTestCraft::getInstance()->tests;
+        $found = $tests->getRunningTestsOfVisitor($visitorId);
+        // (Nearly always, each of their cookies is from one of these)
+        $known = array_map(fn(array $in): string => $this->getTestCookieName($in[0]), $found);
+        $cookies = preg_grep('/^' . self::VISITOR_COOKIE_PREFIX . '\d+_/', array_keys($_COOKIE)) ?: [];
+        $others = array_diff($cookies, $known);
+        if ($others === [] || $visitorId !== $this->getVisitorId()) {
+            return $found;
+        }
+        $isInCookies = fn(Test $test): bool => in_array($this->getTestCookieName($test), $others, true);
+        $hasJoined = $this->joinByCookies(array_filter($tests->getActiveTests(), $isInCookies));
+
+        return $hasJoined ? $tests->getRunningTestsOfVisitor($visitorId) : $found;
+    }
+
+    /**
+     * @param Test[] $tests Those the visitor isn't recorded in
+     * @return bool Whether they're recorded in any of them now
+     */
+    private function joinByCookies(array $tests): bool
     {
         if ($this->getVisitorId() === null || !VisitorRequest::isOwn()) {
             return false;
         }
         $hasJoined = false;
-        foreach (ABTestCraft::getInstance()->tests->getActiveTests() as $test) {
-            $variant = $this->getVisitorVariant($test);
+        foreach ($tests as $test) {
+            $variant = $test->isRunning() ? $this->getVisitorVariant($test) : null;
             if ($variant !== null && $this->checkCookieHasVisitor($test, $variant) !== null) {
                 $hasJoined = true;
             }

@@ -75,6 +75,26 @@ class FormSubmissionServiceIntegrationTest extends Unit
         $this->assertSame(1, $this->conversions($testId));
     }
 
+    /**
+     * Their browser put them in a test, on a copy of its page from Cloudflare, and its report of that got lost. This
+     * server only knows them from another test.
+     */
+    public function testATestThatOnlyTheirCookiesKnowOfCountsItToo(): void
+    {
+        $known = $this->createRunningTest(['freeform:contact']);
+        $this->assignVisitor($known);
+        $new = $this->createRunningTest(['freeform:contact']);
+        $plugin = ABTestCraft::getInstance();
+        [$cookie, $value] = $plugin->assignment->cookieOf($plugin->tests->getTestById($new), 'variant');
+        $_COOKIE[$cookie] = $value;
+        try {
+            $this->assertSame(2, $this->service->recordFormSubmission('freeform', 'contact'));
+        } finally {
+            unset($_COOKIE[$cookie]);
+        }
+        $this->assertSame([1, 1], [$this->conversions($known), $this->conversions($new)]);
+    }
+
     public function testUnselectedFormIsIgnored(): void
     {
         $testId = $this->createRunningTest(['freeform:contact']);

@@ -1295,44 +1295,31 @@ class CommerceService extends Component
      */
     private function getVisitorTests(string $visitorId, string $goalType, Order $order): array
     {
-        $assignment = ABTestCraft::getInstance()->assignment;
-        $find = static fn() => VisitorRecord::find()->where(['visitorId' => $visitorId])->all();
         // (A cart can be somebody else's than whose request this is)
-        $visitors = $visitorId === $assignment->getVisitorId() ? $assignment->findVisitor($find) : $find();
-        if ($visitors === []) {
+        $tests = ABTestCraft::getInstance()->assignment->findTests($visitorId);
+        // A variant the guardrail switched off keeps the results it had then
+        $tests = array_filter($tests, static fn(array $in): bool => $in[0]->isVersionActive($in[1]));
+        if ($tests === []) {
             return [];
         }
 
         $siteIds = $this->getStoreSiteIds($order);
         $found = [];
-        /** @var VisitorRecord $visitor */
-        foreach ($visitors as $visitor) {
-            $test = $this->getCountingTest((int) $visitor->testId, (string) $visitor->variant);
-            if ($test === null || ($siteIds !== null && !in_array((int) $test->siteId, $siteIds, true))) {
+        foreach ($tests as [$test]) {
+            if ($siteIds !== null && !in_array((int) $test->siteId, $siteIds, true)) {
                 continue;
             }
             $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, $goalType);
             if ($goal === null || !$goal->isEnabled) {
                 continue;
             }
-            $found[] = [$test, $visitor, $goal];
+            $visitor = VisitorRecord::findOne(['testId' => $test->id, 'visitorId' => $visitorId]);
+            if ($visitor !== null) {
+                $found[] = [$test, $visitor, $goal];
+            }
         }
 
         return $found;
-    }
-
-    /**
-     * A test that's running and still counts a version: a variant the
-     * guardrail switched off keeps the results it had then
-     */
-    private function getCountingTest(int $testId, string $variant): ?Test
-    {
-        $test = ABTestCraft::getInstance()->tests->getTestById($testId);
-        if ($test === null || !$test->isRunning() || !$test->isVersionActive($variant)) {
-            return null;
-        }
-
-        return $test;
     }
 
     /**

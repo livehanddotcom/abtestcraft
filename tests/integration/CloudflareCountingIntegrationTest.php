@@ -448,6 +448,38 @@ final class CloudflareCountingIntegrationTest extends Unit
         $this->assertSame(1, $this->convertedVisitors($this->test, Goal::TYPE_PHONE));
     }
 
+    /**
+     * Their first report never got here, and then they came to the page of another test: this server put them in that
+     * one. Their cookies know that it isn't the only one.
+     */
+    public function testWhatSomeoneDoesCountsInATestThatOnlyTheirCookiesKnowOf(): void
+    {
+        $pages = $this->pages;
+        $this->pages['original-page'] = $this->guidePage('Another original');
+        $this->pages['variant-page'] = $this->guidePage('Another variant');
+        $other = $this->createTest();
+        $path = '/' . $this->pages['original-page']->uri;
+        $this->pages = $pages;
+        $this->haveCopies();
+        $copy = $this->open(1, 2);
+        $this->assertIsCopy($copy);
+        $before = $this->counted();
+        $page = $this->visit(1, $this->cookiesFrom($copy), $path, headers: [self::RAY]);
+        $this->assertSame([1, $before], [$this->visitorCount($other), $this->counted()]);
+
+        $contact = ['url' => "$this->baseUrl/pages/contact"];
+        $this->assertTrue($this->post('/actions/abtestcraft/track/page', $contact, $page['cookies'])['json']['success']);
+
+        $this->assertSame([1, 1], [
+            $this->convertedVisitors($this->test, Goal::TYPE_PAGE), $this->convertedVisitors($other, Goal::TYPE_PAGE),
+        ]);
+        $this->assertSame([$before[0] + 1, $before[1]], $this->counted());
+        // The report was only late
+        $this->join($copy, cookies: $page['cookies']);
+        $this->assertSame([$before[0] + 1, $before[1] + 1], $this->counted());
+        $this->assertSame(1, $this->visitorCount($other));
+    }
+
     /** Cloudflare can hand out an old copy for some minutes, whose script doesn't know that it has to ask first */
     public function testNobodyKeepsTheCookiesOfACopyFromBeforeTheSiteAskedForConsent(): void
     {
